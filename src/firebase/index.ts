@@ -286,7 +286,10 @@ interface FirebaseRootState {
 
 export function firebase(
 	options: FirebaseIntegrationOptions = {},
-): BuncargoIntegration<{ apps: typeof FIREBASE_APP }> {
+): BuncargoIntegration<{
+	apps: typeof FIREBASE_APP;
+	options: { firebase: FirebaseIntegrationOptions };
+}> {
 	const workdirOption = options.workdir;
 	const configFile = options.configFile ?? FIREBASE_CONFIG_FILE;
 	const resolvedJavaHeap = resolveJavaHeap(options.javaHeap, totalmem());
@@ -430,6 +433,12 @@ export function firebase(
 
 	return {
 		name: "firebase",
+
+		// `profiles.<name>.integrations: { firebase: { ... } }`: the same
+		// integration, built with the profile's options over these.
+		withOptions(overrides: Partial<FirebaseIntegrationOptions>) {
+			return firebase({ ...options, ...overrides });
+		},
 
 		config(config, ctx) {
 			const root = ctx?.root ?? findMonorepoRoot();

@@ -21,6 +21,33 @@ export function formatTaskRows(
 	);
 }
 
+/**
+ * What to try for a task the active profile does not have: the profiles that
+ * define it, then the tasks it does have.
+ */
+function unknownTaskHints(
+	name: string,
+	available: readonly string[],
+	profiles: AnyDevEnvironment["profiles"],
+): string[] {
+	const definedIn = Object.entries(profiles ?? {})
+		.filter(([, profile]) => {
+			const task = profile.tasks?.[name];
+			return task !== undefined && task !== false;
+		})
+		.map(([profile]) => `--profile=${profile}`);
+	const hints =
+		definedIn.length > 0
+			? [`"${name}" is a profile task: run it with ${definedIn.join(" or ")}`]
+			: [];
+	hints.push(
+		available.length > 0
+			? `Available tasks: ${available.join(", ")}`
+			: "No tasks are configured in your dev config.",
+	);
+	return hints;
+}
+
 async function runNamedTask(
 	name: string | undefined,
 	passthrough: readonly string[],
@@ -44,12 +71,9 @@ async function runNamedTask(
 
 	const selected = tasks[name];
 	if (!selected) {
-		const available = Object.keys(tasks);
 		throw new CliError(
 			`Unknown task "${name}".`,
-			available.length > 0
-				? [`Available tasks: ${available.join(", ")}`]
-				: ["No tasks are configured in your dev config."],
+			unknownTaskHints(name, Object.keys(tasks), env.profiles),
 		);
 	}
 

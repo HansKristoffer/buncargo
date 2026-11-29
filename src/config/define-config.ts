@@ -8,6 +8,7 @@ import type {
 	EnvVarsContext,
 	IntegrationAdds,
 	IntegrationAppKeys,
+	IntegrationOptions,
 	IntegrationServiceKeys,
 	LinkConfig,
 	ProfileConfig,
@@ -78,7 +79,14 @@ type DefineDevConfigArg<
 	profiles?: NoInfer<
 		Record<
 			string,
-			ProfileConfig<TAppKey | TAddedApps, TServices, TApps, TLinks>
+			ProfileConfig<
+				TAppKey | TAddedApps,
+				TServices,
+				TApps,
+				TLinks,
+				TServiceKey | TAddedServices,
+				IntegrationOptions<TIntegrations>
+			>
 		>
 	>;
 };

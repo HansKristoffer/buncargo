@@ -3,7 +3,9 @@
 `createDevEnvironment()` lives in `src/environment/`. It applies integrations (re-applying
 profile-overridden `integrations` via `mergeProfileIntegrations` when set), validates and
 resolves the config (`resolveConfig`, composing the requested or `default` profile's `env`,
-`secrets`, `links`, `egressGuard`, and `activeApps` before `applySecretDefaults`); `context.ts`
+`secrets`, `links`, `egressGuard`, `tasks` (`applyProfileTasks`: replaced by name, `false`
+removes) and `activeApps` (`profileAppLimit`: none for `apps: "all"` or no `apps`) before
+`applySecretDefaults`); a named profile replaces `default`, never layers on it. `context.ts`
 then resolves identity, ports and URLs once into a `DevEnvContext`, which holds only the resolved
 services and apps (and resolves `ctx.links` live from `runs.json` + `.buncargo/links.json`).
 `env-vars.ts`, `lifecycle.ts`, `servers.ts` and `run-claim.ts` are built on it, and

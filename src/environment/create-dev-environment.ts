@@ -171,7 +171,7 @@ function createEnvironment(
 			validateProfileAppRefs(
 				profileName,
 				profileOverride,
-				applied.apps,
+				applied,
 				profileErrors,
 			);
 			if (profileErrors.length > 0) {

@@ -88,8 +88,10 @@ const TOPICS: readonly Topic[] = [
   cross-repo link warnings.
 - \`bunx buncargo dev --detach api\` starts only some apps (and the apps
   they require). \`--profile=<name>\` applies a configured profile (apps, env,
-  secrets, links, egressGuard and integrations overrides; \`env\`, \`exec\`,
-  \`run\`, \`generate\`, \`ci\`, \`secrets\` and \`links\` take \`--profile\` too).
+  secrets, links, egressGuard, tasks and integrations overrides; \`env\`,
+  \`exec\`, \`run\`, \`generate\`, \`ci\`, \`secrets\` and \`links\` take
+  \`--profile\` too). A profile's tasks run only under it:
+  \`run <task> --profile=<name>\`.
   \`--with-links\` also starts missing linked repos in the background
   (\`required: true\` upstream repos before startup, optional downstream repos
   after this checkout is ready).

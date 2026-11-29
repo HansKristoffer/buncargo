@@ -22,6 +22,7 @@ Local development environments are fragile: hand-written compose files, scattere
 - **Phased public tunnels**: start backend, wait for health, open tunnels, then start apps that need `*_PUBLIC_URL`
 - **Checkout files**: gitignored `.env.local` files reach every worktree and clone from one copy per machine, without overwriting local edits (`buncargo files`)
 - **Cross-repo linking**: each repository keeps its own `dev.config.ts`, port block and Git worktrees, and reads another running repo's live URLs, ports and exported non-secret env (`links`, `exportEnv`, `buncargo links pin`, plus `lookupRunningApp` / `lookupRunningService`)
+- **Profiles**: `buncargo dev --profile=<name>` swaps the app selection (`apps: "all"` lifts a `default` limit), env, secrets, links, egress guard, tasks and integration options (`integrations: { firebase: { emulators: [...] } }`) without a `dev:*` script per combination
 - **Reactive codegen tasks**: finite one-shot tasks (`tasks.<name>` with `onAppReady` or `watch`) automatically regenerate clients when local servers boot/restart or watched files change, without killing the dev session on failure
 - **Prisma integration**: `bunx buncargo prisma` with the right `DATABASE_URL`, and `buncargo predeploy` to migrate and seed before a deploy
 - **Named HTTPS URLs**: opt-in `https://api.myapp.localhost` via a shared loopback proxy (mkcert + `:443`), or on a remote machine `https://<machine>.ts.net:<port>` through Tailscale Serve with `BUNCARGO_HOSTS=tailscale`

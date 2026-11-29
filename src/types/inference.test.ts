@@ -441,6 +441,64 @@ function _probeIntegrationAddedKeys() {
 	type _OwnAppsOnly = Expect<
 		Equal<keyof NonNullable<typeof firebaseAndShopify.apps>, "web">
 	>;
+	// A profile's tasks name apps and services like the config's, its
+	// `apps` may be "all", and its `integrations` object takes the options of
+	// the integrations the config has, by name.
+	const profiled = defineDevConfig({
+		projectPrefix: "profiled",
+		services: { postgres: service.postgres() },
+		apps: { web: { port: 3000, devCommand: "next dev" } },
+		tasks: { codegen: { command: "bun codegen" } },
+		profiles: {
+			default: { apps: ["web"] },
+			all: { apps: "all" },
+			empty: {},
+			functions: {
+				integrations: {
+					firebase: { emulators: ["functions"], functionsEnv: {} },
+				},
+				tasks: {
+					codegen: false,
+					functions: {
+						command: "bun run build:functions",
+						app: "firebase",
+						requiredServices: ["postgres"],
+						onAppReady: ["firebase"],
+					},
+				},
+			},
+			typos: {
+				tasks: {
+					// @ts-expect-error - "mobile" is not a configured app key
+					seed: { command: "plantr", app: "mobile" },
+					// @ts-expect-error - "redis" is not a configured service key
+					reset: { command: "reset", requiredServices: ["redis"] },
+				},
+			},
+			misnamed: {
+				integrations: {
+					// @ts-expect-error - no integration in this config is named "supabase"
+					supabase: { functions: true },
+				},
+			},
+			badOption: {
+				integrations: {
+					// @ts-expect-error - "emulatorz" is not a firebase() option
+					firebase: { emulatorz: ["auth"] },
+				},
+			},
+		},
+		integrations: [firebase()],
+	});
+	const noOptions = defineDevConfig({
+		projectPrefix: "no-options",
+		services: {},
+		apps: { web: { port: 3000, devCommand: "next dev" } },
+		profiles: {
+			// @ts-expect-error - no integration in this config takes options
+			lite: { integrations: { firebase: { emulators: ["auth"] } } },
+		},
+	});
 	return [
 		withSupabase,
 		withoutSupabase,
@@ -448,6 +506,8 @@ function _probeIntegrationAddedKeys() {
 		functionsOn,
 		seedWithoutFirebase,
 		misspelt,
+		profiled,
+		noOptions,
 	];
 }
 

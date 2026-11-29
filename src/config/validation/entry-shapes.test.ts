@@ -66,7 +66,7 @@ describe("nested sections", () => {
 				"apps.web.watch.debounce is not an option (paths, ignore, debounceMs)",
 				"apps.web.secrets.exclude must be an array of secret names",
 				"tasks.gen.requiredService is not an option (command, description, app, egressGuard, cwd, requiredServices, onAppReady, watch)",
-				"profiles.full.app is not an option (apps, description, env, secrets, links, egressGuard, integrations)",
+				"profiles.full.app is not an option (apps, description, env, secrets, links, egressGuard, tasks, integrations)",
 			]),
 		);
 	});

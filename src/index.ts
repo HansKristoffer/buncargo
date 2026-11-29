@@ -120,6 +120,7 @@ export type {
 	PredeployFailure,
 	PrismaConfig,
 	ProfileConfig,
+	ProfileIntegrationOptions,
 	ProfileLinkOverride,
 	ResolvedLink,
 	ResolvedLinks,

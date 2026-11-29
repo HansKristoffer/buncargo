@@ -335,7 +335,29 @@ export default defineDevConfig({
 - **Single-flight & non-fatal:** When triggers fire while a task is already running, buncargo coalesces them into at most one follow-up run so generators never overlap. Failures (e.g. a mid-edit syntax error) report in the task's TUI pane (`exit <n>`) and `.buncargo/logs/<run>/<name>.log` without killing the dev session, and recover on the next trigger.
 - **Environment:** Each run receives the resolved run environment (active profile, Infisical secrets, live loopback and named URLs of the running apps), behind the run's egress guard when the task is guarded (`egressGuard: true`, or a guarded `app`). Reactive task names cannot collide with `apps.<name>`, `services.<name>`, or the reserved log names `buncargo`, `seed`, and `egress`.
 
-**Profiles** replace a `dev:*` script per combination of apps or environment mode (such as local emulators vs cloud dev). Each profile sets at least one of `apps`, `env` (static values or an `(ports, urls, ctx) => ...` builder composed over the config's `env`; setting a key to `undefined` drops an inherited computed variable such as an emulator host), `secrets` (overrides merged onto the config-level `secrets`, a layered scope list, or `false` to disable secret fetching), `links` (`false` to disable a configured cross-repo link in this profile, or `{ required?, apps?, services?, onChange?, profile? }` to override its requirements), `egressGuard` (`boolean | EgressGuardConfig` to enable, disable, or customize the local outbound proxy), or `integrations` (`false` to drop integrations or an array overriding matching integrations by `name`, e.g. a faster `firebase({ emulators: [...] })` subset). `buncargo dev --profile=full` applies that profile's overrides and records the active profile on the run entry in `~/.buncargo/runs.json`; omitting `apps` keeps every app selected. When a profile omits an integration's app (such as `firebase`), that integration automatically skips emulator env vars, credential isolation, and setup checks. A profile named `default` applies automatically when no `--profile` is passed and no active run is recorded. `buncargo env`, `buncargo exec`, `buncargo run`, `buncargo generate`, `buncargo status`, `buncargo url`, and `buncargo open` inherit the active run's profile automatically unless `--profile=<name>` is passed; `buncargo links`, `buncargo ci`, `buncargo secrets ls`, `buncargo secrets check`, and `getEnvVar(config, name, { profile })` accept a profile too. `--profile` and `--apps` cannot be combined on `dev`.
+**Profiles** replace a `dev:*` script per combination of apps or environment mode (such as local emulators vs cloud dev). A profile may set any of these, and `{}` is the base config with nothing overridden:
+
+- `apps`: the apps to run, plus their `requiredApps`, like `--apps`. `"all"`, or no `apps`, runs every app, the apps integrations add included.
+- `env`: static values or an `(ports, urls, ctx) => ...` builder composed over the config's `env`; setting a key to `undefined` drops an inherited computed variable such as an emulator host.
+- `secrets`: overrides merged onto the config-level `secrets`, a layered scope list, or `false` to disable secret fetching.
+- `links`: `false` disables a configured cross-repo link in this profile; `{ required?, apps?, services?, onChange?, profile? }` overrides its requirements.
+- `egressGuard`: `boolean | EgressGuardConfig` enables, disables, or customizes the local outbound proxy.
+- `tasks`: tasks added by name, typed and validated like the config's. One named like a config-level task replaces it, and `false` removes it. `buncargo run`, the reactive tasks of `dev` and the `tasks` a run publishes to `~/.buncargo/runs.json` (BuncargoBar's run buttons) are the active profile's. `buncargo run <task>` for a task only a profile has fails and names the `--profile` to run it with.
+- `integrations`: `false` drops the integrations; an array replaces the ones with the same `name` and appends new ones (e.g. adding `firebase()` in one profile); an object gives options to configured integrations by name, merged over the ones they were made with, without calling the factory again. `firebase()`, `shopify()` and `expo()` take them, and `defineDevConfig` checks them against each factory's options. Naming an integration the config does not have, or one that does not take options (a custom integration without `withOptions`), is a config error that names the profile and the integration.
+
+```typescript
+profiles: {
+	default: { apps: ["firebase", "admin"] },
+	all: { apps: "all" },
+	functions: {
+		apps: "all",
+		integrations: { firebase: { emulators: ["auth", "firestore", "functions"], functionsEnv: { secrets: { path: "/functions" } } } },
+		tasks: { functions: { command: "bun run build:functions --watch", app: "firebase" } },
+	},
+},
+```
+
+A profile named `default` applies automatically when no `--profile` is passed and no active run is recorded. A named profile replaces `default` rather than adding to it: `--profile=functions` above runs every app, and a profile that omits `apps` does too. `buncargo dev --profile=full` applies that profile's overrides and records the active profile on the run entry in `~/.buncargo/runs.json`. When a profile omits an integration's app (such as `firebase`), that integration automatically skips emulator env vars, credential isolation, and setup checks. `buncargo env`, `buncargo exec`, `buncargo run`, `buncargo generate`, `buncargo status`, `buncargo url`, and `buncargo open` inherit the active run's profile automatically unless `--profile=<name>` is passed; `buncargo links`, `buncargo ci`, `buncargo secrets ls`, `buncargo secrets check`, and `getEnvVar(config, name, { profile })` accept a profile too. `--profile` and `--apps` cannot be combined on `dev`.
 
 ## Cross-repo linking
 
@@ -1811,7 +1833,7 @@ The configuration reference covers the main public options; `src/types/all-types
 | `setupChecks` | `{ name, check: ({ root }) => boolean \| Promise<boolean>, fix? }[]` | `[]` | Preconditions `dev` verifies first. See [checks](#checks-tasks-and-profiles) |
 | `preflight` | `{ name, apps?, run(ctx) }[]` | `[]` | Steps `dev` runs with the terminal before starting. See [preflight](#preflight) |
 | `tasks` | `Record<string, { command, description?, app?, egressGuard?, cwd?, requiredServices?, onAppReady?, watch? }>` | `{}` | One-shot scripts for `buncargo run <name>`, and reactive codegen tasks (`onAppReady`, `watch`) that run during `dev`. `egressGuard: true` runs one behind the config's egress guard |
-| `profiles` | `Record<string, { apps?, env?, secrets?, links?, egressGuard?, integrations?, description? }>` | `{}` | Named profiles (`dev --profile`, `env --profile`, `links --profile`, `secrets --profile`); `default` applies when no `--profile` is passed |
+| `profiles` | `Record<string, { apps?, env?, secrets?, links?, egressGuard?, tasks?, integrations?, description? }>` | `{}` | Named profiles (`dev --profile`, `env --profile`, `links --profile`, `secrets --profile`, `run --profile`); `default` applies when no `--profile` is passed, and a named one replaces it. See [profiles](#checks-tasks-and-profiles) |
 | `integrations` | `BuncargoIntegration[]` | `[]` | `shopify()`, `expo()`, …; applied in order before validation |
 | `generatedFiles` | `{ path, render(ctx), gitignore? }[]` | `[]` | Files rendered from ports, URLs and captures. See [captures](#captured-output-and-generated-files) |
 | `typecheck` | `{ include?, exclude?, concurrency?, groups?, scripts? }` | `undefined` | Directories `buncargo typecheck` checks beyond discovery, workspaces it leaves out, and named groups. See [typecheck](#cli-reference) |

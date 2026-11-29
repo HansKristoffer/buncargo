@@ -241,6 +241,7 @@ export const PROFILE_KEYS = {
 	secrets: "shape",
 	links: "shape",
 	egressGuard: "shape",
+	tasks: "shape",
 	integrations: "shape",
 } as const satisfies Record<keyof ProfileConfig, FieldCheck>;
 
