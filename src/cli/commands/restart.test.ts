@@ -318,7 +318,7 @@ const replaceApi =
 		return reply;
 	};
 
-const seedState = (status: "running") => ({
+const seedState = (status: "running" | "succeeded" | "failed") => ({
 	status,
 	command: "pnpm -s seed",
 	startedAt: new Date().toISOString(),
@@ -349,6 +349,38 @@ it("--wait exits 5 when the app is not ready within --timeout", async () => {
 			expect(document.results[0]?.wait).toEqual({ app: "timed-out" });
 		},
 	);
+});
+
+// An emulator without persistence comes back empty: the run reruns the seed,
+// and `--wait` is done only once that has ended.
+it("--wait follows the seed the run reruns after the restart", async () => {
+	const reseed: RestartReply = { status: "began", reseed: "pnpm -s seed" };
+	const rerun = (status: "succeeded" | "failed") => async () => {
+		const reply = await replaceApi("ready", reseed)();
+		await patchRun("restart-session", { seed: seedState("running") });
+		setTimeout(() => {
+			void patchRun("restart-session", { seed: seedState(status) });
+		}, 20);
+		return reply;
+	};
+
+	await withRun(rerun("succeeded"), async () => {
+		const document = await restartJson(["api"], 0);
+		expect(document.exitCode).toBe(RESTART_EXIT.ok);
+		expect(document.results[0]).toMatchObject({
+			outcome: "restarted",
+			reseed: "pnpm -s seed",
+			wait: { app: "ready", seed: "succeeded" },
+		});
+		expect(document.results[0]?.message).toContain(
+			"reruns the seed (pnpm -s seed)",
+		);
+	});
+	await withRun(rerun("failed"), async () => {
+		const document = await restartJson(["api"], 0);
+		expect(document.exitCode).toBe(RESTART_EXIT.seedFailed);
+		expect(document.results[0]?.wait).toEqual({ app: "ready", seed: "failed" });
+	});
 });
 
 // Right after `dev --detach` returned, the run refused a left-out app until

@@ -43,6 +43,7 @@ type ResolvedAppFields = Omit<
 	| "exposeProtocol"
 	| "essential"
 	| "extraPorts"
+	| "ephemeralData"
 >;
 
 interface ResolvedAppBase extends ResolvedAppFields {
@@ -50,6 +51,8 @@ interface ResolvedAppBase extends ResolvedAppFields {
 	healthTimeout: number;
 	/** Whether the run ends when it exits. */
 	essential: boolean;
+	/** Whether a restart empties its data (`AppConfig.ephemeralData`). */
+	ephemeralData: boolean;
 }
 
 interface ResolvedEndpoint {

@@ -3,5 +3,6 @@ export { createDevEnvironment } from "./create-dev-environment";
 export { type EnvironmentInternals, internalsOf } from "./internals";
 export type { PrepareOptions } from "./lifecycle";
 export type { Prepared, PreparedSeed } from "./pipeline";
+export { reseedingApps } from "./seed-runs";
 export { SeedFailedError } from "./seed-startup";
 export { STDERR_OUTPUT, TERMINAL_OUTPUT } from "./status-output";

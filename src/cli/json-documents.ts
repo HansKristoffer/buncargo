@@ -141,11 +141,18 @@ export interface RestartResultJson {
 	 */
 	queued?: boolean;
 	/**
-	 * With `--wait`: how the wait ended: `ready`, `failed` or `stopped`
-	 * (instead of ready), `run-ended`, or `timed-out`.
+	 * For `restarted`: the seed command the run reruns once the app is ready
+	 * again, since it keeps its data only in memory (`ephemeralData`).
+	 */
+	reseed?: string;
+	/**
+	 * With `--wait`: how the wait ended. `app`: `ready`, `failed` or
+	 * `stopped` (instead of ready), `run-ended`, or `timed-out`. `seed`,
+	 * when the seed reruns (`reseed`) and the app came up: how that ended.
 	 */
 	wait?: {
 		app: "ready" | "failed" | "stopped" | "run-ended" | "timed-out";
+		seed?: "succeeded" | "failed" | "run-ended" | "timed-out";
 	};
 }
 

@@ -227,12 +227,14 @@ export function resolveApp(declared: AppConfig): ResolvedApp {
 		exposeProtocol,
 		essential,
 		extraPorts,
+		ephemeralData,
 		...fields
 	} = declared;
 	const base = {
 		...fields,
 		healthTimeout: healthTimeout ?? appReadyTimeout(),
 		essential: essential ?? true,
+		ephemeralData: ephemeralData ?? false,
 	};
 	const output = readyWhen && { kind: "output" as const, pattern: readyWhen };
 

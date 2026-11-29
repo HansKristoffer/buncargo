@@ -50,7 +50,14 @@ readiness. Concurrent output is prefixed by `exec`'s `outputPrefix` without an o
 
 `seed-runs.ts` is every seed `spawn()` runs beside or after the apps (`createSeedRuns`): one at a
 time, each recorded on the run's entry (`RunEntry.seed`, through the claim's `recordSeed`), because
-with `beforeApps: false` every app read `ready` in `status` while the seed still filled them.
+with `beforeApps: false` every app read `ready` in `status` while the seed still filled them. In
+`buncargo dev` it also reruns the seed after a restart: `reseedingApps` (pure) is the
+`after-apps` seed's apps with `ephemeralData`, which the CLI computes once and hands to both
+`spawn()` (`reseedAfterRestart`) and its restart answers (`reseed`). An app's first readiness is
+the run's own seed's; readiness after it was ready once (`isReadyAgain`, from `onAppPhase`) queues
+a rerun, forced past `seed.check`, which reads services that kept their data. Restarts while a
+seed runs join one rerun after it, and a failed rerun is announced, never the run's end. A
+library `start()` passes no apps, so it never reruns the seed.
 
 ## One pipeline
 

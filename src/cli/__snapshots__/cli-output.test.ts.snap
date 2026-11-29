@@ -724,25 +724,26 @@ Arguments:
 Options:
   --root=<path>        Checkout whose run to act on (default: this one)
   --run=<session>      One run session from buncargo runs
-  --wait               Return once the app is ready (or failed), not when it began
+  --wait               Return once the app is ready (and a seed rerun after it ended), not when it began
   --timeout=<seconds>  With --wait: give up after this long; 0 waits forever (default: 120)
   --json               One JSON document on stdout
   --help, -h           Show this help message
 
 Exit codes:
-  0  the app's process was replaced, or the start of a left-out app began (with --wait: it is ready)
+  0  the app's process was replaced, or the start of a left-out app began (with --wait: it is ready, and a seed rerun after it succeeded)
   1  the replacement failed, the run did not answer or ended before its startup finished, several runs could start a left-out app, or bad arguments
   2  no run of this checkout started the app or can start it
   3  refused: the run takes no requests (a script's start()), the app is not its own, or a left-out app needs a service the run did not start, a lease another run holds or a terminal for its preflight
   4  --wait: the app failed or stopped instead of becoming ready, or the run ended first
-  5  --wait: the app was not ready within --timeout
+  5  --wait: the app (or its seed rerun) was not done within --timeout
+  6  --wait: the app is ready, but the seed rerun after it failed
 
 JSON output: RestartJson (--json)
 
 Examples:
-  bunx buncargo restart shopify            Start a stopped app of this checkout's run again
-  bunx buncargo restart mobile             Start an app the run left out (not in its --apps or profile)
-  bunx buncargo restart api --wait --json  Return once the new process is ready
+  bunx buncargo restart shopify                 Start a stopped app of this checkout's run again
+  bunx buncargo restart mobile                  Start an app the run left out (not in its --apps or profile)
+  bunx buncargo restart firebase --wait --json  Return once it is ready again, and its seed rerun has ended
 
 
 --- stderr
@@ -1443,7 +1444,8 @@ command that runs another passes its code on. Other codes, by command:
   restart          2  no run of this checkout started the app or can start it
   restart          3  refused: the run takes no requests (a script's start()), the app is not its own, or a left-out app needs a service the run did not start, a lease another run holds or a terminal for its preflight
   restart          4  --wait: the app failed or stopped instead of becoming ready, or the run ended first
-  restart          5  --wait: the app was not ready within --timeout
+  restart          5  --wait: the app (or its seed rerun) was not done within --timeout
+  restart          6  --wait: the app is ready, but the seed rerun after it failed
   send             2  no run of this checkout started the app
   send             3  the app cannot take keys (no terminal of its own, or not running)
   ports release    3  a run started there meanwhile kept a claim

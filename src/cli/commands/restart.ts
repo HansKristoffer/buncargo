@@ -5,6 +5,7 @@ import {
 	findRunsByRoot,
 	type RunAppEntry,
 	type RunEntry,
+	type RunSeedEntry,
 } from "../../core/run-registry";
 import { defineCommand } from "../command-spec";
 import { runsThatCanStart } from "../dev-late-start";
@@ -24,7 +25,7 @@ import {
 	waitDeadline,
 } from "./wait";
 
-/** One meaning each, as `stop` and `send` use them; 4 and 5 only with `--wait`. */
+/** One meaning each, as `stop` and `send` use them; 4 to 6 only with `--wait`. */
 export const RESTART_EXIT = {
 	ok: 0,
 	failed: 1,
@@ -32,6 +33,7 @@ export const RESTART_EXIT = {
 	refused: 3,
 	notReady: 4,
 	timedOut: 5,
+	seedFailed: 6,
 } as const;
 
 export interface RestartTimeouts {
@@ -65,9 +67,10 @@ export function restartExit(result: RestartResultJson): number {
 	const answered = OUTCOME_EXIT[result.outcome];
 	if (answered !== RESTART_EXIT.ok || !result.wait) return answered;
 
-	const { app } = result.wait;
-	if (app === "timed-out") return RESTART_EXIT.timedOut;
-	if (app !== "ready") return RESTART_EXIT.notReady;
+	const { app, seed } = result.wait;
+	if (app === "timed-out" || seed === "timed-out") return RESTART_EXIT.timedOut;
+	if (app !== "ready" || seed === "run-ended") return RESTART_EXIT.notReady;
+	if (seed === "failed") return RESTART_EXIT.seedFailed;
 	return RESTART_EXIT.ok;
 }
 
@@ -81,8 +84,9 @@ export function restartExit(result: RestartResultJson): number {
  * began, so `restart && wait --app` waits for the new one; or why not. Asked
  * while the run is still starting (its seed, a later wave), the run queues
  * it and the command waits for as long as the run lives. With `wait`
- * (seconds, 0 for ever) it returns once the app is ready, or not. A
- * library `start()` takes no requests: exit 3, with the request withdrawn. Stops at the first app
+ * (seconds, 0 for ever) it returns once the app is ready, or not, and the
+ * seed rerun after it (`ephemeralData`) has ended. A library `start()` takes
+ * no requests: exit 3, with the request withdrawn. Stops at the first app
  * that did not restart; `json` prints every answer so far as one
  * {@link RestartJson} instead of lines.
  */
@@ -112,6 +116,8 @@ export async function restartApps(
 		if (answered && asked.run && input.wait !== undefined) {
 			const wait = await waitForApp(asked.run, name, {
 				before: asked.before,
+				reseed: result.reseed,
+				requestedAt: asked.requestedAt,
 				deadline: waitDeadline(input.wait),
 				pollMs: timeouts.pollMs,
 			});
@@ -161,6 +167,21 @@ function printWait(
 		log.error(appLine);
 		log.hint(`Its output: buncargo logs ${name}`);
 	}
+
+	if (!wait.seed) return;
+	const seed = result.reseed ?? "the seed";
+	const seedLine = typedSwitch(wait.seed, {
+		succeeded: () => `The seed rerun (${seed}) finished.`,
+		failed: () => `The seed rerun (${seed}) failed.`,
+		"run-ended": () =>
+			`The run ended before the seed rerun (${seed}) finished.`,
+		"timed-out": () => `The seed rerun (${seed}) had not finished ${within}.`,
+	});
+	if (wait.seed === "succeeded") log.success(seedLine);
+	else {
+		log.error(seedLine);
+		log.hint("Its output: buncargo logs seed");
+	}
 }
 
 /** What one request came to, and what `--wait` needs to follow it. */
@@ -170,6 +191,7 @@ interface Asked {
 	run?: RunEntry;
 	/** The app's pid before the request: `--wait` reads only a newer process. */
 	before?: number;
+	requestedAt: string;
 }
 
 async function restartApp(
@@ -179,12 +201,16 @@ async function restartApp(
 	timeouts: RestartTimeouts,
 	say: (line: string) => void,
 ): Promise<Asked> {
+	const requestedAt = new Date().toISOString();
 	const result = (
 		outcome: RestartResultJson["outcome"],
 		message: string,
 		hints: string[] = [],
 	): RestartResultJson => ({ app: name, outcome, message, hints });
-	const alone = (answer: RestartResultJson): Asked => ({ result: answer });
+	const alone = (answer: RestartResultJson): Asked => ({
+		result: answer,
+		requestedAt,
+	});
 
 	const running = runs.find((entry) =>
 		entry.apps.some((app) => app.name === name && app.pid !== undefined),
@@ -281,7 +307,15 @@ async function restartApp(
 
 	const afterStartup = queued ? `, once ${waitedFor} was done` : "";
 	const answered: RestartResultJson = typedSwitch(reply, "status", {
-		began: () => result("restarted", `Restarted ${name}.`),
+		began: ({ reseed }) => {
+			const rerun = reseed
+				? ` The run reruns the seed (${reseed}) once it is ready: ${name} keeps its data only in memory.`
+				: "";
+			return {
+				...result("restarted", `Restarted ${name}.${rerun}`),
+				...(reseed ? { reseed } : {}),
+			};
+		},
 		started: ({ apps }) => {
 			const what =
 				apps.length === 0
@@ -319,6 +353,7 @@ async function restartApp(
 		result: queued ? { ...answered, queued } : answered,
 		run,
 		before,
+		requestedAt,
 	};
 }
 
@@ -334,20 +369,39 @@ async function readRun(run: RunEntry): Promise<RunEntry | undefined> {
 }
 
 /**
+ * Whether the seed rerun asked for at `since` has ended, from the run's
+ * `seed`: one that started before it is the run's earlier seed.
+ */
+export function seedRerunVerdict(
+	seed: RunSeedEntry | undefined,
+	since: string,
+): "pending" | "succeeded" | "failed" {
+	if (!seed || seed.startedAt < since || seed.status === "running") {
+		return "pending";
+	}
+	return seed.status === "failed" ? "failed" : "succeeded";
+}
+
+/**
  * `--wait`: the app's row, as `wait --app` reads it, until a process newer
- * than `before` is ready or down.
+ * than `before` is ready or down; then, when the run reruns the seed after
+ * it (`reseed`), that seed's end.
  */
 async function waitForApp(
 	run: RunEntry,
 	name: string,
 	options: {
 		before: number | undefined;
+		reseed: string | undefined;
+		requestedAt: string;
 		deadline: number;
 		pollMs: number;
 	},
 ): Promise<WaitResult> {
 	let ended = false;
 	let last: RunAppEntry | undefined;
+	const pause = (ms: number) => promiseTimeout(ms);
+
 	const verdict = await pollAppReadiness(
 		async () => {
 			const entry = await readRun(run);
@@ -365,7 +419,7 @@ async function waitForApp(
 		{
 			deadline: options.deadline,
 			interrupted: () => undefined,
-			pause: (ms) => promiseTimeout(ms),
+			pause,
 			pollMs: options.pollMs,
 		},
 	);
@@ -378,7 +432,17 @@ async function waitForApp(
 				"timed-out": () => "timed-out" as const,
 				interrupted: () => "timed-out" as const,
 			});
-	return { app };
+	if (app !== "ready" || !options.reseed) return { app };
+
+	for (;;) {
+		const entry = await readRun(run);
+		if (!entry) return { app, seed: "run-ended" };
+
+		const seed = seedRerunVerdict(entry.seed, options.requestedAt);
+		if (seed !== "pending") return { app, seed };
+		if (Date.now() >= options.deadline) return { app, seed: "timed-out" };
+		await pause(options.pollMs);
+	}
 }
 
 export const restartCommand = defineCommand({
@@ -399,7 +463,7 @@ export const restartCommand = defineCommand({
 			wait: {
 				kind: "boolean",
 				description:
-					"Return once the app is ready (or failed), not when it began",
+					"Return once the app is ready (and a seed rerun after it ended), not when it began",
 			},
 			timeout: {
 				kind: "string",
@@ -428,14 +492,15 @@ export const restartCommand = defineCommand({
 					"Start an app the run left out (not in its --apps or profile)",
 			},
 			{
-				command: "bunx buncargo restart api --wait --json",
-				description: "Return once the new process is ready",
+				command: "bunx buncargo restart firebase --wait --json",
+				description:
+					"Return once it is ready again, and its seed rerun has ended",
 			},
 		],
 	},
 	exits: {
 		[RESTART_EXIT.ok]:
-			"the app's process was replaced, or the start of a left-out app began (with --wait: it is ready)",
+			"the app's process was replaced, or the start of a left-out app began (with --wait: it is ready, and a seed rerun after it succeeded)",
 		[RESTART_EXIT.failed]:
 			"the replacement failed, the run did not answer or ended before its startup finished, several runs could start a left-out app, or bad arguments",
 		[RESTART_EXIT.notFound]:
@@ -444,7 +509,10 @@ export const restartCommand = defineCommand({
 			"refused: the run takes no requests (a script's start()), the app is not its own, or a left-out app needs a service the run did not start, a lease another run holds or a terminal for its preflight",
 		[RESTART_EXIT.notReady]:
 			"--wait: the app failed or stopped instead of becoming ready, or the run ended first",
-		[RESTART_EXIT.timedOut]: "--wait: the app was not ready within --timeout",
+		[RESTART_EXIT.timedOut]:
+			"--wait: the app (or its seed rerun) was not done within --timeout",
+		[RESTART_EXIT.seedFailed]:
+			"--wait: the app is ready, but the seed rerun after it failed",
 	},
 	json: "RestartJson (--json)",
 	run: ({ values, positionals }) => {

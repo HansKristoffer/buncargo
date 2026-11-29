@@ -117,6 +117,10 @@ const TOPICS: readonly Topic[] = [
   terminal): nothing was restarted. \`restart <app> --wait\` returns once the
   new process is ready instead (\`--timeout=<seconds>\`, default 120, 0 for
   ever): 4 when it failed or stopped instead, 5 when it was not ready in time.
+  Restarting an \`ephemeralData\` app in \`seed.afterApps\` (Firebase emulators
+  with \`persist: false\`) empties it, so the run reruns the seed once it is
+  ready (\`restart\` says so); \`--wait\` waits for that seed too, and exits 6
+  when the seed failed.
 - An app the running \`dev\` left out (not in its \`--apps\` or profile) is
   started in that run by \`bunx buncargo restart <app>\` (\`r\` on it in the
   TUI), with the \`requiredApps\` it has not started; then
@@ -135,8 +139,9 @@ const TOPICS: readonly Topic[] = [
   \`restart --json\` prints one document: per app its \`outcome\`
   (\`restarted\`, \`started\`, \`failed\`, \`not-found\`, \`refused\`), \`message\`
   and \`hints\`, for \`started\` the \`apps\` it starts, \`queued: true\` when it
-  waited for the run's startup, and with \`--wait\` a \`wait\` object: \`app\`
-  (\`ready\`, \`failed\`, \`stopped\`, \`run-ended\`, \`timed-out\`).
+  waited for the run's startup, \`reseed\` (the seed command) when the seed
+  reruns, and with \`--wait\` a \`wait\` object: \`app\` (\`ready\`, \`failed\`,
+  \`stopped\`, \`run-ended\`, \`timed-out\`) and \`seed\` for the rerun.
 - Stopping can take as long as an app's \`stopGraceMs\`: up to a minute for
   an app that saves data as it exits, such as the Firebase emulators. Let it
   finish; killing it loses that data.
@@ -236,8 +241,9 @@ const TOPICS: readonly Topic[] = [
   can still run while every app reads ready: \`status\` prints a \`seed:\` line
   (running for how long, or succeeded/failed and how long it took), and
   \`--json\` each run's \`seed\` (\`status\`: \`running\`, \`succeeded\`,
-  \`failed\`, \`not-needed\`; \`command\`, \`startedAt\`, \`durationMs\`). Test
-  against seeded data only once it is no longer \`running\`.
+  \`failed\`, \`not-needed\`; \`command\`, \`startedAt\`, \`durationMs\`, and
+  \`rerunAfter\` for a rerun after a restart). Test against seeded data only
+  once it is no longer \`running\`.
 - \`bunx buncargo env set KEY=VALUE\` overrides a variable for every run, exec,
   task, \`env\` and \`sql\` of this checkout (\`env unset KEY\` drops it). Use it
   for a mode the stack should keep (\`env set HUBSPOT_MODE=simulator\`) or when

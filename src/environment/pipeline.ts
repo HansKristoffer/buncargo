@@ -20,7 +20,7 @@ import type {
 import type { CapturedValue } from "../core/process/output-capture";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import { loadAppSecrets } from "../core/secrets/index";
-import { formatDone, formatWarn } from "../core/style";
+import { formatDone, formatStep, formatWarn } from "../core/style";
 import type {
 	DevServerPids,
 	ResolvedApp,
@@ -120,6 +120,11 @@ type SpawnOptions = Omit<
 	 * `r` on one, `buncargo restart`). Never asked before then.
 	 */
 	onLateStart?: (start: LateStart) => void;
+	/**
+	 * Apps whose restart reruns the seed once they are ready again
+	 * (`reseedingApps`). `buncargo dev` only: a library `start()` passes none.
+	 */
+	reseedAfterRestart?: readonly string[];
 };
 
 /**
@@ -264,6 +269,8 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 				})
 				.finally(() => onPhase?.("seed", elapsed()));
 		};
+		// Ends with the session: a rerun asked for after it never starts.
+		const session = new AbortController();
 		const seedRuns =
 			deps.seedCommand === undefined
 				? undefined
@@ -271,6 +278,13 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 						command: deps.seedCommand,
 						run: runSeedCommand,
 						record: (seed) => deps.claim.recordSeed(seed),
+						reseeding: new Set(options.reseedAfterRestart),
+						signal: anySignal(options.signal, session.signal),
+						announce: (text, level) => {
+							const raw = level ? formatWarn(text) : formatStep(text);
+							if (output) output.announce("seed", text, { raw, level });
+							else if (verbose) console.log(raw);
+						},
 					});
 		const runSeed = (signal: AbortSignal, force = false) =>
 			seedRuns ? seedRuns.run(signal, force) : runSeedCommand(signal, force);
@@ -458,6 +472,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					deferPublicUrlApps: options.deferPublicUrlApps ?? false,
 					onAppPhase: (name, life, previous) => {
 						if (life.pid !== undefined) deps.ownedServerPids[name] = life.pid;
+						seedRuns?.onAppPhase(name, life.phase, previous.phase);
 						deps.claim.appEvents.onAppPhase?.(name, life, previous);
 						return options.onAppPhase?.(name, life, previous);
 					},
@@ -547,6 +562,11 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 			// a handed-off library `start()` closes it in `env.stop()`.
 			if (startedProxy && options.waitForExit) {
 				await deps.setEgressProxy(undefined);
+			}
+			// A supervised session has ended: a seed rerun still running stops.
+			if (options.waitForExit) {
+				session.abort();
+				await seedRuns?.idle();
 			}
 		}
 

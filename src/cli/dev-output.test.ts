@@ -10,7 +10,7 @@ import { RunTui } from "./tui/run-tui";
 
 // An app's last screen reaches the feed only once `close()` has flushed it:
 // the TUI unsubscribed first and lost it, where stream mode printed it.
-const none: ReadonlySet<string> = new Set();
+const none = { leftOut: new Set<string>(), reseed: () => undefined };
 const notQueued = () => {
 	throw new Error("queued a request the run could act on");
 };
@@ -91,7 +91,7 @@ it("answers a restart request for an app the run left out by starting it", async
 		restart: async () => true,
 		stop: async () => false,
 	};
-	const leftOut = new Set(["mobile"]);
+	const leftOut = { leftOut: new Set(["mobile"]), reseed: () => undefined };
 
 	const replies: (() => Promise<StartReply>)[] = [
 		async () => ({ status: "started", apps: ["metro", "mobile"] }),
@@ -136,7 +136,7 @@ it("answers a restart request for an app the run left out by starting it", async
 it("queues a start asked for during startup until the run binds it", async () => {
 	const output = new RunOutput({ terminals: "pipe" });
 	output.controls = { restart: async () => true, stop: async () => false };
-	const run = new Set(["frontend"]);
+	const run = { leftOut: new Set(["frontend"]), reseed: () => undefined };
 	const queued = Promise.withResolvers<void>();
 
 	const reply = restartReply(output, "frontend", run, queued.resolve);
@@ -150,13 +150,33 @@ it("queues a start asked for during startup until the run binds it", async () =>
 it("answers a queued start once the run ends before binding it", async () => {
 	const output = new RunOutput({ terminals: "pipe" });
 	output.controls = { restart: async () => true, stop: async () => false };
-	const run = new Set(["frontend"]);
+	const run = { leftOut: new Set(["frontend"]), reseed: () => undefined };
 
 	const reply = restartReply(output, "frontend", run, () => {});
 	await output.close();
 	expect(await reply).toMatchObject({
 		status: "failed",
 		reason: expect.stringContaining("run ended before its startup finished"),
+	});
+});
+
+it("says the seed reruns after a restart of an app it reseeds", async () => {
+	const output = new RunOutput({ terminals: "pipe" });
+	output.state("firebase", { state: "ready" });
+	output.state("admin", { state: "ready" });
+	output.controls = { restart: async () => true, stop: async () => false };
+	const run = {
+		leftOut: new Set<string>(),
+		reseed: (app: string) => (app === "firebase" ? "pnpm -s seed" : undefined),
+	};
+
+	expect(await restartReply(output, "firebase", run, notQueued)).toEqual({
+		status: "began",
+		reseed: "pnpm -s seed",
+	});
+	// In `seed.afterApps` but keeping its data: nothing more to say.
+	expect(await restartReply(output, "admin", run, notQueued)).toEqual({
+		status: "began",
 	});
 });
 

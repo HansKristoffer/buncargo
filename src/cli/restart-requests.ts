@@ -203,9 +203,11 @@ export function withdrawRestartRequest(
  * replacement failed, or the app is not the run's to restart (reused from
  * another terminal, or the run is ending). For an app the run left out:
  * its start began (with the apps it requires), or the run refused it.
+ * `began` with `reseed`: the run reruns the seed, this command, once the
+ * app is ready again (`ephemeralData`).
  */
 export type RestartReply =
-	| { status: "began" }
+	| { status: "began"; reseed?: string }
 	| StartReply
 	| { status: "failed"; reason: string }
 	| { status: "not-ours"; reason: string };

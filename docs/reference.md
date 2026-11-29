@@ -857,6 +857,17 @@ or `succeeded` / `failed` and how long it took, with its command), and
 `status --json` has it as each run's `seed` (`status`: `running`, `succeeded`,
 `failed` or `not-needed`; `command`, `startedAt`, `durationMs` once it ended).
 
+An app in `seed.afterApps` that keeps its data only in memory (`ephemeralData:
+true`; the `firebase()` integration sets it with `persist: false`) comes back
+empty from a restart. `buncargo dev` then reruns the seed, forced past
+`seed.check` (which may read other services that kept their data), once the
+restarted app is ready again, integration `onAppReady` steps included. Its
+output goes to the `seed` pane and `seed.log` like the first run's; one seed
+runs at a time, and restarts asked for while one runs rerun it once after it.
+A failed rerun is reported and the run goes on. The entry's `seed` then names
+the apps it followed (`rerunAfter`). Its first start never reruns it, and
+neither does a library `start()`, `--no-seed`, or an app that keeps its data.
+
 `beforeMigrations` runs after early container readiness and job completion, before
 automatic Prisma migrations and ordered custom migrations. Hooks, generation
 checks and seed checks receive expanded `selectedApps` and `selectedServices`.
@@ -1411,23 +1422,29 @@ once that is done; the command keeps waiting for as long as the run lives and
 says it waited. `--wait` returns once the replaced (or started) process is
 ready, or failed, instead of when it began; `--timeout=<seconds>` bounds that
 wait (default 120, `0` waits for ever), as it does for `buncargo wait`.
+Restarting an `ephemeralData` app in `seed.afterApps` reruns the seed (see
+[`seed.afterApps`](#selection-aware-preparation)); `restart` names the seed
+command, and `--wait` waits for that seed too.
 `--json` prints one `RestartJson` document instead of lines: `exitCode`, and per
 app asked, up to the first that did not restart, its `outcome` (`restarted`,
 `started`, `failed`, `not-found` or `refused`), `message`, `hints`, for
 `started` the `apps` it starts, `queued: true` when it waited for the run's
-startup, and with `--wait` a `wait` object: `app` (`ready`, `failed`,
-`stopped`, `run-ended` or `timed-out`).
+startup, `reseed` (the seed command) when the seed reruns, and with `--wait`
+a `wait` object: `app` (`ready`, `failed`, `stopped`, `run-ended` or
+`timed-out`) and, when the seed reruns, `seed` (`succeeded`, `failed`,
+`run-ended` or `timed-out`).
 Exit codes are `0` the app's process was replaced or the left-out app's start
-began (with `--wait`: it is ready), `1` the replacement failed (the error says
-why), the run did not answer in time or ended before its startup finished, or
-several runs could start the app, `2` no run of the checkout started the app or
-has it in its config, and `3` refused, with nothing restarted: a script's
-`start()` takes no restart requests (restart the app from that script instead),
-the app runs in another terminal and was reused, or a left-out app needs a
-service the run did not start, a lease another run holds, or a preflight step
-that needs a terminal. With `--wait` only: `4` the app failed or stopped
-instead of becoming ready, or the run ended first, and `5` it was not ready
-within `--timeout`.
+began (with `--wait`: it is ready, and a seed rerun after it succeeded), `1`
+the replacement failed (the error says why), the run did not answer in time or
+ended before its startup finished, or several runs could start the app, `2` no
+run of the checkout started the app or has it in its config, and `3` refused,
+with nothing restarted: a script's `start()` takes no restart requests
+(restart the app from that script instead), the app runs in another terminal
+and was reused, or a left-out app needs a service the run did not start, a
+lease another run holds, or a preflight step that needs a terminal. With
+`--wait` only: `4` the app failed or stopped instead of becoming ready, or the
+run ended first, `5` it (or its seed rerun) was not done within `--timeout`,
+and `6` it is ready but the seed rerun after it failed.
 
 An app gets its `stopGraceMs` (5 seconds unless set) to exit after SIGTERM
 before it is killed. Stopping a whole run waits 5 seconds plus the longest
@@ -1902,6 +1919,7 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `interactive` | `boolean` | `false` | Own the TTY in stream mode. Only one app may set this; the TUI ignores it |
 | `essential` | `boolean` | `true` | `false`: the run keeps going when this app exits; `r` / `buncargo restart` starts it again |
 | `stopGraceMs` | `number` | `5000` | Time between SIGTERM and SIGKILL on stop, restart, takeover and `buncargo stop`. Raise it for a process that saves data as it exits |
+| `ephemeralData` | `boolean` | `false` | The app keeps its data only in memory (an emulator without persistence), so a restart empties it. In `seed.afterApps`, `buncargo dev` reruns the seed once a restart of it is ready |
 | `extraPorts` | `number[]` | `[]` | Base ports the app also listens on. Moved by the checkout's offset and claimed and checked with its block; no env vars or URLs. Servers only |
 | `actions` | `{ key, label, open }[]` | `[]` | Keys that open a captured URL from the TUI footer. Unique, and not `o e r l q j k` |
 | `needsPublicUrls` | `boolean` | `false` | Start after tunnels so env sees `*_PUBLIC_URL`. Ignored without `--expose` |
@@ -1969,7 +1987,7 @@ Set `seed.beforeApps: false` to overlap the seed and app startup. `afterServers`
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `requiredServices` | `readonly string[]` | any selected service (optional when `afterApps` is set) | All listed services must be selected; `[]` permits app-only preparation |
-| `afterApps` | `readonly string[]` | `undefined` | Apps that must report ready before `seed.check` and `seed.command` run (for example `["firebase"]`). A selection that leaves one out skips the seed with a log line; `dev --seed` refuses it |
+| `afterApps` | `readonly string[]` | `undefined` | Apps that must report ready before `seed.check` and `seed.command` run (for example `["firebase"]`). A selection that leaves one out skips the seed with a log line; `dev --seed` refuses it. A restart of one with `ephemeralData` reruns the seed |
 | `command` | `string` | required | Seeder command (`buncargo dev --seed` uses this) |
 | `cwd` | `string` | repo root | Working directory |
 | `check` | `(ctx) => Promise<boolean>` | always run | Return `true` to seed. `checkTable(table)` defaults its service to `prisma.service ?? "postgres"` |

@@ -482,6 +482,7 @@ export function firebase(
 				readyWhen: /All emulators ready/,
 				healthTimeout: READY_TIMEOUT_MS,
 				stopGraceMs: options.stopGraceMs ?? DEFAULT_STOP_GRACE_MS,
+				ephemeralData: options.persist === false,
 				captures: {
 					firebaseOom: {
 						pattern: /java\.lang\.OutOfMemoryError[^\r\n]*/,

@@ -179,7 +179,11 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   the checkout's `TMPDIR`. The next start removes a locator whose pid no longer runs; the JVMs'
   pids are the CLI's own and recorded nowhere, so nothing here can end them.
 - The data directory defaults to `.firebase-emulator-data` beside `firebase.json`, not under the
-  per-checkout `.buncargo/`, which is disposable state; nothing in buncargo removes it.
+  per-checkout `.buncargo/`, which is disposable state; nothing in buncargo removes it. With
+  `persist: false` there is none, so the added app sets `ephemeralData`: a restart of the suite
+  empties it, and a `buncargo dev` run with `firebase` in `seed.afterApps` reruns the seed once the
+  restarted suite is ready, after `onAppReady` (the Pub/Sub topics) like the first seed. The
+  integration only declares the fact; core decides the rerun (`environment/seed-runs.ts`).
 - `exportEnv(ctx)` shares `buildEmulatorEnv` with `env()`, publishing active emulator host vars,
   `FIREBASE_PROJECT_ID`/`GCLOUD_PROJECT`/`GOOGLE_CLOUD_PROJECT`, `unselectedEmulatorEnv`,
   `webConfigEnv`, and `publicEnvPrefix` copies to `runs.json` `exports` for cross-repo links, and

@@ -47,6 +47,8 @@ export async function openDevOutput(
 		allApps?: Readonly<Record<string, ResolvedApp>>;
 		profile?: string;
 		info?: (output: RunOutput) => readonly string[];
+		/** Apps whose restart reruns the seed (`reseedingApps`), and its command. */
+		reseed?: { apps: readonly string[]; command: string };
 	},
 ): Promise<{
 	output: RunOutput;
@@ -136,10 +138,21 @@ export async function openDevOutput(
 
 	// Left waiting until the spawner binds `controls`, rather than read and
 	// dropped by a run still starting.
+	const reseeding = new Set(options.reseed?.apps);
+	const reseedCommand = options.reseed?.command;
 	const stopRestarts = watchRestartRequests(
 		env.root,
 		env.sessionId,
-		(app, queued) => restartReply(output, app, pendingLeftOut, queued),
+		(app, queued) =>
+			restartReply(
+				output,
+				app,
+				{
+					leftOut: pendingLeftOut,
+					reseed: (name) => (reseeding.has(name) ? reseedCommand : undefined),
+				},
+				queued,
+			),
 		() => output.controls !== undefined,
 	);
 
@@ -182,9 +195,10 @@ export async function openDevOutput(
 
 /**
  * What came of `buncargo restart <app>`, for the command waiting on it. An
- * app the run left out (`leftOut`) is started instead; asked while the
+ * app the run left out (`run.leftOut`) is started instead; asked while the
  * run is still starting (its seed, a later wave), it waits for that, says
- * so through `queued`, and starts it then.
+ * so through `queued`, and starts it then. `run.reseed` is the seed command
+ * a restart of the app reruns, if any.
  */
 export async function restartReply(
 	output: Pick<
@@ -192,9 +206,13 @@ export async function restartReply(
 		"controls" | "states" | "startApp" | "whenStartAppBound"
 	>,
 	app: string,
-	leftOut: ReadonlySet<string>,
+	run: {
+		leftOut: ReadonlySet<string>;
+		reseed: (app: string) => string | undefined;
+	},
 	queued: () => void,
 ): Promise<RestartReply> {
+	const { leftOut } = run;
 	// Taken on and not up yet: asking again is not a restart of it.
 	if (leftOut.has(app) && output.states.get(app)?.state === "starting") {
 		return { status: "started", apps: [] };
@@ -225,8 +243,9 @@ export async function restartReply(
 	}
 
 	try {
+		const reseed = run.reseed(app);
 		return (await output.controls.restart(app))
-			? { status: "began" }
+			? { status: "began", ...(reseed ? { reseed } : {}) }
 			: {
 					status: "not-ours",
 					reason:
