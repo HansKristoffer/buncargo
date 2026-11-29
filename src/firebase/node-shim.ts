@@ -47,7 +47,7 @@ export function renderNodeShim(
 	return [
 		"#!/bin/sh",
 		NODE_SHIM_HEADER,
-		'if [ "${FUNCTIONS_CONTROL_API:-}" = "true" ]; then',
+		'if [ "$FUNCTIONS_CONTROL_API" = "true" ]; then',
 		...exports.map((line) => `\t${line}`),
 		"fi",
 		`exec ${shellQuote(realNode)} "$@"`,
