@@ -3,8 +3,8 @@ import type { ContainerRuntimeAdapter } from "../container-runtime";
 import type { SkippedLeaseApp } from "../core/app-leases";
 import {
 	allowedHostsOf,
+	createBlockedEgressReporter,
 	type EgressGuardProxy,
-	formatBlockedEgress,
 	guardsApp,
 	guardsTask,
 	startEgressGuardProxy,
@@ -315,10 +315,14 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					tasks.some((task) => guardsTask(guard, task)));
 			if (!needsEgressProxy || !guard) return;
 
+			const report = createBlockedEgressReporter();
 			startedProxy = await startEgressGuardProxy({
 				allow: guard.allow,
 				mode: guard.mode,
-				onBlocked: (event) => announceEgress(formatBlockedEgress(event)),
+				onBlocked: (event) => {
+					const line = report(event);
+					if (line !== undefined) announceEgress(line);
+				},
 			});
 			await deps.setEgressProxy(startedProxy);
 		};

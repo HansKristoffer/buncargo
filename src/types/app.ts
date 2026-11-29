@@ -51,6 +51,14 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 * process that saves data on its way out. Default: 5000.
 	 */
 	stopGraceMs?: number;
+	/**
+	 * Also stop what the app started in process groups of its own when it
+	 * stops or restarts: a CLI that runs its servers `detached`, which outlive
+	 * its group and keep their ports (the Firebase emulators' JVMs). Recorded
+	 * while it runs, and stopped once it is down. Leave it off for a tool
+	 * whose daemon is meant to outlive the app (Nx, Gradle). Default: false.
+	 */
+	stopDescendants?: boolean;
 	/** Service keys that must be running when this app starts */
 	requiredServices?: readonly string[];
 	/**

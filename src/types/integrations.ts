@@ -63,6 +63,11 @@ export interface IntegrationAppContext {
 	workspaceId: string;
 	/** Set when the active profile restricts the config to a subset of apps. */
 	activeApps?: ReadonlySet<string>;
+	/**
+	 * The variables that point this app at the run's egress proxy, when the
+	 * guard covers it and the proxy is up (see `HookContext.egressEnv`).
+	 */
+	egressEnv?: Readonly<Record<string, string>>;
 }
 
 /** One app that just passed readiness, handed to {@link BuncargoIntegration.onAppReady}. */

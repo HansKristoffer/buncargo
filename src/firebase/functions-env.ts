@@ -86,6 +86,12 @@ export interface RenderFunctionsEnvOptions {
 	exclude?: readonly string[];
 	/** Strip `GOOGLE_APPLICATION_CREDENTIALS` so functions stay on local emulators. */
 	isolateCredentials?: boolean;
+	/**
+	 * The egress guard's variables for the `firebase` app, written last, over
+	 * `exclude` and any value of the same key: the guard's word is final. Only
+	 * the uppercase ones; firebase-tools refuses a `.env` with any other key.
+	 */
+	egressEnv?: Readonly<Record<string, string>>;
 }
 
 export interface RenderedFunctionsEnv {
@@ -108,9 +114,12 @@ export function renderFunctionsEnvFile(
 	const lines: string[] = [BUNCARGO_FUNCTIONS_ENV_HEADER];
 
 	const keys = Object.keys(values).sort((a, b) => a.localeCompare(b));
+	const guarded = new Set(
+		Object.keys(functionsEgressEnv(options.egressEnv ?? {})),
+	);
 	for (const key of keys) {
 		const raw = values[key];
-		if (raw === undefined) continue;
+		if (raw === undefined || guarded.has(key)) continue;
 		const excluded = exclude.some((pattern) =>
 			matchesSecretPattern(key, pattern),
 		);
@@ -126,11 +135,32 @@ export function renderFunctionsEnvFile(
 		writtenKeys.push(key);
 	}
 
+	const guardEnv = functionsEgressEnv(options.egressEnv ?? {});
+	const guardKeys = Object.keys(guardEnv).sort((a, b) => a.localeCompare(b));
+	if (guardKeys.length > 0) {
+		lines.push(
+			"# The run's egress guard, for the process that lists the functions",
+		);
+	}
+	for (const key of guardKeys) {
+		lines.push(serializeFunctionsEnvEntry(key, guardEnv[key] ?? ""));
+		writtenKeys.push(key);
+	}
+
 	return {
 		content: `${lines.join("\n")}\n`,
 		writtenKeys,
 		skippedKeys,
 	};
+}
+
+/** The egress variables a functions `.env` can hold: `HTTP_PROXY`, `NO_PROXY`, … */
+export function functionsEgressEnv(
+	egressEnv: Readonly<Record<string, string>>,
+): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(egressEnv).filter(([key]) => isValidFunctionsEnvKey(key)),
+	);
 }
 
 /** Extract `functions.source` from `firebase.json` (object or array), else `"functions"`. */
@@ -161,6 +191,11 @@ export function resolveFunctionsSourceDir(
 
 export interface FunctionsEnvHandle {
 	readonly path: string;
+	/**
+	 * Write `content` again, keeping the backup: after a functions build
+	 * emptied the folder, or when the egress proxy moved.
+	 */
+	rewrite(content: string): void;
 	restore(): void;
 }
 
@@ -253,6 +288,9 @@ export function writeFunctionsEnvFile(
 	let restored = false;
 	return {
 		path: targetPath,
+		rewrite: (next) => {
+			if (!restored) writeAtomicFile(targetPath, next, 0o600);
+		},
 		restore: () => {
 			if (restored) return;
 			restored = true;

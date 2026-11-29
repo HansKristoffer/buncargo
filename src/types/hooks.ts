@@ -93,6 +93,18 @@ export interface HookContext<
 	activeApps?: ReadonlySet<string>;
 	/** Resolved config-level Infisical secrets (after active profile overrides). */
 	secrets?: SecretsScopeInput | false;
+	/**
+	 * The run's egress proxy (`http://127.0.0.1:<port>`), while it is up.
+	 * Chosen per run, so a file that has to point at it is written from here.
+	 */
+	readonly egressProxyUrl?: string;
+	/**
+	 * The variables that point `app` at the run's egress proxy (`HTTP_PROXY`,
+	 * `HTTPS_PROXY`, `NO_PROXY`, `NODE_USE_ENV_PROXY`, …), as its process gets
+	 * them, or `undefined` when the guard does not cover `app` or no proxy is
+	 * up. Buncargo always sets it; it is optional only for direct callers.
+	 */
+	egressEnv?(app: string): Record<string, string> | undefined;
 }
 
 /** A value an app printed that matched one of its `captures`. */

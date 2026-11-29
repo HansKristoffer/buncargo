@@ -134,7 +134,10 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   its Unix socket there, and a worktree's path pushes it past the 103-byte limit on macOS.
 - When `javaHeap` is set (`"auto"` = `clamp(floor(totalmem / 2 GiB), 1, 8)` or an explicit size
   such as `"6g"`), `appEnv` injects `-Xmx<size>` into `JAVA_TOOL_OPTIONS` while preserving existing
-  flags and skipping if `-Xmx` is already set. When `process.env.JAVA_HOME` points to a missing
+  flags and skipping if `-Xmx` is already set. The JVM echoes the variable (`Picked up
+  JAVA_TOOL_OPTIONS: …`) on stderr, which the Firebase CLI relays as `Unexpected rules runtime
+  error`; the docs name it rather than buncargo filtering it, since the TUI's panes are terminals,
+  not lines. When `process.env.JAVA_HOME` points to a missing
   `bin/java` executable, `appEnv` clears `JAVA_HOME=""` for the `firebase` app so a stale shell
   path never breaks emulator startup. A built-in `firebaseOom` capture detects JVM
   `OutOfMemoryError` output and logs an actionable warning pointing at `javaHeap`.
@@ -142,7 +145,9 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   `GOOGLE_APPLICATION_CREDENTIALS=""` and points `CLOUDSDK_CONFIG` at an empty `gcloud` directory
   under the checkout's emulator temp dir (created in `hooks.beforeServers`) across the `firebase`
   app, sibling apps, and `exportEnv` so developer `gcloud`/ADC sessions cannot leak into local
-  demo emulators. All emulator env vars, credential isolation and setup checks are automatically
+  demo emulators. It also sets `METADATA_SERVER_DETECTION=none` (what firebase-tools gives its own
+  workers): with no credentials to find, Google's auth library would only probe the GCE metadata
+  server, which the egress guard blocks and logs on every start. All emulator env vars, credential isolation and setup checks are automatically
   skipped when the active profile omits `"firebase"` from `activeApps`.
 - `pubsubTopics`: created idempotently in parallel (bounded concurrency) against the Pub/Sub emulator
   (`src/firebase/pubsub.ts`) in `onAppReady` as soon as `firebase` reports ready, before downstream
@@ -153,6 +158,27 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   `functions/.env`, and declared via `secretScopes` so `secrets check` / `prefetch-secrets` include
   them) and explicit `values`, stripping Firebase reserved keys and credentials, and backing
   up/restoring any pre-existing `.env` on `hooks.afterServersStop`.
+- The Functions emulator lists the functions by loading them in a process of its own
+  (`serveAdmin`, through `firebase-functions`' `#!/usr/bin/env node`), whose environment it builds:
+  the functions' `.env` in 15.x (13.x passes not even that; a bundle that calls `dotenv` reads it
+  from its cwd), its own variables, and `HOME`, `PATH` and `NODE_ENV`. The workers inherit the
+  emulator's environment, the guard's variables included; discovery did not, so whatever the
+  functions did on import went out unguarded. Two things close it when the guard covers
+  `firebase`. `functionsEnv` writes the uppercase proxy variables (`ctx.egressEnv("firebase")`,
+  `functionsEgressEnv`) last into the `.env`, over the config's own: firebase-tools refuses a
+  `.env` with a lowercase key, so `grpc_proxy` cannot go there. And `appEnv` writes a `node` shim
+  into the suite's temp dir (`node-shim.ts`) and puts it first on the app's `PATH`, which
+  discovery keeps: it exports every guard variable and execs the `node` that was first on `PATH`,
+  so `NODE_USE_ENV_PROXY` takes effect at Node's start. `appEnv` runs on every spawn, so a respawn
+  that finds the proxy moved rewrites both (`WrittenFunctionsEnv.egressEnv`).
+- `functionsBuild` runs in `beforeServers` before the `.env` is written: a build that empties its
+  output folder (`nx build`) would take it. A failure throws with the build's last 20 lines.
+  `watch` is armed in `onAppReady` with the emulator process's signal, so a restart re-arms it and
+  a stop ends it; builds run one at a time through the `beforeServers` context's `exec`, a change
+  during one queues one more, and each is followed by `rewriteFunctionsEnv`.
+- `doctor` warns when the Node on `PATH` is not the major `functions.runtime` (or the functions'
+  `engines.node`) asks for: the CLI runs them on its own Node (`process.execPath`) and only warns
+  in its output.
 - `checks.ts` respects a valid `JAVA_HOME`, reads the JDK `release` file before spawning `java
   -version` asynchronously (handling legacy `1.8.x` -> `8` and modern `17.x`/`21.x`), and validates
   against the installed `firebase-tools` major version (read from `package.json` before spawning
@@ -175,9 +201,12 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   100 ms later skips the export. The CLI is run directly, not through `npx`/`bunx`, which forward
   the signal again, and the app has a long `stopGraceMs` for the single SIGTERM.
 - The JVM emulators are spawned `detached`, in their own process groups. A clean stop ends them; a
-  SIGKILL after the grace runs out leaves them holding their ports, and leaves the hub's locator in
-  the checkout's `TMPDIR`. The next start removes a locator whose pid no longer runs; the JVMs'
-  pids are the CLI's own and recorded nowhere, so nothing here can end them.
+  SIGKILL after the grace runs out left them holding their ports, and leaves the hub's locator in
+  the checkout's `TMPDIR`. So the app sets `stopDescendants`: its processes are recorded while it
+  stops (`core/process/descendants.ts`) and whatever is left of them once it is down is stopped
+  too. A JVM from a run that died with its CLI (a SIGKILLed `dev`) is the init process's by then,
+  so a start also clears a process of this checkout holding one of the app's `extraPorts`, as it
+  does one on the port itself. The next start removes a locator whose pid no longer runs.
 - The data directory defaults to `.firebase-emulator-data` beside `firebase.json`, not under the
   per-checkout `.buncargo/`, which is disposable state; nothing in buncargo removes it.
 - `exportEnv(ctx)` shares `buildEmulatorEnv` with `env()`, publishing active emulator host vars,

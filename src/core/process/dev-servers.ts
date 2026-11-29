@@ -5,6 +5,7 @@ import type { ResolvedApp, TaskConfig } from "../../types";
 import { abortableSleep, abortError } from "../deadline";
 import { readEnvOverrides, warnShadowedSecrets } from "../env-overrides";
 import { waitForDevServers } from "../network";
+import { allocatedExtraPorts } from "../port-allocation";
 import { loadAppSecrets, missingRequiredSecrets } from "../secrets/index";
 import {
 	formatPidLine,
@@ -230,13 +231,66 @@ async function prepareAppPort(
 	projectName: string,
 	verbose: boolean,
 	ports: PortOwnerSnapshot,
-	runtime?: ContainerRuntimeAdapter,
-	skipContainers?: boolean,
+	runtime: ContainerRuntimeAdapter | undefined,
+	skipContainers: boolean | undefined,
+	extraPorts: readonly number[],
 ): Promise<"reuse" | "start"> {
 	if (port === undefined) {
 		return "start";
 	}
 
+	const decision = await preparePort(
+		name,
+		port,
+		graceMs,
+		root,
+		projectName,
+		verbose,
+		ports,
+		runtime,
+		skipContainers,
+	);
+	if (decision === "reuse") return "reuse";
+
+	// What the app listens on besides its port: a process of this checkout
+	// still holding one (an emulator its last CLI left running) goes like a
+	// leftover on the port itself, and anything else stops the start with
+	// its name rather than the app's own "port taken". Read fresh: the wave's
+	// snapshot was taken for the apps' own ports. Free ports bind-probe
+	// clean, so this costs no `lsof` when nothing was left.
+	if (extraPorts.length === 0) return "start";
+	const extraOwners = await createPortOwnerSnapshotAsync({
+		runtime,
+		skipContainers,
+		ports: [...extraPorts],
+	});
+	for (const extra of extraPorts) {
+		await preparePort(
+			name,
+			extra,
+			graceMs,
+			root,
+			projectName,
+			verbose,
+			extraOwners,
+			runtime,
+			skipContainers,
+		);
+	}
+	return "start";
+}
+
+async function preparePort(
+	name: string,
+	port: number,
+	graceMs: number | undefined,
+	root: string,
+	projectName: string,
+	verbose: boolean,
+	ports: PortOwnerSnapshot,
+	runtime?: ContainerRuntimeAdapter,
+	skipContainers?: boolean,
+): Promise<"reuse" | "start"> {
 	const owner = ports.owner(port);
 	const action = classifyPortOccupant(owner, {
 		root,
@@ -514,6 +568,7 @@ export async function startDevServers(
 		attached: name === attachedName,
 		port: config.port === undefined ? undefined : ports[name],
 		graceMs: config.stopGraceMs,
+		stopDescendants: config.stopDescendants,
 		startAfter: config.startAfter,
 	});
 
@@ -606,6 +661,12 @@ export async function startDevServers(
 			void screen.flush().then(show);
 		else show();
 	}
+
+	/** `name`'s `extraPorts` as this run holds them. */
+	const extraPortsOf = (name: string): number[] => {
+		const config = startable[name];
+		return config ? allocatedExtraPorts({ [name]: config }, ports) : [];
+	};
 
 	const firstSpawns = new Map<string, Promise<boolean>>();
 	// A replaced app is ready again the way it was the first time: checked
@@ -712,6 +773,7 @@ export async function startDevServers(
 				portOwners,
 				options.runtime,
 				options.skipContainers,
+				extraPortsOf(name),
 			);
 			supervisor.signal.throwIfAborted();
 

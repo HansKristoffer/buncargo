@@ -167,6 +167,17 @@ timeout too. `runs.json` records the grace, so `buncargo stop <app>` waits as lo
 whole run waits 5 s plus the longest one before killing the `dev` process, which is still stopping
 its apps.
 
+Signals reach the app's process group. A CLI that spawns its servers `detached` (the Firebase
+emulators' JVMs) puts them in groups of their own, which outlive it on their ports, and once their
+parent is gone nothing links them to the app. An app with `stopDescendants` is stopped through
+`terminateOwnedProcess(…, { descendants: true })`: `Descendants` records its process tree (pid and
+birth identity) before the first signal and again every 250 ms while it stops, and once the group
+is down sends what still runs as itself SIGTERM, then SIGKILL after 2 s. A pid whose identity
+changed is never signalled. It is opt-in because a build tool's daemon (Nx, Gradle) is meant to
+outlive the app. What a run that died outright left behind is cleared at the next start instead:
+`prepareAppPort` treats a process of this checkout on one of the app's `extraPorts` like one on its
+port, with a fresh snapshot of those ports, since the wave's covers only the apps' own.
+
 ## Watching files and ready-by-output
 
 `app-watch.ts` is the `watch` config: one recursive `fs.watch` (FSEvents) per path, debounced,

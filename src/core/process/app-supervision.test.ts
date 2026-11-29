@@ -198,8 +198,8 @@ it("spawns the replacement only once what onRestart returned has settled", async
 		// Released on the task after the retire ends. A spawn that does not
 		// wait for it follows the retire within the same task, before it.
 		const retire = session.retire.bind(session);
-		session.retire = async (app) => {
-			await retire(app);
+		session.retire = async (app, name) => {
+			await retire(app, name);
 			setTimeout(release, 0);
 		};
 		await session.restart("web");

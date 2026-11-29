@@ -1,9 +1,11 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir, totalmem } from "node:os";
-import { dirname, join, normalize, resolve } from "node:path";
+import { delimiter, dirname, join, normalize, resolve } from "node:path";
 import { isRecord, safeJsonParse } from "hanzio";
+import { childProcessEnv } from "../core/child-env";
 import { publicEnvCopies } from "../core/integration-cli";
 import { findMonorepoRoot } from "../core/ports";
+import { watchApp } from "../core/process/app-watch";
 import { isProcessAlive } from "../core/process/lifecycle";
 import {
 	fillScopeProjectId,
@@ -16,12 +18,14 @@ import {
 } from "../core/secrets/scope";
 import { shellQuote } from "../core/shell-quote";
 import { projectStateFilePath } from "../core/state-paths";
-import { formatWarn } from "../core/style";
+import { formatDone, formatWarn } from "../core/style";
+import { lookupOnPath } from "../core/tool-binary";
 import { workspaceId } from "../core/workspace-identity";
 import type {
 	AppConfig,
 	BuncargoIntegration,
 	EnvValues,
+	ExecOptions,
 	HookContext,
 	IntegrationConfig,
 	SecretsScopeInput,
@@ -44,6 +48,7 @@ import {
 } from "./emulators";
 import {
 	type FunctionsEnvHandle,
+	functionsEgressEnv,
 	renderFunctionsEnvFile,
 	resolveFunctionsSourceDir,
 	writeFunctionsEnvFile,
@@ -54,6 +59,7 @@ import {
 	mergeJavaToolOptions,
 	resolveJavaHeap,
 } from "./jvm";
+import { nodeShimDir, renderNodeShim, writeNodeShim } from "./node-shim";
 import {
 	FIREBASE_CONFIG_FILE,
 	FIREBASE_GENERATED_CONFIG_FILE,
@@ -140,6 +146,43 @@ export interface FirebaseFunctionsEnvOptions {
 	keepOnExit?: boolean;
 }
 
+/** A command, as a shell line or an argv. */
+type Command = string | readonly string[];
+
+/** How the Cloud Functions bundle the emulator loads gets built. */
+export interface FirebaseFunctionsBuildOptions {
+	/**
+	 * Builds `functions.source` (`"pnpm exec nx build functions"`). Run from
+	 * `cwd` with the run's shared env before the Functions emulator starts,
+	 * and before `functionsEnv` writes the `.env`, since a build that empties
+	 * its output folder would take the `.env` with it. A failure stops the
+	 * run.
+	 */
+	command: Command;
+	/** Directory to run it in, relative to the checkout root. Default: the root. */
+	cwd?: string;
+	/** Extra variables for the build (`{ NX_DAEMON: "false" }`). */
+	env?: Readonly<Record<string, string>>;
+	/**
+	 * Build again when these change, while the emulator runs (it reloads the
+	 * bundle itself). The `.env` is written again after each build.
+	 */
+	watch?: {
+		/** Paths relative to `cwd`, watched recursively. */
+		paths: readonly string[];
+		/** Globs relative to `cwd` that never trigger a build. */
+		ignore?: readonly string[];
+		/** Quiet time before a build starts. Default: 50 */
+		debounceMs?: number;
+		/**
+		 * The rebuild, when it differs from the first build: one that keeps
+		 * its output folder (`--deleteOutputPath=false`) never leaves the
+		 * emulator without its bundle. Default: `command`.
+		 */
+		command?: Command;
+	};
+}
+
 export interface FirebaseIntegrationOptions {
 	/** The directory holding `firebase.json`, relative to the monorepo root. Default: the root */
 	workdir?: string;
@@ -214,9 +257,17 @@ export interface FirebaseIntegrationOptions {
 	pubsubTopics?: readonly string[];
 	/**
 	 * Render a filtered, `0o600`-mode `.env` file for the Cloud Functions
-	 * emulator before servers start (and restore/remove it on exit).
+	 * emulator before servers start (and restore/remove it on exit). When the
+	 * egress guard covers the `firebase` app, the run's `HTTP_PROXY`,
+	 * `HTTPS_PROXY`, `NO_PROXY` and `NODE_USE_ENV_PROXY` are written into it
+	 * too, kept right if the proxy moves.
 	 */
 	functionsEnv?: FirebaseFunctionsEnvOptions;
+	/**
+	 * Build the functions before the Functions emulator starts, and again on
+	 * change. Only when the run starts the `functions` emulator.
+	 */
+	functionsBuild?: FirebaseFunctionsBuildOptions;
 }
 
 /**
@@ -276,6 +327,51 @@ function removeStaleHubLocators(dir: string): void {
 	}
 }
 
+/** A Functions `.env` this run wrote, and what it was rendered from. */
+interface WrittenFunctionsEnv {
+	readonly handle: FunctionsEnvHandle;
+	readonly values: EnvValues;
+	/** The egress variables in the file now, compared when the app respawns. */
+	egressEnv: Readonly<Record<string, string>>;
+}
+
+/** Same keys and values. */
+function sameEnv(
+	a: Readonly<Record<string, string>>,
+	b: Readonly<Record<string, string>>,
+): boolean {
+	const keys = Object.keys(a);
+	return (
+		keys.length === Object.keys(b).length &&
+		keys.every((key) => a[key] === b[key])
+	);
+}
+
+/** How a command reads in a message. */
+function commandLabel(command: Command): string {
+	return typeof command === "string" ? command : command.join(" ");
+}
+
+/**
+ * The `PATH` that puts the egress guard's `node` shim first (see
+ * `node-shim.ts`), or `undefined` where there is no `sh` or no `node`.
+ */
+function guardNodeShim(
+	tmpDir: string,
+	egressEnv: Readonly<Record<string, string>>,
+): string | undefined {
+	if (process.platform === "win32") return undefined;
+	const base = childProcessEnv();
+	const realNode = lookupOnPath("node", base);
+	if (!realNode) return undefined;
+
+	const dir = writeNodeShim(
+		nodeShimDir(tmpDir),
+		renderNodeShim(realNode, egressEnv),
+	);
+	return [dir, base.PATH].filter(Boolean).join(delimiter);
+}
+
 interface FirebaseRootState {
 	readonly project: FirebaseProject;
 	readonly selected: FirebaseEmulator[];
@@ -304,7 +400,16 @@ export function firebase(
 	// Keyed by checkout root so sharing one `firebase()` instance across
 	// `withProfile()`, `withSuffix()`, or multiple checkouts never clobbers state.
 	const stateByRoot = new Map<string, FirebaseRootState>();
-	const activeFunctionsEnvByPath = new Map<string, FunctionsEnvHandle>();
+	const activeFunctionsEnvByPath = new Map<string, WrittenFunctionsEnv>();
+	// What runs a functions build after startup (`functionsBuild.watch`): the
+	// `beforeServers` context of the checkout's run.
+	const buildExecByRoot = new Map<
+		string,
+		HookContext<
+			Record<string, ServiceConfig>,
+			Record<string, AppConfig>
+		>["exec"]
+	>();
 	let lastRoot: string | undefined;
 
 	const projectOf = (root: string): FirebaseProject => {
@@ -400,18 +505,136 @@ export function firebase(
 		if (root) {
 			const targetPath = functionsEnvAbsPath(root);
 			if (targetPath) {
-				const handle = activeFunctionsEnvByPath.get(targetPath);
-				if (handle) {
+				const written = activeFunctionsEnvByPath.get(targetPath);
+				if (written) {
 					activeFunctionsEnvByPath.delete(targetPath);
-					handle.restore();
+					written.handle.restore();
 				}
 				return;
 			}
 		}
-		for (const [path, handle] of activeFunctionsEnvByPath) {
+		for (const [path, written] of activeFunctionsEnvByPath) {
 			activeFunctionsEnvByPath.delete(path);
-			handle.restore();
+			written.handle.restore();
 		}
+	};
+
+	const renderFunctionsEnv = (
+		root: string,
+		values: EnvValues,
+		egressEnv: Readonly<Record<string, string>>,
+	) =>
+		renderFunctionsEnvFile(values, {
+			exclude: options.functionsEnv?.exclude,
+			isolateCredentials: shouldIsolateCredentials(root),
+			egressEnv,
+		}).content;
+
+	/**
+	 * Write the checkout's Functions `.env` again from what it was rendered
+	 * from: after a build emptied the folder, or with the proxy's new address.
+	 */
+	const rewriteFunctionsEnv = (
+		root: string,
+		egressEnv?: Readonly<Record<string, string>>,
+	) => {
+		const targetPath = functionsEnvAbsPath(root);
+		const written = targetPath
+			? activeFunctionsEnvByPath.get(targetPath)
+			: undefined;
+		if (!written) return;
+
+		if (egressEnv) written.egressEnv = functionsEgressEnv(egressEnv);
+		written.handle.rewrite(
+			renderFunctionsEnv(root, written.values, written.egressEnv),
+		);
+	};
+
+	const functionsSelected = (root: string) =>
+		(
+			stateOf(root)?.selected ??
+			selectEmulators(projectOf(root).raw, options.emulators)
+		).includes("functions");
+
+	/** Run the functions build, throwing with its output when it fails. */
+	const buildFunctions = async (
+		exec: HookContext<
+			Record<string, ServiceConfig>,
+			Record<string, AppConfig>
+		>["exec"],
+		command: Command,
+		signal: AbortSignal | undefined,
+	) => {
+		const build = options.functionsBuild;
+		if (!build) return;
+		const execOptions: ExecOptions = {
+			cwd: build.cwd,
+			env: { ...build.env },
+			throwOnError: false,
+			...(signal ? { signal } : {}),
+		};
+		const result = await exec(command, execOptions);
+		if (result.exitCode === 0) return;
+
+		const output = `${result.stdout}\n${result.stderr}`.trim();
+		const tail = output.split("\n").slice(-20).join("\n");
+		const failed = `The functions build (\`${commandLabel(command)}\`) exited with ${result.exitCode}. Fix the build, or run it yourself to see all of its output.`;
+		throw new Error(tail ? `${failed}\n${tail}` : failed);
+	};
+
+	/**
+	 * `functionsBuild.watch`: rebuild on change for as long as this emulator
+	 * process runs (`signal`), one build at a time, a change during a build
+	 * queueing one more. Each build is followed by the `.env`.
+	 */
+	const watchFunctions = (root: string, signal: AbortSignal | undefined) => {
+		const build = options.functionsBuild;
+		const exec = buildExecByRoot.get(root);
+		if (!build?.watch || !exec || !signal) return;
+
+		const watch = build.watch;
+		const command = watch.command ?? build.command;
+		let running: Promise<void> | undefined;
+		let again = false;
+
+		const rebuild = async (reason: string): Promise<void> => {
+			if (running) {
+				again = true;
+				return;
+			}
+			running = (async () => {
+				try {
+					await buildFunctions(exec, command, signal);
+					rewriteFunctionsEnv(root);
+					console.log(formatDone(`Rebuilt the functions (${reason})`));
+				} catch (error) {
+					if (signal.aborted) return;
+					const message =
+						error instanceof Error ? error.message : String(error);
+					console.warn(formatWarn(message));
+				}
+			})();
+			await running;
+			running = undefined;
+			if (again && !signal.aborted) {
+				again = false;
+				await rebuild("changed during the last build");
+			}
+		};
+
+		watchApp({
+			name: FIREBASE_APP,
+			dir: resolve(root, build.cwd ?? "."),
+			config: {
+				paths: watch.paths,
+				...(watch.ignore ? { ignore: watch.ignore } : {}),
+				...(watch.debounceMs !== undefined
+					? { debounceMs: watch.debounceMs }
+					: {}),
+			},
+			signal,
+			onChange: (reason) => void rebuild(reason),
+		});
 	};
 
 	const defaultsForFunctionsSecrets = (
@@ -482,6 +705,8 @@ export function firebase(
 				readyWhen: /All emulators ready/,
 				healthTimeout: READY_TIMEOUT_MS,
 				stopGraceMs: options.stopGraceMs ?? DEFAULT_STOP_GRACE_MS,
+				// Its JVMs run detached; one the CLI leaves keeps its port.
+				stopDescendants: true,
 				captures: {
 					firebaseOom: {
 						pattern: /java\.lang\.OutOfMemoryError[^\r\n]*/,
@@ -543,12 +768,18 @@ export function firebase(
 			const tmpDir = tmpDirOf(app.root);
 			const isolate = shouldIsolateCredentials(app.root);
 
+			// No credentials to find: Google's auth library would only probe
+			// the GCE metadata server, which the egress guard blocks and logs.
+			const isolation: Record<string, string> = isolate
+				? {
+						GOOGLE_APPLICATION_CREDENTIALS: "",
+						CLOUDSDK_CONFIG: emulatorCloudSdkDir(tmpDir),
+						METADATA_SERVER_DETECTION: "none",
+					}
+				: {};
+
 			if (app.name !== FIREBASE_APP) {
-				if (!isolate) return undefined;
-				return {
-					GOOGLE_APPLICATION_CREDENTIALS: "",
-					CLOUDSDK_CONFIG: emulatorCloudSdkDir(tmpDir),
-				};
+				return isolate ? isolation : undefined;
 			}
 
 			const env: Record<string, string> = {
@@ -567,9 +798,20 @@ export function firebase(
 				env.JAVA_HOME = "";
 			}
 
-			if (isolate) {
-				env.GOOGLE_APPLICATION_CREDENTIALS = "";
-				env.CLOUDSDK_CONFIG = emulatorCloudSdkDir(tmpDir);
+			Object.assign(env, isolation);
+
+			// Built on every spawn: the place a respawn finds the proxy moved.
+			if (app.egressEnv) {
+				const shimPath = guardNodeShim(tmpDir, app.egressEnv);
+				if (shimPath) env.PATH = shimPath;
+				const egress = functionsEgressEnv(app.egressEnv);
+				const targetPath = functionsEnvAbsPath(app.root);
+				const written = targetPath
+					? activeFunctionsEnvByPath.get(targetPath)
+					: undefined;
+				if (written && !sameEnv(written.egressEnv, egress)) {
+					rewriteFunctionsEnv(app.root, app.egressEnv);
+				}
 			}
 
 			return env;
@@ -605,6 +847,7 @@ export function firebase(
 
 		onAppReady: async (app) => {
 			if (app.name !== FIREBASE_APP) return;
+			if (functionsSelected(app.root)) watchFunctions(app.root, app.signal);
 			const state = stateOf(app.root);
 			if (
 				!options.pubsubTopics?.length ||
@@ -642,12 +885,20 @@ export function firebase(
 				}
 				removeStaleHubLocators(dir);
 
+				if (!functionsSelected(ctx.root)) return;
+
+				// First: a build that empties its output folder takes the `.env`.
+				if (options.functionsBuild) {
+					buildExecByRoot.set(ctx.root, ctx.exec);
+					await buildFunctions(
+						ctx.exec,
+						options.functionsBuild.command,
+						ctx.signal,
+					);
+				}
+
 				const fnEnv = options.functionsEnv;
-				const state = stateOf(ctx.root);
-				const selected =
-					state?.selected ??
-					selectEmulators(projectOf(ctx.root).raw, options.emulators);
-				if (!fnEnv || !selected.includes("functions")) return;
+				if (!fnEnv) return;
 
 				const targetPath = functionsEnvAbsPath(ctx.root);
 				if (!targetPath) return;
@@ -719,18 +970,24 @@ export function firebase(
 					}
 				}
 
-				const rendered = renderFunctionsEnvFile(mergedValues, {
-					exclude: fnEnv.exclude,
-					isolateCredentials: shouldIsolateCredentials(ctx.root),
-				});
-				activeFunctionsEnvByPath.get(targetPath)?.restore();
-				const handle = writeFunctionsEnvFile(targetPath, rendered.content, {
+				// The process that lists the functions gets this file and not the
+				// emulator's environment: the guard has to be in it.
+				const egressEnv = functionsEgressEnv(
+					ctx.egressEnv?.(FIREBASE_APP) ?? {},
+				);
+				const content = renderFunctionsEnv(ctx.root, mergedValues, egressEnv);
+				activeFunctionsEnvByPath.get(targetPath)?.handle.restore();
+				const handle = writeFunctionsEnvFile(targetPath, content, {
 					backupDir: projectStateFilePath(
 						ctx.root,
 						"firebase-functions-env-backup",
 					),
 				});
-				activeFunctionsEnvByPath.set(targetPath, handle);
+				activeFunctionsEnvByPath.set(targetPath, {
+					handle,
+					values: mergedValues,
+					egressEnv,
+				});
 			},
 
 			async afterServersStop(ctx) {

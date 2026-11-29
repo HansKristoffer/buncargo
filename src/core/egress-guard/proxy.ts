@@ -16,7 +16,12 @@ import {
 } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { connect as netConnect, type Socket } from "node:net";
-import { compileAllowRules, isLoopbackHost, normalizeHost } from "./rules";
+import {
+	compileAllowRules,
+	harmlessEgress,
+	isLoopbackHost,
+	normalizeHost,
+} from "./rules";
 
 export interface BlockedEgressEvent {
 	readonly method: string;
@@ -80,6 +85,28 @@ function blockedBody(host: string, port: number): string {
 export function formatBlockedEgress(event: BlockedEgressEvent): string {
 	const action = event.mode === "block" ? "Blocked" : "Allowed (warn)";
 	return `${action} outbound ${event.method} to ${event.host}:${event.port} (add "${event.host}" to egressGuard.allow to permit)`;
+}
+
+/**
+ * The line to show for each blocked call, or `undefined` to show none. A
+ * known harmless call ({@link harmlessEgress}) is said once per host, naming
+ * what it is, and then not again; every other one is shown each time, so a
+ * real block is never lost among them.
+ */
+export function createBlockedEgressReporter(): (
+	event: BlockedEgressEvent,
+) => string | undefined {
+	const said = new Set<string>();
+	return (event) => {
+		const what = harmlessEgress(event.host);
+		if (what === undefined) return formatBlockedEgress(event);
+
+		const host = normalizeHost(event.host);
+		if (said.has(host)) return undefined;
+		said.add(host);
+		const action = event.mode === "block" ? "Blocked" : "Allowed (warn)";
+		return `${action} outbound ${event.method} to ${event.host}:${event.port}, ${what} (harmless; further calls to ${host} are not shown)`;
+	};
 }
 
 /** Start the loopback egress proxy on `127.0.0.1:0`. */

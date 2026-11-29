@@ -1685,7 +1685,9 @@ Defaults: `siteUrl` is `https://eu.infisical.com` (like hanzio; it was `app.infi
 
 ### Egress guard
 
-`egressGuard` runs a loopback proxy for the run and points the guarded apps at it (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`), so dev credentials cannot reach an outside API by accident. Loopback, `*.localhost` and private addresses always pass. Anything else needs a rule: `"block"` mode answers it with a 403 and logs it under `egress`, `"warn"` logs it and lets it through.
+`egressGuard` runs a loopback proxy for the run and points the guarded apps at it (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`), so dev credentials cannot reach an outside API by accident. Guarded processes also get `npm_config_update_notifier=false`, so `pnpm exec` and `npm run` skip the update check the guard would only block. Loopback, `*.localhost` and private addresses always pass. Anything else needs a rule: `"block"` mode answers it with a 403 and logs it under `egress`, `"warn"` logs it and lets it through. A call known to be harmless when blocked (Google's auth library probing the GCE metadata server at `metadata.google.internal` or `169.254.169.254`, a package manager's update check against `registry.npmjs.org`, the Firebase CLI's message of the day) is logged once per run, naming what it is; every other block is logged each time, so a real one is never lost among them.
+
+Hooks read the run's proxy as `ctx.egressProxyUrl`, and `ctx.egressEnv(app)` returns the variables that point `app` at it (`undefined` when the guard does not cover it), for a file a tool reads instead of its environment. `firebase()` writes them into the Cloud Functions' `.env` this way.
 
 ```ts
 defineDevConfig({
@@ -1889,6 +1891,7 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `interactive` | `boolean` | `false` | Own the TTY in stream mode. Only one app may set this; the TUI ignores it |
 | `essential` | `boolean` | `true` | `false`: the run keeps going when this app exits; `r` / `buncargo restart` starts it again |
 | `stopGraceMs` | `number` | `5000` | Time between SIGTERM and SIGKILL on stop, restart, takeover and `buncargo stop`. Raise it for a process that saves data as it exits |
+| `stopDescendants` | `boolean` | `false` | Also stop what the app started in process groups of its own when it stops or restarts: a CLI that runs its servers detached, whose servers otherwise outlive it on their ports (the Firebase emulators' JVMs; `firebase()` sets it). Leave it off for a tool whose daemon should outlive the app (Nx, Gradle) |
 | `extraPorts` | `number[]` | `[]` | Base ports the app also listens on. Moved by the checkout's offset and claimed and checked with its block; no env vars or URLs. Servers only |
 | `actions` | `{ key, label, open }[]` | `[]` | Keys that open a captured URL from the TUI footer. Unique, and not `o e r l q j k` |
 | `needsPublicUrls` | `boolean` | `false` | Start after tunnels so env sees `*_PUBLIC_URL`. Ignored without `--expose` |
@@ -1976,7 +1979,7 @@ Set `seed.beforeApps: false` to overlap the seed and app startup. `afterServers`
 | `beforeStop` | Before `stop()` |
 | `onCapture` | An app printed a value one of its `captures` matched: `(event, ctx)` |
 
-`HookContext`: `{ projectName, ports, urls, publicUrls, captured, exec, root, isCI, portOffset, localIp, signal, selectedApps, selectedServices }`. Migration and seed entries accept `requiredServices` to scope preparation; all listed services must be selected.
+`HookContext`: `{ projectName, ports, urls, publicUrls, captured, exec, root, isCI, portOffset, localIp, signal, selectedApps, selectedServices, egressProxyUrl, egressEnv(app) }`; `egressProxyUrl` is set while the run's egress proxy is up, and `egressEnv(app)` gives the proxy variables `app` gets, or `undefined` when the guard does not cover it. Migration and seed entries accept `requiredServices` to scope preparation; all listed services must be selected.
 
 `exec(cmd, { app?, cwd?, verbose?, env?, throwOnError?, signal?, timeoutMs?, killGraceMs? })` accepts a shell command string or an argv array and returns `{ exitCode, stdout, stderr }`. See [checkout execution](#execute-with-the-checkout-environment).
 

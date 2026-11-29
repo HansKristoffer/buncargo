@@ -40,9 +40,14 @@ Cross-cutting utilities in `src/core/` that most features touch.
   `version-guard`, `checkout-install`, `core-checks`, `typecheck` and integration setup checks.
 - `egress-guard/` implements the built-in local deny-by-default outbound HTTP/CONNECT proxy
   (`egressGuard`): `rules.ts` holds pure allowlist/loopback/RFC1918 matching and proxy env
-  generation (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`);
-  `proxy.ts` runs an ephemeral `127.0.0.1:0` proxy for the run's lifetime, blocking or warning
-  on non-allowlisted outbound traffic. Its allowlist grows at runtime (`allowHosts`): the
+  generation (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`, and
+  `npm_config_update_notifier=false`, since a package manager's update check is a call the guard
+  would block on every start); `proxy.ts` runs an ephemeral `127.0.0.1:0` proxy for the run's
+  lifetime, blocking or warning on non-allowlisted outbound traffic. `createBlockedEgressReporter`
+  decides what each block logs: a known harmless host (`harmlessEgress`: the GCE metadata server,
+  `registry.npmjs.org`, the Firebase CLI's message of the day) once per reporter, naming what it
+  is, and every other block each time. Hooks see the proxy as `HookContext.egressProxyUrl` and an
+  app's variables as `egressEnv(app)`; integrations' `appEnv` as `app.egressEnv`. Its allowlist grows at runtime (`allowHosts`): the
   pipeline resolves `allowHostsOf` keys (`allowedHostsOf`, pure) from each guarded app's spawn
   env, secrets included, through `startDevServers`' `onAppEnv`, because secrets load after the
   config and after the proxy starts. Tasks are guarded by `guardsTask` (their own

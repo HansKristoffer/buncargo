@@ -1,0 +1,305 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { useTempHome } from "../core/test-env.testing";
+import { lookupOnPath } from "../core/tool-binary";
+import { createDevEnvironment } from "../environment";
+import type { ExecResult, IntegrationAppContext } from "../types";
+import { emulatorTmpDir, firebase } from "./index";
+import { nodeShimDir } from "./node-shim";
+
+useTempHome("all");
+
+/** What the run gives a guarded `firebase` app, with the proxy on `port`. */
+function guardEnv(port: number): Record<string, string> {
+	const url = `http://127.0.0.1:${port}`;
+	const noProxy = "localhost,127.0.0.1,::1,.localhost";
+	return {
+		HTTP_PROXY: url,
+		HTTPS_PROXY: url,
+		http_proxy: url,
+		https_proxy: url,
+		grpc_proxy: url,
+		NO_PROXY: noProxy,
+		no_proxy: noProxy,
+		NODE_USE_ENV_PROXY: "1",
+		npm_config_update_notifier: "false",
+	};
+}
+
+const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
+
+let checkout = "";
+let functionsDir = "";
+let envPath = "";
+
+beforeEach(() => {
+	checkout = mkdtempSync(join(tmpdir(), "buncargo-fn-guard-"));
+	functionsDir = join(checkout, "dist", "functions");
+	envPath = join(functionsDir, ".env");
+	mkdirSync(functionsDir, { recursive: true });
+	mkdirSync(join(checkout, "src"), { recursive: true });
+	writeFileSync(join(checkout, "package.json"), "{}");
+	writeFileSync(
+		join(checkout, "firebase.json"),
+		JSON.stringify({
+			functions: { source: "dist/functions" },
+			emulators: { functions: { port: 5001 }, ui: { enabled: false } },
+		}),
+	);
+});
+
+afterEach(() => {
+	rmSync(emulatorTmpDir(checkout), { recursive: true, force: true });
+	rmSync(checkout, { recursive: true, force: true });
+});
+
+/** A build that empties its output folder, as `nx build` does. */
+function emptyingBuild(log: string[]) {
+	return async (cmd: string | readonly string[]): Promise<ExecResult> => {
+		log.push(typeof cmd === "string" ? cmd : cmd.join(" "));
+		rmSync(functionsDir, { recursive: true, force: true });
+		mkdirSync(functionsDir, { recursive: true });
+		writeFileSync(join(functionsDir, "index.js"), "");
+		return ok;
+	};
+}
+
+function setUp(options: Parameters<typeof firebase>[0]) {
+	const integration = firebase({ projectId: "demo-guard", ...options });
+	const env = createDevEnvironment(
+		{ projectPrefix: "fnguard", services: {}, integrations: [integration] },
+		{ root: checkout },
+	);
+	return { integration, env };
+}
+
+function appContext(
+	env: ReturnType<typeof setUp>["env"],
+	egressEnv: Record<string, string> | undefined,
+): IntegrationAppContext {
+	return {
+		name: "firebase",
+		config: env.apps.firebase as IntegrationAppContext["config"],
+		root: checkout,
+		workspaceId: "test",
+		...(egressEnv ? { egressEnv } : {}),
+	};
+}
+
+describe("firebase functions behind the egress guard", () => {
+	it("writes the proxy into the functions' .env, uppercase keys only, over the config's own values", async () => {
+		const { integration, env } = setUp({
+			functionsEnv: {
+				values: { HTTP_PROXY: "http://elsewhere", API_URL: "https://api" },
+				exclude: ["NO_PROXY"],
+			},
+		});
+
+		await integration.hooks?.beforeServers?.({
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			egressEnv: (app: string) =>
+				app === "firebase" ? guardEnv(4100) : undefined,
+		} as never);
+
+		const content = readFileSync(envPath, "utf8");
+		expect(content).toContain("HTTP_PROXY='http://127.0.0.1:4100'");
+		expect(content).toContain("HTTPS_PROXY='http://127.0.0.1:4100'");
+		expect(content).toContain("NO_PROXY='localhost,127.0.0.1,::1,.localhost'");
+		expect(content).toContain("NODE_USE_ENV_PROXY='1'");
+		expect(content).toContain("API_URL='https://api'");
+		expect(content).not.toContain("http://elsewhere");
+		// firebase-tools refuses a `.env` with a lowercase key.
+		expect(content).not.toMatch(/^[a-z_]+=/m);
+	});
+
+	it("writes no proxy when the guard does not cover the firebase app", async () => {
+		const { integration, env } = setUp({
+			functionsEnv: { values: { A: "1" } },
+		});
+
+		await integration.hooks?.beforeServers?.({
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			egressEnv: () => undefined,
+		} as never);
+
+		expect(readFileSync(envPath, "utf8")).not.toContain("PROXY");
+	});
+
+	it("rewrites the .env when a respawn finds the proxy moved, and only then", async () => {
+		const { integration, env } = setUp({
+			functionsEnv: { values: { A: "1" } },
+		});
+		await integration.hooks?.beforeServers?.({
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			egressEnv: () => guardEnv(4100),
+		} as never);
+
+		writeFileSync(envPath, `${readFileSync(envPath, "utf8")}# untouched\n`);
+		integration.appEnv?.(appContext(env, guardEnv(4100)));
+		expect(readFileSync(envPath, "utf8")).toContain("# untouched");
+
+		integration.appEnv?.(appContext(env, guardEnv(4200)));
+		const content = readFileSync(envPath, "utf8");
+		expect(content).toContain("HTTP_PROXY='http://127.0.0.1:4200'");
+		expect(content).not.toContain("4100");
+		expect(content).toContain("A='1'");
+	});
+
+	it("puts a node on the firebase app's PATH that starts with the guard's variables", async () => {
+		const realNode = lookupOnPath("node");
+		if (!realNode || process.platform === "win32") return;
+		const { env, integration } = setUp({});
+
+		const appEnv = integration.appEnv?.(appContext(env, guardEnv(4300)));
+		const shimDir = nodeShimDir(emulatorTmpDir(checkout));
+		expect(appEnv?.PATH?.split(delimiter)[0]).toBe(shimDir);
+
+		// What firebase-tools gives the process that lists the functions:
+		// nothing of the emulator's environment but HOME and PATH.
+		const listed = Bun.spawnSync(
+			[
+				"node",
+				"-e",
+				"console.log([process.env.HTTPS_PROXY, process.env.grpc_proxy, process.env.NODE_USE_ENV_PROXY].join(' '))",
+			],
+			{
+				env: { HOME: checkout, PATH: appEnv?.PATH ?? "" },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		expect(listed.stdout.toString().trim()).toBe(
+			"http://127.0.0.1:4300 http://127.0.0.1:4300 1",
+		);
+
+		// Without a guard, the firebase app keeps its PATH.
+		expect(integration.appEnv?.(appContext(env, undefined))?.PATH).toBe(
+			undefined,
+		);
+	});
+
+	it("sets METADATA_SERVER_DETECTION=none wherever it isolates credentials", () => {
+		const { env } = setUp({});
+		expect(env.buildAppEnvVars("firebase")).toMatchObject({
+			METADATA_SERVER_DETECTION: "none",
+		});
+		const { env: real } = setUp({ projectId: "real-project" });
+		expect(real.buildAppEnvVars("firebase")).not.toHaveProperty(
+			"METADATA_SERVER_DETECTION",
+		);
+	});
+});
+
+describe("functionsBuild", () => {
+	it("builds before the .env is written, so a build that empties the folder keeps it", async () => {
+		const builds: string[] = [];
+		const { integration, env } = setUp({
+			functionsBuild: { command: "pnpm exec nx build functions" },
+			functionsEnv: { values: { A: "1" } },
+		});
+
+		await integration.hooks?.beforeServers?.({
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			exec: emptyingBuild(builds),
+		} as never);
+
+		expect(builds).toEqual(["pnpm exec nx build functions"]);
+		expect(readFileSync(envPath, "utf8")).toContain("A='1'");
+		expect(existsSync(join(functionsDir, "index.js"))).toBe(true);
+	});
+
+	it("stops the start with the build's output when it fails", async () => {
+		const { integration, env } = setUp({
+			functionsBuild: { command: ["nx", "build", "functions"] },
+		});
+
+		const starting = integration.hooks?.beforeServers?.({
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			exec: async () => ({
+				exitCode: 2,
+				stdout: "compiling",
+				stderr: "error TS2304: Cannot find name 'x'",
+			}),
+		} as never);
+
+		await expect(starting).rejects.toThrow(
+			/`nx build functions`\) exited with 2[\s\S]*error TS2304/,
+		);
+	});
+
+	it("does not build when the run starts no Functions emulator", async () => {
+		const builds: string[] = [];
+		const { integration, env } = setUp({
+			emulators: ["firestore"],
+			functionsBuild: { command: "build" },
+		});
+
+		await integration.hooks?.beforeServers?.({
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			exec: emptyingBuild(builds),
+		} as never);
+
+		expect(builds).toEqual([]);
+	});
+
+	it("rebuilds on change while the emulator runs, then writes the .env again", async () => {
+		const builds: string[] = [];
+		const { integration, env } = setUp({
+			functionsBuild: {
+				command: "build",
+				watch: { paths: ["src"], command: "rebuild", debounceMs: 10 },
+			},
+			functionsEnv: { values: { A: "1" } },
+		});
+		await integration.hooks?.beforeServers?.({
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			exec: emptyingBuild(builds),
+		} as never);
+
+		const running = new AbortController();
+		try {
+			await integration.onAppReady?.({
+				...appContext(env, undefined),
+				ports: env.ports,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				signal: running.signal,
+			});
+			writeFileSync(join(checkout, "src", "index.ts"), "export {};");
+
+			const deadline = Date.now() + 5000;
+			while (builds.length < 2 && Date.now() < deadline) {
+				await Bun.sleep(10);
+			}
+			expect(builds).toEqual(["build", "rebuild"]);
+			const rewritten = Date.now() + 1000;
+			while (!existsSync(envPath) && Date.now() < rewritten) await Bun.sleep(5);
+			expect(readFileSync(envPath, "utf8")).toContain("A='1'");
+		} finally {
+			running.abort();
+		}
+	});
+});
