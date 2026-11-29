@@ -240,6 +240,7 @@ function registerStubInternals(
 		ports: env.ports as Record<string, number>,
 		projectName: env.projectName,
 		unsetEnv: undefined,
+		seedCommand: undefined,
 		egressGuard: undefined,
 		setEgressProxy: async () => {},
 		runtime: () => containerRuntimeForEnv(env),

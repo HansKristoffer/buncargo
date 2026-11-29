@@ -22,6 +22,7 @@ import {
 	appStatusLines,
 	describePlannedOffset,
 	runHealth,
+	seedStatusLine,
 	startableIn,
 } from "./status";
 
@@ -168,27 +169,70 @@ it("reads a run with a service down under it as degraded", () => {
 
 it("starts the plain status with one aligned line per app", () => {
 	expect(
-		appStatusLines([
-			{
-				apps: [
-					{
-						name: "api",
-						status: "ready",
-						openUrl: "https://api.app.localhost",
-					},
-					{ name: "worker", status: "failed" },
-				],
-				startable: [],
-			},
-		]),
+		appStatusLines(
+			[
+				{
+					apps: [
+						{
+							name: "api",
+							status: "ready",
+							openUrl: "https://api.app.localhost",
+						},
+						{ name: "worker", status: "failed" },
+					],
+					startable: [],
+				},
+			],
+			0,
+		),
 	).toEqual([
 		"apps:",
 		"  api     ready   https://api.app.localhost",
 		"  worker  failed",
 	]);
-	expect(appStatusLines([])).toEqual([
+	expect(appStatusLines([], 0)).toEqual([
 		"apps: no live run (start one with `buncargo dev --detach`)",
 	]);
+});
+
+// `status` read every app ready while the seed after them still ran, so an
+// agent started testing against an empty emulator.
+it("shows the seed while it runs and how it ended", () => {
+	const run = {
+		apps: [{ name: "firebase", status: "ready" as const }],
+		startable: [],
+	};
+	const startedAt = "2026-11-29T10:00:00.000Z";
+	const now = Date.parse(startedAt) + 12_000;
+	const seed = { command: "pnpm -s seed", startedAt };
+
+	expect(
+		appStatusLines([{ ...run, seed: { ...seed, status: "running" } }], now),
+	).toEqual([
+		"apps:",
+		"  firebase  ready",
+		"seed: running for 12s (pnpm -s seed)",
+	]);
+	expect(
+		seedStatusLine(
+			{
+				...seed,
+				status: "succeeded",
+				durationMs: 125_000,
+				rerunAfter: ["firebase"],
+			},
+			now,
+		),
+	).toBe(
+		"seed: succeeded in 2m 5s (pnpm -s seed, rerun after firebase restarted)",
+	);
+	expect(
+		seedStatusLine({ ...seed, status: "failed", durationMs: 3_400 }, now),
+	).toBe(
+		"seed: failed after 3s; its output: buncargo logs seed (pnpm -s seed)",
+	);
+	// A run with no seed says nothing about one.
+	expect(appStatusLines([run], now)).toEqual(["apps:", "  firebase  ready"]);
 });
 
 it("lists the apps a run left out, with what each brings and the command that starts it", () => {
@@ -248,7 +292,7 @@ it("lists the apps a run left out, with what each brings and the command that st
 		),
 	).toEqual(["metro", "search"]);
 
-	expect(appStatusLines([{ ...run, startable }])).toEqual([
+	expect(appStatusLines([{ ...run, startable }], 0)).toEqual([
 		"apps:",
 		"  api     ready",
 		"  mobile  off    buncargo restart mobile",
@@ -259,30 +303,33 @@ it("lists the apps a run left out, with what each brings and the command that st
 	// Two runs where only the first has redis: prefer the run that can start
 	// `search` directly over the second run that is missing `redis`.
 	expect(
-		appStatusLines([
-			{
-				apps: [{ name: "worker", status: "ready" as const }],
-				startable: [
-					{
-						name: "search",
-						apps: ["search"],
-						missingServices: [],
-						command: "buncargo restart search --run=s1",
-					},
-				],
-			},
-			{
-				apps: [{ name: "api", status: "ready" as const }],
-				startable: [
-					{
-						name: "search",
-						apps: ["search"],
-						missingServices: ["redis"],
-						command: "buncargo dev --apps=api,search",
-					},
-				],
-			},
-		]),
+		appStatusLines(
+			[
+				{
+					apps: [{ name: "worker", status: "ready" as const }],
+					startable: [
+						{
+							name: "search",
+							apps: ["search"],
+							missingServices: [],
+							command: "buncargo restart search --run=s1",
+						},
+					],
+				},
+				{
+					apps: [{ name: "api", status: "ready" as const }],
+					startable: [
+						{
+							name: "search",
+							apps: ["search"],
+							missingServices: ["redis"],
+							command: "buncargo dev --apps=api,search",
+						},
+					],
+				},
+			],
+			0,
+		),
 	).toEqual([
 		"apps:",
 		"  worker  ready",

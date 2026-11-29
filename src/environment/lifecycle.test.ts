@@ -160,6 +160,7 @@ function fixture(
 			events.push("release apps");
 		},
 		flushPatches: async () => {},
+		recordSeed: async () => {},
 	};
 	const serviceWatch = createServiceWatch(ctx, runClaim.sessionId);
 	const appPipeline = createAppPipeline({
@@ -167,6 +168,7 @@ function fixture(
 		ports: {},
 		projectName: ctx.projectName,
 		unsetEnv: undefined,
+		seedCommand: undefined,
 		egressGuard: undefined,
 		setEgressProxy: async () => {},
 		runtime: () => runtime,

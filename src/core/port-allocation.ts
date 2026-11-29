@@ -168,6 +168,18 @@ function extraPortMap(
 	);
 }
 
+/**
+ * Every app's `extraPorts` as this checkout holds them, moved with the app's
+ * own port (`ports`, the allocated map; `apps`, the ports as configured).
+ */
+export function allocatedExtraPorts(
+	apps: Readonly<Record<string, PortedApp>>,
+	ports: Readonly<Record<string, number>>,
+): number[] {
+	const basePorts = buildPortMap({}, apps, 0);
+	return Object.values(extraPortMap(apps, { ...ports }, basePorts));
+}
+
 /** The app or service an entry of the port map (or {@link extraPortMap}) belongs to. */
 function portOwnerName(key: string): string {
 	return key.split("#")[0] ?? key;

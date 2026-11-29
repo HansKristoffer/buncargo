@@ -31,6 +31,7 @@ import {
 	parseNodeVersionOutput,
 	readPinnedNodeVersion,
 } from "../core/package-manager";
+import { allocatedExtraPorts } from "../core/port-allocation";
 import { canBindPort } from "../core/process";
 import { isInteractive } from "../core/prompt";
 import { isCI } from "../core/runtime-flags";
@@ -116,6 +117,10 @@ export function strayLoopbackUrls(
 			},
 		],
 		ports: env.ports as Record<string, number>,
+		extraPorts: allocatedExtraPorts(
+			env.apps,
+			env.ports as Record<string, number>,
+		),
 		allowedPorts: linkedPortsOf(links),
 		isListening: (port) => !canBindPort(port),
 	});

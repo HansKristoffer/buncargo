@@ -1263,7 +1263,7 @@ describe("checks, tasks and profiles", () => {
 			"setupChecks.0.check must be a function",
 			"tasks.bad name has an invalid name",
 			"tasks.bad name.command must be a nonempty string",
-			"profiles.empty.apps must be a nonempty array of app names",
+			'profiles.empty.apps must be "all" or a nonempty array of app names',
 		]);
 	});
 
@@ -1449,6 +1449,9 @@ describe("checks, tasks and profiles", () => {
 						],
 					},
 					offline: { secrets: false },
+					// The base config with nothing overridden.
+					plain: {},
+					described: { description: "every app" },
 				},
 			}),
 		).toEqual([]);
@@ -1457,13 +1460,11 @@ describe("checks, tasks and profiles", () => {
 			validateConfig({
 				...base,
 				profiles: {
-					nothing: { description: "empty" },
 					badEnv: { env: { X: true } },
 					badSecrets: { secrets: [] },
 				},
 			}),
 		).toEqual([
-			"profiles.nothing must set at least one of apps, env, secrets, links, egressGuard, or integrations",
 			"profiles.badEnv.env.X must be a string or finite number",
 			"profiles.badSecrets.secrets must be a nonempty array of secret scopes",
 		]);

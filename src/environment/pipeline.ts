@@ -3,8 +3,8 @@ import type { ContainerRuntimeAdapter } from "../container-runtime";
 import type { SkippedLeaseApp } from "../core/app-leases";
 import {
 	allowedHostsOf,
+	createBlockedEgressReporter,
 	type EgressGuardProxy,
-	formatBlockedEgress,
 	guardsApp,
 	guardsTask,
 	startEgressGuardProxy,
@@ -20,7 +20,7 @@ import type {
 import type { CapturedValue } from "../core/process/output-capture";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import { loadAppSecrets } from "../core/secrets/index";
-import { formatDone, formatWarn } from "../core/style";
+import { formatDone, formatStep, formatWarn } from "../core/style";
 import type {
 	DevServerPids,
 	ResolvedApp,
@@ -33,6 +33,7 @@ import type {
 import { type LeasePolicy, libraryLeasePolicy } from "./app-leases";
 import type { StartSelection } from "./context";
 import type { DevRunClaimApi } from "./run-claim";
+import { createSeedRuns } from "./seed-runs";
 import { startServerSession } from "./server-session";
 import { assertAppWorkingDirectories } from "./servers";
 
@@ -119,6 +120,11 @@ type SpawnOptions = Omit<
 	 * `r` on one, `buncargo restart`). Never asked before then.
 	 */
 	onLateStart?: (start: LateStart) => void;
+	/**
+	 * Apps whose restart reruns the seed once they are ready again
+	 * (`reseedingApps`). `buncargo dev` only: a library `start()` passes none.
+	 */
+	reseedAfterRestart?: readonly string[];
 };
 
 /**
@@ -149,6 +155,8 @@ export interface AppPipelineDeps {
 	readonly linksConfig?: Readonly<Record<string, ResolvedLinkConfig>>;
 	/** Full configured apps map so reactive tasks can resolve `task.app`'s `cwd` even when reused. */
 	readonly allApps?: Readonly<Record<string, Pick<ResolvedApp, "cwd">>>;
+	/** `seed.command`, recorded on the run's entry while the seed runs. */
+	readonly seedCommand: string | undefined;
 	readonly tasks?: Readonly<Record<string, TaskConfig>>;
 	readonly hasGeneratedFiles?: boolean;
 	readonly hasActiveEgressProxy?: () => boolean;
@@ -169,7 +177,11 @@ export interface AppPipelineDeps {
 		signal?: AbortSignal,
 	): Promise<boolean>;
 	/** Integration post-readiness hook for one app, before downstream waves proceed. */
-	onAppReady?(name: string, signal?: AbortSignal): Promise<void>;
+	onAppReady?(
+		name: string,
+		signal: AbortSignal | undefined,
+		watch: boolean,
+	): Promise<void>;
 	waitForHealth(
 		apps: Record<string, ResolvedApp>,
 		production: boolean,
@@ -184,7 +196,7 @@ export interface AppPipelineDeps {
 	runSeed(options: SeedRunOptions): Promise<SeedOutcome>;
 	readonly claim: Pick<
 		DevRunClaimApi,
-		"claimApps" | "appEvents" | "abandonApps" | "flushPatches"
+		"claimApps" | "appEvents" | "abandonApps" | "flushPatches" | "recordSeed"
 	>;
 	/** Not awaited; says its own failure. */
 	ensureWatchdog(): void;
@@ -245,7 +257,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 		// them whatever `verbose` says, which is about the terminal.
 		const verbose = output !== undefined || prepared.verbose;
 
-		const runSeed = (signal: AbortSignal, force = false) => {
+		const runSeedCommand = (signal: AbortSignal, force: boolean) => {
 			const elapsed = startTimer();
 			return deps
 				.runSeed({
@@ -261,6 +273,25 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 				})
 				.finally(() => onPhase?.("seed", elapsed()));
 		};
+		// Ends with the session: a rerun asked for after it never starts.
+		const session = new AbortController();
+		const seedRuns =
+			deps.seedCommand === undefined
+				? undefined
+				: createSeedRuns({
+						command: deps.seedCommand,
+						run: runSeedCommand,
+						record: (seed) => deps.claim.recordSeed(seed),
+						reseeding: new Set(options.reseedAfterRestart),
+						signal: anySignal(options.signal, session.signal),
+						announce: (text, level) => {
+							const raw = level ? formatWarn(text) : formatStep(text);
+							if (output) output.announce("seed", text, { raw, level });
+							else if (verbose) console.log(raw);
+						},
+					});
+		const runSeed = (signal: AbortSignal, force = false) =>
+			seedRuns ? seedRuns.run(signal, force) : runSeedCommand(signal, force);
 		const afterAppsSeed =
 			prepared.seed.kind === "after-apps" ? prepared.seed : undefined;
 		const selectedAppSet = new Set([
@@ -315,10 +346,14 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					tasks.some((task) => guardsTask(guard, task)));
 			if (!needsEgressProxy || !guard) return;
 
+			const report = createBlockedEgressReporter();
 			startedProxy = await startEgressGuardProxy({
 				allow: guard.allow,
 				mode: guard.mode,
-				onBlocked: (event) => announceEgress(formatBlockedEgress(event)),
+				onBlocked: (event) => {
+					const line = report(event);
+					if (line !== undefined) announceEgress(line);
+				},
 			});
 			await deps.setEgressProxy(startedProxy);
 		};
@@ -445,10 +480,16 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					deferPublicUrlApps: options.deferPublicUrlApps ?? false,
 					onAppPhase: (name, life, previous) => {
 						if (life.pid !== undefined) deps.ownedServerPids[name] = life.pid;
+						seedRuns?.onAppPhase(name, life.phase, previous.phase);
 						deps.claim.appEvents.onAppPhase?.(name, life, previous);
 						return options.onAppPhase?.(name, life, previous);
 					},
 					onReadyWatch: (controls, watchSignal) => {
+						// The supervisor's: aborted as the run starts stopping its
+						// apps, so a seed rerun never outlives them.
+						watchSignal.addEventListener("abort", () => session.abort(), {
+							once: true,
+						});
 						options.onReadyWatch?.(controls, watchSignal);
 						options.onLateStart?.(startLate(controls, watchSignal));
 						const linksConfig = deps.linksConfig;
@@ -534,6 +575,11 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 			// a handed-off library `start()` closes it in `env.stop()`.
 			if (startedProxy && options.waitForExit) {
 				await deps.setEgressProxy(undefined);
+			}
+			// A supervised session has ended: a seed rerun still running stops.
+			if (options.waitForExit) {
+				session.abort();
+				await seedRuns?.idle();
 			}
 		}
 

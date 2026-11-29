@@ -30,6 +30,7 @@ import {
 	type RunHold,
 	type RunLifecycle,
 	type RunPhase,
+	type RunSeedEntry,
 	type RunServiceEntry,
 	type RunServiceProblem,
 	type RunServiceStatus,
@@ -54,6 +55,7 @@ export {
 	type RunLifecycle,
 	type RunPhase,
 	type RunServiceEntry,
+	type RunSeedEntry,
 	type RunServiceProblem,
 	type RunServiceStatus,
 	type RunStackEntry,
@@ -307,7 +309,7 @@ async function updateRuns(
  * - `describe`: what the run serves (`run-publish.ts`): apps, hosts, URLs,
  *   tasks. It never touches the lifecycle, so a describe that lands after a
  *   release cannot reopen it, and it never drops what other writers recorded:
- *   app rows' processes and states, captures, a service's `problem`.
+ *   app rows' processes and states, captures, a service's `problem`, the seed.
  */
 export type RunPublishKind = "claim" | "describe";
 
@@ -330,16 +332,18 @@ export function mergePublishedRun(
 				exports: _exports,
 				suffix: _suffix,
 				profile: _profile,
+				seed,
 				...kept
 			} = existing;
 			// A claim reopening a finished entry (`releaseRun()`, then `start()`
 			// again) starts a new run: ranking (`newestLifecycleFirst`) and the
-			// claims a teardown releases date from it.
+			// claims a teardown releases date from it. Its seed is the old run's.
 			const reopens = existing.lifecycle.state !== "live";
 			const stacks = mergedStacks(existing.stacks, run.stacks);
 			return {
 				...kept,
 				...(reopens ? { startedAt: run.startedAt } : {}),
+				...(reopens || seed === undefined ? {} : { seed }),
 				sessionId: run.sessionId,
 				processIdentity: run.processIdentity,
 				projectPrefix: run.projectPrefix,
@@ -384,6 +388,7 @@ export function mergePublishedRun(
 			...(run.details === undefined && existing.details !== undefined
 				? { details: existing.details }
 				: {}),
+			...(existing.seed === undefined ? {} : { seed: existing.seed }),
 			apps: run.apps.map((app) => describedApp(existing.apps, app)),
 			services: describedServices(existing.services, run.services),
 		}),
@@ -783,6 +788,8 @@ export interface RunPatch {
 	/** Replaces the non-secret exported env published to linked checkouts. */
 	exports?: Record<string, string>;
 	details?: RunDetailEntry[];
+	/** Replaces the seed's state (see {@link RunEntry.seed}). */
+	seed?: RunSeedEntry;
 }
 
 /**
@@ -931,6 +938,7 @@ function applyRunPatch(current: RunEntry, patch: RunPatch): RunEntry {
 			: {}),
 		...nextExports,
 		...(patch.details ? { details: patch.details } : {}),
+		...(patch.seed ? { seed: patch.seed } : {}),
 		apps: mergeApps(current.apps, patch),
 		services: patch.services
 			? mergeServices(current.services, patch.services)

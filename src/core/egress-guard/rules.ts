@@ -232,9 +232,15 @@ export const EGRESS_GUARD_ENV_KEYS = [
 	"NO_PROXY",
 	"no_proxy",
 	"NODE_USE_ENV_PROXY",
+	"npm_config_update_notifier",
 ] as const;
 
-/** Proxy environment variables injected into guarded app processes. */
+/**
+ * What a guarded process gets: the proxy variables, and
+ * `npm_config_update_notifier=false`, because a package manager's update
+ * check (`pnpm exec`, `npm run`) is a call the guard would only block and log
+ * on every start.
+ */
 export function egressGuardEnv(
 	proxyUrl: string,
 	noProxy: string,
@@ -248,6 +254,7 @@ export function egressGuardEnv(
 		NO_PROXY: noProxy,
 		no_proxy: noProxy,
 		NODE_USE_ENV_PROXY: "1",
+		npm_config_update_notifier: "false",
 	};
 }
 
@@ -287,4 +294,31 @@ export function supportsNodeEnvProxy(version: string): boolean {
 	if (major === 24) return minor >= 5;
 	if (major === 22) return minor >= 21;
 	return false;
+}
+
+/**
+ * Calls every start makes that the guard blocks and that cost nothing when
+ * blocked, by host: what they are. A tool asks, gets a 403 and moves on. Only
+ * hosts nothing else is reached at: `registry.npmjs.org` is not one, since
+ * an `npx` download goes there too (the update check has its own off switch,
+ * {@link egressGuardEnv}).
+ */
+const HARMLESS_EGRESS: ReadonlyArray<{
+	readonly hosts: readonly string[];
+	readonly what: string;
+}> = [
+	{
+		hosts: ["metadata.google.internal", "169.254.169.254"],
+		what: "a probe for a cloud metadata server (Google's auth library looking for GCE credentials)",
+	},
+	{
+		hosts: ["firebase-public.firebaseio.com"],
+		what: "the Firebase CLI's message of the day",
+	},
+];
+
+/** What a blocked call to `host` is when it is a known harmless one, else `undefined`. */
+export function harmlessEgress(rawHost: string): string | undefined {
+	const host = normalizeHost(rawHost);
+	return HARMLESS_EGRESS.find((entry) => entry.hosts.includes(host))?.what;
 }

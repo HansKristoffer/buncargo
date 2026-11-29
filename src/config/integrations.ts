@@ -42,16 +42,61 @@ function composeHooks(
 	}) as AnyHooks;
 }
 
+/** What `profiles.<name>.integrations` takes: off, instances, or options by name. */
+type ProfileIntegrationsOverride =
+	| false
+	| readonly BuncargoIntegration[]
+	| Readonly<Record<string, object | undefined>>;
+
+// `Array.isArray` narrows a readonly array out of a union only through a guard.
+function isIntegrationList(
+	override: Exclude<ProfileIntegrationsOverride, false>,
+): override is readonly BuncargoIntegration[] {
+	return Array.isArray(override);
+}
+
+/**
+ * Why `profiles.<profile>.integrations.<name>` cannot take options, or
+ * `undefined` when the config has an integration of that name that
+ * implements `withOptions`.
+ */
+export function profileIntegrationOptionsError(
+	profile: string,
+	name: string,
+	integrations: readonly BuncargoIntegration[] | undefined,
+): string | undefined {
+	const path = `profiles.${profile}.integrations.${name}`;
+	const integration = integrations?.find((entry) => entry.name === name);
+	if (!integration) {
+		const configured = (integrations ?? []).map((entry) => entry.name);
+		const available =
+			configured.length > 0
+				? `configured: ${configured.join(", ")}`
+				: "the config has none";
+		return `${path} names no integration in the config's integrations (${available}); add ${name}() to integrations, or pass integrations: [${name}({ ... })] in the profile`;
+	}
+	if (!integration.withOptions) {
+		return `${path}: integration "${name}" does not take options from a profile; pass a new instance instead: integrations: [${name}({ ... })]`;
+	}
+	return undefined;
+}
+
 /**
  * Merge a profile's `integrations` override over the base config's integrations.
  * `false` disables every top-level integration; an array replaces base entries
- * with the same `name` in place and appends any new integrations.
+ * with the same `name` in place and appends any new integrations; an object
+ * rebuilds the named base entries in place with its options merged over theirs
+ * (`withOptions`).
  */
 function mergeProfileIntegrations(
 	base: readonly BuncargoIntegration[] | undefined,
-	override: false | readonly BuncargoIntegration[],
+	override: ProfileIntegrationsOverride,
+	profile: string,
 ): BuncargoIntegration[] {
 	if (override === false) return [];
+	if (!isIntegrationList(override)) {
+		return withProfileOptions(base, override, profile);
+	}
 	const byName = new Map(override.map((entry) => [entry.name, entry]));
 	const merged: BuncargoIntegration[] = [];
 	const placed = new Set<string>();
@@ -70,6 +115,27 @@ function mergeProfileIntegrations(
 	return merged;
 }
 
+/** Each base integration a profile gives options to, rebuilt with them. */
+function withProfileOptions(
+	base: readonly BuncargoIntegration[] | undefined,
+	optionsByName: Readonly<Record<string, object | undefined>>,
+	profile: string,
+): BuncargoIntegration[] {
+	const errors = Object.keys(optionsByName)
+		.map((name) => profileIntegrationOptionsError(profile, name, base))
+		.filter(isDefined);
+	if (errors.length > 0) {
+		const lines = errors.map((error) => `  - ${error}`).join("\n");
+		throw new Error(`Invalid dev config:\n${lines}`);
+	}
+
+	return (base ?? []).map((entry) => {
+		const options = optionsByName[entry.name];
+		if (options === undefined || !entry.withOptions) return entry;
+		return entry.withOptions(options);
+	});
+}
+
 /**
  * Apply integrations to `config`, honoring an active profile's `integrations`
  * override (`profiles.<name>.integrations`) when present.
@@ -80,10 +146,7 @@ export function applyProfileIntegrations<T extends object>(
 ): T {
 	const input = config as IntegrationConfig & {
 		profiles?: Readonly<
-			Record<
-				string,
-				{ integrations?: false | readonly BuncargoIntegration[] } | undefined
-			>
+			Record<string, { integrations?: ProfileIntegrationsOverride } | undefined>
 		>;
 	};
 	const profileName =
@@ -91,12 +154,13 @@ export function applyProfileIntegrations<T extends object>(
 	const profileOverride = profileName
 		? input.profiles?.[profileName]
 		: undefined;
-	if (profileOverride?.integrations === undefined) {
+	if (!profileName || profileOverride?.integrations === undefined) {
 		return applyIntegrations(config, { root: options.root });
 	}
 	const mergedIntegrations = mergeProfileIntegrations(
 		input.integrations,
 		profileOverride.integrations,
+		profileName,
 	);
 	return applyIntegrations(
 		{ ...config, integrations: mergedIntegrations },

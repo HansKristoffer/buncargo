@@ -137,6 +137,10 @@ the run. A restart of such an app is its first spawn (`restartApp` sees generati
 `down`), one at a time per app (`firstSpawns`), so fixing the prerequisite and pressing `r`
 brings it up once.
 
+A start asked for before then (`r`, `buncargo restart` while an overlapping seed or a later wave
+still runs) waits for the run to bind `RunOutput.startApp` (`whenStartAppBound`) rather than
+being refused; closing the output ends that wait with nothing started.
+
 `pipeline.ts` wraps it as `LateStart` (`onLateStart`), refused once the session is ending (its
 entry is being released, and a claim would publish it again): the apps' leases and rows first (one more
 `claimApps`, which lists the reused apps again, or the entry would drop them), the egress proxy if
@@ -166,6 +170,19 @@ takeover, a leftover app that fails its health check, `stop` of a reused app) pa
 timeout too. `runs.json` records the grace, so `buncargo stop <app>` waits as long, and stopping a
 whole run waits 5 s plus the longest one before killing the `dev` process, which is still stopping
 its apps.
+
+Signals reach the app's process group. A CLI that spawns its servers `detached` (the Firebase
+emulators' JVMs) puts them in groups of their own, which outlive it on their ports, and once their
+parent is gone nothing links them to the app. An app with `stopDescendants` is stopped through
+`terminateOwnedProcess(…, { descendants: true })`: `Descendants` records its process tree (pid and
+birth identity) before the first signal and again every 250 ms while it stops, and once the group
+is down sends what still runs as itself SIGTERM, then SIGKILL after 2 s. A pid whose identity
+changed is never signalled. It is opt-in because a build tool's daemon (Nx, Gradle) is meant to
+outlive the app. What a process that died on its own, or a run that died outright, left behind is
+cleared before the next spawn instead: `clearExtraPorts` treats a process of this checkout on one
+of the app's `extraPorts` like a leftover on its port, with a fresh snapshot of those ports (the
+wave's covers only the apps' own), on the first spawn (`prepareAppPort`) and in the spawner every
+restart calls.
 
 ## Watching files and ready-by-output
 

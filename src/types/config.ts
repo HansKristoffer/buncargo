@@ -421,8 +421,9 @@ export interface DevConfig<
 	predeploy?: PredeployConfig;
 	/**
 	 * Named profiles for `buncargo dev --profile=<name>` (app selection, env,
-	 * secrets and link overrides; optional). A profile named `default` is what a
-	 * bare `buncargo dev` runs.
+	 * secrets, tasks, integration and link overrides; optional). A profile
+	 * named `default` is what a bare `buncargo dev` runs; a named one replaces
+	 * it.
 	 */
 	profiles?: Record<
 		string,

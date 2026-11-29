@@ -13,6 +13,8 @@ import {
 	loadRuns,
 	patchRun,
 	publishRun,
+	type RunAppStatus,
+	type RunSeedEntry,
 } from "../../core/run-registry";
 import { getProjectStateDir } from "../../core/state-paths";
 import { useTempHome } from "../../core/test-env.testing";
@@ -23,7 +25,13 @@ import {
 	watchRestartRequests,
 	withdrawRestartRequest,
 } from "../restart-requests";
-import { RESTART_EXIT, restartApps } from "./restart";
+import {
+	RESTART_EXIT,
+	restartApps,
+	restartExit,
+	rowAfterRequest,
+	seedRerunVerdict,
+} from "./restart";
 
 useTempHome();
 let root: string;
@@ -59,23 +67,29 @@ afterEach(() => {
 });
 
 // The run polls twice a second; a run that takes nothing is waited out quickly.
-const DEV = { takenMs: 5_000, answerMs: 5_000 };
-const NOBODY = { takenMs: 200, answerMs: 200 };
+const DEV = { takenMs: 5_000, answerMs: 5_000, pollMs: 10 };
+const NOBODY = { takenMs: 200, answerMs: 200, pollMs: 10 };
 const request = () =>
 	join(getProjectStateDir(root), "restart", "restart-session");
 const apiRow = async () => (await loadRuns())[0]?.apps[0];
 const restart = (names: string[], timeouts = DEV) =>
-	restartApps({ root, session: undefined, names, json: false }, timeouts);
+	restartApps(
+		{ root, session: undefined, names, json: false, wait: undefined },
+		timeouts,
+	);
 
 /** This test process answering as the `dev` run would. */
 async function withRun(
-	answer: (app: string) => RestartReply,
+	answer: (
+		app: string,
+		queued: () => void,
+	) => RestartReply | Promise<RestartReply>,
 	use: () => Promise<void>,
 ): Promise<void> {
 	const stop = watchRestartRequests(
 		root,
 		"restart-session",
-		async (app) => answer(app),
+		async (app, queued) => answer(app, queued),
 		() => true,
 	);
 	try {
@@ -128,7 +142,13 @@ it("exits 2 when no run of the checkout spawned apps", async () => {
 	);
 	try {
 		const exit = await restartApps(
-			{ root: elsewhere, session: undefined, names: ["mobile"], json: false },
+			{
+				root: elsewhere,
+				session: undefined,
+				names: ["mobile"],
+				json: false,
+				wait: undefined,
+			},
 			NOBODY,
 		);
 		expect(exit).toBe(RESTART_EXIT.notFound);
@@ -183,6 +203,7 @@ it("prints one JSON document with each answer, stopping at the first that did no
 						session: undefined,
 						names: ["api", "mobile", "search", "never-asked"],
 						json: true,
+						wait: undefined,
 					},
 					DEV,
 				);
@@ -264,4 +285,277 @@ it("withdraws only its own request", () => {
 	withdrawRestartRequest(root, "restart-session", api);
 	const left = readFileSync(request(), "utf8").trim().split("\n");
 	expect(left.map((line) => JSON.parse(line).app)).toEqual(["web"]);
+});
+
+/** What `restartApps` prints with `--json`, parsed. */
+async function restartJson(
+	names: string[],
+	wait: number | undefined,
+): Promise<RestartJson> {
+	const printed: string[] = [];
+	const spy = spyOn(console, "log").mockImplementation((line) => {
+		printed.push(String(line));
+	});
+	try {
+		await restartApps(
+			{ root, session: undefined, names, json: true, wait },
+			DEV,
+		);
+	} finally {
+		spy.mockRestore();
+	}
+	return JSON.parse(printed[0] ?? "");
+}
+
+/** A pid per replacement: `--wait` reads only a process newer than the one it replaced. */
+let nextPid = process.pid;
+
+/**
+ * The run replacing api with a new process, which then comes up as `status`:
+ * answered first, its row patched after, as the run's queued patches land.
+ * `then` runs once the row says so.
+ */
+const replaceApi =
+	(
+		status: "ready" | "failed",
+		reply: RestartReply = { status: "began" },
+		then: () => Promise<void> = async () => {},
+	) =>
+	async () => {
+		nextPid += 1;
+		const pid = nextPid;
+		setImmediate(async () => {
+			await patchRun("restart-session", { restarting: ["api"] });
+			await patchRun("restart-session", { apps: [{ name: "api", pid }] });
+			await patchRun("restart-session", { apps: [{ name: "api", status }] });
+			await then();
+		});
+		return reply;
+	};
+
+const seedState = (
+	status: "running" | "succeeded" | "failed",
+	rerunAfter?: string[],
+) => ({
+	status,
+	command: "pnpm -s seed",
+	startedAt: new Date().toISOString(),
+	...(rerunAfter ? { rerunAfter } : {}),
+});
+
+it("--wait returns once the new process is ready, and exits 4 when it failed", async () => {
+	await withRun(replaceApi("ready"), async () => {
+		const document = await restartJson(["api"], 0);
+		expect(document.exitCode).toBe(RESTART_EXIT.ok);
+		expect(document.results[0]?.wait).toEqual({ app: "ready" });
+	});
+	await withRun(replaceApi("failed"), async () => {
+		const document = await restartJson(["api"], 0);
+		expect(document.exitCode).toBe(RESTART_EXIT.notReady);
+		expect(document.results[0]?.wait).toEqual({ app: "failed" });
+	});
+});
+
+it("--wait exits 5 when the app is not ready within --timeout", async () => {
+	await withRun(
+		async () => {
+			await patchRun("restart-session", { restarting: ["api"] });
+			return { status: "began" };
+		},
+		async () => {
+			const document = await restartJson(["api"], 1);
+			expect(document.exitCode).toBe(RESTART_EXIT.timedOut);
+			expect(document.results[0]?.wait).toEqual({ app: "timed-out" });
+		},
+	);
+});
+
+// An emulator without persistence comes back empty: the run reruns the seed,
+// and `--wait` is done only once that has ended.
+it("--wait follows the seed the run reruns after the restart", async () => {
+	const reseed: RestartReply = { status: "began", reseed: "pnpm -s seed" };
+	// The run's own seed ended before the request: never the one waited for.
+	await patchRun("restart-session", { seed: seedState("succeeded") });
+	const rerun = (status: "succeeded" | "failed") =>
+		replaceApi("ready", reseed, async () => {
+			await patchRun("restart-session", {
+				seed: seedState("running", ["api"]),
+			});
+			await patchRun("restart-session", {
+				seed: { ...seedState(status, ["api"]), durationMs: 5 },
+			});
+		});
+
+	await withRun(rerun("succeeded"), async () => {
+		const document = await restartJson(["api"], 0);
+		expect(document.exitCode).toBe(RESTART_EXIT.ok);
+		expect(document.results[0]).toMatchObject({
+			outcome: "restarted",
+			reseed: "pnpm -s seed",
+			wait: { app: "ready", seed: "succeeded" },
+		});
+		expect(document.results[0]?.message).toContain(
+			"reruns the seed (pnpm -s seed)",
+		);
+	});
+	await withRun(rerun("failed"), async () => {
+		const document = await restartJson(["api"], 0);
+		expect(document.exitCode).toBe(RESTART_EXIT.seedFailed);
+		expect(document.results[0]?.wait).toEqual({ app: "ready", seed: "failed" });
+	});
+});
+
+// Right after `dev --detach` returned, the run refused a left-out app until
+// its seed was done, and the command gave up after 10 s.
+it("waits while the run queues a start behind its startup, and says so", async () => {
+	await patchRun("restart-session", { seed: seedState("running") });
+	const startup = Promise.withResolvers<void>();
+	await withRun(
+		async (_app, queued) => {
+			queued();
+			await startup.promise;
+			return { status: "started", apps: ["frontend"] };
+		},
+		async () => {
+			const printed: string[] = [];
+			const spy = spyOn(console, "log").mockImplementation((line) => {
+				printed.push(String(line));
+				// The command said it waits: the startup may end now.
+				if (String(line).includes("is still starting")) startup.resolve();
+			});
+			try {
+				const exit = await restartApps(
+					{
+						root,
+						session: undefined,
+						names: ["frontend"],
+						json: false,
+						wait: undefined,
+					},
+					{ ...DEV, answerMs: 0 },
+				);
+				expect(exit).toBe(RESTART_EXIT.ok);
+			} finally {
+				spy.mockRestore();
+			}
+			expect(printed.join("\n")).toContain(
+				"once its startup (the seed, pnpm -s seed) was done",
+			);
+		},
+	);
+});
+
+it("rejects --timeout without --wait", async () => {
+	const { restartCommand } = await import("./restart");
+	expect(() =>
+		restartCommand.run({
+			values: { json: false, wait: false, timeout: "5" },
+			positionals: ["api"],
+		} as never),
+	).toThrow("--timeout needs --wait");
+});
+
+it("reads a row as the request's only once it shows the new process", () => {
+	const seen = { before: 41, comingUp: false };
+	const row = (pid: number | undefined, status: RunAppStatus) => ({
+		name: "api",
+		pid,
+		status,
+	});
+	// The replaced process, its `restarting` mark not landed or landed.
+	expect(rowAfterRequest(row(41, "ready"), seen)).toBeUndefined();
+	expect(rowAfterRequest(row(41, "starting"), seen)).toBeUndefined();
+	expect(rowAfterRequest(row(42, "ready"), seen)).toMatchObject({ pid: 42 });
+
+	// Never spawned: how the last attempt ended counts only once it came up.
+	const fresh = { before: undefined, comingUp: false };
+	expect(rowAfterRequest(row(undefined, "failed"), fresh)).toBeUndefined();
+	expect(rowAfterRequest(row(undefined, "starting"), fresh)).toBeDefined();
+	expect(rowAfterRequest(row(undefined, "failed"), fresh)).toBeDefined();
+});
+
+it("waits for the seed that follows this restart, not an earlier or another one", () => {
+	const since = "2026-11-29T10:00:00.000Z";
+	const seed = (startedAt: string, rest: Partial<RunSeedEntry> = {}) => ({
+		status: "succeeded" as const,
+		command: "pnpm -s seed",
+		startedAt,
+		...rest,
+	});
+	const later = "2026-11-29T10:00:01.000Z";
+	expect(seedRerunVerdict(undefined, since, "api")).toBe("pending");
+	expect(seedRerunVerdict(seed("2026-11-29T09:59:00.000Z"), since, "api")).toBe(
+		"pending",
+	);
+	expect(
+		seedRerunVerdict(seed(later, { status: "running" }), since, "api"),
+	).toBe("pending");
+	expect(
+		seedRerunVerdict(seed(later, { rerunAfter: ["firebase"] }), since, "api"),
+	).toBe("pending");
+	expect(
+		seedRerunVerdict(seed(later, { rerunAfter: ["api"] }), since, "api"),
+	).toBe("succeeded");
+	expect(
+		seedRerunVerdict(seed(later, { status: "failed" }), since, "api"),
+	).toBe("failed");
+});
+
+it("maps each answer and what --wait saw to one exit code", () => {
+	const base = { app: "api", message: "", hints: [] };
+	const restarted = { ...base, outcome: "restarted" as const };
+	expect(restartExit({ ...base, outcome: "refused" })).toBe(
+		RESTART_EXIT.refused,
+	);
+	expect(restartExit(restarted)).toBe(RESTART_EXIT.ok);
+	expect(restartExit({ ...restarted, wait: { app: "ready" } })).toBe(
+		RESTART_EXIT.ok,
+	);
+	expect(restartExit({ ...restarted, wait: { app: "stopped" } })).toBe(
+		RESTART_EXIT.notReady,
+	);
+	expect(restartExit({ ...restarted, wait: { app: "run-ended" } })).toBe(
+		RESTART_EXIT.notReady,
+	);
+	expect(restartExit({ ...restarted, wait: { app: "timed-out" } })).toBe(
+		RESTART_EXIT.timedOut,
+	);
+	expect(
+		restartExit({ ...restarted, wait: { app: "ready", seed: "failed" } }),
+	).toBe(RESTART_EXIT.seedFailed);
+	expect(
+		restartExit({ ...restarted, wait: { app: "ready", seed: "timed-out" } }),
+	).toBe(RESTART_EXIT.timedOut);
+	expect(
+		restartExit({ ...restarted, wait: { app: "ready", seed: "run-ended" } }),
+	).toBe(RESTART_EXIT.notReady);
+});
+
+it("--timeout bounds a start the run queued behind its startup: exit 5", async () => {
+	await withRun(
+		(_app, queued) => {
+			queued();
+			return new Promise<RestartReply>(() => {});
+		},
+		async () => {
+			const document = await restartJson(["frontend"], 1);
+			expect(document.exitCode).toBe(RESTART_EXIT.timedOut);
+			expect(document.results[0]).toMatchObject({
+				outcome: "started",
+				queued: true,
+				wait: { app: "timed-out" },
+			});
+		},
+	);
+});
+
+it("--wait returns at once for a reactive task, which has no row to read", async () => {
+	await withRun(
+		() => ({ status: "began" }),
+		async () => {
+			const document = await restartJson(["codegen"], 0);
+			expect(document.exitCode).toBe(RESTART_EXIT.ok);
+			expect(document.results[0]?.wait).toBeUndefined();
+		},
+	);
 });

@@ -9,9 +9,9 @@ import {
 import {
 	allowedHostsOf,
 	buildNoProxyList,
+	createBlockedEgressReporter,
 	EGRESS_GUARD_ENV_KEYS,
 	egressGuardEnv,
-	formatBlockedEgress,
 	guardsApp,
 	guardsTask,
 	startEgressGuardProxy,
@@ -212,6 +212,17 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		return egressGuardEnv(proxyUrl, buildNoProxyList(extraNoProxy));
 	}
 
+	/** What points `appName` at the run's egress proxy, when the guard covers it and one is up. */
+	function appEgressEnv(appName: string): Record<string, string> | undefined {
+		const guarded =
+			ctx.egressProxyUrl !== undefined &&
+			config.egressGuard?.enabled === true &&
+			guardsApp(config.egressGuard, appName);
+		return guarded && ctx.egressProxyUrl
+			? egressEnvFor(ctx.egressProxyUrl)
+			: undefined;
+	}
+
 	function buildAppEnvVarsWithShared(
 		appName: string,
 		production: boolean,
@@ -227,6 +238,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		const appPort = ports[appName];
 		// Integrations sit beneath everything the app's config sets itself,
 		// `staticEnv` and `envVars` alike: the user's values win.
+		const egressEnv = appEgressEnv(appName);
 		const integrationEnv: Record<string, string> = {};
 		if (appConfig) {
 			for (const integration of config.integrations ?? []) {
@@ -241,17 +253,11 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 						...(ctx.activeApps !== undefined
 							? { activeApps: ctx.activeApps }
 							: {}),
+						...(egressEnv ? { egressEnv } : {}),
 					}),
 				);
 			}
 		}
-
-		const egressEnv =
-			ctx.egressProxyUrl &&
-			config.egressGuard?.enabled &&
-			guardsApp(config.egressGuard, appName)
-				? egressEnvFor(ctx.egressProxyUrl)
-				: {};
 
 		const processEnv: Record<string, string> = {
 			...shared,
@@ -520,11 +526,14 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		const guard = config.egressGuard;
 		if (!guard || !guardsTask(guard, task)) return undefined;
 
+		const report = createBlockedEgressReporter();
 		const proxy = await startEgressGuardProxy({
 			allow: guard.allow,
 			mode: guard.mode,
-			onBlocked: (event) =>
-				console.warn(formatWarn(formatBlockedEgress(event))),
+			onBlocked: (event) => {
+				const line = report(event);
+				if (line !== undefined) console.warn(formatWarn(line));
+			},
 		});
 		try {
 			if (guard.allowHostsOf.length > 0) {
@@ -590,6 +599,10 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			...(hookActiveApps !== undefined ? { activeApps: hookActiveApps } : {}),
 			...(config.secrets !== undefined ? { secrets: config.secrets } : {}),
 			...(signal ? { signal } : {}),
+			get egressProxyUrl() {
+				return ctx.egressProxyUrl;
+			},
+			egressEnv: appEgressEnv,
 			exec: execForHook,
 		};
 	}

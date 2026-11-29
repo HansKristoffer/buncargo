@@ -192,11 +192,9 @@ export async function execAsync(
 			timedOut = error instanceof CommandTimeoutError;
 
 			try {
-				await terminateOwnedProcess(
-					child,
-					killGraceMs,
-					error instanceof CommandSignalError ? error.signal : "SIGTERM",
-				);
+				const initialSignal =
+					error instanceof CommandSignalError ? error.signal : "SIGTERM";
+				await terminateOwnedProcess(child, killGraceMs, { initialSignal });
 			} catch (cleanupError) {
 				error = new AggregateError([error, cleanupError], error.message);
 			}

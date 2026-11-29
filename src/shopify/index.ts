@@ -153,7 +153,10 @@ export function storeLinks(
 
 export function shopify(
 	options: ShopifyIntegrationOptions = {},
-): BuncargoIntegration<{ apps: "shopify" }> {
+): BuncargoIntegration<{
+	apps: "shopify";
+	options: { shopify: ShopifyIntegrationOptions };
+}> {
 	const file = shopifyConfigFile(options.config);
 	const configName = shopifyConfigName(file);
 	const state = { config: configName };
@@ -164,6 +167,10 @@ export function shopify(
 
 	return {
 		name: "shopify",
+
+		withOptions(overrides: Partial<ShopifyIntegrationOptions>) {
+			return shopify({ ...options, ...overrides });
+		},
 
 		config(config, ctx) {
 			const root = ctx?.root ?? findMonorepoRoot();

@@ -7,6 +7,7 @@ import {
 } from "../process-identity";
 import type { RunEntry } from "../run-registry";
 import { formatWarn } from "../style";
+import { Descendants } from "./descendants";
 import { DetachedApp } from "./detached-app";
 import { isProcessAlive } from "./lifecycle";
 import type { AppChild } from "./pty-app";
@@ -154,11 +155,19 @@ function signalGroup(
 async function waitUntilGone(
 	child: AppChild | DetachedApp,
 	ms: number,
+	descendants?: Descendants,
 ): Promise<void> {
 	const deadline = performance.now() + ms;
 	let delayMs = 4;
+	let recordedAt = performance.now();
 
 	while (ownedProcessAlive(child)) {
+		// What it starts while stopping is its too.
+		if (descendants && performance.now() - recordedAt >= RECORD_EVERY_MS) {
+			recordedAt = performance.now();
+			await descendants.record().catch(() => {});
+		}
+
 		const remaining = deadline - performance.now();
 		if (remaining <= 0) break;
 
@@ -181,13 +190,17 @@ async function waitUntilGone(
 	}
 }
 
+/** How often a stopping app's processes are recorded again ({@link Descendants}). */
+const RECORD_EVERY_MS = 250;
+
 async function signalUntilGone(
 	child: AppChild | DetachedApp,
 	graceMs: number,
 	initialSignal: NodeJS.Signals,
+	descendants?: Descendants,
 ): Promise<void> {
 	signalGroup(child, initialSignal);
-	await waitUntilGone(child, graceMs);
+	await waitUntilGone(child, graceMs, descendants);
 	if (!ownedProcessAlive(child)) return;
 
 	// The pid may have changed hands during the grace period.
@@ -218,6 +231,16 @@ export function runStopGraceMs(run: Pick<RunEntry, "apps">): number {
 	);
 }
 
+export interface TerminateOptions {
+	initialSignal?: NodeJS.Signals;
+	/**
+	 * Also stop what it started in process groups of its own, which outlive
+	 * its group (see {@link Descendants}). Only an app that sets
+	 * `stopDescendants`: a build tool's daemon is meant to outlive the app.
+	 */
+	descendants?: boolean;
+}
+
 /**
  * Only for children spawned detached by this invocation, never reused ports.
  *
@@ -228,13 +251,22 @@ export function runStopGraceMs(run: Pick<RunEntry, "apps">): number {
 export async function terminateOwnedProcess(
 	child: AppChild | DetachedApp,
 	graceMs = DEFAULT_STOP_GRACE_MS,
-	initialSignal: NodeJS.Signals = "SIGTERM",
+	options: TerminateOptions = {},
 ): Promise<void> {
+	const initialSignal = options.initialSignal ?? "SIGTERM";
 	try {
 		if (!ownedProcessAlive(child)) return;
 		const ours = await stillOurs(child);
 		if (!confirmedOurs(ours, child.pid ?? 0, initialSignal)) return;
-		await signalUntilGone(child, graceMs, initialSignal);
+
+		const descendants =
+			options.descendants && child.pid ? new Descendants(child.pid) : undefined;
+		await descendants?.record().catch(() => {});
+		try {
+			await signalUntilGone(child, graceMs, initialSignal, descendants);
+		} finally {
+			await descendants?.stopSurvivors().catch(() => {});
+		}
 	} catch (error) {
 		if (!(error instanceof ProcessIdentityUnreadable)) throw error;
 		console.warn(

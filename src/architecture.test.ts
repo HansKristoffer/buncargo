@@ -317,6 +317,7 @@ describe("architecture", () => {
 			],
 			"src/next/index.ts": [
 				"src/next/index.ts",
+				"src/next/app.ts",
 				"src/vite/resolve.ts",
 				"src/core/tailscale.ts",
 			],

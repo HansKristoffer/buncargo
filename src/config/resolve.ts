@@ -28,6 +28,7 @@ import type {
 	SecretsScopeInput,
 	ServiceConfig,
 	ServiceCredentials,
+	TaskConfig,
 	UrlBuilderFn,
 } from "../types";
 
@@ -227,12 +228,14 @@ export function resolveApp(declared: AppConfig): ResolvedApp {
 		exposeProtocol,
 		essential,
 		extraPorts,
+		ephemeralData,
 		...fields
 	} = declared;
 	const base = {
 		...fields,
 		healthTimeout: healthTimeout ?? appReadyTimeout(),
 		essential: essential ?? true,
+		ephemeralData: ephemeralData ?? false,
 	};
 	const output = readyWhen && { kind: "output" as const, pattern: readyWhen };
 
@@ -333,6 +336,34 @@ function selectActiveProfile(
 	return profiles?.default;
 }
 
+/**
+ * The apps a profile limits a run to, or `undefined` for every app: what
+ * `apps: "all"` and a profile without `apps` both mean.
+ */
+export function profileAppLimit(
+	profile: Pick<AnyProfileConfig, "apps"> | undefined,
+): readonly string[] | undefined {
+	const apps = profile?.apps;
+	return apps === "all" ? undefined : apps;
+}
+
+/**
+ * The config's tasks with a profile's on top, by name: a profile task
+ * replaces the config-level one of its name, and `false` removes it.
+ */
+export function applyProfileTasks(
+	tasks: Readonly<Record<string, TaskConfig>> | undefined,
+	overrides: Readonly<Record<string, TaskConfig | false>> | undefined,
+): Record<string, TaskConfig> | undefined {
+	if (overrides === undefined) return tasks;
+	const merged: Record<string, TaskConfig> = { ...tasks };
+	for (const [name, task] of Object.entries(overrides)) {
+		if (task === false) delete merged[name];
+		else merged[name] = task;
+	}
+	return merged;
+}
+
 function expandProfileActiveApps(
 	apps: Readonly<Record<string, ResolvedApp>>,
 	profileApps: readonly string[] | undefined,
@@ -358,8 +389,9 @@ function expandProfileActiveApps(
 
 /**
  * A validated config, integrations applied, with its services, active profile
- * overrides (`env` and `secrets`), and apps resolved: each app's `secrets`
- * scope carries the effective config-level defaults.
+ * overrides (`env`, `secrets`, `links`, `egressGuard` and `tasks`), and apps
+ * resolved: each app's `secrets` scope carries the effective config-level
+ * defaults.
  * Runs once per environment; everything downstream reads this.
  */
 export function resolveConfig<
@@ -370,6 +402,7 @@ export function resolveConfig<
 		env?: (...args: never[]) => EnvValues;
 		secrets?: SecretsScopeInput | false;
 		egressGuard?: EgressGuardOption;
+		tasks?: Readonly<Record<string, TaskConfig>>;
 		profiles?: Readonly<Record<string, AnyProfileConfig>>;
 	},
 >(
@@ -396,6 +429,7 @@ export function resolveConfig<
 		config.egressGuard,
 		activeProfile?.egressGuard,
 	);
+	const effectiveTasks = applyProfileTasks(config.tasks, activeProfile?.tasks);
 	const resolvedApps = applySecretDefaults(
 		resolveApps(config.apps),
 		effectiveSecrets,
@@ -404,7 +438,7 @@ export function resolveConfig<
 	// and their prerequisites even when `profiles.default.apps` omits them.
 	const activeApps = expandProfileActiveApps(
 		resolvedApps,
-		options?.onlyApps ?? activeProfile?.apps,
+		options?.onlyApps ?? profileAppLimit(activeProfile),
 	);
 
 	return {
@@ -412,6 +446,7 @@ export function resolveConfig<
 		...(effectiveEnv !== undefined ? { env: effectiveEnv } : {}),
 		...(effectiveSecrets !== undefined ? { secrets: effectiveSecrets } : {}),
 		...(effectiveLinks !== undefined ? { links: effectiveLinks } : {}),
+		...(effectiveTasks !== undefined ? { tasks: effectiveTasks } : {}),
 		egressGuard: effectiveEgressGuard,
 		...(activeApps !== undefined ? { activeApps } : {}),
 		services: resolveServices(config.services),

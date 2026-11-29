@@ -50,6 +50,9 @@ export type StartReply =
 	| { status: "started"; apps: readonly string[] }
 	| { status: "refused"; reason: string };
 
+/** Start an app the run left out (see {@link RunOutput.startApp}). */
+export type StartApp = (name: string) => Promise<StartReply>;
+
 export interface RunOutputListener {
 	line?(line: OutputLine): void;
 	state?(app: string, state: AppStateDetail): void;
@@ -227,7 +230,26 @@ export class RunOutput {
 	 * (claimed, and spawning in the background), or with why the run cannot
 	 * start it; rejects when it failed.
 	 */
-	startApp?: (name: string) => Promise<StartReply>;
+	get startApp(): StartApp | undefined {
+		return this.boundStartApp;
+	}
+	set startApp(start: StartApp | undefined) {
+		this.boundStartApp = start;
+		if (start) this.startAppBound.resolve(start);
+	}
+	private boundStartApp?: StartApp;
+	private readonly startAppBound = Promise.withResolvers<
+		StartApp | undefined
+	>();
+
+	/**
+	 * {@link startApp} once the run binds it, or `undefined` when the run
+	 * ends first (this output closes): what a start asked for while the run
+	 * is still starting (its seed, a later wave) waits on.
+	 */
+	whenStartAppBound(): Promise<StartApp | undefined> {
+		return this.startAppBound.promise;
+	}
 	readonly screens = new Map<string, AppScreen>();
 	readonly states = new Map<string, AppStateDetail>();
 	/** Captured values per app, by capture name. */
@@ -352,6 +374,8 @@ export class RunOutput {
 	 * before a view unsubscribes, or an app's last words reach neither.
 	 */
 	async close(): Promise<void> {
+		// The run is ending: a start still waiting for its startup never comes.
+		this.startAppBound.resolve(undefined);
 		await Promise.all(
 			[...this.screens.values()].map((screen) => screen.flush()),
 		);

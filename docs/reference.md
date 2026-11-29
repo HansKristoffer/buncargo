@@ -41,10 +41,11 @@ bunx buncargo stop --all          # Stop this checkout's whole run
 bunx buncargo stop                # Same as stop --all
 bunx buncargo restart shopify     # Start a stopped app of a running dev again
 bunx buncargo restart mobile      # Start an app the running dev left out
+bunx buncargo restart api --wait  # Return once the new process is ready
 bunx buncargo logs                # Every app's output from the current or last run
 bunx buncargo logs shopify --errors -f --since=5m
 bunx buncargo expo sim            # Open the Expo app in this checkout's own simulator
-bunx buncargo status              # One line per app first, then ports, containers and hosts
+bunx buncargo status              # One line per app (and the seed) first, then ports, containers and hosts
 bunx buncargo status --json       # The same as one object, its live runs (app states) first
 bunx buncargo sql                 # psql (or clickhouse-client) in this checkout's container
 bunx buncargo sql -c "select count(*) from users" --json
@@ -335,7 +336,29 @@ export default defineDevConfig({
 - **Single-flight & non-fatal:** When triggers fire while a task is already running, buncargo coalesces them into at most one follow-up run so generators never overlap. Failures (e.g. a mid-edit syntax error) report in the task's TUI pane (`exit <n>`) and `.buncargo/logs/<run>/<name>.log` without killing the dev session, and recover on the next trigger.
 - **Environment:** Each run receives the resolved run environment (active profile, Infisical secrets, live loopback and named URLs of the running apps), behind the run's egress guard when the task is guarded (`egressGuard: true`, or a guarded `app`). Reactive task names cannot collide with `apps.<name>`, `services.<name>`, or the reserved log names `buncargo`, `seed`, and `egress`.
 
-**Profiles** replace a `dev:*` script per combination of apps or environment mode (such as local emulators vs cloud dev). Each profile sets at least one of `apps`, `env` (static values or an `(ports, urls, ctx) => ...` builder composed over the config's `env`; setting a key to `undefined` drops an inherited computed variable such as an emulator host), `secrets` (overrides merged onto the config-level `secrets`, a layered scope list, or `false` to disable secret fetching), `links` (`false` to disable a configured cross-repo link in this profile, or `{ required?, apps?, services?, onChange?, profile? }` to override its requirements), `egressGuard` (`boolean | EgressGuardConfig` to enable, disable, or customize the local outbound proxy), or `integrations` (`false` to drop integrations or an array overriding matching integrations by `name`, e.g. a faster `firebase({ emulators: [...] })` subset). `buncargo dev --profile=full` applies that profile's overrides and records the active profile on the run entry in `~/.buncargo/runs.json`; omitting `apps` keeps every app selected. When a profile omits an integration's app (such as `firebase`), that integration automatically skips emulator env vars, credential isolation, and setup checks. A profile named `default` applies automatically when no `--profile` is passed and no active run is recorded. `buncargo env`, `buncargo exec`, `buncargo run`, `buncargo generate`, `buncargo status`, `buncargo url`, and `buncargo open` inherit the active run's profile automatically unless `--profile=<name>` is passed; `buncargo links`, `buncargo ci`, `buncargo secrets ls`, `buncargo secrets check`, and `getEnvVar(config, name, { profile })` accept a profile too. `--profile` and `--apps` cannot be combined on `dev`.
+**Profiles** replace a `dev:*` script per combination of apps or environment mode (such as local emulators vs cloud dev). A profile may set any of these, and `{}` is the base config with nothing overridden:
+
+- `apps`: the apps to run, plus their `requiredApps`, like `--apps`. `"all"`, or no `apps`, runs every app, the apps integrations add included.
+- `env`: static values or an `(ports, urls, ctx) => ...` builder composed over the config's `env`; setting a key to `undefined` drops an inherited computed variable such as an emulator host.
+- `secrets`: overrides merged onto the config-level `secrets`, a layered scope list, or `false` to disable secret fetching.
+- `links`: `false` disables a configured cross-repo link in this profile; `{ required?, apps?, services?, onChange?, profile? }` overrides its requirements.
+- `egressGuard`: `boolean | EgressGuardConfig` enables, disables, or customizes the local outbound proxy.
+- `tasks`: tasks added by name, typed and validated like the config's. One named like a config-level task replaces it, and `false` removes it. `buncargo run`, the reactive tasks of `dev` and the `tasks` a run publishes to `~/.buncargo/runs.json` (BuncargoBar's run buttons) are the active profile's. `buncargo run <task>` for a task only a profile has fails and names the `--profile` to run it with.
+- `integrations`: `false` drops the integrations; an array replaces the ones with the same `name` and appends new ones (e.g. adding `firebase()` in one profile); an object gives options to configured integrations by name, merged over the ones they were made with, so the profile restates none of the options it keeps. The merge is shallow: an option the profile sets (`functionsEnv`, `emulators`) replaces the integration's whole value for it. `firebase()`, `shopify()` and `expo()` take them, and `defineDevConfig` checks them against each factory's options. Naming an integration the config does not have, or one that does not take options (a custom integration without `withOptions`), is a config error that names the profile and the integration.
+
+```typescript
+profiles: {
+	default: { apps: ["firebase", "admin"] },
+	all: { apps: "all" },
+	functions: {
+		apps: "all",
+		integrations: { firebase: { emulators: ["auth", "firestore", "functions"], functionsEnv: { secrets: { path: "/functions" } } } },
+		tasks: { functions: { command: "bun run build:functions --watch", app: "firebase" } },
+	},
+},
+```
+
+A profile named `default` applies automatically when no `--profile` is passed and no active run is recorded. A named profile replaces `default` rather than adding to it: `--profile=functions` above runs every app, and a profile that omits `apps` does too. `buncargo dev --profile=full` applies that profile's overrides and records the active profile on the run entry in `~/.buncargo/runs.json`. When a profile omits an integration's app (such as `firebase`), that integration automatically skips emulator env vars, credential isolation, and setup checks. `buncargo env`, `buncargo exec`, `buncargo run`, `buncargo generate`, `buncargo status`, `buncargo url`, and `buncargo open` inherit the active run's profile automatically unless `--profile=<name>` is passed; `buncargo links`, `buncargo ci`, `buncargo secrets ls`, `buncargo secrets check`, and `getEnvVar(config, name, { profile })` accept a profile too. `--profile` and `--apps` cannot be combined on `dev`.
 
 ## Cross-repo linking
 
@@ -849,6 +872,24 @@ other apps start alongside the prerequisite wave while the seed still waits for
 the forced seed, and gracefully tear down temporary apps honoring `stopGraceMs`
 (so Firebase's `--export-on-exit` finishes).
 
+With `beforeApps: false` every app can read `ready` while the seed still fills
+their data, so the run records the seed on its entry in `~/.buncargo/runs.json`:
+`buncargo status` prints a `seed:` line under the apps (running for how long,
+or `succeeded` / `failed` and how long it took, with its command), and
+`status --json` has it as each run's `seed` (`status`: `running`, `succeeded`,
+`failed` or `not-needed`; `command`, `startedAt`, `durationMs` once it ended).
+
+An app in `seed.afterApps` that keeps its data only in memory (`ephemeralData:
+true`; the `firebase()` integration sets it with `persist: false`) comes back
+empty from a restart. `buncargo dev` then reruns the seed, forced past
+`seed.check` (which may read other services that kept their data), once the
+restarted app is ready again, integration `onAppReady` steps included. Its
+output goes to the `seed` pane and `seed.log` like the first run's; one seed
+runs at a time, and restarts asked for while one runs rerun it once after it.
+A failed rerun is reported and the run goes on. The entry's `seed` then names
+the apps it followed (`rerunAfter`). Its first start never reruns it, and
+neither does a library `start()`, `--no-seed`, or an app that keeps its data.
+
 `beforeMigrations` runs after early container readiness and job completion, before
 automatic Prisma migrations and ordered custom migrations. Hooks, generation
 checks and seed checks receive expanded `selectedApps` and `selectedServices`.
@@ -983,7 +1024,10 @@ an expired Shopify CLI session. An app already answering on its port outside the
 run (another run of the checkout, a terminal) is never started twice: asking for
 it is refused, a required app answering there is used where it runs, and a port
 held by something else refuses the start. `status` lists only apps no live run
-of the checkout runs. Asking again while it starts answers that it is starting. `buncargo stop <app>` stops it again, and it
+of the checkout runs. Asking again while it starts answers that it is starting.
+Asked while the run is still starting (its seed after the apps, a later wave),
+`r` and `buncargo restart` wait for that and start the app then; `restart`
+says it waited. `buncargo stop <app>` stops it again, and it
 stops with the run. Integrations that tailor the environment to a profile's apps (the
 `firebase()` emulator variables) keep the profile's view, so start such an app
 with the profile or `--apps` instead.
@@ -1395,19 +1439,37 @@ replace it, and returns once that run answers, so
 An app the run left out (not in its `--apps` or profile) is started in it
 instead ([Starting an app the run left out](#starting-an-app-the-run-left-out));
 with more than one run of the checkout, `--run=<session>` says which.
+A run still starting (its seed, a later wave) takes the request and acts on it
+once that is done; the command keeps waiting for as long as the run lives and
+says it waited. `--wait` returns once the replaced (or started) process is
+ready, or failed, instead of when it began; `--timeout=<seconds>` bounds the
+whole wait from the request on, a queued one included (default 120, `0` waits
+for ever), as it does for `buncargo wait`. A request the command stops waiting
+for stays the run's: a queued app still starts once the startup is done. A
+reactive task has no readiness, so `--wait` returns once it is triggered.
+Restarting an `ephemeralData` app in `seed.afterApps` reruns the seed (see
+[`seed.afterApps`](#selection-aware-preparation)); `restart` names the seed
+command, and `--wait` waits for that seed too.
 `--json` prints one `RestartJson` document instead of lines: `exitCode`, and per
 app asked, up to the first that did not restart, its `outcome` (`restarted`,
-`started`, `failed`, `not-found` or `refused`), `message`, `hints`, and for
-`started` the `apps` it starts.
+`started`, `failed`, `not-found` or `refused`), `message`, `hints`, for
+`started` the `apps` it starts, `queued: true` when it waited for the run's
+startup, `reseed` (the seed command) when the seed reruns, and with `--wait`
+a `wait` object: `app` (`ready`, `failed`, `stopped`, `run-ended` or
+`timed-out`) and, when the seed reruns, `seed` (`succeeded`, `failed`,
+`run-ended` or `timed-out`).
 Exit codes are `0` the app's process was replaced or the left-out app's start
-began, `1` the replacement failed (the error says why), the run did not answer
-in time, several runs could start the app, or the run was still starting its
-own apps (ask again), `2` no run of the checkout
-started the app or has it in its config, and `3` refused, with nothing
-restarted: a script's `start()` takes no restart requests (restart the app from
-that script instead), the app runs in another terminal and was reused, or a
-left-out app needs a service the run did not start, a lease another run
-holds, or a preflight step that needs a terminal.
+began (with `--wait`: it is ready, and a seed rerun after it succeeded), `1`
+the replacement failed (the error says why), the run did not answer in time or
+ended before its startup finished, or several runs could start the app, `2` no
+run of the checkout started the app or has it in its config, and `3` refused,
+with nothing restarted: a script's `start()` takes no restart requests
+(restart the app from that script instead), the app runs in another terminal
+and was reused, or a left-out app needs a service the run did not start, a
+lease another run holds, or a preflight step that needs a terminal. With
+`--wait` only: `4` the app failed or stopped instead of becoming ready, or the
+run ended first, `5` it (or its seed rerun) was not done within `--timeout`,
+and `6` it is ready but the seed rerun after it failed.
 
 An app gets its `stopGraceMs` (5 seconds unless set) to exit after SIGTERM
 before it is killed. Stopping a whole run waits 5 seconds plus the longest
@@ -1685,7 +1747,9 @@ Defaults: `siteUrl` is `https://eu.infisical.com` (like hanzio; it was `app.infi
 
 ### Egress guard
 
-`egressGuard` runs a loopback proxy for the run and points the guarded apps at it (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`), so dev credentials cannot reach an outside API by accident. Loopback, `*.localhost` and private addresses always pass. Anything else needs a rule: `"block"` mode answers it with a 403 and logs it under `egress`, `"warn"` logs it and lets it through.
+`egressGuard` runs a loopback proxy for the run and points the guarded apps at it (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`), so dev credentials cannot reach an outside API by accident. Guarded processes also get `npm_config_update_notifier=false`, so `pnpm exec` and `npm run` skip the update check the guard would only block. Loopback, `*.localhost` and private addresses always pass. Anything else needs a rule: `"block"` mode answers it with a 403 and logs it under `egress`, `"warn"` logs it and lets it through. A call known to be harmless when blocked (Google's auth library probing the cloud metadata server at `metadata.google.internal` or `169.254.169.254`, the Firebase CLI's message of the day) is logged once per run, naming what it is; every other block is logged each time, so a real one is never lost among them.
+
+Hooks read the run's proxy as `ctx.egressProxyUrl`, and `ctx.egressEnv(app)` returns the variables that point `app` at it (`undefined` when the guard does not cover it), for a file a tool reads instead of its environment. `firebase()` writes them into the Cloud Functions' `.env` this way.
 
 ```ts
 defineDevConfig({
@@ -1746,11 +1810,18 @@ export default withBuncargo({ reactStrictMode: true });
 
 Next answers a 403 to requests for its scripts and its HMR socket from any host outside `allowedDevOrigins`, and by default allows only `localhost` and its subdomains. Without the wrapper, a page opened by the machine's Tailscale address (as BuncargoBar does on a tailnet), through `BUNCARGO_URL_HOST`, on a hosts `tld` other than `localhost`, or through a `--expose` tunnel loads its HTML and nothing else. The wrapper adds those hosts to `allowedDevOrigins`, and the tunnels' hosts to `experimental.serverActions.allowedOrigins`. Origins the config lists itself are kept. A config function (`withBuncargo(async (phase) => ({ … }))`) works too, and only `next dev` sees the change, so a `next build` run inside a buncargo environment stays clean.
 
-`next dev` reads `PORT`, so the app needs no port flag. It compiles a route on its first request, so wait for its ready line rather than a health request:
+`nextApp()` is the app's half, for `dev.config.ts`:
 
 ```ts
-web: { port: 3000, cwd: "apps/web", devCommand: "next dev", readyWhen: /Ready in/ },
+import { nextApp } from "buncargo/next";
+
+apps: {
+  web: nextApp({ cwd: "apps/web", port: 3000 }),
+  admin: nextApp({ cwd: "apps/admin", port: 4000, next: "pnpm exec next", args: ["--turbopack"], secrets: { path: "/admin" } }),
+},
 ```
+
+It runs `next dev --port=$PORT --hostname=$HOST`: `next dev` reads `PORT` but no `HOST`, so without the flag it listens on every interface whatever `host` says. It sets `host: "127.0.0.1"`, which the named hosts and Tailscale Serve still reach, and `readyWhen: /Ready in/`, because Next compiles a route on its first request and a health request would be slow. `next` is how to run Next from the app's `cwd` (default `next`), `args` are more `next dev` arguments (Turbopack is the caller's choice: `--turbopack` on a Next that does not default to it), and every other option is the app's own, winning over these.
 
 Next is not a dependency of buncargo, and the wrapper imports nothing from it.
 
@@ -1811,7 +1882,7 @@ The configuration reference covers the main public options; `src/types/all-types
 | `setupChecks` | `{ name, check: ({ root }) => boolean \| Promise<boolean>, fix? }[]` | `[]` | Preconditions `dev` verifies first. See [checks](#checks-tasks-and-profiles) |
 | `preflight` | `{ name, apps?, run(ctx) }[]` | `[]` | Steps `dev` runs with the terminal before starting. See [preflight](#preflight) |
 | `tasks` | `Record<string, { command, description?, app?, egressGuard?, cwd?, requiredServices?, onAppReady?, watch? }>` | `{}` | One-shot scripts for `buncargo run <name>`, and reactive codegen tasks (`onAppReady`, `watch`) that run during `dev`. `egressGuard: true` runs one behind the config's egress guard |
-| `profiles` | `Record<string, { apps?, env?, secrets?, links?, egressGuard?, integrations?, description? }>` | `{}` | Named profiles (`dev --profile`, `env --profile`, `links --profile`, `secrets --profile`); `default` applies when no `--profile` is passed |
+| `profiles` | `Record<string, { apps?, env?, secrets?, links?, egressGuard?, tasks?, integrations?, description? }>` | `{}` | Named profiles (`dev --profile`, `env --profile`, `links --profile`, `secrets --profile`, `run --profile`); `default` applies when no `--profile` is passed, and a named one replaces it. See [profiles](#checks-tasks-and-profiles) |
 | `integrations` | `BuncargoIntegration[]` | `[]` | `shopify()`, `expo()`, …; applied in order before validation |
 | `generatedFiles` | `{ path, render(ctx), gitignore? }[]` | `[]` | Files rendered from ports, URLs and captures. See [captures](#captured-output-and-generated-files) |
 | `typecheck` | `{ include?, exclude?, concurrency?, groups?, scripts? }` | `undefined` | Directories `buncargo typecheck` checks beyond discovery, workspaces it leaves out, and named groups. See [typecheck](#cli-reference) |
@@ -1882,6 +1953,8 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `interactive` | `boolean` | `false` | Own the TTY in stream mode. Only one app may set this; the TUI ignores it |
 | `essential` | `boolean` | `true` | `false`: the run keeps going when this app exits; `r` / `buncargo restart` starts it again |
 | `stopGraceMs` | `number` | `5000` | Time between SIGTERM and SIGKILL on stop, restart, takeover and `buncargo stop`. Raise it for a process that saves data as it exits |
+| `stopDescendants` | `boolean` | `false` | Also stop what the app started in process groups of its own when it stops or restarts: a CLI that runs its servers detached, whose servers otherwise outlive it on their ports (the Firebase emulators' JVMs; `firebase()` sets it). Leave it off for a tool whose daemon should outlive the app (Nx, Gradle) |
+| `ephemeralData` | `boolean` | `false` | The app keeps its data only in memory (an emulator without persistence), so a restart empties it. In `seed.afterApps`, `buncargo dev` reruns the seed once a restart of it is ready |
 | `extraPorts` | `number[]` | `[]` | Base ports the app also listens on. Moved by the checkout's offset and claimed and checked with its block; no env vars or URLs. Servers only |
 | `actions` | `{ key, label, open }[]` | `[]` | Keys that open a captured URL from the TUI footer. Unique, and not `o e r l q j k` |
 | `needsPublicUrls` | `boolean` | `false` | Start after tunnels so env sees `*_PUBLIC_URL`. Ignored without `--expose` |
@@ -1949,7 +2022,7 @@ Set `seed.beforeApps: false` to overlap the seed and app startup. `afterServers`
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `requiredServices` | `readonly string[]` | any selected service (optional when `afterApps` is set) | All listed services must be selected; `[]` permits app-only preparation |
-| `afterApps` | `readonly string[]` | `undefined` | Apps that must report ready before `seed.check` and `seed.command` run (for example `["firebase"]`). A selection that leaves one out skips the seed with a log line; `dev --seed` refuses it |
+| `afterApps` | `readonly string[]` | `undefined` | Apps that must report ready before `seed.check` and `seed.command` run (for example `["firebase"]`). A selection that leaves one out skips the seed with a log line; `dev --seed` refuses it. A restart of one with `ephemeralData` reruns the seed |
 | `command` | `string` | required | Seeder command (`buncargo dev --seed` uses this) |
 | `cwd` | `string` | repo root | Working directory |
 | `check` | `(ctx) => Promise<boolean>` | always run | Return `true` to seed. `checkTable(table)` defaults its service to `prisma.service ?? "postgres"` |
@@ -1969,7 +2042,7 @@ Set `seed.beforeApps: false` to overlap the seed and app startup. `afterServers`
 | `beforeStop` | Before `stop()` |
 | `onCapture` | An app printed a value one of its `captures` matched: `(event, ctx)` |
 
-`HookContext`: `{ projectName, ports, urls, publicUrls, captured, exec, root, isCI, portOffset, localIp, signal, selectedApps, selectedServices }`. Migration and seed entries accept `requiredServices` to scope preparation; all listed services must be selected.
+`HookContext`: `{ projectName, ports, urls, publicUrls, captured, exec, root, isCI, portOffset, localIp, signal, selectedApps, selectedServices, egressProxyUrl, egressEnv(app) }`; `egressProxyUrl` is set while the run's egress proxy is up, and `egressEnv(app)` gives the proxy variables `app` gets, or `undefined` when the guard does not cover it. Migration and seed entries accept `requiredServices` to scope preparation; all listed services must be selected.
 
 `exec(cmd, { app?, cwd?, verbose?, env?, throwOnError?, signal?, timeoutMs?, killGraceMs? })` accepts a shell command string or an argv array and returns `{ exitCode, stdout, stderr }`. See [checkout execution](#execute-with-the-checkout-environment).
 

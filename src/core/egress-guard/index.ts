@@ -1,5 +1,6 @@
 export {
 	type BlockedEgressEvent,
+	createBlockedEgressReporter,
 	type EgressGuardProxy,
 	formatBlockedEgress,
 	parseConnectAuthority,
@@ -12,6 +13,7 @@ export {
 	egressGuardEnv,
 	guardsApp,
 	guardsTask,
+	harmlessEgress,
 	isHostAllowed,
 	isLoopbackHost,
 	resolveEgressGuard,

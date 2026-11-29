@@ -1,6 +1,6 @@
 import { execSync } from "node:child_process";
 import { getErrorMessage, startTimer, typedSwitch } from "hanzio";
-import { describeUnknownProfile } from "../config";
+import { describeUnknownProfile, profileAppLimit } from "../config";
 import {
 	containerRuntimeForEnv,
 	replaceStaleStacksOn,
@@ -52,6 +52,7 @@ import {
 	internalsOf,
 	type PreparedSeed,
 	type PrepareOptions,
+	reseedingApps,
 	SeedFailedError,
 	TERMINAL_OUTPUT,
 } from "../environment";
@@ -1305,12 +1306,19 @@ async function runDevFlow<
 				env.apps,
 				new Set([...classifiedApps.startNames, ...classifiedApps.reusedNames]),
 			);
+	// A restart of one of these empties its data: the run seeds it again.
+	const reseeding = reseedingApps(prepared.seed, env.apps);
+	const reseed =
+		pipeline.seed && reseeding.length > 0
+			? { apps: reseeding, command: pipeline.seed.command }
+			: undefined;
 	const view = await openDevOutput(env, classifiedApps.startApps, {
 		tui: tuiMode(args.values),
 		tasks: reactiveTaskNames,
 		leftOut,
 		allApps: env.apps,
 		profile: pipeline.activeProfile,
+		reseed,
 		info: (output) => {
 			let hostsMode: string | undefined;
 			if (env.hosts?.active) {
@@ -1486,6 +1494,7 @@ async function runDevFlow<
 			extraArgs: [...args.passthrough],
 			output: view.output,
 			waitForExit: true,
+			reseedAfterRestart: reseed?.apps,
 			onSignal: () => {
 				// Teardown releases again and reports a failure that stays.
 				void env
@@ -1657,9 +1666,8 @@ export function selectProfileApps<TApps extends Record<string, AppConfig>>(
 	// Validation checked these against the applied config, which includes the
 	// apps integrations add, so every name is an app key at runtime.
 	if (profile) {
-		return profile.apps
-			? ([...profile.apps] as Extract<keyof TApps, string>[])
-			: undefined;
+		const limit = profileAppLimit(profile);
+		return limit ? ([...limit] as Extract<keyof TApps, string>[]) : undefined;
 	}
 	if (name === undefined) return undefined;
 

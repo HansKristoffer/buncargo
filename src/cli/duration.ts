@@ -34,3 +34,10 @@ export function parseIdleDuration(
 
 	return ms > 0 ? { ms, label: `${match[1]}${unit}` } : undefined;
 }
+
+/** "45s", "2m 5s": a step's duration as `status` shows it. */
+export function formatSeconds(ms: number): string {
+	const seconds = Math.max(0, Math.round(ms / 1000));
+	const minutes = Math.floor(seconds / 60);
+	return minutes > 0 ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
+}

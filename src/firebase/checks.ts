@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { isRecord } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { guardsApp } from "../core/egress-guard/rules";
 import { appendToGitignore, isGitIgnored } from "../core/gitignore";
@@ -14,6 +15,7 @@ import {
 	missingEmulatorDownloads,
 	uiEnabled,
 } from "./emulators";
+import { resolveFunctionsSourceDir } from "./functions-env";
 import { FIREBASE_CONFIG_FILE, type FirebaseProject } from "./project";
 
 /** The emulators `firebase-tools` runs on the JVM. */
@@ -36,6 +38,73 @@ function emulatorCacheEntries(env: NodeJS.ProcessEnv): string[] {
 		return readdirSync(dir);
 	} catch {
 		return [];
+	}
+}
+
+/**
+ * The Node major the Cloud Functions ask for: `functions.runtime` in the
+ * Firebase config (`"nodejs22"`), else `engines.node` in the functions'
+ * `package.json` (`"22"`, `">=22"`), else `undefined`.
+ */
+export function requestedFunctionsNode(
+	rawFirebaseConfig: Readonly<Record<string, unknown>>,
+	functionsPackageJson: unknown,
+): { major: number; from: string } | undefined {
+	const functions = rawFirebaseConfig.functions;
+	const entry = Array.isArray(functions) ? functions[0] : functions;
+	const runtime = isRecord(entry) ? entry.runtime : undefined;
+	const fromRuntime =
+		typeof runtime === "string"
+			? /^nodejs(\d+)$/.exec(runtime)?.[1]
+			: undefined;
+	if (fromRuntime) {
+		return {
+			major: Number(fromRuntime),
+			from: `functions.runtime "${runtime}"`,
+		};
+	}
+
+	const engines = isRecord(functionsPackageJson)
+		? functionsPackageJson.engines
+		: undefined;
+	const node = isRecord(engines) ? engines.node : undefined;
+	const fromEngines =
+		typeof node === "string" ? /^\D*(\d+)/.exec(node)?.[1] : undefined;
+	return fromEngines
+		? { major: Number(fromEngines), from: `engines.node "${node}"` }
+		: undefined;
+}
+
+/** `node --version` on `PATH`: the Node the Firebase CLI, and with it the functions, run on. */
+async function detectNodeMajor(
+	env: NodeJS.ProcessEnv,
+): Promise<number | undefined> {
+	const nodeBin = lookupOnPath("node", env);
+	if (!nodeBin) return undefined;
+	try {
+		const proc = Bun.spawn([nodeBin, "--version"], {
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "ignore",
+			env,
+			signal: AbortSignal.timeout(JAVA_VERSION_TIMEOUT_MS),
+			killSignal: "SIGKILL",
+		});
+		const [exitCode, stdout] = await Promise.all([
+			proc.exited,
+			new Response(proc.stdout).text(),
+		]);
+		return exitCode === 0 ? majorVersionOf(stdout.trim()) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function readJsonFile(path: string): unknown {
+	try {
+		return JSON.parse(readFileSync(path, "utf8"));
+	} catch {
+		return undefined;
 	}
 }
 
@@ -427,6 +496,33 @@ export function firebaseChecks(state: {
 			}),
 		},
 	];
+
+	checks.push({
+		name: "Cloud Functions run on the Node they ask for",
+		severity: "warning",
+		fast: false,
+		check: whenActive(async ({ root }) => {
+			if (!state.emulators(root).includes("functions")) return true;
+
+			const project = state.project(root);
+			const source = join(
+				dirname(project.path),
+				resolveFunctionsSourceDir(project.raw),
+			);
+			const requested = requestedFunctionsNode(
+				project.raw,
+				readJsonFile(join(source, "package.json")),
+			);
+			if (!requested) return true;
+
+			const host = await detectNodeMajor(childProcessEnv());
+			if (host === undefined || host === requested.major) return true;
+			return {
+				ok: false,
+				detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${host}, from PATH. Put Node ${requested.major} first on PATH before \`buncargo dev\` (\`nvm use ${requested.major}\`)`,
+			};
+		}),
+	});
 
 	if (state.functionsEnvPath) {
 		const resolvePath = state.functionsEnvPath;

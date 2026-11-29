@@ -51,6 +51,8 @@ export interface SupervisedApp {
 	port?: number;
 	/** Its `stopGraceMs`. */
 	graceMs?: number;
+	/** Its `stopDescendants`: stopping it also stops what it started detached. */
+	stopDescendants?: boolean;
 	/** Apps it waits for (`startAfter`): its run cannot go on without them. */
 	startAfter?: readonly string[];
 }
@@ -178,6 +180,18 @@ export class AppSupervision {
 		return this.apps.get(name)?.spec.graceMs ?? this.options.shutdownGraceMs;
 	}
 
+	/** Stop one of `name`'s processes the way that app is stopped. */
+	private terminate(
+		child: OwnedChild,
+		name: string | undefined,
+	): Promise<void> {
+		const spec = name === undefined ? undefined : this.apps.get(name)?.spec;
+		const graceMs = spec?.graceMs ?? this.options.shutdownGraceMs;
+		return terminateOwnedProcess(child, graceMs, {
+			descendants: spec?.stopDescendants === true,
+		});
+	}
+
 	race<T>(operation: Promise<T>): Promise<T> {
 		return withSignal(operation, this.controller.signal);
 	}
@@ -200,7 +214,7 @@ export class AppSupervision {
 	): Promise<void> {
 		// An async worker claim can finish while stop is cancelling this session.
 		if (this.controller.signal.aborted) {
-			await terminateOwnedProcess(child, this.graceFor(name));
+			await this.terminate(child, name);
 			this.controller.signal.throwIfAborted();
 		}
 
@@ -253,7 +267,7 @@ export class AppSupervision {
 			failures.map(({ app }) => {
 				const { child } = this.entry(app);
 				return child && this.live.has(child)
-					? terminateOwnedProcess(child, this.graceFor(app))
+					? this.terminate(child, app)
 					: undefined;
 			}),
 		);
@@ -356,7 +370,7 @@ export class AppSupervision {
 		// From here the app's row says it is restarting: every way this ends
 		// moves it on, a retire that fails included.
 		try {
-			await this.retire(current);
+			await this.retire(current, name);
 			await beforeSpawn;
 			this.controller.signal.throwIfAborted();
 
@@ -418,7 +432,7 @@ export class AppSupervision {
 		if (bootingWaveEssential) return false;
 
 		entry.process.abort(new AppStopped(name));
-		await this.retire(current);
+		await this.retire(current, name);
 		if (!this.controller.signal.aborted) {
 			this.apply(name, { type: "stopped", detail: "stopped" });
 		}
@@ -429,14 +443,14 @@ export class AppSupervision {
 	 * Stop one child because it is being replaced. Its exit is not reported,
 	 * and does not end the run the way an app falling over does.
 	 */
-	async retire(child: OwnedChild): Promise<void> {
+	async retire(child: OwnedChild, name: string): Promise<void> {
 		this.retired.add(child);
 		this.replaced.add(child);
 
 		// An exit already being handled may be adopting the server it left
 		// behind: settled first, so that server is stopped too.
 		await this.exits.get(child)?.catch(() => {});
-		await terminateOwnedProcess(child, this.graceOf(child));
+		await this.terminate(child, name);
 
 		if (child instanceof DetachedApp) {
 			child.dispose();
@@ -478,7 +492,7 @@ export class AppSupervision {
 
 			const results = await Promise.allSettled(
 				[...this.children].map((child) =>
-					terminateOwnedProcess(child, this.graceOf(child)),
+					this.terminate(child, this.nameOf(child)),
 				),
 			);
 			await Promise.allSettled([...this.exits.values()]);
@@ -621,8 +635,7 @@ export class AppSupervision {
 		if (this.replaced.has(child)) {
 			this.retired.delete(child);
 			this.live.delete(child);
-			if (detached)
-				await terminateOwnedProcess(detached.child, this.graceFor(name));
+			if (detached) await this.terminate(detached.child, name);
 			return true;
 		}
 
@@ -647,8 +660,7 @@ export class AppSupervision {
 			);
 		}
 
-		if (this.controller.signal.aborted)
-			await terminateOwnedProcess(server, this.graceFor(name));
+		if (this.controller.signal.aborted) await this.terminate(server, name);
 		else server.watch();
 
 		return true;
@@ -681,12 +693,12 @@ export class AppSupervision {
 		else void ownedProcessGone(child).then(() => this.children.delete(child));
 	}
 
-	private graceOf(child: OwnedChild): number | undefined {
+	private nameOf(child: OwnedChild): string | undefined {
 		for (const [name, entry] of this.apps) {
-			if (entry.child === child) return this.graceFor(name);
+			if (entry.child === child) return name;
 		}
 
-		return this.options.shutdownGraceMs;
+		return undefined;
 	}
 
 	/**

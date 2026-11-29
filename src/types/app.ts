@@ -51,6 +51,23 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 * process that saves data on its way out. Default: 5000.
 	 */
 	stopGraceMs?: number;
+	/**
+	 * Also stop what the app started in process groups of its own when it
+	 * stops or restarts: a CLI that runs its servers `detached`, which outlive
+	 * its group and keep their ports (the Firebase emulators' JVMs). Recorded
+	 * from when it is asked to stop, and stopped once it is down; one left by
+	 * a process that died on its own is cleared from the app's `extraPorts`
+	 * before the next spawn. Leave it off for a tool
+	 * whose daemon is meant to outlive the app (Nx, Gradle). Default: false.
+	 */
+	stopDescendants?: boolean;
+	/**
+	 * The app keeps its data only in memory, like an emulator without
+	 * persistence, so a restart empties it. When it is in `seed.afterApps`,
+	 * `buncargo dev` reruns the seed once a restart of it is ready (never
+	 * after its first start, which the run's own seed covers). Default: false.
+	 */
+	ephemeralData?: boolean;
 	/** Service keys that must be running when this app starts */
 	requiredServices?: readonly string[];
 	/**

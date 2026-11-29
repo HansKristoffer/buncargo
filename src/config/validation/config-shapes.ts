@@ -224,86 +224,120 @@ function validateEgressGuardShape(
 	);
 }
 
+/** Task and profile names: colons allowed, as `shop:seed` names a package script. */
+const ENTRY_NAME = /^[A-Za-z0-9][A-Za-z0-9:._-]*$/;
+
 /** `tasks` and `profiles`: named entries that share a name rule. */
 function validateNamedEntryShapes(
 	value: Record<string, unknown>,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check, strings, fields } = checks;
-	for (const kind of ["tasks", "profiles"] as const) {
-		const entries = value[kind];
-		if (entries === undefined || !record(entries, kind)) continue;
-
-		for (const [name, entry] of Object.entries(entries)) {
-			const path = `${kind}.${name}`;
-			// Colons allowed: `shop:seed` is how package scripts are named too.
-			if (!/^[A-Za-z0-9][A-Za-z0-9:._-]*$/.test(name))
-				errors.push(`${path} has an invalid name`);
-			if (!record(entry, path)) continue;
-			errors.push(
-				...unknownKeyErrors(
-					entry,
-					path,
-					kind === "profiles" ? PROFILE_KEYS : TASK_KEYS,
-				),
-			);
-			fields(entry, `${path}.`, ["description"], "string");
-
-			if (kind === "profiles") {
-				if (entry.apps !== undefined) {
-					if (!strings(entry.apps) || entry.apps.length === 0)
-						errors.push(`${path}.apps must be a nonempty array of app names`);
-				}
-				if (entry.env !== undefined && typeof entry.env !== "function") {
-					checks.envValues(entry.env, `${path}.env`);
-				}
-				checks.secretsScope(entry.secrets, `${path}.secrets`);
-				validateProfileLinksShape(entry.links, `${path}.links`, checks);
-				validateEgressGuardShape(
-					entry.egressGuard,
-					`${path}.egressGuard`,
-					checks,
-				);
-				if (entry.integrations !== undefined && entry.integrations !== false) {
-					validateIntegrationsShape(
-						entry.integrations,
-						`${path}.integrations`,
-						checks,
-					);
-				}
-				if (
-					entry.apps === undefined &&
-					entry.env === undefined &&
-					entry.secrets === undefined &&
-					entry.links === undefined &&
-					entry.egressGuard === undefined &&
-					entry.integrations === undefined
-				) {
-					errors.push(
-						`${path} must set at least one of apps, env, secrets, links, egressGuard, or integrations`,
-					);
-				}
-				continue;
-			}
-			if (typeof entry.command !== "string" || !entry.command)
-				errors.push(`${path}.command must be a nonempty string`);
-			fields(entry, `${path}.`, ["app", "cwd"], "string");
-			fields(entry, `${path}.`, ["egressGuard"], "boolean");
-			check(
-				entry.requiredServices,
-				`${path}.requiredServices`,
-				strings(entry.requiredServices),
-				"an array of nonempty strings",
-			);
-			if (entry.onAppReady !== undefined) {
-				if (!strings(entry.onAppReady) || entry.onAppReady.length === 0) {
-					errors.push(
-						`${path}.onAppReady must be a nonempty array of app names`,
-					);
-				}
-			}
-			validateWatchShape(entry.watch, `${path}.watch`, checks);
+	const { record } = checks;
+	if (value.tasks !== undefined && record(value.tasks, "tasks")) {
+		validateTasksShape(value.tasks, "tasks", checks);
+	}
+	if (value.profiles !== undefined && record(value.profiles, "profiles")) {
+		for (const [name, entry] of Object.entries(value.profiles)) {
+			validateProfileShape(name, entry, checks);
 		}
+	}
+}
+
+/**
+ * A `tasks` record: the config's, or a profile's, where `false` removes the
+ * config-level task of that name.
+ */
+function validateTasksShape(
+	tasks: Record<string, unknown>,
+	pathPrefix: string,
+	checks: ShapeChecks,
+): void {
+	const { errors, record, check, strings, fields } = checks;
+	const removable = pathPrefix !== "tasks";
+	for (const [name, entry] of Object.entries(tasks)) {
+		const path = `${pathPrefix}.${name}`;
+		if (!ENTRY_NAME.test(name)) errors.push(`${path} has an invalid name`);
+		if (removable && entry === false) continue;
+		if (!record(entry, path)) continue;
+		errors.push(...unknownKeyErrors(entry, path, TASK_KEYS));
+		fields(entry, `${path}.`, ["description"], "string");
+		if (typeof entry.command !== "string" || !entry.command)
+			errors.push(`${path}.command must be a nonempty string`);
+		fields(entry, `${path}.`, ["app", "cwd"], "string");
+		fields(entry, `${path}.`, ["egressGuard"], "boolean");
+		check(
+			entry.requiredServices,
+			`${path}.requiredServices`,
+			strings(entry.requiredServices),
+			"an array of nonempty strings",
+		);
+		if (entry.onAppReady !== undefined) {
+			if (!strings(entry.onAppReady) || entry.onAppReady.length === 0) {
+				errors.push(`${path}.onAppReady must be a nonempty array of app names`);
+			}
+		}
+		validateWatchShape(entry.watch, `${path}.watch`, checks);
+	}
+}
+
+/** One `profiles.<name>`; `{}` is the base config with nothing overridden. */
+function validateProfileShape(
+	name: string,
+	entry: unknown,
+	checks: ShapeChecks,
+): void {
+	const { errors, record, strings, fields } = checks;
+	const path = `profiles.${name}`;
+	if (!ENTRY_NAME.test(name)) errors.push(`${path} has an invalid name`);
+	if (!record(entry, path)) return;
+	errors.push(...unknownKeyErrors(entry, path, PROFILE_KEYS));
+	fields(entry, `${path}.`, ["description"], "string");
+
+	const appsValid =
+		entry.apps === "all" || (strings(entry.apps) && entry.apps.length > 0);
+	if (entry.apps !== undefined && !appsValid)
+		errors.push(`${path}.apps must be "all" or a nonempty array of app names`);
+	if (entry.env !== undefined && typeof entry.env !== "function") {
+		checks.envValues(entry.env, `${path}.env`);
+	}
+	checks.secretsScope(entry.secrets, `${path}.secrets`);
+	validateProfileLinksShape(entry.links, `${path}.links`, checks);
+	validateEgressGuardShape(entry.egressGuard, `${path}.egressGuard`, checks);
+	if (entry.tasks !== undefined && record(entry.tasks, `${path}.tasks`)) {
+		validateTasksShape(entry.tasks, `${path}.tasks`, checks);
+	}
+	validateProfileIntegrationsShape(
+		entry.integrations,
+		`${path}.integrations`,
+		checks,
+	);
+}
+
+/**
+ * `profiles.<name>.integrations`: `false`, an array of integrations, or
+ * options by integration name (which `references` checks against the
+ * config's integrations).
+ */
+function validateProfileIntegrationsShape(
+	value: unknown,
+	path: string,
+	checks: ShapeChecks,
+): void {
+	const { errors, object } = checks;
+	if (value === undefined || value === false) return;
+	if (Array.isArray(value)) {
+		validateIntegrationsShape(value, path, checks);
+		return;
+	}
+	if (!object(value)) {
+		errors.push(
+			`${path} must be false, an array of integrations, or options by integration name`,
+		);
+		return;
+	}
+	for (const [name, options] of Object.entries(value)) {
+		if (!object(options))
+			errors.push(`${path}.${name} must be an object of ${name}() options`);
 	}
 }
 

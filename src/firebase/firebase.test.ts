@@ -25,6 +25,7 @@ import {
 	evaluateJavaVersion,
 	firebaseChecks,
 	parseJavaMajorVersion,
+	requestedFunctionsNode,
 } from "./checks";
 import {
 	anchorPort,
@@ -866,6 +867,27 @@ describe("javaHeap helpers", () => {
 		expect(mergeJavaToolOptions("-Xmx4g", "6g")).toBeUndefined();
 		expect(
 			mergeJavaToolOptions("-Xms1g -Xmx4096m -Dfile.encoding=UTF-8", "6g"),
+		).toBeUndefined();
+	});
+});
+
+describe("requestedFunctionsNode", () => {
+	it("reads functions.runtime first, then the functions' engines.node", () => {
+		expect(
+			requestedFunctionsNode(
+				{ functions: { runtime: "nodejs22", source: "dist" } },
+				{ engines: { node: "20" } },
+			),
+		).toEqual({ major: 22, from: 'functions.runtime "nodejs22"' });
+		expect(
+			requestedFunctionsNode(
+				{ functions: [{ source: "functions" }] },
+				{ engines: { node: ">=20" } },
+			),
+		).toEqual({ major: 20, from: 'engines.node ">=20"' });
+		expect(requestedFunctionsNode({}, undefined)).toBeUndefined();
+		expect(
+			requestedFunctionsNode({ functions: { runtime: "python312" } }, {}),
 		).toBeUndefined();
 	});
 });

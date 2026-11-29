@@ -15,6 +15,14 @@ import type { ServiceConfig } from "./service";
 export interface IntegrationAdds {
 	apps?: string;
 	services?: string;
+	/**
+	 * The options a profile may override without building the integration
+	 * again, under the integration's name: `{ firebase: FirebaseIntegrationOptions }`.
+	 * Declared by an integration that implements
+	 * {@link BuncargoIntegration.withOptions}; it is what types
+	 * `profiles.<name>.integrations: { firebase: { ... } }`.
+	 */
+	options?: Record<string, object>;
 }
 
 type AddedNames<
@@ -37,6 +45,43 @@ export type IntegrationAppKeys<TIntegrations extends readonly unknown[]> =
 /** Service keys the integrations of an `integrations` tuple add. */
 export type IntegrationServiceKeys<TIntegrations extends readonly unknown[]> =
 	AddedNames<TIntegrations, "services">;
+
+/**
+ * The `options` the integrations of an `integrations` tuple declare, as a
+ * union of `{ <name>: Options }` records; `never` when none declares any (or
+ * the tuple's integrations are only known as `BuncargoIntegration`).
+ */
+export type IntegrationOptions<TIntegrations extends readonly unknown[]> =
+	TIntegrations[number] extends infer TIntegration
+		? TIntegration extends { readonly "~adds"?: infer TAdds }
+			? TAdds extends { options?: infer TOptions }
+				? TOptions extends object
+					? string extends keyof TOptions
+						? never
+						: TOptions
+					: never
+				: never
+			: never
+		: never;
+
+type KeysOfUnion<T> = T extends unknown ? keyof T : never;
+type ValueInUnion<T, K extends PropertyKey> =
+	T extends Readonly<Record<K, infer V>> ? V : never;
+
+/**
+ * The object form of `profiles.<name>.integrations`: options merged over a
+ * configured integration's own, by its name. With no integration declaring
+ * `options`, every name is rejected.
+ */
+export type ProfileIntegrationOptions<TOptions extends object> = [
+	TOptions,
+] extends [never]
+	? Readonly<Record<string, never>>
+	: {
+			readonly [K in Extract<KeysOfUnion<TOptions>, string>]?: Partial<
+				ValueInUnion<TOptions, K>
+			>;
+		};
 
 /** A config as an integration sees it: keys are only known as strings. */
 export type IntegrationConfig = DevConfig<
@@ -63,6 +108,11 @@ export interface IntegrationAppContext {
 	workspaceId: string;
 	/** Set when the active profile restricts the config to a subset of apps. */
 	activeApps?: ReadonlySet<string>;
+	/**
+	 * The variables that point this app at the run's egress proxy, when the
+	 * guard covers it and the proxy is up (see `HookContext.egressEnv`).
+	 */
+	egressEnv?: Readonly<Record<string, string>>;
 }
 
 /** One app that just passed readiness, handed to {@link BuncargoIntegration.onAppReady}. */
@@ -71,6 +121,12 @@ export interface IntegrationAppReadyContext extends IntegrationAppContext {
 	urls: Readonly<Record<string, string>>;
 	loopbackUrls: Readonly<Record<string, string>>;
 	signal?: AbortSignal;
+	/**
+	 * Whether the run watches files (`dev --no-watch` turns it off), for an
+	 * integration that watches some of its own. Buncargo always sets it; it is
+	 * optional only for direct callers.
+	 */
+	watch?: boolean;
 }
 
 /** The runtime an integration command gets. */
@@ -110,6 +166,14 @@ export interface BuncargoIntegration<
 	readonly "~adds"?: TAdds;
 	/** Also its CLI namespace: `buncargo <name> <command>`. */
 	name: string;
+	/**
+	 * This integration built again with `options` merged over the ones it was
+	 * made with: what `profiles.<name>.integrations: { <name>: { ... } }`
+	 * swaps in for the active profile. A factory-made integration implements
+	 * it by calling its factory with the merged options, and declares their
+	 * type as `TAdds["options"]`.
+	 */
+	withOptions?(options: object): BuncargoIntegration<TAdds>;
 	/**
 	 * Transform the config: add apps, services, env, generated files. Pure, and
 	 * runs before validation, so what it adds is validated like the rest.

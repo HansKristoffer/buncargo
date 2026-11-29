@@ -1,7 +1,11 @@
 import type { AppConfig, AppWatchConfig, SecretsScopeInput } from "./app";
 import type { EgressGuardOption, EnvValues, EnvVarsBuilder } from "./config";
 import type { AnyDevEnvironment } from "./environment";
-import type { BuncargoIntegration, IntegrationAdds } from "./integrations";
+import type {
+	BuncargoIntegration,
+	IntegrationAdds,
+	ProfileIntegrationOptions,
+} from "./integrations";
 import type { LinkConfig, ProfileLinkOverride, ResolvedLink } from "./links";
 import type { ResolvedEgressGuardConfig } from "./resolved";
 import type { ServiceConfig } from "./service";
@@ -395,6 +399,8 @@ interface ProfileConfigBase<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
 	TLinks extends Record<string, LinkConfig>,
+	TServiceKey extends string,
+	TAppKey extends string,
 > {
 	description?: string;
 	/** Shared env overlay (static values or builder) applied on top of `config.env` when this profile is active. */
@@ -407,9 +413,15 @@ interface ProfileConfigBase<
 		: Partial<Record<Extract<keyof TLinks, string>, ProfileLinkOverride>>;
 	/** Egress guard override for this profile (`false` disables a top-level `egressGuard`). */
 	egressGuard?: EgressGuardOption;
+	/**
+	 * Tasks this profile adds to the config's `tasks`, by name: one named like
+	 * a config-level task replaces it, `false` removes it. `buncargo run`, the
+	 * reactive tasks of `dev` and the run's `runs.json` entry see the result.
+	 */
+	tasks?: Record<string, TaskConfig<TServiceKey, TAppKey> | false>;
 }
 
-/** A named profile for `buncargo dev --profile=<name>` (app selection, env, secrets, egressGuard, integrations and link overrides). */
+/** A named profile for `buncargo dev --profile=<name>` (app selection, env, secrets, egressGuard, tasks, integrations and link overrides). */
 export type ProfileConfig<
 	TAppKey extends string = string,
 	TServices extends Record<string, ServiceConfig> = Record<
@@ -418,23 +430,34 @@ export type ProfileConfig<
 	>,
 	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
 	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
-> = ProfileConfigBase<TServices, TApps, TLinks> &
+	TServiceKey extends string = Extract<keyof TServices, string>,
+	TIntegrationOptions extends object = Record<string, object>,
+> = ProfileConfigBase<TServices, TApps, TLinks, TServiceKey, TAppKey> &
 	(
 		| {
-				/** Apps to run, plus their `requiredApps`, exactly like `--apps`. Omit to keep all apps. */
-				apps?: readonly TAppKey[];
+				/**
+				 * Apps to run, plus their `requiredApps`, exactly like `--apps`.
+				 * `"all"`, or leaving it out, runs every app: a named profile
+				 * replaces `default` rather than adding to it.
+				 */
+				apps?: readonly TAppKey[] | "all";
 				/** Disable every top-level integration when set to `false`. */
 				integrations?: false;
 		  }
 		| {
 				/**
-				 * Integration overrides for this profile: replaces top-level
-				 * integrations with the same `name` and appends any new ones (e.g. to
-				 * run `firebase()` without `functions`, or add `firebase()` in one
-				 * profile). Apps contributed by those integrations may be listed in `apps`.
+				 * Integration overrides for this profile. An array replaces
+				 * top-level integrations with the same `name` and appends any new
+				 * ones (e.g. to add `firebase()` in one profile). An object merges
+				 * options over a configured integration's own, by its name
+				 * (`{ firebase: { emulators: ["auth"] } }`), for integrations that
+				 * implement `withOptions`. Apps contributed by those integrations
+				 * may be listed in `apps`.
 				 */
-				integrations: readonly BuncargoIntegration<IntegrationAdds>[];
-				/** Apps to run, plus their `requiredApps`, including apps contributed by profile `integrations`. */
-				apps?: readonly (TAppKey | (string & {}))[];
+				integrations:
+					| readonly BuncargoIntegration<IntegrationAdds>[]
+					| ProfileIntegrationOptions<TIntegrationOptions>;
+				/** Apps to run, plus their `requiredApps`, including apps contributed by profile `integrations`; `"all"` runs every app. */
+				apps?: readonly (TAppKey | (string & {}))[] | "all";
 		  }
 	);

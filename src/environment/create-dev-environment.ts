@@ -166,12 +166,18 @@ function createEnvironment(
 			const projectId =
 				prepared.projectId ?? readInfisicalProjectId(root) ?? null;
 			applied = applyInfisicalProjectConfig(integrated, root, projectId);
-			assertValidConfig(applied);
+			// Every profile was validated against the base config's
+			// integrations in `prepareBaseConfig`. Held to this profile's
+			// instead (none, under `integrations: false`), the other profiles'
+			// apps, tasks and integration options would name what it dropped;
+			// this profile's own are checked against them just below.
+			const { profiles: _validatedAgainstBase, ...withoutProfiles } = applied;
+			assertValidConfig(withoutProfiles);
 			const profileErrors: string[] = [];
 			validateProfileAppRefs(
 				profileName,
 				profileOverride,
-				applied.apps,
+				applied,
 				profileErrors,
 			);
 			if (profileErrors.length > 0) {
@@ -255,6 +261,7 @@ function createEnvironment(
 		egressGuard: resolved.egressGuard,
 		linksConfig: resolved.links,
 		allApps: ctx.apps,
+		seedCommand: resolved.seed?.command,
 		tasks: resolved.tasks,
 		hasGeneratedFiles: (resolved.generatedFiles?.length ?? 0) > 0,
 		hasActiveEgressProxy: () => ctx.egressProxyUrl !== undefined,
@@ -264,7 +271,7 @@ function createEnvironment(
 		appEnv: (name, production) => envVars.buildAppEnvVars(name, production),
 		buildTaskEnv: envVars.buildTaskEnv,
 		runHook: createServerHookRunner(ctx, envVars),
-		onAppReady: async (name, signal) => {
+		onAppReady: async (name, signal, watch) => {
 			const appConfig = ctx.apps[name];
 			if (!appConfig) return;
 			for (const integration of resolved.integrations ?? []) {
@@ -281,6 +288,7 @@ function createEnvironment(
 						? { activeApps: ctx.activeApps }
 						: {}),
 					signal,
+					watch,
 				});
 			}
 		},

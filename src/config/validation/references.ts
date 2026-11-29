@@ -2,17 +2,97 @@ import { normalize } from "node:path";
 import { getErrorMessage } from "hanzio";
 import { sanitizeTld } from "../../core/hosts/plan";
 import { resolvePrismaConfig } from "../../prisma/config";
-import type { AnyDevConfig } from "../../types";
+import type { AnyDevConfig, TaskConfig } from "../../types";
+import { profileIntegrationOptionsError } from "../integrations";
+import { profileAppLimit } from "../resolve";
 import type { ValidationContext } from "./context";
 
-/** Validate app names referenced by one profile's `apps` and `egressGuard.apps`. */
+type TaskRefConfig = Pick<AnyDevConfig, "apps" | "services">;
+
+/**
+ * Validate what one task names (its `app`, services, `onAppReady` apps, the
+ * guard it runs behind) and that a reactive one has a pane name of its own.
+ * `hasGuard` is whether the config, or the profile the task belongs to,
+ * leaves an egress guard on.
+ */
+function validateTaskRefs(
+	path: string,
+	name: string,
+	task: TaskConfig,
+	config: TaskRefConfig,
+	hasGuard: boolean,
+	errors: string[],
+): void {
+	if (task.app && !config.apps?.[task.app]) {
+		errors.push(`${path}.app "${task.app}" must match a configured app key`);
+	}
+
+	for (const serviceName of task.requiredServices ?? []) {
+		if (!config.services[serviceName]) {
+			errors.push(`${path} requires unknown service "${serviceName}"`);
+		}
+	}
+
+	if (task.egressGuard === true && !hasGuard) {
+		errors.push(
+			`${path}.egressGuard needs a top-level egressGuard to run behind; add egressGuard: { allow: [...] } to dev.config.ts`,
+		);
+	}
+
+	const reactive =
+		(task.onAppReady !== undefined && task.onAppReady.length > 0) ||
+		task.watch !== undefined;
+
+	for (const appName of task.onAppReady ?? []) {
+		const targetApp = config.apps?.[appName];
+		if (!targetApp) {
+			errors.push(`${path}.onAppReady includes unknown app "${appName}"`);
+		} else if (targetApp.devCommand === false) {
+			errors.push(
+				`${path}.onAppReady references port-only app "${appName}" (devCommand: false), which buncargo does not spawn`,
+			);
+		}
+	}
+
+	if (reactive) {
+		if (config.apps?.[name]) {
+			errors.push(
+				`Reactive task "${name}" shares a name with apps.${name}; rename the task so its TUI pane and log file stay distinct.`,
+			);
+		} else if (config.services[name]) {
+			errors.push(
+				`Reactive task "${name}" shares a name with services.${name}; rename the task so its TUI pane and log file stay distinct.`,
+			);
+		} else if (name === "buncargo" || name === "seed" || name === "egress") {
+			errors.push(
+				`Reactive task "${name}" uses a reserved log name; rename the task.`,
+			);
+		}
+	}
+}
+
+/** Whether a config-level `egressGuard`, or a profile's over it, is on. */
+function guardIsOn(
+	config: AnyDevConfig["egressGuard"],
+	profile?: AnyDevConfig["egressGuard"],
+): boolean {
+	const effective = profile ?? config;
+	return effective !== undefined && effective !== false;
+}
+
+/**
+ * Validate what one profile names in the config's apps and services: its
+ * `apps`, `egressGuard.apps` and `tasks`. Run against the config with the
+ * profile's own `integrations` applied, since those decide which apps exist.
+ */
 export function validateProfileAppRefs(
 	name: string,
 	profile: NonNullable<AnyDevConfig["profiles"]>[string],
-	apps: AnyDevConfig["apps"],
+	config: TaskRefConfig & Pick<AnyDevConfig, "egressGuard" | "tasks">,
 	errors: string[],
 ): void {
-	for (const appName of profile.apps ?? []) {
+	const { apps } = config;
+	for (const appName of profileAppLimit(profile) ?? []) {
 		if (!apps?.[appName]) {
 			errors.push(`profiles.${name} includes unknown app "${appName}"`);
 		}
@@ -29,6 +109,20 @@ export function validateProfileAppRefs(
 				);
 			}
 		}
+	}
+
+	const hasGuard = guardIsOn(config.egressGuard, profile.egressGuard);
+	for (const [taskName, task] of Object.entries(profile.tasks ?? {})) {
+		const path = `profiles.${name}.tasks.${taskName}`;
+		if (task === false) {
+			if (!config.tasks?.[taskName]) {
+				errors.push(
+					`${path} is false, but there is no tasks.${taskName} to remove; delete the entry or add tasks.${taskName}`,
+				);
+			}
+			continue;
+		}
+		validateTaskRefs(path, taskName, task, config, hasGuard, errors);
 	}
 }
 
@@ -189,69 +283,37 @@ export function validateReferences(
 		generatedPaths.add(normalized);
 	}
 
+	const hasGuard = guardIsOn(config.egressGuard);
 	for (const [name, task] of Object.entries(config.tasks ?? {})) {
-		if (task.app && !config.apps?.[task.app]) {
-			errors.push(
-				`tasks.${name}.app "${task.app}" must match a configured app key`,
-			);
-		}
-
-		for (const serviceName of task.requiredServices ?? []) {
-			if (!config.services[serviceName]) {
-				errors.push(`tasks.${name} requires unknown service "${serviceName}"`);
-			}
-		}
-
-		// A profile may still turn the guard off; without one there is nothing to inherit.
-		const hasGuard =
-			config.egressGuard !== undefined && config.egressGuard !== false;
-		if (task.egressGuard === true && !hasGuard) {
-			errors.push(
-				`tasks.${name}.egressGuard needs a top-level egressGuard to run behind; add egressGuard: { allow: [...] } to dev.config.ts`,
-			);
-		}
-
-		const reactive =
-			(task.onAppReady !== undefined && task.onAppReady.length > 0) ||
-			task.watch !== undefined;
-
-		for (const appName of task.onAppReady ?? []) {
-			const targetApp = config.apps?.[appName];
-			if (!targetApp) {
-				errors.push(
-					`tasks.${name}.onAppReady includes unknown app "${appName}"`,
-				);
-			} else if (targetApp.devCommand === false) {
-				errors.push(
-					`tasks.${name}.onAppReady references port-only app "${appName}" (devCommand: false), which buncargo does not spawn`,
-				);
-			}
-		}
-
-		if (reactive) {
-			if (config.apps?.[name]) {
-				errors.push(
-					`Reactive task "${name}" shares a name with apps.${name}; rename the task so its TUI pane and log file stay distinct.`,
-				);
-			} else if (config.services[name]) {
-				errors.push(
-					`Reactive task "${name}" shares a name with services.${name}; rename the task so its TUI pane and log file stay distinct.`,
-				);
-			} else if (name === "buncargo" || name === "seed" || name === "egress") {
-				errors.push(
-					`Reactive task "${name}" uses a reserved log name; rename the task.`,
-				);
-			}
-		}
-
+		validateTaskRefs(`tasks.${name}`, name, task, config, hasGuard, errors);
 		checkRelativePath(`tasks.${name}.cwd`, task.cwd);
 	}
 
 	for (const [name, profile] of Object.entries(config.profiles ?? {})) {
 		// Profiles that override `integrations` change which integration-added apps
-		// exist; their app lists are validated after those integrations are applied.
+		// exist; what they name is validated after those integrations are applied.
 		if (profile.integrations === undefined) {
-			validateProfileAppRefs(name, profile, config.apps, errors);
+			validateProfileAppRefs(name, profile, config, errors);
+		}
+		for (const [taskName, task] of Object.entries(profile.tasks ?? {})) {
+			if (task !== false) {
+				checkRelativePath(`profiles.${name}.tasks.${taskName}.cwd`, task.cwd);
+			}
+		}
+		const integrationOptions = profile.integrations;
+		const namesOptions =
+			integrationOptions !== undefined &&
+			integrationOptions !== false &&
+			!Array.isArray(integrationOptions);
+		if (namesOptions) {
+			for (const integrationName of Object.keys(integrationOptions)) {
+				const error = profileIntegrationOptionsError(
+					name,
+					integrationName,
+					config.integrations,
+				);
+				if (error) errors.push(error);
+			}
 		}
 		for (const linkName of Object.keys(profile.links ?? {})) {
 			if (!config.links?.[linkName]) {
