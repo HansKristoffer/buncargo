@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.2.1](https://github.com/HansKristoffer/buncargo/compare/v17.2.0...v17.2.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **deps:** depend on hanzio ^5.0.0 so projects share one copy ([#159](https://github.com/HansKristoffer/buncargo/issues/159)) ([c365873](https://github.com/HansKristoffer/buncargo/commit/c365873ca402cd6b2e38f75b35a359b986254887))
+
 ## [17.2.0](https://github.com/HansKristoffer/buncargo/compare/v17.1.0...v17.2.0) (2026-11-27)
 
 
