@@ -1,6 +1,13 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir, totalmem } from "node:os";
-import { delimiter, dirname, join, normalize, resolve } from "node:path";
+import {
+	delimiter,
+	dirname,
+	join,
+	normalize,
+	relative,
+	resolve,
+} from "node:path";
 import { isRecord, safeJsonParse } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { publicEnvCopies } from "../core/integration-cli";
@@ -331,6 +338,7 @@ function removeStaleHubLocators(dir: string): void {
 interface WrittenFunctionsEnv {
 	readonly handle: FunctionsEnvHandle;
 	readonly values: EnvValues;
+	readonly isolateCredentials: boolean;
 	/** The egress variables in the file now, compared when the app respawns. */
 	egressEnv: Readonly<Record<string, string>>;
 }
@@ -361,15 +369,18 @@ function guardNodeShim(
 	egressEnv: Readonly<Record<string, string>>,
 ): string | undefined {
 	if (process.platform === "win32") return undefined;
-	const base = childProcessEnv();
-	const realNode = lookupOnPath("node", base);
+	// Without the shim's own directory: a buncargo started from a process
+	// that has it first would find the shim and exec it forever.
+	const shimDir = nodeShimDir(tmpDir);
+	const path = (childProcessEnv().PATH ?? "")
+		.split(delimiter)
+		.filter((dir) => dir && dir !== shimDir)
+		.join(delimiter);
+	const realNode = lookupOnPath("node", { PATH: path });
 	if (!realNode) return undefined;
 
-	const dir = writeNodeShim(
-		nodeShimDir(tmpDir),
-		renderNodeShim(realNode, egressEnv),
-	);
-	return [dir, base.PATH].filter(Boolean).join(delimiter);
+	writeNodeShim(shimDir, renderNodeShim(realNode, egressEnv));
+	return [shimDir, path].filter(Boolean).join(delimiter);
 }
 
 interface FirebaseRootState {
@@ -504,7 +515,25 @@ export function firebase(
 	};
 
 	const cleanupFunctionsEnv = (root?: string) => {
-		if (options.functionsEnv?.keepOnExit) return;
+		if (root) buildExecByRoot.delete(root);
+		else buildExecByRoot.clear();
+
+		// A kept `.env` outlives the proxy: one pointing at its dead port would
+		// break the next manual emulator start, and a deploy would upload it.
+		if (options.functionsEnv?.keepOnExit) {
+			for (const [path, written] of activeFunctionsEnvByPath) {
+				const ofRoot = root === undefined || functionsEnvAbsPath(root) === path;
+				if (!ofRoot) continue;
+				activeFunctionsEnvByPath.delete(path);
+				written.handle.rewrite(
+					renderFunctionsEnvFile(written.values, {
+						exclude: options.functionsEnv.exclude,
+						isolateCredentials: written.isolateCredentials,
+					}).content,
+				);
+			}
+			return;
+		}
 		if (root) {
 			const targetPath = functionsEnvAbsPath(root);
 			if (targetPath) {
@@ -595,6 +624,19 @@ export function firebase(
 		const exec = buildExecByRoot.get(root);
 		if (!build?.watch || !exec || !signal) return;
 
+		// The build's output, `.env` included, is written into the source
+		// folder: watched, every build would start the next.
+		const watchDir = resolve(root, build.cwd ?? ".");
+		const output = relative(
+			watchDir,
+			resolve(
+				workdirOf(root),
+				dirname(configFile),
+				resolveFunctionsSourceDir(projectOf(root).raw),
+			),
+		);
+		const ignore = [...(build.watch.ignore ?? []), `${output}/**`];
+
 		const watch = build.watch;
 		const command = watch.command ?? build.command;
 		let running: Promise<void> | undefined;
@@ -627,10 +669,10 @@ export function firebase(
 
 		watchApp({
 			name: FIREBASE_APP,
-			dir: resolve(root, build.cwd ?? "."),
+			dir: watchDir,
 			config: {
 				paths: watch.paths,
-				...(watch.ignore ? { ignore: watch.ignore } : {}),
+				ignore,
 				...(watch.debounceMs !== undefined
 					? { debounceMs: watch.debounceMs }
 					: {}),
@@ -856,7 +898,8 @@ export function firebase(
 
 		onAppReady: async (app) => {
 			if (app.name !== FIREBASE_APP) return;
-			if (functionsSelected(app.root)) watchFunctions(app.root, app.signal);
+			const watching = app.watch !== false && functionsSelected(app.root);
+			if (watching) watchFunctions(app.root, app.signal);
 			const state = stateOf(app.root);
 			if (
 				!options.pubsubTopics?.length ||
@@ -995,6 +1038,7 @@ export function firebase(
 				activeFunctionsEnvByPath.set(targetPath, {
 					handle,
 					values: mergedValues,
+					isolateCredentials: shouldIsolateCredentials(ctx.root),
 					egressEnv,
 				});
 			},

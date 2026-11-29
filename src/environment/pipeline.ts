@@ -169,7 +169,11 @@ export interface AppPipelineDeps {
 		signal?: AbortSignal,
 	): Promise<boolean>;
 	/** Integration post-readiness hook for one app, before downstream waves proceed. */
-	onAppReady?(name: string, signal?: AbortSignal): Promise<void>;
+	onAppReady?(
+		name: string,
+		signal: AbortSignal | undefined,
+		watch: boolean,
+	): Promise<void>;
 	waitForHealth(
 		apps: Record<string, ResolvedApp>,
 		production: boolean,

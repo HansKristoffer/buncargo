@@ -169,28 +169,49 @@ describe("firebase functions behind the egress guard", () => {
 		const shimDir = nodeShimDir(emulatorTmpDir(checkout));
 		expect(appEnv?.PATH?.split(delimiter)[0]).toBe(shimDir);
 
+		const proxyOf = (env: Record<string, string>) =>
+			Bun.spawnSync(
+				[
+					"node",
+					"-e",
+					"console.log([process.env.HTTPS_PROXY, process.env.grpc_proxy, process.env.NODE_USE_ENV_PROXY].join(' '))",
+				],
+				{ env, stdout: "pipe", stderr: "pipe" },
+			)
+				.stdout.toString()
+				.trim();
+		const path = appEnv?.PATH ?? "";
+
 		// What firebase-tools gives the process that lists the functions:
-		// nothing of the emulator's environment but HOME and PATH.
-		const listed = Bun.spawnSync(
-			[
-				"node",
-				"-e",
-				"console.log([process.env.HTTPS_PROXY, process.env.grpc_proxy, process.env.NODE_USE_ENV_PROXY].join(' '))",
-			],
-			{
-				env: { HOME: checkout, PATH: appEnv?.PATH ?? "" },
-				stdout: "pipe",
-				stderr: "pipe",
-			},
-		);
-		expect(listed.stdout.toString().trim()).toBe(
-			"http://127.0.0.1:4300 http://127.0.0.1:4300 1",
-		);
+		// nothing of the emulator's environment but HOME and PATH, and its mark.
+		expect(
+			proxyOf({ HOME: checkout, PATH: path, FUNCTIONS_CONTROL_API: "true" }),
+		).toBe("http://127.0.0.1:4300 http://127.0.0.1:4300 1");
+		// Any other Node on that PATH (a task that opted out of the guard) is left alone.
+		expect(proxyOf({ HOME: checkout, PATH: path })).toBe("");
 
 		// Without a guard, the firebase app keeps its PATH.
 		expect(integration.appEnv?.(appContext(env, undefined))?.PATH).toBe(
 			undefined,
 		);
+	});
+
+	it("leaves the proxy out of a .env kept after the run, whose proxy is gone", async () => {
+		const { integration, env } = setUp({
+			functionsEnv: { values: { A: "1" }, keepOnExit: true },
+		});
+		await integration.hooks?.beforeServers?.({
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			egressEnv: () => guardEnv(4100),
+		} as never);
+		expect(readFileSync(envPath, "utf8")).toContain("HTTP_PROXY");
+
+		await integration.hooks?.afterServersStop?.({ root: checkout } as never);
+		const kept = readFileSync(envPath, "utf8");
+		expect(kept).toContain("A='1'");
+		expect(kept).not.toContain("PROXY");
 	});
 
 	it("sets METADATA_SERVER_DETECTION=none wherever it isolates credentials", () => {
@@ -261,6 +282,36 @@ describe("functionsBuild", () => {
 		} as never);
 
 		expect(builds).toEqual([]);
+	});
+
+	it("does not watch under dev --no-watch", async () => {
+		const builds: string[] = [];
+		const { integration, env } = setUp({
+			functionsBuild: { command: "build", watch: { paths: ["src"] } },
+		});
+		await integration.hooks?.beforeServers?.({
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			exec: emptyingBuild(builds),
+		} as never);
+
+		const running = new AbortController();
+		try {
+			await integration.onAppReady?.({
+				...appContext(env, undefined),
+				ports: env.ports,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				signal: running.signal,
+				watch: false,
+			});
+			// No watcher: the path is free to go, and nothing follows it.
+			rmSync(join(checkout, "src"), { recursive: true, force: true });
+			expect(builds).toEqual(["build"]);
+		} finally {
+			running.abort();
+		}
 	});
 
 	it("rebuilds on change while the emulator runs, then writes the .env again", async () => {

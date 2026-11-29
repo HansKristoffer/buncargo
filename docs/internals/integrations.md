@@ -176,13 +176,20 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   `functionsEgressEnv`) last into the `.env`, over the config's own: firebase-tools refuses a
   `.env` with a lowercase key, so `grpc_proxy` cannot go there. And `appEnv` writes a `node` shim
   into the suite's temp dir (`node-shim.ts`) and puts it first on the app's `PATH`, which
-  discovery keeps: it exports every guard variable and execs the `node` that was first on `PATH`,
-  so `NODE_USE_ENV_PROXY` takes effect at Node's start. `appEnv` runs on every spawn, so a respawn
-  that finds the proxy moved rewrites both (`WrittenFunctionsEnv.egressEnv`).
+  discovery keeps: when `FUNCTIONS_CONTROL_API=true` (firebase-tools' mark on that process, in
+  13.x and 15.x) it exports every guard variable, and it always execs the `node` that was first
+  on `PATH` without the shim's own directory, so `NODE_USE_ENV_PROXY` takes effect at Node's
+  start. The mark keeps the shim out of every other `node`: a task that borrows the app's env with
+  `egressGuard: false` gets the shim on its `PATH` too, and must stay unguarded. `appEnv` runs on
+  every spawn, so a respawn that finds the proxy moved rewrites both
+  (`WrittenFunctionsEnv.egressEnv`). A `.env` kept by `keepOnExit` is rewritten without them on
+  `afterServersStop`: it outlives the proxy, and a deploy would upload it.
 - `functionsBuild` runs in `beforeServers` before the `.env` is written: a build that empties its
   output folder (`nx build`) would take it. A failure throws with the build's last 20 lines.
   `watch` is armed in `onAppReady` with the emulator process's signal, so a restart re-arms it and
-  a stop ends it; builds run one at a time through the `beforeServers` context's `exec`, a change
+  a stop ends it, unless the run does not watch (`IntegrationAppReadyContext.watch`, false under
+  `dev --no-watch`). The functions' source folder is always ignored: the build and the `.env`
+  write into it, and watched they would start the next build. Builds run one at a time through the `beforeServers` context's `exec`, a change
   during one queues one more, and each is followed by `rewriteFunctionsEnv`.
 - `doctor` warns when the Node on `PATH` is not the major `functions.runtime` (or the functions'
   `engines.node`) asks for: the CLI runs them on its own Node (`process.execPath`) and only warns
@@ -213,8 +220,8 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   the checkout's `TMPDIR`. So the app sets `stopDescendants`: its processes are recorded while it
   stops (`core/process/descendants.ts`) and whatever is left of them once it is down is stopped
   too. A JVM from a run that died with its CLI (a SIGKILLed `dev`) is the init process's by then,
-  so a start also clears a process of this checkout holding one of the app's `extraPorts`, as it
-  does one on the port itself. The next start removes a locator whose pid no longer runs.
+  so every spawn, a restart's included, first clears a process of this checkout holding one of
+  the app's `extraPorts`, as a start does one on the port itself. The next start removes a locator whose pid no longer runs.
 - The data directory defaults to `.firebase-emulator-data` beside `firebase.json`, not under the
   per-checkout `.buncargo/`, which is disposable state; nothing in buncargo removes it.
 - `exportEnv(ctx)` shares `buildEmulatorEnv` with `env()`, publishing active emulator host vars,

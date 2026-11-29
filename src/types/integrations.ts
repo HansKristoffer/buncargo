@@ -121,6 +121,12 @@ export interface IntegrationAppReadyContext extends IntegrationAppContext {
 	urls: Readonly<Record<string, string>>;
 	loopbackUrls: Readonly<Record<string, string>>;
 	signal?: AbortSignal;
+	/**
+	 * Whether the run watches files (`dev --no-watch` turns it off), for an
+	 * integration that watches some of its own. Buncargo always sets it; it is
+	 * optional only for direct callers.
+	 */
+	watch?: boolean;
 }
 
 /** The runtime an integration command gets. */

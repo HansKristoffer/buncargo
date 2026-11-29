@@ -298,7 +298,10 @@ export function supportsNodeEnvProxy(version: string): boolean {
 
 /**
  * Calls every start makes that the guard blocks and that cost nothing when
- * blocked, by host: what they are. A tool asks, gets a 403 and moves on.
+ * blocked, by host: what they are. A tool asks, gets a 403 and moves on. Only
+ * hosts nothing else is reached at: `registry.npmjs.org` is not one, since
+ * an `npx` download goes there too (the update check has its own off switch,
+ * {@link egressGuardEnv}).
  */
 const HARMLESS_EGRESS: ReadonlyArray<{
 	readonly hosts: readonly string[];
@@ -306,11 +309,7 @@ const HARMLESS_EGRESS: ReadonlyArray<{
 }> = [
 	{
 		hosts: ["metadata.google.internal", "169.254.169.254"],
-		what: "Google's auth library looking for the GCE metadata server",
-	},
-	{
-		hosts: ["registry.npmjs.org"],
-		what: "a package manager's update check",
+		what: "a probe for a cloud metadata server (Google's auth library looking for GCE credentials)",
 	},
 	{
 		hosts: ["firebase-public.firebaseio.com"],

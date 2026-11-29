@@ -538,12 +538,9 @@ describe("createBlockedEgressReporter", () => {
 		const report = createBlockedEgressReporter();
 
 		expect(report(event("metadata.google.internal"))).toContain(
-			"GCE metadata server (harmless; further calls to metadata.google.internal are not shown)",
+			"GCE credentials) (harmless; further calls to metadata.google.internal are not shown)",
 		);
 		expect(report(event("METADATA.google.internal."))).toBeUndefined();
-		expect(report(event("registry.npmjs.org"))).toContain(
-			"package manager's update check",
-		);
 
 		const real = formatBlockedEgress(event("secretmanager.googleapis.com"));
 		expect(report(event("secretmanager.googleapis.com"))).toBe(real);
@@ -556,5 +553,7 @@ describe("createBlockedEgressReporter", () => {
 			createBlockedEgressReporter()(event("169.254.169.254")),
 		).toBeDefined();
 		expect(harmlessEgress("api.example.com")).toBeUndefined();
+		// An `npx` download goes there too: never hidden.
+		expect(harmlessEgress("registry.npmjs.org")).toBeUndefined();
 	});
 });

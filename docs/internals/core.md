@@ -44,8 +44,8 @@ Cross-cutting utilities in `src/core/` that most features touch.
   `npm_config_update_notifier=false`, since a package manager's update check is a call the guard
   would block on every start); `proxy.ts` runs an ephemeral `127.0.0.1:0` proxy for the run's
   lifetime, blocking or warning on non-allowlisted outbound traffic. `createBlockedEgressReporter`
-  decides what each block logs: a known harmless host (`harmlessEgress`: the GCE metadata server,
-  `registry.npmjs.org`, the Firebase CLI's message of the day) once per reporter, naming what it
+  decides what each block logs: a known harmless host (`harmlessEgress`: the cloud metadata server, the
+  Firebase CLI's message of the day; never `registry.npmjs.org`, where an `npx` download goes too) once per reporter, naming what it
   is, and every other block each time. Hooks see the proxy as `HookContext.egressProxyUrl` and an
   app's variables as `egressEnv(app)`; integrations' `appEnv` as `app.egressEnv`. Its allowlist grows at runtime (`allowHosts`): the
   pipeline resolves `allowHostsOf` keys (`allowedHostsOf`, pure) from each guarded app's spawn

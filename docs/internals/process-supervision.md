@@ -174,9 +174,11 @@ parent is gone nothing links them to the app. An app with `stopDescendants` is s
 birth identity) before the first signal and again every 250 ms while it stops, and once the group
 is down sends what still runs as itself SIGTERM, then SIGKILL after 2 s. A pid whose identity
 changed is never signalled. It is opt-in because a build tool's daemon (Nx, Gradle) is meant to
-outlive the app. What a run that died outright left behind is cleared at the next start instead:
-`prepareAppPort` treats a process of this checkout on one of the app's `extraPorts` like one on its
-port, with a fresh snapshot of those ports, since the wave's covers only the apps' own.
+outlive the app. What a process that died on its own, or a run that died outright, left behind is
+cleared before the next spawn instead: `clearExtraPorts` treats a process of this checkout on one
+of the app's `extraPorts` like a leftover on its port, with a fresh snapshot of those ports (the
+wave's covers only the apps' own), on the first spawn (`prepareAppPort`) and in the spawner every
+restart calls.
 
 ## Watching files and ready-by-output
 

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { isRecord } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { guardsApp } from "../core/egress-guard/rules";
 import { appendToGitignore, isGitIgnored } from "../core/gitignore";
@@ -51,10 +52,7 @@ export function requestedFunctionsNode(
 ): { major: number; from: string } | undefined {
 	const functions = rawFirebaseConfig.functions;
 	const entry = Array.isArray(functions) ? functions[0] : functions;
-	const runtime =
-		entry && typeof entry === "object" && "runtime" in entry
-			? entry.runtime
-			: undefined;
+	const runtime = isRecord(entry) ? entry.runtime : undefined;
 	const fromRuntime =
 		typeof runtime === "string"
 			? /^nodejs(\d+)$/.exec(runtime)?.[1]
@@ -66,11 +64,10 @@ export function requestedFunctionsNode(
 		};
 	}
 
-	const engines =
-		functionsPackageJson && typeof functionsPackageJson === "object"
-			? (functionsPackageJson as { engines?: { node?: unknown } }).engines
-			: undefined;
-	const node = engines?.node;
+	const engines = isRecord(functionsPackageJson)
+		? functionsPackageJson.engines
+		: undefined;
+	const node = isRecord(engines) ? engines.node : undefined;
 	const fromEngines =
 		typeof node === "string" ? /^\D*(\d+)/.exec(node)?.[1] : undefined;
 	return fromEngines

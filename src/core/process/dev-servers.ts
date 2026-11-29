@@ -96,7 +96,11 @@ export interface StartDevServersOptions {
 	/** All selected app waves have completed readiness. */
 	onReady?: (signal?: AbortSignal) => void | Promise<void>;
 	/** Runs after one app passes readiness (and on restarts), before downstream waves proceed. */
-	onAppReady?: (name: string, signal?: AbortSignal) => void | Promise<void>;
+	onAppReady?: (
+		name: string,
+		signal: AbortSignal | undefined,
+		watch: boolean,
+	) => void | Promise<void>;
 	verbose?: boolean;
 	productionBuild?: boolean;
 	/** Compose/project name used to classify port occupants. */
@@ -252,13 +256,38 @@ async function prepareAppPort(
 	);
 	if (decision === "reuse") return "reuse";
 
-	// What the app listens on besides its port: a process of this checkout
-	// still holding one (an emulator its last CLI left running) goes like a
-	// leftover on the port itself, and anything else stops the start with
-	// its name rather than the app's own "port taken". Read fresh: the wave's
-	// snapshot was taken for the apps' own ports. Free ports bind-probe
-	// clean, so this costs no `lsof` when nothing was left.
-	if (extraPorts.length === 0) return "start";
+	await clearExtraPorts(
+		name,
+		extraPorts,
+		graceMs,
+		root,
+		projectName,
+		verbose,
+		runtime,
+		skipContainers,
+	);
+	return "start";
+}
+
+/**
+ * What the app listens on besides its port: a process of this checkout
+ * still holding one (an emulator its last CLI left running) goes like a
+ * leftover on the port itself, and anything else stops the start with its
+ * name rather than the app's own "port taken". Read fresh: the wave's
+ * snapshot was taken for the apps' own ports. Free ports bind-probe clean,
+ * so this costs no `lsof` when nothing was left.
+ */
+async function clearExtraPorts(
+	name: string,
+	extraPorts: readonly number[],
+	graceMs: number | undefined,
+	root: string,
+	projectName: string,
+	verbose: boolean,
+	runtime: ContainerRuntimeAdapter | undefined,
+	skipContainers: boolean | undefined,
+): Promise<void> {
+	if (extraPorts.length === 0) return;
 	const extraOwners = await createPortOwnerSnapshotAsync({
 		runtime,
 		skipContainers,
@@ -277,7 +306,6 @@ async function prepareAppPort(
 			skipContainers,
 		);
 	}
-	return "start";
 }
 
 async function preparePort(
@@ -826,7 +854,21 @@ export async function startDevServers(
 							allowEarlyExit: onProbation || spared(name),
 						})
 					: Promise.resolve(spawnOnce());
-			supervisor.setSpawner(name, () => spawnApp());
+			// A respawn first clears what the last process may have left on
+			// the app's other ports, as the first spawn did.
+			supervisor.setSpawner(name, async () => {
+				await clearExtraPorts(
+					name,
+					extraPortsOf(name),
+					config.stopGraceMs,
+					root,
+					projectName,
+					verbose,
+					options.runtime,
+					options.skipContainers,
+				);
+				return spawnApp();
+			});
 
 			const child = await spawnApp(probation(name));
 			await supervisor.register(name, child, {
@@ -924,7 +966,7 @@ export async function startDevServers(
 			if (kind === "health") await health({ [name]: config }, signal);
 
 			signal.throwIfAborted();
-			await options.onAppReady?.(name, signal);
+			await options.onAppReady?.(name, signal, options.watch !== false);
 			signal.throwIfAborted();
 		})();
 

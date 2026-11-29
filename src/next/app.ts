@@ -55,10 +55,5 @@ export function nextApp<const T extends NextAppOptions>(
 		"--hostname=$HOST",
 		...args,
 	].join(" ");
-	return {
-		host: "127.0.0.1",
-		readyWhen: /Ready in/,
-		...rest,
-		devCommand,
-	} as NextApp<T>;
+	return { host: "127.0.0.1", readyWhen: /Ready in/, ...rest, devCommand };
 }

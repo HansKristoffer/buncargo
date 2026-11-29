@@ -24,7 +24,11 @@ export interface ServerSessionSource {
 		signal?: AbortSignal,
 	): Promise<boolean>;
 	/** Integration post-readiness hook for one app, before downstream waves proceed. */
-	onAppReady?(name: string, signal?: AbortSignal): Promise<void>;
+	onAppReady?(
+		name: string,
+		signal: AbortSignal | undefined,
+		watch: boolean,
+	): Promise<void>;
 	/** Calls `onAppReady` as each app comes up, before the whole set is. */
 	waitForHealth(
 		apps: Record<string, ResolvedApp>,
@@ -174,9 +178,9 @@ export async function startServerSession(
 					initialPortOwners: freshPortOwners,
 					signal,
 					afterAppsTask,
-					onAppReady: async (name, appSignal) => {
-						await source.onAppReady?.(name, appSignal);
-						await options.onAppReady?.(name, appSignal);
+					onAppReady: async (name, appSignal, watch) => {
+						await source.onAppReady?.(name, appSignal, watch);
+						await options.onAppReady?.(name, appSignal, watch);
 					},
 					waitForHealth: async (wave, signal, onAppReady) => {
 						await source.waitForHealth(wave, signal, onAppReady);

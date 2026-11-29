@@ -10,6 +10,11 @@
  * would go out unguarded. `PATH` does reach it, and the shim restores them
  * before Node starts, so `NODE_USE_ENV_PROXY` and the lowercase `grpc_proxy`,
  * which a `.env` cannot hold, take effect too.
+ *
+ * Only there: that process is the one firebase-tools marks
+ * `FUNCTIONS_CONTROL_API=true` (13.x and 15.x alike). Every other `node` the
+ * app's `PATH` reaches runs as it would without the shim, so a task that
+ * borrows the app's env with `egressGuard: false` stays unguarded.
  */
 
 import {
@@ -31,7 +36,7 @@ export function nodeShimDir(tmpDir: string): string {
 	return join(tmpDir, "bin");
 }
 
-/** The shim's script: export `env`, then run the real `node`. */
+/** The shim's script: export `env` in the process that lists the functions, then run the real `node`. */
 export function renderNodeShim(
 	realNode: string,
 	env: Readonly<Record<string, string>>,
@@ -42,7 +47,9 @@ export function renderNodeShim(
 	return [
 		"#!/bin/sh",
 		NODE_SHIM_HEADER,
-		...exports,
+		'if [ "${FUNCTIONS_CONTROL_API:-}" = "true" ]; then',
+		...exports.map((line) => `\t${line}`),
+		"fi",
 		`exec ${shellQuote(realNode)} "$@"`,
 		"",
 	].join("\n");

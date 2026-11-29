@@ -55,7 +55,9 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 * Also stop what the app started in process groups of its own when it
 	 * stops or restarts: a CLI that runs its servers `detached`, which outlive
 	 * its group and keep their ports (the Firebase emulators' JVMs). Recorded
-	 * while it runs, and stopped once it is down. Leave it off for a tool
+	 * from when it is asked to stop, and stopped once it is down; one left by
+	 * a process that died on its own is cleared from the app's `extraPorts`
+	 * before the next spawn. Leave it off for a tool
 	 * whose daemon is meant to outlive the app (Nx, Gradle). Default: false.
 	 */
 	stopDescendants?: boolean;
