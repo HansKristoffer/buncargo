@@ -125,9 +125,8 @@ function withProfileOptions(
 		.map((name) => profileIntegrationOptionsError(profile, name, base))
 		.filter(isDefined);
 	if (errors.length > 0) {
-		throw new Error(
-			`Invalid dev config:\n${errors.map((error) => `  - ${error}`).join("\n")}`,
-		);
+		const lines = errors.map((error) => `  - ${error}`).join("\n");
+		throw new Error(`Invalid dev config:\n${lines}`);
 	}
 
 	return (base ?? []).map((entry) => {

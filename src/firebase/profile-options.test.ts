@@ -89,4 +89,25 @@ describe("profiles.<name>.integrations: { firebase: { ... } }", () => {
 		expect(scopes(base)).toEqual([]);
 		expect(scopes(profiled)).toEqual([{ path: "/functions" }]);
 	});
+
+	it("loads a profile that drops the integrations beside one that gives them options", () => {
+		const mixed: DevConfig = {
+			...config,
+			profiles: {
+				...config.profiles,
+				default: { apps: ["web", "firebase"] },
+				lite: { integrations: false },
+				build: {
+					tasks: { functions: { command: "bun build", app: "firebase" } },
+				},
+			},
+		};
+
+		const lite = createDevEnvironment(mixed, { root, profile: "lite" });
+
+		expect(Object.keys(lite.apps)).toEqual(["web"]);
+		expect(
+			createDevEnvironment(mixed, { root, profile: "functions" }).apps.firebase,
+		).toBeDefined();
+	});
 });

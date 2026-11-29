@@ -231,7 +231,7 @@ describe("resolveConfig profiles", () => {
 				},
 			}),
 		).toEqual([
-			"profiles.broken.tasks.gone is false, but there is no tasks.gone to remove",
+			"profiles.broken.tasks.gone is false, but there is no tasks.gone to remove; delete the entry or add tasks.gone",
 			'Reactive task "api" shares a name with apps.api; rename the task so its TUI pane and log file stay distinct.',
 			'profiles.broken.tasks.orphan.app "mobile" must match a configured app key',
 			'profiles.broken.tasks.orphan requires unknown service "redis"',

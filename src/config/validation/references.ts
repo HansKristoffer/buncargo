@@ -117,7 +117,7 @@ export function validateProfileAppRefs(
 		if (task === false) {
 			if (!config.tasks?.[taskName]) {
 				errors.push(
-					`${path} is false, but there is no tasks.${taskName} to remove`,
+					`${path} is false, but there is no tasks.${taskName} to remove; delete the entry or add tasks.${taskName}`,
 				);
 			}
 			continue;

@@ -39,7 +39,8 @@ async function configSections(): Promise<string> {
 			import("../../config"),
 		]);
 	const config = await readAppliedConfig();
-	// A bare `buncargo run` sees the `default` profile's tasks.
+	// Help reads the config, not a run: these are the `default` profile's
+	// tasks, which `buncargo run` lists too when no run is active.
 	const tasks =
 		applyProfileTasks(config?.tasks, config?.profiles?.default?.tasks) ?? {};
 	const rows = (config?.integrations ?? []).flatMap(integrationCommandRows);

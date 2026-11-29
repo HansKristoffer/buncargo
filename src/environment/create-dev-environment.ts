@@ -166,7 +166,13 @@ function createEnvironment(
 			const projectId =
 				prepared.projectId ?? readInfisicalProjectId(root) ?? null;
 			applied = applyInfisicalProjectConfig(integrated, root, projectId);
-			assertValidConfig(applied);
+			// Every profile was validated against the base config's
+			// integrations in `prepareBaseConfig`. Held to this profile's
+			// instead (none, under `integrations: false`), the other profiles'
+			// apps, tasks and integration options would name what it dropped;
+			// this profile's own are checked against them just below.
+			const { profiles: _validatedAgainstBase, ...withoutProfiles } = applied;
+			assertValidConfig(withoutProfiles);
 			const profileErrors: string[] = [];
 			validateProfileAppRefs(
 				profileName,

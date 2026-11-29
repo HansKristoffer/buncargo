@@ -130,7 +130,7 @@ export const runTaskCommand = defineCommand({
 				kind: "string",
 				value: "<name>",
 				description:
-					"Apply a profile's env and secrets overrides (default: the active run's profile, or default)",
+					"Apply a profile's tasks, env and secrets overrides (default: the active run's profile, or default)",
 			},
 		},
 		args: [{ name: "<task>", description: "A key of tasks in dev.config.ts" }],
