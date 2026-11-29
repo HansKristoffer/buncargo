@@ -246,7 +246,12 @@ it("keeps left-out apps above tasks, wires their actions, and graduates them fro
 		// route to `controls.restart` instead of "already starting".
 		const { requestRestart, awaitRestartReply } =
 			await import("./restart-requests");
-		const answer = { answerMs: 5_000, runAlive: async () => true };
+		const answer = {
+			answerMs: 5_000,
+			queuedUntil: Number.POSITIVE_INFINITY,
+			runAlive: async () => true,
+			onQueued: () => {},
+		};
 		view.output.state("shop", { state: "starting" });
 		const firstId = requestRestart(root, "dev-output-late-test", "shop");
 		expect(

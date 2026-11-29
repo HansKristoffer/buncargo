@@ -477,6 +477,11 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 						return options.onAppPhase?.(name, life, previous);
 					},
 					onReadyWatch: (controls, watchSignal) => {
+						// The supervisor's: aborted as the run starts stopping its
+						// apps, so a seed rerun never outlives them.
+						watchSignal.addEventListener("abort", () => session.abort(), {
+							once: true,
+						});
 						options.onReadyWatch?.(controls, watchSignal);
 						options.onLateStart?.(startLate(controls, watchSignal));
 						const linksConfig = deps.linksConfig;

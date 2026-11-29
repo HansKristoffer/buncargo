@@ -116,7 +116,8 @@ const TOPICS: readonly Topic[] = [
   (a script's \`start()\` takes no requests, or the app runs in another
   terminal): nothing was restarted. \`restart <app> --wait\` returns once the
   new process is ready instead (\`--timeout=<seconds>\`, default 120, 0 for
-  ever): 4 when it failed or stopped instead, 5 when it was not ready in time.
+  ever, counted from the request, a queued one included): 4 when it failed or
+  stopped instead, or the run ended first, 5 when it was not ready in time.
   Restarting an \`ephemeralData\` app in \`seed.afterApps\` (Firebase emulators
   with \`persist: false\`) empties it, so the run reruns the seed once it is
   ready (\`restart\` says so); \`--wait\` waits for that seed too, and exits 6

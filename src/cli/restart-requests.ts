@@ -278,17 +278,21 @@ const QUEUED_LIVENESS_MS = 1000;
 
 /** How a wait for a restart's answer ended. */
 export interface RestartAnswer {
-	/** `undefined` when none came: in time, or before the run ended. */
+	/** `undefined` when none came (see `ended`). */
 	reply: RestartReply | undefined;
 	/** The run marked it queued behind its startup before it answered. */
 	queued: boolean;
-	/** The run ended while the request was queued. */
-	runEnded: boolean;
+	/**
+	 * Without a reply: `no-answer` within `answerMs`, the run ended while the
+	 * request was queued (`run-ended`), or `queuedUntil` passed (`timed-out`).
+	 */
+	ended: "answered" | "no-answer" | "run-ended" | "timed-out";
 }
 
 /**
  * The run's answer to restart request `id`. Unqueued, it has `answerMs`;
- * once the run marks it queued (still starting), it waits for as long as
+ * once the run marks it queued (still starting), it waits until
+ * `queuedUntil` (`Infinity` for as long as the run lives) and while
  * `runAlive()` says the run is there, calling `onQueued` once.
  */
 export async function awaitRestartReply(
@@ -297,8 +301,9 @@ export async function awaitRestartReply(
 	id: string,
 	options: {
 		answerMs: number;
+		queuedUntil: number;
 		runAlive: () => Promise<boolean>;
-		onQueued?: () => void | Promise<void>;
+		onQueued: () => void | Promise<void>;
 	},
 ): Promise<RestartAnswer> {
 	const path = join(repliesDir(root, sessionId, "restart"), id);
@@ -310,24 +315,27 @@ export async function awaitRestartReply(
 	let delayMs = CLIENT_POLL_BASE_MS;
 	for (;;) {
 		const reply = read();
-		if (reply) return { reply, queued, runEnded: false };
+		if (reply) return { reply, queued, ended: "answered" };
 
 		if (!queued && existsSync(marker)) {
 			queued = true;
-			await options.onQueued?.();
+			await options.onQueued();
 		}
+		// Answered between the read and the check, or not at all.
+		const last = (ended: RestartAnswer["ended"]): RestartAnswer => {
+			const late = read();
+			return late
+				? { reply: late, queued, ended: "answered" }
+				: { reply: undefined, queued, ended };
+		};
+		if (queued && Date.now() >= options.queuedUntil) return last("timed-out");
 		if (queued && Date.now() >= deadline) {
-			// Answered between the read and the check, or ended for good.
-			if (!(await options.runAlive())) {
-				return { reply: read(), queued, runEnded: true };
-			}
+			if (!(await options.runAlive())) return last("run-ended");
 			deadline = Date.now() + QUEUED_LIVENESS_MS;
 		}
 
 		const remaining = deadline - Date.now();
-		if (!queued && remaining <= 0) {
-			return { reply: undefined, queued, runEnded: false };
-		}
+		if (!queued && remaining <= 0) return last("no-answer");
 		await promiseTimeout(Math.max(0, Math.min(delayMs, remaining)));
 		delayMs = Math.min(CLIENT_POLL_MAX_MS, delayMs * 2);
 	}

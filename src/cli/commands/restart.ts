@@ -108,21 +108,33 @@ export async function restartApps(
 	const results: RestartResultJson[] = [];
 	let exitCode: number = RESTART_EXIT.ok;
 	for (const name of input.names) {
-		const asked = await restartApp(runs, input.root, name, timeouts, say);
+		// From the request on: `--timeout` bounds a queued wait too.
+		const deadline =
+			input.wait === undefined
+				? Number.POSITIVE_INFINITY
+				: waitDeadline(input.wait);
+		const asked = await restartApp(runs, input.root, name, {
+			...timeouts,
+			deadline,
+			say,
+		});
 		let result = asked.result;
 		if (!input.json) printResult(result);
 
 		const answered = OUTCOME_EXIT[result.outcome] === RESTART_EXIT.ok;
-		if (answered && asked.run && input.wait !== undefined) {
+		const waits = answered && !result.wait && input.wait !== undefined;
+		if (waits && asked.run) {
 			const wait = await waitForApp(asked.run, name, {
 				before: asked.before,
 				reseed: result.reseed,
 				requestedAt: asked.requestedAt,
-				deadline: waitDeadline(input.wait),
+				deadline,
 				pollMs: timeouts.pollMs,
 			});
-			result = { ...result, wait };
-			if (!input.json) printWait(name, result, input.wait);
+			if (wait) result = { ...result, wait };
+		}
+		if (!input.json && input.wait !== undefined) {
+			printWait(name, result, input.wait);
 		}
 		results.push(result);
 
@@ -198,9 +210,13 @@ async function restartApp(
 	runs: readonly RunEntry[],
 	root: string,
 	name: string,
-	timeouts: RestartTimeouts,
-	say: (line: string) => void,
+	timeouts: RestartTimeouts & {
+		/** When `--wait` gives up, queued or not; `Infinity` without it. */
+		deadline: number;
+		say: (line: string) => void;
+	},
 ): Promise<Asked> {
+	const { say } = timeouts;
 	const requestedAt = new Date().toISOString();
 	const result = (
 		outcome: RestartResultJson["outcome"],
@@ -272,6 +288,7 @@ async function restartApp(
 	let waitedFor = "its startup";
 	const answer = await awaitRestartReply(run.root, run.sessionId, id, {
 		answerMs,
+		queuedUntil: timeouts.deadline,
 		runAlive: async () => (await readRun(run)) !== undefined,
 		onQueued: async () => {
 			const seed = (await readRun(run))?.seed;
@@ -286,7 +303,18 @@ async function restartApp(
 	const { reply, queued } = answer;
 
 	if (!reply) {
-		if (answer.runEnded) {
+		// Still queued: the run starts it once its startup is done.
+		if (answer.ended === "timed-out") {
+			return alone({
+				...result(
+					"started",
+					`The run (pid ${run.pid}) is still starting; ${name} starts once ${waitedFor} is done.`,
+				),
+				queued,
+				wait: { app: "timed-out" },
+			});
+		}
+		if (answer.ended === "run-ended") {
 			return alone(
 				result(
 					"failed",
@@ -369,23 +397,46 @@ async function readRun(run: RunEntry): Promise<RunEntry | undefined> {
 }
 
 /**
- * Whether the seed rerun asked for at `since` has ended, from the run's
- * `seed`: one that started before it is the run's earlier seed.
+ * Whether the seed that follows `app`'s restart asked for at `since` has
+ * ended, from the run's `seed`: one that started before it is an earlier
+ * seed, and a rerun after other apps' restarts is not this one's. The run's
+ * own seed starting after it (the restart came before the app's first
+ * readiness) covers it.
  */
 export function seedRerunVerdict(
 	seed: RunSeedEntry | undefined,
 	since: string,
+	app: string,
 ): "pending" | "succeeded" | "failed" {
 	if (!seed || seed.startedAt < since || seed.status === "running") {
 		return "pending";
 	}
+	if (seed.rerunAfter && !seed.rerunAfter.includes(app)) return "pending";
 	return seed.status === "failed" ? "failed" : "succeeded";
+}
+
+/**
+ * The app's row once it describes what the request started, else
+ * `undefined`. The `restarting` mark and the new pid are queued registry
+ * patches that can land after the answer: until then the row is the process
+ * the request replaces (`before`), or, without a pid, how an earlier attempt
+ * ended, so a row without one counts only once it was seen coming up.
+ */
+export function rowAfterRequest(
+	row: RunAppEntry | undefined,
+	seen: { before: number | undefined; comingUp: boolean },
+): RunAppEntry | undefined {
+	if (row?.status === "starting") seen.comingUp = true;
+	const newer = row?.pid !== undefined && row.pid !== seen.before;
+	const unspawned = row?.pid === undefined && seen.comingUp;
+	return newer || unspawned ? row : undefined;
 }
 
 /**
  * `--wait`: the app's row, as `wait --app` reads it, until a process newer
  * than `before` is ready or down; then, when the run reruns the seed after
- * it (`reseed`), that seed's end.
+ * it (`reseed`), that seed's end. `undefined` for a reactive task, which
+ * has no row and no readiness.
  */
 async function waitForApp(
 	run: RunEntry,
@@ -397,9 +448,14 @@ async function waitForApp(
 		deadline: number;
 		pollMs: number;
 	},
-): Promise<WaitResult> {
+): Promise<WaitResult | undefined> {
+	const first = await readRun(run);
+	const isTask = first && !first.apps.some((app) => app.name === name);
+	if (isTask) return undefined;
+
 	let ended = false;
 	let last: RunAppEntry | undefined;
+	const seen = { before: options.before, comingUp: false };
 	const pause = (ms: number) => promiseTimeout(ms);
 
 	const verdict = await pollAppReadiness(
@@ -409,11 +465,11 @@ async function waitForApp(
 				ended = true;
 				return { name, status: "stopped" };
 			}
-			const row = entry.apps.find((app) => app.name === name);
-			// Still the process the request replaces.
-			if (row?.pid !== undefined && row.pid === options.before)
-				return undefined;
-			last = row;
+			const row = rowAfterRequest(
+				entry.apps.find((app) => app.name === name),
+				seen,
+			);
+			if (row) last = row;
 			return row;
 		},
 		{
@@ -438,7 +494,7 @@ async function waitForApp(
 		const entry = await readRun(run);
 		if (!entry) return { app, seed: "run-ended" };
 
-		const seed = seedRerunVerdict(entry.seed, options.requestedAt);
+		const seed = seedRerunVerdict(entry.seed, options.requestedAt, name);
 		if (seed !== "pending") return { app, seed };
 		if (Date.now() >= options.deadline) return { app, seed: "timed-out" };
 		await pause(options.pollMs);

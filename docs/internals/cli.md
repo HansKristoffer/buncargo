@@ -192,8 +192,8 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   the apps, a later wave: `dev --detach` returns while `seed.afterApps` with `beforeApps: false`
   still runs), `restartReply` marks the request queued (`<id>.queued` beside the reply, so a reply
   file stays one answer, read then removed) and awaits `RunOutput.whenStartAppBound()`, which
-  resolves `undefined` when the output closes first: then it answers `failed` (the run ended). It
-  used to answer `failed` at once ("ask again"), which an agent read as the app not existing. With
+  resolves `undefined` when the output closes first: then it answers `failed` (the run ended). A
+  refusal there would be wrong: the app exists and the run starts it once it can. With
   no run listing the app, the command asks the one run of the
   checkout that spawned apps (`runsThatCanStart`, which `status` uses too), preferring a run that
   already has the app's row, and asks for `--run` when there are several; that run's `not-ours`
@@ -202,15 +202,19 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   The command first waits for the request file to be taken (`dev` reads it from before its first
   app spawns, so a pid means a reader if there is one); a request nobody takes is withdrawn and
   the command exits 3. The answer waits out the app's `stopGraceMs`, since the old process
-  stops before the new one spawns; a queued request has no deadline, only a check every second
-  that the run's entry is still live (`awaitRestartReply`'s `runAlive`), and the command says
-  what it waits for (the entry's `seed` while it runs). `began` carries `reseed` (the seed
+  stops before the new one spawns; a queued request waits until `--wait`'s deadline, which counts
+  from the request (`queuedUntil`, `Infinity` without `--wait`), with a check every second that
+  the run's entry is still live (`awaitRestartReply`'s `runAlive`), and the command says what it
+  waits for (the entry's `seed` while it runs). A queued request stays the run's once the command
+  gives up or is interrupted: the app starts when the startup is done. `began` carries `reseed` (the seed
   command) for an app `reseedingApps` names, since the run reruns the seed once it is ready
   again. `--wait` then reads the app's row with `wait`'s `pollAppReadiness` (one reader, not a
-  second), counting only a pid newer than the one before the request, because the `restarting`
-  mark and the new pid are queued registry patches that can land after the answer; with
-  `reseed` it then waits for an entry `seed` that started after the request and ended
-  (`seedRerunVerdict`). `--timeout` is `wait`'s (`validateTimeoutSeconds`, `waitDeadline`).
+  second), through `rowAfterRequest`: only a pid newer than the one before the request, or a
+  pid-less row once it was seen `starting`, because the `restarting` mark and the new pid are
+  queued registry patches that can land after the answer. A name with no row is a reactive
+  task, which has no readiness, so `--wait` returns at once. With `reseed` it then waits for an
+  entry `seed` that started after the request, ended, and follows this app's restart
+  (`seedRerunVerdict`: `rerunAfter` names it, or it is the run's own seed). `--timeout` is `wait`'s (`validateTimeoutSeconds`, `waitDeadline`).
   Each app's answer becomes one `RestartResultJson` (`restartApp`, with `queued`, `reseed` and
   `wait`), printed as lines or, with `--json`, collected into one `RestartJson`; `restartExit`
   maps it to the exit code (4 to 6 only for `--wait`).

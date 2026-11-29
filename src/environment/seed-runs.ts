@@ -50,7 +50,10 @@ export interface SeedRunsOptions {
 	record(seed: RunSeedEntry): Promise<void>;
 	/** See {@link reseedingApps}. */
 	reseeding: ReadonlySet<string>;
-	/** The session's: a rerun asked for after it aborted does not run. */
+	/**
+	 * Aborted as the session's teardown begins: a rerun asked for after it
+	 * does not run, and one running stops without counting as failed.
+	 */
 	signal: AbortSignal;
 	/** Say a rerun began or failed, in the run's output. */
 	announce(text: string, level?: "warn"): void;
@@ -84,15 +87,25 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 		};
 		void options.record({ ...base, status: "running" });
 
+		// A seed the run's end stopped did not fail: its end is not recorded,
+		// and the entry goes with the run.
 		const elapsed = startTimer();
 		try {
 			const outcome = await options.run(signal, force);
 			const status =
 				outcome.status === "not-configured" ? "not-needed" : outcome.status;
-			void options.record({ ...base, status, durationMs: elapsed() });
+			if (!signal.aborted) {
+				void options.record({ ...base, status, durationMs: elapsed() });
+			}
 			return outcome;
 		} catch (error) {
-			void options.record({ ...base, status: "failed", durationMs: elapsed() });
+			if (!signal.aborted) {
+				void options.record({
+					...base,
+					status: "failed",
+					durationMs: elapsed(),
+				});
+			}
 			throw error;
 		}
 	}
@@ -122,6 +135,8 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 			);
 			try {
 				const outcome = await runOnce(options.signal, true, apps);
+				// Stopped by the run's end, which kills the seed: not a failure.
+				if (options.signal.aborted) return;
 				if (outcome.status === "failed") {
 					options.announce(
 						`The seed rerun after ${restarted} restarted failed; its output is in the seed log (buncargo logs seed)`,

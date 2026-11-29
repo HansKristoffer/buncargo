@@ -1420,8 +1420,11 @@ with more than one run of the checkout, `--run=<session>` says which.
 A run still starting (its seed, a later wave) takes the request and acts on it
 once that is done; the command keeps waiting for as long as the run lives and
 says it waited. `--wait` returns once the replaced (or started) process is
-ready, or failed, instead of when it began; `--timeout=<seconds>` bounds that
-wait (default 120, `0` waits for ever), as it does for `buncargo wait`.
+ready, or failed, instead of when it began; `--timeout=<seconds>` bounds the
+whole wait from the request on, a queued one included (default 120, `0` waits
+for ever), as it does for `buncargo wait`. A request the command stops waiting
+for stays the run's: a queued app still starts once the startup is done. A
+reactive task has no readiness, so `--wait` returns once it is triggered.
 Restarting an `ephemeralData` app in `seed.afterApps` reruns the seed (see
 [`seed.afterApps`](#selection-aware-preparation)); `restart` names the seed
 command, and `--wait` waits for that seed too.

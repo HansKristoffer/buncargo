@@ -34,11 +34,16 @@ it("restarts each requested app once, answering every request, including one ask
 	try {
 		const first = requestRestart(root, "s1", "api");
 		const second = requestRestart(root, "s1", "api");
-		const answer = { answerMs: 5_000, runAlive: async () => true };
+		const answer = {
+			answerMs: 5_000,
+			queuedUntil: Number.POSITIVE_INFINITY,
+			runAlive: async () => true,
+			onQueued: () => {},
+		};
 		expect(await awaitRestartReply(root, "s1", first, answer)).toEqual({
 			reply: { status: "began" },
 			queued: false,
-			runEnded: false,
+			ended: "answered",
 		});
 		expect((await awaitRestartReply(root, "s1", second, answer)).reply).toEqual(
 			{ status: "began" },
@@ -112,13 +117,14 @@ it("keeps waiting on a request the run queued behind its startup", async () => {
 		// No answer time at all: only the queued mark keeps it waiting.
 		const answer = await awaitRestartReply(root, "s1", id, {
 			answerMs: 0,
+			queuedUntil: Number.POSITIVE_INFINITY,
 			runAlive: async () => true,
 			onQueued: () => startup.resolve(),
 		});
 		expect(answer).toEqual({
 			reply: { status: "started", apps: ["frontend"] },
 			queued: true,
-			runEnded: false,
+			ended: "answered",
 		});
 	} finally {
 		startup.resolve();
@@ -127,9 +133,9 @@ it("keeps waiting on a request the run queued behind its startup", async () => {
 	}
 });
 
-it("stops waiting on a queued request once the run is gone", async () => {
+it("stops waiting on a queued request once the run is gone, or the timeout passed", async () => {
 	const root = mkdtempSync(join(tmpdir(), "buncargo-restart-ended-"));
-	const marked = Promise.withResolvers<void>();
+	let marked = Promise.withResolvers<void>();
 	const stop = watchRestartRequests(
 		root,
 		"s1",
@@ -143,12 +149,27 @@ it("stops waiting on a queued request once the run is gone", async () => {
 	try {
 		const id = requestRestart(root, "s1", "frontend");
 		await marked.promise;
-		expect(
-			await awaitRestartReply(root, "s1", id, {
-				answerMs: 0,
-				runAlive: async () => false,
-			}),
-		).toEqual({ reply: undefined, queued: true, runEnded: true });
+		marked = Promise.withResolvers<void>();
+		const gone = {
+			answerMs: 0,
+			queuedUntil: Number.POSITIVE_INFINITY,
+			runAlive: async () => false,
+			onQueued: () => {},
+		};
+		expect(await awaitRestartReply(root, "s1", id, gone)).toEqual({
+			reply: undefined,
+			queued: true,
+			ended: "run-ended",
+		});
+		// `restart --wait --timeout`: the timeout bounds the queued wait too.
+		const second = requestRestart(root, "s1", "frontend");
+		await marked.promise;
+		const bounded = { ...gone, queuedUntil: 0, runAlive: async () => true };
+		expect(await awaitRestartReply(root, "s1", second, bounded)).toEqual({
+			reply: undefined,
+			queued: true,
+			ended: "timed-out",
+		});
 	} finally {
 		stop();
 		rmSync(root, { recursive: true, force: true });

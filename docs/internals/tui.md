@@ -102,8 +102,10 @@ and `run-tui.ts` is the controller.
   `controls.restart`/`controls.stop`.
 - Apps the run left out (`leftOut` in `RunTuiOptions`, from `leftOutApps` in `run-cli.ts`) sit
   below active apps (above `Tasks`) as `off` until they have a state: dimmed name, no URL, no
-  interact mode, `r start` in the footer, routed through `output.startApp` on `r` or `s` once
-  startup settles (before that, starting says so and starts nothing). Async outcomes flash in the
+  interact mode, `r start` in the footer, routed through `output.startApp` on `r` or `s`. Pressed
+  before startup settles (an overlapping seed, a later wave), the footer says it starts once the
+  startup is done and the start waits on `output.whenStartAppBound()`; a run that ends first
+  starts nothing and says nothing more. Async outcomes flash in the
   footer via `flash()` (auto-clearing after 3 s); a refusal's first line goes there and the whole
   of it to the Overview. `openDevOutput` passes `allApps` to `appActions` so late-started apps
   still gain their declared footer actions once their captures arrive, and removes an app from

@@ -48,6 +48,13 @@ const succeeded = {
 	result: { exitCode: 0, stdout: "", stderr: "" },
 } as SeedOutcome;
 
+const failed = {
+	status: "failed",
+	result: { exitCode: 1, stdout: "", stderr: "boom" },
+	command: "pnpm -s seed",
+	tail: [],
+} as SeedOutcome;
+
 /** Seed runs whose every run waits for the test to end it. */
 function harness(options: { aborted?: boolean } = {}) {
 	const runs: { force: boolean; end: (outcome: SeedOutcome) => void }[] = [];
@@ -83,7 +90,8 @@ function harness(options: { aborted?: boolean } = {}) {
 		seeds.onAppPhase(name, "starting", "restarting");
 		seeds.onAppPhase(name, "ready", "starting");
 	};
-	return { seeds, runs, recorded, announced, ranTimes, restart };
+	const end = () => controller.abort();
+	return { seeds, runs, recorded, announced, ranTimes, restart, end };
 }
 
 describe("seed runs", () => {
@@ -168,17 +176,28 @@ describe("seed runs", () => {
 		expect(ended.runs).toHaveLength(0);
 	});
 
+	// Ctrl-C during a rerun kills the seed, which then exits non-zero: the
+	// run said the seed failed and recorded it so as it ended.
+	it("neither records nor reports a rerun the run's end stopped as failed", async () => {
+		const { seeds, runs, recorded, announced, ranTimes, restart, end } =
+			harness();
+		seeds.onAppPhase("firebase", "ready", "starting");
+		restart("firebase");
+		await ranTimes(1);
+		end();
+		runs[0]?.end(failed);
+		await seeds.idle();
+
+		expect(recorded.map((seed) => seed.status)).toEqual(["running"]);
+		expect(announced.some((text) => text.includes("failed"))).toBe(false);
+	});
+
 	it("says a failed rerun without failing the run", async () => {
 		const { seeds, runs, recorded, announced, ranTimes, restart } = harness();
 		seeds.onAppPhase("firebase", "ready", "starting");
 		restart("firebase");
 		await ranTimes(1);
-		runs[0]?.end({
-			status: "failed",
-			result: { exitCode: 1, stdout: "", stderr: "boom" },
-			command: "pnpm -s seed",
-			tail: [],
-		} as SeedOutcome);
+		runs[0]?.end(failed);
 		await seeds.idle();
 
 		expect(recorded.at(-1)?.status).toBe("failed");
