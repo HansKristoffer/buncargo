@@ -1,6 +1,6 @@
 import { execSync } from "node:child_process";
 import { getErrorMessage, startTimer, typedSwitch } from "hanzio";
-import { describeUnknownProfile } from "../config";
+import { describeUnknownProfile, profileAppLimit } from "../config";
 import {
 	containerRuntimeForEnv,
 	replaceStaleStacksOn,
@@ -1657,9 +1657,8 @@ export function selectProfileApps<TApps extends Record<string, AppConfig>>(
 	// Validation checked these against the applied config, which includes the
 	// apps integrations add, so every name is an app key at runtime.
 	if (profile) {
-		return profile.apps
-			? ([...profile.apps] as Extract<keyof TApps, string>[])
-			: undefined;
+		const limit = profileAppLimit(profile);
+		return limit ? ([...limit] as Extract<keyof TApps, string>[]) : undefined;
 	}
 	if (name === undefined) return undefined;
 

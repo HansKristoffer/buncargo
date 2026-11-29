@@ -74,6 +74,37 @@ it("lists tasks, propagates exit codes and names unknown tasks", async () => {
 	expect(unknown.stderr).toContain("Available tasks: shop:seed, fail");
 });
 
+it("runs the tasks of the profile it is given, and points at a profile's task", async () => {
+	const root = fixture();
+	writeFileSync(
+		join(root, "dev.config.ts"),
+		`export default {projectPrefix:'run',services:{},apps:{api:{port:3000,devCommand:false}},
+			tasks:{hello:{command:'printf hello'},gone:{command:'printf gone'}},
+			profiles:{fn:{tasks:{fn:{command:'printf fn',description:'Build functions'},hello:{command:'printf hello-fn'},gone:false}}}};`,
+	);
+
+	const base = await buncargo(root, "run", "hello");
+	expect(base.stdout).toBe("hello");
+	const overridden = await buncargo(root, "run", "hello", "--profile=fn");
+	expect(overridden.stdout).toBe("hello-fn");
+	const added = await buncargo(root, "run", "fn", "--profile=fn");
+	expect(added.stdout).toBe("fn");
+	expect(added.exitCode).toBe(0);
+
+	const listed = await buncargo(root, "run", "--profile=fn");
+	expect(listed.stdout).toContain("fn     Build functions");
+	expect(listed.stdout).not.toContain("gone");
+
+	const outside = await buncargo(root, "run", "fn");
+	expect(outside.exitCode).toBe(1);
+	expect(outside.stderr).toContain(
+		'"fn" is a profile task: run it with --profile=fn',
+	);
+	expect(outside.stderr).toContain("Available tasks: hello, gone");
+	const removed = await buncargo(root, "run", "gone", "--profile=fn");
+	expect(removed.stderr).toContain('Unknown task "gone"');
+});
+
 it("setup only reports without a terminal, and fixes with --yes", async () => {
 	const root = fixture();
 	const report = await buncargo(root, "setup");

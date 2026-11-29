@@ -71,6 +71,7 @@ export function stripe(options: {
 - **Be lenient in `config()`.** A missing file (a toml in CI, a fresh clone) should leave a working config and a failing check, not a config error that breaks every command.
 - **Keep checks honest about cost.** Anything that spawns a process or calls a network is `fast: false`; `dev` runs the fast ones on every start in every worktree.
 - **Declare the names you add.** Type the factory's return with the apps and services `config()` adds, as `stripe()` does with `BuncargoIntegration<{ apps: "stripeListen" }>` (services go in `services`). A config that lists the integration can then name them in `requiredServices`, `requiredApps`, `startAfter`, `tasks` and `profiles`; other configs cannot.
+- **Let a profile change your options.** Implement `withOptions(partial)` as your factory called again with `{ ...options, ...partial }`, and declare the options under your name in the return type (`BuncargoIntegration<{ apps: "stripeListen"; options: { stripe: { app: string } } }>`). A profile can then write `integrations: { stripe: { app: "admin" } }` instead of rebuilding the integration with every option, and `defineDevConfig` checks those options. Keep the factory free of side effects, since a profile builds it again.
 
 ## The Shopify integration, as a map
 

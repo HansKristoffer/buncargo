@@ -37,7 +37,7 @@ Arguments:
   <task>  A key of tasks in dev.config.ts
 
 Options:
-  --profile=<name>  Apply a profile's env and secrets overrides (default: the active run's profile, or default)
+  --profile=<name>  Apply a profile's tasks, env and secrets overrides (default: the active run's profile, or default)
   --help, -h        Show this help message
   --                Arguments appended to the task's command
 

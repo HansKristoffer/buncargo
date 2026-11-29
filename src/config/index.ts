@@ -1,7 +1,9 @@
 export { defineDevConfig } from "./define-config";
 export { mergeConfigs } from "./merge-configs";
 export {
+	applyProfileTasks,
 	describeUnknownProfile,
+	profileAppLimit,
 	resolveConfig,
 	resolveServices,
 } from "./resolve";

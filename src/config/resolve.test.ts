@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { withoutCiEnv } from "../core/test-env.testing";
 import { service } from "../docker-compose/services";
-import { resolveApp, resolveService } from "./resolve";
+import {
+	profileAppLimit,
+	resolveApp,
+	resolveConfig,
+	resolveService,
+} from "./resolve";
 import { validateConfig } from "./validate-config";
 
 const context = { port: 6000, host: "localhost", localIp: "10.0.0.2" };
@@ -127,5 +132,111 @@ describe("unknown keys", () => {
 				},
 			}),
 		).toContainEqual(expect.stringContaining('Service "db" sets database'));
+	});
+});
+
+describe("resolveConfig profiles", () => {
+	const config = {
+		projectPrefix: "shop",
+		services: { postgres: service.postgres() },
+		apps: {
+			api: { port: 3000, devCommand: "bun dev" },
+			web: { port: 3001, devCommand: "bun dev" },
+		},
+		tasks: {
+			codegen: { command: "bun codegen", watch: { paths: ["schema"] } },
+			seed: { command: "bun seed" },
+		},
+		profiles: {
+			default: {
+				apps: ["api"],
+				tasks: { lint: { command: "bun lint" } },
+			},
+			all: { apps: "all" as const },
+			empty: {},
+			functions: {
+				tasks: {
+					codegen: false as const,
+					seed: { command: "bun seed --functions" },
+					functions: { command: "bun build:functions", onAppReady: ["api"] },
+				},
+			},
+		},
+	};
+
+	it("adds, replaces and removes tasks by name for the active profile only", () => {
+		const functionsTasks: Readonly<Record<string, unknown>> | undefined =
+			resolveConfig(config, { profile: "functions" }).tasks;
+		expect(functionsTasks).toEqual({
+			seed: { command: "bun seed --functions" },
+			functions: { command: "bun build:functions", onAppReady: ["api"] },
+		});
+		// A named profile replaces `default`, tasks included.
+		expect(
+			Object.keys(resolveConfig(config, { profile: "empty" }).tasks ?? {}),
+		).toEqual(["codegen", "seed"]);
+		expect(Object.keys(resolveConfig(config).tasks ?? {})).toEqual([
+			"codegen",
+			"seed",
+			"lint",
+		]);
+	});
+
+	it('lifts the default profile\'s app limit with apps: "all" or an empty profile', () => {
+		expect(resolveConfig(config).activeApps).toEqual(new Set(["api"]));
+		expect(
+			resolveConfig(config, { profile: "all" }).activeApps,
+		).toBeUndefined();
+		expect(
+			resolveConfig(config, { profile: "empty" }).activeApps,
+		).toBeUndefined();
+		expect(profileAppLimit(config.profiles.all)).toBeUndefined();
+		expect(profileAppLimit(config.profiles.default)).toEqual(["api"]);
+	});
+
+	it("validates a profile's tasks like the config's", () => {
+		expect(validateConfig(config)).toEqual([]);
+		expect(
+			validateConfig({
+				...config,
+				profiles: {
+					broken: {
+						apps: "every",
+						tasks: { blank: { command: "" }, off: true },
+					},
+				},
+			}),
+		).toEqual([
+			'profiles.broken.apps must be "all" or a nonempty array of app names',
+			"profiles.broken.tasks.blank.command must be a nonempty string",
+			"profiles.broken.tasks.off must be an object",
+		]);
+		expect(
+			validateConfig({
+				...config,
+				profiles: {
+					broken: {
+						tasks: {
+							gone: false,
+							api: { command: "bun api", watch: { paths: ["src"] } },
+							orphan: {
+								command: "x",
+								app: "mobile",
+								requiredServices: ["redis"],
+							},
+							guarded: { command: "x", egressGuard: true },
+							outside: { command: "x", cwd: "../outside" },
+						},
+					},
+				},
+			}),
+		).toEqual([
+			"profiles.broken.tasks.gone is false, but there is no tasks.gone to remove; delete the entry or add tasks.gone",
+			'Reactive task "api" shares a name with apps.api; rename the task so its TUI pane and log file stay distinct.',
+			'profiles.broken.tasks.orphan.app "mobile" must match a configured app key',
+			'profiles.broken.tasks.orphan requires unknown service "redis"',
+			"profiles.broken.tasks.guarded.egressGuard needs a top-level egressGuard to run behind; add egressGuard: { allow: [...] } to dev.config.ts",
+			expect.stringContaining("profiles.broken.tasks.outside.cwd"),
+		]);
 	});
 });

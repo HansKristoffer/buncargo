@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { expo } from "../expo";
 import type { BuncargoIntegration, IntegrationConfig } from "../types";
-import { applyIntegrations } from "./integrations";
+import { applyIntegrations, applyProfileIntegrations } from "./integrations";
 import { mergeConfigs } from "./merge-configs";
 import { resolveApp } from "./resolve";
 import { validateConfig } from "./validate-config";
@@ -113,6 +113,103 @@ describe("applyIntegrations", () => {
 
 	it("leaves a config without integrations alone", () => {
 		expect(applyIntegrations(base)).toBe(base);
+	});
+});
+
+/** An integration whose factory options decide the app it adds. */
+function configurable(options: { app?: string; port?: number }) {
+	const integration: BuncargoIntegration = {
+		name: "configurable",
+		config: (config) =>
+			mergeConfigs(config, {
+				apps: {
+					...config.apps,
+					[options.app ?? "tool"]: {
+						port: options.port ?? 4000,
+						devCommand: "x",
+					},
+				},
+			}),
+		withOptions: (overrides) => configurable({ ...options, ...overrides }),
+	};
+	return integration;
+}
+
+describe("applyProfileIntegrations with options by name", () => {
+	const withProfiles = (
+		profiles: NonNullable<IntegrationConfig["profiles"]>,
+	): IntegrationConfig => ({
+		...base,
+		integrations: [configurable({ app: "tool", port: 4100 }), expo()],
+		profiles,
+	});
+
+	it("rebuilds the named integration in place with the options merged over its own", () => {
+		const config = withProfiles({
+			moved: { integrations: { configurable: { port: 4200 } } },
+		});
+
+		const applied = applyProfileIntegrations(config, { profile: "moved" });
+
+		expect(applied.apps?.tool).toMatchObject({ port: 4200 });
+		expect(applied.integrations?.map((entry) => entry.name)).toEqual([
+			"configurable",
+			"expo",
+		]);
+		expect(applyProfileIntegrations(config).apps?.tool).toMatchObject({
+			port: 4100,
+		});
+	});
+
+	it("applies the default profile's options when no profile is named", () => {
+		const config = withProfiles({
+			default: { integrations: { configurable: { app: "renamed" } } },
+		});
+
+		const applied = applyProfileIntegrations(config);
+
+		expect(Object.keys(applied.apps ?? {})).toEqual(["api", "renamed"]);
+	});
+
+	it("names the profile and integration it cannot give options to", () => {
+		const fixed: BuncargoIntegration = { name: "fixed" };
+		const config: IntegrationConfig = {
+			...base,
+			integrations: [fixed],
+			profiles: {
+				typo: { integrations: { firebase: { emulators: ["auth"] } } },
+				fixed: { integrations: { fixed: {} } },
+			},
+		};
+
+		expect(() => applyProfileIntegrations(config, { profile: "typo" })).toThrow(
+			"profiles.typo.integrations.firebase names no integration in the config's integrations (configured: fixed); add firebase() to integrations, or pass integrations: [firebase({ ... })] in the profile",
+		);
+		expect(() =>
+			applyProfileIntegrations(config, { profile: "fixed" }),
+		).toThrow(
+			'profiles.fixed.integrations.fixed: integration "fixed" does not take options from a profile; pass a new instance instead: integrations: [fixed({ ... })]',
+		);
+		// Validation names them for every profile, not only the active one.
+		expect(validateConfig(applyIntegrations(config))).toEqual([
+			"profiles.typo.integrations.firebase names no integration in the config's integrations (configured: fixed); add firebase() to integrations, or pass integrations: [firebase({ ... })] in the profile",
+			'profiles.fixed.integrations.fixed: integration "fixed" does not take options from a profile; pass a new instance instead: integrations: [fixed({ ... })]',
+		]);
+	});
+
+	it("rejects options that are not an object", () => {
+		expect(
+			validateConfig(
+				applyIntegrations(
+					withProfiles({
+						// @ts-expect-error - a profile gives an integration an object of options
+						bad: { integrations: { configurable: "4200" } },
+					}),
+				),
+			),
+		).toEqual([
+			"profiles.bad.integrations.configurable must be an object of configurable() options",
+		]);
 	});
 });
 

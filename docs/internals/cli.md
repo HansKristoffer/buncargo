@@ -135,8 +135,9 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
 
 ## Other commands
 
-- `commands/run.ts` is `exec` for `config.tasks` (which injects the app's secrets), with
-  `requiredServices` started through `env.withServices`. Both `run` and `exec` (and `loadLiveEnv`
+- `commands/run.ts` is `exec` (which injects the app's secrets) for the resolved tasks: the
+  config's with the active profile's `tasks` applied. An unknown name that a profile defines says
+  which `--profile` runs it. `requiredServices` start through `env.withServices`. Both `run` and `exec` (and `loadLiveEnv`
   for `env`) load through `commands/load-env.ts` (`loadCommandEnv`), which inherits the checkout's
   active run `profile`, live ports, active named URLs, and captures from `runs.json` when
   `--profile` is omitted (falling back cleanly if the recorded profile was removed from
@@ -154,7 +155,8 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   remove. A suffixed environment writes its own compose file, or it would overwrite the dev
   run's; `ci` deletes its file after the teardown. Its services publish on Docker-assigned ports
   (`127.0.0.1::5432`, read back from the listing; see `container-runtimes.md`). `--profile` lives in `dev-flags.ts`; `selectProfileApps` in
-  `run-cli.ts` turns it (or a `default` profile) into the same selection `--apps` makes.
+  `run-cli.ts` turns it (or a `default` profile) into the same selection `--apps` makes, through
+  `profileAppLimit` (`apps: "all"` selects every app).
 - `agents-guide.ts` is the one copy of the agent guide (`help agents`) and the `AGENTS.md` block
   `setup --agents` keeps between `<!-- buncargo:start/end -->` markers. It lives in code, not
   `docs/`, so the guide an agent reads matches the installed version. The core stays under 40

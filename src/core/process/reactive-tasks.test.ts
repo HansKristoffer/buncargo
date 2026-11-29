@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDevEnvironment, internalsOf } from "../../environment";
+import type { DevConfig } from "../../types";
 import { freePorts, useTempHome } from "../test-env.testing";
 import { AppLogs } from "./app-logs";
 import { ReactiveTaskRunner, selectReactiveTasks } from "./reactive-tasks";
@@ -87,6 +88,39 @@ describe("reactive task selection", () => {
 		expect(
 			Object.keys(selectReactiveTasks(tasks, new Set(), new Set())),
 		).toEqual(["genSchemas"]);
+	});
+});
+
+describe("reactive tasks of a profile", () => {
+	it("starts a profile's reactive task only under that profile", () => {
+		const root = makeTempDir("buncargo-profile-tasks-");
+		writeFileSync(join(root, "package.json"), "{}");
+		const config: DevConfig = {
+			projectPrefix: "profiletasks",
+			services: {},
+			apps: { api: { port: 3000, devCommand: "bun dev" } },
+			tasks: {
+				schemas: { command: "bun schemas", watch: { paths: ["spec"] } },
+			},
+			profiles: {
+				functions: {
+					tasks: {
+						schemas: false,
+						functions: { command: "bun build:functions", onAppReady: ["api"] },
+					},
+				},
+			},
+		};
+		const reactiveIn = (profile?: string) =>
+			Object.keys(
+				selectReactiveTasks(
+					internalsOf(createDevEnvironment(config, { root, profile })).tasks,
+					new Set(["api"]),
+				),
+			);
+
+		expect(reactiveIn()).toEqual(["schemas"]);
+		expect(reactiveIn("functions")).toEqual(["functions"]);
 	});
 });
 

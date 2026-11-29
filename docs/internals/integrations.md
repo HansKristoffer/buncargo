@@ -10,10 +10,18 @@ config's first), appends checks, and is idempotent (a symbol marks an applied co
 Core reaches integrations only through `appEnv`, `onAppReady`, `secretScopes`, `describeApp`,
 `bannerHint`, `describe`, `exportEnv`, `setupChecks` and `commands`. Expo lives entirely there:
 without `expo()` no app is Expo. Profiles may override integrations via
-`profiles.<name>.integrations` (`false` to drop all integrations, or an array overriding matching
-integrations by `name` via `mergeProfileIntegrations`). When a profile restricts `apps`,
-`resolved.activeApps` (expanded transitively across `requiredApps` / `startAfter`) lets
-integrations gate env vars, credential isolation and setup checks automatically.
+`profiles.<name>.integrations`, applied by `mergeProfileIntegrations` before validation: `false`
+drops all integrations, an array replaces matching integrations by `name` and appends new ones,
+and an object of options by name rebuilds each named integration in place through its
+`withOptions(partial)`, which a factory implements as `factory({ ...options, ...partial })`
+(`firebase()`, `shopify()`, `expo()`), so a profile never repeats the options it keeps. An
+integration that declares `TAdds["options"]` (`{ firebase: FirebaseIntegrationOptions }`) is how
+`defineDevConfig` types that object (`IntegrationOptions` → `ProfileIntegrationOptions`);
+`profileIntegrationOptionsError` is the one message for a name the config lacks or an
+integration without `withOptions`, thrown for the active profile and reported by validation for
+every other. When a profile restricts `apps` (`"all"` does not), `resolved.activeApps` (expanded
+transitively across `requiredApps` / `startAfter`) lets integrations gate env vars, credential
+isolation and setup checks automatically.
 `cli/integration-commands.ts` dispatches `buncargo <name> <cmd>`, preferring the configured
 instance (its options) and falling back to the built-ins, so `expo sim` works without a config.
 

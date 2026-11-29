@@ -33,10 +33,16 @@ async function commandRows(): Promise<string[]> {
 
 /** The config's tasks and integration commands, which only it knows. */
 async function configSections(): Promise<string> {
-	const { integrationCommandRows, readAppliedConfig } =
-		await import("../integration-commands");
+	const [{ integrationCommandRows, readAppliedConfig }, { applyProfileTasks }] =
+		await Promise.all([
+			import("../integration-commands"),
+			import("../../config"),
+		]);
 	const config = await readAppliedConfig();
-	const tasks = config?.tasks ?? {};
+	// Help reads the config, not a run: these are the `default` profile's
+	// tasks, which `buncargo run` lists too when no run is active.
+	const tasks =
+		applyProfileTasks(config?.tasks, config?.profiles?.default?.tasks) ?? {};
 	const rows = (config?.integrations ?? []).flatMap(integrationCommandRows);
 	const width = Math.max(0, ...rows.map((row) => row.command.length));
 

@@ -9,7 +9,9 @@ export interface ExpoIntegrationOptions {
 	apps?: readonly string[] | Readonly<Record<string, ExpoAppOptions | true>>;
 }
 
-export interface ExpoIntegration extends BuncargoIntegration {
+export interface ExpoIntegration extends BuncargoIntegration<{
+	options: { expo: ExpoIntegrationOptions };
+}> {
 	readonly name: "expo";
 }
 
@@ -49,6 +51,10 @@ export function expo(options: ExpoIntegrationOptions = {}): ExpoIntegration {
 
 	return {
 		name: "expo",
+
+		withOptions(overrides: Partial<ExpoIntegrationOptions>) {
+			return expo({ ...options, ...overrides });
+		},
 
 		config(config) {
 			expoApps = resolveExpoApps(config.apps ?? {}, options.apps);
