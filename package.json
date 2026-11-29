@@ -127,7 +127,7 @@
   },
   "dependencies": {
     "@xterm/headless": "^6.0.0",
-    "hanzio": "^3.4.0",
+    "hanzio": "^5.0.0",
     "picocolors": "^1.1.1"
   },
   "homepage": "https://github.com/HansKristoffer/buncargo#readme",

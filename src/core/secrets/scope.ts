@@ -335,14 +335,15 @@ export function applySecretDefaults<
 	defaults: SecretsScopeInput | false | undefined,
 	env: NodeJS.ProcessEnv = process.env,
 ): TApps {
+	const all: Record<string, { secrets?: SecretsScopeInput | false }> = apps;
 	if (defaults === false) {
-		return mapValues(apps, (app) => ({ ...app, secrets: false })) as TApps;
+		return mapValues(all, (app) => ({ ...app, secrets: false })) as TApps;
 	}
 
 	if (!Object.values(apps).some((app) => app.secrets)) return apps;
 
 	const baseDefaults = connectionDefaultsOf(defaults);
-	return mapValues(apps, (app) => {
+	return mapValues(all, (app) => {
 		const own = app.secrets;
 		if (!own) return app;
 
