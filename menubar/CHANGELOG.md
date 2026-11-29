@@ -1,5 +1,12 @@
 # Changelog
 
+## [15.2.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.1.0...bar-v15.2.0) (2026-11-29)
+
+
+### Features
+
+* **cli:** guard function discovery, add profile tasks, restart --wait ([#161](https://github.com/HansKristoffer/buncargo/issues/161)) ([8b937c6](https://github.com/HansKristoffer/buncargo/commit/8b937c6276c886525b005b3ced300390032a1a99))
+
 ## [15.1.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.0.0...bar-v15.1.0) (2026-11-26)
 
 
