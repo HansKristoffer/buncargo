@@ -59,23 +59,29 @@ afterEach(() => {
 });
 
 // The run polls twice a second; a run that takes nothing is waited out quickly.
-const DEV = { takenMs: 5_000, answerMs: 5_000 };
-const NOBODY = { takenMs: 200, answerMs: 200 };
+const DEV = { takenMs: 5_000, answerMs: 5_000, pollMs: 10 };
+const NOBODY = { takenMs: 200, answerMs: 200, pollMs: 10 };
 const request = () =>
 	join(getProjectStateDir(root), "restart", "restart-session");
 const apiRow = async () => (await loadRuns())[0]?.apps[0];
 const restart = (names: string[], timeouts = DEV) =>
-	restartApps({ root, session: undefined, names, json: false }, timeouts);
+	restartApps(
+		{ root, session: undefined, names, json: false, wait: undefined },
+		timeouts,
+	);
 
 /** This test process answering as the `dev` run would. */
 async function withRun(
-	answer: (app: string) => RestartReply,
+	answer: (
+		app: string,
+		queued: () => void,
+	) => RestartReply | Promise<RestartReply>,
 	use: () => Promise<void>,
 ): Promise<void> {
 	const stop = watchRestartRequests(
 		root,
 		"restart-session",
-		async (app) => answer(app),
+		async (app, queued) => answer(app, queued),
 		() => true,
 	);
 	try {
@@ -128,7 +134,13 @@ it("exits 2 when no run of the checkout spawned apps", async () => {
 	);
 	try {
 		const exit = await restartApps(
-			{ root: elsewhere, session: undefined, names: ["mobile"], json: false },
+			{
+				root: elsewhere,
+				session: undefined,
+				names: ["mobile"],
+				json: false,
+				wait: undefined,
+			},
 			NOBODY,
 		);
 		expect(exit).toBe(RESTART_EXIT.notFound);
@@ -183,6 +195,7 @@ it("prints one JSON document with each answer, stopping at the first that did no
 						session: undefined,
 						names: ["api", "mobile", "search", "never-asked"],
 						json: true,
+						wait: undefined,
 					},
 					DEV,
 				);
@@ -264,4 +277,126 @@ it("withdraws only its own request", () => {
 	withdrawRestartRequest(root, "restart-session", api);
 	const left = readFileSync(request(), "utf8").trim().split("\n");
 	expect(left.map((line) => JSON.parse(line).app)).toEqual(["web"]);
+});
+
+/** What `restartApps` prints with `--json`, parsed. */
+async function restartJson(
+	names: string[],
+	wait: number | undefined,
+): Promise<RestartJson> {
+	const printed: string[] = [];
+	const spy = spyOn(console, "log").mockImplementation((line) => {
+		printed.push(String(line));
+	});
+	try {
+		await restartApps(
+			{ root, session: undefined, names, json: true, wait },
+			DEV,
+		);
+	} finally {
+		spy.mockRestore();
+	}
+	return JSON.parse(printed[0] ?? "");
+}
+
+/** A pid per replacement: `--wait` reads only a process newer than the one it replaced. */
+let nextPid = process.pid;
+
+/** The run replacing api with a new process, which then comes up as `status`. */
+const replaceApi =
+	(status: "ready" | "failed", reply: RestartReply = { status: "began" }) =>
+	async () => {
+		nextPid += 1;
+		await patchRun("restart-session", { restarting: ["api"] });
+		await patchRun("restart-session", {
+			apps: [{ name: "api", pid: nextPid }],
+		});
+		// Answered first, ready after: as the supervisor reports it.
+		setImmediate(() => {
+			void patchRun("restart-session", { apps: [{ name: "api", status }] });
+		});
+		return reply;
+	};
+
+const seedState = (status: "running") => ({
+	status,
+	command: "pnpm -s seed",
+	startedAt: new Date().toISOString(),
+});
+
+it("--wait returns once the new process is ready, and exits 4 when it failed", async () => {
+	await withRun(replaceApi("ready"), async () => {
+		const document = await restartJson(["api"], 0);
+		expect(document.exitCode).toBe(RESTART_EXIT.ok);
+		expect(document.results[0]?.wait).toEqual({ app: "ready" });
+	});
+	await withRun(replaceApi("failed"), async () => {
+		const document = await restartJson(["api"], 0);
+		expect(document.exitCode).toBe(RESTART_EXIT.notReady);
+		expect(document.results[0]?.wait).toEqual({ app: "failed" });
+	});
+});
+
+it("--wait exits 5 when the app is not ready within --timeout", async () => {
+	await withRun(
+		async () => {
+			await patchRun("restart-session", { restarting: ["api"] });
+			return { status: "began" };
+		},
+		async () => {
+			const document = await restartJson(["api"], 1);
+			expect(document.exitCode).toBe(RESTART_EXIT.timedOut);
+			expect(document.results[0]?.wait).toEqual({ app: "timed-out" });
+		},
+	);
+});
+
+// Right after `dev --detach` returned, the run refused a left-out app until
+// its seed was done, and the command gave up after 10 s.
+it("waits while the run queues a start behind its startup, and says so", async () => {
+	await patchRun("restart-session", { seed: seedState("running") });
+	const startup = Promise.withResolvers<void>();
+	await withRun(
+		async (_app, queued) => {
+			queued();
+			await startup.promise;
+			return { status: "started", apps: ["frontend"] };
+		},
+		async () => {
+			const printed: string[] = [];
+			const spy = spyOn(console, "log").mockImplementation((line) => {
+				printed.push(String(line));
+				// The command said it waits: the startup may end now.
+				if (String(line).includes("is still starting")) startup.resolve();
+			});
+			try {
+				const exit = await restartApps(
+					{
+						root,
+						session: undefined,
+						names: ["frontend"],
+						json: false,
+						wait: undefined,
+					},
+					{ ...DEV, answerMs: 0 },
+				);
+				expect(exit).toBe(RESTART_EXIT.ok);
+			} finally {
+				spy.mockRestore();
+			}
+			expect(printed.join("\n")).toContain(
+				"once its startup (the seed, pnpm -s seed) was done",
+			);
+		},
+	);
+});
+
+it("rejects --timeout without --wait", async () => {
+	const { restartCommand } = await import("./restart");
+	expect(() =>
+		restartCommand.run({
+			values: { json: false, wait: false, timeout: "5" },
+			positionals: ["api"],
+		} as never),
+	).toThrow("--timeout needs --wait");
 });

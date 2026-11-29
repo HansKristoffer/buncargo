@@ -135,6 +135,18 @@ export interface RestartResultJson {
 	hints: string[];
 	/** For `started`: what it starts, it and the `requiredApps` the run had not. */
 	apps?: string[];
+	/**
+	 * The run was still starting (its seed, a later wave) and acted on the
+	 * request once that was done.
+	 */
+	queued?: boolean;
+	/**
+	 * With `--wait`: how the wait ended: `ready`, `failed` or `stopped`
+	 * (instead of ready), `run-ended`, or `timed-out`.
+	 */
+	wait?: {
+		app: "ready" | "failed" | "stopped" | "run-ended" | "timed-out";
+	};
 }
 
 /** `buncargo links --json`: cross-repo links and their live status. */

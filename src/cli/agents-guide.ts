@@ -114,23 +114,29 @@ const TOPICS: readonly Topic[] = [
   \`restart\` returns once the run answers: 1 when the new process could not
   start (it says why), 2 when no run started the app, 3 when the run refused
   (a script's \`start()\` takes no requests, or the app runs in another
-  terminal): nothing was restarted.
+  terminal): nothing was restarted. \`restart <app> --wait\` returns once the
+  new process is ready instead (\`--timeout=<seconds>\`, default 120, 0 for
+  ever): 4 when it failed or stopped instead, 5 when it was not ready in time.
 - An app the running \`dev\` left out (not in its \`--apps\` or profile) is
   started in that run by \`bunx buncargo restart <app>\` (\`r\` on it in the
   TUI), with the \`requiredApps\` it has not started; then
   \`wait --app=<app>\` waits for it. It never ends the run if it goes down.
   Exit 3 means the run refused: the app needs a service the run did not
   start (it names the \`dev --apps=\` to restart with), another run holds
-  its lease, or its preflight needs a terminal (a login). Exit 1 while the
-  run is still starting its own apps (ask again once they are up), or that
-  several runs of the checkout could start it (pick one with \`--run=<session>\`).
+  its lease, or its preflight needs a terminal (a login). Asked while the
+  run is still starting (its seed, a later wave), the run queues it and
+  \`restart\` waits until it can start it (it says so); exit 1 when the run
+  ended first, or when several runs of the checkout could start it (pick one
+  with \`--run=<session>\`).
   An app already running elsewhere (another run, another terminal) is never
   started twice: asking for it is refused, and a required app running
   elsewhere is used there. Asking again while it starts exits 0.
   \`stop <app>\` stops it again. \`status\` lists them first (above).
   \`restart --json\` prints one document: per app its \`outcome\`
   (\`restarted\`, \`started\`, \`failed\`, \`not-found\`, \`refused\`), \`message\`
-  and \`hints\`, and for \`started\` the \`apps\` it starts.
+  and \`hints\`, for \`started\` the \`apps\` it starts, \`queued: true\` when it
+  waited for the run's startup, and with \`--wait\` a \`wait\` object: \`app\`
+  (\`ready\`, \`failed\`, \`stopped\`, \`run-ended\`, \`timed-out\`).
 - Stopping can take as long as an app's \`stopGraceMs\`: up to a minute for
   an app that saves data as it exits, such as the Firebase emulators. Let it
   finish; killing it loses that data.

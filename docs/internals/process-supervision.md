@@ -137,6 +137,10 @@ the run. A restart of such an app is its first spawn (`restartApp` sees generati
 `down`), one at a time per app (`firstSpawns`), so fixing the prerequisite and pressing `r`
 brings it up once.
 
+A start asked for before then (`r`, `buncargo restart` while an overlapping seed or a later wave
+still runs) waits for the run to bind `RunOutput.startApp` (`whenStartAppBound`) rather than
+being refused; closing the output ends that wait with nothing started.
+
 `pipeline.ts` wraps it as `LateStart` (`onLateStart`), refused once the session is ending (its
 entry is being released, and a claim would publish it again): the apps' leases and rows first (one more
 `claimApps`, which lists the reused apps again, or the entry would drop them), the egress proxy if

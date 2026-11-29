@@ -188,8 +188,13 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   supervisor replaced the process, `failed` with why, or `not-ours` for an app it did not spawn.
   An app the run left out is started instead (`dev-late-start.ts`): `started` with the apps it
   took on (none when it is already starting), or `refused` (a missing service, a held lease, a
-  preflight that needs a terminal); asked before the run's own apps are up, it answers `failed`,
-  since asking again works. With no run listing the app, the command asks the one run of the
+  preflight that needs a terminal). Asked before the run binds `output.startApp` (its seed after
+  the apps, a later wave: `dev --detach` returns while `seed.afterApps` with `beforeApps: false`
+  still runs), `restartReply` marks the request queued (`<id>.queued` beside the reply, so a reply
+  file stays one answer, read then removed) and awaits `RunOutput.whenStartAppBound()`, which
+  resolves `undefined` when the output closes first: then it answers `failed` (the run ended). It
+  used to answer `failed` at once ("ask again"), which an agent read as the app not existing. With
+  no run listing the app, the command asks the one run of the
   checkout that spawned apps (`runsThatCanStart`, which `status` uses too), preferring a run that
   already has the app's row, and asks for `--run` when there are several; that run's `not-ours`
   then means no such app (exit 2). A left-out app still `starting` answers `started` with none, so
@@ -197,8 +202,15 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   The command first waits for the request file to be taken (`dev` reads it from before its first
   app spawns, so a pid means a reader if there is one); a request nobody takes is withdrawn and
   the command exits 3. The answer waits out the app's `stopGraceMs`, since the old process
-  stops before the new one spawns. Each app's answer becomes one `RestartResultJson`
-  (`restartApp`), printed as lines or, with `--json`, collected into one `RestartJson`.
+  stops before the new one spawns; a queued request has no deadline, only a check every second
+  that the run's entry is still live (`awaitRestartReply`'s `runAlive`), and the command says
+  what it waits for (the entry's `seed` while it runs). `--wait` then reads the app's row with
+  `wait`'s `pollAppReadiness` (one reader, not a second), counting only a pid newer than the one
+  before the request, because the `restarting` mark and the new pid are queued registry patches
+  that can land after the answer. `--timeout` is `wait`'s (`validateTimeoutSeconds`,
+  `waitDeadline`). Each app's answer becomes one `RestartResultJson` (`restartApp`, with `queued`
+  and `wait`), printed as lines or, with `--json`, collected into one `RestartJson`;
+  `restartExit` maps it to the exit code (4 and 5 only for `--wait`).
 - `commands/inspect/status.ts` lists each spawning run's left-out apps (`startableIn`), planned by
   the same `planLateStart` the run uses (`dev-late-start.ts`), from the config and the run's rows
   and services rather than a registry field: the run has nothing to publish that its rows don't

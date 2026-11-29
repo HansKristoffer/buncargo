@@ -21,7 +21,9 @@ import { getProjectStateDir } from "../core/state-paths";
  *
  * A request is a JSON line in `.buncargo/<kind>/<session>` that the run
  * watches for via `fs.watch` (with a low-frequency fallback poll), with an id;
- * the run answers it in `<session>.replies/<id>`.
+ * the run answers it in `<session>.replies/<id>`. A restart the run cannot act
+ * on yet (it is still starting) is marked `<id>.queued` first, so the command
+ * keeps waiting for the answer instead of giving up on a run that took it.
  * Not a signal: SIGUSR2 to a run from an older buncargo, which has no
  * handler, would kill it.
  */
@@ -212,12 +214,14 @@ export type RestartReply =
  * Restart each requested app as it is asked for, until the returned stop,
  * and answer each request with what came of it. Two requests for one app in
  * a batch share one restart. Requests wait until `ready()`: the run can
- * restart nothing before its apps have spawned.
+ * restart nothing before its apps have spawned. `restart` calls `queued`
+ * when it waits for the run's startup before it can act, which marks each
+ * request queued for the command waiting on it.
  */
 export function watchRestartRequests(
 	root: string,
 	sessionId: string,
-	restart: (app: string) => Promise<RestartReply>,
+	restart: (app: string, queued: () => void) => Promise<RestartReply>,
 	ready: () => boolean,
 ): () => void {
 	const stop = watchRequests(
@@ -228,7 +232,12 @@ export function watchRestartRequests(
 			const requests = lines.flatMap((line) => parseRequest(line) ?? []);
 
 			for (const [app, asked] of Map.groupBy(requests, (entry) => entry.app)) {
-				void restart(app).then((reply) => {
+				const queued = () => {
+					for (const { id } of asked) {
+						writeReply(root, sessionId, "restart", id, QUEUED, ".queued");
+					}
+				};
+				void restart(app, queued).then((reply) => {
 					for (const { id } of asked) {
 						writeReply(root, sessionId, "restart", id, reply);
 					}
@@ -259,14 +268,80 @@ function parseRequest(line: string): { id: string; app: string } | undefined {
 	}
 }
 
-/** The run's answer to restart request `id`, or `undefined` when none came in time. */
-export function awaitRestartReply(
+/** The interim marker of a request the run took and will act on once its startup is done. */
+const QUEUED = { status: "queued" } as const;
+
+/** How often a command waiting on a queued request checks that the run is still there. */
+const QUEUED_LIVENESS_MS = 1000;
+
+/** How a wait for a restart's answer ended. */
+export interface RestartAnswer {
+	/** `undefined` when none came: in time, or before the run ended. */
+	reply: RestartReply | undefined;
+	/** The run marked it queued behind its startup before it answered. */
+	queued: boolean;
+	/** The run ended while the request was queued. */
+	runEnded: boolean;
+}
+
+/**
+ * The run's answer to restart request `id`. Unqueued, it has `answerMs`;
+ * once the run marks it queued (still starting), it waits for as long as
+ * `runAlive()` says the run is there, calling `onQueued` once.
+ */
+export async function awaitRestartReply(
 	root: string,
 	sessionId: string,
 	id: string,
-	timeoutMs: number,
-): Promise<RestartReply | undefined> {
-	return awaitReply(root, sessionId, "restart", id, timeoutMs);
+	options: {
+		answerMs: number;
+		runAlive: () => Promise<boolean>;
+		onQueued?: () => void | Promise<void>;
+	},
+): Promise<RestartAnswer> {
+	const path = join(repliesDir(root, sessionId, "restart"), id);
+	const marker = `${path}.queued`;
+	const read = () => readReply<RestartReply>(path, marker);
+
+	let deadline = Date.now() + options.answerMs;
+	let queued = false;
+	let delayMs = CLIENT_POLL_BASE_MS;
+	for (;;) {
+		const reply = read();
+		if (reply) return { reply, queued, runEnded: false };
+
+		if (!queued && existsSync(marker)) {
+			queued = true;
+			await options.onQueued?.();
+		}
+		if (queued && Date.now() >= deadline) {
+			// Answered between the read and the check, or ended for good.
+			if (!(await options.runAlive())) {
+				return { reply: read(), queued, runEnded: true };
+			}
+			deadline = Date.now() + QUEUED_LIVENESS_MS;
+		}
+
+		const remaining = deadline - Date.now();
+		if (!queued && remaining <= 0) {
+			return { reply: undefined, queued, runEnded: false };
+		}
+		await promiseTimeout(Math.max(0, Math.min(delayMs, remaining)));
+		delayMs = Math.min(CLIENT_POLL_MAX_MS, delayMs * 2);
+	}
+}
+
+/** A reply file, once there: read, and removed with its queued marker. */
+function readReply<T>(path: string, marker: string): T | undefined {
+	try {
+		const reply = JSON.parse(readFileSync(path, "utf8")) as T;
+		rmSync(path, { force: true });
+		rmSync(marker, { force: true });
+		return reply;
+	} catch {
+		// Not answered yet.
+		return undefined;
+	}
 }
 
 /** Ask the run to type `text` into `app`; the id its answer is filed under. */
@@ -303,12 +378,13 @@ function writeReply(
 	sessionId: string,
 	kind: RequestKind,
 	id: string,
-	reply: SendReply | RestartReply,
+	reply: SendReply | RestartReply | typeof QUEUED,
+	suffix: "" | ".queued" = "",
 ): void {
 	// A request line is not trusted to name a path.
 	if (!REQUEST_ID.test(id)) return;
 	const dir = repliesDir(root, sessionId, kind);
-	const path = join(dir, id);
+	const path = join(dir, `${id}${suffix}`);
 
 	try {
 		mkdirSync(dir, { recursive: true });

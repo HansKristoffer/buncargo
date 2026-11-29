@@ -139,7 +139,7 @@ export async function openDevOutput(
 	const stopRestarts = watchRestartRequests(
 		env.root,
 		env.sessionId,
-		(app) => restartReply(output, app, pendingLeftOut),
+		(app, queued) => restartReply(output, app, pendingLeftOut, queued),
 		() => output.controls !== undefined,
 	);
 
@@ -182,12 +182,18 @@ export async function openDevOutput(
 
 /**
  * What came of `buncargo restart <app>`, for the command waiting on it. An
- * app the run left out (`leftOut`) is started instead.
+ * app the run left out (`leftOut`) is started instead; asked while the
+ * run is still starting (its seed, a later wave), it waits for that, says
+ * so through `queued`, and starts it then.
  */
 export async function restartReply(
-	output: Pick<RunOutput, "controls" | "states" | "startApp">,
+	output: Pick<
+		RunOutput,
+		"controls" | "states" | "startApp" | "whenStartAppBound"
+	>,
 	app: string,
 	leftOut: ReadonlySet<string>,
+	queued: () => void,
 ): Promise<RestartReply> {
 	// Taken on and not up yet: asking again is not a restart of it.
 	if (leftOut.has(app) && output.states.get(app)?.state === "starting") {
@@ -195,16 +201,20 @@ export async function restartReply(
 	}
 
 	if (!output.states.has(app) && leftOut.has(app)) {
-		// Not a refusal: asked again once the run's own apps are up, it starts.
-		if (!output.startApp) {
+		let start = output.startApp;
+		if (!start) {
+			queued();
+			start = await output.whenStartAppBound();
+		}
+		if (!start) {
 			return {
 				status: "failed",
 				reason:
-					"the run is still starting its own apps; ask again once they are up",
+					"the run ended before its startup finished; nothing was started",
 			};
 		}
 		try {
-			return await output.startApp(app);
+			return await start(app);
 		} catch (error) {
 			return { status: "failed", reason: getErrorMessage(error) };
 		}

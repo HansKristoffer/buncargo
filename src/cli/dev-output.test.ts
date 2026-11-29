@@ -11,6 +11,9 @@ import { RunTui } from "./tui/run-tui";
 // An app's last screen reaches the feed only once `close()` has flushed it:
 // the TUI unsubscribed first and lost it, where stream mode printed it.
 const none: ReadonlySet<string> = new Set();
+const notQueued = () => {
+	throw new Error("queued a request the run could act on");
+};
 
 it("closes the output before the TUI lets go of it", async () => {
 	const root = mkdtempSync(join(tmpdir(), "buncargo-dev-output-"));
@@ -67,15 +70,17 @@ it("answers a restart request with what the supervisor made of it", async () => 
 		restart: () => (outcomes.shift() ?? (async () => true))(),
 		stop: async () => false,
 	};
-	expect(await restartReply(output, "api", none)).toEqual({ status: "began" });
-	expect(await restartReply(output, "api", none)).toMatchObject({
+	expect(await restartReply(output, "api", none, notQueued)).toEqual({
+		status: "began",
+	});
+	expect(await restartReply(output, "api", none, notQueued)).toMatchObject({
 		status: "not-ours",
 	});
-	expect(await restartReply(output, "api", none)).toEqual({
+	expect(await restartReply(output, "api", none, notQueued)).toEqual({
 		status: "failed",
 		reason: "port 3000 is taken",
 	});
-	expect(await restartReply(output, "web", none)).toMatchObject({
+	expect(await restartReply(output, "web", none, notQueued)).toMatchObject({
 		status: "not-ours",
 	});
 });
@@ -87,12 +92,6 @@ it("answers a restart request for an app the run left out by starting it", async
 		stop: async () => false,
 	};
 	const leftOut = new Set(["mobile"]);
-
-	// Not until the run's own apps are up and it binds the start: worth
-	// asking again, so not a refusal.
-	expect(await restartReply(output, "mobile", leftOut)).toMatchObject({
-		status: "failed",
-	});
 
 	const replies: (() => Promise<StartReply>)[] = [
 		async () => ({ status: "started", apps: ["metro", "mobile"] }),
@@ -107,28 +106,57 @@ it("answers a restart request for an app the run left out by starting it", async
 		return next();
 	};
 
-	expect(await restartReply(output, "mobile", leftOut)).toEqual({
+	expect(await restartReply(output, "mobile", leftOut, notQueued)).toEqual({
 		status: "started",
 		apps: ["metro", "mobile"],
 	});
-	expect(await restartReply(output, "mobile", leftOut)).toEqual({
+	expect(await restartReply(output, "mobile", leftOut, notQueued)).toEqual({
 		status: "refused",
 		reason: "mobile needs redis",
 	});
-	expect(await restartReply(output, "mobile", leftOut)).toEqual({
+	expect(await restartReply(output, "mobile", leftOut, notQueued)).toEqual({
 		status: "failed",
 		reason: "Required secrets are missing",
 	});
 	// Taken on and still coming up: asking again does not restart it.
 	output.state("mobile", { state: "starting" });
-	expect(await restartReply(output, "mobile", leftOut)).toEqual({
+	expect(await restartReply(output, "mobile", leftOut, notQueued)).toEqual({
 		status: "started",
 		apps: [],
 	});
 
 	// Not one it left out: as before.
-	expect(await restartReply(output, "web", leftOut)).toMatchObject({
+	expect(await restartReply(output, "web", leftOut, notQueued)).toMatchObject({
 		status: "not-ours",
+	});
+});
+
+// Asked right after `dev --detach` returned, while the seed still ran: it
+// refused ("ask again once they are up") though `status` read every app ready.
+it("queues a start asked for during startup until the run binds it", async () => {
+	const output = new RunOutput({ terminals: "pipe" });
+	output.controls = { restart: async () => true, stop: async () => false };
+	const run = new Set(["frontend"]);
+	const queued = Promise.withResolvers<void>();
+
+	const reply = restartReply(output, "frontend", run, queued.resolve);
+	// Said queued before anything is bound, so the command keeps waiting.
+	await queued.promise;
+
+	output.startApp = async (name) => ({ status: "started", apps: [name] });
+	expect(await reply).toEqual({ status: "started", apps: ["frontend"] });
+});
+
+it("answers a queued start once the run ends before binding it", async () => {
+	const output = new RunOutput({ terminals: "pipe" });
+	output.controls = { restart: async () => true, stop: async () => false };
+	const run = new Set(["frontend"]);
+
+	const reply = restartReply(output, "frontend", run, () => {});
+	await output.close();
+	expect(await reply).toMatchObject({
+		status: "failed",
+		reason: expect.stringContaining("run ended before its startup finished"),
 	});
 });
 
@@ -198,17 +226,20 @@ it("keeps left-out apps above tasks, wires their actions, and graduates them fro
 		// route to `controls.restart` instead of "already starting".
 		const { requestRestart, awaitRestartReply } =
 			await import("./restart-requests");
+		const answer = { answerMs: 5_000, runAlive: async () => true };
 		view.output.state("shop", { state: "starting" });
 		const firstId = requestRestart(root, "dev-output-late-test", "shop");
 		expect(
-			await awaitRestartReply(root, "dev-output-late-test", firstId, 5_000),
+			(await awaitRestartReply(root, "dev-output-late-test", firstId, answer))
+				.reply,
 		).toEqual({ status: "started", apps: [] });
 
 		view.output.state("shop", { state: "ready" });
 		view.output.state("shop", { state: "starting" });
 		const secondId = requestRestart(root, "dev-output-late-test", "shop");
 		expect(
-			await awaitRestartReply(root, "dev-output-late-test", secondId, 5_000),
+			(await awaitRestartReply(root, "dev-output-late-test", secondId, answer))
+				.reply,
 		).toEqual({ status: "began" });
 		expect(startRestartCalls).toEqual(["shop"]);
 

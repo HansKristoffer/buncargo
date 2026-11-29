@@ -41,6 +41,7 @@ bunx buncargo stop --all          # Stop this checkout's whole run
 bunx buncargo stop                # Same as stop --all
 bunx buncargo restart shopify     # Start a stopped app of a running dev again
 bunx buncargo restart mobile      # Start an app the running dev left out
+bunx buncargo restart api --wait  # Return once the new process is ready
 bunx buncargo logs                # Every app's output from the current or last run
 bunx buncargo logs shopify --errors -f --since=5m
 bunx buncargo expo sim            # Open the Expo app in this checkout's own simulator
@@ -990,7 +991,10 @@ an expired Shopify CLI session. An app already answering on its port outside the
 run (another run of the checkout, a terminal) is never started twice: asking for
 it is refused, a required app answering there is used where it runs, and a port
 held by something else refuses the start. `status` lists only apps no live run
-of the checkout runs. Asking again while it starts answers that it is starting. `buncargo stop <app>` stops it again, and it
+of the checkout runs. Asking again while it starts answers that it is starting.
+Asked while the run is still starting (its seed after the apps, a later wave),
+`r` and `buncargo restart` wait for that and start the app then; `restart`
+says it waited. `buncargo stop <app>` stops it again, and it
 stops with the run. Integrations that tailor the environment to a profile's apps (the
 `firebase()` emulator variables) keep the profile's view, so start such an app
 with the profile or `--apps` instead.
@@ -1402,19 +1406,28 @@ replace it, and returns once that run answers, so
 An app the run left out (not in its `--apps` or profile) is started in it
 instead ([Starting an app the run left out](#starting-an-app-the-run-left-out));
 with more than one run of the checkout, `--run=<session>` says which.
+A run still starting (its seed, a later wave) takes the request and acts on it
+once that is done; the command keeps waiting for as long as the run lives and
+says it waited. `--wait` returns once the replaced (or started) process is
+ready, or failed, instead of when it began; `--timeout=<seconds>` bounds that
+wait (default 120, `0` waits for ever), as it does for `buncargo wait`.
 `--json` prints one `RestartJson` document instead of lines: `exitCode`, and per
 app asked, up to the first that did not restart, its `outcome` (`restarted`,
-`started`, `failed`, `not-found` or `refused`), `message`, `hints`, and for
-`started` the `apps` it starts.
+`started`, `failed`, `not-found` or `refused`), `message`, `hints`, for
+`started` the `apps` it starts, `queued: true` when it waited for the run's
+startup, and with `--wait` a `wait` object: `app` (`ready`, `failed`,
+`stopped`, `run-ended` or `timed-out`).
 Exit codes are `0` the app's process was replaced or the left-out app's start
-began, `1` the replacement failed (the error says why), the run did not answer
-in time, several runs could start the app, or the run was still starting its
-own apps (ask again), `2` no run of the checkout
-started the app or has it in its config, and `3` refused, with nothing
-restarted: a script's `start()` takes no restart requests (restart the app from
-that script instead), the app runs in another terminal and was reused, or a
-left-out app needs a service the run did not start, a lease another run
-holds, or a preflight step that needs a terminal.
+began (with `--wait`: it is ready), `1` the replacement failed (the error says
+why), the run did not answer in time or ended before its startup finished, or
+several runs could start the app, `2` no run of the checkout started the app or
+has it in its config, and `3` refused, with nothing restarted: a script's
+`start()` takes no restart requests (restart the app from that script instead),
+the app runs in another terminal and was reused, or a left-out app needs a
+service the run did not start, a lease another run holds, or a preflight step
+that needs a terminal. With `--wait` only: `4` the app failed or stopped
+instead of becoming ready, or the run ended first, and `5` it was not ready
+within `--timeout`.
 
 An app gets its `stopGraceMs` (5 seconds unless set) to exit after SIGTERM
 before it is killed. Stopping a whole run waits 5 seconds plus the longest
