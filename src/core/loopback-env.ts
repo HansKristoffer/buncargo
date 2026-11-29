@@ -47,11 +47,21 @@ export function findStrayLoopbackUrls(input: {
 		values: Readonly<Record<string, string>>;
 	}[];
 	ports: Readonly<Record<string, number>>;
+	/**
+	 * The rest of this checkout's block: apps' `extraPorts` (the Firebase
+	 * emulators beside the hub). They are its own, so never stray, and they
+	 * name no service, so a port of theirs is never read as another
+	 * checkout's.
+	 */
+	extraPorts?: readonly number[];
 	/** Ports owned by intentionally linked checkouts; never flagged as stray. */
 	allowedPorts?: ReadonlySet<number>;
 	isListening: (port: number) => boolean;
 }): StrayLoopbackUrl[] {
-	const block = new Set(Object.values(input.ports));
+	const block = new Set([
+		...Object.values(input.ports),
+		...(input.extraPorts ?? []),
+	]);
 	const seen = new Set<string>();
 	const stray: StrayLoopbackUrl[] = [];
 

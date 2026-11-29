@@ -56,6 +56,26 @@ describe("findStrayLoopbackUrls", () => {
 		);
 	});
 
+	it("counts an app's extra ports as this checkout's, never another checkout's", () => {
+		// Storage's emulator port and Admin's are whole offset steps apart:
+		// the same number under two offsets, not a misdirected URL.
+		const own = { firebase: 4400, admin: 4100 };
+		const values = { STORAGE_EMULATOR_HOST: "http://127.0.0.1:9100" };
+		const sources = [{ source: "the injected environment", values }];
+
+		expect(
+			findStrayLoopbackUrls({
+				sources,
+				ports: own,
+				extraPorts: [9100],
+				isListening: () => true,
+			}),
+		).toEqual([]);
+		expect(
+			findStrayLoopbackUrls({ sources, ports: own, isListening: () => true }),
+		).toHaveLength(1);
+	});
+
 	it("leaves a listening port of no other checkout alone, but not another checkout's", () => {
 		const stray = findStrayLoopbackUrls({
 			sources: [
