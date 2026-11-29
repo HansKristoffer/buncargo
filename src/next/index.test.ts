@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { readBuncargoNextOrigins, withBuncargo } from "./index";
+import { defineDevConfig } from "../config";
+import { nextApp, readBuncargoNextOrigins, withBuncargo } from "./index";
 
 const DEV = "phase-development-server";
 const context = { defaultConfig: {} };
@@ -91,5 +92,47 @@ describe("withBuncargo", () => {
 		const own = { reactStrictMode: true };
 		const config = await withBuncargo(own, { env: {} })(DEV, context);
 		expect(config).not.toHaveProperty("experimental");
+	});
+});
+
+describe("nextApp", () => {
+	it("starts next dev on the app's port and host, ready at its ready line", () => {
+		const app = nextApp({ cwd: "apps/web", port: 3000 });
+		expect(app).toEqual({
+			cwd: "apps/web",
+			port: 3000,
+			host: "127.0.0.1",
+			readyWhen: /Ready in/,
+			devCommand: "next dev --port=$PORT --hostname=$HOST",
+		});
+	});
+
+	it("takes the way to run Next, more arguments, and the app's own options", () => {
+		const app = nextApp({
+			port: 4000,
+			next: "pnpm exec next",
+			args: ["--turbopack"],
+			host: "0.0.0.0",
+			essential: false,
+		});
+		expect(app.devCommand).toBe(
+			"pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack",
+		);
+		expect(app.host).toBe("0.0.0.0");
+		expect(app.essential).toBe(false);
+		expect(app).not.toHaveProperty("next");
+		expect(app).not.toHaveProperty("args");
+	});
+
+	it("is an app a config takes, with its references checked", () => {
+		const config = defineDevConfig({
+			projectPrefix: "nextapp",
+			services: {},
+			apps: {
+				api: { port: 4000, devCommand: "bun run dev" },
+				web: nextApp({ port: 3000, requiredApps: ["api"] }),
+			},
+		});
+		expect(config.apps?.web.devCommand).toContain("next dev");
 	});
 });

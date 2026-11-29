@@ -1746,11 +1746,18 @@ export default withBuncargo({ reactStrictMode: true });
 
 Next answers a 403 to requests for its scripts and its HMR socket from any host outside `allowedDevOrigins`, and by default allows only `localhost` and its subdomains. Without the wrapper, a page opened by the machine's Tailscale address (as BuncargoBar does on a tailnet), through `BUNCARGO_URL_HOST`, on a hosts `tld` other than `localhost`, or through a `--expose` tunnel loads its HTML and nothing else. The wrapper adds those hosts to `allowedDevOrigins`, and the tunnels' hosts to `experimental.serverActions.allowedOrigins`. Origins the config lists itself are kept. A config function (`withBuncargo(async (phase) => ({ … }))`) works too, and only `next dev` sees the change, so a `next build` run inside a buncargo environment stays clean.
 
-`next dev` reads `PORT`, so the app needs no port flag. It compiles a route on its first request, so wait for its ready line rather than a health request:
+`nextApp()` is the app's half, for `dev.config.ts`:
 
 ```ts
-web: { port: 3000, cwd: "apps/web", devCommand: "next dev", readyWhen: /Ready in/ },
+import { nextApp } from "buncargo/next";
+
+apps: {
+  web: nextApp({ cwd: "apps/web", port: 3000 }),
+  admin: nextApp({ cwd: "apps/admin", port: 4000, next: "pnpm exec next", args: ["--turbopack"], secrets: { path: "/admin" } }),
+},
 ```
+
+It runs `next dev --port=$PORT --hostname=$HOST`: `next dev` reads `PORT` but no `HOST`, so without the flag it listens on every interface whatever `host` says. It sets `host: "127.0.0.1"`, which the named hosts and Tailscale Serve still reach, and `readyWhen: /Ready in/`, because Next compiles a route on its first request and a health request would be slow. `next` is how to run Next from the app's `cwd` (default `next`), `args` are more `next dev` arguments (Turbopack is the caller's choice: `--turbopack` on a Next that does not default to it), and every other option is the app's own, winning over these.
 
 Next is not a dependency of buncargo, and the wrapper imports nothing from it.
 

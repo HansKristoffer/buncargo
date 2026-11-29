@@ -16,11 +16,17 @@
  * `BUNCARGO_URL_HOST`, on a hosts `tld` other than `localhost`, or through a
  * tunnel. The port needs nothing: `next dev` reads `PORT`.
  *
+ * `nextApp()` is the other half, for `dev.config.ts`: the app's command,
+ * host and readiness.
+ *
  * Loaded by users' `next.config.ts`, so its imports stay leaves
  * (`architecture.test.ts` pins them).
  */
 
 import { tailscaleAddress } from "../core/tailscale";
+
+export { type NextApp, type NextAppOptions, nextApp } from "./app";
+
 import { readBuncargoViteEnvironment } from "../vite/resolve";
 
 /** Next's phase for `next dev`; the others get the config unchanged. */
