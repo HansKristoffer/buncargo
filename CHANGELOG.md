@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.3.0](https://github.com/HansKristoffer/buncargo/compare/v17.2.1...v17.3.0) (2026-11-29)
+
+
+### Features
+
+* **cli:** guard function discovery, add profile tasks, restart --wait ([#161](https://github.com/HansKristoffer/buncargo/issues/161)) ([8b937c6](https://github.com/HansKristoffer/buncargo/commit/8b937c6276c886525b005b3ced300390032a1a99))
+
 ## [17.2.1](https://github.com/HansKristoffer/buncargo/compare/v17.2.0...v17.2.1) (2026-11-29)
 
 
