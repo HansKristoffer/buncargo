@@ -22,6 +22,7 @@ import {
 	type RunDetailEntry,
 	type RunEntry,
 	type RunPatch,
+	type RunSeedEntry,
 	type RunServiceEntry,
 	type RunServiceStatus,
 } from "./run-registry";
@@ -494,6 +495,17 @@ export async function markApps(
 	await patchCurrentRun(run, {
 		apps: names.map((name) => ({ name, status })),
 	});
+}
+
+/**
+ * Record the seed's state: running, or how it ended (`status` reads it).
+ * Queued like the app rows, so a seed's end never lands before its start.
+ */
+export async function recordRunSeed(
+	run: RunSession,
+	seed: RunSeedEntry,
+): Promise<void> {
+	await patchCurrentRun(run, { seed });
 }
 
 /**

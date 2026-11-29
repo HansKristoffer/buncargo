@@ -202,7 +202,9 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
 - `commands/inspect/status.ts` lists each spawning run's left-out apps (`startableIn`), planned by
   the same `planLateStart` the run uses (`dev-late-start.ts`), from the config and the run's rows
   and services rather than a registry field: the run has nothing to publish that its rows don't
-  say. A script's `start()` run is listed too, and `restart` then exits 3 for it.
+  say. A script's `start()` run is listed too, and `restart` then exits 3 for it. The seed is
+  different: no row says it still runs, so the run publishes it (`RunEntry.seed`) and
+  `seedStatusLine` prints it under the apps, with its duration read against an injected `now`.
 - `commands/inspect/file-table.ts` reads the machine's open-file table (`sysctl` /
   `/proc/sys/fs/file-nr`); `doctor` runs the full `lsof` for the top holders only past half full,
   because it takes seconds on a crowded machine.

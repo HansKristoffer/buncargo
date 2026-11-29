@@ -226,7 +226,12 @@ const TOPICS: readonly Topic[] = [
   means the next \`dev\` moves the ports, so start the run before testing
   against them. Apps a run left out are listed \`off\` with the command that
   starts each; in \`--json\`, each run's \`startable\` (\`apps\` it starts,
-  \`missingServices\`, \`command\`).
+  \`missingServices\`, \`command\`). A seed after the apps (\`seed.afterApps\`)
+  can still run while every app reads ready: \`status\` prints a \`seed:\` line
+  (running for how long, or succeeded/failed and how long it took), and
+  \`--json\` each run's \`seed\` (\`status\`: \`running\`, \`succeeded\`,
+  \`failed\`, \`not-needed\`; \`command\`, \`startedAt\`, \`durationMs\`). Test
+  against seeded data only once it is no longer \`running\`.
 - \`bunx buncargo env set KEY=VALUE\` overrides a variable for every run, exec,
   task, \`env\` and \`sql\` of this checkout (\`env unset KEY\` drops it). Use it
   for a mode the stack should keep (\`env set HUBSPOT_MODE=simulator\`) or when

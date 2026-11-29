@@ -151,6 +151,21 @@ const isRunTask = object({ name: isString, description: optional(isString) });
 const isRunDetail = object({ label: isString, value: isString });
 
 /**
+ * The run's seed (`seed.command`): running, or how its last run ended. The
+ * run's own seed at startup, then each rerun after an `ephemeralData` app in
+ * `seed.afterApps` restarted (`rerunAfter`, the apps whose restarts it
+ * follows). `not-needed`: `seed.check` said the data is there.
+ */
+const isRunSeed = object({
+	status: isOneOf(["running", "succeeded", "failed", "not-needed"]),
+	command: isString,
+	startedAt: isString,
+	/** Set once it ended. */
+	durationMs: optional(refine(isFiniteNumber, (ms) => ms >= 0)),
+	rerunAfter: optional(arrayOf(isString)),
+});
+
+/**
  * Where a run is in its life, as its owner and the sweep recorded it.
  *
  * - `live`: the owner has not said it finished. It may have crashed since;
@@ -257,6 +272,12 @@ export const isRunEntry = object({
 	exports: optional(recordOf(isString)),
 	/** Labelled captures and integrations' `describe` values (e.g. "Shopify preview"). */
 	details: optional(arrayOf(isRunDetail)),
+	/**
+	 * The seed this run ran beside or after its apps, once it started. Absent
+	 * for a run that ran none, or seeded before its apps (an older buncargo
+	 * never writes it).
+	 */
+	seed: optional(isRunSeed),
 });
 
 export type RunEntry = Guarded<typeof isRunEntry>;
@@ -268,6 +289,7 @@ export type RunServiceProblem = Guarded<typeof isRunServiceProblem>;
 export type RunStackEntry = Guarded<typeof isRunStack>;
 export type RunTaskEntry = Guarded<typeof isRunTask>;
 export type RunDetailEntry = Guarded<typeof isRunDetail>;
+export type RunSeedEntry = Guarded<typeof isRunSeed>;
 export type RunLifecycle = Guarded<typeof isRunLifecycle>;
 export type RunHold = Guarded<typeof isRunHold>;
 

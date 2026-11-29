@@ -44,7 +44,7 @@ bunx buncargo restart mobile      # Start an app the running dev left out
 bunx buncargo logs                # Every app's output from the current or last run
 bunx buncargo logs shopify --errors -f --since=5m
 bunx buncargo expo sim            # Open the Expo app in this checkout's own simulator
-bunx buncargo status              # One line per app first, then ports, containers and hosts
+bunx buncargo status              # One line per app (and the seed) first, then ports, containers and hosts
 bunx buncargo status --json       # The same as one object, its live runs (app states) first
 bunx buncargo sql                 # psql (or clickhouse-client) in this checkout's container
 bunx buncargo sql -c "select count(*) from users" --json
@@ -848,6 +848,13 @@ other apps start alongside the prerequisite wave while the seed still waits for
 (reusing already-running healthy ones without stopping them), wait for readiness, run
 the forced seed, and gracefully tear down temporary apps honoring `stopGraceMs`
 (so Firebase's `--export-on-exit` finishes).
+
+With `beforeApps: false` every app can read `ready` while the seed still fills
+their data, so the run records the seed on its entry in `~/.buncargo/runs.json`:
+`buncargo status` prints a `seed:` line under the apps (running for how long,
+or `succeeded` / `failed` and how long it took, with its command), and
+`status --json` has it as each run's `seed` (`status`: `running`, `succeeded`,
+`failed` or `not-needed`; `command`, `startedAt`, `durationMs` once it ended).
 
 `beforeMigrations` runs after early container readiness and job completion, before
 automatic Prisma migrations and ordered custom migrations. Hooks, generation

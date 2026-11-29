@@ -48,6 +48,10 @@ readiness. Concurrent output is prefixed by `exec`'s `outputPrefix` without an o
 (the CLI's run output) it goes there as `seed`, so stream mode and the TUI both show it and log it to
 `seed.log`.
 
+`seed-runs.ts` is every seed `spawn()` runs beside or after the apps (`createSeedRuns`): one at a
+time, each recorded on the run's entry (`RunEntry.seed`, through the claim's `recordSeed`), because
+with `beforeApps: false` every app read `ready` in `status` while the seed still filled them.
+
 ## One pipeline
 
 `start()` and `buncargo dev` are the same three phases, so claims, leases, app rows, hooks and the

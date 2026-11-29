@@ -33,6 +33,7 @@ import type {
 import { type LeasePolicy, libraryLeasePolicy } from "./app-leases";
 import type { StartSelection } from "./context";
 import type { DevRunClaimApi } from "./run-claim";
+import { createSeedRuns } from "./seed-runs";
 import { startServerSession } from "./server-session";
 import { assertAppWorkingDirectories } from "./servers";
 
@@ -149,6 +150,8 @@ export interface AppPipelineDeps {
 	readonly linksConfig?: Readonly<Record<string, ResolvedLinkConfig>>;
 	/** Full configured apps map so reactive tasks can resolve `task.app`'s `cwd` even when reused. */
 	readonly allApps?: Readonly<Record<string, Pick<ResolvedApp, "cwd">>>;
+	/** `seed.command`, recorded on the run's entry while the seed runs. */
+	readonly seedCommand: string | undefined;
 	readonly tasks?: Readonly<Record<string, TaskConfig>>;
 	readonly hasGeneratedFiles?: boolean;
 	readonly hasActiveEgressProxy?: () => boolean;
@@ -184,7 +187,7 @@ export interface AppPipelineDeps {
 	runSeed(options: SeedRunOptions): Promise<SeedOutcome>;
 	readonly claim: Pick<
 		DevRunClaimApi,
-		"claimApps" | "appEvents" | "abandonApps" | "flushPatches"
+		"claimApps" | "appEvents" | "abandonApps" | "flushPatches" | "recordSeed"
 	>;
 	/** Not awaited; says its own failure. */
 	ensureWatchdog(): void;
@@ -245,7 +248,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 		// them whatever `verbose` says, which is about the terminal.
 		const verbose = output !== undefined || prepared.verbose;
 
-		const runSeed = (signal: AbortSignal, force = false) => {
+		const runSeedCommand = (signal: AbortSignal, force: boolean) => {
 			const elapsed = startTimer();
 			return deps
 				.runSeed({
@@ -261,6 +264,16 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 				})
 				.finally(() => onPhase?.("seed", elapsed()));
 		};
+		const seedRuns =
+			deps.seedCommand === undefined
+				? undefined
+				: createSeedRuns({
+						command: deps.seedCommand,
+						run: runSeedCommand,
+						record: (seed) => deps.claim.recordSeed(seed),
+					});
+		const runSeed = (signal: AbortSignal, force = false) =>
+			seedRuns ? seedRuns.run(signal, force) : runSeedCommand(signal, force);
 		const afterAppsSeed =
 			prepared.seed.kind === "after-apps" ? prepared.seed : undefined;
 		const selectedAppSet = new Set([
