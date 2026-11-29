@@ -269,8 +269,9 @@ export function resolveApp(declared: AppConfig): ResolvedApp {
 export function resolveServices<
 	TServices extends Record<string, ServiceConfig>,
 >(services: TServices): ResolvedServices<TServices> {
-	return mapValues(services, (service, key) =>
-		resolveService(String(key), service),
+	const all: Record<string, ServiceConfig> = services;
+	return mapValues(all, (service, key) =>
+		resolveService(key, service),
 	) as ResolvedServices<TServices>;
 }
 

@@ -72,10 +72,12 @@ Cross-cutting utilities in `src/core/` that most features touch.
   `PATH` with `access` rather than shelling out to `command -v`. That is a builtin, so it looked
   free, but it is still a fork and an exec, reached for `docker`, `container` and `mkcert` before a
   run starts anything.
-- `utils.ts` re-exports hanzio's `promiseTimeout` as `sleep`, because `buncargo/api` publishes it.
-  Internal code imports `promiseTimeout` from `hanzio` directly: `utils.ts` also holds `getEnvVar`
-  and so imports the checkout view (port allocation, the host plan, the network helpers). Taking
-  `sleep` from it once pulled that whole graph into the single file a root launchd job executes.
+- Code that sleeps through hanzio's `promiseTimeout` imports it from `hanzio` directly. It rejects
+  a negative or non-finite `ms` (`Bun.sleep` does not), so a deadline loop on it returns on
+  `remaining <= 0` before it sleeps for `Math.min(step, remaining)`. Never route a helper like this through `utils.ts`: it holds
+  `getEnvVar` and so imports the checkout view (port allocation, the host plan, the network
+  helpers). A `sleep` taken from it once pulled that whole graph into the single file a root
+  launchd job executes.
 - `timing.ts` measures CLI entry through actual app readiness (or startup failure), including
   config/ports, preparation, tunnels and both waves. `--timing-json` includes numeric-only startup
   metrics. Keep diagnostics free of commands, secrets and environment values; counters are dormant
