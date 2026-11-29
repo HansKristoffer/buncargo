@@ -987,17 +987,17 @@ describe("RunTui state", () => {
 			expect(view).not.toContain("https://mobile.shop.localhost");
 			expect(view).not.toContain("enter interact");
 
-			// Before the run binds the start: says so, starts nothing.
+			// Before the run binds the start: says so, and starts it once bound.
 			let since = terminal.writes.length;
 			type(tui, "r");
-			await footerAfter(since, "can start once the run's own apps are up");
+			await footerAfter(since, "mobile starts once the run's startup is done…");
+			expect(started).toEqual([]);
 
+			since = terminal.writes.length;
 			output.startApp = async (name) => {
 				started.push(name);
 				return answers.shift() ?? { status: "started", apps: [name] };
 			};
-			since = terminal.writes.length;
-			type(tui, "r");
 			await footerAfter(
 				since,
 				"mobile needs redis, which this run did not start.",

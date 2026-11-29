@@ -75,6 +75,7 @@ export const APP_KEYS = {
 	extraPorts: "shape",
 	stopGraceMs: "duration",
 	stopDescendants: "boolean",
+	ephemeralData: "boolean",
 	requiredServices: "shape",
 	requiredApps: "shape",
 	startAfter: "shape",

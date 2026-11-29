@@ -17,6 +17,21 @@ export type WaitSignal = (typeof WAIT_SIGNALS)[number];
 
 const POLL_MS = 500;
 
+/** How long `--timeout` waits by default, in seconds; 0 waits forever. */
+export const DEFAULT_WAIT_SECONDS = 120;
+
+/** `--timeout <seconds>`, as `wait` and `restart --wait` take it. */
+export function validateTimeoutSeconds(value: string): string | undefined {
+	return /^\d+$/.test(value)
+		? undefined
+		: `--timeout expects whole seconds, got "${value}"`;
+}
+
+/** When a wait of `seconds` (0: forever) that begins now gives up. */
+export function waitDeadline(seconds: number): number {
+	return seconds === 0 ? Number.POSITIVE_INFINITY : Date.now() + seconds * 1000;
+}
+
 function isUp(app: RunAppEntry | undefined): boolean {
 	return app?.status === "ready" || app?.status === "reused";
 }
@@ -51,6 +66,34 @@ export function waitVerdict(input: {
 	return { kind: "poll-again" };
 }
 
+/** A wait's end: every {@link WaitVerdict} but polling again. */
+export type WaitOutcome = Exclude<WaitVerdict, { kind: "poll-again" }>;
+
+/**
+ * Poll `find` (the app's row in the registry, `undefined` while there is
+ * none to read) until {@link waitVerdict} settles: what `wait --app` and
+ * `restart --wait` both wait on.
+ */
+export async function pollAppReadiness(
+	find: () => Promise<RunAppEntry | undefined>,
+	options: {
+		deadline: number;
+		interrupted: () => WaitSignal | undefined;
+		pause: (ms: number) => Promise<void>;
+		pollMs: number;
+	},
+): Promise<WaitOutcome> {
+	for (;;) {
+		const verdict = waitVerdict({
+			app: await find(),
+			interrupted: options.interrupted(),
+			pastDeadline: Date.now() >= options.deadline,
+		});
+		if (verdict.kind !== "poll-again") return verdict;
+		await options.pause(options.pollMs);
+	}
+}
+
 async function findApp(root: string, name: string) {
 	const runs = await findRunsByRoot(root).catch(() => []);
 
@@ -80,10 +123,7 @@ async function waitFor(
 	hold: boolean,
 ): Promise<number> {
 	const root = findMonorepoRoot();
-	const deadline =
-		timeoutSeconds === 0
-			? Number.POSITIVE_INFINITY
-			: Date.now() + timeoutSeconds * 1000;
+	const deadline = waitDeadline(timeoutSeconds);
 
 	// The first signal; it also cuts the sleep between polls short.
 	let interrupted: WaitSignal | undefined;
@@ -101,31 +141,29 @@ async function waitFor(
 		promiseTimeout(ms, { signal: stopped.signal }).catch(() => {});
 
 	try {
-		for (;;) {
-			const found = await findApp(root, name);
-			const verdict = waitVerdict({
-				app: found?.app,
-				interrupted,
-				pastDeadline: Date.now() >= deadline,
-			});
-			if (verdict.kind === "healthy") break;
-			if (verdict.kind === "interrupted") {
-				log.error(`Interrupted while waiting for ${name}.`);
-				return verdict.code;
-			}
-			if (verdict.kind === "down") {
-				log.error(`${name} is ${found?.app.status}.`);
-				return WAIT_EXIT.failed;
-			}
-			if (verdict.kind === "timed-out") {
-				log.error(
-					found
-						? `${name} did not become healthy within ${timeoutSeconds}s.`
-						: `No buncargo run in ${root} has an app named ${name}.`,
-				);
-				return WAIT_EXIT.timeout;
-			}
-			await pause(POLL_MS);
+		let found: Awaited<ReturnType<typeof findApp>>;
+		const verdict = await pollAppReadiness(
+			async () => {
+				found = await findApp(root, name);
+				return found?.app;
+			},
+			{ deadline, interrupted: () => interrupted, pause, pollMs: POLL_MS },
+		);
+		if (verdict.kind === "interrupted") {
+			log.error(`Interrupted while waiting for ${name}.`);
+			return verdict.code;
+		}
+		if (verdict.kind === "down") {
+			log.error(`${name} is ${found?.app.status}.`);
+			return WAIT_EXIT.failed;
+		}
+		if (verdict.kind === "timed-out") {
+			log.error(
+				found
+					? `${name} did not become healthy within ${timeoutSeconds}s.`
+					: `No buncargo run in ${root} has an app named ${name}.`,
+			);
+			return WAIT_EXIT.timeout;
 		}
 
 		if (!hold) return WAIT_EXIT.ok;
@@ -158,10 +196,7 @@ export const waitCommand = defineCommand({
 				kind: "string",
 				value: "<seconds>",
 				description: "Give up after this long; 0 waits forever (default: 120)",
-				validate: (value: string) =>
-					/^\d+$/.test(value)
-						? undefined
-						: `--timeout expects whole seconds, got "${value}"`,
+				validate: validateTimeoutSeconds,
 			},
 			hold: {
 				kind: "boolean",
@@ -184,6 +219,10 @@ export const waitCommand = defineCommand({
 	run: ({ values }) => {
 		if (values.app === undefined)
 			throw argumentsError(["--app is required"], "wait");
-		return waitFor(values.app, Number(values.timeout ?? 120), values.hold);
+		return waitFor(
+			values.app,
+			Number(values.timeout ?? DEFAULT_WAIT_SECONDS),
+			values.hold,
+		);
 	},
 });

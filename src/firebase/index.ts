@@ -758,6 +758,7 @@ export function firebase(
 				stopGraceMs: options.stopGraceMs ?? DEFAULT_STOP_GRACE_MS,
 				// Its JVMs run detached; one the CLI leaves keeps its port.
 				stopDescendants: true,
+				ephemeralData: options.persist === false,
 				captures: {
 					firebaseOom: {
 						pattern: /java\.lang\.OutOfMemoryError[^\r\n]*/,

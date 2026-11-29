@@ -61,6 +61,13 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 * whose daemon is meant to outlive the app (Nx, Gradle). Default: false.
 	 */
 	stopDescendants?: boolean;
+	/**
+	 * The app keeps its data only in memory, like an emulator without
+	 * persistence, so a restart empties it. When it is in `seed.afterApps`,
+	 * `buncargo dev` reruns the seed once a restart of it is ready (never
+	 * after its first start, which the run's own seed covers). Default: false.
+	 */
+	ephemeralData?: boolean;
 	/** Service keys that must be running when this app starts */
 	requiredServices?: readonly string[];
 	/**

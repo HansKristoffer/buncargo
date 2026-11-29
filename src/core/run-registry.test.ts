@@ -197,6 +197,29 @@ describe("publishRun", () => {
 		});
 	});
 
+	// `status` showed every app ready while the seed after them ran: the seed
+	// is the run's to record, and no later describe or claim may drop it.
+	it("keeps the seed through a describe and a claim, and drops it when a claim reopens the entry", async () => {
+		const seed = {
+			status: "running" as const,
+			command: "pnpm -s seed",
+			startedAt: "2026-01-01T00:00:00.000Z",
+		};
+		await publishRun(makeRun({ services: [DB] }));
+		await patchRun("s1", { seed });
+		await describeRun(makeRun({ services: [DB] }));
+		await publishRun(makeRun({ services: [DB] }));
+		expect((await loadRuns())[0]?.seed).toEqual(seed);
+
+		const ended = { ...seed, status: "succeeded" as const, durationMs: 1200 };
+		await patchRun("s1", { seed: ended });
+		expect((await loadRuns())[0]?.seed).toEqual(ended);
+
+		await releaseRun("s1");
+		await publishRun(makeRun({ services: [DB] }));
+		expect((await loadRuns())[0]?.seed).toBeUndefined();
+	});
+
 	it("gives a claim exactly the hold it names, and reopens a released entry", async () => {
 		await publishRun(makeRun({ services: [DB], hold: timed(5, true) }));
 		await releaseRun("s1");

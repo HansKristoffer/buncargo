@@ -261,6 +261,7 @@ function createEnvironment(
 		egressGuard: resolved.egressGuard,
 		linksConfig: resolved.links,
 		allApps: ctx.apps,
+		seedCommand: resolved.seed?.command,
 		tasks: resolved.tasks,
 		hasGeneratedFiles: (resolved.generatedFiles?.length ?? 0) > 0,
 		hasActiveEgressProxy: () => ctx.egressProxyUrl !== undefined,

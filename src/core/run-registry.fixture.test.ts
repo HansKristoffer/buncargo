@@ -91,6 +91,14 @@ describe("runs.json v2 fixture", () => {
 			ms: 180_000,
 			inherited: true,
 		});
+		// The seed `status` shows; the app ignores it.
+		expect(run?.seed).toEqual({
+			status: "succeeded",
+			command: "bun run seed",
+			startedAt: "2026-09-03T08:15:12.000Z",
+			durationMs: 8400,
+			rerunAfter: ["firebase"],
+		});
 		// Tasks get a run button; a description is optional.
 		expect(run?.tasks).toEqual([
 			{ name: "db:seed", description: "Seed the dev database" },

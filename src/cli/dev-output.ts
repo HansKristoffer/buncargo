@@ -47,6 +47,8 @@ export async function openDevOutput(
 		allApps?: Readonly<Record<string, ResolvedApp>>;
 		profile?: string;
 		info?: (output: RunOutput) => readonly string[];
+		/** Apps whose restart reruns the seed (`reseedingApps`), and its command. */
+		reseed?: { apps: readonly string[]; command: string };
 	},
 ): Promise<{
 	output: RunOutput;
@@ -136,10 +138,21 @@ export async function openDevOutput(
 
 	// Left waiting until the spawner binds `controls`, rather than read and
 	// dropped by a run still starting.
+	const reseeding = new Set(options.reseed?.apps);
+	const reseedCommand = options.reseed?.command;
 	const stopRestarts = watchRestartRequests(
 		env.root,
 		env.sessionId,
-		(app) => restartReply(output, app, pendingLeftOut),
+		(app, queued) =>
+			restartReply(
+				output,
+				app,
+				{
+					leftOut: pendingLeftOut,
+					reseed: (name) => (reseeding.has(name) ? reseedCommand : undefined),
+				},
+				queued,
+			),
 		() => output.controls !== undefined,
 	);
 
@@ -182,29 +195,44 @@ export async function openDevOutput(
 
 /**
  * What came of `buncargo restart <app>`, for the command waiting on it. An
- * app the run left out (`leftOut`) is started instead.
+ * app the run left out (`run.leftOut`) is started instead; asked while the
+ * run is still starting (its seed, a later wave), it waits for that, says
+ * so through `queued`, and starts it then. `run.reseed` is the seed command
+ * a restart of the app reruns, if any.
  */
 export async function restartReply(
-	output: Pick<RunOutput, "controls" | "states" | "startApp">,
+	output: Pick<
+		RunOutput,
+		"controls" | "states" | "startApp" | "whenStartAppBound"
+	>,
 	app: string,
-	leftOut: ReadonlySet<string>,
+	run: {
+		leftOut: ReadonlySet<string>;
+		reseed: (app: string) => string | undefined;
+	},
+	queued: () => void,
 ): Promise<RestartReply> {
+	const { leftOut } = run;
 	// Taken on and not up yet: asking again is not a restart of it.
 	if (leftOut.has(app) && output.states.get(app)?.state === "starting") {
 		return { status: "started", apps: [] };
 	}
 
 	if (!output.states.has(app) && leftOut.has(app)) {
-		// Not a refusal: asked again once the run's own apps are up, it starts.
-		if (!output.startApp) {
+		let start = output.startApp;
+		if (!start) {
+			queued();
+			start = await output.whenStartAppBound();
+		}
+		if (!start) {
 			return {
 				status: "failed",
 				reason:
-					"the run is still starting its own apps; ask again once they are up",
+					"the run ended before its startup finished; nothing was started",
 			};
 		}
 		try {
-			return await output.startApp(app);
+			return await start(app);
 		} catch (error) {
 			return { status: "failed", reason: getErrorMessage(error) };
 		}
@@ -215,8 +243,9 @@ export async function restartReply(
 	}
 
 	try {
+		const reseed = run.reseed(app);
 		return (await output.controls.restart(app))
-			? { status: "began" }
+			? { status: "began", ...(reseed ? { reseed } : {}) }
 			: {
 					status: "not-ours",
 					reason:

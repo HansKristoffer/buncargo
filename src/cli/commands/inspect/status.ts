@@ -22,7 +22,11 @@ import {
 	withBindProbe,
 } from "../../../core/process";
 import { describeRemoval, readRemovals } from "../../../core/removal-log";
-import { type RunEntry, readLiveRuns } from "../../../core/run-registry";
+import {
+	type RunEntry,
+	type RunSeedEntry,
+	readLiveRuns,
+} from "../../../core/run-registry";
 import { internalsOf } from "../../../environment";
 import type {
 	AnyDevEnvironment,
@@ -38,6 +42,7 @@ import {
 	planLateStart,
 	runsThatCanStart,
 } from "../../dev-late-start";
+import { formatSeconds } from "../../duration";
 import type { StartableAppJson, StatusJson } from "../../json-documents";
 import * as log from "../../log";
 import { loadLiveEnv } from "../load-env";
@@ -325,14 +330,35 @@ export function describePlannedOffset(input: {
 }
 
 /**
+ * The run's seed (`RunEntry.seed`) on one line: running for how long, or how
+ * it ended and how long it took, and the restart a rerun followed.
+ */
+export function seedStatusLine(seed: RunSeedEntry, now: number): string {
+	const rerun = seed.rerunAfter
+		? `, rerun after ${seed.rerunAfter.join(", ")} restarted`
+		: "";
+	const took = formatSeconds(seed.durationMs ?? 0);
+	const state = typedSwitch(seed.status, {
+		running: () =>
+			`running for ${formatSeconds(now - Date.parse(seed.startedAt))}`,
+		succeeded: () => `succeeded in ${took}`,
+		failed: () => `failed after ${took}; its output: buncargo logs seed`,
+		"not-needed": () => "not needed (seed.check found data)",
+	});
+	return `seed: ${state} (${seed.command}${rerun})`;
+}
+
+/**
  * One line per app of this checkout's live runs, `name  status  url`, aligned:
  * the first thing `status` prints, so `| head` shows it. Then each app a run
- * left out, `off`, with the command that starts it.
+ * left out, `off`, with the command that starts it, and each run's seed: its
+ * apps can read ready while it still fills their data.
  */
 export function appStatusLines(
-	runs: readonly (Pick<RunEntry, "apps"> & {
+	runs: readonly (Pick<RunEntry, "apps" | "seed"> & {
 		startable: readonly StartableAppJson[];
 	})[],
+	now: number,
 ): string[] {
 	const listed = runs.flatMap((run) => run.apps);
 	if (listed.length === 0) {
@@ -363,6 +389,9 @@ export function appStatusLines(
 
 	const nameWidth = Math.max(...apps.map((app) => app.name.length));
 	const statusWidth = Math.max(...apps.map((app) => app.status.length));
+	const seeds = runs.flatMap((run) =>
+		run.seed ? [seedStatusLine(run.seed, now)] : [],
+	);
 	return [
 		"apps:",
 		...apps.map((app) => {
@@ -370,6 +399,7 @@ export function appStatusLines(
 			const status = app.status.padEnd(statusWidth);
 			return `  ${name}  ${status}  ${app.openUrl ?? ""}`.trimEnd();
 		}),
+		...seeds,
 	];
 }
 
@@ -402,7 +432,7 @@ function formatStatusLink(item: LinkInspection): string {
 }
 
 function printStatus(status: StatusJson): void {
-	for (const line of appStatusLines(status.runs)) log.line(line);
+	for (const line of appStatusLines(status.runs, Date.now())) log.line(line);
 
 	log.line();
 	log.line(`project: ${status.project}`);

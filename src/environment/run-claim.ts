@@ -8,6 +8,7 @@ import {
 	patchCurrentRun,
 	publishCurrentRun,
 	type RunSource,
+	recordRunSeed,
 } from "../core/run-publish";
 import {
 	buildRunEntryAsync,
@@ -16,6 +17,7 @@ import {
 	loadRuns,
 	publishRun,
 	type RunHold,
+	type RunSeedEntry,
 	type RunServiceEntry,
 	type RunStackEntry,
 	releaseRun,
@@ -104,6 +106,8 @@ export interface DevRunClaimApi {
 	releaseApps(): Promise<void>;
 	/** Wait for any queued status/export patches on this session to reach disk. */
 	flushPatches(): Promise<void>;
+	/** Record the seed's state on this session's entry; queued, never fails. */
+	recordSeed(seed: RunSeedEntry): Promise<void>;
 }
 
 type ClaimState = { kind: "unclaimed" } | { kind: "claimed"; at: number };
@@ -492,6 +496,10 @@ export function createRunClaimApi(
 
 		flushPatches() {
 			return flushRunPatches(session);
+		},
+
+		recordSeed(seed) {
+			return recordRunSeed(session, seed);
 		},
 	};
 }

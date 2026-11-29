@@ -336,16 +336,23 @@ export class RunTui {
 	}
 
 	private startLeftOut(app: string): void {
-		const start = this.options.output.startApp;
-		if (!start) {
-			this.flash(`${app} can start once the run's own apps are up`);
-			return;
-		}
+		const { output } = this.options;
+		const bound = output.startApp;
+		// Still starting (its seed, a later wave): started once that is done.
+		this.flash(
+			bound
+				? `Starting ${app}…`
+				: `${app} starts once the run's startup is done…`,
+		);
 
-		this.flash(`Starting ${app}…`);
-		void start(app).then(
+		const started = (
+			bound ? Promise.resolve(bound) : output.whenStartAppBound()
+		)
+			// The run ended first: nothing to start, nothing to say.
+			.then((start) => start?.(app));
+		void started.then(
 			(reply) => {
-				if (!this.active) return;
+				if (!this.active || !reply) return;
 				// The rest of a refusal is in the Overview.
 				if (reply.status === "refused") {
 					const [firstLine] = reply.reason.split("\n", 1);
