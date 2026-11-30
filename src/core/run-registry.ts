@@ -1,6 +1,6 @@
-import { realpathSync } from "node:fs";
 import { basename } from "node:path";
 import { isRecord, typedSwitch } from "hanzio";
+import { canonicalCheckoutPath } from "./canonical-path";
 import { buncargoCli } from "./cli-entry";
 import { withFileLock } from "./file-lock";
 import { getWorktreeName } from "./ports";
@@ -10,6 +10,7 @@ import {
 	readCurrentProcessIdentity,
 	readCurrentProcessIdentityAsync,
 } from "./process-identity";
+import { sharedRead } from "./read-scope";
 import {
 	defineListRegistry,
 	type ListRegistryReadOptions,
@@ -610,15 +611,18 @@ function unchangedSince(
 	);
 }
 
-/** Drop entries, each only while it is still the one that was read. */
+/** Drop entries, each only while it is still the one that was read; returns those dropped. */
 export async function retireRuns(
 	entries: readonly LifecycleFields[],
-): Promise<void> {
-	if (entries.length === 0) return;
+): Promise<RunEntry[]> {
+	if (entries.length === 0) return [];
+	let retired: RunEntry[] = [];
 	await updateRuns(getRunsPath(), (runs) => {
-		const next = runs.filter((entry) => !unchangedSince(entries, entry));
-		return next.length === runs.length ? undefined : next;
+		retired = runs.filter((entry) => unchangedSince(entries, entry));
+		if (retired.length === 0) return undefined;
+		return runs.filter((entry) => !unchangedSince(entries, entry));
 	});
+	return retired;
 }
 
 /** A runtime, and the binary, a teardown took a project's containers down through. */
@@ -1010,14 +1014,6 @@ export function groupRunsByProject(runs: RunEntry[]): Map<string, RunEntry[]> {
 	return groups;
 }
 
-function canonicalRoot(root: string): string {
-	try {
-		return realpathSync(root);
-	} catch {
-		return root;
-	}
-}
-
 function matchesRoot(
 	runRoot: string,
 	root: string,
@@ -1026,18 +1022,59 @@ function matchesRoot(
 	return (
 		runRoot === root ||
 		runRoot === canonical ||
-		canonicalRoot(runRoot) === canonical
+		canonicalCheckoutPath(runRoot) === canonical
 	);
 }
 
-/** Every independent live session using this checkout. */
-export async function findRunsByRoot(root: string): Promise<RunEntry[]> {
-	const canonical = canonicalRoot(root);
+/**
+ * The liveness a waiting reader last read, by each entry's process and
+ * lifecycle: re-read only for an entry it has not seen or after
+ * {@link LivenessMemo.forget}. A reader that re-reads `runs.json` on every
+ * change otherwise forks a `ps` per change on macOS.
+ */
+export interface LivenessMemo {
+	forget(): void;
+	liveness(runs: readonly RunEntry[]): Promise<(run: RunEntry) => boolean>;
+}
+
+export function newLivenessMemo(): LivenessMemo {
+	let known = new Map<string, boolean>();
+	const key = (run: RunEntry) =>
+		[
+			run.sessionId,
+			run.pid,
+			run.processIdentity ?? "",
+			run.lifecycle.state,
+		].join("\0");
+	return {
+		forget: () => known.clear(),
+		async liveness(runs) {
+			if (!runs.every((run) => known.has(key(run)))) {
+				const alive = await runLivenessAsync(runs);
+				known = new Map(runs.map((run) => [key(run), alive(run)]));
+			}
+			return (run) => known.get(key(run)) ?? false;
+		},
+	};
+}
+
+/**
+ * Every independent live session using this checkout. With `memo`, liveness
+ * is asked only of entries it has not seen since it was last forgotten.
+ */
+export async function findRunsByRoot(
+	root: string,
+	memo?: LivenessMemo,
+): Promise<RunEntry[]> {
+	const canonical = canonicalCheckoutPath(root);
 	const candidates = (await loadRuns({ strict: true })).filter((run) =>
 		matchesRoot(run.root, root, canonical),
 	);
 	if (candidates.length === 0) return [];
-	return candidates.filter(await runLivenessAsync(candidates));
+	const alive = memo
+		? await memo.liveness(candidates)
+		: await runLivenessAsync(candidates);
+	return candidates.filter(alive);
 }
 
 /**
@@ -1048,7 +1085,7 @@ export async function findRunsByRoot(root: string): Promise<RunEntry[]> {
 export async function findCheckoutRuns(
 	root: string,
 ): Promise<{ live: RunEntry[]; held: RunEntry[] }> {
-	const canonical = canonicalRoot(root);
+	const canonical = canonicalCheckoutPath(root);
 	return readCheckoutRuns((run) => matchesRoot(run.root, root, canonical));
 }
 
@@ -1065,6 +1102,21 @@ export async function readCheckoutRuns(
 		live: runs.filter(alive),
 		held: runs.filter((run) => !alive(run) && run.services.length > 0),
 	};
+}
+
+/**
+ * Every entry with its liveness, read once per doctor run ({@link sharedRead}):
+ * the port owners, the sweep, the registry report and the Functions worker
+ * check all ask.
+ */
+export function readRunsAndLiveness(): Promise<{
+	runs: RunEntry[];
+	alive: (run: RunEntry) => boolean;
+}> {
+	return sharedRead("runs-and-liveness", async () => {
+		const runs = await readAllRuns();
+		return { runs, alive: await runLivenessAsync(runs) };
+	});
 }
 
 /** Inspection filters stale owners in memory without mutating persisted state. */

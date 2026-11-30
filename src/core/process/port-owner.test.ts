@@ -10,6 +10,7 @@ import {
 	createPortOwnerSnapshotAsync,
 	currentPortOwner,
 	formatPortOwner,
+	killPortOwner,
 	killPortOwnerFoundBy,
 	type PortOwner,
 	signalProcessTree,
@@ -364,6 +365,44 @@ describe("killPortOwner", () => {
 			process.kill(pid, "SIGKILL");
 		}
 	});
+});
+
+describe("killPortOwner with onlyPids", () => {
+	// doctor --fix and the leftover clearing judged one holder, then killed
+	// whatever held the port by the time they got there.
+	it("leaves a holder alone once the port changed hands", async () => {
+		const listener = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				"const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } }); console.log(s.port); setInterval(() => {}, 1000);",
+			],
+			{ stdout: "pipe", stderr: "ignore" },
+		);
+		try {
+			const reader = listener.stdout.getReader();
+			const { value } = await reader.read();
+			reader.releaseLock();
+			const port = Number(new TextDecoder().decode(value).trim());
+
+			const stopped = await killPortOwner(port, {
+				skipContainers: true,
+				onlyPids: [listener.pid + 1_000_000],
+			});
+			expect(stopped).toBe(false);
+			expect(isProcessAlive(listener.pid)).toBe(true);
+
+			expect(
+				await killPortOwner(port, {
+					skipContainers: true,
+					onlyPids: [listener.pid],
+				}),
+			).toBe(true);
+		} finally {
+			listener.kill("SIGKILL");
+			await listener.exited;
+		}
+	}, 15_000);
 });
 
 describe("bind probe", () => {

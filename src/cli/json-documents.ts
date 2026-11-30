@@ -283,5 +283,18 @@ export interface GcJson {
 		reason: string;
 	}[];
 	skippedVolumes: number;
+	/**
+	 * Deleted checkouts' temp folders an integration marked as theirs
+	 * (Firebase's `bcfb-*`): disposable, so removed without confirmation. `removed` is
+	 * false with `--dry-run`, and for one that could not be removed, which
+	 * `failed` names too.
+	 */
+	tempDirs: {
+		path: string;
+		owner: string;
+		root: string;
+		reason: string;
+		removed: boolean;
+	}[];
 	failed: { target: string; error: string }[];
 }

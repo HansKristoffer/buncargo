@@ -174,6 +174,10 @@ describe("url with BUNCARGO_URL_HOST", () => {
 		expect(one.lines).toEqual(["http://127.0.0.1:4000"]);
 		expect(one.warning).toStartWith("Only this machine reaches admin:");
 		expect(one.warning).toContain("the app's `host`");
+		// Found case-insensitively, so warned about under the app's own key.
+		expect(
+			urlOutput(bound, { name: "Admin", local: false }, urlHost).warning,
+		).toStartWith("Only this machine reaches admin:");
 		const all = urlOutput(bound, { name: undefined, local: false }, urlHost);
 		expect(all.warning).toContain("`buncargo url api --local`");
 		expect(all.warning).toContain("Only this machine reaches admin:");

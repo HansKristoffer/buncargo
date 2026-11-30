@@ -8,6 +8,7 @@ import {
 	portOwnersOf,
 } from "../../../container-runtime/containers";
 import type { ContainerRuntimeAdapter } from "../../../container-runtime/types";
+import { sameCheckoutPath } from "../../../core/canonical-path";
 import {
 	checkSlotStatus,
 	formatCheckSlotHolder,
@@ -141,7 +142,9 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 					}))
 			: { error: listing.error };
 
-	const runs = allLiveRuns.filter((run) => run.root === env.root);
+	const runs = allLiveRuns.filter((run) =>
+		sameCheckoutPath(run.root, env.root),
+	);
 	const canStart = new Set(runsThatCanStart(runs));
 
 	// The public URLs the live runs publish: each run's tunnels, which close
@@ -238,7 +241,7 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 		// Who stopped or removed this checkout's containers lately: the trace
 		// for a service that went away with no error.
 		recentStops: readRemovals()
-			.filter((record) => record.root === env.root)
+			.filter((record) => sameCheckoutPath(record.root, env.root))
 			.slice(-RECENT_STOPS)
 			.map((record) => ({ ...record, description: describeRemoval(record) })),
 		// `buncargo env set` keys, applied to every run of this checkout. Names

@@ -6,12 +6,14 @@ import { childProcessEnv } from "../core/child-env";
 import { guardsApp } from "../core/egress-guard/rules";
 import { appendToGitignore, isGitIgnored } from "../core/gitignore";
 import {
+	detectNodeVersion,
 	listNodeInstalls,
 	type NodeLookupEnv,
 	nodeInstallCommand,
 	pickNodeInstall,
 } from "../core/node-installs";
 import { detectPackageManager, findLockfile } from "../core/package-manager";
+import { sharedRead } from "../core/read-scope";
 import { lookupOnPath } from "../core/tool-binary";
 import { parseVersion } from "../core/version";
 import type { CheckOutcome, SetupCheck } from "../types";
@@ -22,7 +24,11 @@ import {
 	uiEnabled,
 } from "./emulators";
 import { resolveFunctionsSourceDir } from "./functions-env";
-import { FIREBASE_CONFIG_FILE, type FirebaseProject } from "./project";
+import {
+	FIREBASE_CONFIG_FILE,
+	type FirebaseProject,
+	functionsCodebases,
+} from "./project";
 
 /** The emulators `firebase-tools` runs on the JVM. */
 const JAVA_EMULATORS: readonly FirebaseEmulator[] = [
@@ -56,9 +62,7 @@ export function requestedFunctionsNode(
 	rawFirebaseConfig: Readonly<Record<string, unknown>>,
 	functionsPackageJson: unknown,
 ): { major: number; from: string } | undefined {
-	const functions = rawFirebaseConfig.functions;
-	const entry = Array.isArray(functions) ? functions[0] : functions;
-	const runtime = isRecord(entry) ? entry.runtime : undefined;
+	const runtime = functionsCodebases(rawFirebaseConfig).at(0)?.runtime;
 	const fromRuntime =
 		typeof runtime === "string"
 			? /^nodejs(\d+)$/.exec(runtime)?.[1]
@@ -79,31 +83,6 @@ export function requestedFunctionsNode(
 	return fromEngines
 		? { major: Number(fromEngines), from: `engines.node "${node}"` }
 		: undefined;
-}
-
-/** `node --version` on `PATH`: the Node the Firebase CLI, and with it the functions, run on. */
-async function detectNodeMajor(
-	env: NodeJS.ProcessEnv,
-): Promise<number | undefined> {
-	const nodeBin = lookupOnPath("node", env);
-	if (!nodeBin) return undefined;
-	try {
-		const proc = Bun.spawn([nodeBin, "--version"], {
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "ignore",
-			env,
-			signal: AbortSignal.timeout(JAVA_VERSION_TIMEOUT_MS),
-			killSignal: "SIGKILL",
-		});
-		const [exitCode, stdout] = await Promise.all([
-			proc.exited,
-			new Response(proc.stdout).text(),
-		]);
-		return exitCode === 0 ? majorVersionOf(stdout.trim()) : undefined;
-	} catch {
-		return undefined;
-	}
 }
 
 function readJsonFile(path: string): unknown {
@@ -429,7 +408,10 @@ export function firebaseChecks(state: {
 					};
 				}
 
-				const javaMajor = await detectJavaMajorVersion(javaBin, env);
+				// Once per doctor run: every profile that changes Firebase asks again.
+				const javaMajor = await sharedRead(`java-major:${javaBin}`, () =>
+					detectJavaMajorVersion(javaBin, env),
+				);
 				if (javaMajor !== undefined && (javaMajor < 11 || javaMajor >= 21)) {
 					return evaluateJavaVersion(javaMajor, undefined);
 				}
@@ -560,7 +542,7 @@ export function firebaseChecks(state: {
 			const runsOn = chosen
 				? { major: majorVersionOf(chosen.version), from: chosen.manager }
 				: {
-						major: await detectNodeMajor(childProcessEnv()),
+						major: majorVersionOf(await detectNodeVersion(childProcessEnv())),
 						from: "PATH",
 					};
 			if (runsOn.major === undefined) return true;

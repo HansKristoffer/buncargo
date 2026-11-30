@@ -52,6 +52,18 @@ Bun.spawn = ((...args: Parameters<typeof Bun.spawn>) =>
 Bun.spawnSync = ((...args: Parameters<typeof Bun.spawnSync>) =>
 	realSpawnSync(...withEnv(args))) as typeof Bun.spawnSync;
 
+// A test's `gc` looks for checkouts' temp folders in an empty folder of its
+// own, never the real `/tmp`, where a deleted real checkout's would go; and
+// the Firebase integration makes its `bcfb-*` folder there too, which the
+// run removes. Straight in `/tmp`, 426 had piled up on one machine.
+// Under `/tmp`, not macOS's long `/var/folders/…/T`: a Functions emulator
+// socket inside must stay under 104 bytes.
+const tempParents = mkdtempSync(
+	join(process.platform === "win32" ? tmpdir() : "/tmp", "bc-test-tmp-"),
+);
+process.env.BUNCARGO_TEMP_PARENTS = tempParents;
+afterAll(() => rmSync(tempParents, { recursive: true, force: true }));
+
 // Every watchdog a test starts, under any HOME, exits once this run has
 // ended: a temporary HOME alone does not keep a sweep off the machine's
 // container daemon.

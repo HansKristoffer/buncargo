@@ -223,7 +223,10 @@ when it sets `stopDescendants`, after the exit's verdict (a failing run never wa
 is left of its group goes, and `clearLeftovers` reads the port and `extraPorts` at once and stops
 only the process of this checkout it found on each, if it still holds it, leaving anyone else's
 and a newer start's (a crashed CLI's JVMs are the init process's by then, so only their ports
-name them). Both get 2 s, not `stopGraceMs`: what saved data is gone. The exit's handling waits for
+name them). Both get 2 s, not `stopGraceMs`: what saved data is gone. It says what it stopped
+("exited with 1; stopped what it left on port …") unless the exit was SIGTERM or SIGINT: that is a
+stop someone asked for (`buncargo stop firebase` stops the same descendants itself and races this
+clearing to them), so finishing it is no news. The exit's handling waits for
 it, and `retire` and `stop()` wait for that, so a restart never spawns beside them. The run's row records `exit` ("exit 1",
 "signal SIGKILL"), which `status` prints after the row's status: `failed (…)` for what the exit's
 verdict counts as a failure (a crash, SIGKILL), `exited (…)` for a `stopped` row (exit 0, a stop

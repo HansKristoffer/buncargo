@@ -17,3 +17,8 @@ export function canonicalCheckoutPath(
 		return resolved;
 	}
 }
+
+/** Whether two roots name one checkout, through symlinks. */
+export function sameCheckoutPath(a: string, b: string): boolean {
+	return a === b || canonicalCheckoutPath(a) === canonicalCheckoutPath(b);
+}

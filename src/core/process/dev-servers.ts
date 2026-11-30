@@ -48,8 +48,6 @@ import {
 	formatPortOwner,
 	getPortOwnerAsync,
 	killPortOwner,
-	killPortOwnerFoundBy,
-	type PortOwnerLookupOptions,
 	type PortOwnerSnapshot,
 } from "./port-owner";
 import type { AppChild } from "./pty-app";
@@ -366,20 +364,11 @@ export async function clearLeftovers(
 		if (action !== "kill" || owner?.kind !== "process") continue;
 		// Only the holder read above: a port that changed hands since (a new
 		// start of this checkout) is that start's.
-		const sameHolder = async (
-			_port: number,
-			lookup: PortOwnerLookupOptions,
-		) => {
-			const current = await getPortOwnerAsync(port, lookup);
-			return current?.kind === "process" &&
-				current.pids.join() === owner.pids.join()
-				? current
-				: null;
-		};
-		const released = await killPortOwnerFoundBy(sameHolder, port, {
+		const released = await killPortOwner(port, {
 			runtime,
 			skipContainers: true,
 			timeout: options.graceMs,
+			onlyPids: owner.pids,
 		});
 		if (released) freed.push(port);
 	}
@@ -935,16 +924,19 @@ export async function startDevServers(
 
 		// A wave's prebuilds run side by side, and all finish before any of its
 		// apps spawns: a watcher's first rebuild must not race its own build.
+		// Only apps with a prebuild: an app's env costs its integrations' work.
 		await supervisor.race(
 			Promise.all(
-				toStart.map(([name, config]) =>
-					runPrebuild(name, config, root, appEnv(name), {
-						signal: supervisor.signal,
-						output,
-						graceMs: options.shutdownGraceMs,
-						unsetEnv: options.unsetEnv,
-					}),
-				),
+				toStart
+					.filter(([, config]) => config.prebuild)
+					.map(([name, config]) =>
+						runPrebuild(name, config, root, appEnv(name), {
+							signal: supervisor.signal,
+							output,
+							graceMs: options.shutdownGraceMs,
+							unsetEnv: options.unsetEnv,
+						}),
+					),
 			),
 		);
 

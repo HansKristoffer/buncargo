@@ -1,15 +1,14 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	detectNodeVersion,
 	listNodeInstalls,
-	matchesNodeVersion,
 	nodeInstallCommand,
 	parseNodeRequest,
 	parseNodeVersionOutput,
-	parsePinnedNodeVersion,
-	readPinnedNodeVersion,
+	readNodePin,
 	resolveProjectNode,
 	satisfiesNodeRequest,
 } from "./node-installs";
@@ -40,30 +39,49 @@ function checkout(spec: string, file = ".nvmrc"): string {
 }
 
 describe("Node version pinning", () => {
-	it("parses .nvmrc and .node-version and compares semver prefixes", () => {
-		expect(parsePinnedNodeVersion("v22.21.0\n")).toBe("22.21.0");
-		expect(parsePinnedNodeVersion("# comment\n24\n")).toBe("24");
-		expect(parsePinnedNodeVersion("lts/*\n")).toBeUndefined();
-
-		expect(matchesNodeVersion("22.21.1", "22")).toBe(true);
-		expect(matchesNodeVersion("22.21.1", "22.21")).toBe(true);
-		expect(matchesNodeVersion("22.21.1", "22.21.1")).toBe(true);
-		expect(matchesNodeVersion("24.5.0", "22")).toBe(false);
+	it("reads the first pin as written, .nvmrc before .node-version", () => {
 		expect(parseNodeVersionOutput("v22.14.0\n")).toBe("22.14.0");
-
-		expect(readPinnedNodeVersion(checkout("v22"))).toEqual({
-			version: "22",
+		expect(readNodePin(checkout("# comment\nv22"))).toEqual({
+			spec: "v22",
 			source: ".nvmrc",
+		});
+		expect(readNodePin(checkout("22.21", ".node-version"))).toEqual({
+			spec: "22.21",
+			source: ".node-version",
 		});
 	});
 
-	it("falls through a non-numeric .nvmrc to a numeric .node-version", () => {
+	// Doctor's own pin reader skipped `lts/*`, so a checkout pinned to it was
+	// never checked without `node: "project"`.
+	it("keeps an lts/* .nvmrc rather than falling through to .node-version", () => {
 		const root = checkout("lts/*");
-		writeFileSync(join(root, ".node-version"), "22.21\n");
-		expect(readPinnedNodeVersion(root)).toEqual({
-			version: "22.21",
-			source: ".node-version",
-		});
+		writeFileSync(join(root, ".node-version"), "21\n");
+		expect(readNodePin(root)).toEqual({ spec: "lts/*", source: ".nvmrc" });
+	});
+});
+
+describe("detectNodeVersion", () => {
+	it("asks each node binary once per process", async () => {
+		const bin = tempDir("node-bin");
+		const counter = join(bin, "asked");
+		writeFileSync(
+			join(bin, "node"),
+			`#!/bin/sh\necho x >> ${counter}\necho v22.14.0\n`,
+			{ mode: 0o755 },
+		);
+		const env = { PATH: bin };
+		const [first, second] = await Promise.all([
+			detectNodeVersion(env),
+			detectNodeVersion(env),
+		]);
+		expect(first).toBe("22.14.0");
+		expect(second).toBe("22.14.0");
+		expect(await detectNodeVersion(env)).toBe("22.14.0");
+		expect(readFileSync(counter, "utf8")).toBe("x\n");
+	});
+
+	it("is undefined without a node on PATH", async () => {
+		expect(await detectNodeVersion({ PATH: tempDir("empty") })).toBeUndefined();
 	});
 });
 

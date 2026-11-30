@@ -1,17 +1,20 @@
 import { getErrorMessage, typedSwitch } from "hanzio";
 import { describeUnknownProfile } from "../../../config";
 import {
-	availableContainerRuntimes,
+	buncargoContainersOf,
 	type ContainerRuntimeAdapter,
 	claimedCheckouts,
+	containerRuntimeCandidates,
 	containerRuntimeForEnv,
 	getContainerRuntimeAdapter,
-	isRuntimeUp,
-	listBuncargoContainers,
 	orphanedVolumes,
 	planVolumePrune,
+	portOwnersOf,
+	type RuntimeContainer,
+	type SweepResult,
 	sweepOrphanedContainers,
 } from "../../../container-runtime";
+import { sameCheckoutPath } from "../../../core/canonical-path";
 import { inDiscardedCheckout } from "../../../core/checkout-presence";
 import {
 	describeLoopbackHijack,
@@ -33,7 +36,7 @@ import {
 	type TailscaleServeDeps,
 	tailscaleServeDeps,
 } from "../../../core/hosts/tailscale-serve";
-import { linkStartupIssues, resolveLiveLinksAsync } from "../../../core/links";
+import { linkStartupIssues, resolveLinksFromRuns } from "../../../core/links";
 import {
 	barDecline,
 	isBarSupported,
@@ -48,29 +51,34 @@ import {
 } from "../../../core/offset-claims";
 import { allocatedExtraPorts } from "../../../core/port-allocation";
 import { unallocatedPortsMessage } from "../../../core/port-exhaustion";
+import { appPorts } from "../../../core/ports";
 import {
 	classifyPortOccupant,
 	createPortOwnerSnapshotAsync,
 	formatPortOwner,
-	getPortOwnerAsync,
-	killPortOwnerFoundBy,
-	type PortOwnerLookupOptions,
+	killPortOwner,
+	mergeContainerOwners,
 	withBindProbe,
 } from "../../../core/process";
+import { shareReads } from "../../../core/read-scope";
 import { describeRemoval, readRemovals } from "../../../core/removal-log";
 import {
 	REGISTRY_VERSION,
 	type RunEntry,
-	readAllRuns,
-	readLiveRuns,
-	runLivenessAsync,
+	readRunsAndLiveness,
 } from "../../../core/run-registry";
 import { type HostsMode, hostsMode } from "../../../core/runtime-flags";
 import { invokingUserIdentity } from "../../../core/state-paths";
 import { describeSwept } from "../../../core/watchdog-loop";
 import { internalsOf } from "../../../environment";
 import { loadDevEnv } from "../../../loader";
-import type { AnyDevEnvironment, BuncargoVolume } from "../../../types";
+import type {
+	AnyDevEnvironment,
+	BuncargoContainer,
+	BuncargoVolume,
+	ContainerRuntimeName,
+	SetupCheck,
+} from "../../../types";
 import {
 	buildCheckContext,
 	type CheckResult,
@@ -95,11 +103,13 @@ type DevEnv = Awaited<ReturnType<typeof loadDevEnv>>;
 async function checkSetupChecks(
 	report: DoctorReport,
 	env: DevEnv,
+	reachable: Reachable,
 ): Promise<CheckResult[]> {
 	const anyEnv = env as AnyDevEnvironment;
 	const internals = internalsOf(anyEnv);
 	const checks = allChecks(anyEnv, internals.setupChecks, {
 		egressGuardEnabled: internals.egressGuard?.enabled,
+		runtimeUp: () => reachable.has(env.containerRuntime),
 	});
 	const results = await runChecks(checks, buildCheckContext(anyEnv, internals));
 
@@ -149,6 +159,23 @@ export function profileOnlyResults(
 }
 
 /**
+ * The setup checks of the integrations `profileEnv` changes: only those can
+ * differ, as a profile changes nothing else that has checks. An integration
+ * it leaves alone is the very object the selected environment has. What the
+ * changed ones ask the machine again (the Functions workers, Java, Node,
+ * `git check-ignore`) is read once per doctor run (`read-scope.ts`).
+ */
+function changedIntegrationChecks(
+	env: AnyDevEnvironment,
+	profileEnv: AnyDevEnvironment,
+): SetupCheck[] {
+	const unchanged = new Set(env.integrations ?? []);
+	return (profileEnv.integrations ?? [])
+		.filter((integration) => !unchanged.has(integration))
+		.flatMap((integration) => integration.setupChecks ?? []);
+}
+
+/**
  * Without `--profile`: the checks of every other profile that changes the
  * integrations, said where they differ. A failure there is a warning, never
  * an issue: this checkout's `dev` does not start that profile, and
@@ -173,7 +200,7 @@ async function checkOtherProfiles(
 		}
 		const profileInternals = internalsOf(profileEnv);
 		const results = await runChecks(
-			profileInternals.setupChecks ?? [],
+			changedIntegrationChecks(env, profileEnv),
 			buildCheckContext(profileEnv, profileInternals),
 		);
 		for (const result of profileOnlyResults(name, selected, results)) {
@@ -185,6 +212,72 @@ async function checkOtherProfiles(
 			report.warn(`${line} (\`buncargo doctor --profile=${name}\` checks it)`);
 		}
 	}
+}
+
+/** A runtime that answered, with the containers it listed. */
+interface Listed {
+	runtime: ContainerRuntimeAdapter;
+	containers: RuntimeContainer[];
+}
+
+/**
+ * The container runtimes that answered, each listed once per doctor run:
+ * the listing is the probe (as in the sweep), and the port owners, the
+ * orphan sweep and the prunable volumes all read it. A runtime `--fix` (or
+ * the second look without it) found running is added.
+ */
+type Reachable = Map<ContainerRuntimeName, Listed>;
+
+async function listContainers(
+	runtime: ContainerRuntimeAdapter,
+): Promise<Listed | undefined> {
+	try {
+		return { runtime, containers: await runtime.containers() };
+	} catch {
+		// Down, not installed or not answering: it has nothing for us.
+		return undefined;
+	}
+}
+
+async function listReachable(
+	runtimes: readonly ContainerRuntimeAdapter[],
+): Promise<Reachable> {
+	const listed = await Promise.all(runtimes.map(listContainers));
+	return new Map(
+		listed.flatMap((item) => (item ? [[item.runtime.name, item]] : [])),
+	);
+}
+
+/** The adapter with its listing answered from doctor's one reading. */
+function listedAdapter(listed: Listed): ContainerRuntimeAdapter {
+	return { ...listed.runtime, containers: async () => listed.containers };
+}
+
+interface Registry {
+	runs: readonly RunEntry[];
+	alive: (run: RunEntry) => boolean;
+	/** Why `runs.json` could not be read; the runs are empty then. */
+	error?: string;
+}
+
+/** The runs doctor reads once and every check shares. */
+async function readRegistry(): Promise<Registry> {
+	try {
+		return await readRunsAndLiveness();
+	} catch (error) {
+		return { runs: [], alive: () => false, error: getErrorMessage(error) };
+	}
+}
+
+/** The registry without the runs the sweep just retired. */
+function afterSweep(
+	registry: Registry,
+	swept: SweepResult | undefined,
+): Registry {
+	const retired = new Set(swept?.retired.map((run) => run.sessionId));
+	if (retired.size === 0) return registry;
+	const runs = registry.runs.filter((run) => !retired.has(run.sessionId));
+	return { ...registry, runs };
 }
 
 /**
@@ -304,7 +397,7 @@ export function liveAppOnPort(
 		// Its `extraPorts` too: the emulators the Firebase CLI serves.
 		const app = run.apps.find(
 			(candidate) =>
-				(candidate.port === port || candidate.extraPorts?.includes(port)) &&
+				appPorts(candidate).includes(port) &&
 				// One that crashed serves nothing: what holds its ports is left over.
 				candidate.status !== "stopped" &&
 				candidate.status !== "failed",
@@ -316,21 +409,36 @@ export function liveAppOnPort(
 	return undefined;
 }
 
+/**
+ * Who publishes each port, from every reachable backend's listing: doctor is
+ * the command people run *because* something is wrong, so it spots a
+ * container the other backend holds a port with. The selected runtime wins a
+ * port both claim; none reachable names no container.
+ */
+function reachablePortOwners(
+	reachable: Reachable,
+	selected: ContainerRuntimeName,
+): ReturnType<typeof portOwnersOf> {
+	const isSelected = (listed: Listed) => listed.runtime.name === selected;
+	const ordered = [...reachable.values()].sort(
+		(a, b) => Number(isSelected(b)) - Number(isSelected(a)),
+	);
+	return mergeContainerOwners(
+		ordered.map(({ runtime, containers }) => ({
+			name: runtime.name,
+			owners: portOwnersOf(containers, runtime.name),
+		})),
+	);
+}
+
 async function checkPortOwnership(
 	report: DoctorReport,
 	env: DevEnv,
 	runtime: ContainerRuntimeAdapter,
+	reachable: Reachable,
+	liveRuns: readonly RunEntry[],
 	fix: boolean,
 ): Promise<void> {
-	const liveRuns = (await readLiveRuns().catch(() => [])).filter(
-		(run) => run.root === env.root,
-	);
-	// doctor is the command people run *because* something is wrong, so it pays
-	// the extra probe to spot a container the other backend is holding a port with.
-	const fallbackRuntimes = availableContainerRuntimes().filter(
-		(candidate) => candidate.name !== runtime.name,
-	);
-
 	// An app's `extraPorts` too: what an emulator CLI left holds those.
 	const checked: [string, number][] = [
 		...Object.entries(env.ports),
@@ -341,8 +449,7 @@ async function checkPortOwnership(
 		),
 	];
 	const snapshot = await createPortOwnerSnapshotAsync({
-		runtime,
-		fallbackRuntimes,
+		containers: reachablePortOwners(reachable, runtime.name),
 		ports: checked.map(([, port]) => port),
 	});
 	const lookup = withBindProbe((port) => snapshot.owner(port));
@@ -387,20 +494,13 @@ async function checkPortOwnership(
 			);
 			continue;
 		}
-		// Only the process just judged: a port that changed hands since is
-		// somebody else's, and is left alone.
-		const sameHolder = async (
-			_port: number,
-			options: PortOwnerLookupOptions,
-		) => {
-			const current = await getPortOwnerAsync(port, options);
-			return current?.kind === "process" &&
-				current.pids.join() === owner.pids.join()
-				? current
-				: null;
-		};
 		try {
-			const stopped = await killPortOwnerFoundBy(sameHolder, port, { runtime });
+			// Only the process just judged: a port that changed hands since is
+			// somebody else's, and is left alone.
+			const stopped = await killPortOwner(port, {
+				runtime,
+				onlyPids: owner.pids,
+			});
 			if (stopped) {
 				report.note(
 					`Stopped process ${owner.pids.join(", ")} on port ${port}: its checkout ${owner.cwd} was deleted`,
@@ -434,15 +534,19 @@ function checkOffsetClaims(report: DoctorReport): void {
 	}
 }
 
+/** The sweep's result, or undefined when the runtime is down or it failed. */
 async function checkOrphanedContainers(
 	report: DoctorReport,
 	env: DevEnv,
 	runtime: ContainerRuntimeAdapter,
-): Promise<void> {
-	if (!isRuntimeUp(runtime)) return;
+	reachable: Reachable,
+): Promise<SweepResult | undefined> {
+	const listed = reachable.get(runtime.name);
+	if (!listed) return undefined;
 	try {
+		// The runs it reads are doctor's shared ones (`readRunsAndLiveness`).
 		const result = await sweepOrphanedContainers({
-			runtimes: [runtime],
+			runtimes: [listedAdapter(listed)],
 			except: { projectName: env.projectName, root: env.root },
 		});
 		for (const stack of result.swept) report.note(describeSwept(stack));
@@ -470,7 +574,7 @@ async function checkOrphanedContainers(
 					(group) =>
 						group.projectName === env.projectName &&
 						group.root &&
-						group.root !== env.root,
+						!sameCheckoutPath(group.root, env.root),
 				)
 				.map((group) => group.root),
 		);
@@ -489,8 +593,10 @@ async function checkOrphanedContainers(
 				`Containers labeled ${env.projectName} belong to ${root} (${who})`,
 			);
 		}
+		return result;
 	} catch (error) {
 		report.fromError(error);
+		return undefined;
 	}
 }
 
@@ -501,6 +607,8 @@ async function checkOrphanedContainers(
  */
 export async function prunableVolumesNote(
 	runtimes: readonly ContainerRuntimeAdapter[],
+	containers: readonly BuncargoContainer[],
+	runs: readonly RunEntry[],
 ): Promise<string | undefined> {
 	if (runtimes.length === 0) return undefined;
 	const volumes = (
@@ -509,8 +617,8 @@ export async function prunableVolumesNote(
 	const orphaned = orphanedVolumes(
 		planVolumePrune({
 			volumes,
-			containers: await listBuncargoContainers([...runtimes]),
-			runs: await readAllRuns(),
+			containers: [...containers],
+			runs: [...runs],
 			checkouts: claimedCheckouts(readAllOffsetClaims()),
 		}),
 	);
@@ -572,12 +680,35 @@ function formatBytes(bytes: number): string {
 	return `${value.toFixed(digits)} ${units[unit]}`;
 }
 
+/**
+ * The containers still standing on each reachable runtime: the swept one's
+ * from what the sweep left, the others' from doctor's one listing.
+ */
+function standingContainers(
+	reachable: Reachable,
+	swept: SweepResult | undefined,
+): BuncargoContainer[] {
+	return [...reachable.values()].flatMap(({ runtime, containers }) =>
+		swept?.answered.includes(runtime.name)
+			? swept.remaining
+					.filter((group) => group.runtime === runtime.name)
+					.flatMap((group) => group.containers)
+			: buncargoContainersOf(containers, runtime.name),
+	);
+}
+
 async function checkPrunableVolumes(
 	report: DoctorReport,
-	runtimes: readonly ContainerRuntimeAdapter[],
+	reachable: Reachable,
+	swept: SweepResult | undefined,
+	runs: readonly RunEntry[],
 ): Promise<void> {
 	try {
-		const warning = await prunableVolumesNote(runtimes);
+		const warning = await prunableVolumesNote(
+			[...reachable.values()].map((listed) => listed.runtime),
+			standingContainers(reachable, swept),
+			runs,
+		);
 		if (warning) report.warn(warning);
 	} catch (error) {
 		report.issue(`Could not read volumes: ${getErrorMessage(error)}`);
@@ -721,10 +852,10 @@ function reportDaemonRouteGap(
 async function checkSelectedRuntime(
 	report: DoctorReport,
 	runtime: ContainerRuntimeAdapter,
-	available: ContainerRuntimeAdapter[],
+	reachable: Reachable,
 	fix: boolean,
 ): Promise<void> {
-	if (available.some((item) => item.name === runtime.name)) return;
+	if (reachable.has(runtime.name)) return;
 	try {
 		// Without --fix only the diagnosis: not running, or running and hung.
 		await runtime.ensureRunning(
@@ -737,6 +868,8 @@ async function checkSelectedRuntime(
 				? `${runtime.displayName} was down and has been started`
 				: `${runtime.displayName} is reachable`,
 		);
+		const listed = await listContainers(runtime);
+		if (listed) reachable.set(runtime.name, listed);
 	} catch (error) {
 		const message = getErrorMessage(error);
 		report.issue(
@@ -758,10 +891,12 @@ async function checkSelectedRuntime(
 async function checkRunRegistry(
 	report: DoctorReport,
 	root: string | undefined,
+	registry: Registry,
 ): Promise<void> {
 	try {
-		const runs = await readAllRuns();
-		const live = runs.filter(await runLivenessAsync(runs));
+		if (registry.error) throw new Error(registry.error);
+		const { runs } = registry;
+		const live = runs.filter(registry.alive);
 		const active = live.length;
 		const held = runs.length - active;
 		report.note(
@@ -775,7 +910,7 @@ async function checkRunRegistry(
 				if (!service.problem) continue;
 
 				const line = `${run.projectName} (${run.root}): ${service.problem.detail}`;
-				if (run.root === root) report.issue(line);
+				if (root && sameCheckoutPath(run.root, root)) report.issue(line);
 				else report.warn(line);
 			}
 		}
@@ -784,7 +919,7 @@ async function checkRunRegistry(
 		// nobody remembers.
 		if (root) {
 			const recent = readRemovals()
-				.filter((candidate) => candidate.root === root)
+				.filter((candidate) => sameCheckoutPath(candidate.root, root))
 				.slice(-3);
 			for (const record of recent) {
 				report.note(`Recent: ${describeRemoval(record)}`);
@@ -825,15 +960,19 @@ function checkMenuBarApp(report: DoctorReport): void {
 	);
 }
 
-async function checkLinks(report: DoctorReport, env: DevEnv): Promise<void> {
+function checkLinks(
+	report: DoctorReport,
+	env: DevEnv,
+	registry: Registry,
+): void {
 	const linksConfig = internalsOf(env).linksConfig;
 	if (!linksConfig || Object.keys(linksConfig).length === 0) return;
 
-	let inspections: Awaited<
-		ReturnType<typeof resolveLiveLinksAsync>
-	>["inspections"];
+	let inspections: ReturnType<typeof resolveLinksFromRuns>["inspections"];
 	try {
-		({ inspections } = await resolveLiveLinksAsync(env.root, linksConfig));
+		if (registry.error) throw new Error(registry.error);
+		const liveRuns = registry.runs.filter(registry.alive);
+		({ inspections } = resolveLinksFromRuns(env.root, linksConfig, liveRuns));
 	} catch (error) {
 		report.issue(`Could not inspect links: ${getErrorMessage(error)}`);
 		return;
@@ -908,15 +1047,22 @@ async function doctor(
 	}
 	if (profile !== undefined && env) report.note(`Profile ${profile}`);
 
-	const available = availableContainerRuntimes({
-		runtime: env?.containerRuntime,
-		binary: env?.containerRuntimeBinary,
-	});
+	// Each runtime listed once, and every check below reads this answer; the
+	// registry too, read beside it.
+	const [reachable, registry] = await Promise.all([
+		listReachable(
+			containerRuntimeCandidates({
+				runtime: env?.containerRuntime,
+				binary: env?.containerRuntimeBinary,
+			}),
+		),
+		readRegistry(),
+	]);
 	// With no services the runtime is nobody's concern here: `dev` starts
 	// without it, so neither its state nor starting it belongs in the report.
 	const containers = usesContainers(env);
 	if (containers) {
-		for (const runtime of available) {
+		for (const { runtime } of reachable.values()) {
 			report.note(`${runtime.displayName} is reachable`);
 		}
 	}
@@ -926,7 +1072,7 @@ async function doctor(
 	const selected = env
 		? containerRuntimeForEnv(env)
 		: getContainerRuntimeAdapter("docker");
-	if (containers) await checkSelectedRuntime(report, selected, available, fix);
+	if (containers) await checkSelectedRuntime(report, selected, reachable, fix);
 
 	// Repairs run before the checks, so the report describes the machine as
 	// the fix left it: a check ahead of its own repair reported the same
@@ -936,6 +1082,7 @@ async function doctor(
 	for (const line of hostsFix?.fixed ?? []) report.note(line);
 	for (const issue of hostsFix?.issues ?? []) report.issue(issue.message);
 
+	let swept: SweepResult | undefined;
 	if (env) {
 		report.note(
 			`Port offset ${env.portOffset} from ${env.portOffsetProvenance}`,
@@ -945,20 +1092,25 @@ async function doctor(
 		if (env.portOffsetProvenance === "unallocated") {
 			report.warn(unallocatedPortsMessage(env.root));
 		} else {
-			await checkPortOwnership(report, env, selected, fix);
+			const { root } = env;
+			const liveRuns = registry.runs
+				.filter(registry.alive)
+				.filter((run) => sameCheckoutPath(run.root, root));
+			await checkPortOwnership(report, env, selected, reachable, liveRuns, fix);
 		}
 		// Also without services: these cover the machine (another project's
 		// container on a port of ours, stacks no run owns), and say nothing
 		// when the runtime is down; only the runtime's own checks need services.
-		await checkOrphanedContainers(report, env, selected);
+		swept = await checkOrphanedContainers(report, env, selected, reachable);
 		await checkNamedHosts(report, env, hostsFix);
-		await checkLinks(report, env);
-		const results = await checkSetupChecks(report, env);
+		checkLinks(report, env, registry);
+		const results = await checkSetupChecks(report, env, reachable);
 		if (profile === undefined) await checkOtherProfiles(report, env, results);
 	}
 
-	await checkRunRegistry(report, env?.root);
-	await checkPrunableVolumes(report, available);
+	const current = afterSweep(registry, swept);
+	await checkRunRegistry(report, env?.root, current);
+	await checkPrunableVolumes(report, reachable, swept, current.runs);
 	checkMenuBarApp(report);
 	checkFileTable(report);
 	checkOffsetClaims(report);
@@ -986,5 +1138,7 @@ export const doctorCommand = defineCommand({
 		},
 	},
 	exits: { ...BASE_EXITS, 1: "an issue was found, or an unknown profile" },
-	run: ({ values }) => doctor(values.fix, values.profile),
+	// One read of runs.json, the process table and the Node installs for
+	// every check (`read-scope.ts`).
+	run: ({ values }) => shareReads(() => doctor(values.fix, values.profile)),
 });

@@ -1507,7 +1507,7 @@ the new process and its pid, each step its output showed (the app's
 [`milestones`](#milestones); `firebase()` reports the emulators starting and
 `functions loaded: <count>`), and the seed rerun starting. The verdicts that
 follow carry their times too (`firebase is ready (+48.2s).`). It reads them
-from the run registry, so they are as current as its poll, twice a second;
+from the run registry as soon as the run writes it;
 a milestone keeps the time the run saw its line. Restarting `firebase` does
 not rerun `functionsBuild`: that runs once as the run starts, and the watch
 keeps the bundle current while the run lives, so what a restart waits for is
@@ -2226,12 +2226,12 @@ bunx buncargo prune --dry-run                  # List what would go
 bunx buncargo prune --older-than=7d --dry-run  # Only checkouts deleted a week ago or longer
 bunx buncargo prune                            # Review, then confirm
 bunx buncargo prune --yes                      # For scripts that have already decided
-bunx buncargo gc --dry-run                     # Preview orphaned stacks, deleted-checkout volumes and stale claims
+bunx buncargo gc --dry-run                     # Preview orphaned stacks, deleted-checkout volumes, temp folders and stale claims
 bunx buncargo gc --yes                         # Stop orphaned stacks, prune deleted-checkout volumes and drop stale claims (for cron)
 bunx buncargo gc --idle=1h --json              # Custom idle threshold for unowned stacks, machine-readable JSON output
 ```
 
-`--older-than` (on `prune`) counts from when buncargo first found the checkout gone (`m`, `h` or `d`). `buncargo gc` combines stopping orphaned stacks (deleted checkouts, expired holds, or unowned stacks idle past `--idle`, default `2h`), removing deleted checkouts' unused volumes (requiring confirmation or `--yes`), and dropping stale port claims in `offsets.json` whose checkouts no longer exist and have no remaining runs, containers or volumes (`--json` prints `GcJson`).
+`--older-than` (on `prune`) counts from when buncargo first found the checkout gone (`m`, `h` or `d`). `buncargo gc` combines stopping orphaned stacks (deleted checkouts, expired holds, or unowned stacks idle past `--idle`, default `2h`), removing deleted checkouts' unused volumes (requiring confirmation or `--yes`), dropping stale port claims in `offsets.json` whose checkouts no longer exist and have no remaining runs, containers or volumes, and removing temp folders an integration keeps outside the checkout (the Firebase suite's `bcfb-<hash>` under the system temp dir, with its sockets, shims and `project` link) once every checkout that used one is deleted, no live run is rooted there and none of its sockets or pid files is in use. Those are disposable like containers, so they go without confirmation; `--dry-run` lists them, links inside are removed rather than followed, and only folders holding the owner marker (`.buncargo-owner.json`) a suite writes when it starts are known, found one level inside `tmpdir()`, `/tmp` and `/private/tmp` (ones older releases made stay) (`--json` prints `GcJson`, with `tempDirs`).
 
 Volumes carry no buncargo labels on purpose: Compose compares a volume against the file and offers to *recreate* it when they differ, which hangs a non-interactive run and destroys the data. So prune cannot tell which checkout a volume came from, and says so rather than guessing. Volumes it cannot attribute to a project are counted and left alone.
 

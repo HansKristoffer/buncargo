@@ -4,6 +4,9 @@
  * serializes values with single-quote safety for both `firebase-tools` and
  * `npm dotenv`, writing atomically with `0o600` permissions and persisting any
  * pre-existing user `.env` backup on disk so it survives a crash or SIGKILL.
+ * Also what a run does with the file: the values it is rendered from (Infisical
+ * scopes, the shell, `values`), its write before the servers start, its
+ * rewrites, and its removal or restore when the run ends.
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -18,8 +21,21 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { isRecord } from "hanzio";
-import { matchesSecretPattern } from "../core/secrets/scope";
+import { readInfisicalProjectId } from "../core/secrets/project-config";
+import {
+	matchesSecretPattern,
+	missingKeys,
+	requiredSecretKeys,
+	resolveScopes,
+} from "../core/secrets/scope";
+import type {
+	AppConfig,
+	EnvValues,
+	HookContext,
+	SecretsScopeInput,
+	ServiceConfig,
+} from "../types";
+import { functionsSourceDirs } from "./project";
 
 /** Marker line identifying a `.env` file managed by buncargo. */
 export const BUNCARGO_FUNCTIONS_ENV_HEADER =
@@ -114,9 +130,9 @@ export function renderFunctionsEnvFile(
 	const lines: string[] = [BUNCARGO_FUNCTIONS_ENV_HEADER];
 
 	const keys = Object.keys(values).sort((a, b) => a.localeCompare(b));
-	const guarded = new Set(
-		Object.keys(functionsEgressEnv(options.egressEnv ?? {})),
-	);
+	const guardEnv = functionsEgressEnv(options.egressEnv ?? {});
+	const guardKeys = Object.keys(guardEnv).sort((a, b) => a.localeCompare(b));
+	const guarded = new Set(guardKeys);
 	for (const key of keys) {
 		const raw = values[key];
 		if (raw === undefined || guarded.has(key)) continue;
@@ -135,8 +151,6 @@ export function renderFunctionsEnvFile(
 		writtenKeys.push(key);
 	}
 
-	const guardEnv = functionsEgressEnv(options.egressEnv ?? {});
-	const guardKeys = Object.keys(guardEnv).sort((a, b) => a.localeCompare(b));
 	if (guardKeys.length > 0) {
 		lines.push(
 			"# The run's egress guard, for the process that lists the functions",
@@ -163,30 +177,11 @@ export function functionsEgressEnv(
 	);
 }
 
-/** Extract `functions.source` from `firebase.json` (object or array), else `"functions"`. */
+/** The first codebase's `functions.source` in `firebase.json`, else `"functions"`. */
 export function resolveFunctionsSourceDir(
 	rawFirebaseConfig: Readonly<Record<string, unknown>>,
 ): string {
-	const functions = rawFirebaseConfig.functions;
-	if (
-		isRecord(functions) &&
-		typeof functions.source === "string" &&
-		functions.source.trim()
-	) {
-		return functions.source.trim();
-	}
-	if (Array.isArray(functions)) {
-		for (const entry of functions) {
-			if (
-				isRecord(entry) &&
-				typeof entry.source === "string" &&
-				entry.source.trim()
-			) {
-				return entry.source.trim();
-			}
-		}
-	}
-	return "functions";
+	return functionsSourceDirs(rawFirebaseConfig)[0];
 }
 
 export interface FunctionsEnvHandle {
@@ -322,4 +317,220 @@ export function writeFunctionsEnvFile(
 			}
 		},
 	};
+}
+
+/** The `beforeServers` context `functionsEnv.values` is computed from. */
+type FunctionsEnvContext = HookContext<
+	Record<string, ServiceConfig>,
+	Record<string, AppConfig>
+>;
+
+/** Options for rendering a Cloud Functions `.env` file before emulators start. */
+export interface FirebaseFunctionsEnvOptions {
+	/**
+	 * Output path relative to the Firebase workdir. Default:
+	 * `<functions.source>/.env` (read from `firebase.json`, falling back to
+	 * `functions/.env`).
+	 */
+	path?: string;
+	/** Infisical scope (or layered scopes) to fetch and render into `.env`. */
+	secrets?: SecretsScopeInput;
+	/**
+	 * Extra static or computed values merged on top of fetched secrets.
+	 * Firebase reserved keys and `exclude` patterns are still stripped.
+	 */
+	values?: EnvValues | ((ctx: FunctionsEnvContext) => EnvValues);
+	/** Exact key names or glob patterns (`*`, `?`) stripped from the file (e.g. `FB_PRIVATE_KEY_*`). */
+	exclude?: readonly string[];
+	/** Keep the generated `.env` on disk after stop (default: `false`, removes or restores backup). */
+	keepOnExit?: boolean;
+}
+
+/** A Functions `.env` this run wrote, and what it was rendered from. */
+export interface WrittenFunctionsEnv {
+	readonly handle: FunctionsEnvHandle;
+	readonly values: EnvValues;
+	readonly isolateCredentials: boolean;
+	/** The egress variables in the file now, compared when the app respawns. */
+	egressEnv: Readonly<Record<string, string>>;
+}
+
+/**
+ * The defaults `functionsEnv.secrets` scopes are filled from: the run's
+ * (`ctx.secrets`), else the config's `secrets`, else the checkout's
+ * Infisical project id. `false` turns the secrets off.
+ */
+export function functionsSecretDefaults(
+	root: string,
+	runDefaults: SecretsScopeInput | false | undefined,
+	configSecrets: SecretsScopeInput | false | undefined,
+): SecretsScopeInput | false | undefined {
+	const base = runDefaults !== undefined ? runDefaults : configSecrets;
+	if (base === false) return false;
+	if (base !== undefined) return base;
+	const fromFile = readInfisicalProjectId(root);
+	return fromFile ? { projectId: fromFile } : undefined;
+}
+
+/**
+ * The values a run's Functions `.env` is rendered from: the scopes' secrets
+ * (a shell value wins), then `values`. Throws when a required secret is in
+ * neither Infisical nor the shell.
+ */
+export async function loadFunctionsEnvValues(
+	fnEnv: FirebaseFunctionsEnvOptions,
+	ctx: FunctionsEnvContext,
+	secretDefaults: SecretsScopeInput | false | undefined,
+): Promise<EnvValues> {
+	const mergedValues: EnvValues = {};
+	const required =
+		fnEnv.secrets && secretDefaults !== false
+			? requiredSecretKeys(fnEnv.secrets)
+			: [];
+	if (fnEnv.secrets && secretDefaults !== false) {
+		const {
+			describeSecretsError,
+			fetchScopeSecrets,
+			stopsTheRun,
+			warnSecretsOnce,
+		} = await import("../core/secrets/index");
+		const scopes = resolveScopes(fnEnv.secrets, secretDefaults);
+		const layers = await Promise.all(
+			scopes.map(async (scope) => {
+				try {
+					// Use `fetchScopeSecrets` instead of `loadScopeSecrets` so keys
+					// overridden in the developer's shell are kept in `functions/.env`
+					// with the shell's value rather than dropped.
+					return await fetchScopeSecrets(scope, { signal: ctx.signal });
+				} catch (error) {
+					ctx.signal?.throwIfAborted();
+					if (stopsTheRun(error)) throw error;
+					warnSecretsOnce(scope, describeSecretsError(error));
+					return {};
+				}
+			}),
+		);
+		const fetchedSecrets: Record<string, string> = {};
+		for (const layer of layers) Object.assign(fetchedSecrets, layer);
+		for (const key of Object.keys(fetchedSecrets)) {
+			const shellValue = process.env[key];
+			mergedValues[key] =
+				shellValue !== undefined ? shellValue : fetchedSecrets[key];
+		}
+		for (const key of required) {
+			const shellValue = process.env[key];
+			if (shellValue !== undefined) mergedValues[key] = shellValue;
+		}
+	}
+
+	if (fnEnv.values) {
+		const extra =
+			typeof fnEnv.values === "function" ? fnEnv.values(ctx) : fnEnv.values;
+		Object.assign(mergedValues, extra);
+	}
+
+	if (required.length > 0) {
+		const missing = missingKeys(
+			required,
+			Object.fromEntries(
+				Object.entries(mergedValues)
+					.filter(([, value]) => value !== undefined)
+					.map(([key, value]) => [key, String(value)]),
+			),
+		);
+		if (missing.length > 0) {
+			throw new Error(
+				`Required Firebase functionsEnv secrets are missing: ${missing.join(", ")}. Add them to Infisical or export them in your shell.`,
+			);
+		}
+	}
+	return mergedValues;
+}
+
+/** How a run renders its Functions `.env`. */
+interface RunFunctionsEnvRender {
+	readonly exclude: readonly string[] | undefined;
+	readonly isolateCredentials: boolean;
+}
+
+/**
+ * Write a run's Functions `.env` at `targetPath`, the egress guard's
+ * variables (`egressEnv`, already {@link functionsEgressEnv}) in it: the
+ * process that lists the functions gets this file and not the emulator's
+ * environment.
+ */
+export function writeRunFunctionsEnv(
+	targetPath: string,
+	values: EnvValues,
+	egressEnv: Readonly<Record<string, string>>,
+	render: RunFunctionsEnvRender & { readonly backupDir: string },
+): WrittenFunctionsEnv {
+	const content = renderFunctionsEnvFile(values, {
+		exclude: render.exclude,
+		isolateCredentials: render.isolateCredentials,
+		egressEnv,
+	}).content;
+	const handle = writeFunctionsEnvFile(targetPath, content, {
+		backupDir: render.backupDir,
+	});
+	return {
+		handle,
+		values,
+		isolateCredentials: render.isolateCredentials,
+		egressEnv,
+	};
+}
+
+/**
+ * Write a run's Functions `.env` again from what it was rendered from: after
+ * a build emptied the folder, or with the proxy's new address (`egressEnv`).
+ */
+export function rewriteRunFunctionsEnv(
+	written: WrittenFunctionsEnv,
+	render: RunFunctionsEnvRender,
+	egressEnv?: Readonly<Record<string, string>>,
+): void {
+	if (egressEnv) written.egressEnv = functionsEgressEnv(egressEnv);
+	written.handle.rewrite(
+		renderFunctionsEnvFile(written.values, {
+			exclude: render.exclude,
+			isolateCredentials: render.isolateCredentials,
+			egressEnv: written.egressEnv,
+		}).content,
+	);
+}
+
+/**
+ * End a run's Functions `.env`: restore the user's file or remove it, or with
+ * `keepOnExit` write it again without the egress guard's variables. A kept
+ * `.env` outlives the proxy: one pointing at its dead port would break the
+ * next manual emulator start, and a deploy would upload it.
+ */
+export function endRunFunctionsEnv(
+	written: WrittenFunctionsEnv,
+	fnEnv: FirebaseFunctionsEnvOptions | undefined,
+): void {
+	if (!fnEnv?.keepOnExit) {
+		written.handle.restore();
+		return;
+	}
+	written.handle.rewrite(
+		renderFunctionsEnvFile(written.values, {
+			exclude: fnEnv.exclude,
+			isolateCredentials: written.isolateCredentials,
+		}).content,
+	);
+}
+
+/** Whether the file's egress variables differ from `egressEnv`'s. */
+export function functionsEgressChanged(
+	written: WrittenFunctionsEnv,
+	egressEnv: Readonly<Record<string, string>>,
+): boolean {
+	const next = functionsEgressEnv(egressEnv);
+	const keys = Object.keys(written.egressEnv);
+	const same =
+		keys.length === Object.keys(next).length &&
+		keys.every((key) => written.egressEnv[key] === next[key]);
+	return !same;
 }

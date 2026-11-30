@@ -22,10 +22,17 @@ Cross-cutting utilities in `src/core/` that most features touch.
   directory (each manager's own env override, fnm's XDG and macOS homes), `pickNodeInstall` takes
   the newest match whose `bin/node` exists, and `resolveProjectNode` returns it or the problem,
   with the install command of the first manager found. No candidate's `node --version` is run:
-  the directory name is the version, and the lookup is on every start. Pins are read through
-  the same module's `readNodePin`; `readPinnedNodeVersion` (doctor's pin check without the
-  setting) falls through a non-numeric `.nvmrc` to a numeric `.node-version`. `ProjectNode` is an
+  the directory name is the version, and the lookup is on every start. `readNodePin` is the one
+  pin reader (the first line of `.nvmrc`, else `.node-version`, as written): doctor's pin check
+  without the setting matches it with the same `parseNodeRequest` and `satisfiesNodeRequest`, so
+  an `lts/*` pin is checked too. `detectNodeVersion` runs the `PATH`'s `node --version`, once per
+  binary per process, for doctor's checks and the Firebase Functions check. `ProjectNode` is an
   install or a problem, never both.
+- `read-scope.ts` shares reads across one command: inside `shareReads` (which `doctor` wraps its
+  run in), each `sharedRead` key is read once (`runs.json` with its liveness, the process table,
+  the Node installs, `git check-ignore`, `java -version`), so the checks of every profile doctor
+  looks at ask the machine once. Outside a scope every read is fresh, because a `dev` process
+  lives for hours.
 - `state-paths.ts` owns both state directories: `~/.buncargo` (machine-wide: routes, runs,
   certificates, downloaded tools) and `<root>/.buncargo` (per-checkout: tunnel
   registry, `env.json` overrides, `links.json` cross-repo pins, typecheck artifacts), plus the `sudo`-aware home resolution and chown that make the
@@ -72,8 +79,9 @@ Cross-cutting utilities in `src/core/` that most features touch.
 ## Persisted files and locks
 
 - `registry-file.ts` reads and writes the persisted state files (`routes.json`,
-  `hosts-service.json`, `offsets.json`) through typed
-  validators. Writes go via temp file + rename: the hosts daemon re-reads `routes.json` every
+  `hosts-service.json`, `offsets.json`, and the owner marker `checkout-temp-dirs.ts` writes into a
+  checkout's temp folder) through
+  typed validators. Writes go via temp file + rename: the hosts daemon re-reads `routes.json` every
   second, and a truncating write would let it read the file empty and conclude there is no state.
   A read is lenient by default and `strict` for a consumer that only reads: a missing file is "no
   state yet", but an unreadable one is state we cannot see, and the daemon must fail rather than

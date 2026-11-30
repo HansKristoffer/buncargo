@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -9,6 +15,10 @@ import {
 import { claimOffset } from "../../../core/offset-claims";
 import { CI_ENV_VARS } from "../../../core/runtime-flags";
 import { useTempHome } from "../../../core/test-env.testing";
+import {
+	type FakeDockerReply,
+	fakeDocker,
+} from "../../../docker/fake-docker.testing";
 import type { CheckResult } from "../../checks";
 import {
 	doctorReportLines,
@@ -128,6 +138,32 @@ describe("buncargo doctor and profiles", () => {
 		expect(code).toBe(0);
 	}, 30_000);
 
+	// Kanpla's `functions` profile re-ran every Firebase check, the worker
+	// check's registry read and `ps` among them, to compare one.
+	it("re-runs only the checks of the integrations a profile changes", async () => {
+		writeProfileConfig();
+		const counter = join(dir, "untouched-runs");
+		writeFileSync(
+			join(dir, "dev.config.ts"),
+			readFileSync(join(dir, "dev.config.ts"), "utf8").replace(
+				"integrations: [probe()],",
+				`integrations: [probe(), {
+						name: "untouched",
+						setupChecks: [{
+							name: "Untouched is happy",
+							check: () => {
+								require("node:fs").appendFileSync(${JSON.stringify(counter)}, "x");
+								return true;
+							},
+						}],
+					}],`,
+			),
+		);
+		const { report } = await doctorRun({ BUNCARGO_HOSTS: "0" });
+		expect(report).toContain("(profile strict)");
+		expect(readFileSync(counter, "utf8")).toBe("x");
+	}, 30_000);
+
 	it("checks the named profile with --profile, and fails on its issues", async () => {
 		writeProfileConfig();
 		const { report, code } = await doctorRun({ BUNCARGO_HOSTS: "0" }, [
@@ -236,7 +272,7 @@ describe("prunableVolumesNote", () => {
 				]),
 		});
 
-		expect(await prunableVolumesNote([runtime])).toBe(
+		expect(await prunableVolumesNote([runtime], [], [])).toBe(
 			"2 volumes of deleted checkouts (1.3 GB) can be reclaimed. Review them with `buncargo prune --dry-run`; removing them destroys their data.",
 		);
 	});
@@ -254,7 +290,7 @@ describe("prunableVolumesNote", () => {
 			],
 		});
 
-		expect(await prunableVolumesNote([runtime])).toBe(
+		expect(await prunableVolumesNote([runtime], [], [])).toBe(
 			"1 volume of deleted checkouts (size unknown) can be reclaimed. Review them with `buncargo prune --dry-run`; removing them destroys their data.",
 		);
 	});
@@ -272,4 +308,64 @@ describe("doctorReportLines", () => {
 		expect(lines.some((line) => line.includes("✓ warning"))).toBe(false);
 		expect(lines.at(-1)).toBe("No issues found.");
 	});
+});
+
+// Doctor asked the runtime the same question in several checks: the probe
+// again for the port owners (and with the configured binary dropped), a
+// listing of containers even with the daemon down, the probe again before
+// the orphan sweep, and a listing apiece for the port owners, the sweep and
+// the prunable volumes. It now lists each runtime once, and that listing is
+// the probe.
+describe("buncargo doctor's docker processes", () => {
+	async function doctorDockerCalls(replies: Record<string, FakeDockerReply>) {
+		const docker = fakeDocker(replies);
+		try {
+			writeFileSync(
+				join(dir, "dev.config.ts"),
+				`export default {
+					projectPrefix: "doctorforks",
+					docker: { runtime: "docker", binary: ${JSON.stringify(docker.binary)} },
+					services: { postgres: { port: 15432, docker: { image: "postgres:16" } } },
+					apps: { web: { port: 15173, devCommand: "true" } },
+				};`,
+			);
+			await doctorRun({
+				BUNCARGO_HOSTS: "0",
+				BUNCARGO_PORT_OFFSET: "0",
+				// An unpinned `docker` is the fake too, so every fork is counted.
+				PATH: `${docker.root}:${process.env.PATH}`,
+			});
+			return docker.calls().map((args) => args.slice(0, 2).join(" "));
+		} finally {
+			docker.remove();
+		}
+	}
+
+	// Was 8, then 5: `docker version`, three listings and the volume listing.
+	it("lists a running Docker once", async () => {
+		expect(
+			await doctorDockerCalls({ version: { stdout: "27.0.0\n" } }),
+		).toEqual([
+			// The probe, and what the port owners, the sweep and the prunable
+			// volumes read.
+			"ps --all",
+			"volume ls",
+		]);
+	}, 30_000);
+
+	// Was 7, then 3 with `docker version` twice.
+	it("asks a stopped Docker why once", async () => {
+		const down = {
+			exitCode: 1,
+			stderr:
+				"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n",
+		};
+		expect(await doctorDockerCalls({ version: down, ps: down })).toEqual([
+			// The listing that failed is the probe.
+			"ps --all",
+			// `ensureRunning`'s own diagnosis of why it is down.
+			"version --format",
+			"context show",
+		]);
+	}, 30_000);
 });

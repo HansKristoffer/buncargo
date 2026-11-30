@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { CONNECT_ORIGIN } from "./connect/origin";
 
 /**
@@ -245,6 +245,20 @@ export function tailnetDirectoryEnabled(
 	env: NodeJS.ProcessEnv = process.env,
 ): boolean {
 	return env.BUNCARGO_TAILNET_DIRECTORY !== "0";
+}
+
+/**
+ * `BUNCARGO_TEMP_PARENTS=<dir>[<delimiter><dir>…]` - the folders `gc` looks
+ * in for checkouts' temp folders, instead of the system's temp folders, and
+ * where an integration makes them (the first; the second for a fallback).
+ * The test preload points it at an empty folder of the run's, so a test's
+ * `gc` never removes a real checkout's and its folders go with the run.
+ */
+export function tempParentsOverride(
+	env: NodeJS.ProcessEnv = process.env,
+): string[] | undefined {
+	const raw = readTrimmed(env, "BUNCARGO_TEMP_PARENTS");
+	return raw ? raw.split(delimiter).filter(Boolean) : undefined;
 }
 
 /**

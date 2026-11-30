@@ -108,7 +108,10 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   Firebase Node check does when it compared versions, which tells that pass from its vacuous one.
 - `commands/inspect/doctor.ts` checks the config's environment, or `--profile`'s (built with
   `withProfile`, as `dev --profile` is). Without `--profile` it builds each other profile that
-  overrides `integrations` and runs only that environment's `setupChecks`; `profileOnlyResults`
+  overrides `integrations` and runs only the `setupChecks` of the integrations that profile
+  changes (`changedIntegrationChecks`: one it leaves alone is the same object in both
+  environments); what those ask the machine again (the Functions workers, Java, Node,
+  `git check-ignore`) is read once per doctor run (`shareReads`, `core/read-scope.ts`); `profileOnlyResults`
   keeps the ones whose outcome (ok and detail) differs from the selected environment's, named
   `(profile <name>)`, and their failures are warnings so the exit code stays the default
   environment's. With no services (`usesContainers`) the runtime notes and `checkSelectedRuntime`
@@ -117,6 +120,19 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   `usesContainers: false`, `containers: []`, and `composeFile` and `runtime` as before, the runtime
   probed only there. A port held by a process under the checkout is named after the live run's
   app on that port (`liveAppOnPort`), or warned about when no live run serves it.
+  Doctor lists each candidate runtime's containers once per run (`Reachable`, a map of the
+  runtimes whose listing answered, from `containerRuntimeCandidates` with the config's runtime and
+  binary): the listing is the probe, as in the sweep. Every check reads it: the port owners from
+  each reachable runtime's listing (the selected one's first, none when none answers), the orphan
+  sweep through an adapter that answers `containers()` from it, the prunable volumes from what the
+  sweep left plus the other runtimes' listings, and the core "Container runtime is running" check
+  (`allChecks`' `runtimeUp`). A runtime `checkSelectedRuntime` finds or starts (`--fix`) is listed
+  then and added. `runs.json` and its liveness are read once beside the listing
+  (`readRunsAndLiveness`, which the sweep and the Functions worker check share inside the run's
+  `shareReads`) for the port owners' live runs, the links, the run registry report and the
+  prunable volumes, less the runs the sweep retired. Against a running Docker doctor spawns one
+  `docker ps` and the prunable volumes' `docker volume ls` (it spawned five); against a stopped one
+  the failed listing and `ensureRunning`'s `docker version` and `docker context show`.
 - `preflight.ts` runs `config.preflight` (and integrations') after the fast checks, with the real
   terminal, filtered by each step's `apps`. A throw is a `CliError` with the step's name.
 - `dev-detach.ts` is `dev --detach`: the same argv without the flag, re-run with `detached: true`
@@ -127,7 +143,9 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   second `dev --detach` in the checkout starts while the first still writes its log, and a shared
   log rotated aside was renamed over by the third. A run's log and report are pruned once it is
   dead and they are a minute old, keeping the newest ended run's log. The parent waits on the run
-  registry entry whose `pid` is the child's until every app has settled; an empty `apps` list is the claim, not "done", unless the
+  registry entry whose `pid` is the child's until every app has settled, woken by `runs.json` or
+  its `detached-report-<pid>.json` being rewritten, the child's exit, the end of the report grace,
+  or the registry watcher's 2 s fallback (`watchRegistryFiles`); an empty `apps` list is the claim, not "done", unless the
   selection has no app to spawn. Whether it has one is the child's to say, in its report
   (`expectApps`): the parent never loads the config, which cost a second environment build on
   every `dev --detach`. A config error reaches the parent as the child's exit. A child that exits 0 had nothing to keep
@@ -230,7 +248,11 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   a retry is not a restart of it.
   The command first waits for the request file to be taken (`dev` reads it from before its first
   app spawns, so a pid means a reader if there is one); a request nobody takes is withdrawn and
-  the command exits 3. The answer waits out the app's `stopGraceMs`, since the old process
+  the command exits 3. These waits, and `send`'s for its reply, wake when the request file is
+  renamed away or the reply (or its `.queued` marker) lands (`watchRegistryFiles` on those paths),
+  with a 250 ms fallback read for a change the watcher missed, instead of polling every 4–50 ms.
+  A replies directory the wait had to make for its watcher is removed with it while still empty,
+  so a run that never answers leaves none behind. The answer waits out the app's `stopGraceMs`, since the old process
   stops before the new one spawns; a queued request waits until `--wait`'s deadline, which counts
   from the request (`queuedUntil`, `Infinity` without `--wait`), with a check every second that
   the run's entry is still live (`awaitRestartReply`'s `runAlive`), and the command says what it
@@ -238,13 +260,14 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   gives up or is interrupted: the app starts when the startup is done. `began` carries `reseed` (the seed
   command) for an app `reseedingApps` names, since the run reruns the seed once it is ready
   again. `--wait` then reads the app's row with `wait`'s `pollAppReadiness` (one reader, not a
-  second), through `rowAfterRequest`: only a pid newer than the one before the request, or a
+  second), woken by each rewrite of `runs.json` (`watchCheckoutRuns`, fallback
+  `RestartTimeouts.fallbackMs`), through `rowAfterRequest`: only a pid newer than the one before the request, or a
   pid-less row once it was seen `starting`, because the `restarting` mark and the new pid are
   queued registry patches that can land after the answer. A name with no row is a reactive
   task, which has no readiness, so `--wait` returns at once. With `reseed` it then waits for an
   entry `seed` that started after the request, ended, and follows this app's restart
   (`seedRerunVerdict`: `rerunAfter` names it, or it is the run's own seed). `--timeout` is `wait`'s (`validateTimeoutSeconds`, `waitDeadline`).
-  On every poll `RestartSteps` turns what it reads into steps, each once: the new pid, the row's
+  On every read `RestartSteps` turns what it reads into steps, each once: the new pid, the row's
   `milestones` (timed by their `at`, the run's clock when it saw the line, and keyed by it, since
   the row keeps only the last 20), `ready`, and the seed rerun's start and end (by its
   `startedAt` and `durationMs`). All go into `wait.steps`; the ones the verdict lines do not
@@ -253,7 +276,9 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   Each app's answer becomes one `RestartResultJson` (`restartApp`, with `queued`, `reseed` and
   `wait`), printed as lines or, with `--json`, collected into one `RestartJson`; `restartExit`
   maps it to the exit code (4 to 6 only for `--wait`).
-- `commands/wait.ts` with `--step=<regex>` polls the app's row (`findApp`, newest run first) and
+- `commands/wait.ts` reads the app's row (`findApp`, newest run first) each time `runs.json` is
+  rewritten (`watchCheckoutRuns`, with its 2 s fallback for a run killed without writing; `--hold`
+  too), and with `--step=<regex>`
   `stepVerdict` walks its `milestones` at or after `--since` (`parseStepSince`: a `30s`-style
   duration or a timestamp; default the wait's start), each once (keyed by `at` and text): the
   first match exits 0, a `failed` step before it 3, an app gone down 1, the deadline 2. `--hold`

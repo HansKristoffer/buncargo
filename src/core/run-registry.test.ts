@@ -344,7 +344,10 @@ describe("retiring entries", () => {
 		for (const sessionId of ["a", "b", "c"])
 			await publishRun(makeRun({ sessionId, services: [DB] }));
 		const read = await loadRuns();
-		await retireRuns(read.filter((run) => run.sessionId !== "b"));
+		const retired = await retireRuns(
+			read.filter((run) => run.sessionId !== "b"),
+		);
+		expect(retired.map((run) => run.sessionId)).toEqual(["a", "c"]);
 		expect(await sessions()).toEqual(["b"]);
 	});
 
@@ -355,7 +358,8 @@ describe("retiring entries", () => {
 		await releaseRun("s1");
 		const read = await loadRuns();
 		await publishRun(makeRun({ services: [DB] }));
-		await retireRuns(read);
+		// Doctor's report leaves out what the sweep retired: not this one.
+		expect(await retireRuns(read)).toEqual([]);
 		expect(await sessions()).toEqual(["s1"]);
 	});
 

@@ -111,7 +111,19 @@ limit comes from. Compose ignores those containers on `down`: they have no
 ## Firebase
 
 The Emulator Suite is a process, not containers, so it is an app rather than a stack, and it is not
-held between runs. What it depends on in `firebase-tools` (checked against 15.34):
+held between runs. `src/firebase/index.ts` is the `buncargo/firebase` entry: the options, the
+public exports and the `firebase()` hooks wiring the rest. Beside it: `emulators.ts` (pure: which
+emulators, their ports and env), `project.ts` (reading `firebase.json` and `.firebaserc`, and
+`functionsCodebases`, the one reader of the `functions` object-or-array), `functions-build.ts`
+(`functionsBuild` and its watch), `functions-env.ts` (the Functions `.env`: values, write, rewrite,
+restore), `milestones.ts`, `temp-dir.ts` (the per-checkout temp dir and hub locators),
+`path-shims.ts`, `watch-path.ts`, `reload-tracker.ts`, `jvm.ts`, `pubsub.ts` and `checks.ts`. One
+`firebase()` instance serves every checkout and profile that uses it, so its state is one
+`FirebaseCheckout` per checkout root (`checkout-state.ts`): what `config()` settled, and the
+current run's build `exec`, reload tracker, restart mark, link problem, warning flag and written
+`.env`. `afterServersStop` ends that run (`FirebaseCheckouts.endRun`, one root or all) and keeps the
+config and the tracker, which the app's milestones hold. What it depends on in `firebase-tools`
+(checked against 15.34):
 
 - Ports live only in the Firebase config (`configFile`, default `firebase.json`); there is no env
   override. `--config <file>` makes the file's directory the project directory, and
@@ -156,6 +168,10 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   own project id, so the id the apps' SDK config uses stays the project's. It is a short directory
   under the system's (`bcfb-<checkout hash>`), not under the checkout: the Functions emulator puts
   its Unix socket there, and a worktree's path pushes it past the 103-byte limit on macOS.
+  `beforeServers` makes it and writes its owner marker (`.buncargo-owner.json`, naming `firebase`
+  and the checkout), and the same into the `/tmp` folder holding the `project` link when that is
+  another, so `gc` removes it once the checkout is deleted
+  ([run registry and sweep](run-registry-and-sweep.md#checkout-temp-folders)).
 - When `javaHeap` is set (`"auto"` = `clamp(floor(totalmem / 2 GiB), 1, 8)` or an explicit size
   such as `"6g"`), `appEnv` writes a `java` shim into `bin/jvm/` under the suite's temp dir
   (`path-shims.ts`) and puts it on the app's `PATH`. It execs the first other `java` on `PATH`
@@ -200,37 +216,39 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   `functions/.env`, and declared via `secretScopes` so `secrets check` / `prefetch-secrets` include
   them) and explicit `values`, stripping Firebase reserved keys and credentials, and backing
   up/restoring any pre-existing `.env` on `hooks.afterServersStop`.
-- The Functions emulator lists the functions by loading them in a process of its own
-  (`serveAdmin`, through `firebase-functions`' `#!/usr/bin/env node`), whose environment it builds:
-  the functions' `.env` in 15.x (13.x passes not even that; a bundle that calls `dotenv` reads it
-  from its cwd), its own variables, and `HOME`, `PATH` and `NODE_ENV`. The workers inherit the
-  emulator's environment, the guard's variables included; discovery did not, so whatever the
-  functions did on import went out unguarded. Two things close it when the guard covers
-  `firebase`. `functionsEnv` writes the uppercase proxy variables (`ctx.egressEnv("firebase")`,
-  `functionsEgressEnv`) last into the `.env`, over the config's own: firebase-tools refuses a
-  `.env` with a lowercase key, so `grpc_proxy` cannot go there. And `appEnv` writes a `node` shim
-  into `bin/guard/` under the suite's temp dir (`path-shims.ts`) and puts it first on the app's
-  `PATH`, which discovery keeps: when `FUNCTIONS_CONTROL_API=true` (firebase-tools' mark on that
-  process, in 13.x and 15.x) it exports every guard variable, and it always execs the `node` that
-  was first on the app's `PATH` (`app.path`, which under `node: "project"` starts with the chosen
-  Node, else buncargo's own) without the shim directories, so `NODE_USE_ENV_PROXY` takes effect at
-  Node's start. firebase-tools runs the function workers on `process.execPath`
-  (`getNodeBinary` in `deploy/functions/runtimes/node`, 13.x to 15.x), so the CLI running on the
-  chosen Node is what puts the workers on it. The mark keeps the shim out of every other `node`: a task that borrows the app's
-  env with `egressGuard: false` gets the shim on its `PATH` too, and must stay unguarded. `appEnv`
-  runs on every spawn, so a respawn that finds the proxy moved rewrites both
-  (`WrittenFunctionsEnv.egressEnv`). On every load of the functions firebase-tools runs
-  `npm show firebase-functions` for the newest SDK, which the guard would block and log, so
-  `bin/guard/` also holds an `npm` shim that sets `npm_config_offline=true` for that command
-  alone, and only while `HTTPS_PROXY` is still the guard's (an opted-out task has it removed).
-  Not an `npm_config_offline` variable: an offline `npx` would fail with `ENOTCACHED` where the
-  guard names the host to allow, and the app's variables reach a task that opted out of the
-  guard. The guard's shims and the `java` one have directories of their own, each on `PATH` only
+- The Functions emulator lists the functions by loading them in a process of its own (`serveAdmin`,
+  through `firebase-functions`' `#!/usr/bin/env node`), whose environment it builds: the functions'
+  `.env` in 15.x (13.x passes not even that; a bundle that calls `dotenv` reads it from its cwd),
+  its own variables, and `HOME`, `PATH` and `NODE_ENV`. The workers inherit the emulator's
+  environment, the guard's variables included; discovery did not, so whatever the functions did on
+  import went out unguarded. Two things close it when the guard covers `firebase`. `functionsEnv`
+  writes the uppercase proxy variables (`ctx.egressEnv("firebase")`, `functionsEgressEnv`) last into
+  the `.env`, over the config's own: firebase-tools refuses a `.env` with a lowercase key, so
+  `grpc_proxy` cannot go there. And `appEnv` writes a `node` shim into `bin/guard/` under the
+  suite's temp dir (`path-shims.ts`) and puts it first on the app's `PATH`, which discovery keeps:
+  when `FUNCTIONS_CONTROL_API=true` (firebase-tools' mark on that process, in 13.x and 15.x) it
+  exports every guard variable, and it always execs the `node` that was first on the app's `PATH`
+  (`app.path`, which under `node: "project"` starts with the chosen Node, else buncargo's own)
+  without the shim directories, so `NODE_USE_ENV_PROXY` takes effect at Node's start. firebase-tools
+  runs the function workers on `process.execPath` (`getNodeBinary` in
+  `deploy/functions/runtimes/node`, 13.x to 15.x), so the CLI running on the chosen Node is what
+  puts the workers on it. The mark keeps the shim out of every other `node`: a task that borrows the
+  app's env with `egressGuard: false` gets the shim on its `PATH` too, and must stay unguarded.
+  `appEnv` runs on every spawn, so a respawn that finds the proxy moved rewrites both
+  (`WrittenFunctionsEnv.egressEnv`). That is why the shims are the one thing `appEnv` writes: no
+  hook runs on a respawn, and the proxy's port is the spawn's. A shim is rewritten only when its
+  content changed, so a read-only `buncargo env` after a run writes nothing. On every load of the
+  functions firebase-tools runs `npm show firebase-functions` for the newest SDK, which the guard
+  would block and log, so `bin/guard/` also holds an `npm` shim that sets `npm_config_offline=true`
+  for that command alone, and only while `HTTPS_PROXY` is still the guard's (an opted-out task has
+  it removed). Not an `npm_config_offline` variable: an offline `npx` would fail with `ENOTCACHED`
+  where the guard names the host to allow, and the app's variables reach a task that opted out of
+  the guard. The guard's shims and the `java` one have directories of their own, each on `PATH` only
   when it applies, and nothing removes a shim: `appEnv` also runs in another process of the same
   checkout (`buncargo run` of a task that borrows the app's env), whose settings may differ from
   those of the run still using the shims. A `.env` kept by `keepOnExit` is rewritten without them on
   `afterServersStop`: it outlives the proxy, and a deploy would upload it.
-- `functionsBuild` runs in `beforeServers` before the `.env` is written: a build that empties its
+- `functionsBuild` (`functions-build.ts`) runs in `beforeServers` before the `.env` is written: a build that empties its
   output folder (`nx build`) would take it. A failure throws with the build's last 20 lines.
   `watch` is armed in `onAppReady` with the emulator process's signal, so a restart re-arms it and
   a stop ends it, unless the run does not watch (`IntegrationAppReadyContext.watch`, false under
@@ -269,9 +287,18 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   block (another checkout's block that holds it is skipped), probed, cleared of a leftover
   holder on spawn, and waited for on stop. The row is a `describe` value, so it reaches `env`,
   `status` (`runDetailLines`), the run registry and `url`, which lists a labelled `host:port`
-  but never offers it to `open`. A start-time or `doctor` hint for piled-up default-mode workers
-  was left out: firebase-tools logs no per-worker line at the default verbosity, so it would mean
-  walking the app's process tree on a timer.
+  but never offers it to `open`.
+- Piled-up default-mode workers: firebase-tools logs no per-worker line at the default verbosity,
+  so the hint is a `doctor` check (`worker-check.ts`, `fast: false`, so `dev` never runs it and
+  nothing polls). It reads the registry doctor shares (`readRunsAndLiveness`) for a live run of
+  the checkout whose `firebase` row is owned (`ready`/`starting`) with `stopDescendants` and a
+  pid, then that suite's descendants (`readDescendantRows` in `core/process/process-table.ts`:
+  on Linux only that tree, from `/proc/<pid>/task/*/children`, each process's `cmdline` and
+  `VmRSS`; elsewhere one `ps -ww -eo pid=,ppid=,rss=,args=` per doctor run), and counts those whose
+  command line names `functionsEmulatorRuntime`. Above 5 it warns with the count and their RSS,
+  naming `inspectFunctions` and its trade-offs; with `inspectFunctions` on it reads nothing. The
+  registry, the process table and the path helpers are imported inside `check()`, so they stay
+  off `buncargo/firebase`'s config load.
 - The Functions emulator reloads the function list itself, through chokidar on
   `<project dir>/<functions.source>` with `/(^|[/\\])\../` among its `ignored` (13.x `connect()`,
   15.x `createIgnoredFilter`). chokidar 3 and 4 test that against the absolute path, so under any
@@ -279,23 +306,27 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   `config()`: `direct` when no folder on the way starts with a dot; `link` when only the project
   directory's path has one; `unfixable` when the source itself has one inside the project, or no
   place for the link is safe. For `link`, the command reads `--config "$BUNCARGO_FIREBASE_CONFIG"`
-  and `appEnv` sets it on every spawn to `<link>/firebase.buncargo.json`, making (or keeping) the
-  link `<emulator temp dir>/project` -> the project directory first; when `TMPDIR` or what it
-  resolves to has a hidden folder (macOS spells `/var/folders` as `/private/var/folders`), `/tmp`
-  instead. firebase-tools takes the project directory from the `--config` path without resolving
-  it (`detectProjectRoot`), and `Config.path()` refuses a source outside it, so the link stands in
-  for the project directory, not the source folder. Rules files, `.firebaserc` and the functions'
-  `.env` resolve through it; `--import`/`--export-on-exit` resolve against the cwd, which stays
-  the real workdir, as do the kernel's cwds of the CLI and its workers that port-owner and
-  leftover checks match. chokidar 3's FSEvents backend watches the real path and maps events back
-  onto the link's. A link that cannot be made falls back to the real config with a warning;
-  `unfixable` warns once, as the suite is first ready (it knows then whether the run watches),
-  and with `persist` on a successful watch rebuild restarts the app
-  (`IntegrationAppReadyContext.restart`; a respawn that fails is a `failed` step, never a
-  rejection that would end the run). `step` and `restart` are bound to the process that became
-  ready: one a restart replaced drops them, so a late "rebuilt" never lands on the new row. An emptying rebuild deletes the watched folder, after
-  which chokidar sees nothing more: `watch.command` should keep the output folder.
-- `firebaseMilestones` gives the app firebase-tools' own lines as `milestones` (13.x
+  and `appEnv` sets it on every spawn to `<link>/firebase.buncargo.json`. `beforeServers` makes (or
+  keeps) the link `<emulator temp dir>/project` -> the project directory, once per run; when
+  `TMPDIR` or what it resolves to has a hidden folder (macOS spells `/var/folders` as
+  `/private/var/folders`), `/tmp` instead. `appEnv` writes no link or marker: it also serves the
+  read-only `buncargo env --app=firebase` and `secrets ls`. A link someone deletes during a run is
+  not made again by `restart firebase` (no hook runs on a respawn); the suite then cannot read its
+  config until the next `buncargo dev`, an accepted edge case. firebase-tools takes the project
+  directory from the `--config` path without resolving it (`detectProjectRoot`), and `Config.path()`
+  refuses a source outside it, so the link stands in for the project directory, not the source
+  folder. Rules files, `.firebaserc` and the functions' `.env` resolve through it;
+  `--import`/`--export-on-exit` resolve against the cwd, which stays the real workdir, as do the
+  kernel's cwds of the CLI and its workers that port-owner and leftover checks match. chokidar 3's
+  FSEvents backend watches the real path and maps events back onto the link's. A link that cannot be
+  made falls back to the real config with a warning; `unfixable` warns once, as the suite is first
+  ready (it knows then whether the run watches), and with `persist` on a successful watch rebuild
+  restarts the app (`IntegrationAppReadyContext.restart`; a respawn that fails is a `failed` step,
+  never a rejection that would end the run). `step` and `restart` are bound to the process that
+  became ready: one a restart replaced drops them, so a late "rebuilt" never lands on the new row.
+  An emptying rebuild deletes the watched folder, after which chokidar sees nothing more:
+  `watch.command` should keep the output folder.
+- `firebaseMilestones` (`milestones.ts`) gives the app firebase-tools' own lines as `milestones` (13.x
   `emulator/controller.js` and `functionsEmulator.js`): `Starting emulators: …`, `Watching "…"
   for Cloud Functions` as `loading functions`, `Loaded functions definitions from source: a, b,
   c.` counted as `functions loaded: 3`, and its `Failed to load` and (15.x) `Failed to reload
@@ -352,13 +383,14 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   the app's `extraPorts`, as a start does one on the port itself. A suite forced out by
   `stopAgain` leaves its locator, and the next start printed "multiple instances of the emulator
   suite". firebase-tools 13 and 14 write it without a pid (15 adds one), so nothing can tell it
-  from a live hub's; the app's command starts with `rm -f -- <temp dir>/hub-<project>.json
-  <temp dir>/fire_emu_*.sock; exec firebase …` (not on Windows), since the temp dir is this
+  from a live hub's; the app's command starts with a `find <temp dir> -maxdepth 1` that deletes
+  `hub-<project>.json` and `fire_emu_*.sock` (quoted patterns: zsh aborts a line on a glob that
+  matches nothing), then `exec firebase …` (not on Windows), since the temp dir is this
   checkout's alone and the suite is about to start on its ports. That runs on every spawn, a
   `restart firebase` included, which `beforeServers` never sees, and never from `exec` or
   `secrets`, which build `appEnv` while a suite runs. The sockets are the function workers',
   which no suite removes (300 had piled up in Kanpla's). `beforeServers` still removes a
-  locator whose pid no longer runs.
+  locator of any project id whose pid no longer runs (`removeStaleHubLocators` in `temp-dir.ts`).
 - The data directory defaults to `.firebase-emulator-data` beside `firebase.json`, not under the
   per-checkout `.buncargo/`, which is disposable state; nothing in buncargo removes it. With
   `persist: false` there is none, so the added app sets `ephemeralData`: a restart of the suite

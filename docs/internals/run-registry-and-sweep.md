@@ -16,6 +16,15 @@ row's `milestones` are its current process's (`RunPatch.milestones` carries the 
 another pid is dropped; a new pid starts the list over; a describe keeps it with the pid), the
 last 20, each `{ text, at, failed? }`, from its output or an integration's `step` (a Firebase
 functions rebuild), for `restart --wait`, `wait --step` and the last-step line of `status`.
+Those waiters, and `dev --detach`, wait on the file through `core/run-registry-watch.ts`
+(`watchRegistryFiles`, `watchCheckoutRuns`): `fs.watch` on the state directory wakes them when a
+write renames over `runs.json`, so a milestone is read about a millisecond after it lands, where a
+500 ms poll took 250 ms on average and asked `ps` each time. A fallback tick every
+`REGISTRY_FALLBACK_MS` (2 s), counted from the last tick so steady writes cannot postpone it,
+notices a run killed without writing and filesystems `fs.watch` cannot see. `watchCheckoutRuns`
+keeps a `LivenessMemo` (`findRunsByRoot`'s optional argument): it asks liveness only on the first
+read, after a fallback tick, or for an entry whose `sessionId`, `pid`, `processIdentity` or
+lifecycle it has not seen, since a rewrite that only moved an app's status cannot have ended the run.
 `extraPorts` and `stopDescendants` are what `stop <app>` stops and
 waits for besides the app's port, without the config. `exit` says how a process exited that nothing
 asked to stop ("exit 1", "signal SIGKILL"; `status` prints `failed (…)` or, on a `stopped` row, `exited (…)`): a new pid drops it, a
@@ -181,7 +190,8 @@ no config load, no Docker unless a service is the target.
   and its stack then follows the ordinary rule. A recently used or undated running stack with only
   a claim is left alone. `buncargo gc` (`container-runtime/gc.ts`, `cli/commands/gc.ts`) composes
   `decideSweep`, `planVolumePrune` (`decideVolume`) and `staleDeletedClaims` into one command (with
-  `--dry-run`, `--yes`, `--idle`, `--json`) for server hygiene and cron jobs.
+  `--dry-run`, `--yes`, `--idle`, `--json`) for server hygiene and cron jobs. It also removes
+  deleted checkouts' temp folders (`core/checkout-temp-dirs.ts`, below).
 - Only a stack this `HOME`'s state names is a candidate (`isKnownStack`): a `runs.json` entry
   (any session, live or not) or an `offsets.json` claim with its project and root. Several users
   can share one daemon, and from another account a live run's stack has no entry and a checkout
@@ -203,12 +213,15 @@ no config load, no Docker unless a service is the target.
   counted it as finished. When a finished run's containers come down is `holdExpiry`, which
   `decideSweep` and `ls` both read.
 - `sweepOrphanedContainers` lists every runtime without probing first (a failed `containers()` is the
-  probe, and records which runtimes *answered*), reads liveness once for the whole registry,
+  probe, and records which runtimes *answered*), reads `runs.json` and its liveness once for the
+  whole registry (`readRunsAndLiveness`: inside doctor's `shareReads` that is doctor's own read),
   decides each stack under its project's lifecycle lock (`project-lock.ts`; a busy lock is
   skipped, not failed), then retires entries whose containers are gone. Only when the runtime that
   held them answered: an empty listing from a daemon that is down means "cannot tell".
 - It throws when the registry cannot be read, before touching anything: with no registry every
-  stack looks unowned. It returns what it listed, so `ls` and `doctor` do not list again.
+  stack looks unowned. It returns what it listed and what is left standing, and the runs it
+  retired (`retired`), so `ls` and `doctor` neither list nor read the registry again. Doctor hands
+  it an adapter whose `containers()` answers from doctor's own listing.
 - A stack condemned from the sweep's snapshot is decided again from a fresh registry read under its
   lock, because a new run publishes its claim before it takes the lock to reuse those containers.
 - `retireRuns` and `clearRunStacks` take the entries as the pass read them and drop only those
@@ -371,6 +384,44 @@ the containers from there; nothing here removes a container or a volume.
 - The events log records each stop with its reason (`kind: "run-stopped"`), because the entry is
   gone soon after: `recentRunStops` picks what `stop` and `ls` print, the last day's newest per
   checkout with no run started there since.
+
+## Checkout temp folders
+
+An integration may keep a folder per checkout outside it: Firebase's suite temp dir
+`bcfb-<hash>` (hub locator, worker sockets, shims, `gcloud` config, the `project` link) under the
+system's temp dir, or `/tmp`. Its name is only a hash of the root, and `gc` loads no config to ask
+the integration, so the folder says whose it is: the integration writes an owner marker,
+`.buncargo-owner.json` with `{ owner, roots, pidFiles? }`, into it when it makes it
+(`markCheckoutTempDir`, from Firebase's `beforeServers`, for its temp dir and the `/tmp` folder
+holding the link). It writes only when the marker is missing or does not list the root, so a start
+that marked it already pays one small read. `roots` holds two only if hashes collide. There is no
+central registry and no lock: removing the folder is forgetting it, and two colliding checkouts
+starting in the same instant may leave one root out (then only a listening socket keeps the
+folder; accepted, as the next start remakes it). A folder made outside `beforeServers` carries
+no marker: `buncargo env --app=firebase` with `javaHeap` or the egress guard on, in a checkout
+never started, writes the shims into a `bcfb-<hash>` that `gc` never sees (accepted: a few small
+files).
+
+`gc` (`finishGc`, on every path, so a machine with no runtime up still sheds them) scans one level
+of `tmpdir()`, `/tmp` and `/private/tmp`, each read once however many spellings name it
+(`findCheckoutTempDirs`; `BUNCARGO_TEMP_PARENTS` replaces the list, which the test preload points
+at an empty folder), for directories this user owns holding a marker that is a small regular file
+of this user's: anyone can write into `/tmp`, so a link, another user's folder, or a FIFO or
+device posing as a marker is never read. An unreadable `runs.json` leaves every folder and fails
+the run (exit 1, a `failed` entry). `decideTempDir` keeps a
+folder whose marker names no checkout, and removes one only when every root is confirmed deleted
+(`unknown` keeps it), no live run of those roots is on record, and only then `tempDirInUse` finds
+no live pid in a pid file the marker names and no top-level Unix socket that accepts a connection,
+all sockets asked at once (so a live checkout's sockets are never connected to; firebase-tools 13
+and 14 write no pid in the hub locator, so the worker sockets are the signal there). Runs and
+their liveness are read once, and only when some folder's checkouts are all deleted; a `gc` path
+that read them already hands them over. Folders are disposable like containers: no confirmation,
+`--dry-run` lists them. The removal is `rm -r` on the folder, which unlinks links rather than
+following them (the `project` link points at the checkout), and refuses a path too short to be a
+temp folder, one not directly in a scanned temp folder, one holding a root it served, the home or
+state directory, or anything not a directory or link this user owns. Folders made before markers
+existed carry none and stay. The sweep does not remove them: nothing in them is worth a watchdog
+pass, and `gc` is the command people run on servers.
 
 ## Volumes
 

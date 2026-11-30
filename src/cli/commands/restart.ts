@@ -1,4 +1,4 @@
-import { promiseTimeout, typedSwitch } from "hanzio";
+import { typedSwitch } from "hanzio";
 import { findMonorepoRoot } from "../../core/ports";
 import { DEFAULT_STOP_GRACE_MS } from "../../core/process/terminate";
 import {
@@ -7,6 +7,11 @@ import {
 	type RunEntry,
 	type RunSeedEntry,
 } from "../../core/run-registry";
+import {
+	type CheckoutRunsWatch,
+	REGISTRY_FALLBACK_MS,
+	watchCheckoutRuns,
+} from "../../core/run-registry-watch";
 import { defineCommand } from "../command-spec";
 import { runsThatCanStart } from "../dev-late-start";
 import { argumentsError } from "../errors";
@@ -45,14 +50,18 @@ export interface RestartTimeouts {
 	takenMs: number;
 	/** How long it then has to answer, on top of the app's stop grace. */
 	answerMs: number;
-	/** How often `--wait` reads the run registry. */
-	pollMs: number;
+	/**
+	 * How long `--wait` goes without reading the run registry when it has
+	 * not changed: it reads on each rewrite (`fs.watch`), and this notices a
+	 * run that died without writing.
+	 */
+	fallbackMs: number;
 }
 
 export const RESTART_TIMEOUTS: RestartTimeouts = {
 	takenMs: 5_000,
 	answerMs: 10_000,
-	pollMs: 500,
+	fallbackMs: REGISTRY_FALLBACK_MS,
 };
 
 /** The exit code of each outcome. */
@@ -137,7 +146,7 @@ export async function restartApps(
 				reseed: result.reseed,
 				requestedAt: asked.requestedAt,
 				deadline,
-				pollMs: timeouts.pollMs,
+				fallbackMs: timeouts.fallbackMs,
 				onStep: (seen) => step(formatStep(name, seen)),
 			});
 			if (wait) result = { ...result, wait };
@@ -418,9 +427,12 @@ async function restartApp(
  * The run's live entry now, or `undefined` once it has ended. A registry
  * that cannot be read just now says nothing new: the entry as last read.
  */
-async function readRun(run: RunEntry): Promise<RunEntry | undefined> {
-	return findRunsByRoot(run.root).then(
-		(runs) => runs.find((entry) => entry.sessionId === run.sessionId),
+async function readRun(
+	run: RunEntry,
+	runs?: CheckoutRunsWatch,
+): Promise<RunEntry | undefined> {
+	return (runs ? runs.read() : findRunsByRoot(run.root)).then(
+		(entries) => entries.find((entry) => entry.sessionId === run.sessionId),
 		() => run,
 	);
 }
@@ -477,11 +489,31 @@ async function waitForApp(
 		reseed: string | undefined;
 		requestedAt: string;
 		deadline: number;
-		pollMs: number;
+		fallbackMs: number;
 		onStep: (step: RestartStepJson) => void;
 	},
 ): Promise<WaitResult | undefined> {
-	const first = await readRun(run);
+	const runs = watchCheckoutRuns(run.root, { fallbackMs: options.fallbackMs });
+	try {
+		return await waitOnRegistry(run, name, runs, options);
+	} finally {
+		runs.close();
+	}
+}
+
+async function waitOnRegistry(
+	run: RunEntry,
+	name: string,
+	runs: CheckoutRunsWatch,
+	options: {
+		before: number | undefined;
+		reseed: string | undefined;
+		requestedAt: string;
+		deadline: number;
+		onStep: (step: RestartStepJson) => void;
+	},
+): Promise<WaitResult | undefined> {
+	const first = await readRun(run, runs);
 	const isTask = first && !first.apps.some((app) => app.name === name);
 	if (isTask) return undefined;
 
@@ -489,13 +521,12 @@ async function waitForApp(
 	let ended = false;
 	let last: RunAppEntry | undefined;
 	const seen = { before: options.before, comingUp: false };
-	const pause = (ms: number) => promiseTimeout(ms);
 	const finish = (wait: Omit<WaitResult, "steps">): WaitResult =>
 		steps.all.length > 0 ? { ...wait, steps: steps.all } : wait;
 
 	const verdict = await pollAppReadiness(
 		async () => {
-			const entry = await readRun(run);
+			const entry = await readRun(run, runs);
 			if (!entry) {
 				ended = true;
 				return { name, status: "stopped" };
@@ -513,8 +544,7 @@ async function waitForApp(
 		{
 			deadline: options.deadline,
 			interrupted: () => undefined,
-			pause,
-			pollMs: options.pollMs,
+			next: runs.next,
 		},
 	);
 
@@ -530,7 +560,7 @@ async function waitForApp(
 	if (app !== "ready" || !options.reseed) return finish({ app });
 
 	for (;;) {
-		const entry = await readRun(run);
+		const entry = await readRun(run, runs);
 		if (!entry) return finish({ app, seed: "run-ended" });
 
 		const seed = seedRerunVerdict(entry.seed, options.requestedAt, name);
@@ -538,7 +568,7 @@ async function waitForApp(
 		if (seed !== "pending") return finish({ app, seed });
 		if (Date.now() >= options.deadline)
 			return finish({ app, seed: "timed-out" });
-		await pause(options.pollMs);
+		await runs.next(options.deadline);
 	}
 }
 

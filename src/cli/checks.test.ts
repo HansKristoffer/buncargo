@@ -1,4 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { removeTempDir } from "../core/test-env.testing";
 import type { AnyDevEnvironment, CheckContext } from "../types";
 import {
 	checkFailureError,
@@ -373,6 +377,25 @@ describe('node: "project" in doctor', () => {
 		const [result] = await runChecks(proxy, { root: env.root, env });
 		expect(result).toMatchObject({ ok: false });
 		expect(result?.detail).toContain("Node 22.20.0 ignores NODE_USE_ENV_PROXY");
+	});
+
+	// Doctor's own pin reader took numeric pins only, so `lts/*` went unchecked.
+	it("checks an lts/* pin with the setting off", async () => {
+		const { allChecks } = await import("./core-checks");
+		const root = mkdtempSync(join(tmpdir(), "buncargo-lts-pin-"));
+		try {
+			writeFileSync(join(root, ".nvmrc"), "lts/*\n");
+			const env = {
+				root,
+				services: {},
+				apps: {},
+			} as unknown as AnyDevEnvironment;
+			expect(allChecks(env, undefined).map((check) => check.name)).toContain(
+				"Node lts/* (.nvmrc)",
+			);
+		} finally {
+			removeTempDir(root);
+		}
 	});
 
 	it("warns with the lookup's reason when no install matches", async () => {

@@ -27,10 +27,11 @@ import {
 } from "../core/loopback-env";
 import {
 	describeNodeInstall,
-	matchesNodeVersion,
-	parseNodeVersionOutput,
-	readPinnedNodeVersion,
+	detectNodeVersion,
+	parseNodeRequest,
+	readNodePin,
 	resolveProjectNode,
+	satisfiesNodeRequest,
 } from "../core/node-installs";
 import { detectPackageManager } from "../core/package-manager";
 import { allocatedExtraPorts } from "../core/port-allocation";
@@ -42,7 +43,6 @@ import {
 	infisicalLoginCommand,
 } from "../core/secrets/errors";
 import { describeSecretsError, fetchScopeSecrets } from "../core/secrets/index";
-import { lookupOnPath } from "../core/tool-binary";
 import {
 	prismaSchemaHash,
 	readGeneratedPrismaHash,
@@ -133,8 +133,6 @@ export function strayLoopbackUrls(
 	});
 }
 
-const NODE_VERSION_TIMEOUT_MS = 5_000;
-
 interface SecretsFailure {
 	/** `project/environment/path`. */
 	scope: string;
@@ -191,25 +189,6 @@ function independentAppDirs(env: AnyDevEnvironment): string[] {
 	return dirs;
 }
 
-/** Detect installed `node --version` on PATH, bounded so a broken shim never hangs. */
-function detectNodeVersion(): string | undefined {
-	const nodeBin = lookupOnPath("node", childProcessEnv());
-	if (!nodeBin) return undefined;
-	try {
-		const result = Bun.spawnSync([nodeBin, "--version"], {
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-			env: childProcessEnv(),
-			timeout: NODE_VERSION_TIMEOUT_MS,
-		});
-		if (result.exitCode !== 0) return undefined;
-		return parseNodeVersionOutput(result.stdout.toString());
-	} catch {
-		return undefined;
-	}
-}
-
 /**
  * `node: "project"`: the Node the checkout runs on, or why it runs on PATH's.
  * Not on `dev`'s fast path: the start says the same itself.
@@ -245,18 +224,13 @@ function projectNodeHint(root: string): string {
 
 function coreChecks(
 	env: AnyDevEnvironment,
-	options: { egressGuardEnabled?: boolean } = {},
+	options: CoreCheckOptions = {},
 ): SetupCheck[] {
 	const checks: SetupCheck[] = [];
 	const pinned = pinnedBunVersion(env.root);
-	const pinnedNode = readPinnedNodeVersion(env.root);
-	let detectedNode: string | null | undefined;
-	const getNodeVersion = (): string | undefined => {
-		if (detectedNode === undefined) {
-			detectedNode = detectNodeVersion() ?? null;
-		}
-		return detectedNode ?? undefined;
-	};
+	const nodePin = readNodePin(env.root);
+	const nodeRequest = nodePin && parseNodeRequest(nodePin.spec);
+	const pathNodeVersion = () => detectNodeVersion(childProcessEnv());
 
 	// A fresh worktree has none, and every app then fails on its first import
 	// (`tsgo: command not found`) after the containers were already started.
@@ -323,20 +297,20 @@ function coreChecks(
 	const projectNode = env.projectNode;
 	if (projectNode) {
 		checks.push(projectNodeCheck(projectNode));
-	} else if (pinnedNode) {
+	} else if (nodePin && nodeRequest) {
 		checks.push({
-			name: `Node ${pinnedNode.version} (${pinnedNode.source})`,
+			name: `Node ${nodePin.spec} (${nodePin.source})`,
 			severity: "warning",
 			fast: false,
-			check: ({ root }) => {
-				const actual = getNodeVersion();
+			check: async ({ root }) => {
+				const actual = await pathNodeVersion();
 				if (!actual) {
 					return {
 						ok: false,
-						detail: `node not found on PATH (expected ${pinnedNode.version})`,
+						detail: `node not found on PATH (expected ${nodePin.spec})`,
 					};
 				}
-				if (matchesNodeVersion(actual, pinnedNode.version)) return true;
+				if (satisfiesNodeRequest(actual, nodeRequest)) return true;
 				return {
 					ok: false,
 					detail: `running ${actual}${projectNodeHint(root)}`,
@@ -352,8 +326,8 @@ function coreChecks(
 			name: "Node supports NODE_USE_ENV_PROXY (egressGuard)",
 			severity: "warning",
 			fast: chosenNode !== undefined,
-			check: () => {
-				const actual = chosenNode ?? getNodeVersion();
+			check: async () => {
+				const actual = chosenNode ?? (await pathNodeVersion());
 				if (!actual) return true;
 				return (
 					supportsNodeEnvProxy(actual) || {
@@ -377,7 +351,8 @@ function coreChecks(
 		checks.push({
 			name: "Container runtime is running",
 			fast: false,
-			check: () => isRuntimeUp(containerRuntimeForEnv(env)),
+			check: () =>
+				options.runtimeUp?.() ?? isRuntimeUp(containerRuntimeForEnv(env)),
 			fix: () => containerRuntimeForEnv(env).ensureRunning(),
 			fixDescription: "start the container runtime",
 		});
@@ -572,11 +547,20 @@ function coreChecks(
 	return checks;
 }
 
+interface CoreCheckOptions {
+	egressGuardEnabled?: boolean;
+	/**
+	 * Whether the env's container runtime is up, when the caller already
+	 * asked it (`doctor` probes once per run): otherwise the check probes.
+	 */
+	runtimeUp?: () => boolean;
+}
+
 /** Core checks, then the config's `setupChecks` (its integrations' already appended there). */
 export function allChecks(
 	env: AnyDevEnvironment,
 	configured: readonly SetupCheck[] | undefined,
-	options: { egressGuardEnabled?: boolean } = {},
+	options: CoreCheckOptions = {},
 ): SetupCheck[] {
 	return [...coreChecks(env, options), ...(configured ?? [])];
 }

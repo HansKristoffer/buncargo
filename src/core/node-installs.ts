@@ -11,27 +11,18 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { typedSwitch } from "hanzio";
 import type { NodeInstall, NodeManager, NodePin, ProjectNode } from "../types";
+import { sharedRead } from "./read-scope";
+import { lookupOnPath } from "./tool-binary";
 import { compareVersions } from "./version";
 
 const NODE_PIN_FILES = [".nvmrc", ".node-version"] as const;
 const NUMERIC_NODE_PIN = /^v?(\d+(?:\.\d+){0,2})$/;
 
-/** Parse a pinned numeric Node version from `.nvmrc` / `.node-version` contents. */
-export function parsePinnedNodeVersion(content: string): string | undefined {
-	for (const rawLine of content.split(/\r?\n/)) {
-		const line = rawLine.trim();
-		if (!line || line.startsWith("#")) continue;
-		const match = NUMERIC_NODE_PIN.exec(line);
-		return match?.[1];
-	}
-	return undefined;
-}
-
 /**
  * The first meaningful line of `<dir>/.nvmrc`, else `<dir>/.node-version`, as
  * written (`v22`, `22.21`, `lts/*`), with the file it came from.
  */
-function readNodePin(dir: string): NodePin | undefined {
+export function readNodePin(dir: string): NodePin | undefined {
 	for (const file of NODE_PIN_FILES) {
 		const spec = readPinLine(join(dir, file));
 		if (spec) return { spec, source: file };
@@ -53,33 +44,57 @@ function readPinLine(path: string): string | undefined {
 	}
 }
 
-/**
- * Read a numeric Node version pin from `<dir>/.nvmrc`, else
- * `<dir>/.node-version`: a file with no numeric pin (`lts/*`) gives way to
- * the next.
- */
-export function readPinnedNodeVersion(
-	dir: string,
-): { version: string; source: string } | undefined {
-	for (const file of NODE_PIN_FILES) {
-		const spec = readPinLine(join(dir, file));
-		const version = spec && parsePinnedNodeVersion(spec);
-		if (version) return { version, source: file };
-	}
-	return undefined;
-}
-
 /** Extract `major.minor.patch` from `node --version` output (`v22.14.0`). */
 export function parseNodeVersionOutput(output: string): string | undefined {
 	const match = /v?(\d+\.\d+\.\d+)/.exec(output.trim());
 	return match?.[1];
 }
 
-/** Whether `actual` (`22.14.0`) satisfies a numeric pin (`22`, `22.14`, `22.14.0`). */
-export function matchesNodeVersion(actual: string, pinned: string): boolean {
-	const actualParts = actual.replace(/^v/, "").split(".");
-	const pinnedParts = pinned.replace(/^v/, "").split(".");
-	return pinnedParts.every((part, index) => actualParts[index] === part);
+/** Bounds `node --version`, so a broken shim never hangs a check. */
+const NODE_VERSION_TIMEOUT_MS = 5_000;
+
+/** Each `node` binary's version, asked once per process: it does not change under a run. */
+const nodeVersions = new Map<string, Promise<string | undefined>>();
+
+/**
+ * `node --version` of the `node` on `env`'s `PATH` (`22.14.0`): the Node an
+ * app, and the Firebase CLI, run on without `node: "project"`.
+ */
+export function detectNodeVersion(
+	env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+	const nodeBin = lookupOnPath("node", env);
+	if (!nodeBin) return Promise.resolve(undefined);
+
+	let version = nodeVersions.get(nodeBin);
+	if (!version) {
+		version = readNodeVersion(nodeBin, env);
+		nodeVersions.set(nodeBin, version);
+	}
+	return version;
+}
+
+async function readNodeVersion(
+	nodeBin: string,
+	env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+	try {
+		const proc = Bun.spawn([nodeBin, "--version"], {
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "ignore",
+			env,
+			signal: AbortSignal.timeout(NODE_VERSION_TIMEOUT_MS),
+			killSignal: "SIGKILL",
+		});
+		const [exitCode, stdout] = await Promise.all([
+			proc.exited,
+			new Response(proc.stdout).text(),
+		]);
+		return exitCode === 0 ? parseNodeVersionOutput(stdout) : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** What a pin file asks for, in a form an install can be matched against. */
@@ -211,9 +226,19 @@ export function listNodeInstalls(
 	env: NodeLookupEnv,
 	platform: NodeJS.Platform,
 ): { installs: NodeInstall[]; managers: NodeManager[] } {
+	const roots = managerRoots(env, platform);
+	// Doctor's checks each ask: one listing per run (the directories are the key).
+	const key = `node-installs:${roots.map((root) => root.dir).join("\0")}`;
+	return sharedRead(key, () => readNodeInstalls(roots));
+}
+
+function readNodeInstalls(roots: ReturnType<typeof managerRoots>): {
+	installs: NodeInstall[];
+	managers: NodeManager[];
+} {
 	const installs: NodeInstall[] = [];
 	const managers: NodeManager[] = [];
-	for (const { manager, dir, binOf } of managerRoots(env, platform)) {
+	for (const { manager, dir, binOf } of roots) {
 		let entries: string[];
 		try {
 			entries = readdirSync(dir);
