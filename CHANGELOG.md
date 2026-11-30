@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.5.1](https://github.com/HansKristoffer/buncargo/compare/v17.5.0...v17.5.1) (2026-11-30)
+
+
+### Tests
+
+* **doctor:** count doctor's docker calls in a home of its own ([#168](https://github.com/HansKristoffer/buncargo/issues/168)) ([7276735](https://github.com/HansKristoffer/buncargo/commit/727673541965192a770c2bcba0a4d8d1353e1003))
+
 ## [17.5.0](https://github.com/HansKristoffer/buncargo/compare/v17.4.0...v17.5.0) (2026-11-30)
 
 
