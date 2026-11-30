@@ -261,6 +261,36 @@ describe("markCheckoutTempDir and findCheckoutTempDirs", () => {
 		]);
 	});
 
+	it("skips a marker that is a link or too large to be one", () => {
+		const base = scratch();
+		const real = join(base, "bcfb-real0000");
+		mkdirSync(real);
+		markCheckoutTempDir({
+			path: real,
+			root: "/work/a",
+			owner: "firebase",
+			pidFiles: [],
+		});
+		const linked = join(base, "bcfb-link0001");
+		mkdirSync(linked);
+		symlinkSync(
+			join(real, ".buncargo-owner.json"),
+			join(linked, ".buncargo-owner.json"),
+		);
+		const large = join(base, "bcfb-large000");
+		mkdirSync(large);
+		writeFileSync(
+			join(large, ".buncargo-owner.json"),
+			JSON.stringify({
+				owner: "firebase",
+				roots: ["/work/a"],
+				padding: "x".repeat(70 * 1024),
+			}),
+		);
+
+		expect(findCheckoutTempDirs([base]).map((dir) => dir.path)).toEqual([real]);
+	});
+
 	it("never throws when the folder cannot take a marker", () => {
 		const base = scratch();
 		expect(() =>

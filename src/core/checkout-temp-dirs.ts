@@ -5,6 +5,7 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	type Stats,
 } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -57,17 +58,48 @@ export interface CheckoutTempDir extends OwnerMarker {
 	path: string;
 }
 
+/** Larger than any marker: a bigger file is not one. */
+const MAX_MARKER_BYTES = 64 * 1024;
+
+/**
+ * The folder's marker, when it is a small regular file this user owns:
+ * never through a link, and never a FIFO or device that would hang or
+ * flood the read (anyone can write into `/tmp`).
+ */
 function readMarker(dir: string): OwnerMarker | undefined {
-	return readJsonDocumentSync(join(dir, OWNER_MARKER), (value) =>
+	const path = join(dir, OWNER_MARKER);
+	const isMarkerFile = (stats: Stats) =>
+		stats.isFile() && stats.size <= MAX_MARKER_BYTES;
+	if (!isOwnedBy(path, isMarkerFile)) return undefined;
+	return readJsonDocumentSync(path, (value) =>
 		isOwnerMarker(value) ? value : undefined,
 	);
 }
 
+/** Whether `path` itself (not what a link names) passes `kind` and is this user's. */
+function isOwnedBy(path: string, kind: (stats: Stats) => boolean): boolean {
+	let stats: Stats;
+	try {
+		stats = lstatSync(path);
+	} catch {
+		return false;
+	}
+	const uid = process.getuid?.();
+	return kind(stats) && (uid === undefined || stats.uid === uid);
+}
+
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+	return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
 /**
  * Mark `path` as `root`'s, for `gc`. Reads first and writes only when the
- * marker is missing or does not list `root`, so a start that marked it
- * already costs one small read. Never throws: a run that cannot mark its
- * folder still works.
+ * marker is missing or does not list `root` and `pidFiles`, so a start that
+ * marked it already costs one small read. No lock: two checkouts whose
+ * hashes collide, starting in the same instant, may leave one root out,
+ * and then only a listening socket keeps the folder from `gc` (accepted:
+ * it costs a folder the next start remakes). Never throws: a run that
+ * cannot mark its folder still works.
  */
 export function markCheckoutTempDir(input: {
 	path: string;
@@ -77,9 +109,11 @@ export function markCheckoutTempDir(input: {
 }): void {
 	try {
 		const marker = readMarker(input.path);
-		if (marker?.owner === input.owner && marker.roots.includes(input.root)) {
-			return;
-		}
+		const current =
+			marker?.owner === input.owner &&
+			marker.roots.includes(input.root) &&
+			sameList(marker.pidFiles ?? [], input.pidFiles);
+		if (current) return;
 		const roots =
 			marker?.owner === input.owner
 				? [...marker.roots, input.root]
@@ -105,7 +139,8 @@ export function systemTempParents(): string[] {
 /**
  * Every marked folder directly inside `parents`, each parent read once
  * however many spellings name it (macOS `/tmp` is `/private/tmp`). A folder
- * that is a link, or whose marker is missing or unreadable, is not one.
+ * that is a link or another user's, or whose marker is missing, unreadable
+ * or not a small regular file of this user's, is not one.
  */
 export function findCheckoutTempDirs(
 	parents: readonly string[],
@@ -126,6 +161,8 @@ export function findCheckoutTempDirs(
 		for (const entry of entries) {
 			if (!entry.isDirectory()) continue;
 			const path = join(resolve(parent), entry.name);
+			// Another user's folder is never a candidate, whatever it says.
+			if (!isOwnedBy(path, (stats) => stats.isDirectory())) continue;
 			const marker = readMarker(path);
 			if (marker) dirs.push({ path, ...marker });
 		}
@@ -282,7 +319,7 @@ export function removeCheckoutTempDir(
 	for (const protectedPath of [...roots, homedir(), getStateDir()]) {
 		if (holds(protectedPath)) refuse(`it holds ${protectedPath}`);
 	}
-	let stats: ReturnType<typeof lstatSync>;
+	let stats: Stats;
 	try {
 		stats = lstatSync(resolved);
 	} catch {
@@ -334,12 +371,10 @@ export async function cleanCheckoutTempDirs(input: {
 		const facts = { dir, checkoutPresence: input.checkoutPresence };
 		// Cheapest first: runs are read only once a folder's checkouts are
 		// gone, and a live checkout's sockets are never connected to.
-		const byPresence = decideTempDir({
-			...facts,
-			liveRoot: () => false,
-			inUse: undefined,
-		});
-		if (byPresence.kind !== "remove") continue;
+		const allDeleted =
+			dir.roots.length > 0 &&
+			dir.roots.every((root) => input.checkoutPresence(root) === "deleted");
+		if (!allDeleted) continue;
 		live ??= input.liveRoot();
 		const liveRoot = await live;
 		const byRuns = decideTempDir({ ...facts, liveRoot, inUse: undefined });

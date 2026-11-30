@@ -392,12 +392,20 @@ the integration, so the folder says whose it is: the integration writes an owner
 (`markCheckoutTempDir`, from Firebase's `beforeServers`, for its temp dir and the `/tmp` folder
 holding the link). It writes only when the marker is missing or does not list the root, so a start
 that marked it already pays one small read. `roots` holds two only if hashes collide. There is no
-central registry and no lock: removing the folder is forgetting it.
+central registry and no lock: removing the folder is forgetting it, and two colliding checkouts
+starting in the same instant may leave one root out (then only a listening socket keeps the
+folder; accepted, as the next start remakes it). A folder made outside `beforeServers` carries
+no marker: `buncargo env --app=firebase` with `javaHeap` or the egress guard on, in a checkout
+never started, writes the shims into a `bcfb-<hash>` that `gc` never sees (accepted: a few small
+files).
 
 `gc` (`finishGc`, on every path, so a machine with no runtime up still sheds them) scans one level
 of `tmpdir()`, `/tmp` and `/private/tmp`, each read once however many spellings name it
 (`findCheckoutTempDirs`; `BUNCARGO_TEMP_PARENTS` replaces the list, which the test preload points
-at an empty folder), for directories holding a marker; a link is never one. `decideTempDir` keeps a
+at an empty folder), for directories this user owns holding a marker that is a small regular file
+of this user's: anyone can write into `/tmp`, so a link, another user's folder, or a FIFO or
+device posing as a marker is never read. An unreadable `runs.json` leaves every folder and fails
+the run (exit 1, a `failed` entry). `decideTempDir` keeps a
 folder whose marker names no checkout, and removes one only when every root is confirmed deleted
 (`unknown` keeps it), no live run of those roots is on record, and only then `tempDirInUse` finds
 no live pid in a pid file the marker names and no top-level Unix socket that accepts a connection,

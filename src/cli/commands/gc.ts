@@ -432,7 +432,7 @@ async function runLiveGc(
 		tempDirs: [],
 		failed,
 	};
-	return finishGc(request, document, { seen });
+	return finishGc(request, document, { seen: seen ?? { runs: freshRuns } });
 }
 
 async function removeProjectVolumes(
@@ -517,10 +517,10 @@ async function removeProjectVolumes(
 	}
 }
 
-/** The runs `gc` read and which of them are live, for a path that has them. */
+/** The runs `gc` read, and which of them are live when it asked. */
 interface RunsSeen {
 	runs: readonly RunEntry[];
-	alive: (run: RunEntry) => boolean;
+	alive?: (run: RunEntry) => boolean;
 }
 
 /**
@@ -569,8 +569,11 @@ async function finishGc(
 		}
 	} catch (error) {
 		// An unreadable `runs.json` cannot say which runs are live: every
-		// folder stays, as when it was read nowhere else.
+		// folder stays, and the run fails as an unreadable `offsets.json` does.
 		if (!(error instanceof StateFileUnreadableError)) throw error;
+		const message = `${error.message}. No temp folder was removed.`;
+		if (!request.json) log.error(message);
+		document.failed.push({ target: "temp folders", error: message });
 	}
 	const { noRuntime } = context;
 	if (noRuntime !== undefined && !request.json) {
