@@ -344,14 +344,14 @@ export async function clearLeftovers(
 		root: string;
 		projectName: string;
 		runtime: ContainerRuntimeAdapter | undefined;
-		skipContainers: boolean | undefined;
 	},
 ): Promise<number[]> {
 	if (ports.length === 0) return [];
-	const { runtime, skipContainers } = options;
+	const { runtime } = options;
+	// Only a process of this checkout is cleared: never ask the runtime.
 	const owners = await createPortOwnerSnapshotAsync({
 		runtime,
-		skipContainers,
+		skipContainers: true,
 		ports: [...ports],
 	});
 	const freed: number[] = [];
@@ -378,7 +378,7 @@ export async function clearLeftovers(
 		};
 		const released = await killPortOwnerFoundBy(sameHolder, port, {
 			runtime,
-			skipContainers,
+			skipContainers: true,
 			timeout: options.graceMs,
 		});
 		if (released) freed.push(port);
@@ -721,7 +721,6 @@ export async function startDevServers(
 				root,
 				projectName,
 				runtime: options.runtime,
-				skipContainers: options.skipContainers,
 			}),
 		onPhase: (name, life, previous, event) => {
 			if (life.phase === "ready" && previous.phase !== "ready") {

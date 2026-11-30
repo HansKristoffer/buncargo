@@ -1640,7 +1640,6 @@ describe("clearLeftovers", () => {
 				root,
 				projectName: "leftovers",
 				runtime: undefined,
-				skipContainers: true,
 			});
 
 			expect(freed).toEqual([ours]);

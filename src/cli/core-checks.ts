@@ -392,19 +392,25 @@ function coreChecks(
 			name: "Infisical secrets are readable",
 			fast: false,
 			check: async () => {
-				const failures: SecretsFailure[] = [];
-				for (const scope of scopes) {
-					try {
-						await fetchScopeSecrets(scope);
-					} catch (error) {
-						const path = scope.path === "/" ? "" : scope.path;
-						failures.push({
-							scope: `${scope.projectId}/${scope.environment}${path}`,
-							path: scope.path,
-							cause: describeSecretsError(error),
-						});
-					}
-				}
+				// All scopes at once: each is an `infisical export` of its own.
+				const outcomes = await Promise.all(
+					scopes.map(async (scope): Promise<SecretsFailure | undefined> => {
+						try {
+							await fetchScopeSecrets(scope);
+							return undefined;
+						} catch (error) {
+							const path = scope.path === "/" ? "" : scope.path;
+							return {
+								scope: `${scope.projectId}/${scope.environment}${path}`,
+								path: scope.path,
+								cause: describeSecretsError(error),
+							};
+						}
+					}),
+				);
+				const failures = outcomes.filter(
+					(outcome): outcome is SecretsFailure => outcome !== undefined,
+				);
 				return (
 					failures.length === 0 || {
 						ok: false,

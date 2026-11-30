@@ -20,6 +20,11 @@ export function createMilestoneScanner(milestones: readonly AppMilestone[]): {
 	push(chunk: string): ReachedMilestone[];
 } {
 	let partial = "";
+	// Without `g` and `y`, which keep `lastIndex` from one line to the next;
+	// compiled once per process rather than once per line.
+	const patterns = milestones.map(
+		(milestone) => new RegExp(milestone.pattern.source, flagsOf(milestone)),
+	);
 
 	return {
 		push(chunk) {
@@ -28,12 +33,8 @@ export function createMilestoneScanner(milestones: readonly AppMilestone[]): {
 
 			const reached: ReachedMilestone[] = [];
 			for (const line of lines) {
-				for (const milestone of milestones) {
-					// A fresh copy: a `g` or `y` pattern keeps `lastIndex` between lines.
-					const match = new RegExp(
-						milestone.pattern.source,
-						flagsOf(milestone),
-					).exec(line);
+				for (const [index, milestone] of milestones.entries()) {
+					const match = patterns[index]?.exec(line);
 					if (!match) continue;
 					const text =
 						typeof milestone.text === "string"
