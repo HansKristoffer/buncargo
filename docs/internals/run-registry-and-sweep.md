@@ -181,7 +181,8 @@ no config load, no Docker unless a service is the target.
   and its stack then follows the ordinary rule. A recently used or undated running stack with only
   a claim is left alone. `buncargo gc` (`container-runtime/gc.ts`, `cli/commands/gc.ts`) composes
   `decideSweep`, `planVolumePrune` (`decideVolume`) and `staleDeletedClaims` into one command (with
-  `--dry-run`, `--yes`, `--idle`, `--json`) for server hygiene and cron jobs.
+  `--dry-run`, `--yes`, `--idle`, `--json`) for server hygiene and cron jobs. It also removes
+  deleted checkouts' temp folders (`core/checkout-temp-dirs.ts`, below).
 - Only a stack this `HOME`'s state names is a candidate (`isKnownStack`): a `runs.json` entry
   (any session, live or not) or an `offsets.json` claim with its project and root. Several users
   can share one daemon, and from another account a live run's stack has no entry and a checkout
@@ -371,6 +372,28 @@ the containers from there; nothing here removes a container or a volume.
 - The events log records each stop with its reason (`kind: "run-stopped"`), because the entry is
   gone soon after: `recentRunStops` picks what `stop` and `ls` print, the last day's newest per
   checkout with no run started there since.
+
+## Checkout temp folders
+
+An integration may keep a folder per checkout outside it: Firebase's suite temp dir
+`bcfb-<hash>` (hub locator, worker sockets, shims, `gcloud` config, the `project` link) under the
+system's temp dir, or `/tmp`. Its name is only a hash of the root, and `gc` loads no config to ask
+the integration, so the integration records the folder when it makes it
+(`registerCheckoutTempDir`, from Firebase's `beforeServers` and wherever it makes the link) in
+`~/.buncargo/temp-dirs.json`: path, owner, the roots using it (two only if hashes collide) and
+optional pid-file patterns (`hub-*.json`). A start that already recorded it pays one small read.
+
+`gc` (`finishGc`, on every path, so a machine with no runtime up still sheds them) decides each
+folder with `decideTempDir`: it goes only when every recorded root is confirmed deleted
+(`unknown` keeps it), no live run of those roots is on record, and `tempDirInUse` finds no live
+pid in a recorded pid file and no top-level Unix socket that accepts a connection
+(firebase-tools 13 and 14 write no pid in the hub locator, so the worker sockets are the signal
+there). Folders are disposable like containers: no confirmation, `--dry-run` lists them. The
+removal is `rm -r` on the folder, which unlinks links rather than following them (the `project`
+link points at the checkout), and refuses a path too short to be a temp folder. A folder already
+gone is forgotten. Folders made before the record existed are unknown to it and stay. The sweep
+does not remove them: nothing in them is worth a watchdog pass, and `gc` is the command people
+run on servers.
 
 ## Volumes
 

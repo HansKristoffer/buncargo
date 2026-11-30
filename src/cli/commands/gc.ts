@@ -15,6 +15,7 @@ import {
 	withProjectLifecycleLock,
 } from "../../container-runtime";
 import { checkoutPresence } from "../../core/checkout-presence";
+import { cleanCheckoutTempDirs } from "../../core/checkout-temp-dirs";
 import { FileLockTimeoutError } from "../../core/file-lock";
 import { readProxyActivity } from "../../core/hosts/proxy-activity";
 import {
@@ -23,6 +24,7 @@ import {
 	offsetClaimRoot,
 	readAllOffsetClaims,
 } from "../../core/offset-claims";
+import { isProcessAlive } from "../../core/process/lifecycle";
 import { askConfirm, isInteractive } from "../../core/prompt";
 import { StateFileUnreadableError } from "../../core/registry-file";
 import { recordEvents, removalActor } from "../../core/removal-log";
@@ -43,7 +45,7 @@ export const gcCommand = defineCommand({
 	spec: {
 		name: "gc",
 		summary:
-			"Stop orphaned stacks, prune deleted checkouts' volumes and drop stale port claims",
+			"Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims",
 		flags: {
 			"dry-run": {
 				kind: "boolean",
@@ -157,11 +159,10 @@ async function runGc(request: GcRequest): Promise<number> {
 			volumes: [],
 			claims: [],
 			skippedVolumes: 0,
+			tempDirs: [],
 			failed: [],
 		};
-		if (request.json) log.line(JSON.stringify(empty, null, 2));
-		else log.info("No container runtime is running. Nothing to clean.");
-		return 0;
+		return finishGc(request, empty, "No container runtime is running.");
 	}
 
 	if (request.dryRun) return runDryGc(request, runtimes, claims);
@@ -183,11 +184,10 @@ async function runDryGc(
 			volumes: [],
 			claims: [],
 			skippedVolumes: 0,
+			tempDirs: [],
 			failed: [],
 		};
-		if (request.json) log.line(JSON.stringify(empty, null, 2));
-		else log.info("No container runtime answered. Nothing to clean.");
-		return 0;
+		return finishGc(request, empty, "No container runtime answered.");
 	}
 
 	const runs = await readAllRuns();
@@ -217,10 +217,10 @@ async function runDryGc(
 		volumes: plan.volumes.map((volume) => ({ ...volume, removed: false })),
 		claims: plan.claims,
 		skippedVolumes: 0,
+		tempDirs: [],
 		failed: [],
 	};
-	reportGc(document, request.json);
-	return 0;
+	return finishGc(request, document);
 }
 
 async function runLiveGc(
@@ -274,10 +274,10 @@ async function runLiveGc(
 			volumes: volumeResults,
 			claims: [],
 			skippedVolumes: 0,
+			tempDirs: [],
 			failed,
 		};
-		reportGc(document, request.json);
-		return failed.length > 0 ? 1 : 0;
+		return finishGc(request, document);
 	}
 
 	// `sweepOrphanedContainers` retires entries on the pass *after* their
@@ -417,10 +417,10 @@ async function runLiveGc(
 		volumes: volumeResults,
 		claims: prunedClaims,
 		skippedVolumes,
+		tempDirs: [],
 		failed,
 	};
-	reportGc(document, request.json);
-	return failed.length > 0 ? 1 : 0;
+	return finishGc(request, document);
 }
 
 async function removeProjectVolumes(
@@ -505,19 +505,72 @@ async function removeProjectVolumes(
 	}
 }
 
+/**
+ * Clean deleted checkouts' registered temp folders (`checkout-temp-dirs.ts`),
+ * then report. Here rather than in each path, because they need no container
+ * runtime: a machine with Docker stopped still sheds them.
+ */
+async function finishGc(
+	request: GcRequest,
+	document: GcJson,
+	noRuntime?: string,
+): Promise<number> {
+	const runs = await readAllRuns().catch(() => undefined);
+	if (runs) {
+		const alive = await runLivenessAsync(runs);
+		const liveRoots = new Set(
+			runs.filter((run) => alive(run)).map((run) => run.root),
+		);
+		const items = await cleanCheckoutTempDirs({
+			dryRun: request.dryRun,
+			checkoutPresence,
+			liveRoot: (root) => liveRoots.has(root),
+			probes: { isAlive: isProcessAlive },
+		});
+		for (const item of items) {
+			if (item.error !== undefined) {
+				document.failed.push({
+					target: `temp folder ${item.path}`,
+					error: item.error,
+				});
+			}
+			document.tempDirs.push({
+				path: item.path,
+				owner: item.owner,
+				root: item.root,
+				reason: item.reason,
+				removed: item.removed,
+			});
+		}
+	}
+	if (
+		noRuntime !== undefined &&
+		!request.json &&
+		document.tempDirs.length === 0 &&
+		document.failed.length === 0
+	) {
+		log.info(`${noRuntime} Nothing to clean.`);
+		return 0;
+	}
+	reportGc(document, request.json);
+	return document.failed.length > 0 ? 1 : 0;
+}
+
 function reportGc(document: GcJson, json: boolean): void {
 	if (json) {
 		log.line(JSON.stringify(document, null, 2));
 		return;
 	}
 
-	const { dryRun, stacks, volumes, claims, skippedVolumes, failed } = document;
+	const { dryRun, stacks, volumes, claims, skippedVolumes, tempDirs, failed } =
+		document;
 	const removedVolumes = volumes.filter((volume) => volume.removed);
 	const listedVolumes = dryRun ? volumes : removedVolumes;
 	const nothingToReport =
 		stacks.length === 0 &&
 		listedVolumes.length === 0 &&
 		claims.length === 0 &&
+		tempDirs.length === 0 &&
 		skippedVolumes === 0 &&
 		failed.length === 0;
 
@@ -553,6 +606,18 @@ function reportGc(document: GcJson, json: boolean): void {
 			log.line(
 				`  offset ${claim.offset}  ${claim.root} (${claim.projectName}: ${claim.reason})`,
 			);
+		}
+	}
+
+	const listedTempDirs = dryRun
+		? tempDirs
+		: tempDirs.filter((dir) => dir.removed);
+	if (listedTempDirs.length > 0) {
+		log.info(
+			`${volumeVerb} ${plural(listedTempDirs.length, "temp folder")} of deleted checkouts:`,
+		);
+		for (const dir of listedTempDirs) {
+			log.line(`  ${dir.path}  (${dir.owner}: ${dir.root})`);
 		}
 	}
 

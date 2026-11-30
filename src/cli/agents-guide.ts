@@ -541,7 +541,7 @@ const TOPICS: readonly Topic[] = [
   changed in each version and \`node_modules/buncargo/docs/migration.md\` what
   a project has to change for a major one.
 - Docker out of disk, or hanging: \`bunx buncargo gc --dry-run\` previews
-  orphaned stacks, deleted checkouts' volumes and stale port claims
+  orphaned stacks, deleted checkouts' volumes and temp folders and stale port claims
   (\`buncargo gc --yes\` cleans them in scripts/cron); \`bunx buncargo prune --dry-run\`
   lists the volumes of deleted checkouts on the machine (\`--older-than=7d\` for
   those deleted a week ago or longer), and \`bunx buncargo prune --project --dry-run\`

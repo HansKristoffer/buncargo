@@ -2226,12 +2226,12 @@ bunx buncargo prune --dry-run                  # List what would go
 bunx buncargo prune --older-than=7d --dry-run  # Only checkouts deleted a week ago or longer
 bunx buncargo prune                            # Review, then confirm
 bunx buncargo prune --yes                      # For scripts that have already decided
-bunx buncargo gc --dry-run                     # Preview orphaned stacks, deleted-checkout volumes and stale claims
+bunx buncargo gc --dry-run                     # Preview orphaned stacks, deleted-checkout volumes, temp folders and stale claims
 bunx buncargo gc --yes                         # Stop orphaned stacks, prune deleted-checkout volumes and drop stale claims (for cron)
 bunx buncargo gc --idle=1h --json              # Custom idle threshold for unowned stacks, machine-readable JSON output
 ```
 
-`--older-than` (on `prune`) counts from when buncargo first found the checkout gone (`m`, `h` or `d`). `buncargo gc` combines stopping orphaned stacks (deleted checkouts, expired holds, or unowned stacks idle past `--idle`, default `2h`), removing deleted checkouts' unused volumes (requiring confirmation or `--yes`), and dropping stale port claims in `offsets.json` whose checkouts no longer exist and have no remaining runs, containers or volumes (`--json` prints `GcJson`).
+`--older-than` (on `prune`) counts from when buncargo first found the checkout gone (`m`, `h` or `d`). `buncargo gc` combines stopping orphaned stacks (deleted checkouts, expired holds, or unowned stacks idle past `--idle`, default `2h`), removing deleted checkouts' unused volumes (requiring confirmation or `--yes`), dropping stale port claims in `offsets.json` whose checkouts no longer exist and have no remaining runs, containers or volumes, and removing temp folders an integration keeps outside the checkout (the Firebase suite's `bcfb-<hash>` under the system temp dir, with its sockets, shims and `project` link) once every checkout that used one is deleted, no live run is rooted there and none of its sockets or pid files is in use. Those are disposable like containers, so they go without confirmation; `--dry-run` lists them, links inside are removed rather than followed, and only folders recorded in `~/.buncargo/temp-dirs.json` when a suite starts are known (ones older releases made stay) (`--json` prints `GcJson`, with `tempDirs`).
 
 Volumes carry no buncargo labels on purpose: Compose compares a volume against the file and offers to *recreate* it when they differ, which hangs a non-interactive run and destroys the data. So prune cannot tell which checkout a volume came from, and says so rather than guessing. Volumes it cannot attribute to a project are counted and left alone.
 

@@ -156,6 +156,9 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   own project id, so the id the apps' SDK config uses stays the project's. It is a short directory
   under the system's (`bcfb-<checkout hash>`), not under the checkout: the Functions emulator puts
   its Unix socket there, and a worktree's path pushes it past the 103-byte limit on macOS.
+  `beforeServers` records it (and the `/tmp` folder holding the `project` link, when that is
+  another) as the checkout's in `~/.buncargo/temp-dirs.json`, so `gc` removes it once the checkout
+  is deleted ([run registry and sweep](run-registry-and-sweep.md#checkout-temp-folders)).
 - When `javaHeap` is set (`"auto"` = `clamp(floor(totalmem / 2 GiB), 1, 8)` or an explicit size
   such as `"6g"`), `appEnv` writes a `java` shim into `bin/jvm/` under the suite's temp dir
   (`path-shims.ts`) and puts it on the app's `PATH`. It execs the first other `java` on `PATH`

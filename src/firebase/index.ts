@@ -99,6 +99,7 @@ import {
 } from "./project";
 import { ensurePubsubTopics } from "./pubsub";
 import { FunctionsReloadTracker } from "./reload-tracker";
+import { registerFirebaseTempDir } from "./temp-dirs";
 import {
 	ensureProjectLink,
 	type FunctionsWatchPlan,
@@ -848,6 +849,7 @@ export function firebase(
 		if (plan?.kind !== "link") return undefined;
 		try {
 			ensureProjectLink(plan.link, plan.projectDir);
+			void registerFirebaseTempDir(dirname(plan.link), root);
 			linkProblemByRoot.delete(root);
 			return join(plan.link, FIREBASE_GENERATED_CONFIG_FILE);
 		} catch (error) {
@@ -1538,6 +1540,7 @@ export function firebase(
 				}
 				const dir = tmpDirOf(ctx.root);
 				mkdirSync(dir, { recursive: true });
+				await registerFirebaseTempDir(dir, ctx.root);
 				if (shouldIsolateCredentials(ctx.root)) {
 					mkdirSync(emulatorCloudSdkDir(dir), { recursive: true });
 				}
