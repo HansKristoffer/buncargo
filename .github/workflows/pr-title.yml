@@ -7,10 +7,8 @@ on:
     # synchronize: branch protection reads the check from the head commit.
     types: [opened, synchronize, reopened, edited]
 
-concurrency:
-  group: pr-title-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
+# No concurrency group: the check takes seconds, and cancelling a run could
+# leave the required check cancelled on the head commit.
 permissions: {}
 
 jobs:

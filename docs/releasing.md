@@ -1,6 +1,6 @@
 # Releasing Buncargo
 
-Release-please owns CLI and BuncargoBar versions and changelogs. Squash PRs with conventional titles: `fix:` for a patch, `feat:` for a minor, and `feat!:`/a breaking-change footer for a major. The `PR title` check (`.github/workflows/pr-title.yml`) enforces this; editing a title or body reruns only that check, not CI. Do not edit versions or changelogs manually.
+Release-please owns CLI and BuncargoBar versions and changelogs. Squash PRs with conventional titles: `fix:` for a patch, `feat:` for a minor, and `feat!:`/a breaking-change footer for a major. The `PR title` check (`.github/workflows/pr-title.yml`) enforces this; editing a title or body reruns only that check, not CI. GitHub reports a base-branch change as an edit too, so after retargeting a PR, push to it (or close and reopen it) to rerun CI. Do not edit versions or changelogs manually.
 
 The combined release PR tracks the root package (CLI plus relay) and `menubar/` separately. Root tags remain `v*`, bar tags `bar-v*`. Keep the root component's `package-name` empty: changing it breaks recognition of combined release metadata.
 

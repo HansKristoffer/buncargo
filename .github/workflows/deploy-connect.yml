@@ -22,11 +22,14 @@ jobs:
         with:
           bun-version: "1.4.4"
       - uses: actions/setup-go@v5
+        if: inputs.deploy
         with:
           go-version: "1.26.1"
           # build.sh pins xcaddy, Caddy and every plugin, so it is the whole
           # dependency manifest; a warm module and build cache turns the
-          # Caddy compile into a link.
+          # Caddy compile into a link. Only main-scoped caches (written by
+          # main's CI and deploys, never by a PR) reach this job, and it
+          # already runs the repository's own code before building.
           cache-dependency-path: server/deploy/build.sh
       - run: bun install --frozen-lockfile
       - name: Build and verify immutable relay artifact
