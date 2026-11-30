@@ -45,3 +45,20 @@ describe("agentsGuide", () => {
 		);
 	});
 });
+
+// An agent waiting on `restart --wait --json` reads the steps from the
+// document, and must know stdout stays one document while they print.
+it("names what `restart --wait` reports on the way and where it goes with --json", () => {
+	const start = agentsGuide("start").replace(/\s+/g, " ");
+	expect(start).toContain("prints each step as it sees it");
+	for (const step of [
+		"spawned",
+		"milestone",
+		"ready",
+		"seed-started",
+		"seed-ended",
+	])
+		expect(start).toContain(`\`${step}\``);
+	expect(start).toContain("the steps print to stderr as they happen");
+	expect(start).toContain("does not rerun Firebase's `functionsBuild`");
+});

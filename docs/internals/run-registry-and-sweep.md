@@ -11,7 +11,10 @@ reads live entries to inherit the active run's profile and live ports in `buncar
 and `env`, and `core/sibling-lookup.ts` (`lookupRunningApp` / `lookupRunningService`) reads them
 synchronously for ad-hoc cross-repo endpoint discovery (branch-first, then newest, overridable via
 `BUNCARGO_LINK_<PROJECT_PREFIX>`). An app row's `publicUrl` is a tunnel's or one the app printed
-(`captures`); `tunnelUrl` marks the tunnel's, and a run reusing that app inherits only it. Several sessions in one root coexist. Updates are serialized and
+(`captures`); `tunnelUrl` marks the tunnel's, and a run reusing that app inherits only it. An app
+row's `milestones` are its current process's (`RunPatch.milestones` carries the pid, and one for
+another pid is dropped; a new pid starts the list over; a describe keeps it with the pid), the
+last 20, for `restart --wait`. Several sessions in one root coexist. Updates are serialized and
 terminal states cannot regress to ready. Read-only consumers filter live entries without writing;
 writers prune. `stop --run` selects an exact session.
 

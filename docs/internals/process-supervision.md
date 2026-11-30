@@ -39,6 +39,13 @@ an incomplete `publicUrl` (`looksLikeCompleteUrl`: a dotted host with a TLD, not
 `trycloudflare.com`), and lets a URL ending the newest line wait for the row that may continue
 it. Piped bytes become lines only through `line-splitter.ts`: a streaming decoder (a character cut at a chunk
 boundary used to become U+FFFD) and a 64 KiB cap per line.
+`milestones.ts` is the simpler scanner beside it for `AppConfig.milestones`: one per process
+(`watchForMilestones` in `spawnOnce`), complete lines only, every match reported, including a line
+printed again, which `captures` would drop as unchanged. Each goes to `onMilestone` with the pid of
+the process that printed it: the supervisor's once it knows the process (an adopted detached
+server included), the spawned child's before, since output can arrive before `register`. The
+run's `appRowEvents` records it on the app's row (`RunPatch.milestones`), in stream mode and the
+TUI alike, since both spawn through here.
 `AppSupervision.retire` replaces a child for `restartOn` without its exit counting as a crash.
 
 ## One lifecycle per app

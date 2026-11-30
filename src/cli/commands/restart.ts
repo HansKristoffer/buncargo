@@ -10,7 +10,11 @@ import {
 import { defineCommand } from "../command-spec";
 import { runsThatCanStart } from "../dev-late-start";
 import { argumentsError } from "../errors";
-import type { RestartJson, RestartResultJson } from "../json-documents";
+import type {
+	RestartJson,
+	RestartResultJson,
+	RestartStepJson,
+} from "../json-documents";
 import * as log from "../log";
 import {
 	awaitRestartReply,
@@ -104,6 +108,10 @@ export async function restartApps(
 		(run) => !input.session || run.sessionId === input.session,
 	);
 	const say = input.json ? () => {} : log.info;
+	// Each step as `--wait` sees it; beside a JSON document, on stderr.
+	const step = input.json
+		? (line: string) => console.error(line)
+		: (line: string) => log.line(line);
 
 	const results: RestartResultJson[] = [];
 	let exitCode: number = RESTART_EXIT.ok;
@@ -130,6 +138,7 @@ export async function restartApps(
 				requestedAt: asked.requestedAt,
 				deadline,
 				pollMs: timeouts.pollMs,
+				onStep: (seen) => step(formatStep(name, seen)),
 			});
 			if (wait) result = { ...result, wait };
 		}
@@ -167,8 +176,12 @@ function printWait(
 	if (!wait) return;
 
 	const within = `within ${seconds}s (--timeout)`;
+	const at = (kind: RestartStepJson["step"]) => {
+		const seen = wait.steps?.find((entry) => entry.step === kind);
+		return seen ? ` (${formatElapsed(seen.elapsedMs)})` : "";
+	};
 	const appLine = typedSwitch(wait.app, {
-		ready: () => `${name} is ready.`,
+		ready: () => `${name} is ready${at("ready")}.`,
 		failed: () => `${name} failed instead of becoming ready.`,
 		stopped: () => `${name} stopped instead of becoming ready.`,
 		"run-ended": () => `The run ended before ${name} was ready.`,
@@ -183,8 +196,8 @@ function printWait(
 	if (!wait.seed) return;
 	const seed = result.reseed ?? "the seed";
 	const seedLine = typedSwitch(wait.seed, {
-		succeeded: () => `The seed rerun (${seed}) finished.`,
-		failed: () => `The seed rerun (${seed}) failed.`,
+		succeeded: () => `The seed rerun (${seed}) finished${at("seed-ended")}.`,
+		failed: () => `The seed rerun (${seed}) failed${at("seed-ended")}.`,
 		"run-ended": () =>
 			`The run ended before the seed rerun (${seed}) finished.`,
 		"timed-out": () => `The seed rerun (${seed}) had not finished ${within}.`,
@@ -194,6 +207,20 @@ function printWait(
 		log.error(seedLine);
 		log.hint("Its output: buncargo logs seed");
 	}
+}
+
+/** `+12.3s`: how long after the request. */
+export function formatElapsed(ms: number): string {
+	return `+${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+}
+
+/**
+ * One live step line. `ready` and `seed-ended` are not printed as they
+ * happen: the verdict lines say them, with their time.
+ */
+function formatStep(name: string, seen: RestartStepJson): string {
+	const what = seen.step === "milestone" ? `${name}: ${seen.text}` : seen.text;
+	return `   ${what} (${formatElapsed(seen.elapsedMs)})`;
 }
 
 /** What one request came to, and what `--wait` needs to follow it. */
@@ -436,7 +463,9 @@ export function rowAfterRequest(
  * `--wait`: the app's row, as `wait --app` reads it, until a process newer
  * than `before` is ready or down; then, when the run reruns the seed after
  * it (`reseed`), that seed's end. `undefined` for a reactive task, which
- * has no row and no readiness.
+ * has no row and no readiness. Each step it sees on the way (the new
+ * process, its `milestones`, the seed rerun starting) goes to `onStep` as
+ * it is seen; `ready` and `seed-ended` only into the result's `steps`.
  */
 async function waitForApp(
 	run: RunEntry,
@@ -447,16 +476,20 @@ async function waitForApp(
 		requestedAt: string;
 		deadline: number;
 		pollMs: number;
+		onStep: (step: RestartStepJson) => void;
 	},
 ): Promise<WaitResult | undefined> {
 	const first = await readRun(run);
 	const isTask = first && !first.apps.some((app) => app.name === name);
 	if (isTask) return undefined;
 
+	const steps = new RestartSteps(name, options);
 	let ended = false;
 	let last: RunAppEntry | undefined;
 	const seen = { before: options.before, comingUp: false };
 	const pause = (ms: number) => promiseTimeout(ms);
+	const finish = (wait: Omit<WaitResult, "steps">): WaitResult =>
+		steps.all.length > 0 ? { ...wait, steps: steps.all } : wait;
 
 	const verdict = await pollAppReadiness(
 		async () => {
@@ -469,7 +502,10 @@ async function waitForApp(
 				entry.apps.find((app) => app.name === name),
 				seen,
 			);
-			if (row) last = row;
+			if (row) {
+				last = row;
+				steps.sawRow(row);
+			}
 			return row;
 		},
 		{
@@ -488,16 +524,112 @@ async function waitForApp(
 				"timed-out": () => "timed-out" as const,
 				interrupted: () => "timed-out" as const,
 			});
-	if (app !== "ready" || !options.reseed) return { app };
+	if (app === "ready") steps.add("ready", `${name} is ready`, true);
+	if (app !== "ready" || !options.reseed) return finish({ app });
 
 	for (;;) {
 		const entry = await readRun(run);
-		if (!entry) return { app, seed: "run-ended" };
+		if (!entry) return finish({ app, seed: "run-ended" });
 
 		const seed = seedRerunVerdict(entry.seed, options.requestedAt, name);
-		if (seed !== "pending") return { app, seed };
-		if (Date.now() >= options.deadline) return { app, seed: "timed-out" };
+		steps.sawSeed(entry.seed, seed);
+		if (seed !== "pending") return finish({ app, seed });
+		if (Date.now() >= options.deadline)
+			return finish({ app, seed: "timed-out" });
 		await pause(options.pollMs);
+	}
+}
+
+/**
+ * The steps `--wait` has seen of one restart, each once: the new process,
+ * its milestones as the run recorded them (timed by their `at`), and the
+ * seed rerun's start and end (by its own `startedAt` and duration).
+ */
+class RestartSteps {
+	readonly all: RestartStepJson[] = [];
+	private readonly requestedMs: number;
+	private spawned = false;
+	private readonly milestones = new Set<string>();
+	private seedStarted = false;
+
+	constructor(
+		private readonly name: string,
+		private readonly options: {
+			requestedAt: string;
+			reseed: string | undefined;
+			onStep: (step: RestartStepJson) => void;
+		},
+	) {
+		this.requestedMs = Date.parse(options.requestedAt);
+	}
+
+	add(
+		step: RestartStepJson["step"],
+		text: string,
+		quiet = false,
+		atMs = Date.now(),
+	): void {
+		const seen = {
+			step,
+			text,
+			elapsedMs: Math.max(0, atMs - this.requestedMs),
+		};
+		this.all.push(seen);
+		if (!quiet) this.options.onStep(seen);
+	}
+
+	sawRow(row: RunAppEntry): void {
+		if (!this.spawned && row.pid !== undefined) {
+			this.spawned = true;
+			this.add("spawned", `${this.name} started (pid ${row.pid})`);
+		}
+		for (const milestone of row.milestones ?? []) {
+			const key = `${milestone.at}\n${milestone.text}`;
+			if (this.milestones.has(key)) continue;
+			this.milestones.add(key);
+			// Timed when the run saw the line, not when this poll saw the row.
+			const at = Date.parse(milestone.at);
+			this.add(
+				"milestone",
+				milestone.text,
+				false,
+				Number.isNaN(at) ? undefined : at,
+			);
+		}
+	}
+
+	sawSeed(
+		seed: RunSeedEntry | undefined,
+		verdict: ReturnType<typeof seedRerunVerdict>,
+	): void {
+		const reseed = this.options.reseed ?? "the seed";
+		const ours =
+			seed !== undefined &&
+			seed.startedAt >= this.options.requestedAt &&
+			(!seed.rerunAfter || seed.rerunAfter.includes(this.name));
+		if (!ours) return;
+
+		const startedMs = Date.parse(seed.startedAt);
+		if (!this.seedStarted) {
+			this.seedStarted = true;
+			this.add(
+				"seed-started",
+				`The seed rerun (${reseed}) started`,
+				false,
+				Number.isNaN(startedMs) ? undefined : startedMs,
+			);
+		}
+		if (verdict === "pending") return;
+		const endedMs =
+			seed.durationMs !== undefined && !Number.isNaN(startedMs)
+				? startedMs + seed.durationMs
+				: undefined;
+		this.add(
+			"seed-ended",
+			`The seed rerun (${reseed}) ${verdict}`,
+			true,
+			endedMs,
+		);
 	}
 }
 

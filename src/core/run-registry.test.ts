@@ -26,6 +26,7 @@ import {
 	holdExpiry,
 	LIVE,
 	loadRuns,
+	MAX_APP_MILESTONES,
 	markOwnersLost,
 	patchRun,
 	publishRun,
@@ -805,5 +806,56 @@ describe("the persisted boundary", () => {
 		await patchRun("exp-1", { exports: {} });
 		stored = (await loadRuns()).find((run) => run.sessionId === "exp-1");
 		expect(stored?.exports).toBeUndefined();
+	});
+});
+
+describe("patchRun milestones", () => {
+	const at = (second: number) =>
+		new Date(Date.UTC(2026, 10, 30, 12, 0, second)).toISOString();
+	const milestone = (pid: number, text: string, second = 0) => ({
+		app: "api",
+		pid,
+		text,
+		at: at(second),
+	});
+	const apiMilestones = async () =>
+		(await loadRuns())[0]?.apps[0]?.milestones?.map((entry) => entry.text);
+
+	it("appends a process's milestones to its row, and a new process starts over", async () => {
+		await publishRun(makeRun());
+		await patchRun("s1", { apps: [{ name: "api", pid: 4001 }] });
+		await patchRun("s1", { milestones: [milestone(4001, "compiled", 1)] });
+		await patchRun("s1", { milestones: [milestone(4001, "loaded 3", 2)] });
+		expect(await apiMilestones()).toEqual(["compiled", "loaded 3"]);
+		expect((await loadRuns())[0]?.apps[0]?.milestones?.[0]?.at).toBe(at(1));
+
+		await patchRun("s1", { restarting: ["api"] });
+		await patchRun("s1", { apps: [{ name: "api", pid: 4002 }] });
+		expect(await apiMilestones()).toBeUndefined();
+		// Printed late by the process the restart replaced: not the new one's.
+		await patchRun("s1", { milestones: [milestone(4001, "loaded 3", 3)] });
+		expect(await apiMilestones()).toBeUndefined();
+		await patchRun("s1", { milestones: [milestone(4002, "compiled", 4)] });
+		expect(await apiMilestones()).toEqual(["compiled"]);
+	});
+
+	it("keeps a process's milestones when the run describes itself again", async () => {
+		await publishRun(makeRun());
+		await patchRun("s1", { apps: [{ name: "api", pid: 4001 }] });
+		await patchRun("s1", { milestones: [milestone(4001, "compiled", 1)] });
+		await describeRun(makeRun());
+		expect(await apiMilestones()).toEqual(["compiled"]);
+	});
+
+	it("keeps the newest milestones of a process that reports many", async () => {
+		await publishRun(makeRun());
+		await patchRun("s1", { apps: [{ name: "api", pid: 4001 }] });
+		const many = Array.from({ length: MAX_APP_MILESTONES + 5 }, (_, index) =>
+			milestone(4001, `reload ${index}`, index % 60),
+		);
+		await patchRun("s1", { milestones: many });
+		const kept = await apiMilestones();
+		expect(kept).toHaveLength(MAX_APP_MILESTONES);
+		expect(kept?.at(-1)).toBe(`reload ${MAX_APP_MILESTONES + 4}`);
 	});
 });

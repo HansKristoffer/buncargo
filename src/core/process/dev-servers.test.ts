@@ -1538,3 +1538,69 @@ describe("startDevServers apps started after startup", () => {
 		}
 	}, 15000);
 });
+
+// `restart --wait` read nothing between "restarted" and "ready": the steps
+// an app's output shows now reach the registry under the pid that printed
+// them, in stream mode and the TUI, and again on each restart.
+describe("startDevServers milestones", () => {
+	for (const terminals of ["pipe", "pty"] as const) {
+		it(`reports each process's milestones with its pid (${terminals})`, async () => {
+			const root = await mkdtemp(join(tmpdir(), "buncargo-milestones-"));
+			const output = new RunOutput({ terminals });
+			output.screenSize = () => ({ cols: 80, rows: 10 });
+			const reached: { pid: number; text: string }[] = [];
+			const waiters: { count: number; resolve: () => void }[] = [];
+			const onMilestone = (_name: string, pid: number, text: string) => {
+				reached.push({ pid, text });
+				for (const waiter of waiters)
+					if (reached.length >= waiter.count) waiter.resolve();
+			};
+			const reachedCount = (count: number) => {
+				const waiter = Promise.withResolvers<void>();
+				if (reached.length >= count) waiter.resolve();
+				waiters.push({ count, resolve: waiter.resolve });
+				return waiter.promise;
+			};
+			// The line split across writes, colored, and a line that is no step.
+			const script = `process.stdout.write("noise\\nLoaded 3 fun"); setTimeout(() => console.log("ctions: \\u001b[32ma, b, c\\u001b[0m"), 20); setInterval(() => {}, 60000);`;
+			let pids: Record<string, number> = {};
+			try {
+				pids = await startDevServers(
+					resolveApps({
+						emulator: {
+							kind: "worker",
+							devCommand: `bun -e ${JSON.stringify(script)}`,
+							milestones: [
+								{
+									pattern: /Loaded \d+ functions: (.*)$/,
+									text: (match) =>
+										`functions loaded: ${match[1]?.split(",").length}`,
+								},
+							],
+						},
+					}),
+					root,
+					{},
+					{},
+					{ verbose: false, waitForExit: false, output, onMilestone },
+				);
+				await reachedCount(1);
+				const firstPid = pids.emulator as number;
+				expect(reached).toEqual([
+					{ pid: firstPid, text: "functions loaded: 3" },
+				]);
+
+				await output.controls?.restart("emulator");
+				await reachedCount(2);
+				const second = reached[1];
+				expect(second?.text).toBe("functions loaded: 3");
+				// The replacement's, not the process it replaced.
+				expect(second?.pid).not.toBe(firstPid);
+				expect(second?.pid).toBe(pids.emulator as number);
+			} finally {
+				await stopDevServers(pids);
+				await rm(root, { recursive: true, force: true });
+			}
+		}, 20_000);
+	}
+});

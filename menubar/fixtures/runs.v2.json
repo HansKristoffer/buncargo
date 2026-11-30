@@ -59,6 +59,12 @@
               "bundleId": "com.lullu.app"
             }
           },
+          "milestones": [
+            {
+              "text": "functions loaded: 122",
+              "at": "2026-11-30T12:00:02.500Z"
+            }
+          ],
           "status": "starting"
         },
         {

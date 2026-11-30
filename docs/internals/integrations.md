@@ -199,7 +199,16 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   a stop ends it, unless the run does not watch (`IntegrationAppReadyContext.watch`, false under
   `dev --no-watch`). The functions' source folder is always ignored: the build and the `.env`
   write into it, and watched they would start the next build. Builds run one at a time through the `beforeServers` context's `exec`, a change
-  during one queues one more, and each is followed by `rewriteFunctionsEnv`.
+  during one queues one more, and each is followed by `rewriteFunctionsEnv`. A restart of the
+  `firebase` app replaces only its process (the supervisor's spawner): `beforeServers` does not
+  run again, so neither does the build, and the emulator loads the bundle the watch kept current.
+  An edit between the old process's exit and the new one's readiness falls in no watcher's life
+  and waits for the next change.
+- `FIREBASE_MILESTONES` gives the app firebase-tools' own lines as `milestones` (13.x
+  `emulator/controller.js` and `functionsEmulator.js`): `Starting emulators: …`, `Loaded functions
+  definitions from source: a, b, c.` counted as `functions loaded: 3`, and its `Failed to load`
+  line. That is how the integration tells `restart --wait` what the boot is doing without a hook
+  of its own: core records them per process and knows nothing of Firebase.
 - `doctor` warns when the Node on `PATH` is not the major `functions.runtime` (or the functions'
   `engines.node`) asks for: the CLI runs them on its own Node (`process.execPath`) and only warns
   in its output.
