@@ -671,7 +671,12 @@ export class AppSupervision {
 				this.options.clearLeftovers?.(name, ports) ?? [],
 				terminateOwnedProcess(child, LEFTOVER_GRACE_MS),
 			]);
-			if (freed.length > 0) {
+			// SIGTERM or SIGINT was a stop someone asked for (`buncargo stop
+			// firebase`, which stops the same descendants itself): clearing up
+			// after it is that stop finishing, not news. A crash or a SIGKILL is.
+			const asked =
+				child.signalCode === "SIGTERM" || child.signalCode === "SIGINT";
+			if (freed.length > 0 && !asked) {
 				this.options.onNotice?.(
 					name,
 					`App "${name}" exited ${how}; stopped what it left on port${freed.length === 1 ? "" : "s"} ${freed.join(", ")}`,
