@@ -925,7 +925,7 @@ exports[`buncargo CLI output gc --help 1`] = `
 
 Usage: buncargo gc [options]
 
-Stop orphaned stacks, prune deleted checkouts' volumes and drop stale port claims
+Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
 
 Options:
   --dry-run          List what would be stopped or removed and stop
@@ -1108,7 +1108,7 @@ COMMANDS:
   sql [<service>] [options] [-- <args>]     Open the database's own client in this checkout's container
   status [options]                          Show this project's containers, ports, and tunnels
   prune [options]                           Remove volumes whose project is gone (destroys their data)
-  gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and drop stale port claims
+  gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
   doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)
   bar <command>                             The BuncargoBar menu bar app (install | update | status | open | uninstall | reset)
@@ -1186,7 +1186,7 @@ COMMANDS:
   sql [<service>] [options] [-- <args>]     Open the database's own client in this checkout's container
   status [options]                          Show this project's containers, ports, and tunnels
   prune [options]                           Remove volumes whose project is gone (destroys their data)
-  gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and drop stale port claims
+  gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
   doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)
   bar <command>                             The BuncargoBar menu bar app (install | update | status | open | uninstall | reset)
@@ -1264,7 +1264,7 @@ COMMANDS:
   sql [<service>] [options] [-- <args>]     Open the database's own client in this checkout's container
   status [options]                          Show this project's containers, ports, and tunnels
   prune [options]                           Remove volumes whose project is gone (destroys their data)
-  gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and drop stale port claims
+  gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
   doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)
   bar <command>                             The BuncargoBar menu bar app (install | update | status | open | uninstall | reset)
@@ -1342,7 +1342,7 @@ COMMANDS:
   sql [<service>] [options] [-- <args>]     Open the database's own client in this checkout's container
   status [options]                          Show this project's containers, ports, and tunnels
   prune [options]                           Remove volumes whose project is gone (destroys their data)
-  gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and drop stale port claims
+  gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
   doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)
   bar <command>                             The BuncargoBar menu bar app (install | update | status | open | uninstall | reset)
@@ -1561,7 +1561,7 @@ COMMANDS:
   sql [<service>] [options] [-- <args>]     Open the database's own client in this checkout's container
   status [options]                          Show this project's containers, ports, and tunnels
   prune [options]                           Remove volumes whose project is gone (destroys their data)
-  gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and drop stale port claims
+  gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
   doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)
   bar <command>                             The BuncargoBar menu bar app (install | update | status | open | uninstall | reset)

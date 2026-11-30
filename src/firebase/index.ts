@@ -82,6 +82,7 @@ import { ensurePubsubTopics } from "./pubsub";
 import {
 	emulatorTmpDir,
 	projectLinkDirs,
+	registerFirebaseTempDir,
 	removeStaleHubLocators,
 } from "./temp-dir";
 import {
@@ -89,6 +90,7 @@ import {
 	planFunctionsWatch,
 	realpathOfExisting,
 } from "./watch-path";
+import { functionsWorkersCheck } from "./worker-check";
 
 /**
  * `buncargo/firebase`: the Firebase Emulator Suite, one per checkout.
@@ -451,6 +453,7 @@ export function firebase(
 		const checkout = checkouts.of(root);
 		try {
 			ensureProjectLink(plan.link, plan.projectDir);
+			void registerFirebaseTempDir(dirname(plan.link), root);
 			checkout.linkProblem = undefined;
 			return join(plan.link, FIREBASE_GENERATED_CONFIG_FILE);
 		} catch (error) {
@@ -952,6 +955,7 @@ export function firebase(
 				}
 				const dir = tmpDirOf(ctx.root);
 				mkdirSync(dir, { recursive: true });
+				await registerFirebaseTempDir(dir, ctx.root);
 				if (shouldIsolateCredentials(ctx.root)) {
 					mkdirSync(emulatorCloudSdkDir(dir), { recursive: true });
 				}
@@ -1046,21 +1050,30 @@ export function firebase(
 		},
 
 		get setupChecks() {
-			return firebaseChecks({
-				project: projectOf,
-				workdir: workdirOf,
-				emulators: (root) =>
-					checkouts.get(root)?.config?.selected ??
-					selectEmulators(projectOf(root).raw, options.emulators),
-				dataDir: () =>
-					dataDir && normalize(join(workdirOption ?? ".", dataDir)),
-				...(options.functionsEnv
-					? { functionsEnvPath: (root: string) => functionsEnvRelPath(root) }
-					: {}),
-				configFile,
-				root: checkouts.lastRoot,
+			const workers = functionsWorkersCheck({
 				appName: FIREBASE_APP,
+				inspecting: () =>
+					options.inspectFunctions !== undefined &&
+					options.inspectFunctions !== false,
 			});
+			return [
+				...firebaseChecks({
+					project: projectOf,
+					workdir: workdirOf,
+					emulators: (root) =>
+						checkouts.get(root)?.config?.selected ??
+						selectEmulators(projectOf(root).raw, options.emulators),
+					dataDir: () =>
+						dataDir && normalize(join(workdirOption ?? ".", dataDir)),
+					...(options.functionsEnv
+						? { functionsEnvPath: (root: string) => functionsEnvRelPath(root) }
+						: {}),
+					configFile,
+					root: checkouts.lastRoot,
+					appName: FIREBASE_APP,
+				}),
+				workers,
+			];
 		},
 
 		describe: (ctx) => {
