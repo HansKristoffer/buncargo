@@ -85,3 +85,29 @@ export function readFirebaseProject(
 		};
 	}
 }
+
+/**
+ * The codebases `functions` lists, as records: a lone object is one codebase,
+ * an array one per entry, and an entry that is not an object reads as `{}`.
+ * `[{}]` when the config has no `functions`.
+ */
+export function functionsCodebases(
+	raw: Readonly<Record<string, unknown>>,
+): Record<string, unknown>[] {
+	const entries = Array.isArray(raw.functions)
+		? raw.functions
+		: [raw.functions];
+	return entries.map(record);
+}
+
+/** Every codebase's `functions.source`, in order; `["functions"]` when none names one. */
+export function functionsSourceDirs(
+	raw: Readonly<Record<string, unknown>>,
+): string[] {
+	const sources = functionsCodebases(raw).flatMap((codebase) =>
+		typeof codebase.source === "string" && codebase.source.trim()
+			? [codebase.source.trim()]
+			: [],
+	);
+	return sources.length > 0 ? sources : ["functions"];
+}

@@ -7,6 +7,7 @@
 
 import { isRecord, recordFromKeys } from "hanzio";
 import { isLoopbackBind } from "../core/ports";
+import { functionsCodebases } from "./project";
 
 /** Emulators `emulators:start --only` can name. */
 export type FirebaseEmulator =
@@ -284,10 +285,8 @@ export function inspectorAddress(raw: Json, port: number): string {
  * multiple codebases").
  */
 export function nodeCodebaseCount(raw: Json): number {
-	const functions = raw.functions;
-	const entries = Array.isArray(functions) ? functions : [functions ?? {}];
-	return entries.filter((entry) => {
-		const runtime = record(entry).runtime;
+	return functionsCodebases(raw).filter((codebase) => {
+		const runtime = codebase.runtime;
 		return typeof runtime !== "string" || runtime.startsWith("node");
 	}).length;
 }
