@@ -128,7 +128,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.1"
-          cache: false
+          # build.sh pins xcaddy, Caddy and every plugin, so it is the whole
+          # dependency manifest; a warm module and build cache turns the
+          # Caddy compile into a link.
+          cache-dependency-path: server/deploy/build.sh
       - name: Build the production relay artifact
         run: |
           bash server/deploy/build.sh candidate-server
