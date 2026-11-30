@@ -82,6 +82,7 @@ it("reports named hosts once a live run registered them, with their URLs", async
 		"root",
 		"portOffset",
 		"portOffsetProvenance",
+		"usesContainers",
 		"composeFile",
 		"runtime",
 		"checkSlots",
@@ -519,9 +520,12 @@ it("leaves the container runtime out when the config has no services", async () 
 		for (const name of CI_ENV_VARS) delete env[name];
 
 		const json = JSON.parse(await spawnStatusJson(env)) as StatusJson;
-		expect(json.composeFile).toBeNull();
-		expect(json.runtime).toBeNull();
+		// The shape scripts read stays: only `usesContainers` says it is unused.
+		expect(json.usesContainers).toBe(false);
+		expect(json.composeFile).toEndWith(".yml");
+		expect(json.runtime.name).toBe("docker");
 		expect(json.containers).toEqual([]);
+		const callsAfterJson = docker.calls().length;
 
 		const plain = Bun.spawn([process.execPath, cli, "status"], {
 			cwd: dir,
@@ -537,7 +541,8 @@ it("leaves the container runtime out when the config has no services", async () 
 		expect(stdout).not.toContain("composeFile:");
 		expect(stdout).not.toContain("runtime:");
 		expect(stdout).not.toContain("containers:");
-		expect(docker.calls()).toEqual([]);
+		// The printed status never reaches the runtime.
+		expect(docker.calls().length).toBe(callsAfterJson);
 	} finally {
 		docker.remove();
 	}

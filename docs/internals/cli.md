@@ -112,8 +112,10 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   keeps the ones whose outcome (ok and detail) differs from the selected environment's, named
   `(profile <name>)`, and their failures are warnings so the exit code stays the default
   environment's. With no services (`usesContainers`) the runtime notes and `checkSelectedRuntime`
-  are skipped, and `status` neither lists containers nor reports `composeFile` and `runtime`
-  (`null` in `--json`). A port held by a process under the checkout is named after the live run's
+  are skipped, and the printed `status` neither lists containers nor prints `composeFile` and
+  `runtime`, nor asks the runtime. `--json` keeps its shape (a key may be added, never dropped):
+  `usesContainers: false`, `containers: []`, and `composeFile` and `runtime` as before, the runtime
+  probed only there. A port held by a process under the checkout is named after the live run's
   app on that port (`liveAppOnPort`), or warned about when no live run serves it.
 - `preflight.ts` runs `config.preflight` (and integrations') after the fast checks, with the real
   terminal, filtered by each step's `apps`. A throw is a `CliError` with the step's name.

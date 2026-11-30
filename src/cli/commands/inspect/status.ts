@@ -64,7 +64,7 @@ export const statusCommand = defineCommand({
 	exits: BASE_EXITS,
 	json: "StatusJson (--json)",
 	run: async ({ values }) => {
-		const status = await readStatus();
+		const status = await readStatus({ json: values.json === true });
 
 		if (values.json) log.line(JSON.stringify(status, null, 2));
 		else printStatus(status);
@@ -73,7 +73,7 @@ export const statusCommand = defineCommand({
 	},
 });
 
-async function readStatus(): Promise<StatusJson> {
+async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 	// As `env` and `url` see it: named URLs once the daemon serves this
 	// checkout's run, rather than a read-only load that never activates them.
 	const env = await loadLiveEnv();
@@ -204,17 +204,19 @@ async function readStatus(): Promise<StatusJson> {
 		portOffset: env.portOffset,
 		portOffsetProvenance: env.portOffsetProvenance,
 		plannedOffset,
-		composeFile: usesContainers ? env.composeFile : null,
+		usesContainers,
+		composeFile: env.composeFile,
 		// A runtime that listed its containers is running; an unreachable daemon
 		// error already proves it is down without spawning a second probe.
-		runtime: usesContainers
-			? {
-					name: runtime.name,
-					running:
-						"inventory" in listing ||
-						(!isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime)),
-				}
-			: null,
+		// Without services only `--json` asks, for scripts that read it; the
+		// printed status leaves the runtime out.
+		runtime: {
+			name: runtime.name,
+			running: usesContainers
+				? "inventory" in listing ||
+					(!isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime))
+				: options.json && isRuntimeUp(runtime),
+		},
 		checkSlots: checkSlotStatus(process.env),
 		ports,
 		urls: env.urls,
@@ -494,10 +496,8 @@ function printStatus(status: StatusJson): void {
 			`The next \`buncargo dev\` moves this checkout to offset ${status.plannedOffset.offset} (${status.plannedOffset.reason}), so the ports below change by ${status.plannedOffset.offset - status.portOffset}. Start the run before testing against them.`,
 		);
 	}
-	if (status.composeFile !== null) {
+	if (status.usesContainers) {
 		log.line(`composeFile: ${status.composeFile}`);
-	}
-	if (status.runtime) {
 		log.line(
 			`runtime: ${status.runtime.name} (${status.runtime.running ? "running" : "not running"})`,
 		);
@@ -508,7 +508,7 @@ function printStatus(status: StatusJson): void {
 		log.line(`  ${name}: ${port}  ${owner ?? "free"}`);
 	}
 
-	if (status.runtime) {
+	if (status.usesContainers) {
 		log.line();
 		log.line("containers:");
 		if ("error" in status.containers) {

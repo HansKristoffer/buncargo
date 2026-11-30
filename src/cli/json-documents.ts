@@ -96,10 +96,14 @@ export interface StatusJson {
 	portOffsetProvenance: PortOffsetProvenance;
 	/** Where the next `dev` moves an unclaimed block, and why; absent when it keeps it. */
 	plannedOffset?: { offset: number; reason: string };
-	/** null when the config has no services (none of its own or an integration's). */
-	composeFile: string | null;
-	/** null when the config has no services: `dev` never reaches the runtime. */
-	runtime: { name: string; running: boolean } | null;
+	/**
+	 * Whether the config has services (its own or an integration's). Without
+	 * any, `dev` never reaches the container runtime, `containers` is empty and
+	 * the printed status leaves the compose file, runtime and containers out.
+	 */
+	usesContainers: boolean;
+	composeFile: string;
+	runtime: { name: string; running: boolean };
 	checkSlots: CheckSlotStatus;
 	ports: Record<
 		string,
