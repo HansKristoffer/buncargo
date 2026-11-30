@@ -75,6 +75,12 @@ export function planFunctionsWatch(input: {
 			!isIgnoredByFirebaseWatch(candidate) &&
 			!isIgnoredByFirebaseWatch(realpath(candidate)),
 	);
+	if (input.linkDirs.length === 0) {
+		return {
+			kind: "unfixable",
+			reason: "buncargo links the project directory only on macOS and Linux",
+		};
+	}
 	if (dir === undefined) {
 		return {
 			kind: "unfixable",

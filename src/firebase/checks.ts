@@ -301,11 +301,12 @@ function readPackageVersion(
  */
 export function functionsNodeFix(
 	major: number,
-	projectNodeOn: boolean,
+	/** `"chosen"`: `node: "project"` found an install; `"unmatched"`: it is on and found none. */
+	projectNode: "off" | "chosen" | "unmatched",
 	env: NodeLookupEnv,
 	platform: NodeJS.Platform,
 ): string {
-	if (projectNodeOn) {
+	if (projectNode === "chosen") {
 		return `Pin Node ${major} in .nvmrc, which \`node: "project"\` runs the checkout on`;
 	}
 	const request = { kind: "version", parts: [major] } as const;
@@ -313,11 +314,18 @@ export function functionsNodeFix(
 	const install = pickNodeInstall(installs, request, (binDir) =>
 		existsSync(join(binDir, "node")),
 	);
-	if (install) {
+	if (install && projectNode === "off") {
 		return `Node ${install.version} is installed under ${install.manager}: set \`node: "project"\` in dev.config.ts with ${major} in .nvmrc`;
 	}
+	if (install && projectNode === "unmatched") {
+		return `Node ${install.version} is installed under ${install.manager}: pin ${major} in .nvmrc, which \`node: "project"\` runs the checkout on`;
+	}
 	const manager = managers[0] ?? "nvm";
-	return `Install it (\`${nodeInstallCommand(manager, request)}\`), pin ${major} in .nvmrc and set \`node: "project"\` in dev.config.ts`;
+	const setting =
+		projectNode === "off"
+			? ', then set `node: "project"` in dev.config.ts'
+			: "";
+	return `Install it (\`${nodeInstallCommand(manager, request)}\`) and pin ${major} in .nvmrc${setting}`;
 }
 
 export function firebaseChecks(state: {
@@ -563,7 +571,7 @@ export function firebaseChecks(state: {
 			}
 			return {
 				ok: false,
-				detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${runsOn.major}, from ${runsOn.from}. ${functionsNodeFix(requested.major, chosen !== undefined, process.env, process.platform)}`,
+				detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${runsOn.major}, from ${runsOn.from}. ${functionsNodeFix(requested.major, chosen ? "chosen" : env.projectNode ? "unmatched" : "off", process.env, process.platform)}`,
 			};
 		}),
 	});

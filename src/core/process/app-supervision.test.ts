@@ -515,7 +515,7 @@ setTimeout(() => process.exit(1), 300);
 		expect(isProcessAlive(workerPid)).toBe(false);
 		expect(cleared).toEqual([[port, extra]]);
 		expect(notices.join("\n")).toContain(
-			`App "firebase" exited without this run stopping it; stopped what it left on port ${extra}`,
+			`App "firebase" exited with 1; stopped what it left on port ${extra}`,
 		);
 		expect(session.life("firebase").end).toMatchObject({
 			detail: "exit 1",

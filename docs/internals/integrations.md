@@ -349,10 +349,16 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   stops (`core/process/descendants.ts`) and whatever is left of them once it is down is stopped
   too. A JVM from a run that died with its CLI (a SIGKILLed `dev`) is the init process's by then,
   so every spawn, a restart's included, first clears a process of this checkout holding one of
-  the app's `extraPorts`, as a start does one on the port itself. `appEnv`, built for every spawn
-  (a `restart firebase` included, which `beforeServers` never sees), removes a locator whose pid
-  no longer runs: a suite forced out by `stopAgain` leaves its own, and the next start printed
-  "multiple instances of the emulator suite".
+  the app's `extraPorts`, as a start does one on the port itself. A suite forced out by
+  `stopAgain` leaves its locator, and the next start printed "multiple instances of the emulator
+  suite". firebase-tools 13 and 14 write it without a pid (15 adds one), so nothing can tell it
+  from a live hub's; the app's command starts with `rm -f -- <temp dir>/hub-<project>.json
+  <temp dir>/fire_emu_*.sock; exec firebase …` (not on Windows), since the temp dir is this
+  checkout's alone and the suite is about to start on its ports. That runs on every spawn, a
+  `restart firebase` included, which `beforeServers` never sees, and never from `exec` or
+  `secrets`, which build `appEnv` while a suite runs. The sockets are the function workers',
+  which no suite removes (300 had piled up in Kanpla's). `beforeServers` still removes a
+  locator whose pid no longer runs.
 - The data directory defaults to `.firebase-emulator-data` beside `firebase.json`, not under the
   per-checkout `.buncargo/`, which is disposable state; nothing in buncargo removes it. With
   `persist: false` there is none, so the added app sets `ephemeralData`: a restart of the suite

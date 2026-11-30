@@ -661,6 +661,12 @@ export class AppSupervision {
 			...(spec.port === undefined ? [] : [spec.port]),
 			...(spec.extraPorts ?? []),
 		];
+		// Not "without this run stopping it": `buncargo stop <app>` signals from
+		// outside, and this run sees that as an exit nobody here asked for.
+		const how =
+			child.signalCode !== null && child.signalCode !== undefined
+				? `on ${child.signalCode}`
+				: `with ${child.exitCode ?? "no code"}`;
 		try {
 			// The ports first, read now: a start of this checkout soon after
 			// binds them, and only what holds them at the exit is what it left.
@@ -673,13 +679,13 @@ export class AppSupervision {
 			if (freed.length > 0) {
 				this.options.onNotice?.(
 					name,
-					`App "${name}" exited without this run stopping it; stopped what it left on port${freed.length === 1 ? "" : "s"} ${freed.join(", ")}`,
+					`App "${name}" exited ${how}; stopped what it left on port${freed.length === 1 ? "" : "s"} ${freed.join(", ")}`,
 				);
 			}
 		} catch (error) {
 			this.options.onNotice?.(
 				name,
-				`App "${name}" exited without this run stopping it, and what it left could not be stopped: ${toError(error).message}`,
+				`App "${name}" exited ${how}, and what it left could not be stopped: ${toError(error).message}`,
 			);
 		}
 	}

@@ -591,28 +591,6 @@ describe("firebase()", () => {
 		}
 	});
 
-	it("clears a stale hub locator on each spawn, so a restart after a forced exit starts clean", () => {
-		const env = createDevEnvironment(config, { root });
-		const dir = emulatorTmpDir(root);
-		mkdirSync(dir, { recursive: true });
-		const stale = join(dir, "hub-demo.json");
-		const live = join(dir, "hub-live.json");
-		try {
-			// The suite a second SIGTERM forced out left its locator behind.
-			const dead = Bun.spawnSync(["true"]).pid;
-			writeFileSync(stale, JSON.stringify({ port: 4400, pid: dead }));
-			writeFileSync(live, JSON.stringify({ port: 4401, pid: process.pid }));
-
-			env.buildAppEnvVars("firebase");
-
-			expect(existsSync(stale)).toBe(false);
-			expect(existsSync(live)).toBe(true);
-		} finally {
-			rmSync(stale, { force: true });
-			rmSync(live, { force: true });
-		}
-	});
-
 	it("starts the CLI only after removing the checkout's hub locator (firebase-tools 13 and 14 write it without a pid) and dead workers' sockets", () => {
 		const env = createDevEnvironment(config, { root });
 		const command = String(env.apps.firebase?.devCommand);
@@ -1309,14 +1287,21 @@ describe("Cloud Functions run on the Node they ask for", () => {
 		const nvm = join(home, ".nvm", "versions", "node");
 		mkdirSync(join(nvm, "v24.17.0", "bin"), { recursive: true });
 		writeFileSync(join(nvm, "v24.17.0", "bin", "node"), "");
-		expect(functionsNodeFix(22, false, { HOME: home }, "linux")).toBe(
-			'Install it (`nvm install 22`), pin 22 in .nvmrc and set `node: "project"` in dev.config.ts',
+		expect(functionsNodeFix(22, "off", { HOME: home }, "linux")).toBe(
+			'Install it (`nvm install 22`) and pin 22 in .nvmrc, then set `node: "project"` in dev.config.ts',
+		);
+		// The setting is on already: never "set" it again.
+		expect(functionsNodeFix(22, "unmatched", { HOME: home }, "linux")).toBe(
+			"Install it (`nvm install 22`) and pin 22 in .nvmrc",
 		);
 
 		mkdirSync(join(nvm, "v22.23.5", "bin"), { recursive: true });
 		writeFileSync(join(nvm, "v22.23.5", "bin", "node"), "");
-		expect(functionsNodeFix(22, false, { HOME: home }, "linux")).toBe(
+		expect(functionsNodeFix(22, "off", { HOME: home }, "linux")).toBe(
 			'Node 22.23.5 is installed under nvm: set `node: "project"` in dev.config.ts with 22 in .nvmrc',
+		);
+		expect(functionsNodeFix(22, "unmatched", { HOME: home }, "linux")).toBe(
+			'Node 22.23.5 is installed under nvm: pin 22 in .nvmrc, which `node: "project"` runs the checkout on',
 		);
 	});
 });

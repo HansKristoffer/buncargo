@@ -513,11 +513,12 @@ function emulatorTmpFolder(root: string): string {
  * `TMPDIR` under a hidden folder.
  */
 function projectLinkDirs(root: string): string[] {
+	// None on Windows: a symlink needs Developer Mode there, and the command
+	// reads the link's path as a POSIX `"$VAR"`, which cmd.exe never expands.
+	if (process.platform === "win32") return [];
 	const preferred = emulatorTmpDir(root);
 	const fallback = join("/tmp", emulatorTmpFolder(root));
-	return process.platform === "win32" || preferred === fallback
-		? [preferred]
-		: [preferred, fallback];
+	return preferred === fallback ? [preferred] : [preferred, fallback];
 }
 
 /** Every `functions.source` of `firebase.json` (one object or codebases). */
@@ -1244,7 +1245,11 @@ export function firebase(
 				shellQuote(projectId),
 				...(selected.length > 0 ? ["--only", selected.join(",")] : []),
 				...(inspector !== undefined
-					? [`--inspect-functions="$${INSPECTOR_PORT_ENV}"`]
+					? [
+							process.platform === "win32"
+								? `--inspect-functions=%${INSPECTOR_PORT_ENV}%`
+								: `--inspect-functions="$${INSPECTOR_PORT_ENV}"`,
+						]
 					: []),
 				...(dataDir
 					? [
@@ -1262,7 +1267,8 @@ export function firebase(
 			// is about to start on its ports, so whatever locator is there is
 			// the last suite's, as are the function workers' sockets, which no
 			// suite removes. Here and not in `appEnv`, which `exec` and
-			// `secrets` also call while a suite runs.
+			// `secrets` also call while a suite runs. One `rm` per spawn: a few
+			// milliseconds against a suite start of seconds.
 			const startCommand =
 				process.platform === "win32"
 					? command
@@ -1376,9 +1382,6 @@ export function firebase(
 				return isolate ? isolation : undefined;
 			}
 
-			// Built for each spawn, a restart's included: the last suite may
-			// have been forced out without removing its locator.
-			removeStaleHubLocators(tmpDir);
 			const env: Record<string, string> = {
 				TMPDIR: tmpDir,
 			};
