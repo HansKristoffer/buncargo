@@ -87,11 +87,17 @@ export async function checkPortDrift(
 		const holder = await probe.foreignHolder(target.port, listeners, signal);
 		if (!holder) continue;
 
-		const listening = driftedPorts(
-			target,
-			listeners,
-			probe.processTree(target.pid),
-		);
+		const tree = probe.processTree(target.pid);
+		// The app itself, found by a later read: its port, not a foreign one,
+		// whatever path its working directory reads as (`/private/var` on macOS).
+		if (
+			holder.kind === "process" &&
+			holder.pids.every((pid) => tree.includes(pid))
+		) {
+			continue;
+		}
+
+		const listening = driftedPorts(target, listeners, tree);
 		if (listening.length > 0) {
 			return {
 				name: target.name,

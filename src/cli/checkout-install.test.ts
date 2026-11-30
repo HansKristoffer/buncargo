@@ -4,6 +4,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
@@ -223,7 +224,11 @@ describe("an install that would fail on an unset registry token", () => {
 
 		expect(refused.exitCode).not.toBe(0);
 		expect(refused.stderr).not.toContain(INSTALLING);
-		expect(refused.stderr).toContain(`\${${TOKEN}} in ${join(root, ".npmrc")}`);
+		// The CLI runs in the checkout, so it names the canonical path
+		// (`/private/var/…` for macOS's `/var/…` temp dir).
+		expect(refused.stderr).toContain(
+			`\${${TOKEN}} in ${join(realpathSync(root), ".npmrc")}`,
+		);
 		expect(refused.stderr).toContain(`Export ${TOKEN}`);
 		expect(refused.stderr).toContain(
 			"BUNCARGO_SKIP_INSTALL=1 bunx buncargo exec -- true",
