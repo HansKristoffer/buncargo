@@ -935,16 +935,19 @@ export async function startDevServers(
 
 		// A wave's prebuilds run side by side, and all finish before any of its
 		// apps spawns: a watcher's first rebuild must not race its own build.
+		// Only apps with a prebuild: an app's env costs its integrations' work.
 		await supervisor.race(
 			Promise.all(
-				toStart.map(([name, config]) =>
-					runPrebuild(name, config, root, appEnv(name), {
-						signal: supervisor.signal,
-						output,
-						graceMs: options.shutdownGraceMs,
-						unsetEnv: options.unsetEnv,
-					}),
-				),
+				toStart
+					.filter(([, config]) => config.prebuild)
+					.map(([name, config]) =>
+						runPrebuild(name, config, root, appEnv(name), {
+							signal: supervisor.signal,
+							output,
+							graceMs: options.shutdownGraceMs,
+							unsetEnv: options.unsetEnv,
+						}),
+					),
 			),
 		);
 
