@@ -330,6 +330,10 @@ describe("buncargo doctor's docker processes", () => {
 				};`,
 			);
 			await doctorRun({
+				// A home of its own: with another test's spent claims in a shared
+				// one (plain `bun test`, the publish job's), the sweep lists the
+				// volumes a second time to retire them.
+				HOME: join(dir, "home"),
 				BUNCARGO_HOSTS: "0",
 				BUNCARGO_PORT_OFFSET: "0",
 				// An unpinned `docker` is the fake too, so every fork is counted.
