@@ -84,6 +84,7 @@ import {
 	DEV_SPEC,
 	type DevArgs,
 	destructiveModeGate,
+	detachedTiming,
 	exposeRequested,
 	exposeTargets,
 	ignoredFlagWarnings,
@@ -318,6 +319,7 @@ async function runDevCommand<
 			json: args.values.json,
 			argv: process.argv,
 			timeoutMs: DETACH_TIMEOUT_MS,
+			timing: detachedTiming(args.values),
 		});
 	}
 
@@ -362,11 +364,20 @@ async function runDevCommand<
 	process.on("uncaughtException", onCrash);
 	process.on("unhandledRejection", onCrash);
 
-	const timer =
+	const ownTimer =
 		options.timer ??
 		(timingRequested(args.values)
 			? createPhaseTimer({ json: args.values["timing-json"] })
 			: createNoopPhaseTimer());
+	// A detached run's breakdown also goes to its report, for the
+	// `dev --detach --timing` waiting on it.
+	const timer =
+		detachedRunMode() === undefined
+			? ownTimer
+			: (await import("./dev-detach")).reportingDetachedTiming(
+					ownTimer,
+					env.root,
+				);
 
 	let activeEnv = env as unknown as AnyDevEnvironment;
 	let tunnels:

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDevEnvironment } from ".";
+import { egressExemptHosts } from "./env-vars";
 
 const BIN = join(import.meta.dir, "../cli/bin.ts");
 const roots: string[] = [];
@@ -109,4 +110,21 @@ it("lets an app's own staticEnv win over an integration's appEnv", () => {
 	const vars: Record<string, string> = env.buildAppEnvVars("web");
 	expect(vars.TMPDIR).toBe("/mine");
 	expect(vars.ADDED).toBe("yes");
+});
+
+it("exempts every name of this machine from the egress proxy, BUNCARGO_URL_HOST included", () => {
+	expect(
+		egressExemptHosts({
+			localIp: "100.89.253.6",
+			tld: "test",
+			tailscaleUrls: { web: "https://worker.tail.ts.net:8443", bad: "nope" },
+			urlHost: "worker.tail.ts.net",
+		}),
+	).toEqual([
+		"100.89.253.6",
+		".test",
+		"worker.tail.ts.net",
+		"worker.tail.ts.net",
+	]);
+	expect(egressExemptHosts({ tld: "localhost" })).toEqual([]);
 });

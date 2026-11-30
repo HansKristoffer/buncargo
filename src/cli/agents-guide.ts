@@ -85,7 +85,9 @@ const TOPICS: readonly Topic[] = [
   \`dev --detach --json\` prints the same as one JSON document: \`outcome\`,
   \`apps\` with their URLs, \`failures\`, \`hostsWarnings\` when named
   URLs fell back to \`localhost:port\`, and \`linkWarnings\` for optional
-  cross-repo link warnings.
+  cross-repo link warnings. \`dev --detach --timing\` (or \`--timing-json\`)
+  waits until the run is ready, a \`seed.afterApps\` included, and prints the
+  startup breakdown; with \`--json\` it is the document's \`startup\`.
 - \`bunx buncargo dev --detach api\` starts only some apps (and the apps
   they require). \`--profile=<name>\` applies a configured profile (apps, env,
   secrets, links, egressGuard, tasks and integrations overrides; \`env\`,
@@ -128,7 +130,8 @@ const TOPICS: readonly Topic[] = [
   (the app's \`milestones\`; for Firebase the emulators starting and
   "functions loaded: <count>"), the seed rerun starting; then ready and the
   seed's end with their times. A restart does not rerun Firebase's
-  \`functionsBuild\`: the watch keeps the bundle current while the run lives.
+  \`functionsBuild\`: the watch keeps the bundle current while the run lives,
+  and the emulator reloads it, in a checkout under a hidden folder too.
 - An app the running \`dev\` left out (not in its \`--apps\` or profile) is
   started in that run by \`bunx buncargo restart <app>\` (\`r\` on it in the
   TUI), with the \`requiredApps\` it has not started; then
@@ -151,10 +154,12 @@ const TOPICS: readonly Topic[] = [
   reruns, and with \`--wait\` a \`wait\` object: \`app\` (\`ready\`, \`failed\`,
   \`stopped\`, \`run-ended\`, \`timed-out\`), \`seed\` for the rerun, and
   \`steps\` (\`step\`: \`spawned\`, \`milestone\`, \`ready\`, \`seed-started\`,
-  \`seed-ended\`; \`text\`; \`elapsedMs\` from the request). With \`--json\`
+  \`seed-ended\`; \`text\`; \`elapsedMs\` from the request; \`failed\` on a step that went wrong). With \`--json\`
   the steps print to stderr as they happen; stdout stays the one document.
-- Stopping can take as long as an app's \`stopGraceMs\`: up to a minute for
-  an app that saves data as it exits, such as the Firebase emulators. Let it
+- Stopping usually takes seconds, the Firebase emulators included: they save
+  their data first, then get a second SIGTERM that skips the Functions
+  emulator's wait for queued calls (\`stopAgain\`). An app may still take its
+  \`stopGraceMs\` (a minute for the emulators) when saving is slow. Let it
   finish; killing it loses that data.
 - An app already running in another terminal is reused, not started twice.
   One that fails its health check is replaced when its run was started with
@@ -179,7 +184,20 @@ const TOPICS: readonly Topic[] = [
 - \`bunx buncargo wait --app=<app>\` blocks until the app is healthy (exit 0),
   failed (1), timed out (2) or was interrupted before it was healthy (130,
   143). With \`--hold\`, a signal after that exits 0. Use it instead of
-  \`sleep\` or \`curl\` loops.`,
+  \`sleep\` or \`curl\` loops.
+- \`bunx buncargo wait --app=<app> --step=<regex>\` waits for a step the app
+  records from now on (\`--since=30s\` or a timestamp counts earlier ones, the
+  last reload before your edit included) instead of health: exit 0 on a match, 3 when a failed step came first, 1
+  when the app went down, 2 on \`--timeout\`. It prints each step it sees.
+  \`status\` shows each app's last step; \`status --json\` has them all in
+  \`runs[].apps[].milestones\` (\`text\`, \`at\`, \`failed\`). After editing a
+  Firebase function with \`functionsBuild.watch\`, right after the edit:
+  \`bunx buncargo wait --app=firebase --step="functions reloaded"\`
+  waits through "functions rebuild started", "functions rebuilt in <s>" and
+  "functions reloaded: <n>", the emulator's reload that read the new bundle
+  (not "functions loaded", which a reload of a half-written bundle also
+  prints); a failed build ("functions rebuild failed …") or
+  reload exits 3, and \`buncargo logs firebase\` has the build's output.`,
 	},
 	{
 		name: "runs",
@@ -231,13 +249,20 @@ const TOPICS: readonly Topic[] = [
 - \`bunx buncargo url <app>\` prints the URL to open, and \`url <service>\` a
   service's (its connection URL, \`postgres://…\`, when it has no HTTP one).
   When \`BUNCARGO_URL_HOST\` is set, the person is on another machine: hand
-  them that URL, not localhost. With \`BUNCARGO_HOSTS=tailscale\` it is
+  them that URL, not localhost. An app bound to \`127.0.0.1\` (\`nextApp()\`'s
+  default, the Firebase Emulator UI) keeps its loopback URL, since nothing
+  else answers: the person needs it on \`0.0.0.0\` (and
+  \`firebase({ reachable: true })\`) to open it from there. With \`BUNCARGO_HOSTS=tailscale\` it is
   \`https://<machine>.ts.net:<port>\`, served by Tailscale; a warning at
   startup says when an app fell back to its plain URL, and
   \`bunx buncargo doctor\` says why. A plain \`http://\` URL on another host is
   no secure context (\`crypto.randomUUID\`, the clipboard and service workers
   fail there): a browser you drive on this machine gets
   \`bunx buncargo url <app> --local\`.
+- Labelled values an integration describes are listed by \`url\` and under
+  the apps in \`status\`: with Firebase's \`inspectFunctions\`,
+  \`Functions inspector  127.0.0.1:<port>\` is where a debugger attaches to
+  the shared functions worker (\`bunx buncargo url "functions inspector"\`).
 - \`bunx buncargo env --get DATABASE_URL\` prints any variable the apps get, and
   \`bunx buncargo env --get ports.<name>\` one port.
   \`eval "$(bunx buncargo env --export)"\` loads them all into a shell.
@@ -246,10 +271,14 @@ const TOPICS: readonly Topic[] = [
   as one object. A run whose service container stopped under it has
   \`health: "degraded"\` and the service's \`problem\`; \`plannedOffset\` set
   means the next \`dev\` moves the ports, so start the run before testing
-  against them. Apps a run left out are listed \`off\` with the command that
-  starts each; in \`--json\`, each run's \`startable\` (\`apps\` it starts,
-  \`missingServices\`, \`command\`). A seed after the apps (\`seed.afterApps\`)
-  can still run while every app reads ready: \`status\` prints a \`seed:\` line
+  against them. An app whose process crashed or was killed, rather than
+  stopped, reads \`failed (exit 1)\` or \`failed (signal SIGKILL)\`, and one
+  that exited 0 or on a stop signal no one in the run sent \`exited (…)\`
+  (\`exit\` on its row in \`--json\`);
+  \`restart <app>\` starts it again. Apps a run left out are listed \`off\`
+  with the command that starts each; in \`--json\`, each run's \`startable\`
+  (\`apps\` it starts, \`missingServices\`, \`command\`). A seed after the
+  apps (\`seed.afterApps\`) can still run while every app reads ready: \`status\` prints a \`seed:\` line
   (running for how long, or succeeded/failed and how long it took), and
   \`--json\` each run's \`seed\` (\`status\`: \`running\`, \`succeeded\`,
   \`failed\`, \`not-needed\`; \`command\`, \`startedAt\`, \`durationMs\`, and
@@ -465,8 +494,9 @@ const TOPICS: readonly Topic[] = [
 		name: "fail",
 		body: `## When something fails
 
-- \`bunx buncargo doctor\` checks Docker, ports, named hosts and leftovers.
-  \`doctor --fix\` starts Docker, force-restarts a Docker Desktop that has run
+- \`bunx buncargo doctor\` checks Docker (only with services), ports, named
+  hosts and leftovers; \`doctor --profile=<name>\` checks that profile's apps,
+  integrations and secrets. \`doctor --fix\` starts Docker, force-restarts a Docker Desktop that has run
   for minutes without answering (it stops every checkout's containers; say so
   to the user first), and stops a process of a deleted checkout holding a port.
 - A run line "postgres stopped (exit 0)" means a service container went down
@@ -531,7 +561,12 @@ const TOPICS: readonly Topic[] = [
 - Tools that change behaviour in an agent's shell can be kept from seeing it with
   \`unsetEnv: ["VAR", …]\`, which removes those variables from every process
   buncargo starts, except the Prisma CLI: Prisma reads them to guard its
-  destructive actions.`,
+  destructive actions.
+- Processes running on the wrong Node (\`doctor\` warns against \`.nvmrc\`, or the
+  Functions emulator's "requested node version" warning): \`node: "project"\`
+  runs the apps, tasks, \`exec\` and the seed on a matching install from nvm, fnm,
+  Volta, mise or asdf; ask the user before adding it. \`doctor\` names the Node
+  it chose, or the install command when none matches.`,
 	},
 ];
 

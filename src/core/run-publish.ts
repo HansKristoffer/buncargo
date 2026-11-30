@@ -9,6 +9,7 @@ import type {
 import { environmentOpenUrl, preferredAppUrl } from "./app-url";
 import { canonicalCheckoutPath } from "./canonical-path";
 import { readGitBranch } from "./git-branch";
+import { allocatedExtraPorts } from "./port-allocation";
 import type { StartDevServersOptions } from "./process/dev-servers";
 import type { CapturedValue } from "./process/output-capture";
 import { readProcessIdentitiesAsync } from "./process-identity";
@@ -234,10 +235,24 @@ function appEntries(
 				...integrationFields(env, name, app, port),
 				exclusive: app.exclusive,
 				stopGraceMs: app.stopGraceMs,
+				...extraPortFields(name, app, ports),
 				status: input.statusFor(name),
 			},
 		];
 	});
+}
+
+/** What `stop <app>` needs to stop and wait for what an app runs besides its port. */
+function extraPortFields(
+	name: string,
+	app: ResolvedApp,
+	ports: Readonly<Record<string, number>>,
+): Pick<RunAppEntry, "extraPorts" | "stopDescendants"> {
+	const extraPorts = allocatedExtraPorts({ [name]: app }, ports);
+	return {
+		extraPorts: extraPorts.length > 0 ? extraPorts : undefined,
+		stopDescendants: app.stopDescendants || undefined,
+	};
 }
 
 function serviceEntries(
@@ -560,9 +575,14 @@ export function appRowEvents(
 	run: RunSession,
 ): Required<Pick<StartDevServersOptions, "onAppPhase" | "onMilestone">> {
 	return {
-		onMilestone: (name, pid, text) => {
+		onMilestone: (name, pid, { text, failed }) => {
+			const at = new Date().toISOString();
 			void patchCurrentRun(run, {
-				milestones: [{ app: name, pid, text, at: new Date().toISOString() }],
+				milestones: [
+					failed
+						? { app: name, pid, text, at, failed }
+						: { app: name, pid, text, at },
+				],
 			});
 		},
 		onAppPhase: (name, life, previous) => {
@@ -584,7 +604,13 @@ export function appRowEvents(
 					void markAppsRestarting(run, [name]);
 				},
 				down: () => {
-					void markApps(run, [name], life.end?.verdict ?? "stopped");
+					const status = life.end?.verdict ?? "stopped";
+					// Crashed or killed, rather than stopped: `status` says so.
+					if (life.end?.unasked) {
+						void patchCurrentRun(run, {
+							apps: [{ name, status, exit: life.end.detail }],
+						});
+					} else void markApps(run, [name], status);
 				},
 			});
 		},

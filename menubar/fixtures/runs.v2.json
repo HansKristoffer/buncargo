@@ -40,7 +40,9 @@
           "loopbackUrl": "http://localhost:9273",
           "hostname": "t3code-f003056f.lullu.localhost",
           "status": "ready",
-          "exclusive": "shopify-app:0123456789abcdef0123456789abcdef"
+          "exclusive": "shopify-app:0123456789abcdef0123456789abcdef",
+          "extraPorts": [9274, 9275],
+          "stopDescendants": true
         },
         {
           "name": "api",
@@ -63,6 +65,11 @@
             {
               "text": "functions loaded: 122",
               "at": "2026-11-30T12:00:02.500Z"
+            },
+            {
+              "text": "functions rebuild failed (src/index.ts changed): exited with 2",
+              "at": "2026-11-30T12:01:10.000Z",
+              "failed": true
             }
           ],
           "status": "starting"
@@ -79,7 +86,8 @@
           "kind": "worker",
           "pid": 1,
           "stopGraceMs": 60000,
-          "status": "ready"
+          "exit": "exit 1",
+          "status": "failed"
         }
       ],
       "services": [

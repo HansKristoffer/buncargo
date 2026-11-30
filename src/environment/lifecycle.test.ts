@@ -121,6 +121,7 @@ function fixture(
 		assignedPortTargets: () => ({}),
 		adoptAssignedPorts: () => {},
 		closeEgressProxy: async () => {},
+		projectNode: undefined,
 		...where,
 	};
 

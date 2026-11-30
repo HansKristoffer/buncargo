@@ -109,9 +109,22 @@ function validateAppEntry(
 					object(milestone) &&
 					milestone.pattern instanceof RegExp &&
 					(typeof milestone.text === "string" ||
-						typeof milestone.text === "function"),
+						typeof milestone.text === "function") &&
+					(milestone.failed === undefined ||
+						typeof milestone.failed === "boolean"),
 			),
-		"an array of { pattern: RegExp, text: string | (match) => string }",
+		"an array of { pattern: RegExp, text: string | (match) => string, failed?: boolean }",
+	);
+	check(
+		entry.stopAgain,
+		`${path}.stopAgain`,
+		object(entry.stopAgain) &&
+			entry.stopAgain.pattern instanceof RegExp &&
+			(entry.stopAgain.afterMs === undefined ||
+				(typeof entry.stopAgain.afterMs === "number" &&
+					Number.isFinite(entry.stopAgain.afterMs) &&
+					entry.stopAgain.afterMs >= 0)),
+		"{ pattern: RegExp, afterMs?: number of milliseconds }",
 	);
 	check(
 		entry.entryPath,

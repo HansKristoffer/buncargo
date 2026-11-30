@@ -104,7 +104,19 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   integrations'). `dev` runs only `fast !== false` ones before anything starts, not in the one-shot
   modes; warnings are printed and never stop it. `commands/setup.ts` offers each fix (`--yes` or CI
   runs them all; a terminal-less run without `--yes` only reports), then checks again. `doctor`
-  lists them. A check that throws counts as failed.
+  lists them. A check that throws counts as failed. A passing check may carry a `detail`: the
+  Firebase Node check does when it compared versions, which tells that pass from its vacuous one.
+- `commands/inspect/doctor.ts` checks the config's environment, or `--profile`'s (built with
+  `withProfile`, as `dev --profile` is). Without `--profile` it builds each other profile that
+  overrides `integrations` and runs only that environment's `setupChecks`; `profileOnlyResults`
+  keeps the ones whose outcome (ok and detail) differs from the selected environment's, named
+  `(profile <name>)`, and their failures are warnings so the exit code stays the default
+  environment's. With no services (`usesContainers`) the runtime notes and `checkSelectedRuntime`
+  are skipped, and the printed `status` neither lists containers nor prints `composeFile` and
+  `runtime`, nor asks the runtime. `--json` keeps its shape (a key may be added, never dropped):
+  `usesContainers: false`, `containers: []`, and `composeFile` and `runtime` as before, the runtime
+  probed only there. A port held by a process under the checkout is named after the live run's
+  app on that port (`liveAppOnPort`), or warned about when no live run serves it.
 - `preflight.ts` runs `config.preflight` (and integrations') after the fast checks, with the real
   terminal, filtered by each step's `apps`. A throw is a `CliError` with the step's name.
 - `dev-detach.ts` is `dev --detach`: the same argv without the flag, re-run with `detached: true`
@@ -126,7 +138,12 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   cause failed: agents read `dev | tail`, and the tail was a warning of kilobytes. An app that
   crashed while it started reads `failed` from its exit before it is parked and reported, so the
   parent gives a settled run's down apps `REPORT_GRACE_MS` for their reports before printing.
-  Still starting at the timeout exits 2, as `wait` does, apart from a failure's 1.
+  Still starting at the timeout exits 2, as `wait` does, apart from a failure's 1. With `--timing`
+  or `--timing-json` (`detachedTiming`), the run's timer is wrapped (`reportingDetachedTiming`) so
+  its `report()` also writes the breakdown into the report as `startup`; the parent keeps waiting
+  past a settled run with no down app until that is there, since the run reports at `onReady`,
+  after a `seed.afterApps`, and then prints it after the outcome (the JSON line, or `startup` in
+  the `--json` document).
   `--keep` is not passed on: the child learns it from `BUNCARGO_DETACHED`
   (`1` or `keep`), and records the idle limit the watchdog enforces
   ([run registry](./run-registry-and-sweep.md#detached-runs-that-end)).
@@ -236,6 +253,15 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   Each app's answer becomes one `RestartResultJson` (`restartApp`, with `queued`, `reseed` and
   `wait`), printed as lines or, with `--json`, collected into one `RestartJson`; `restartExit`
   maps it to the exit code (4 to 6 only for `--wait`).
+- `commands/wait.ts` with `--step=<regex>` polls the app's row (`findApp`, newest run first) and
+  `stepVerdict` walks its `milestones` at or after `--since` (`parseStepSince`: a `30s`-style
+  duration or a timestamp; default the wait's start), each once (keyed by `at` and text): the
+  first match exits 0, a `failed` step before it 3, an app gone down 1, the deadline 2. `--hold`
+  and `--step` exclude each other, and the flags' `validate` checks the regex and `--since`. The
+  steps print as they are seen. A `failed` step is checked before the pattern, so "functions
+  failed to reload" never satisfies `--step=reload`. Steps are stamped by the run when it saw
+  them; a wait started right after an edit needs no `--since`, and one reaching back past the
+  previous reload can match that.
 - `commands/inspect/status.ts` lists each spawning run's left-out apps (`startableIn`), planned by
   the same `planLateStart` the run uses (`dev-late-start.ts`), from the config and the run's rows
   and services rather than a registry field: the run has nothing to publish that its rows don't

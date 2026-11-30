@@ -23,6 +23,7 @@ import {
 } from "../../../core/process";
 import { describeRemoval, readRemovals } from "../../../core/removal-log";
 import {
+	type RunAppEntry,
 	type RunEntry,
 	type RunSeedEntry,
 	readLiveRuns,
@@ -63,7 +64,7 @@ export const statusCommand = defineCommand({
 	exits: BASE_EXITS,
 	json: "StatusJson (--json)",
 	run: async ({ values }) => {
-		const status = await readStatus();
+		const status = await readStatus({ json: values.json === true });
 
 		if (values.json) log.line(JSON.stringify(status, null, 2));
 		else printStatus(status);
@@ -72,16 +73,20 @@ export const statusCommand = defineCommand({
 	},
 });
 
-async function readStatus(): Promise<StatusJson> {
+async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 	// As `env` and `url` see it: named URLs once the daemon serves this
 	// checkout's run, rather than a read-only load that never activates them.
 	const env = await loadLiveEnv();
 	const runtime = containerRuntimeForEnv(env);
+	// With no services `dev` never reaches the runtime, so neither does status.
+	const usesContainers = Object.keys(env.services).length > 0;
 
 	// One listing of the runtime answers both who holds each port and which
 	// containers this checkout has, overlapped with the run registry read.
 	const [listing, allLiveRuns] = await Promise.all([
-		readContainerListing(runtime),
+		usesContainers
+			? readContainerListing(runtime)
+			: { inventory: [], portOwners: new Map<number, PortContainerOwner>() },
 		readLiveRuns().catch(() => []),
 	]);
 	// `planPortOffset` probes shifted blocks beyond `env.ports` when the offset
@@ -199,14 +204,18 @@ async function readStatus(): Promise<StatusJson> {
 		portOffset: env.portOffset,
 		portOffsetProvenance: env.portOffsetProvenance,
 		plannedOffset,
+		usesContainers,
 		composeFile: env.composeFile,
 		// A runtime that listed its containers is running; an unreachable daemon
 		// error already proves it is down without spawning a second probe.
+		// Without services only `--json` asks, for scripts that read it; the
+		// printed status leaves the runtime out.
 		runtime: {
 			name: runtime.name,
-			running:
-				"inventory" in listing ||
-				(!isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime)),
+			running: usesContainers
+				? "inventory" in listing ||
+					(!isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime))
+				: options.json && isRuntimeUp(runtime),
 		},
 		checkSlots: checkSlotStatus(process.env),
 		ports,
@@ -376,7 +385,7 @@ export function appStatusLines(
 		}
 	}
 	const apps = [
-		...listed,
+		...listed.map((app) => ({ ...app, status: appStatusText(app) })),
 		...[...off.values()].map((app) => ({
 			name: app.name,
 			status: "off",
@@ -394,13 +403,56 @@ export function appStatusLines(
 	);
 	return [
 		"apps:",
-		...apps.map((app) => {
+		...apps.flatMap((app) => {
 			const name = app.name.padEnd(nameWidth);
 			const status = app.status.padEnd(statusWidth);
-			return `  ${name}  ${status}  ${app.openUrl ?? ""}`.trimEnd();
+			const row = `  ${name}  ${status}  ${app.openUrl ?? ""}`.trimEnd();
+			const last = "milestones" in app ? app.milestones?.at(-1) : undefined;
+			if (!last) return [row];
+			const atMs = Date.parse(last.at);
+			const when = Number.isNaN(atMs)
+				? ""
+				: ` (${formatSeconds(now - atMs)} ago)`;
+			const failed = last.failed ? "failed: " : "";
+			return [row, `    last step: ${failed}${last.text}${when}`];
 		}),
 		...seeds,
 	];
+}
+
+/**
+ * The live runs' labelled values, `label: value`, each label once: what
+ * integrations `describe` (the Functions inspector) and labelled captures.
+ * One an app line already shows as its URL (the Emulator UI) is left out.
+ * `--json` has them all as each run's `details`.
+ */
+export function runDetailLines(
+	runs: readonly Pick<RunEntry, "details" | "apps">[],
+): string[] {
+	const shown = new Set(
+		runs.flatMap((run) => run.apps.map((app) => app.openUrl)),
+	);
+	const seen = new Set<string>();
+	const lines: string[] = [];
+	for (const { label, value } of runs.flatMap((run) => run.details ?? [])) {
+		if (seen.has(label) || shown.has(value)) continue;
+		seen.add(label);
+		lines.push(`${label}: ${value}`);
+	}
+	return lines.length > 0
+		? ["details:", ...lines.map((line) => `  ${line}`)]
+		: [];
+}
+
+/**
+ * An app's state as `status` prints it: one whose process exited without
+ * anyone stopping it says so, with how, rather than `stopped`.
+ */
+function appStatusText(app: Pick<RunAppEntry, "status" | "exit">): string {
+	if (app.exit === undefined) return app.status;
+	if (app.status === "stopped") return `exited (${app.exit})`;
+	if (app.status === "failed") return `failed (${app.exit})`;
+	return app.status;
 }
 
 function formatStatusLink(item: LinkInspection): string {
@@ -433,6 +485,7 @@ function formatStatusLink(item: LinkInspection): string {
 
 function printStatus(status: StatusJson): void {
 	for (const line of appStatusLines(status.runs, Date.now())) log.line(line);
+	for (const line of runDetailLines(status.runs)) log.line(line);
 
 	log.line();
 	log.line(`project: ${status.project}`);
@@ -443,25 +496,29 @@ function printStatus(status: StatusJson): void {
 			`The next \`buncargo dev\` moves this checkout to offset ${status.plannedOffset.offset} (${status.plannedOffset.reason}), so the ports below change by ${status.plannedOffset.offset - status.portOffset}. Start the run before testing against them.`,
 		);
 	}
-	log.line(`composeFile: ${status.composeFile}`);
-	log.line(
-		`runtime: ${status.runtime.name} (${status.runtime.running ? "running" : "not running"})`,
-	);
+	if (status.usesContainers) {
+		log.line(`composeFile: ${status.composeFile}`);
+		log.line(
+			`runtime: ${status.runtime.name} (${status.runtime.running ? "running" : "not running"})`,
+		);
+	}
 	log.line();
 	log.line("ports:");
 	for (const [name, { port, owner }] of Object.entries(status.ports)) {
 		log.line(`  ${name}: ${port}  ${owner ?? "free"}`);
 	}
 
-	log.line();
-	log.line("containers:");
-	if ("error" in status.containers) {
-		log.line(`  (${status.containers.error})`);
-	} else if (status.containers.length === 0) {
-		log.line("  (none)");
-	} else {
-		for (const item of status.containers) {
-			log.line(`  ${item.service}: ${item.status}`);
+	if (status.usesContainers) {
+		log.line();
+		log.line("containers:");
+		if ("error" in status.containers) {
+			log.line(`  (${status.containers.error})`);
+		} else if (status.containers.length === 0) {
+			log.line("  (none)");
+		} else {
+			for (const item of status.containers) {
+				log.line(`  ${item.service}: ${item.status}`);
+			}
 		}
 	}
 

@@ -163,6 +163,29 @@ describe("url with BUNCARGO_URL_HOST", () => {
 		});
 	});
 
+	it("says an app bound to loopback is out of the person's reach", () => {
+		const bound = {
+			...env,
+			apps: { api: {}, admin: {} },
+			urls: { ...env.urls, admin: "http://127.0.0.1:4000" },
+			loopbackUrls: { ...env.loopbackUrls, admin: "http://127.0.0.1:4000" },
+		};
+		const one = urlOutput(bound, { name: "admin", local: false }, urlHost);
+		expect(one.lines).toEqual(["http://127.0.0.1:4000"]);
+		expect(one.warning).toStartWith("Only this machine reaches admin:");
+		expect(one.warning).toContain("the app's `host`");
+		const all = urlOutput(bound, { name: undefined, local: false }, urlHost);
+		expect(all.warning).toContain("`buncargo url api --local`");
+		expect(all.warning).toContain("Only this machine reaches admin:");
+		expect(all.warning).not.toContain("reaches postgres");
+		expect(
+			urlOutput(bound, { name: "admin", local: true }, urlHost).warning,
+		).toBeUndefined();
+		expect(
+			urlOutput(bound, { name: "admin", local: false }, undefined).warning,
+		).toBeUndefined();
+	});
+
 	it("does not warn about an https named host", () => {
 		const named = {
 			...env,
@@ -173,4 +196,35 @@ describe("url with BUNCARGO_URL_HOST", () => {
 			urlOutput(named, { name: "api", local: false }, urlHost).warning,
 		).toBeUndefined();
 	});
+});
+
+// `firebase({ inspectFunctions })` describes where a debugger attaches as
+// `host:port`, which no browser opens.
+it("lists a labelled host:port for `url`, never for `open`", () => {
+	const env = {
+		apps: { firebase: {} },
+		services: {},
+		urls: { firebase: "http://localhost:4100" },
+		publicUrls: {},
+		captured: {},
+		details: () => ({
+			"Firebase Emulator UI": "http://localhost:4100",
+			"Functions inspector": "127.0.0.1:9329",
+			"Shopify store": "my-store",
+		}),
+	};
+	expect(urlOutput(env, { name: undefined, local: false }, undefined)).toEqual({
+		lines: [
+			"firebase             http://localhost:4100",
+			"Functions inspector  127.0.0.1:9329",
+		],
+		warning: undefined,
+	});
+	expect(
+		urlOutput(env, { name: "functions inspector", local: false }, undefined)
+			.lines,
+	).toEqual(["127.0.0.1:9329"]);
+	expect(
+		openTargets(env, { connectionUrls: false, urlHostSet: false }),
+	).toEqual({ firebase: "http://localhost:4100" });
 });

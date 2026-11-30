@@ -849,6 +849,20 @@ function describeStaleStack(
 	return `${what}. ${remove}`;
 }
 
+/**
+ * A process name with its open parentheses closed. Linux cuts a process name
+ * at 15 characters (`next-server (v16.4.5)` reads `next-server (v1`), which
+ * left the line around it one parenthesis short; the cut is marked with `…`.
+ */
+function closeParens(command: string): string {
+	let open = 0;
+	for (const char of command) {
+		if (char === "(") open += 1;
+		else if (char === ")" && open > 0) open -= 1;
+	}
+	return open === 0 ? command : `${command}…${")".repeat(open)}`;
+}
+
 export function formatPortOwner(
 	port: number,
 	owner: PortOwner,
@@ -892,7 +906,7 @@ export function formatPortOwner(
 		return `port ${port} is held by an unidentified process (one this user cannot list, often a system service)`;
 	}
 
-	const command = owner.command ? ` (${owner.command})` : "";
+	const command = owner.command ? ` (${closeParens(owner.command)})` : "";
 	const cwd = owner.cwd ? ` in ${owner.cwd}` : "";
 	const pid = owner.pids[0];
 	return `port ${port} held by process ${pid}${command}${cwd}`;

@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { anySignal, mapValues, pick, toError, typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
-import type { ResolvedApp, TaskConfig } from "../../types";
+import type { AppReadyTools, ResolvedApp, TaskConfig } from "../../types";
 import { abortableSleep, abortError } from "../deadline";
 import { readEnvOverrides, warnShadowedSecrets } from "../env-overrides";
 import { waitForDevServers } from "../network";
@@ -31,7 +31,7 @@ import {
 import { AppSupervision, type SupervisedApp } from "./app-supervision";
 import { watchApp } from "./app-watch";
 import { createCaptureRestarts } from "./capture-restarts";
-import { createMilestoneScanner } from "./milestones";
+import { createMilestoneScanner, type ReachedMilestone } from "./milestones";
 import {
 	type CapturedValue,
 	createOutputCaptureScanner,
@@ -48,11 +48,15 @@ import {
 	formatPortOwner,
 	getPortOwnerAsync,
 	killPortOwner,
+	killPortOwnerFoundBy,
+	type PortOwnerLookupOptions,
 	type PortOwnerSnapshot,
 } from "./port-owner";
+import type { AppChild } from "./pty-app";
 import { ReactiveTaskRunner } from "./reactive-tasks";
 import { printStream, RunOutput } from "./run-output";
 import { planSpawnOrder } from "./start-order";
+import { watchForStopAgain } from "./stop-again";
 import { spawnOwnedWorker } from "./worker-ownership";
 
 export { stopDevServers } from "./app-supervision";
@@ -102,6 +106,7 @@ export interface StartDevServersOptions {
 		name: string,
 		signal: AbortSignal | undefined,
 		watch: boolean,
+		tools: AppReadyTools,
 	) => void | Promise<void>;
 	verbose?: boolean;
 	productionBuild?: boolean;
@@ -155,10 +160,15 @@ export interface StartDevServersOptions {
 		previous: AppLife,
 	) => void | Promise<void>;
 	/**
-	 * An app's process printed a line one of its `milestones` matched, with
-	 * that process's pid: a step of its start worth reporting.
+	 * An app's process printed a line one of its `milestones` matched, or an
+	 * integration reported a step of it (`step` in `onAppReady`), with that
+	 * process's pid: a step worth reporting.
 	 */
-	onMilestone?: (name: string, pid: number, text: string) => void;
+	onMilestone?: (
+		name: string,
+		pid: number,
+		milestone: ReachedMilestone,
+	) => void;
 	/**
 	 * An app printed a value one of its `captures` matched. Returns the keys
 	 * that changed (`captured.<name>`, `publicUrls.<app>`); apps whose
@@ -319,6 +329,61 @@ async function clearExtraPorts(
 			skipContainers,
 		);
 	}
+}
+
+/**
+ * Stop what a process of this checkout holds on `ports`, and nothing else: an
+ * app's process exited on its own and its servers stayed. Unlike a start,
+ * a port held by something else is left alone and not refused, since nothing
+ * is starting on it. Resolves with the ports it freed.
+ */
+export async function clearLeftovers(
+	ports: readonly number[],
+	options: {
+		graceMs: number;
+		root: string;
+		projectName: string;
+		runtime: ContainerRuntimeAdapter | undefined;
+	},
+): Promise<number[]> {
+	if (ports.length === 0) return [];
+	const { runtime } = options;
+	// Only a process of this checkout is cleared: never ask the runtime.
+	const owners = await createPortOwnerSnapshotAsync({
+		runtime,
+		skipContainers: true,
+		ports: [...ports],
+	});
+	const freed: number[] = [];
+	// One after another: a process on several of them is gone after the first.
+	for (const port of ports) {
+		const owner = owners.owner(port);
+		const action = classifyPortOccupant(owner, {
+			root: options.root,
+			projectName: options.projectName,
+			runtime: runtime?.name,
+		});
+		if (action !== "kill" || owner?.kind !== "process") continue;
+		// Only the holder read above: a port that changed hands since (a new
+		// start of this checkout) is that start's.
+		const sameHolder = async (
+			_port: number,
+			lookup: PortOwnerLookupOptions,
+		) => {
+			const current = await getPortOwnerAsync(port, lookup);
+			return current?.kind === "process" &&
+				current.pids.join() === owner.pids.join()
+				? current
+				: null;
+		};
+		const released = await killPortOwnerFoundBy(sameHolder, port, {
+			runtime,
+			skipContainers: true,
+			timeout: options.graceMs,
+		});
+		if (released) freed.push(port);
+	}
+	return freed;
 }
 
 async function preparePort(
@@ -649,6 +714,14 @@ export async function startDevServers(
 		requiredBy: afterAppsTask
 			? [{ label: afterAppsTask.label, apps: afterAppsTask.apps }]
 			: undefined,
+		clearLeftovers: (_name, appPorts) =>
+			clearLeftovers(appPorts, {
+				// Nothing left to save: the process that saved data is gone.
+				graceMs: 2000,
+				root,
+				projectName,
+				runtime: options.runtime,
+			}),
 		onPhase: (name, life, previous, event) => {
 			if (life.phase === "ready" && previous.phase !== "ready") {
 				overlapTask?.onAppReady(name);
@@ -893,20 +966,32 @@ export async function startDevServers(
 						: undefined;
 					return known !== undefined && known !== replaced ? known : pid;
 				};
+				let spawned: AppChild | undefined;
 				const child = spawnManagedApp(name, config, root, appEnv(name), {
 					attached,
 					extraArgs: attached ? extraArgs : [],
 					productionBuild,
 					waitForExit,
 					output,
-					onText: watchForMilestones(
-						name,
-						config,
-						pidOf,
-						watchForReady(name, config, onText),
+					onText: watchForStopAgain(
+						config.stopAgain,
+						() => spawned,
+						watchForMilestones(
+							name,
+							config,
+							pidOf,
+							watchForReady(name, config, onText),
+						),
+						(afterMs) => {
+							const text = `still running ${afterMs / 1000}s after it began shutting down: sent SIGTERM again (stopAgain)`;
+							output.announce(name, text, {
+								raw: formatStep(`${name} ${text}`),
+							});
+						},
 					),
 					unsetEnv: options.unsetEnv,
 				});
+				spawned = child;
 				pid = child.pid;
 				return child;
 			};
@@ -993,6 +1078,28 @@ export async function startDevServers(
 		};
 	}
 
+	/**
+	 * A step of an app's process `pid` its output does not show (an
+	 * integration's rebuild): on its row with its milestones, in its log and pane, in
+	 * `buncargo.log`, and printed in stream mode.
+	 */
+	function reportStep(
+		name: string,
+		pid: number | undefined,
+		text: string,
+		failed: boolean,
+	): void {
+		const line = `${name}: ${text}`;
+		const level = failed ? "error" : undefined;
+		output.announce(name, text, {
+			raw: failed ? formatWarn(line) : formatStep(line),
+			...(level ? { level } : {}),
+		});
+		output.event("buncargo", line, level);
+		if (pid === undefined) return;
+		options.onMilestone?.(name, pid, failed ? { text, failed } : { text });
+	}
+
 	async function waitForPrinted(
 		name: string,
 		config: ResolvedApp,
@@ -1052,7 +1159,19 @@ export async function startDevServers(
 			if (kind === "health") await health({ [name]: config }, signal);
 
 			signal.throwIfAborted();
-			await options.onAppReady?.(name, signal, options.watch !== false);
+			// Bound to this process: once it is replaced or stopped, a late
+			// step or restart from its integration is dropped.
+			const pid = supervisor.life(name).pid;
+			await options.onAppReady?.(name, signal, options.watch !== false, {
+				step: (text, opts) => {
+					if (processSignal.aborted) return;
+					reportStep(name, pid, text, opts?.failed === true);
+				},
+				restart: (reason) =>
+					processSignal.aborted
+						? Promise.resolve(false)
+						: autoRestartApp(name, reason),
+			});
 			signal.throwIfAborted();
 		})();
 

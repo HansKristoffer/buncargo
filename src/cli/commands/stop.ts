@@ -240,8 +240,10 @@ export async function stopTarget(
 	if (app) {
 		const result = await stopApp(app, force);
 		if (result === STOP_EXIT.ok) {
+			// Its run saw the exit as unasked (the signal came from here):
+			// stopped is what happened.
 			await patchRun(run.sessionId, {
-				apps: [{ name: app.name, status: "stopped" }],
+				apps: [{ name: app.name, status: "stopped", exit: undefined }],
 			});
 		}
 		return result;
@@ -292,6 +294,7 @@ async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
 			app.pid,
 			app.processIdentity,
 			app.stopGraceMs ?? DEFAULT_STOP_GRACE_MS,
+			app.stopDescendants === true,
 		));
 	if (stopped === "refused") return STOP_EXIT.refused;
 	if (!stopped) {
@@ -302,9 +305,23 @@ async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
 		return STOP_EXIT.refused;
 	}
 	// Its group is gone, yet a server it started in a group of its own may
-	// still be exiting on the port: a start straight after would find it.
-	if (app.port !== undefined)
-		await waitForPortsReleased([app.port], { timeoutMs: PORT_RELEASE_WAIT_MS });
+	// still be exiting on its ports: a start straight after would find it.
+	const ports = [
+		...(app.port === undefined ? [] : [app.port]),
+		...(app.extraPorts ?? []),
+	];
+	const held = await waitForPortsReleased(ports, {
+		timeoutMs: PORT_RELEASE_WAIT_MS,
+	});
+	if (held.length > 0) {
+		log.warn(
+			`Stopped ${app.name}, but port${held.length === 1 ? "" : "s"} ${held.join(", ")} ${held.length === 1 ? "is" : "are"} still held.`,
+		);
+		log.hint(
+			"`buncargo doctor` names the holder; the next `buncargo dev` stops one of this checkout's.",
+		);
+		return STOP_EXIT.ok;
+	}
 	log.done(`Stopped ${app.name}`);
 	return STOP_EXIT.ok;
 }
@@ -318,9 +335,12 @@ async function terminateUnlessUnreadable(
 	pid: number,
 	identity: string,
 	graceMs: number,
+	descendants = false,
 ): Promise<boolean | "refused"> {
 	try {
-		return await terminateProcessGroup(pid, identity, graceMs);
+		return await terminateProcessGroup(pid, identity, graceMs, {
+			descendants,
+		});
 	} catch (error) {
 		if (!(error instanceof ProcessIdentityUnreadable)) throw error;
 		log.error(`${what}: ${error.message}.`);

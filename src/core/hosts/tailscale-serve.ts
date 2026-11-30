@@ -855,6 +855,7 @@ export async function sweepTailscaleServe(
 
 export interface TailscaleDiagnosis {
 	notes: string[];
+	warnings: string[];
 	issues: string[];
 }
 
@@ -870,12 +871,13 @@ export async function diagnoseTailscaleHosts(
 	const notes: string[] = [
 		"Named hosts are served through Tailscale (BUNCARGO_HOSTS=tailscale)",
 	];
+	const warnings: string[] = [];
 	const issues: string[] = [];
 
 	const self = await readTailscaleSelf(deps.cli);
 	if (!self.ok) {
 		issues.push(`Tailscale: ${self.reason}`);
-		return { notes, issues };
+		return { notes, warnings, issues };
 	}
 	notes.push(`Tailscale is up as ${self.hostname}, with an HTTPS certificate`);
 
@@ -884,12 +886,15 @@ export async function diagnoseTailscaleHosts(
 			? await runCli(deps.cli, ["debug", "prefs"])
 			: undefined;
 	const permission = describeServePermission(prefs, user);
-	if (permission) (permission.ok ? notes : issues).push(permission.message);
+	if (permission) {
+		const into = { ok: notes, warning: warnings, issue: issues };
+		into[permission.level].push(permission.message);
+	}
 
 	const read = await readServeConfig(deps.cli);
 	if ("reason" in read) {
 		issues.push(`Tailscale: ${read.reason}`);
-		return { notes, issues };
+		return { notes, warnings, issues };
 	}
 
 	const entries = await loadTailscaleServeEntries();
@@ -918,7 +923,7 @@ export async function diagnoseTailscaleHosts(
 		}
 	}
 
-	return { notes, issues };
+	return { notes, warnings, issues };
 }
 
 /** Each recorded entry with whether Tailscale still serves it, for `hosts status`. */

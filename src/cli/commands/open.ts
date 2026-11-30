@@ -11,7 +11,8 @@ import { loadLiveEnv } from "./load-env";
  * the name `url` lists it by. App names first, then services, then capture
  * names, then the labels of captures and integrations, which is what
  * BuncargoBar shows. `url` also prints a service's connection URL
- * (`postgres://…`); `open` takes only what a browser can open.
+ * (`postgres://…`) and a labelled `host:port` (the Functions inspector);
+ * `open` takes only what a browser can open.
  */
 
 export interface OpenSource {
@@ -30,6 +31,18 @@ const isHttpUrl = (value: string | undefined): value is string =>
 
 const isAnyUrl = (value: string | undefined): value is string =>
 	value !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+
+/**
+ * A browser URL, or a bare `host:port` (`127.0.0.1:9329`, `localhost:9229`):
+ * what a debugger attaches to, such as the Functions inspector's row. The
+ * host is an IP or a name with a letter, so a time (`12:30`) is no address.
+ */
+const isAddress = (value: string | undefined): value is string =>
+	isHttpUrl(value) ||
+	(value !== undefined &&
+		/^(\[[0-9a-f:]+\]|(\d{1,3}\.){3}\d{1,3}|[a-z][a-z0-9.-]*):\d{1,5}$/i.test(
+			value,
+		));
 
 /**
  * Name → URL, each URL once, under the first name that reaches it. `open`
@@ -72,7 +85,11 @@ export function openTargets(
 	}
 
 	for (const [name, value] of Object.entries(env.captured)) add(name, value);
-	for (const [label, value] of Object.entries(env.details())) add(label, value);
+	// `url` also lists an address a tool dials rather than a browser opens.
+	const detailAccepts = options.connectionUrls ? isAddress : isHttpUrl;
+	for (const [label, value] of Object.entries(env.details())) {
+		add(label, value, detailAccepts);
+	}
 
 	return targets;
 }
@@ -101,6 +118,18 @@ function insecureWarning(names: string[]): string | undefined {
 	const why =
 		"pages there get no secure context (crypto.randomUUID, clipboard, service workers)";
 	return `${what}: ${why}. A browser on this machine wants \`${command}\`.`;
+}
+
+/** Plain HTTP on this machine's own address: what an app bound to loopback gets. */
+const LOOPBACK_ADDRESS = /^(localhost|127(\.\d+){3}|\[::1\])$/;
+
+/**
+ * The warning for apps that keep a loopback URL although `BUNCARGO_URL_HOST`
+ * says the person is elsewhere: they listen on this machine only.
+ */
+function loopbackOnlyWarning(names: string[]): string | undefined {
+	if (names.length === 0) return undefined;
+	return `Only this machine reaches ${names.join(", ")}: bound to loopback, whatever BUNCARGO_URL_HOST says. Listen on 0.0.0.0 (the app's \`host\`, or its integration's option, such as \`firebase({ reachable: true })\`) to open it from another machine.`;
 }
 
 /** Exact name first, then case-insensitive, so `open "shopify admin"` works. */
@@ -151,14 +180,32 @@ export function urlOutput(
 	request: { name: string | undefined; local: boolean },
 	urlHost: string | undefined,
 ): { lines: string[]; warning?: string } {
-	const targets = openTargets(env, {
-		connectionUrls: true,
-		urlHostSet: !request.local && urlHost !== undefined,
-	});
+	const urlHostSet = !request.local && urlHost !== undefined;
+	const targets = openTargets(env, { connectionUrls: true, urlHostSet });
+	const loopbackOnly = (entries: [string, string][]) =>
+		urlHostSet
+			? entries
+					.filter(([key, url]) => {
+						const parsed = URL.parse(url);
+						return (
+							key in env.apps &&
+							parsed?.protocol === "http:" &&
+							LOOPBACK_ADDRESS.test(parsed.hostname)
+						);
+					})
+					.map(([key]) => key)
+			: [];
+	const warnings = (insecure: string[], local: string[]) =>
+		[insecureWarning(insecure), loopbackOnlyWarning(local)]
+			.filter(Boolean)
+			.join("\n") || undefined;
 	if (request.name !== undefined) {
 		const url = resolveTarget(env, targets, request.name, "url");
 		const insecure = isInsecureRemoteUrl(url) ? [request.name] : [];
-		return { lines: [url], warning: insecureWarning(insecure) };
+		return {
+			lines: [url],
+			warning: warnings(insecure, loopbackOnly([[request.name, url]])),
+		};
 	}
 
 	const entries = Object.entries(targets);
@@ -172,7 +219,7 @@ export function urlOutput(
 		.map(([key]) => key);
 	return {
 		lines: entries.map(([key, url]) => `${key.padEnd(width)}  ${url}`),
-		warning: insecureWarning(insecure),
+		warning: warnings(insecure, loopbackOnly(entries)),
 	};
 }
 

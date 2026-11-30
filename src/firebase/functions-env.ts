@@ -289,7 +289,13 @@ export function writeFunctionsEnvFile(
 	return {
 		path: targetPath,
 		rewrite: (next) => {
-			if (!restored) writeAtomicFile(targetPath, next, 0o600);
+			if (restored) return;
+			// After every watch rebuild: one that kept its output folder kept the
+			// file too, and an unchanged write is only an event in the source.
+			const current = existsSync(targetPath)
+				? readFileSync(targetPath, "utf8")
+				: undefined;
+			if (current !== next) writeAtomicFile(targetPath, next, 0o600);
 		},
 		restore: () => {
 			if (restored) return;

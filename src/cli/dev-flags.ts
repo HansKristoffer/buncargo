@@ -263,6 +263,12 @@ export function timingRequested(values: DevValues): boolean {
 	return values.timing || values["timing-json"] || isTimingEnabled();
 }
 
+/** How a `dev --detach` prints the run's breakdown: undefined when timing is off. */
+export function detachedTiming(values: DevValues): "text" | "json" | undefined {
+	if (!timingRequested(values)) return undefined;
+	return values["timing-json"] ? "json" : "text";
+}
+
 /**
  * Flags a one-shot mode ignores, with why: `--expose` would open a tunnel
  * that closes as the command exits, printing a URL that is already dead;

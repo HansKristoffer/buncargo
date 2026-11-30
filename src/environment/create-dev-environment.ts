@@ -271,7 +271,7 @@ function createEnvironment(
 		appEnv: (name, production) => envVars.buildAppEnvVars(name, production),
 		buildTaskEnv: envVars.buildTaskEnv,
 		runHook: createServerHookRunner(ctx, envVars),
-		onAppReady: async (name, signal, watch) => {
+		onAppReady: async (name, signal, watch, tools) => {
 			const appConfig = ctx.apps[name];
 			if (!appConfig) return;
 			for (const integration of resolved.integrations ?? []) {
@@ -289,6 +289,8 @@ function createEnvironment(
 						: {}),
 					signal,
 					watch,
+					step: tools.step,
+					restart: tools.restart,
 				});
 			}
 		},
@@ -345,6 +347,9 @@ function createEnvironment(
 		isWorktree: ctx.worktree,
 		worktreeIsolation: resolved.options?.worktreeIsolation !== false,
 		localIp: ctx.localIp,
+		get projectNode() {
+			return ctx.projectNode;
+		},
 		root: ctx.root,
 		composeFile: ctx.composeFile,
 		get containerRuntime() {

@@ -1,6 +1,7 @@
 import { typedSwitch } from "hanzio";
 import pc from "picocolors";
 import { appEntryPath, withEntryPath } from "../core/app-url";
+import { appNetworkAuthority } from "../core/ports";
 import { describeService } from "../core/service-identity";
 import {
 	colorizeName,
@@ -167,8 +168,13 @@ export function formatEnvironmentBanner(
 				extras.push(pc.dim(`:${port}`));
 			}
 
-			if (port !== undefined && localIp !== "127.0.0.1") {
-				extras.push(pc.dim(formatClickableUrl(`http://${localIp}:${port}`)));
+			// Only where the app listens: a loopback bind refuses the LAN address.
+			const network = appNetworkAuthority(
+				(apps[name] as { host?: string } | undefined)?.host,
+				localIp,
+			);
+			if (port !== undefined && network && network !== "127.0.0.1") {
+				extras.push(pc.dim(formatClickableUrl(`http://${network}:${port}`)));
 			}
 
 			const t = tunnelFor(tunnels, name, "app");

@@ -8,11 +8,13 @@ import {
 	fakeRuntime,
 	runtimeContainer,
 } from "../../container-runtime/fake-runtime.testing";
+import type { AppReadyTools } from "../../types";
 import { startFakeInfisical } from "../secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../secrets/index";
 import { freePorts, useTempHome } from "../test-env.testing";
 import type { AppLife } from "./app-lifecycle";
 import {
+	clearLeftovers,
 	type SessionControls,
 	startDevServers,
 	stopDevServers,
@@ -1550,7 +1552,11 @@ describe("startDevServers milestones", () => {
 			output.screenSize = () => ({ cols: 80, rows: 10 });
 			const reached: { pid: number; text: string }[] = [];
 			const waiters: { count: number; resolve: () => void }[] = [];
-			const onMilestone = (_name: string, pid: number, text: string) => {
+			const onMilestone = (
+				_name: string,
+				pid: number,
+				{ text }: { text: string },
+			) => {
 				reached.push({ pid, text });
 				for (const waiter of waiters)
 					if (reached.length >= waiter.count) waiter.resolve();
@@ -1603,4 +1609,187 @@ describe("startDevServers milestones", () => {
 			}
 		}, 20_000);
 	}
+});
+
+describe("clearLeftovers", () => {
+	it("stops a process of this checkout on the ports and leaves anyone else's", async () => {
+		const root = await realpath(
+			await mkdtemp(join(tmpdir(), "buncargo-leftovers-")),
+		);
+		const elsewhere = await realpath(
+			await mkdtemp(join(tmpdir(), "buncargo-leftovers-other-")),
+		);
+		const [ours = 0, theirs = 0] = freePorts(2);
+		const listen = (port: number, cwd: string) =>
+			Bun.spawn(
+				[
+					process.execPath,
+					"-e",
+					`Bun.serve({ port: ${port}, fetch: () => new Response("x") }); console.log("up"); setInterval(() => {}, 60000);`,
+				],
+				{ cwd, stdio: ["ignore", "pipe", "ignore"] },
+			);
+		const leftover = listen(ours, root);
+		const foreign = listen(theirs, elsewhere);
+		try {
+			await leftover.stdout.getReader().read();
+			await foreign.stdout.getReader().read();
+
+			const freed = await clearLeftovers([ours, theirs], {
+				graceMs: 2000,
+				root,
+				projectName: "leftovers",
+				runtime: undefined,
+			});
+
+			expect(freed).toEqual([ours]);
+			expect(await leftover.exited).not.toBeNull();
+			expect(foreign.exitCode).toBeNull();
+		} finally {
+			leftover.kill("SIGKILL");
+			foreign.kill("SIGKILL");
+			await Promise.all([leftover.exited, foreign.exited]);
+			await rm(root, { recursive: true, force: true });
+			await rm(elsewhere, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("stopAgain", () => {
+	it("stops an app that waits a minute on its first SIGTERM in seconds", async () => {
+		const root = await mkdtemp(join(tmpdir(), "buncargo-stop-again-"));
+		const [port = 0] = freePorts(1);
+		// Ready, and on SIGTERM the shutdown line, then a minute's wait that
+		// only a second SIGTERM cuts short.
+		await writeFile(
+			join(root, "cli.js"),
+			`Bun.serve({ port: ${port}, fetch: () => new Response("ok") });
+console.log("All emulators ready");
+let signals = 0;
+process.on("SIGTERM", () => {
+	if (++signals > 1) process.exit(0);
+	console.log("i  emulators: Shutting down emulators.");
+	setTimeout(() => process.exit(0), 60000);
+});
+setInterval(() => {}, 60000);
+`,
+		);
+		let pids: Record<string, number> | undefined;
+		try {
+			pids = await startDevServers(
+				resolveApps({
+					firebase: {
+						port,
+						readyWhen: /All emulators ready/,
+						stopGraceMs: 60_000,
+						stopAgain: {
+							pattern: /emulators: Shutting down emulators\./,
+							afterMs: 300,
+						},
+						devCommand: `${process.execPath} cli.js`,
+					},
+				}),
+				root,
+				{},
+				{ firebase: port },
+				{ verbose: false, waitForExit: false, skipContainers: true },
+			);
+			const started = performance.now();
+			await stopDevServers(pids);
+			pids = undefined;
+			expect(performance.now() - started).toBeLessThan(10_000);
+		} finally {
+			if (pids) await stopDevServers(pids);
+			await rm(root, { recursive: true, force: true });
+		}
+	}, 20_000);
+});
+
+// A functions rebuild only reached the run's console: a step an integration
+// reports lands on the app's row under its process, in its log and in
+// buncargo's own.
+describe("startDevServers integration steps", () => {
+	it("records a step under the app's process, in its output and buncargo's", async () => {
+		const root = await mkdtemp(join(tmpdir(), "buncargo-steps-"));
+		const output = new RunOutput({ terminals: "pipe" });
+		const lines: { app: string; text: string; level?: string }[] = [];
+		output.subscribe({
+			line: (line) => {
+				if (line.event)
+					lines.push({ app: line.app, text: line.text, level: line.level });
+			},
+		});
+		const reached: {
+			name: string;
+			pid: number;
+			text: string;
+			failed?: true;
+		}[] = [];
+		let pids: Record<string, number> = {};
+		let firstTools: AppReadyTools | undefined;
+		try {
+			pids = await startDevServers(
+				resolveApps({
+					emulator: {
+						kind: "worker",
+						devCommand: `bun -e ${JSON.stringify('console.log("up"); setInterval(() => {}, 60000);')}`,
+						readyWhen: /up/,
+					},
+				}),
+				root,
+				{},
+				{},
+				{
+					verbose: false,
+					waitForExit: false,
+					output,
+					onMilestone: (name, pid, milestone) =>
+						reached.push({ name, pid, ...milestone }),
+					onAppReady: (_name, _signal, _watch, tools) => {
+						if (firstTools) return;
+						firstTools = tools;
+						tools.step("functions rebuild started (src/a.ts changed)");
+						tools.step("functions rebuild failed: exited with 2", {
+							failed: true,
+						});
+					},
+				},
+			);
+			const pid = pids.emulator as number;
+			expect(reached).toEqual([
+				{
+					name: "emulator",
+					pid,
+					text: "functions rebuild started (src/a.ts changed)",
+				},
+				{
+					name: "emulator",
+					pid,
+					text: "functions rebuild failed: exited with 2",
+					failed: true,
+				},
+			]);
+			expect(lines).toContainEqual({
+				app: "emulator",
+				text: "functions rebuild started (src/a.ts changed)",
+				level: undefined,
+			});
+			expect(lines).toContainEqual({
+				app: "buncargo",
+				text: "emulator: functions rebuild failed: exited with 2",
+				level: "error",
+			});
+
+			// The replaced process's tools: a late step never reaches the new row.
+			await output.controls?.restart("emulator");
+			firstTools?.step("functions rebuilt in 9.0s (late)");
+			expect(reached.map((step) => step.text)).not.toContain(
+				"functions rebuilt in 9.0s (late)",
+			);
+			expect(await firstTools?.restart("again")).toBe(false);
+		} finally {
+			await stopDevServers(pids);
+			await rm(root, { recursive: true, force: true });
+		}
+	}, 20_000);
 });

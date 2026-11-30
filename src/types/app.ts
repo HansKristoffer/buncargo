@@ -62,6 +62,13 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 */
 	stopDescendants?: boolean;
 	/**
+	 * Send the stop signal again once the app says it is stopping (see
+	 * {@link AppStopAgain}): for a CLI that skips a long clean shutdown on a
+	 * second signal (the Firebase emulators wait up to a minute for queued
+	 * function calls). `stopGraceMs` stays the limit before SIGKILL.
+	 */
+	stopAgain?: AppStopAgain;
+	/**
 	 * The app keeps its data only in memory, like an emulator without
 	 * persistence, so a restart empties it. When it is in `seed.afterApps`,
 	 * `buncargo dev` reruns the seed once a restart of it is ready (never
@@ -89,7 +96,8 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	/**
 	 * Steps of this app's start worth reporting, picked out of its output
 	 * line by line (see {@link AppMilestone}): recorded on its row in the run
-	 * registry, and printed as they happen by `buncargo restart --wait`.
+	 * registry, shown by `buncargo status`, printed as they happen by
+	 * `buncargo restart --wait`, and waited for by `buncargo wait --step`.
 	 */
 	milestones?: readonly AppMilestone[];
 	/**
@@ -184,6 +192,23 @@ interface AppAction {
 }
 
 /**
+ * When the app prints a line matching `pattern`, its process group gets
+ * SIGTERM again `afterMs` later if the app still runs. Read from the output of
+ * every process buncargo spawned, whoever sent the first signal (`stop`,
+ * `stop <app>`, `restart`, Ctrl-C, the idle stop, `--takeover`), so the
+ * pattern should be a line the app prints only on its way out.
+ */
+export interface AppStopAgain {
+	pattern: RegExp;
+	/**
+	 * How long the clean shutdown gets after the line before the second
+	 * signal, in milliseconds. Keep it above any window in which the app
+	 * ignores a repeated signal (firebase-tools: 100 ms). Default: 2000.
+	 */
+	afterMs?: number;
+}
+
+/**
  * One step of an app's start, recognized in its output: `{ pattern:
  * /Compiled in (\S+)/, text: (m) => `compiled in ${m[1]}` }`. Matched
  * against each complete line (ANSI and box-drawing stripped), on every
@@ -193,6 +218,11 @@ export interface AppMilestone {
 	pattern: RegExp;
 	/** What to report: fixed, or built from the match. */
 	text: string | ((match: RegExpExecArray) => string);
+	/**
+	 * A step that went wrong (a reload that failed): recorded as `failed`,
+	 * and it ends a `buncargo wait --step` that has not matched yet.
+	 */
+	failed?: boolean;
 }
 
 /**

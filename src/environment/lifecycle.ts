@@ -8,6 +8,7 @@ import {
 } from "../container-runtime";
 import { registerAbortCleanup, withDeadline } from "../core/deadline";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
+import { describeNodeInstall } from "../core/node-installs";
 import { toPortMap, toUrlMap } from "../core/ports";
 import { stopDevServers } from "../core/process/dev-servers";
 import { isCI } from "../core/runtime-flags";
@@ -123,6 +124,7 @@ export type LifecycleContext = Pick<
 	| "output"
 	| "assignedPortTargets"
 	| "adoptAssignedPorts"
+	| "projectNode"
 > &
 	SeedContext &
 	GeneratedFilesContext;
@@ -549,6 +551,14 @@ export function createLifecycleApi(
 				throw new Error(issues.errors.join("\n"));
 			}
 		}
+
+		// `node: "project"`: which Node every process gets, or why it is PATH's.
+		const projectNode = mode === "all" ? ctx.projectNode : undefined;
+		if (projectNode?.install && verbose) {
+			const chosen = describeNodeInstall(projectNode);
+			ctx.output.log(formatDone(`Running on ${chosen}`));
+		}
+		if (projectNode?.problem) ctx.output.log(formatWarn(projectNode.problem));
 
 		const hasServices = selection.requiredServiceKeys.length > 0;
 		const prepared = (seed: PreparedSeed): Prepared => ({

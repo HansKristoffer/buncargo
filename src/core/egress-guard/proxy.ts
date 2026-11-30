@@ -42,6 +42,8 @@ interface StartEgressGuardProxyOptions {
 	readonly allow: readonly string[];
 	readonly mode: "block" | "warn";
 	readonly onBlocked?: (event: BlockedEgressEvent) => void;
+	/** Called as the proxy closes, before its sockets go. */
+	readonly onClose?: () => void;
 }
 
 function parseStrictPort(raw: string): number | undefined {
@@ -87,26 +89,104 @@ export function formatBlockedEgress(event: BlockedEgressEvent): string {
 	return `${action} outbound ${event.method} to ${event.host}:${event.port} (add "${event.host}" to egressGuard.allow to permit)`;
 }
 
-/**
- * The line to show for each blocked call, or `undefined` to show none. A
- * known harmless call ({@link harmlessEgress}) is said once per host, naming
- * what it is, and then not again; every other one is shown each time, so a
- * real block is never lost among them.
- */
-export function createBlockedEgressReporter(): (
-	event: BlockedEgressEvent,
-) => string | undefined {
-	const said = new Set<string>();
-	return (event) => {
-		const what = harmlessEgress(event.host);
-		if (what === undefined) return formatBlockedEgress(event);
+/** How long repeats of one blocked `host:port` are counted before a line sums them up. */
+const EGRESS_REPEAT_WINDOW_MS = 10_000;
 
-		const host = normalizeHost(event.host);
-		if (said.has(host)) return undefined;
-		said.add(host);
+/** What a run says about blocked calls; see {@link createBlockedEgressReporter}. */
+export interface BlockedEgressReporter {
+	report(event: BlockedEgressEvent): void;
+	/** Say the repeats counted so far, as the proxy closes. */
+	flush(): void;
+}
+
+/**
+ * Says each blocked call through `say`, so a new block stands out among
+ * repeats of old ones:
+ *
+ * - A known harmless call ({@link harmlessEgress}) is said once per host,
+ *   naming what it is, and then not again.
+ * - Every other call to a `host:port` is said at once the first time. Its
+ *   repeats in the next `windowMs` are counted, and one line sums them up
+ *   when the window ends; repeats keep opening windows of their own, and a
+ *   call after a quiet window is said at once again.
+ */
+export function createBlockedEgressReporter(
+	say: (line: string) => void,
+	deps: {
+		windowMs?: number;
+		/** Run `fn` after `ms`; returns what cancels it. */
+		schedule?: (fn: () => void, ms: number) => () => void;
+	} = {},
+): BlockedEgressReporter {
+	const windowMs = deps.windowMs ?? EGRESS_REPEAT_WINDOW_MS;
+	const schedule = deps.schedule ?? scheduleUnref;
+	const harmlessSaid = new Set<string>();
+	// Per `mode host:port`: the last event, its repeats in the open window,
+	// and what cancels the window's end.
+	const windows = new Map<
+		string,
+		{ event: BlockedEgressEvent; repeats: number; cancel: () => void }
+	>();
+
+	const sayRepeats = (event: BlockedEgressEvent, repeats: number) => {
 		const action = event.mode === "block" ? "Blocked" : "Allowed (warn)";
-		return `${action} outbound ${event.method} to ${event.host}:${event.port}, ${what} (harmless; further calls to ${host} are not shown)`;
+		const seconds = Math.round(windowMs / 1000);
+		const target = `${event.host}:${event.port}`;
+		say(
+			`${action} outbound ${event.method} to ${target} again (×${repeats} within ${seconds}s; add "${event.host}" to egressGuard.allow to permit)`,
+		);
 	};
+
+	const openWindow = (key: string, event: BlockedEgressEvent) => {
+		const cancel = schedule(() => {
+			const open = windows.get(key);
+			windows.delete(key);
+			if (!open || open.repeats === 0) return;
+			sayRepeats(open.event, open.repeats);
+			openWindow(key, open.event);
+		}, windowMs);
+		windows.set(key, { event, repeats: 0, cancel });
+	};
+
+	return {
+		report(event) {
+			const host = normalizeHost(event.host);
+			const what = harmlessEgress(event.host);
+			if (what !== undefined) {
+				if (harmlessSaid.has(host)) return;
+				harmlessSaid.add(host);
+				const action = event.mode === "block" ? "Blocked" : "Allowed (warn)";
+				say(
+					`${action} outbound ${event.method} to ${event.host}:${event.port}, ${what} (harmless; further calls to ${host} are not shown)`,
+				);
+				return;
+			}
+
+			const key = `${event.mode} ${host}:${event.port}`;
+			const open = windows.get(key);
+			if (open) {
+				open.repeats += 1;
+				open.event = event;
+				return;
+			}
+			say(formatBlockedEgress(event));
+			openWindow(key, event);
+		},
+		flush() {
+			for (const open of windows.values()) {
+				open.cancel();
+				if (open.repeats > 0) sayRepeats(open.event, open.repeats);
+			}
+			windows.clear();
+		},
+	};
+}
+
+/** A timer that never keeps the process alive by itself. */
+function scheduleUnref(fn: () => void, ms: number): () => void {
+	const timer = setTimeout(fn, ms);
+	timer.unref?.();
+	return () => clearTimeout(timer);
 }
 
 /** Start the loopback egress proxy on `127.0.0.1:0`. */
@@ -334,6 +414,7 @@ export async function startEgressGuardProxy(
 		close: async () => {
 			if (closed) return;
 			closed = true;
+			options.onClose?.();
 			for (const socket of sockets) socket.destroy();
 			sockets.clear();
 			await new Promise<void>((resolve) => {

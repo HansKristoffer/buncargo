@@ -22,6 +22,7 @@ import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import { loadAppSecrets } from "../core/secrets/index";
 import { formatDone, formatStep, formatWarn } from "../core/style";
 import type {
+	AppReadyTools,
 	DevServerPids,
 	ResolvedApp,
 	ResolvedEgressGuardConfig,
@@ -181,6 +182,7 @@ export interface AppPipelineDeps {
 		name: string,
 		signal: AbortSignal | undefined,
 		watch: boolean,
+		tools: AppReadyTools,
 	): Promise<void>;
 	waitForHealth(
 		apps: Record<string, ResolvedApp>,
@@ -346,14 +348,12 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					tasks.some((task) => guardsTask(guard, task)));
 			if (!needsEgressProxy || !guard) return;
 
-			const report = createBlockedEgressReporter();
+			const reporter = createBlockedEgressReporter(announceEgress);
 			startedProxy = await startEgressGuardProxy({
 				allow: guard.allow,
 				mode: guard.mode,
-				onBlocked: (event) => {
-					const line = report(event);
-					if (line !== undefined) announceEgress(line);
-				},
+				onBlocked: reporter.report,
+				onClose: reporter.flush,
 			});
 			await deps.setEgressProxy(startedProxy);
 		};
@@ -484,9 +484,9 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 						deps.claim.appEvents.onAppPhase?.(name, life, previous);
 						return options.onAppPhase?.(name, life, previous);
 					},
-					onMilestone: (name, pid, text) => {
-						deps.claim.appEvents.onMilestone?.(name, pid, text);
-						options.onMilestone?.(name, pid, text);
+					onMilestone: (name, pid, milestone) => {
+						deps.claim.appEvents.onMilestone?.(name, pid, milestone);
+						options.onMilestone?.(name, pid, milestone);
 					},
 					onReadyWatch: (controls, watchSignal) => {
 						// The supervisor's: aborted as the run starts stopping its

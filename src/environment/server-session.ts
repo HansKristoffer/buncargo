@@ -10,7 +10,7 @@ import type { CapturedValue } from "../core/process/output-capture";
 import { ReactiveTaskRunner } from "../core/process/reactive-tasks";
 import { printStream, RunOutput } from "../core/process/run-output";
 import { prefixWidth } from "../core/style";
-import type { ResolvedApp, SeedOutcome } from "../types";
+import type { AppReadyTools, ResolvedApp, SeedOutcome } from "../types";
 import { assertSeedSucceeded } from "./seed-startup";
 
 /** Shared lifecycle; callers supply UI, registry and tunnel observers. */
@@ -28,6 +28,7 @@ export interface ServerSessionSource {
 		name: string,
 		signal: AbortSignal | undefined,
 		watch: boolean,
+		tools: AppReadyTools,
 	): Promise<void>;
 	/** Calls `onAppReady` as each app comes up, before the whole set is. */
 	waitForHealth(
@@ -178,9 +179,9 @@ export async function startServerSession(
 					initialPortOwners: freshPortOwners,
 					signal,
 					afterAppsTask,
-					onAppReady: async (name, appSignal, watch) => {
-						await source.onAppReady?.(name, appSignal, watch);
-						await options.onAppReady?.(name, appSignal, watch);
+					onAppReady: async (name, appSignal, watch, tools) => {
+						await source.onAppReady?.(name, appSignal, watch, tools);
+						await options.onAppReady?.(name, appSignal, watch, tools);
 					},
 					waitForHealth: async (wave, signal, onAppReady) => {
 						await source.waitForHealth(wave, signal, onAppReady);

@@ -60,22 +60,26 @@ exports[`buncargo CLI output wait --help 1`] = `
 
 Usage: buncargo wait --app=<name> [options]
 
-Block until an app of this checkout's run is healthy
+Block until an app of this checkout's run is healthy or reaches a step
 
 Options:
   --app=<name>         The app to wait for (required)
   --timeout=<seconds>  Give up after this long; 0 waits forever (default: 120)
   --hold               Once healthy, stay alive until the run stops
+  --step=<regex>       Wait for a step the app records (status shows them; plain text works) instead of health
+  --since=<when>       With --step: count steps from this long ago (30s, 5m) or this timestamp (default: now)
   --help, -h           Show this help message
 
 Exit codes:
-  0    healthy (and, with --hold, a signal after that)
+  0    healthy (and, with --hold, a signal after that); with --step, the step was reached
   1    the app failed or stopped, or bad arguments
   2    timed out waiting
+  3    --step: the app reported a failed step first (a rebuild or reload that failed)
   130  interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM
 
 Examples:
-  buncargo wait --app=api && bunx playwright test  Test once this checkout's API is up
+  buncargo wait --app=api && bunx playwright test           Test once this checkout's API is up
+  buncargo wait --app=firebase --step="functions reloaded"  Right after editing a function: wait until the emulator reloaded the rebuilt bundle
 
 
 --- stderr
@@ -1020,12 +1024,13 @@ Usage: buncargo doctor [options]
 Check Docker, port owners, lockfile, hosts, and orphans
 
 Options:
-  --fix       Repair what it can: the named-hosts daemon, CA trust, stale routes, port owners
-  --help, -h  Show this help message
+  --fix             Repair what it can: the named-hosts daemon, CA trust, stale routes, port owners
+  --profile=<name>  Check that profile's apps, integrations and secrets scopes (default: the profile named default)
+  --help, -h        Show this help message
 
 Exit codes:
   0  success
-  1  an issue was found
+  1  an issue was found, or an unknown profile
 
 
 --- stderr
@@ -1075,7 +1080,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> [options]               Block until an app of this checkout's run is healthy
+  wait --app=<name> [options]               Block until an app of this checkout's run is healthy or reaches a step
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1153,7 +1158,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> [options]               Block until an app of this checkout's run is healthy
+  wait --app=<name> [options]               Block until an app of this checkout's run is healthy or reaches a step
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1231,7 +1236,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> [options]               Block until an app of this checkout's run is healthy
+  wait --app=<name> [options]               Block until an app of this checkout's run is healthy or reaches a step
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1309,7 +1314,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> [options]               Block until an app of this checkout's run is healthy
+  wait --app=<name> [options]               Block until an app of this checkout's run is healthy or reaches a step
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1432,6 +1437,7 @@ Every command exits 0 on success and 1 on a failure or bad arguments; a
 command that runs another passes its code on. Other codes, by command:
 
   wait             2  timed out waiting
+  wait             3  --step: the app reported a failed step first (a rebuild or reload that failed)
   wait           130  interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM
   dev              2  --detach: apps still starting at the timeout; the run keeps going
   dev            130  interrupted (Ctrl-C); 143 for SIGTERM
@@ -1527,7 +1533,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> [options]               Block until an app of this checkout's run is healthy
+  wait --app=<name> [options]               Block until an app of this checkout's run is healthy or reaches a step
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment

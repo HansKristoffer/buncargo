@@ -26,11 +26,13 @@ import {
 	type StrayLoopbackUrl,
 } from "../core/loopback-env";
 import {
-	detectPackageManager,
+	describeNodeInstall,
 	matchesNodeVersion,
 	parseNodeVersionOutput,
 	readPinnedNodeVersion,
-} from "../core/package-manager";
+	resolveProjectNode,
+} from "../core/node-installs";
+import { detectPackageManager } from "../core/package-manager";
 import { allocatedExtraPorts } from "../core/port-allocation";
 import { canBindPort } from "../core/process";
 import { isInteractive } from "../core/prompt";
@@ -45,7 +47,12 @@ import {
 	prismaSchemaHash,
 	readGeneratedPrismaHash,
 } from "../prisma/schema-hash";
-import type { AnyDevEnvironment, ResolvedLink, SetupCheck } from "../types";
+import type {
+	AnyDevEnvironment,
+	ProjectNode,
+	ResolvedLink,
+	SetupCheck,
+} from "../types";
 import {
 	bunInstallCommand,
 	pinnedBunVersion,
@@ -128,6 +135,48 @@ export function strayLoopbackUrls(
 
 const NODE_VERSION_TIMEOUT_MS = 5_000;
 
+interface SecretsFailure {
+	/** `project/environment/path`. */
+	scope: string;
+	/** The scope's folder (`/backend`), which a cause may name. */
+	path?: string;
+	cause: string;
+}
+
+/** A cause with its own folder taken out, so one refusal of four folders is one cause. */
+function causeKey({ cause, path }: SecretsFailure): string {
+	return path ? cause.replaceAll(`path "${path}"`, "each path below") : cause;
+}
+
+/**
+ * The Infisical check's detail: each distinct cause once, then the scopes it
+ * refused. One login refused for four folders printed the same 400-character
+ * refusal four times on one line.
+ */
+export function describeSecretsFailures(
+	failures: readonly SecretsFailure[],
+): string {
+	const byCause = new Map<string, SecretsFailure[]>();
+	for (const failure of failures) {
+		const key = causeKey(failure);
+		byCause.set(key, [...(byCause.get(key) ?? []), failure]);
+	}
+
+	const groups = [...byCause];
+	const [first] = groups;
+	const only = first?.[1][0];
+	if (groups.length === 1 && first?.[1].length === 1 && only) {
+		return `${only.scope}: ${only.cause}`;
+	}
+	return groups
+		.flatMap(([key, group]) => [
+			// One scope keeps the folder its cause names.
+			group.length === 1 ? (group[0]?.cause ?? key) : key,
+			`  for ${group.map((failure) => failure.scope).join(", ")}`,
+		])
+		.join("\n");
+}
+
 /** App subdirectories that manage their own `package.json` in a rootless repo. */
 function independentAppDirs(env: AnyDevEnvironment): string[] {
 	const seen = new Set<string>();
@@ -159,6 +208,39 @@ function detectNodeVersion(): string | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * `node: "project"`: the Node the checkout runs on, or why it runs on PATH's.
+ * Not on `dev`'s fast path: the start says the same itself.
+ */
+function projectNodeCheck(projectNode: ProjectNode): SetupCheck {
+	if (projectNode.install) {
+		return {
+			name: `Runs on ${describeNodeInstall(projectNode)}`,
+			fast: false,
+			check: () => true,
+		};
+	}
+	const { pin, problem } = projectNode;
+	const asked = pin ? `Node ${pin.spec} (${pin.source})` : "The project's Node";
+	return {
+		name: `${asked} is installed`,
+		severity: "warning",
+		fast: false,
+		check: () => ({ ok: false, detail: problem }),
+	};
+}
+
+/**
+ * With `node: "project"` off and PATH's Node not the one asked for: the
+ * setting, when an install that matches is there already.
+ */
+function projectNodeHint(root: string): string {
+	const resolved = resolveProjectNode(root, process.env, process.platform);
+	if (!resolved.install) return "";
+	const chosen = describeNodeInstall(resolved);
+	return `; ${chosen} is installed: set \`node: "project"\` in dev.config.ts to run the checkout on it`;
 }
 
 function coreChecks(
@@ -238,12 +320,15 @@ function coreChecks(
 		});
 	}
 
-	if (pinnedNode) {
+	const projectNode = env.projectNode;
+	if (projectNode) {
+		checks.push(projectNodeCheck(projectNode));
+	} else if (pinnedNode) {
 		checks.push({
 			name: `Node ${pinnedNode.version} (${pinnedNode.source})`,
 			severity: "warning",
 			fast: false,
-			check: () => {
+			check: ({ root }) => {
 				const actual = getNodeVersion();
 				if (!actual) {
 					return {
@@ -251,23 +336,24 @@ function coreChecks(
 						detail: `node not found on PATH (expected ${pinnedNode.version})`,
 					};
 				}
-				return (
-					matchesNodeVersion(actual, pinnedNode.version) || {
-						ok: false,
-						detail: `running ${actual}`,
-					}
-				);
+				if (matchesNodeVersion(actual, pinnedNode.version)) return true;
+				return {
+					ok: false,
+					detail: `running ${actual}${projectNodeHint(root)}`,
+				};
 			},
 		});
 	}
 
 	if (options.egressGuardEnabled) {
+		// Under `node: "project"` the apps run on the chosen Node, not PATH's.
+		const chosenNode = projectNode?.install?.version;
 		checks.push({
 			name: "Node supports NODE_USE_ENV_PROXY (egressGuard)",
 			severity: "warning",
-			fast: false,
+			fast: chosenNode !== undefined,
 			check: () => {
-				const actual = getNodeVersion();
+				const actual = chosenNode ?? getNodeVersion();
 				if (!actual) return true;
 				return (
 					supportsNodeEnvProxy(actual) || {
@@ -306,18 +392,30 @@ function coreChecks(
 			name: "Infisical secrets are readable",
 			fast: false,
 			check: async () => {
-				const failures: string[] = [];
-				for (const scope of scopes) {
-					try {
-						await fetchScopeSecrets(scope);
-					} catch (error) {
-						failures.push(
-							`${scope.projectId}/${scope.environment}: ${describeSecretsError(error)}`,
-						);
-					}
-				}
+				// All scopes at once: each is an `infisical export` of its own.
+				const outcomes = await Promise.all(
+					scopes.map(async (scope): Promise<SecretsFailure | undefined> => {
+						try {
+							await fetchScopeSecrets(scope);
+							return undefined;
+						} catch (error) {
+							const path = scope.path === "/" ? "" : scope.path;
+							return {
+								scope: `${scope.projectId}/${scope.environment}${path}`,
+								path: scope.path,
+								cause: describeSecretsError(error),
+							};
+						}
+					}),
+				);
+				const failures = outcomes.filter(
+					(outcome): outcome is SecretsFailure => outcome !== undefined,
+				);
 				return (
-					failures.length === 0 || { ok: false, detail: failures.join("; ") }
+					failures.length === 0 || {
+						ok: false,
+						detail: describeSecretsFailures(failures),
+					}
 				);
 			},
 			fix: async (ctx) => {

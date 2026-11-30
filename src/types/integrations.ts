@@ -113,6 +113,35 @@ export interface IntegrationAppContext {
 	 * guard covers it and the proxy is up (see `HookContext.egressEnv`).
 	 */
 	egressEnv?: Readonly<Record<string, string>>;
+	/**
+	 * The `PATH` buncargo gives the app when it sets one (`node: "project"`
+	 * puts the chosen Node first), for an integration that puts directories of
+	 * its own ahead of it. Absent: the app gets buncargo's own `PATH`.
+	 */
+	path?: string;
+}
+
+/**
+ * Report a step of an app's process that its own output does not show (an
+ * integration's rebuild): recorded with its `milestones` on the app's row in
+ * the run registry (`buncargo status`, `wait --step`, `restart --wait`),
+ * written to its log and `buncargo.log`, and printed in stream mode.
+ * `failed` marks one that went wrong, which ends a `wait --step`.
+ */
+export type AppStepReporter = (
+	text: string,
+	options?: { failed?: boolean },
+) => void;
+
+/** What the run hands an app's `onAppReady`, bound to the process that became ready. */
+export interface AppReadyTools {
+	step: AppStepReporter;
+	/**
+	 * Restart the app, as a `watch` change would (an app the user stopped
+	 * stays stopped); `reason` shows in its output. Resolves to whether its
+	 * process was replaced.
+	 */
+	restart(reason: string): Promise<boolean>;
 }
 
 /** One app that just passed readiness, handed to {@link BuncargoIntegration.onAppReady}. */
@@ -127,6 +156,13 @@ export interface IntegrationAppReadyContext extends IntegrationAppContext {
 	 * optional only for direct callers.
 	 */
 	watch?: boolean;
+	/**
+	 * Report a step of this app's process (see {@link AppStepReporter}).
+	 * Dropped once that process is replaced or stopped.
+	 */
+	step: AppStepReporter;
+	/** Restart the app (see {@link AppReadyTools.restart}); `false` once this process is gone. */
+	restart: AppReadyTools["restart"];
 }
 
 /** The runtime an integration command gets. */

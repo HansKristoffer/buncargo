@@ -36,6 +36,11 @@ interface AppEnd {
 	exit?: AppExit;
 	/** Why it is down, when it did not come up or could not be restarted. */
 	failure?: AppFailure;
+	/**
+	 * Its process exited without this run stopping it: it crashed, was
+	 * killed, or was signalled from outside (`buncargo stop <app>`).
+	 */
+	unasked?: true;
 }
 
 export interface AppLife {
@@ -214,7 +219,8 @@ export function transition(life: AppLife, event: AppEvent): AppLife {
 				return { ...life, end: { ...life.end, exit } };
 
 			const verdict = exitVerdict(life, exit, runEnding);
-			const end = { verdict, detail: describeExit(exit), exit };
+			const end: AppEnd = { verdict, detail: describeExit(exit), exit };
+			if (!runEnding) end.unasked = true;
 			return { ...life, phase: "down", end };
 		},
 		failed: ({ failure, park }) => {

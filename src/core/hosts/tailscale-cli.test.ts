@@ -117,18 +117,25 @@ describe("describeServePermission", () => {
 
 	it("allows root and the operator, and names the fix for anyone else", () => {
 		expect(
-			describeServePermission(ok("{}"), { name: "root", uid: 0 })?.ok,
-		).toBe(true);
+			describeServePermission(ok("{}"), { name: "root", uid: 0 })?.level,
+		).toBe("ok");
 		expect(
 			describeServePermission(ok(JSON.stringify({ OperatorUser: "dev" })), dev)
-				?.ok,
-		).toBe(true);
+				?.level,
+		).toBe("ok");
 		const other = describeServePermission(
 			ok(JSON.stringify({ OperatorUser: "" })),
 			dev,
 		);
-		expect(other?.ok).toBe(false);
+		expect(other?.level).toBe("issue");
 		expect(other?.message).toContain("sudo tailscale set --operator=dev");
 		expect(describeServePermission(undefined, dev)).toBeUndefined();
+	});
+
+	it("warns, rather than passes, when the operator cannot be read", () => {
+		const unread = describeServePermission(ok("not json"), dev);
+		expect(unread?.level).toBe("warning");
+		expect(unread?.message).not.toMatch(/^warning:/);
+		expect(unread?.message).toContain("sudo tailscale set --operator=dev");
 	});
 });

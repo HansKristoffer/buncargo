@@ -5,6 +5,7 @@ import type { StrayLoopbackUrl } from "../core/loopback-env";
 import type { RemovalRecord } from "../core/removal-log";
 import type { REGISTRY_VERSION, RunEntry } from "../core/run-registry";
 import type { InfisicalScope } from "../core/secrets/scope";
+import type { StartupTiming } from "../core/timing";
 import type {
 	HostsRuntime,
 	LinkInspection,
@@ -41,6 +42,12 @@ export interface DetachedResultJson {
 	failures: RunFailure[];
 	/** How long the run may idle before it stops itself; null for never. */
 	idleLimitMs: number | null;
+	/**
+	 * With `--timing` or `--timing-json`: where the run spent its startup, as
+	 * the `buncargo.startup` line prints it. Absent when the run did not get
+	 * that far (an app failed, or it exited first).
+	 */
+	startup?: StartupTiming;
 }
 
 /** `buncargo runs --json`: every live run on this machine and the leases. */
@@ -74,6 +81,10 @@ export interface StatusJson {
 	/**
 	 * First, so `| head` keeps them: each with `degraded` while a service is
 	 * down under it, and the apps it left out and can start (`startable`).
+	 * Each app's `milestones` are the steps its current process reached
+	 * (`text`, `at`, `failed` for one that went wrong): its output's
+	 * (`AppConfig.milestones`) and an integration's (a Firebase functions
+	 * rebuild), the last 20, what `wait --step` waits for.
 	 */
 	runs: (RunEntry & {
 		health: "ok" | "degraded";
@@ -85,6 +96,12 @@ export interface StatusJson {
 	portOffsetProvenance: PortOffsetProvenance;
 	/** Where the next `dev` moves an unclaimed block, and why; absent when it keeps it. */
 	plannedOffset?: { offset: number; reason: string };
+	/**
+	 * Whether the config has services (its own or an integration's). Without
+	 * any, `dev` never reaches the container runtime, `containers` is empty and
+	 * the printed status leaves the compose file, runtime and containers out.
+	 */
+	usesContainers: boolean;
 	composeFile: string;
 	runtime: { name: string; running: boolean };
 	checkSlots: CheckSlotStatus;
@@ -163,11 +180,13 @@ export interface RestartResultJson {
 export interface RestartStepJson {
 	/**
 	 * `spawned`: its new process (`text` names the pid). `milestone`: a step
-	 * its output showed (`AppConfig.milestones`, e.g. Firebase's "functions
+	 * it recorded (`AppConfig.milestones` or an integration's, e.g. Firebase's "functions
 	 * loaded: 122"). `ready`. `seed-started` and `seed-ended`: the seed rerun.
 	 */
 	step: "spawned" | "milestone" | "ready" | "seed-started" | "seed-ended";
 	text: string;
+	/** A `milestone` that went wrong (a reload that failed). */
+	failed?: true;
 	/** Milliseconds from the request. */
 	elapsedMs: number;
 }

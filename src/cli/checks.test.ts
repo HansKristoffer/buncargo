@@ -198,6 +198,56 @@ describe("loopback URLs check", () => {
 	});
 });
 
+describe("describeSecretsFailures", () => {
+	it("says one cause once, then every scope it refused", async () => {
+		const { describeSecretsFailures } = await import("./core-checks");
+		const refused = "Infisical refused the login (403)";
+		expect(
+			describeSecretsFailures([
+				{ scope: "p1/dev/backend", cause: refused },
+				{ scope: "p1/dev/frontend", cause: refused },
+				{ scope: "p1/dev/api", cause: "not found" },
+			]).split("\n"),
+		).toEqual([
+			refused,
+			"  for p1/dev/backend, p1/dev/frontend",
+			"not found",
+			"  for p1/dev/api",
+		]);
+		expect(describeSecretsFailures([{ scope: "p1/dev", cause: refused }])).toBe(
+			`p1/dev: ${refused}`,
+		);
+	});
+
+	// Kanpla: one refusal per folder, each naming its own path, printed four times.
+	it("groups causes that differ only in the folder they name", async () => {
+		const { describeSecretsFailures } = await import("./core-checks");
+		const refusal = (path: string) =>
+			`Infisical refused access (HTTP 403). Fix: check that this login can read environment "dev" and path "${path}" of project p1.`;
+		const failure = (path: string) => ({
+			scope: `p1/dev${path}`,
+			path,
+			cause: refusal(path),
+		});
+		expect(
+			describeSecretsFailures([
+				failure("/backend"),
+				failure("/frontend"),
+				failure("/api"),
+			]).split("\n"),
+		).toEqual([
+			'Infisical refused access (HTTP 403). Fix: check that this login can read environment "dev" and each path below of project p1.',
+			"  for p1/dev/backend, p1/dev/frontend, p1/dev/api",
+		]);
+		expect(
+			describeSecretsFailures([
+				failure("/backend"),
+				{ scope: "p1/dev/x", cause: "gone" },
+			]).split("\n")[0],
+		).toBe(refusal("/backend"));
+	});
+});
+
 describe("infisical setup check fix", () => {
 	it("fails fast with INFISICAL_AUTH_EXPIRED instead of spawning infisical login in CI/headless shells", async () => {
 		const { allChecks } = await import("./core-checks");
@@ -293,5 +343,59 @@ describe("infisical setup check fix", () => {
 				Object.defineProperty(process.stdout, "isTTY", stdoutDesc);
 			else delete (process.stdout as { isTTY?: boolean }).isTTY;
 		}
+	});
+});
+
+describe('node: "project" in doctor', () => {
+	it("names the chosen Node, and judges the egress guard's Node check by it", async () => {
+		const { allChecks } = await import("./core-checks");
+		const env = {
+			root: "/checkout",
+			services: {},
+			apps: {},
+			projectNode: {
+				pin: { spec: "v22", source: ".nvmrc" },
+				install: {
+					version: "22.20.0",
+					binDir: "/nvm/v22.20.0/bin",
+					manager: "nvm",
+				},
+			},
+		} as unknown as AnyDevEnvironment;
+		const checks = allChecks(env, undefined, { egressGuardEnabled: true });
+		const names = checks.map((check) => check.name);
+		expect(names).toContain("Runs on Node 22.20.0 (nvm, .nvmrc v22)");
+
+		const proxy = checks.filter(
+			(check) =>
+				check.name === "Node supports NODE_USE_ENV_PROXY (egressGuard)",
+		);
+		const [result] = await runChecks(proxy, { root: env.root, env });
+		expect(result).toMatchObject({ ok: false });
+		expect(result?.detail).toContain("Node 22.20.0 ignores NODE_USE_ENV_PROXY");
+	});
+
+	it("warns with the lookup's reason when no install matches", async () => {
+		const { allChecks } = await import("./core-checks");
+		const env = {
+			root: "/checkout",
+			services: {},
+			apps: {},
+			projectNode: {
+				pin: { spec: "22", source: ".nvmrc" },
+				problem:
+					"No Node 22 (.nvmrc) installed under nvm; run `nvm install 22`",
+			},
+		} as unknown as AnyDevEnvironment;
+		const check = allChecks(env, undefined).find(
+			(item) => item.name === "Node 22 (.nvmrc) is installed",
+		);
+		if (!check) throw new Error("missing the project Node check");
+		const [result] = await runChecks([check], { root: env.root, env });
+		expect(result).toMatchObject({
+			ok: false,
+			severity: "warning",
+			detail: "No Node 22 (.nvmrc) installed under nvm; run `nvm install 22`",
+		});
 	});
 });

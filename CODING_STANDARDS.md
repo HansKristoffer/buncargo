@@ -33,6 +33,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Reading the current Git branch from `.git/HEAD` | `src/core/git-branch.ts` |
 | Reactive one-shot codegen tasks (`onAppReady` / `watch`) | `src/core/process/reactive-tasks.ts` |
 | Package manager detection (`bun` / `pnpm` / `yarn` / `npm`) and lockfile/install commands | `src/core/package-manager.ts` |
+| Which Node a checkout asks for and where it is installed (`node: "project"`, nvm/fnm/Volta/mise/asdf) | `src/core/node-installs.ts` |
 | Local deny-by-default outbound HTTP/CONNECT egress proxy (`egressGuard`) | `src/core/egress-guard/index.ts` |
 | Exclusive leases as a run takes and explains them | `src/core/app-leases.ts` |
 | A run's entry and app rows in `runs.json` | `src/core/run-publish.ts` |

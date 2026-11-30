@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveApps, resolveServices } from "../../../config/resolve";
 import { ROUTES_FILENAME } from "../../../core/hosts/paths";
+import type { RunEntry } from "../../../core/run-registry-read";
 import { CI_ENV_VARS } from "../../../core/runtime-flags";
 import {
 	dockerListLine,
@@ -21,6 +22,7 @@ import type { StatusJson } from "../../json-documents";
 import {
 	appStatusLines,
 	describePlannedOffset,
+	runDetailLines,
 	runHealth,
 	seedStatusLine,
 	startableIn,
@@ -80,6 +82,7 @@ it("reports named hosts once a live run registered them, with their URLs", async
 		"root",
 		"portOffset",
 		"portOffsetProvenance",
+		"usesContainers",
 		"composeFile",
 		"runtime",
 		"checkSlots",
@@ -193,6 +196,63 @@ it("starts the plain status with one aligned line per app", () => {
 	expect(appStatusLines([], 0)).toEqual([
 		"apps: no live run (start one with `buncargo dev --detach`)",
 	]);
+});
+
+// An emulator CLI killed under a live run read `stopped`, as if asked to.
+it("says an app exited on its own rather than stopped, and how", () => {
+	expect(
+		appStatusLines(
+			[
+				{
+					apps: [
+						{ name: "firebase", status: "failed", exit: "signal SIGKILL" },
+						{ name: "seed-db", status: "stopped", exit: "signal SIGTERM" },
+						{ name: "api", status: "failed", exit: "exit 1" },
+						{ name: "web", status: "stopped" },
+					],
+					startable: [],
+				},
+			],
+			0,
+		),
+	).toEqual([
+		"apps:",
+		"  firebase  failed (signal SIGKILL)",
+		"  seed-db   exited (signal SIGTERM)",
+		"  api       failed (exit 1)",
+		"  web       stopped",
+	]);
+});
+
+// A functions rebuild left no trace an agent could read: the last step an
+// app's process reached shows under it.
+it("shows the last step an app reached, and when a failed one failed", () => {
+	const at = "2026-11-30T12:00:00.000Z";
+	const now = Date.parse(at) + 12_000;
+	const firebase = (failed: boolean) => ({
+		name: "firebase",
+		status: "ready" as const,
+		milestones: [
+			{ text: "functions loaded: 122", at: "2026-11-30T11:59:00.000Z" },
+			{
+				text: "functions rebuild failed (src/a.ts changed): exited with 2",
+				at,
+				failed,
+			},
+		],
+	});
+	expect(
+		appStatusLines([{ apps: [firebase(false)], startable: [] }], now),
+	).toEqual([
+		"apps:",
+		"  firebase  ready",
+		"    last step: functions rebuild failed (src/a.ts changed): exited with 2 (12s ago)",
+	]);
+	expect(
+		appStatusLines([{ apps: [firebase(true)], startable: [] }], now)[2],
+	).toBe(
+		"    last step: failed: functions rebuild failed (src/a.ts changed): exited with 2 (12s ago)",
+	);
 });
 
 // `status` read every app ready while the seed after them still ran, so an
@@ -442,3 +502,67 @@ it("plans an unclaimed hash block from the same reading, without a probe of its 
 		docker.remove();
 	}
 }, 30_000);
+
+it("leaves the container runtime out when the config has no services", async () => {
+	const docker = fakeDocker({ ps: { stdout: "" } });
+	try {
+		writeFileSync(
+			join(dir, "dev.config.ts"),
+			`export default {
+				projectPrefix: "noservices",
+				docker: { runtime: "docker", binary: ${JSON.stringify(docker.binary)} },
+				services: {},
+				apps: { web: { port: 15173, devCommand: "true" } },
+			};`,
+		);
+		const env: Record<string, string | undefined> = {
+			...process.env,
+			HOME: join(dir, "home"),
+		};
+		for (const name of CI_ENV_VARS) delete env[name];
+
+		const json = JSON.parse(await spawnStatusJson(env)) as StatusJson;
+		// The shape scripts read stays: only `usesContainers` says it is unused.
+		expect(json.usesContainers).toBe(false);
+		expect(json.composeFile).toEndWith(".yml");
+		expect(json.runtime.name).toBe("docker");
+		expect(json.containers).toEqual([]);
+		const callsAfterJson = docker.calls().length;
+
+		const plain = Bun.spawn([process.execPath, cli, "status"], {
+			cwd: dir,
+			env,
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const [stdout] = await Promise.all([
+			new Response(plain.stdout).text(),
+			plain.exited,
+		]);
+		expect(stdout).toContain("ports:");
+		expect(stdout).not.toContain("composeFile:");
+		expect(stdout).not.toContain("runtime:");
+		expect(stdout).not.toContain("containers:");
+		// The printed status never reaches the runtime.
+		expect(docker.calls().length).toBe(callsAfterJson);
+	} finally {
+		docker.remove();
+	}
+}, 30_000);
+
+// The Functions inspector (`firebase({ inspectFunctions })`) is a `describe`
+// row: `status` prints it under the apps. The Emulator UI is too, but the
+// `firebase` app's line shows that URL already.
+it("prints each live run's labelled values once, leaving out an app's own URL", () => {
+	const details = [
+		{ label: "Firebase Emulator UI", value: "http://localhost:4100" },
+		{ label: "Functions inspector", value: "127.0.0.1:9329" },
+	];
+	const apps = [
+		{ name: "firebase", status: "ready", openUrl: "http://localhost:4100" },
+	] as RunEntry["apps"];
+	expect(
+		runDetailLines([{ details, apps }, { details, apps: [] }, { apps: [] }]),
+	).toEqual(["details:", "  Functions inspector: 127.0.0.1:9329"]);
+	expect(runDetailLines([])).toEqual([]);
+});

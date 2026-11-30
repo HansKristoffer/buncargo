@@ -45,7 +45,7 @@ bunx buncargo restart api --wait  # Return once the new process is ready
 bunx buncargo logs                # Every app's output from the current or last run
 bunx buncargo logs shopify --errors -f --since=5m
 bunx buncargo expo sim            # Open the Expo app in this checkout's own simulator
-bunx buncargo status              # One line per app (and the seed) first, then ports, containers and hosts
+bunx buncargo status              # One line per app (its last step under it, and the seed) first, its labelled values, then ports, containers (with services) and hosts
 bunx buncargo status --json       # The same as one object, its live runs (app states) first
 bunx buncargo sql                 # psql (or clickhouse-client) in this checkout's container
 bunx buncargo sql -c "select count(*) from users" --json
@@ -62,6 +62,7 @@ bunx buncargo ports release --idle=7d   # Free the blocks of checkouts not start
 bunx buncargo send expoApp i      # Type into an app that has a terminal of its own
 bunx buncargo doctor
 bunx buncargo doctor --fix
+bunx buncargo doctor --profile=functions   # Check that profile's apps, integrations and secrets scopes
 bunx buncargo hosts install
 bunx buncargo hosts install --force   # Also replace a newer daemon another project installed
 bunx buncargo hosts status
@@ -81,6 +82,7 @@ bunx buncargo env unset REDIS_URL
 bunx buncargo url                 # Every URL this run knows, by name: apps, services, captures
 bunx buncargo url postgres        # A service's URL; its connection URL when it has no HTTP one
 bunx buncargo url api --local     # The URL for a browser on this machine, whatever BUNCARGO_URL_HOST says
+bunx buncargo url "functions inspector"  # A labelled host:port a debugger attaches to (firebase({ inspectFunctions }))
 bunx buncargo open                # The primary app; or `open <name>` from `url`
 bunx buncargo open shopify previewUrl  # An app's captured URL (what its action key opens)
 bunx buncargo exec -- bun scripts/maintenance.ts
@@ -93,6 +95,7 @@ bunx buncargo prisma migration new add_orders  # Write a migration and print its
 bunx buncargo prisma migration check  # Fail on migration timestamps out of order with the base branch
 bunx buncargo prisma --db=scratch_migcheck migrate deploy  # Against a scratch database
 bunx buncargo wait --app=api --hold   # Block until an app is healthy (and stay)
+bunx buncargo wait --app=firebase --step="functions reloaded"  # Until an app records a step
 bunx buncargo generate            # Render generatedFiles without starting anything
 bunx buncargo build --discovered  # Every discovered app's build, in order
 bunx buncargo secrets ls --app=api [--profile=dev]   # Key names and their source, never values
@@ -172,7 +175,7 @@ sub-package), instead of running a version the project did not choose.
 
 `buncargo env` prints JSON (`portOffset`, `portOffsetProvenance`: `hash` | `claim` | `env` | `shifted` | `unallocated`), including `vars`: the variables `exec`, tasks and the apps are given, without their Infisical secrets. `--get ports.api` prints one raw value for scripts, and a bare name (`--get DATABASE_URL`) reads from `vars`. `--export` prints `vars` as quoted `export` lines.
 
-`buncargo dev --detach` starts the run in its own session, with its output in `.buncargo/logs/detached-<pid>.log` (`.buncargo/logs/detached.log` links to the newest run's) and the apps' in their run directory, and returns once every app has come up or failed: exit 0 when all are up, or when every selected app already runs elsewhere and is reused (attached `dev` exits 0 on that too); 1 when one is not up (the others keep running) or the run failed; 2 when apps are still starting after 10 minutes (the run keeps going; `buncargo wait --app=<app>` waits on). The log of the last detached run that ended is kept until a later one has ended too. A failure ends the output with one block: what failed in one line (the app, the seed or the step), its last 20 lines of output, the setup checks that warned before the start, and what to run next (`buncargo logs <app>`), so `dev --detach | tail` shows the cause. Attached `dev` ends a failed start with the same block. Stop it with `buncargo stop`: a detached run is recorded as such, so `stop` does not ask for confirmation the way it does for a run in another terminal. It is the way to run `dev` from an agent or a script. `dev --detach --json` prints the outcome as one JSON document instead, with the same exit code: `{ version: 1, outcome: "up" | "finished" | "failed" | "timeout", exitCode, pid, log, apps: [{ name, status, url }], hostsWarnings, failures, idleLimitMs }`. `hostsWarnings` says why named URLs fell back to `localhost:port`, which the run reports itself; `failures` holds each failure block (`cause`, `step`, `output`, `hints`, `next`).
+`buncargo dev --detach` starts the run in its own session, with its output in `.buncargo/logs/detached-<pid>.log` (`.buncargo/logs/detached.log` links to the newest run's) and the apps' in their run directory, and returns once every app has come up or failed: exit 0 when all are up, or when every selected app already runs elsewhere and is reused (attached `dev` exits 0 on that too); 1 when one is not up (the others keep running) or the run failed; 2 when apps are still starting after 10 minutes (the run keeps going; `buncargo wait --app=<app>` waits on). The log of the last detached run that ended is kept until a later one has ended too. A failure ends the output with one block: what failed in one line (the app, the seed or the step), its last 20 lines of output, the setup checks that warned before the start, and what to run next (`buncargo logs <app>`), so `dev --detach | tail` shows the cause. Attached `dev` ends a failed start with the same block. Stop it with `buncargo stop`: a detached run is recorded as such, so `stop` does not ask for confirmation the way it does for a run in another terminal. It is the way to run `dev` from an agent or a script. `dev --detach --json` prints the outcome as one JSON document instead, with the same exit code: `{ version: 1, outcome: "up" | "finished" | "failed" | "timeout", exitCode, pid, log, apps: [{ name, status, url }], hostsWarnings, failures, idleLimitMs, startup? }`, `startup` being the `--timing` breakdown (`{ totalMs, phases, counters }`) when timing was asked for and the run got that far. `hostsWarnings` says why named URLs fell back to `localhost:port`, which the run reports itself; `failures` holds each failure block (`cause`, `step`, `output`, `hints`, `next`).
 
 A detached run stops by itself after 2 hours idle: no request through buncargo's named-hosts proxy to this checkout, no open connection to one of its apps' ports (a browser tab's HMR socket, a client on `localhost:port`), and no `buncargo` command run in it. `buncargo runs` and `ls` show the time left (`runs --json` gives it as `idleStopsAt`), and once the watchdog has stopped a run, `stop` and `ls` say so and why. While a `dev` in a terminal runs in the same checkout, the detached run is left alone, since that run may be serving from its apps. `dev --detach --keep` turns the limit off. Tailscale mode (`BUNCARGO_HOSTS=tailscale`) gives detached runs no limit. When neither the hosts daemon's request counts nor the machine's open connections can be read, the limit is not enforced; with named hosts on, `buncargo hosts install` updates a daemon too old to count requests. A detached run whose checkout has been deleted for 10 minutes is stopped too, `--keep` or not. A run in a terminal is never stopped either way.
 
@@ -555,6 +558,8 @@ bun run benchmark:startup --samples=10 --baseline=.buncargo/benchmarks/baseline.
 
 `buncargo wait --app=<name> [--timeout=<seconds>] [--hold]` blocks until an app of this checkout's run is healthy, then exits 0; it exits 1 when the app failed or stopped, 2 at the timeout, and 130 or 143 when interrupted before the app is healthy. With `--hold` it stays alive until the app or its run stops, and a signal after the app is healthy exits 0. That is what a script or Playwright needs ("wait for the stack, then test"), and what the Shopify integration's generated web runs.
 
+`buncargo wait --app=<name> --step=<regex> [--since=<when>]` waits for a step instead: one the app's current process records (its [`milestones`](#milestones), or an integration's, such as a Firebase functions rebuild) at or after `--since` (a duration back from now like `30s`, or a timestamp; default: when the wait starts), matched against the step's text. A `--since` earlier than the change you wait for can match a step from before it (the reload after the previous edit). It prints each step it sees and exits 0 on a match, 3 when a failed step came first (a failed step never matches), 1 when the app went down and 2 at the timeout. `buncargo status` shows each app's last step, and `status --json` has them all on its row (`milestones`: `text`, `at`, `failed`).
+
 ## Discovered workspaces
 
 ```typescript
@@ -613,10 +618,15 @@ generatedFiles: [{
 `milestones` name the steps of an app's start worth reporting, picked out of
 its output like `captures` (complete lines, colour codes and box-drawing
 stripped): each a `pattern` and the `text` to report, fixed or built from the
-match. Every match of every process counts, so a step the app prints again (a
+match, and `failed: true` for a step that went wrong (a reload that failed).
+Every match of every process counts, so a step the app prints again (a
 reload) is reported again. The run records them on the app's row in the run
-registry, under the process that printed them, the last 20 per process, and
-`buncargo restart <app> --wait` prints them as they come.
+registry, under the process that printed them, the last 20 per process, with
+the steps integrations report (`step()` in `onAppReady`, such as a Firebase
+functions rebuild). `buncargo status` shows the last one,
+`buncargo restart <app> --wait` prints them as they come, and
+`buncargo wait --app=<app> --step=<regex>` waits for one (exit 3 when a failed
+one comes first).
 
 ```ts
 web: {
@@ -668,9 +678,25 @@ Both backends use `dev.config.ts`, the generated Compose model, inspection comma
 
 `service.postgres()` needs no special handling: Apple's named volumes are formatted filesystems, so a fresh one already contains `lost+found` and `initdb` refuses to use it as a data directory, and Postgres 18+ images expect `PGDATA` in a subdirectory too; the preset points `PGDATA` at `/var/lib/postgresql/data/pgdata` automatically in both cases. Docker on Postgres 16/17 keeps the mount root, so an existing project's data stays where it is.
 
+## The project's Node
+
+With `node: "project"`, buncargo runs the checkout on the Node it asks for instead of the `node` first on `PATH`. It reads `.nvmrc`, else `.node-version`: `22`, `v22`, `22.21`, `22.21.0`, `lts/*` (the newest installed even major; an even major is LTS only from the October after its release, which an install cannot tell), `lts/<codename>` (`lts/jod` is 22) and `node` (the newest installed). Ranges such as `>=22` and `system` are not read; the start says so and keeps `PATH`'s Node. buncargo looks in the version managers' own directories, without running any `node`:
+
+| Manager | Where |
+| --- | --- |
+| nvm | `$NVM_DIR/versions/node`, default `~/.nvm` |
+| fnm | `$FNM_DIR/node-versions`, default `$XDG_DATA_HOME/fnm` (`~/.local/share/fnm`), `~/Library/Application Support/fnm` on macOS, or `~/.fnm` |
+| Volta | `$VOLTA_HOME/tools/image/node`, default `~/.volta` |
+| mise | `$MISE_DATA_DIR/installs/node`, default `~/.local/share/mise` |
+| asdf | `$ASDF_DATA_DIR/installs/nodejs`, default `~/.asdf` |
+
+It picks the newest install that matches and puts its `bin` first on `PATH` for the apps, tasks, `exec`, migrations, the seed and generated files; `buncargo env` shows that `PATH` under `vars`, so `eval "$(buncargo env --export)"` puts it first in your shell too. The start says which it chose (`✓ Running on Node 22.23.5 (nvm, .nvmrc v22)`) and `doctor` lists it. With no match it warns, names the install command for the first manager it found (`nvm install 22`, `fnm install 22`, `volta install node@22`, `mise install node@22`, `asdf install nodejs latest:22`), and leaves `PATH` as it is. `buncargo check`, `predeploy`, `typecheck` and integrations' own version probes keep the shell's `PATH`. `env.buildEnvFingerprint()` leaves `PATH` out, since it names this machine's directories.
+
+A `firebase()` app runs the Firebase CLI on that Node, and the Functions emulator runs the function workers on the CLI's own Node, so the emulator's `Your requested "node" version "22" doesn't match your global version "24"` goes away once `.nvmrc` matches `functions.runtime`. The egress guard's `NODE_USE_ENV_PROXY` check judges the chosen Node too.
+
 ## Startup speed
 
-`buncargo dev --timing` (or `BUNCARGO_TIMING=1`) measures startup from CLI entry through successful app readiness. `--timing-json` emits one JSON record with `totalMs`, `phases`, and numeric `counters`. Reports also appear on startup failure; credentials and command contents are not included. Phase durations can overlap; "entry to first app spawn" is a cumulative milestone.
+`buncargo dev --timing` (or `BUNCARGO_TIMING=1`) measures startup from CLI entry through successful app readiness. `--timing-json` emits one JSON record with `totalMs`, `phases`, and numeric `counters`. Reports also appear on startup failure; credentials and command contents are not included. Phase durations can overlap; "entry to first app spawn" is a cumulative milestone. `dev --detach --timing` waits until the run is ready, a `seed.afterApps` included, and prints the same breakdown after the outcome (the run's log has it too); `--timing-json` prints the JSON record, and with `--json` the document carries it as `startup`.
 
 Warm startup skips container reconciliation only when every selected service is running with its matching `buncargo.service-hash`. Service fingerprints include effective environment values, user labels, and referenced volume definitions, and remain stable when an unrelated service joins or leaves the selection. External build/env-file inputs and unresolved Compose interpolation trigger reconciliation because equality cannot be proven.
 
@@ -1495,7 +1521,7 @@ a `wait` object: `app` (`ready`, `failed`, `stopped`, `run-ended` or
 `timed-out`), when the seed reruns `seed` (`succeeded`, `failed`,
 `run-ended` or `timed-out`), and `steps`, what it saw in order: each a `step`
 (`spawned`, `milestone`, `ready`, `seed-started` or `seed-ended`), its `text`
-and `elapsedMs` from the request. With `--json` the step lines go to stderr as
+and `elapsedMs` from the request, and `failed: true` on a milestone that went wrong. With `--json` the step lines go to stderr as
 they happen, so stdout stays the one document.
 Exit codes are `0` the app's process was replaced or the left-out app's start
 began (with `--wait`: it is ready, and a seed rerun after it succeeded), `1`
@@ -1514,9 +1540,18 @@ An app gets its `stopGraceMs` (5 seconds unless set) to exit after SIGTERM
 before it is killed. Stopping a whole run waits 10 seconds plus the longest
 grace among its apps, because the run stops its apps itself. When a run
 stops or restarts an app, it then waits up to 2 seconds more for its port and
-`extraPorts` to be free (`buncargo stop <app>` waits for its port only, since
-`runs.json` does not record the extra ones), so a `dev` or respawn straight after does not find
-them held by a process that is still exiting. A start that finds an app's
+`extraPorts` to be free (`buncargo stop <app>` too, from the ports `runs.json`
+records, and it warns when one is still held), so a `dev` or respawn straight
+after does not find them held by a process that is still exiting. An app with
+`stopAgain` gets SIGTERM again once it prints its shutdown line, which cuts a
+long clean shutdown short (the Firebase emulators' wait for queued function
+calls); `stopGraceMs` stays the limit. When a `stopDescendants` app's process
+exits without anyone stopping it, the run stops what it left (the rest of its
+group and a process of this checkout on its ports), and `buncargo status`
+shows how it ended: `failed (exit 1)` or `failed (signal SIGKILL)` for a
+crash or a kill, `exited (exit 0)` or `exited (signal SIGTERM)` for a clean exit
+or a stop signal no one in the run sent, rather than `stopped` (`exit` on its row
+in `status --json`). A start that finds an app's
 port held by a process outside the checkout reads the port again for up to a
 second before refusing it, so a holder that has exited by then does not stop
 the start.
@@ -1793,7 +1828,7 @@ Defaults: `siteUrl` is `https://eu.infisical.com` (like hanzio; it was `app.infi
 
 ### Egress guard
 
-`egressGuard` runs a loopback proxy for the run and points the guarded apps at it (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`), so dev credentials cannot reach an outside API by accident. Guarded processes also get `npm_config_update_notifier=false` and `NO_UPDATE_NOTIFIER=1`, so `pnpm exec`, `npm run` and CLIs that bundle `update-notifier` (the Firebase CLI) skip the update check the guard would only block. A guarded `firebase()` app runs the Firebase CLI's check for the newest `firebase-functions` (`npm show firebase-functions`, on every load of the functions) offline; every other npm call still reaches the guard. Loopback, `*.localhost` and private addresses always pass. Anything else needs a rule: `"block"` mode answers it with a 403 and logs it under `egress`, `"warn"` logs it and lets it through. A call known to be harmless when blocked (Google's auth library probing the cloud metadata server at `metadata.google.internal` or `169.254.169.254`, the Firebase CLI's message of the day) is logged once per run, naming what it is; every other block is logged each time, so a real one is never lost among them.
+`egressGuard` runs a loopback proxy for the run and points the guarded apps at it (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`), so dev credentials cannot reach an outside API by accident. Guarded processes also get `npm_config_update_notifier=false` and `NO_UPDATE_NOTIFIER=1`, so `pnpm exec`, `npm run` and CLIs that bundle `update-notifier` (the Firebase CLI) skip the update check the guard would only block. A guarded `firebase()` app runs the Firebase CLI's check for the newest `firebase-functions` (`npm show firebase-functions`, on every load of the functions) offline; every other npm call still reaches the guard. Loopback, `*.localhost` and private addresses always pass, and the guarded processes reach this machine's own names directly through `NO_PROXY`: its LAN address, a hosts `tld`, its Tailscale names and `BUNCARGO_URL_HOST`. Anything else needs a rule: `"block"` mode answers it with a 403 and logs it under `egress`, `"warn"` logs it and lets it through. A call known to be harmless when blocked (Google's auth library probing the cloud metadata server at `metadata.google.internal` or `169.254.169.254`, the Firebase CLI's message of the day) is logged once per run, naming what it is. Every other block is logged the first time at once; repeats of the same host and port in the next 10 seconds are counted and logged as one line (`Blocked outbound CONNECT to api.transifex.com:443 again (×9 within 10s; add "api.transifex.com" to egressGuard.allow to permit)`), so a new block stands out. A host that keeps being called gets one such line per 10 seconds, and one called again after a quiet 10 seconds is logged at once again.
 
 Hooks read the run's proxy as `ctx.egressProxyUrl`, and `ctx.egressEnv(app)` returns the variables that point `app` at it (`undefined` when the guard does not cover it), for a file a tool reads instead of its environment. `firebase()` writes them into the Cloud Functions' `.env` this way.
 
@@ -1870,6 +1905,8 @@ apps: {
 
 It runs `next dev --port=$PORT --hostname=$HOST`: `next dev` reads `PORT` but no `HOST`, so without the flag it listens on every interface whatever `host` says. It sets `host: "127.0.0.1"`, which the named hosts and Tailscale Serve still reach, and `readyWhen: /Ready in/`, because Next compiles a route on its first request and a health request would be slow. `next` is how to run Next from the app's `cwd` (default `next`), `args` are more `next dev` arguments (Turbopack is the caller's choice: `--turbopack` on a Next that does not default to it), `wrap` gets the built command and returns the one to run (to pipe its logs through a formatter, say), and every other option is the app's own, winning over these.
 
+To open the app from another machine at `BUNCARGO_URL_HOST`, give it `host: "0.0.0.0"` and keep `withBuncargo()` in its config; an app on the Firebase emulators also needs `firebase({ reachable: true })` (see [Next.js and Firebase](../readme.md#nextjs-and-firebase)).
+
 Next is not a dependency of buncargo, and the wrapper imports nothing from it.
 
 ### Read by buncargo
@@ -1877,9 +1914,9 @@ Next is not a dependency of buncargo, and the wrapper imports nothing from it.
 | Variable | Meaning |
 | --- | --- |
 | `BUNCARGO_PORT_OFFSET` | Hard port offset; skips probing |
-| `BUNCARGO_URL_HOST` | Host in app URLs (`<APP>_URL`, the banner, `url`, `open`, `status`), for a machine people reach from another one, such as `worker.<tailnet>.ts.net`. Service URLs, health checks and `<APP>_LOOPBACK_URL` stay on `localhost`. Vite apps then accept that host, and the Vite plugin listens on `0.0.0.0`. A browser gives a plain `http://` page on that host no secure context (no `crypto.randomUUID`, clipboard or service workers), so `url` warns, and `url <app> --local` prints the loopback URL for a browser on this machine |
+| `BUNCARGO_URL_HOST` | Host in app URLs (`<APP>_URL`, the banner, `url`, `open`, `status`), for a machine people reach from another one, such as `worker.<tailnet>.ts.net`. An app bound to `127.0.0.1` (`nextApp()`'s default, the Firebase Emulator UI without `reachable`) keeps its loopback URL, the only one it answers on, and `url` warns that only this machine reaches it. Service URLs, health checks and `<APP>_LOOPBACK_URL` stay on `localhost`. Vite apps then accept that host, and the Vite plugin listens on `0.0.0.0`. A browser gives a plain `http://` page on that host no secure context (no `crypto.randomUUID`, clipboard or service workers), so `url` warns, and `url <app> --local` prints the loopback URL for a browser on this machine |
 | `BUNCARGO_TAILNET_DIRECTORY` | `0`: do not list this machine's runs to BuncargoBar on the other machines of its tailnet (see [watchdog](#watchdog)), and keep its Vite apps on `127.0.0.1` |
-| `BUNCARGO_LOCAL_IP` | Address for the `<app>Local` URLs instead of the first network interface's |
+| `BUNCARGO_LOCAL_IP` | Address for the `<app>Local` URLs and the banner's network line instead of the first network interface's. An app bound to `127.0.0.1` gets its loopback URL there instead |
 | `BUNCARGO_PRUNE_DELETED_CHECKOUTS` | `1`: the sweep also removes the volumes of a checkout whose directory is gone (see [watchdog](#watchdog)) |
 | `BUNCARGO_SYSTEMD_SCOPE` | `0`: on Linux, start the watchdog, `dev --detach` runs and the sharing coordinator in the caller's cgroup instead of a systemd user scope of their own |
 | `BUNCARGO_CONTAINER_RUNTIME` | `docker` \| `apple` \| `auto`; overrides `docker.runtime` |
@@ -1937,6 +1974,7 @@ The configuration reference covers the main public options; `src/types/all-types
 | `check` | `{ gates?, testCommand?, testExclude?, testAlso?, testDeferred?, docs?, format? }` | `undefined` | Gates and tests for `buncargo check`. See [check](#buncargo-check-and-buncargo-predeploy) |
 | `predeploy` | `{ environmentVars?, production?, seedIn?, seed?, retry?, beforeMigrate?, afterMigrate?, afterSeed?, onFailure? }` | `undefined` | Settings and hooks for `buncargo predeploy`. See [predeploy](#buncargo-check-and-buncargo-predeploy) |
 | `unsetEnv` | `string[]` | `[]` | Variables removed from every process buncargo starts (apps, tasks, `exec`, migrations, the seed), e.g. those tools use to detect an agent's shell; a tool run through `exec` loses its own agent detection. The Prisma CLI `buncargo prisma` runs keeps them. buncargo's own environment is unchanged |
+| `node` | `"project"` | `undefined` | Run the apps, tasks, `exec`, migrations and the seed on the Node the checkout asks for in `.nvmrc` / `.node-version`, from nvm, fnm, Volta, mise or asdf. See [the project's Node](#the-projects-node) |
 
 Use the top-level `env` overlay for shared values (rewritten `WEB_URL`, `VITE_*`), and `apps.<name>.envVars` for app-only values.
 
@@ -1981,7 +2019,7 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `prodCommand` | `string` | `devCommand` | Production start command |
 | `buildCommand` | `string` | `undefined` | Production build command |
 | `cwd` | `string` | repo root | Working directory relative to root |
-| `host` | `string` | `"0.0.0.0"` | Address the server listens on, passed as `HOST`: `"127.0.0.1"` keeps it off the network. buncargo dials it there too: `<NAME>_LOOPBACK_URL`, its localhost `<NAME>_URL`, health checks, port reuse and `--expose` tunnels. A server that reads no `HOST` takes it from its command (`next dev --hostname=$HOST`). `"127.0.0.1"`, `"0.0.0.0"` or `"::"`, the binds named URLs and Tailscale Serve still reach; not for workers |
+| `host` | `string` | `"0.0.0.0"` | Address the server listens on, passed as `HOST`: `"127.0.0.1"` keeps it off the network. buncargo dials it there too: `<NAME>_LOOPBACK_URL`, its localhost `<NAME>_URL`, health checks, port reuse and `--expose` tunnels. An app on `127.0.0.1` gets loopback URLs everywhere, `<NAME>_URL`, `<NAME>LOCAL_URL`, the banner, `url`, `open` and `status` included, whatever `BUNCARGO_URL_HOST` or `BUNCARGO_LOCAL_IP` say, and the banner prints no network address for it. A server that reads no `HOST` takes it from its command (`next dev --hostname=$HOST`). `"127.0.0.1"`, `"0.0.0.0"` or `"::"`, the binds named URLs and Tailscale Serve still reach; not for workers |
 | `healthEndpoint` | `string \| false` | `"/"` | HTTP path to wait on. `false` skips the wait |
 | `healthTimeout` | `number` | `60000` (`120000` in CI) | App readiness timeout (ms) |
 | `readyWhen` | `RegExp` | `undefined` | Ready once the app's output matches, instead of its `healthEndpoint`. See [ready by output](#ready-by-output) |
@@ -1992,7 +2030,7 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `startAfter` | `string[]` | `[]` | Spawn once these apps are healthy; also selects them |
 | `prebuild` | `string` | `undefined` | Command run to completion before `devCommand` |
 | `captures` | `Record<string, { pattern, as, label?, env?, secret? }>` | `{}` | Values picked from output: `publicUrl`, `value` or `event`, optionally shown under `label` and set as `env`. `secret` keeps one out of the run registry |
-| `milestones` | `{ pattern, text }[]` | `[]` | Steps of its start picked from output, recorded in the run registry and printed by `restart --wait`. See [milestones](#milestones) |
+| `milestones` | `{ pattern, text, failed? }[]` | `[]` | Steps picked from output, recorded in the run registry, shown by `status`, printed by `restart --wait` and waited for by `wait --step`. See [milestones](#milestones) |
 | `restartOn` | `string[]` | `[]` | `captured.<name>`, `publicUrls.<app>`, or `links.<alias>` changes that restart this app |
 | `exclusive` | `string` | `undefined` | Machine-wide lease key; see [leases](#exclusive-leases) |
 | `expose` | `boolean` | `false` | Eligible for `--expose` |
@@ -2002,7 +2040,8 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `interactive` | `boolean` | `false` | Own the TTY in stream mode. Only one app may set this; the TUI ignores it |
 | `essential` | `boolean` | `true` | `false`: the run keeps going when this app exits; `r` / `buncargo restart` starts it again |
 | `stopGraceMs` | `number` | `5000` | Time between SIGTERM and SIGKILL on stop, restart, takeover and `buncargo stop`. Raise it for a process that saves data as it exits |
-| `stopDescendants` | `boolean` | `false` | Also stop what the app started in process groups of its own when it stops or restarts: a CLI that runs its servers detached, whose servers otherwise outlive it on their ports (the Firebase emulators' JVMs; `firebase()` sets it). Leave it off for a tool whose daemon should outlive the app (Nx, Gradle) |
+| `stopDescendants` | `boolean` | `false` | Also stop what the app started in process groups of its own when it stops or restarts: a CLI that runs its servers detached, whose servers otherwise outlive it on their ports (the Firebase emulators' JVMs; `firebase()` sets it). Leave it off for a tool whose daemon should outlive the app (Nx, Gradle). A process that exits on its own has what it left stopped at once |
+| `stopAgain` | `{ pattern: RegExp; afterMs?: number }` | `undefined` | Once the app prints a line matching `pattern`, send its process group SIGTERM again `afterMs` (default 2000) later if it still runs: for a CLI that skips a long clean shutdown on a second signal (`firebase()` sets it to `/emulators: Shutting down emulators\./`). Holds whoever sent the first signal, since the run reads the app's output; a pattern the app prints only while stopping. `stopGraceMs` stays the limit |
 | `ephemeralData` | `boolean` | `false` | The app keeps its data only in memory (an emulator without persistence), so a restart empties it. In `seed.afterApps`, `buncargo dev` reruns the seed once a restart of it is ready |
 | `extraPorts` | `number[]` | `[]` | Base ports the app also listens on. Moved by the checkout's offset and claimed and checked with its block; no env vars or URLs. Servers only |
 | `actions` | `{ key, label, open }[]` | `[]` | Keys that open a captured URL from the TUI footer. Unique, and not `o e r l q j k` |
@@ -2283,9 +2322,11 @@ Closing the terminal sends `SIGHUP`; cleanup is awaited and idempotent.
 | `Portless is serving :443` (or Caddy / nginx / Docker) | Another proxy owns HTTPS | Stop that process, or set `hosts: false` / `--no-hosts` |
 | `ERR_SSL_PROTOCOL_ERROR` in the browser, `hosts status` healthy | Another server shares `:443` on `[::1]`, which browsers try first for `.localhost` | `buncargo hosts status` names it; stop it (`lsof -nP -iTCP:443`) or set `hosts: false` |
 
-`doctor` also reports the machine's open-file table and, once it is half full, the processes holding the most descriptors: near the limit every tool fails with ENFILE, usually because of a process in another checkout.
+`doctor` also reports the machine's open-file table (`unlimited` where the kernel sets no limit) and, once it is half full, the processes holding the most descriptors: near the limit every tool fails with ENFILE, usually because of a process in another checkout.
 
-`bunx buncargo doctor` checks the container runtime, named port owners, overlapping port claims, orphaned labeled containers, the volumes `buncargo prune` would reclaim, the tunnel registry, and the named-hosts daemon and service install. If the runtime this project selected is down, doctor starts it the same way `dev` would (Docker Desktop, OrbStack, Colima, or `container system start`) and only reports it when that fails or when running in CI. `doctor --fix` restarts a dead daemon, re-trusts the CA, reinstalls a stale service, remints an expired cert, drops stale routes, and resyncs `/etc/hosts`. The fixes that need a password are skipped without a TTY.
+`bunx buncargo doctor` checks the container runtime, named port owners, overlapping port claims, orphaned labeled containers, the volumes `buncargo prune` would reclaim, the tunnel registry, and the named-hosts daemon and service install. If the runtime this project selected is down, doctor starts it the same way `dev` would (Docker Desktop, OrbStack, Colima, or `container system start`) and only reports it when that fails or when running in CI. A config with no services (none of its own and none from an integration's stack) never needs the runtime, so `doctor`, `setup` and `status` leave it out. A port this checkout's live run serves is named as that run's app (`held by admin of the active run`); a process of this checkout that no live run started is a warning, and the next `dev` stops it. `doctor --fix` restarts a dead daemon, re-trusts the CA, reinstalls a stale service, remints an expired cert, drops stale routes, and resyncs `/etc/hosts`. The fixes that need a password are skipped without a TTY.
+
+`doctor --profile=<name>` checks the environment that profile starts: its apps, its integrations with the profile's overrides (Kanpla's `functions` profile adds the Functions emulator, and with it the Node check), and its secrets scopes. An unknown profile exits 1 and names the profiles there are. Without `--profile`, doctor checks the default environment and also runs the integration checks of every profile that overrides `integrations`, showing each one whose outcome differs from the default's with the profile in its name (`Cloud Functions run on the Node they ask for (profile functions)`). A failure there is a warning, not an issue, since the default `dev` does not start that profile; `--profile` checks it in full and exits 1 on its issues. Infisical failures that share a cause print it once, followed by the scopes it refused.
 
 ## Programmatic API
 

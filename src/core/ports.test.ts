@@ -6,6 +6,7 @@ import { service } from "../docker-compose/services";
 import { applyHostPlanToUrls } from "./hosts/plan";
 import {
 	appDialAuthority,
+	appNetworkAuthority,
 	checkoutProjectNames,
 	computeDevIdentity,
 	computeLoopbackUrls,
@@ -13,6 +14,7 @@ import {
 	findMonorepoRoot,
 	getProjectName,
 	getWorktreeProjectSuffix,
+	isLoopbackBind,
 } from "./ports";
 import { useTempHome } from "./test-env.testing";
 
@@ -79,6 +81,45 @@ describe("computeUrls", () => {
 			v6: "http://[::1]:4001",
 			all: "http://localhost:4002",
 		});
+	});
+
+	it("never gives a loopback-bound app a URL host or LAN address it refuses", () => {
+		const apps = resolveApps({
+			admin: { port: 4000, devCommand: "next dev", host: "127.0.0.1" },
+			named: { port: 4001, devCommand: "serve", host: "localhost" },
+			lan: { port: 4002, devCommand: "serve", host: "192.168.1.5" },
+			all: { port: 4003, devCommand: "serve" },
+		});
+		const ports = { admin: 4000, named: 4001, lan: 4002, all: 4003 };
+
+		const urls = computeUrls({}, apps, ports, localIp, "worker.ts.net");
+		expect(urls.admin).toBe("http://127.0.0.1:4000");
+		expect(urls.adminLocal).toBe("http://127.0.0.1:4000");
+		expect(urls.named).toBe("http://localhost:4001");
+		expect(urls.namedLocal).toBe("http://localhost:4001");
+		expect(urls.lan).toBe("http://192.168.1.5:4002");
+		expect(urls.lanLocal).toBe("http://192.168.1.5:4002");
+		expect(urls.all).toBe("http://worker.ts.net:4003");
+		expect(urls.allLocal).toBe("http://192.168.1.100:4003");
+	});
+
+	it("tells loopback binds from those another machine reaches", () => {
+		for (const host of [
+			"127.0.0.1",
+			"127.1.2.3",
+			"localhost",
+			"::1",
+			"[::1]",
+		]) {
+			expect(isLoopbackBind(host)).toBe(true);
+			expect(appNetworkAuthority(host, localIp)).toBeUndefined();
+		}
+		for (const host of [undefined, "0.0.0.0", "::", "192.168.1.5"]) {
+			expect(isLoopbackBind(host)).toBe(false);
+		}
+		expect(appNetworkAuthority("0.0.0.0", localIp)).toBe(localIp);
+		expect(appNetworkAuthority(undefined, localIp)).toBe(localIp);
+		expect(appNetworkAuthority("192.168.1.5", localIp)).toBe("192.168.1.5");
 	});
 
 	it("keeps wildcard and localhost binds on the default host", () => {

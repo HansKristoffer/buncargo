@@ -33,10 +33,12 @@ import type {
 import {
 	evaluateJavaVersion,
 	firebaseChecks,
+	functionsNodeFix,
 	parseJavaMajorVersion,
 	requestedFunctionsNode,
 } from "./checks";
 import {
+	anchorListenHost,
 	anchorPort,
 	emulatorPorts,
 	generatedFirebaseConfig,
@@ -142,6 +144,44 @@ describe("generatedFirebaseConfig", () => {
 		expect(generated.emulators.tasks?.port).toBe(9599);
 		// Not started, so left as configured.
 		expect(generated.emulators.hosting).toEqual({ port: 5000 });
+	});
+
+	it("keeps firebase.json's own listen hosts, and dials a wildcard at the host given", () => {
+		const raw = {
+			emulators: {
+				auth: { port: 9099, host: "192.168.1.5" },
+				firestore: { port: 8080, host: "::" },
+				ui: { port: 4000, host: "localhost" },
+			},
+		};
+		const selected = selectEmulators(raw);
+		const browser = emulatorPorts(raw, selected, 0, {
+			listenHost: "0.0.0.0",
+			wildcardHost: "worker.ts.net",
+		});
+		const generated = generatedFirebaseConfig(
+			raw,
+			selected,
+			browser,
+			"demo-x",
+			"0.0.0.0",
+		) as { emulators: Record<string, { host?: string }> };
+
+		expect(generated.emulators.auth?.host).toBe("192.168.1.5");
+		expect(generated.emulators.firestore?.host).toBe("::");
+		expect(generated.emulators.ui?.host).toBe("localhost");
+		expect(generated.emulators.hub?.host).toBe("0.0.0.0");
+		expect(browser.host).toEqual({
+			auth: "192.168.1.5",
+			firestore: "worker.ts.net",
+		});
+		expect(emulatorPorts(raw, selected, 0).host.firestore).toBe("127.0.0.1");
+		expect(anchorListenHost(raw, "0.0.0.0")).toBe("127.0.0.1");
+		expect(anchorListenHost({}, "0.0.0.0")).toBe("0.0.0.0");
+		expect(anchorListenHost({}, "127.0.0.1")).toBe("127.0.0.1");
+		expect(
+			anchorListenHost({ emulators: { ui: { host: "192.168.1.5" } } }),
+		).toBeUndefined();
 	});
 
 	it("anchors on the hub when the UI is off", () => {
@@ -377,6 +417,115 @@ describe("firebase()", () => {
 		).toBeUndefined();
 	});
 
+	describe("hosts other machines reach", () => {
+		const flags = ["BUNCARGO_URL_HOST", "BUNCARGO_LOCAL_IP"] as const;
+		const before = Object.fromEntries(
+			flags.map((name) => [name, process.env[name]]),
+		);
+		beforeEach(() => {
+			process.env.BUNCARGO_URL_HOST = "worker.ts.net";
+			process.env.BUNCARGO_LOCAL_IP = "100.89.253.6";
+		});
+		afterEach(() => {
+			for (const name of flags) {
+				if (before[name] === undefined) delete process.env[name];
+				else process.env[name] = before[name];
+			}
+		});
+
+		const withOptions = (options: Parameters<typeof firebase>[0]) =>
+			createDevEnvironment(
+				{
+					...config,
+					integrations: [
+						firebase({
+							publicEnvPrefix: "NEXT_PUBLIC_",
+							webConfigEnv: "NEXT_PUBLIC_FIREBASE_CONFIG",
+							...options,
+						}),
+					],
+				},
+				{ root },
+			);
+		const rendered = (env: AnyDevEnvironment) =>
+			JSON.parse(
+				env.generatedFiles
+					?.find((entry) => entry.path === "firebase.buncargo.json")
+					?.render({
+						ports: env.ports as Record<string, number>,
+					} as GeneratedFileContext) ?? "{}",
+			) as { emulators: Record<string, { host?: string }> };
+
+		it("names the Emulator UI on loopback, where it listens, whatever BUNCARGO_URL_HOST says", () => {
+			const env = withOptions({});
+			const urls = env.urls as Record<string, string>;
+			const vars = env.buildEnvVars() as Record<string, string>;
+
+			expect(env.apps.firebase?.host).toBe("127.0.0.1");
+			expect(urls.firebase).toBe("http://127.0.0.1:4100");
+			expect(urls.firebaseLocal).toBe("http://127.0.0.1:4100");
+			expect(vars.FIREBASE_URL).toBe("http://127.0.0.1:4100");
+			// An app on every interface keeps the URL host.
+			expect(urls.web).toBe("http://worker.ts.net:3100");
+			expect(rendered(env).emulators.ui?.host).toBe("127.0.0.1");
+			expect(vars.NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST).toBe("127.0.0.1:8180");
+		});
+
+		it("with reachable, listens on every interface and gives only the browser's variables the URL host", () => {
+			const env = withOptions({ reachable: true });
+			const urls = env.urls as Record<string, string>;
+			const vars = env.buildEnvVars() as Record<string, string>;
+			const hosts = Object.fromEntries(
+				Object.entries(rendered(env).emulators)
+					.filter(([, value]) => typeof value === "object" && value.host)
+					.map(([name, value]) => [name, value.host]),
+			);
+
+			expect(hosts).toEqual({
+				auth: "0.0.0.0",
+				functions: "0.0.0.0",
+				firestore: "0.0.0.0",
+				storage: "0.0.0.0",
+				hub: "0.0.0.0",
+				logging: "0.0.0.0",
+				ui: "0.0.0.0",
+				eventarc: "0.0.0.0",
+				tasks: "0.0.0.0",
+			});
+			expect(env.apps.firebase?.host).toBe("0.0.0.0");
+			expect(urls.firebase).toBe("http://worker.ts.net:4100");
+			expect(urls.firebaseLocal).toBe("http://100.89.253.6:4100");
+			expect(vars).toMatchObject({
+				FIRESTORE_EMULATOR_HOST: "127.0.0.1:8180",
+				FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9199",
+				FIREBASE_STORAGE_EMULATOR_HOST: "127.0.0.1:9299",
+				FIREBASE_FUNCTIONS_EMULATOR_HOST: "127.0.0.1:5101",
+				FIREBASE_EMULATOR_HUB: "127.0.0.1:4500",
+				NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST: "worker.ts.net:8180",
+				NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST: "worker.ts.net:9199",
+				NEXT_PUBLIC_FIREBASE_STORAGE_EMULATOR_HOST: "worker.ts.net:9299",
+				NEXT_PUBLIC_FIREBASE_FUNCTIONS_EMULATOR_HOST: "worker.ts.net:5101",
+				// Not emulated: still where nothing answers.
+				NEXT_PUBLIC_FIREBASE_DATABASE_EMULATOR_HOST: "127.0.0.1:9",
+			});
+			expect(
+				JSON.parse(vars.NEXT_PUBLIC_FIREBASE_CONFIG ?? "{}").authDomain,
+			).toBe("worker.ts.net");
+		});
+
+		it("with reachable and no BUNCARGO_URL_HOST, keeps the browser's variables on loopback", () => {
+			delete process.env.BUNCARGO_URL_HOST;
+			const vars = withOptions({ reachable: true }).buildEnvVars() as Record<
+				string,
+				string
+			>;
+			expect(vars.NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST).toBe("127.0.0.1:8180");
+			expect(
+				JSON.parse(vars.NEXT_PUBLIC_FIREBASE_CONFIG ?? "{}").authDomain,
+			).toBe("localhost");
+		});
+	});
+
 	it("writes the copy of firebase.json the CLI is started on", () => {
 		const env = createDevEnvironment(config, { root });
 		const file = env.generatedFiles?.find(
@@ -440,6 +589,76 @@ describe("firebase()", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+
+	it("starts the CLI only after removing the checkout's hub locator (firebase-tools 13 and 14 write it without a pid) and dead workers' sockets", () => {
+		const env = createDevEnvironment(config, { root });
+		const command = String(env.apps.firebase?.devCommand);
+		const [prefix, rest] = command.split("; exec ");
+		expect(rest).toContain("emulators:start");
+
+		const dir = emulatorTmpDir(root);
+		mkdirSync(dir, { recursive: true });
+		const project = /--project '?([^' ]+)/.exec(command)?.[1];
+		const locator = join(dir, `hub-${project}.json`);
+		try {
+			// What 13.31.1 writes: nothing tells a dead hub's from a live one's.
+			writeFileSync(
+				locator,
+				JSON.stringify({
+					version: "13.31.1",
+					origins: ["http://127.0.0.1:4400"],
+				}),
+			);
+			// A dead function worker's socket, which no suite removes.
+			const socket = join(dir, `fire_emu_${"a".repeat(16)}.sock`);
+			writeFileSync(socket, "");
+			// Apps run under `$SHELL`; zsh aborted the line on a glob that
+			// matched nothing, so the CLI never started on a clean first start.
+			const shells = ["/bin/zsh", "/bin/bash", "/bin/sh"].filter((shell) =>
+				existsSync(shell),
+			);
+			const reaches = (shell: string) =>
+				Bun.spawnSync([shell, "-c", `${prefix}; echo reached`])
+					.stdout.toString()
+					.trim();
+			expect(reaches(shells[0] ?? "/bin/sh")).toBe("reached");
+			expect(existsSync(locator)).toBe(false);
+			expect(existsSync(socket)).toBe(false);
+			for (const shell of shells) expect(reaches(shell)).toBe("reached");
+		} finally {
+			rmSync(locator, { force: true });
+		}
+	});
+
+	it("sends the suite SIGTERM again once it starts shutting down, after its export", () => {
+		const env = createDevEnvironment(config, { root });
+		const app = env.apps.firebase;
+		expect(app?.stopDescendants).toBe(true);
+		expect(app?.stopGraceMs).toBe(60_000);
+		const stopAgain = app?.stopAgain;
+		// Above firebase-tools' 100 ms window for a repeated signal.
+		expect(stopAgain?.afterMs).toBeGreaterThan(100);
+		// firebase-tools 13 to 15 log it from `cleanShutdown`, after `onExit`'s export.
+		expect(
+			stopAgain?.pattern.test("i  emulators: Shutting down emulators."),
+		).toBe(true);
+		expect(
+			stopAgain?.pattern.test(
+				"i  emulators: Received SIGTERM for the first time. Starting a clean shutdown.",
+			),
+		).toBe(false);
+		expect(stopAgain?.pattern.test("i  Export complete")).toBe(false);
+
+		const waits = createDevEnvironment(
+			{ ...config, integrations: [firebase({ stopAgainAfterMs: false })] },
+			{ root },
+		);
+		expect(waits.apps.firebase?.stopAgain).toBeUndefined();
+		// Inside firebase-tools' 100 ms window the second signal is ignored.
+		expect(() => firebase({ stopAgainAfterMs: 50 })).toThrow(
+			"must be 100 or more",
+		);
 	});
 
 	it("claims every port the suite listens on with the checkout's block", () => {
@@ -1024,6 +1243,83 @@ describe("requestedFunctionsNode", () => {
 	});
 });
 
+describe("Cloud Functions run on the Node they ask for", () => {
+	const dirs: string[] = [];
+	afterEach(() => {
+		for (const dir of dirs.splice(0))
+			rmSync(dir, { recursive: true, force: true });
+	});
+	const temp = () => {
+		const dir = mkdtempSync(join(tmpdir(), "buncargo-fn-node-"));
+		dirs.push(dir);
+		return dir;
+	};
+
+	const runCheck = (projectNode: AnyDevEnvironment["projectNode"]) => {
+		const root = temp();
+		writeFileSync(
+			join(root, "firebase.json"),
+			JSON.stringify({
+				functions: { source: "functions", runtime: "nodejs22" },
+				emulators: { functions: { port: 5001 } },
+			}),
+		);
+		const entry = firebaseChecks({
+			project: () => readFirebaseProject(root),
+			workdir: () => root,
+			emulators: () => ["functions"],
+			dataDir: () => undefined,
+		}).find(
+			(item) => item.name === "Cloud Functions run on the Node they ask for",
+		);
+		if (!entry) throw new Error("missing the functions' Node check");
+		return entry.check({
+			root,
+			env: { projectNode } as AnyDevEnvironment,
+		} as CheckContext);
+	};
+	const chosen = (version: string) => ({
+		pin: { spec: version.split(".")[0] ?? "", source: ".nvmrc" },
+		install: { version, binDir: "/nvm/bin", manager: "nvm" as const },
+	});
+
+	it('compares the Node node: "project" chose, without spawning PATH\'s', async () => {
+		expect(await runCheck(chosen("22.23.5"))).toEqual({
+			ok: true,
+			detail: "Node 22 (nvm)",
+		});
+
+		const outcome = await runCheck(chosen("24.17.0"));
+		expect(outcome).toMatchObject({ ok: false });
+		const detail = typeof outcome === "object" ? outcome.detail : "";
+		expect(detail).toContain("Node 24, from nvm");
+		expect(detail).toContain("Pin Node 22 in .nvmrc");
+	});
+
+	it("points at the setting when an install matches, else at the install command", () => {
+		const home = temp();
+		const nvm = join(home, ".nvm", "versions", "node");
+		mkdirSync(join(nvm, "v24.17.0", "bin"), { recursive: true });
+		writeFileSync(join(nvm, "v24.17.0", "bin", "node"), "");
+		expect(functionsNodeFix(22, "off", { HOME: home }, "linux")).toBe(
+			'Install it (`nvm install 22`) and pin 22 in .nvmrc, then set `node: "project"` in dev.config.ts',
+		);
+		// The setting is on already: never "set" it again.
+		expect(functionsNodeFix(22, "unmatched", { HOME: home }, "linux")).toBe(
+			"Install it (`nvm install 22`) and pin 22 in .nvmrc",
+		);
+
+		mkdirSync(join(nvm, "v22.23.5", "bin"), { recursive: true });
+		writeFileSync(join(nvm, "v22.23.5", "bin", "node"), "");
+		expect(functionsNodeFix(22, "off", { HOME: home }, "linux")).toBe(
+			'Node 22.23.5 is installed under nvm: set `node: "project"` in dev.config.ts with 22 in .nvmrc',
+		);
+		expect(functionsNodeFix(22, "unmatched", { HOME: home }, "linux")).toBe(
+			'Node 22.23.5 is installed under nvm: pin 22 in .nvmrc, which `node: "project"` runs the checkout on',
+		);
+	});
+});
+
 describe("Java version parsing and evaluation", () => {
 	it("parses legacy 1.x and modern java -version outputs", () => {
 		expect(
@@ -1209,6 +1505,19 @@ describe("firebase checks", () => {
 		const fix = gitignored?.fix;
 		if (typeof fix !== "function") throw new Error("no fix");
 		await fix(context());
+		expect(await gitignored?.check(context())).toBe(true);
+	});
+
+	it("sees a `dir/` pattern as ignoring a data directory that does not exist yet", async () => {
+		const gitignored = firebaseChecks({
+			project: () => readFirebaseProject(root),
+			workdir: () => root,
+			emulators: () => [],
+			dataDir: () => ".firebase-emulator-data",
+		}).find((entry) => entry.name === "Firebase emulator data is gitignored");
+		Bun.spawnSync(["git", "init", "-q", root]);
+		writeFileSync(join(root, ".gitignore"), ".firebase-emulator-data/\n");
+		expect(existsSync(join(root, ".firebase-emulator-data"))).toBe(false);
 		expect(await gitignored?.check(context())).toBe(true);
 	});
 
@@ -1416,6 +1725,8 @@ describe("firebase checks", () => {
 				loopbackUrls: freshEnv.loopbackUrls,
 				root: psRoot,
 				workspaceId: freshEnv.workspaceId,
+				step: () => {},
+				restart: async () => false,
 			});
 			expect(created.sort()).toEqual([
 				"/v1/projects/demo-pubsub/topics/emails.send",
