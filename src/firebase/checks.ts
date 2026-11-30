@@ -13,6 +13,10 @@ import {
 	pickNodeInstall,
 } from "../core/node-installs";
 import { detectPackageManager, findLockfile } from "../core/package-manager";
+import {
+	missingWatchPaths,
+	type WatchPathsOwner,
+} from "../core/process/watch-paths";
 import { sharedRead } from "../core/read-scope";
 import { lookupOnPath } from "../core/tool-binary";
 import { parseVersion } from "../core/version";
@@ -321,6 +325,8 @@ export function firebaseChecks(state: {
 	root?: string;
 	/** App key for checking whether an active profile excluded Firebase. */
 	appName?: string;
+	/** `functionsBuild.watch.paths` and the `cwd` they are relative to. */
+	functionsBuildWatch?: WatchPathsOwner;
 }): SetupCheck[] {
 	const configFile = state.configFile ?? FIREBASE_CONFIG_FILE;
 	const pmDir = (() => {
@@ -356,7 +362,25 @@ export function firebaseChecks(state: {
 			return fn(ctx);
 		};
 
+	const buildWatch = state.functionsBuildWatch;
 	const checks: SetupCheck[] = [
+		...(buildWatch
+			? [
+					{
+						name: "functionsBuild watch.paths exist",
+						severity: "warning" as const,
+						check: whenActive(({ root }) => {
+							const missing = missingWatchPaths(root, [buildWatch]);
+							return (
+								missing.length === 0 || {
+									ok: false,
+									detail: `${missing.join("; ")}. The functions are not rebuilt when it changes.`,
+								}
+							);
+						}),
+					},
+				]
+			: []),
 		{
 			name: "Firebase CLI is installed",
 			check: whenActive(({ root }) =>

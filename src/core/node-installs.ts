@@ -7,8 +7,16 @@
  * chosen `bin` first on a child's `PATH`.
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+	closeSync,
+	existsSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	realpathSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import { typedSwitch } from "hanzio";
 import type { NodeInstall, NodeManager, NodePin, ProjectNode } from "../types";
 import { sharedRead } from "./read-scope";
@@ -70,8 +78,62 @@ export function detectNodeVersion(
 	if (!version) {
 		version = readNodeVersion(nodeBin, env);
 		nodeVersions.set(nodeBin, version);
+		void version.then((answer) => {
+			if (answer) knownVersions.set(nodeBin, answer);
+		});
 	}
 	return version;
+}
+
+/** Each `node` binary's version once known, for a caller that cannot wait. */
+const knownVersions = new Map<string, string>();
+
+/** Record `nodeBin`'s version, known without asking it (`node: "project"`'s install). */
+export function rememberNodeVersion(nodeBin: string, version: string): void {
+	knownVersions.set(nodeBin, version);
+}
+
+/**
+ * The version of the `node` on `env`'s `PATH`, when {@link detectNodeVersion}
+ * has answered for it or {@link rememberNodeVersion} was told; never spawns.
+ * Only for Node itself: a version manager's shim (mise, asdf, Volta, a
+ * wrapper script) picks the Node by the directory it runs in, so the version
+ * it gave at the root may not be an app's.
+ */
+export function knownNodeVersion(env: NodeJS.ProcessEnv): string | undefined {
+	const nodeBin = lookupOnPath("node", env);
+	if (!nodeBin || !isNodeItself(nodeBin)) return undefined;
+	return knownVersions.get(nodeBin);
+}
+
+const nodeItself = new Map<string, boolean>();
+
+/** Whether the file at `path` starts with `#!`. */
+function isScript(path: string): boolean {
+	const head = Buffer.alloc(2);
+	const fd = openSync(path, "r");
+	try {
+		readSync(fd, head, 0, 2, 0);
+	} finally {
+		closeSync(fd);
+	}
+	return head.toString("latin1") === "#!";
+}
+
+/** Whether `path` resolves to a `node` binary, not a script or another program's shim. */
+function isNodeItself(path: string): boolean {
+	let answer = nodeItself.get(path);
+	if (answer === undefined) {
+		try {
+			const real = realpathSync(path);
+			const name = basename(real);
+			answer = (name === "node" || name === "node.exe") && !isScript(real);
+		} catch {
+			answer = false;
+		}
+		nodeItself.set(path, answer);
+	}
+	return answer;
 }
 
 async function readNodeVersion(

@@ -39,6 +39,11 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, join, sep } from "node:path";
+import {
+	ENV_PROXY_WARNING_OFF,
+	supportsDisableWarning,
+} from "../core/egress-guard/rules";
+import { knownNodeVersion } from "../core/node-installs";
 import { shellQuote } from "../core/shell-quote";
 import { lookupOnPath } from "../core/tool-binary";
 
@@ -70,19 +75,30 @@ export function shimDir(tmpDir: string, set: ShimSet): string {
 	return join(shimRoot(tmpDir), set);
 }
 
-/** The `node` shim: export `env` in the process that lists the functions, then run the real `node`. */
+/**
+ * The `node` shim: export `env` in the process that lists the functions, then
+ * run the real `node`. `warningOff`: also add the guard's
+ * `--disable-warning=UNDICI-EHPA` to that process's `NODE_OPTIONS`, once,
+ * since it gets none of the app's (see `withEnvProxyWarningOff`).
+ */
 function renderNodeShim(
 	realNode: string,
 	env: Readonly<Record<string, string>>,
+	warningOff: string | undefined,
 ): string {
 	const exports = Object.keys(env)
 		.sort((a, b) => a.localeCompare(b))
 		.map((key) => `export ${key}=${shellQuote(env[key] ?? "")}`);
+	const nodeOptions = warningOff
+		? [
+				`case " $NODE_OPTIONS " in *${shellQuote(` ${warningOff} `)}*) ;; *) export NODE_OPTIONS="\${NODE_OPTIONS:+$NODE_OPTIONS }"${shellQuote(warningOff)} ;; esac`,
+			]
+		: [];
 	return [
 		"#!/bin/sh",
 		NODE_SHIM_HEADER,
 		'if [ "$FUNCTIONS_CONTROL_API" = "true" ]; then',
-		...exports.map((line) => `\t${line}`),
+		...[...exports, ...nodeOptions].map((line) => `\t${line}`),
 		"fi",
 		`exec ${shellQuote(realNode)} "$@"`,
 		"",
@@ -169,8 +185,18 @@ export function firebaseShimPath(
 	if (egressEnv) {
 		const guardDir = shimDir(tmpDir, "guard");
 		const realNode = lookupOnPath("node", { PATH: path });
+		// Only for a Node known to take the flag: one that does not refuses to start.
+		const version = realNode && knownNodeVersion({ PATH: path });
+		const warningOff =
+			version && supportsDisableWarning(version)
+				? ENV_PROXY_WARNING_OFF
+				: undefined;
 		if (realNode)
-			writeShim(guardDir, "node", renderNodeShim(realNode, egressEnv));
+			writeShim(
+				guardDir,
+				"node",
+				renderNodeShim(realNode, egressEnv, warningOff),
+			);
 		// The URL the guard's own variables point at, as the shim compares it.
 		const proxyUrl = egressEnv.HTTPS_PROXY;
 		const realNpm = proxyUrl && lookupOnPath("npm", { PATH: path });

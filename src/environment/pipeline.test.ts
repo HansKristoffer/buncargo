@@ -38,6 +38,7 @@ function pipelineFor(
 		unsetEnv: undefined,
 		egressGuard: undefined,
 		setEgressProxy: async () => {},
+		primeGuardedNodeVersion: async () => {},
 		runtime: () => ({}) as ContainerRuntimeAdapter,
 		appEnv: () => ({}),
 		runHook: createServerHookRunner(ctx, vars),

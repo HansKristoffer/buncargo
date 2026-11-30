@@ -235,6 +235,7 @@ function appEntries(
 				...integrationFields(env, name, app, port),
 				exclusive: app.exclusive,
 				stopGraceMs: app.stopGraceMs,
+				warm: app.warm?.length ? [...app.warm] : undefined,
 				...extraPortFields(name, app, ports),
 				status: input.statusFor(name),
 			},

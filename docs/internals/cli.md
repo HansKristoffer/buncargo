@@ -158,10 +158,15 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   parent gives a settled run's down apps `REPORT_GRACE_MS` for their reports before printing.
   Still starting at the timeout exits 2, as `wait` does, apart from a failure's 1. With `--timing`
   or `--timing-json` (`detachedTiming`), the run's timer is wrapped (`reportingDetachedTiming`) so
-  its `report()` also writes the breakdown into the report as `startup`; the parent keeps waiting
-  past a settled run with no down app until that is there, since the run reports at `onReady`,
-  after a `seed.afterApps`, and then prints it after the outcome (the JSON line, or `startup` in
-  the `--json` document).
+  its `report()` also writes the breakdown into the report as `startup`. The run reports at
+  `onReady`, after a `seed.afterApps`, so the parent waits for `startup` only when the run's entry
+  has no seed pending (`seedWaitVerdict` from `wait.ts`): asking for the timing never changes when
+  `dev --detach` returns. Kanpla's `--timing` returned at the seed's end (22 s warm, 47 s cold)
+  where plain `--detach` returned at 12 s. With a seed still running it prints a hint instead, and
+  the document carries `seed` (`status: "running"`) without `startup`. `--wait-seed` (a
+  `DETACH_ONLY_FLAGS` entry) also waits while that verdict is `pending`, then for `startup`; a
+  `failed` seed makes the outcome `failed` (exit 1, as `wait --seed`), with the seed as a failure
+  block, and the timeout message names the seed when the apps are up.
   `--keep` is not passed on: the child learns it from `BUNCARGO_DETACHED`
   (`1` or `keep`), and records the idle limit the watchdog enforces
   ([run registry](./run-registry-and-sweep.md#detached-runs-that-end)).
@@ -289,6 +294,11 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   failed to reload" never satisfies `--step=reload`. Steps are stamped by the run when it saw
   them; a wait started right after an edit needs no `--since`, and one reaching back past the
   previous reload can match that.
+  `--warmed` reads the app's row in the newest run that spawned it (a `reused` row records no
+  steps): `warmVerdict` matches its `warm` list (recorded on the row by `run-publish.ts`) against
+  the current process's `warmed <path> in` / `warming <path> …` steps, those from before the call
+  included. Exits: 0 every path warmed, 3 one failed, 4 no `warm` list, 1 the app went down, 2 the
+  deadline. It excludes `--step`, `--since` and `--hold`.
   `--seed` reads no app: `newestLiveRun` and `seedWaitVerdict` judge that run's `seed` (the latest,
   its own or a rerun) on each rewrite, `pending` while it runs or while `seedPlanned` says one is
   to come, so a wait begun before the seed starts does not read "no seed". Exits: 0 succeeded or

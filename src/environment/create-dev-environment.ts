@@ -267,6 +267,7 @@ function createEnvironment(
 		hasActiveEgressProxy: () => ctx.egressProxyUrl !== undefined,
 		egressProxy: () => ctx.egressProxy,
 		setEgressProxy: ctx.setEgressProxy,
+		primeGuardedNodeVersion: envVars.primeGuardedNodeVersion,
 		runtime: () => ctx.runtime,
 		appEnv: (name, production) => envVars.buildAppEnvVars(name, production),
 		buildTaskEnv: envVars.buildTaskEnv,

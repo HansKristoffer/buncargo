@@ -47,7 +47,7 @@ export interface FirebaseFunctionsBuildOptions {
 	 * bundle itself). The `.env` is written again after each build.
 	 */
 	watch?: {
-		/** Paths relative to `cwd`, watched recursively. */
+		/** Paths relative to `cwd` (default: the root), watched recursively. */
 		paths: readonly string[];
 		/** Globs relative to `cwd` that never trigger a build. */
 		ignore?: readonly string[];

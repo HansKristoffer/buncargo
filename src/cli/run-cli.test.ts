@@ -243,6 +243,7 @@ function registerStubInternals(
 		seedCommand: undefined,
 		egressGuard: undefined,
 		setEgressProxy: async () => {},
+		primeGuardedNodeVersion: async () => {},
 		runtime: () => containerRuntimeForEnv(env),
 		appEnv: (name) => env.buildAppEnvVars(name),
 		runHook: async () => false,

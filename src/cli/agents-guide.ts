@@ -78,14 +78,18 @@ const TOPICS: readonly Topic[] = [
   running. Exit 0 also when every app was already running and is reused. Exit
   2: still starting after 10 minutes; the run goes on, so wait with
   \`bunx buncargo wait --app=<app>\`. Do not use \`nohup\`, \`&\` or \`disown\`.
-  It returns before a seed that runs after the apps (\`seed.afterApps\`):
-  \`bunx buncargo wait --seed\` waits for it (at once when it is done): exit 0
-  succeeded or not needed, 1 failed (\`buncargo logs seed\`), 2 timed out
-  (\`--timeout\`, default 120), 4 the run runs no seed after its apps, 5 no
-  run or it ended first; \`--json\` gives \`outcome\`, \`exitCode\`, \`seed\`.
-  Test against seeded data only after it. An app with \`warm\` (paths a
-  \`nextApp()\` compiles ahead) is requested in the background once ready;
-  \`wait --app=<app> --step=warmed --since=10m\` waits for its first page.
+  It returns before a seed that runs after the apps (\`seed.afterApps\`).
+  \`dev --detach --wait-seed\` starts and waits for the seed in one command:
+  exit 1 when it failed (\`buncargo logs seed\`), as \`wait --seed\` does.
+  On a run already started, \`bunx buncargo wait --seed\` waits for it (at
+  once when it is done): exit 0 succeeded or not needed, 1 failed, 2 timed
+  out (\`--timeout\`, default 120), 4 the run runs no seed after its apps, 5
+  no run or it ended first; \`--json\` gives \`outcome\`, \`exitCode\`, \`seed\`
+  (with \`durationMs\`). Test against seeded data only after it. An app with
+  \`warm\` (paths a \`nextApp()\` compiles ahead) is requested in the
+  background once ready; \`wait --app=<app> --warmed\` returns once every
+  path is warmed, also when that was before the call: exit 3 when one failed
+  to warm, 4 when the app has no \`warm\` list.
 - When it fails, the last block of its output names what failed (an app, the
   seed or a step), shows its last 20 lines and the setup checks that warned,
   and says what to run next: \`dev --detach; echo $?\` shows it with the
@@ -94,8 +98,10 @@ const TOPICS: readonly Topic[] = [
   \`apps\` with their URLs, \`failures\`, \`hostsWarnings\` when named
   URLs fell back to \`localhost:port\`, and \`linkWarnings\` for optional
   cross-repo link warnings. \`dev --detach --timing\` (or \`--timing-json\`)
-  waits until the run is ready, a \`seed.afterApps\` included, and prints the
-  startup breakdown; with \`--json\` it is the document's \`startup\`.
+  prints the startup breakdown without changing when it returns: a run
+  whose \`seed.afterApps\` still runs reports it later (with \`--json\`,
+  \`startup\` is absent and \`seed.status\` is \`running\`); add
+  \`--wait-seed\` to wait for both.
 - \`bunx buncargo dev --detach api\` starts only some apps (and the apps
   they require). \`--profile=<name>\` applies a configured profile (apps, env,
   secrets, links, egressGuard, tasks and integrations overrides; \`env\`,
@@ -510,7 +516,8 @@ const TOPICS: readonly Topic[] = [
 		body: `## When something fails
 
 - \`bunx buncargo doctor\` checks Docker (only with services), ports, named
-  hosts and leftovers; \`doctor --profile=<name>\` checks that profile's apps,
+  hosts, leftovers and \`watch.paths\` that name nothing (each relative to
+  its owner's \`cwd\`); \`doctor --profile=<name>\` checks that profile's apps,
   integrations and secrets. \`doctor --fix\` starts Docker, force-restarts a Docker Desktop that has run
   for minutes without answering (it stops every checkout's containers; say so
   to the user first), and stops a process of a deleted checkout holding a port.
@@ -550,6 +557,10 @@ const TOPICS: readonly Topic[] = [
   the checkout's local egress proxy blocked an unallowlisted external host.
   Check \`bunx buncargo logs egress\` for the blocked host and add it to
   \`egressGuard.allow\` in \`dev.config.ts\` (or ask the user before widening it).
+  A line saying "harmless" needs nothing. The guard works through proxy
+  variables only: a client that opens its own connections (its own undici
+  \`Pool\`, as \`@elastic/transport\` does) goes around it, so keep such
+  credentials out of guarded runs (an Infisical scope's \`exclude\`).
 - \`bunx buncargo setup --yes\` runs the fix of every failing check (missing
   dependencies, generated files).
 - After upgrading buncargo, \`node_modules/buncargo/CHANGELOG.md\` lists what

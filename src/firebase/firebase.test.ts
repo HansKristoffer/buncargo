@@ -1920,3 +1920,37 @@ describe("firebase checks", () => {
 		}
 	});
 });
+
+describe("functionsBuild watch.paths check", () => {
+	it("names a watch path that resolves to nothing from functionsBuild.cwd", async () => {
+		const root = mkdtempSync(join(tmpdir(), "buncargo-fb-watch-"));
+		try {
+			mkdirSync(join(root, "libs"));
+			const entry = firebaseChecks({
+				project: () => readFirebaseProject(root),
+				workdir: () => root,
+				emulators: () => ["functions"],
+				dataDir: () => undefined,
+				functionsBuildWatch: {
+					field: "functionsBuild.watch.paths",
+					paths: ["libs", "apps/functions/src"],
+					cwd: undefined,
+					base: "functionsBuild.cwd",
+				},
+			}).find((item) => item.name === "functionsBuild watch.paths exist");
+			expect(entry?.severity).toBe("warning");
+			expect(
+				await entry?.check({
+					root,
+					env: {} as AnyDevEnvironment,
+				} as CheckContext),
+			).toEqual({
+				ok: false,
+				detail:
+					'functionsBuild.watch.paths "apps/functions/src": apps/functions/src does not exist (relative to the root). The functions are not rebuilt when it changes.',
+			});
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+});

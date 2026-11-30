@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { rememberNodeVersion } from "../core/node-installs";
 import { createMilestoneScanner } from "../core/process/milestones";
 import { useTempHome } from "../core/test-env.testing";
 import { lookupOnPath } from "../core/tool-binary";
@@ -228,6 +229,47 @@ describe("firebase functions behind the egress guard", () => {
 			stdout: "pipe",
 		});
 		expect(ran.stdout.toString().trim()).toBe("chosen --version");
+	});
+
+	// The process that lists the functions printed `UNDICI-EHPA` on every
+	// load: it gets none of the app's `NODE_OPTIONS`.
+	it("turns the UNDICI-EHPA warning off in the process that lists the functions, for a Node known to take the flag", () => {
+		if (process.platform === "win32") return;
+		const chosenBin = join(checkout, "nvm", "v22.23.6", "bin");
+		mkdirSync(chosenBin, { recursive: true });
+		// No `#!`, as Node itself: the shim's `exec` runs it with `sh` all the same.
+		writeFileSync(join(chosenBin, "node"), 'echo "options=$NODE_OPTIONS"\n', {
+			mode: 0o755,
+		});
+		const { env, integration } = setUp({});
+		const appPath = [chosenBin, process.env.PATH ?? ""].join(delimiter);
+		const options = (known: boolean, nodeOptions?: string) => {
+			if (known) rememberNodeVersion(join(chosenBin, "node"), "22.23.6");
+			const appEnv = integration.appEnv?.({
+				...appContext(env, guardEnv(4300)),
+				path: appPath,
+			});
+			return Bun.spawnSync(["node"], {
+				env: {
+					PATH: appEnv?.PATH ?? "",
+					FUNCTIONS_CONTROL_API: "true",
+					...(nodeOptions === undefined ? {} : { NODE_OPTIONS: nodeOptions }),
+				},
+				stdout: "pipe",
+			})
+				.stdout.toString()
+				.trim();
+		};
+
+		// A Node of unknown version may not take it: left alone.
+		expect(options(false)).toBe("options=");
+		expect(options(true)).toBe("options=--disable-warning=UNDICI-EHPA");
+		expect(options(true, "--max-old-space-size=900")).toBe(
+			"options=--max-old-space-size=900 --disable-warning=UNDICI-EHPA",
+		);
+		expect(options(true, "--disable-warning=UNDICI-EHPA")).toBe(
+			"options=--disable-warning=UNDICI-EHPA",
+		);
 	});
 
 	it("runs the CLI's firebase-functions version check offline, and only behind the guard", () => {

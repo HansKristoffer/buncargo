@@ -36,6 +36,10 @@ import {
 import { detectPackageManager } from "../core/package-manager";
 import { allocatedExtraPorts } from "../core/port-allocation";
 import { canBindPort } from "../core/process";
+import {
+	missingWatchPaths,
+	type WatchPathsOwner,
+} from "../core/process/watch-paths";
 import { isInteractive } from "../core/prompt";
 import { isCI } from "../core/runtime-flags";
 import {
@@ -52,6 +56,7 @@ import type {
 	ProjectNode,
 	ResolvedLink,
 	SetupCheck,
+	TaskConfig,
 } from "../types";
 import {
 	bunInstallCommand,
@@ -339,6 +344,23 @@ function coreChecks(
 		});
 	}
 
+	const watchOwners = watchPathsOwners(env, options.tasks);
+	if (watchOwners.length > 0) {
+		checks.push({
+			name: "watch.paths exist",
+			severity: "warning",
+			check: ({ root }) => {
+				const missing = missingWatchPaths(root, watchOwners);
+				return (
+					missing.length === 0 || {
+						ok: false,
+						detail: `${missing.join("; ")}. Changes there are never seen.`,
+					}
+				);
+			},
+		});
+	}
+
 	checks.push({
 		name: ".buncargo/ is gitignored",
 		severity: "warning",
@@ -547,8 +569,51 @@ function coreChecks(
 	return checks;
 }
 
+/**
+ * The apps' and tasks' `watch.paths`, each with the directory it is relative
+ * to: an app's `cwd`; a task's own `cwd`, else its app's.
+ */
+function watchPathsOwners(
+	env: AnyDevEnvironment,
+	configured: CoreCheckOptions["tasks"],
+): WatchPathsOwner[] {
+	const apps: WatchPathsOwner[] = Object.entries(env.apps).flatMap(
+		([name, app]) =>
+			app.watch
+				? [
+						{
+							field: `apps.${name}.watch.paths`,
+							paths: app.watch.paths,
+							cwd: app.cwd,
+							base: "the app's cwd",
+						},
+					]
+				: [],
+	);
+	const tasks: WatchPathsOwner[] = Object.entries(configured ?? {}).flatMap(
+		([name, task]) => {
+			if (!task.watch) return [];
+			const appCwd = task.app ? env.apps[task.app]?.cwd : undefined;
+			return [
+				{
+					field: `tasks.${name}.watch.paths`,
+					paths: task.watch.paths,
+					cwd: task.cwd ?? appCwd,
+					base:
+						task.cwd === undefined && task.app
+							? `app ${task.app}'s cwd`
+							: "the task's cwd",
+				},
+			];
+		},
+	);
+	return [...apps, ...tasks];
+}
+
 interface CoreCheckOptions {
 	egressGuardEnabled?: boolean;
+	/** The config's `tasks`, for their `watch.paths`. */
+	tasks?: Readonly<Record<string, Pick<TaskConfig, "app" | "cwd" | "watch">>>;
 	/**
 	 * Whether the env's container runtime is up, when the caller already
 	 * asked it (`doctor` probes once per run): otherwise the check probes.

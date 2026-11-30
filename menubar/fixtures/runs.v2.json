@@ -42,7 +42,8 @@
           "status": "ready",
           "exclusive": "shopify-app:0123456789abcdef0123456789abcdef",
           "extraPorts": [9274, 9275],
-          "stopDescendants": true
+          "stopDescendants": true,
+          "warm": ["/login", "/dashboard"]
         },
         {
           "name": "api",

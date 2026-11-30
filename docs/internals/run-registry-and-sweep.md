@@ -15,7 +15,8 @@ synchronously for ad-hoc cross-repo endpoint discovery (branch-first, then newes
 row's `milestones` are its current process's (`RunPatch.milestones` carries the pid, and one for
 another pid is dropped; a new pid starts the list over; a describe keeps it with the pid), the
 last 20, each `{ text, at, failed? }`, from its output or an integration's `step` (a Firebase
-functions rebuild), for `restart --wait`, `wait --step` and the last-step line of `status`.
+functions rebuild), for `restart --wait`, `wait --step` and the last-step line of `status`. An app
+row's `warm` is `AppConfig.warm`, for `wait --warmed`.
 Those waiters, and `dev --detach`, wait on the file through `core/run-registry-watch.ts`
 (`watchRegistryFiles`, `watchCheckoutRuns`): `fs.watch` on the state directory wakes them when a
 write renames over `runs.json`, so a milestone is read about a millisecond after it lands, where a

@@ -321,6 +321,7 @@ async function runDevCommand<
 			argv: process.argv,
 			timeoutMs: DETACH_TIMEOUT_MS,
 			timing: detachedTiming(args.values),
+			waitSeed: args.values["wait-seed"],
 		});
 	}
 
@@ -728,6 +729,7 @@ async function runDevFlow<
 		const anyEnv = env as unknown as AnyDevEnvironment;
 		const checks = allChecks(anyEnv, pipeline.setupChecks, {
 			egressGuardEnabled: pipeline.egressGuard?.enabled,
+			tasks: pipeline.tasks,
 		}).filter((check) => check.fast !== false);
 		const failed = (
 			await timer.measure("checks", () =>

@@ -61,18 +61,34 @@ Cross-cutting utilities in `src/core/` that most features touch.
   generation (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`, and
   the off switches of update checks the guard would block on every start:
   `npm_config_update_notifier=false` for a package manager's, `NO_UPDATE_NOTIFIER=1` for a CLI's
-  bundled `update-notifier`, which records only answered checks and so asks on every start);
+  bundled `update-notifier`, which records only answered checks and so asks on every start), and
+  `withEnvProxyWarningOff`, the `--disable-warning=UNDICI-EHPA` that `env-vars.ts` appends once to a
+  guarded process's final `NODE_OPTIONS`. Node refuses to start on a `NODE_OPTIONS` flag it does
+  not know, so it is added only for a `node` whose version is known to take it
+  (`supportsDisableWarning`): `node-installs.ts` keeps answered versions by binary
+  (`knownNodeVersion`, sync, and only for a `node` that resolves to Node itself, never a script
+  or a version manager's shim, whose answer depends on the directory it runs in), seeded from `node: "project"`'s install or one `node --version` the
+  pipeline runs beside the proxy's start (`primeGuardedNodeVersion`); an integration's `PATH` shims
+  (firebase's `node`) are looked through to the shared `PATH`'s `node`.
   `proxy.ts` runs an ephemeral `127.0.0.1:0` proxy for the run's lifetime, blocking or warning on non-allowlisted outbound traffic. `createBlockedEgressReporter`
   decides what each block logs: a known harmless host (`harmlessEgress`: the cloud metadata server, the
-  Firebase CLI's message of the day; never `registry.npmjs.org`, where an `npx` download goes too) once per reporter, naming what it
-  is. Every other block of a `mode host:port` is said at once the first time; its repeats in the next
+  Firebase CLI's message of the day, `registry.npmjs.org` for Next's version check on every `next dev`
+  start, `oauth2.googleapis.com` for Google's auth library refreshing gcloud's ADC; the last two
+  lines also say what would need them allowed) once per reporter, naming what it is. Every other block of a `mode host:port` is said at once the first time; its repeats in the next
   10 s are counted and summed in one line when that window ends (an injected `schedule` in tests),
   repeats open the next window, and a quiet window closes it. The proxy's `onClose` flushes what is
   still counted, so a run that ends mid-window loses no count. Hooks see the proxy as `HookContext.egressProxyUrl` and an
-  app's variables as `egressEnv(app)`; integrations' `appEnv` as `app.egressEnv`. Its allowlist grows at runtime (`allowHosts`): the
-  pipeline resolves `allowHostsOf` keys (`allowedHostsOf`, pure) from each guarded app's spawn
-  env, secrets included, through `startDevServers`' `onAppEnv`, because secrets load after the
-  config and after the proxy starts. Tasks are guarded by `guardsTask` (their own
+  app's variables as `egressEnv(app)`; integrations' `appEnv` as `app.egressEnv`. Its allowlist grows at runtime: the
+  pipeline hands each guarded app's spawn env, secrets included, to the proxy's `learnEnv` through
+  `startDevServers`' `onAppEnv`, because secrets load after the config and after the proxy starts,
+  and `buildTaskEnv` does the same for a guarded task. The proxy's `GuardedEnvLedger`
+  (`createGuardedEnvLedger`, pure) adds each process's `allowHostsOf` hosts (`allowedHostsOf`) and
+  keeps which keys any process resolved; `settleEnvs`, called from the pipeline's `onReadyWatch`
+  once the start's apps all have their env, warns once per key that none resolved (a key only one
+  app holds is fine for the rest), and a later process that leaves such a key unresolved is warned
+  about as it comes. The ledger also warns once per key when a guarded env holds a well-known key of
+  a client that opens its own connections (`ELASTIC_CLOUD_ID`: `@elastic/transport`'s own undici
+  `Pool`), which no proxy variable reaches; the guard is cooperative, not network enforcement. Tasks are guarded by `guardsTask` (their own
   `egressGuard`, else their `app`'s): `env-vars.ts` `buildTaskEnv` points a reactive task at the
   run's proxy, and `startTaskEgressGuard` gives `buncargo run` a proxy of its own.
 

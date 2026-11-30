@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { anySignal, recordFromKeys } from "hanzio";
 import { secretCaptureEnvKeys } from "../core/captured-values";
 import {
@@ -8,19 +9,26 @@ import {
 } from "../core/checkout-view";
 import { childProcessEnv, pathWithNodeFirst } from "../core/child-env";
 import {
-	allowedHostsOf,
 	buildNoProxyList,
 	createBlockedEgressReporter,
 	EGRESS_GUARD_ENV_KEYS,
+	type EgressGuardProxy,
 	egressGuardEnv,
 	guardsApp,
 	guardsTask,
 	startEgressGuardProxy,
+	supportsDisableWarning,
+	withEnvProxyWarningOff,
 } from "../core/egress-guard";
 import { stringifyEnvValues } from "../core/env";
 import { portableEnvFingerprint } from "../core/env-fingerprint";
 import { applyEnvOverrides, warnShadowedSecrets } from "../core/env-overrides";
 import { linkedPortsOf, pickExportedEnv } from "../core/links";
+import {
+	detectNodeVersion,
+	knownNodeVersion,
+	rememberNodeVersion,
+} from "../core/node-installs";
 import { unallocatedPortsMessage } from "../core/port-exhaustion";
 import { type ExecResult, execAsync } from "../core/process";
 import { isCI, urlHostOverride } from "../core/runtime-flags";
@@ -128,6 +136,12 @@ export interface DevEnvVarsApi {
 	): Promise<
 		{ env: Record<string, string>; close(): Promise<void> } | undefined
 	>;
+	/**
+	 * Learn the version of the Node guarded processes run on, so their env
+	 * can turn off the `NODE_USE_ENV_PROXY` warning: from `node: "project"`'s
+	 * install, else one `node --version`. Before the guarded processes spawn.
+	 */
+	primeGuardedNodeVersion(): Promise<void>;
 }
 
 export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
@@ -306,7 +320,50 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 
 		// Above the app's own `envVars` too: an override is the checkout's last word.
 		applyEnvOverrides(processEnv, ctx.envOverrides, ctx.inputEnv.declared);
+		if (egressEnv) {
+			// An integration's `PATH` puts shims of its own first (firebase's
+			// `node`), which run the Node the shared `PATH` finds.
+			const nodePath =
+				integrationEnv.PATH !== undefined &&
+				processEnv.PATH === integrationEnv.PATH
+					? shared.PATH
+					: processEnv.PATH;
+			quietEnvProxyWarning(processEnv, nodePath);
+		}
 		return processEnv;
+	}
+
+	/**
+	 * A guarded process's `NODE_OPTIONS`, whichever set it (the config, an
+	 * override, the shell), with the warning `NODE_USE_ENV_PROXY` prints in
+	 * every Node process (and every Turbopack worker) turned off. Only for a
+	 * Node known to take the flag: one that does not refuses to start. Its
+	 * version is known once {@link primeGuardedNodeVersion} ran; a `PATH` that
+	 * finds another `node` gets nothing.
+	 */
+	function quietEnvProxyWarning(
+		env: Record<string, string>,
+		nodePath = env.PATH,
+	): void {
+		const inherited = childProcessEnv();
+		const version = knownNodeVersion({ PATH: nodePath ?? inherited.PATH });
+		if (!version || !supportsDisableWarning(version)) return;
+		env.NODE_OPTIONS = withEnvProxyWarningOff(
+			env.NODE_OPTIONS ?? inherited.NODE_OPTIONS,
+		);
+	}
+
+	async function primeGuardedNodeVersion(): Promise<void> {
+		// `node: "project"`: the chosen install's version, without asking it.
+		const install = ctx.projectNode?.install;
+		if (install) {
+			rememberNodeVersion(join(install.binDir, "node"), install.version);
+			return;
+		}
+		await detectNodeVersion({
+			...childProcessEnv(),
+			PATH: buildEnvVars().PATH,
+		});
 	}
 
 	function buildAppEnvVars(
@@ -483,6 +540,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			for (const [key, value] of Object.entries(guardEnv)) {
 				computed[key] ??= value;
 			}
+			quietEnvProxyWarning(computed);
 		} else if (!guarded && borrowsGuard && guardEnv) {
 			for (const key of EGRESS_GUARD_ENV_KEYS) {
 				if (computed[key] === guardEnv[key]) delete computed[key];
@@ -499,35 +557,17 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		return env;
 	}
 
-	const reportedTaskKeys = new Set<string>();
-
-	/** `allowHostsOf` for one task run: its hosts join `proxy`'s allowlist. */
+	/** One guarded task run's env for `proxy`: its `allowHostsOf` hosts join the allowlist. */
 	function learnTaskEgressHosts(
 		task: TaskConfig,
 		env: Readonly<Record<string, string>>,
-		proxy: { allowHosts(hosts: readonly string[]): void } | undefined,
+		proxy: EgressGuardProxy | undefined,
 	): void {
-		const keys = config.egressGuard?.allowHostsOf ?? [];
-		if (!proxy || keys.length === 0) return;
-
-		const { hosts, unresolved } = allowedHostsOf(keys, {
+		if (!proxy) return;
+		proxy.learnEnv(`task "${task.description ?? task.command}"`, {
 			...process.env,
 			...env,
 		});
-		proxy.allowHosts(hosts);
-		const label = task.description ?? task.command;
-		// Once per task and key: a watched task runs again on every change.
-		const unreported = unresolved.filter(
-			(key) => !reportedTaskKeys.has(`${label}|${key}`),
-		);
-		for (const key of unreported) reportedTaskKeys.add(`${label}|${key}`);
-		if (unreported.length > 0) {
-			ctx.output.log(
-				formatWarn(
-					`egressGuard.allowHostsOf: the task "${label}" has no URL in ${unreported.join(", ")}, so no host is let through for it.`,
-				),
-			);
-		}
 	}
 
 	async function startTaskEgressGuard(task: TaskConfig, signal?: AbortSignal) {
@@ -537,22 +577,39 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		const reporter = createBlockedEgressReporter((line) =>
 			console.warn(formatWarn(line)),
 		);
-		const proxy = await startEgressGuardProxy({
-			allow: guard.allow,
-			mode: guard.mode,
-			onBlocked: reporter.report,
-			onClose: reporter.flush,
-		});
+		const [proxy] = await Promise.all([
+			startEgressGuardProxy({
+				allow: guard.allow,
+				mode: guard.mode,
+				onBlocked: reporter.report,
+				onClose: reporter.flush,
+				allowHostsOf: guard.allowHostsOf,
+				onEnvWarning: (line) => console.warn(formatWarn(line)),
+			}),
+			primeGuardedNodeVersion(),
+		]);
 		try {
 			if (guard.allowHostsOf.length > 0) {
 				const env = await buildTaskEnv(task, false, signal);
 				learnTaskEgressHosts(task, env, proxy);
+				// The one process this proxy guards.
+				proxy.settleEnvs();
 			}
 		} catch (error) {
 			await proxy.close();
 			throw error;
 		}
-		return { env: egressEnvFor(proxy.url), close: () => proxy.close() };
+		// Over the task's env, `NODE_OPTIONS` included: merged with the one it has.
+		const env = egressEnvFor(proxy.url);
+		const taskEnv = {
+			...(task.app ? buildAppEnvVars(task.app) : buildEnvVars()),
+			...env,
+		};
+		quietEnvProxyWarning(taskEnv);
+		if (taskEnv.NODE_OPTIONS !== undefined) {
+			env.NODE_OPTIONS = taskEnv.NODE_OPTIONS;
+		}
+		return { env, close: () => proxy.close() };
 	}
 
 	// Created once, then reused so hooks observe a stable identity.
@@ -654,6 +711,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		resolveSecrets,
 		buildTaskEnv,
 		startTaskEgressGuard,
+		primeGuardedNodeVersion,
 	};
 }
 

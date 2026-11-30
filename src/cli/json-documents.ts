@@ -3,7 +3,11 @@ import type { FileState } from "../core/checkout-files/sync";
 import type { LeaseEntry } from "../core/leases";
 import type { StrayLoopbackUrl } from "../core/loopback-env";
 import type { RemovalRecord } from "../core/removal-log";
-import type { REGISTRY_VERSION, RunEntry } from "../core/run-registry";
+import type {
+	REGISTRY_VERSION,
+	RunEntry,
+	RunSeedEntry,
+} from "../core/run-registry";
 import type { InfisicalScope } from "../core/secrets/scope";
 import type { StartupTiming } from "../core/timing";
 import type {
@@ -65,9 +69,18 @@ export interface DetachedResultJson {
 	/**
 	 * With `--timing` or `--timing-json`: where the run spent its startup, as
 	 * the `buncargo.startup` line prints it. Absent when the run did not get
-	 * that far (an app failed, or it exited first).
+	 * that far (an app failed, or it exited first), and while its
+	 * `seed.afterApps` seed has yet to end (`seed.status` is `running`, or
+	 * no `seed` while it is planned): add `--wait-seed` to wait for both.
 	 */
 	startup?: StartupTiming;
+	/**
+	 * The run's `seed.afterApps` seed as the run recorded it when this
+	 * returned: `running`, or how it ended (with `--wait-seed`, always
+	 * ended), with `durationMs` once it did. Absent too for a seed the run
+	 * has planned but not begun yet; `startup` is then absent as well.
+	 */
+	seed?: RunSeedEntry;
 }
 
 /** `buncargo runs --json`: every live run on this machine and the leases. */

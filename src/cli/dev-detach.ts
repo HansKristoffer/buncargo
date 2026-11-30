@@ -30,6 +30,7 @@ import { formatDuration } from "../core/run-limits";
 import {
 	type RunAppEntry,
 	type RunEntry,
+	type RunSeedEntry,
 	readAllRuns,
 } from "../core/run-registry";
 import {
@@ -43,6 +44,7 @@ import {
 	type PhaseTimer,
 	type StartupTiming,
 } from "../core/timing";
+import { seedWaitVerdict } from "./commands/wait";
 import { DETACH_ONLY_FLAGS } from "./dev-flags";
 import type { DetachedResultJson } from "./json-documents";
 import * as log from "./log";
@@ -344,6 +346,8 @@ type DetachedOutcome = Omit<DetachedResultJson, "version" | "exitCode"> & {
 	exited?: number;
 	/** The run's last output, for a run that exited. */
 	output?: string;
+	/** Its seed after the apps had yet to end: running, or planned and not begun. */
+	seedPending?: boolean;
 };
 
 const OUTCOME_EXIT = {
@@ -372,15 +376,18 @@ export async function runDetached(input: {
 	timeoutMs: number;
 	/**
 	 * `--timing` (`"text"`), `--timing-json` (`"json"`) or `BUNCARGO_TIMING`:
-	 * wait for the run's breakdown and print it as attached `dev` does.
+	 * print the run's breakdown as attached `dev` does. It never changes
+	 * when this returns: a run whose seed is still going reports it later.
 	 */
 	timing?: "text" | "json";
+	/** `--wait-seed`: return once the run's `seed.afterApps` seed ended too. */
+	waitSeed?: boolean;
 }): Promise<number> {
 	const outcome = await startAndWait(input);
 	const exitCode = OUTCOME_EXIT[outcome.outcome];
 
 	if (input.json) {
-		const { exited: _, output: __, ...result } = outcome;
+		const { exited: _, output: __, seedPending: ___, ...result } = outcome;
 		log.line(
 			JSON.stringify(
 				{ version: 1, exitCode, ...result } satisfies DetachedResultJson,
@@ -396,6 +403,10 @@ export async function runDetached(input: {
 				input.timing === "json",
 			);
 			for (const line of lines) log.line(line);
+		} else if (input.timing && outcome.seedPending) {
+			log.hint(
+				"Startup timing: the run reports it once its seed finishes. `dev --detach --wait-seed --timing` waits for it; `buncargo wait --seed` says how long the seed took.",
+			);
 		}
 	}
 
@@ -427,6 +438,7 @@ async function startAndWait(input: {
 	argv: readonly string[];
 	timeoutMs: number;
 	timing?: "text" | "json";
+	waitSeed?: boolean;
 }): Promise<DetachedOutcome> {
 	const { root, timeoutMs } = input;
 	const argv = detachedArgv(input.argv);
@@ -543,14 +555,21 @@ async function startAndWait(input: {
 				settledAt !== undefined &&
 				unreportedApps(down, report).length > 0 &&
 				Date.now() - settledAt < REPORT_GRACE_MS;
-			// The breakdown comes once the run is ready, a `seed.afterApps`
-			// included: after its apps settle. Not for a run whose app failed,
-			// which never gets there, and not past the deadline: asking for the
+			// The run's `seed.afterApps` seed: `--wait-seed` waits for it, and
+			// nothing else does.
+			const seed = run ? seedWaitVerdict(run) : undefined;
+			const awaitingSeed =
+				input.waitSeed === true && down.length === 0 && seed === "pending";
+			// The breakdown comes once the run is ready, a seed included, so
+			// only for a run with no seed left to wait for: asking for it never
+			// changes when this returns. Not for a run whose app failed, which
+			// never gets there, and not past the deadline: asking for the
 			// timing never turns an `up` into a timeout.
 			const remaining = deadline - Date.now();
 			const awaitingTiming =
 				input.timing !== undefined &&
 				down.length === 0 &&
+				seed !== "pending" &&
 				report?.startup === undefined &&
 				remaining > 0;
 			const apps = (run?.apps ?? []).map((app) => ({
@@ -558,27 +577,39 @@ async function startAndWait(input: {
 				status: app.status,
 				url: app.openUrl ?? null,
 			}));
+			const seedFailed = input.waitSeed === true && seed === "failed";
 
-			if (run && settled && !awaitingReport && !awaitingTiming) {
+			if (
+				run &&
+				settled &&
+				!awaitingReport &&
+				!awaitingSeed &&
+				!awaitingTiming
+			) {
 				return {
 					...base,
 					apps,
 					// What the run recorded: Tailscale mode records no limit, whatever
 					// `--keep` said.
 					idleLimitMs: run.idleLimitMs ?? null,
-					outcome: down.length === 0 ? "up" : "failed",
+					outcome: down.length === 0 && !seedFailed ? "up" : "failed",
 					hostsWarnings: report?.hostsWarnings ?? [],
 					linkWarnings: report?.linkWarnings ?? [],
-					failures: down.map(
-						(app) =>
-							report?.failures.find((failure) => failure.step === app.name) ??
-							describeAppFailure({
-								app: app.name,
-								reason: app.status,
-								tail: [],
-								setupHints: report?.setupHints ?? [],
-							}),
-					),
+					failures: [
+						...down.map(
+							(app) =>
+								report?.failures.find((failure) => failure.step === app.name) ??
+								describeAppFailure({
+									app: app.name,
+									reason: app.status,
+									tail: [],
+									setupHints: report?.setupHints ?? [],
+								}),
+						),
+						...(seedFailed && run.seed ? [seedFailure(run.seed)] : []),
+					],
+					...seedOf(run),
+					...(seed === "pending" ? { seedPending: true } : {}),
 					...startupOf(report),
 				};
 			}
@@ -591,6 +622,8 @@ async function startAndWait(input: {
 					hostsWarnings: report?.hostsWarnings ?? [],
 					linkWarnings: report?.linkWarnings ?? [],
 					failures: [],
+					...(run ? seedOf(run) : {}),
+					...(seed === "pending" ? { seedPending: true } : {}),
 				};
 			}
 
@@ -604,6 +637,25 @@ async function startAndWait(input: {
 	} finally {
 		changes.close();
 	}
+}
+
+/** The run's seed for the outcome, when it has one. */
+function seedOf(run: RunEntry): Pick<DetachedResultJson, "seed"> {
+	return run.seed ? { seed: run.seed } : {};
+}
+
+/** A seed that failed under `--wait-seed`, as the outcome's failure. */
+function seedFailure(seed: RunSeedEntry): RunFailure {
+	return {
+		cause: `The seed failed: \`${seed.command}\`. The apps keep running.`,
+		step: "seed",
+		output: [],
+		hints: [],
+		next: [
+			"`buncargo logs seed` has its whole output",
+			"fix it, then `buncargo dev --seed` runs only the seed again",
+		],
+	};
 }
 
 /** The run's breakdown for the outcome, when it recorded one. */
@@ -647,8 +699,14 @@ function printOutcome(outcome: DetachedOutcome, timeoutMs: number): void {
 	}
 
 	if (outcome.outcome === "timeout") {
+		const seconds = Math.round(timeoutMs / 1000);
+		const appsUp =
+			outcome.apps.length > 0 &&
+			outcome.apps.every((app) => app.status !== "starting");
 		log.error(
-			`Apps still starting after ${Math.round(timeoutMs / 1000)}s; the run keeps going (pid ${pid}).`,
+			appsUp && outcome.seedPending
+				? `The seed is still running after ${seconds}s; the run keeps going (pid ${pid}).`
+				: `Apps still starting after ${seconds}s; the run keeps going (pid ${pid}).`,
 		);
 		log.hint(`Follow it: buncargo logs -f · output: ${logPath}`);
 		return;
