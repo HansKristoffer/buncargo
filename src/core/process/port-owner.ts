@@ -271,7 +271,7 @@ function runtimesToAsk(options: PortOwnerLookupOptions): {
  * both claim: it is the one this run can start, exec into and tear down. A
  * runtime that could not answer simply is not the owner.
  */
-function mergeContainerOwners(
+export function mergeContainerOwners(
 	readings: {
 		name: ContainerRuntimeName;
 		owners: Map<number, PortContainerOwner> | undefined;

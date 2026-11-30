@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -248,6 +248,19 @@ it("says a restart request was taken once the run takes it, and not before", asy
 		} finally {
 			stop();
 		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+// Watching for the answer made the replies directory, which nothing removed
+// when no run answered.
+it("leaves no replies directory behind when no run answers", async () => {
+	const root = mkdtempSync(join(tmpdir(), "buncargo-send-unanswered-"));
+	try {
+		const id = requestSend(root, "s1", "web", "r");
+		expect(await awaitSendReply(root, "s1", id, 20)).toBeUndefined();
+		expect(readdirSync(join(root, ".buncargo", "send"))).toEqual(["s1"]);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

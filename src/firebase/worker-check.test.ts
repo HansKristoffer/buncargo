@@ -5,6 +5,7 @@ import {
 	descendantRows,
 	parseProcessTable,
 	parseStatusRssKb,
+	readDescendantRows,
 } from "../core/process/process-table";
 import { REGISTRY_VERSION } from "../core/run-registry";
 import { runEntry } from "../core/run-registry.testing";
@@ -17,6 +18,8 @@ import {
 	functionsWorkersOutcome,
 	liveSuitePids,
 } from "./worker-check";
+
+const WORKER_ARG = "functionsEmulatorRuntime";
 
 const RUNTIME =
 	"/usr/bin/node /work/node_modules/firebase-tools/lib/emulator/functionsEmulatorRuntime";
@@ -71,6 +74,28 @@ describe("functions workers", () => {
 			count: 21,
 			rssKb: 21 * 921600,
 		});
+	});
+
+	it("counts a live worker below a suite, with its memory", async () => {
+		// The suite is this test process; the worker names the runtime script.
+		const worker = Bun.spawn(
+			[process.execPath, "-e", "setInterval(() => {}, 1000)", WORKER_ARG],
+			{ stdout: "ignore" },
+		);
+		try {
+			const deadline = performance.now() + 5_000;
+			let workers = { count: 0, rssKb: 0 };
+			while (workers.count === 0 && performance.now() < deadline) {
+				workers = functionsWorkersOf(
+					(await readDescendantRows(process.pid)) ?? [],
+				);
+			}
+			expect(workers.count).toBe(1);
+			expect(workers.rssKb).toBeGreaterThan(0);
+		} finally {
+			worker.kill();
+			await worker.exited;
+		}
 	});
 
 	it("reads a process's resident memory from /proc status", () => {

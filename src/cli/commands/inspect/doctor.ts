@@ -57,6 +57,7 @@ import {
 	createPortOwnerSnapshotAsync,
 	formatPortOwner,
 	killPortOwner,
+	mergeContainerOwners,
 	withBindProbe,
 } from "../../../core/process";
 import { shareReads } from "../../../core/read-scope";
@@ -414,21 +415,20 @@ export function liveAppOnPort(
  * container the other backend holds a port with. The selected runtime wins a
  * port both claim; none reachable names no container.
  */
-function containerPortOwners(
+function reachablePortOwners(
 	reachable: Reachable,
 	selected: ContainerRuntimeName,
 ): ReturnType<typeof portOwnersOf> {
+	const isSelected = (listed: Listed) => listed.runtime.name === selected;
 	const ordered = [...reachable.values()].sort(
-		(a, b) =>
-			Number(b.runtime.name === selected) - Number(a.runtime.name === selected),
+		(a, b) => Number(isSelected(b)) - Number(isSelected(a)),
 	);
-	const owners: ReturnType<typeof portOwnersOf> = new Map();
-	for (const { runtime, containers } of ordered) {
-		for (const [port, owner] of portOwnersOf(containers, runtime.name)) {
-			if (!owners.has(port)) owners.set(port, owner);
-		}
-	}
-	return owners;
+	return mergeContainerOwners(
+		ordered.map(({ runtime, containers }) => ({
+			name: runtime.name,
+			owners: portOwnersOf(containers, runtime.name),
+		})),
+	);
 }
 
 async function checkPortOwnership(
@@ -449,7 +449,7 @@ async function checkPortOwnership(
 		),
 	];
 	const snapshot = await createPortOwnerSnapshotAsync({
-		containers: containerPortOwners(reachable, runtime.name),
+		containers: reachablePortOwners(reachable, runtime.name),
 		ports: checked.map(([, port]) => port),
 	});
 	const lookup = withBindProbe((port) => snapshot.owner(port));

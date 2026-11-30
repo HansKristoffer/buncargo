@@ -285,7 +285,7 @@ export interface SweepResult {
 	/** The registry as the sweep read it, and which of its sessions are live. */
 	runs: RunEntry[];
 	liveSessions: ReadonlySet<string>;
-	/** The entries of `runs` this pass retired (unless one changed since it read them). */
+	/** The entries this pass retired: one that changed since it read them is kept. */
 	retired: RunEntry[];
 }
 
@@ -517,8 +517,7 @@ export async function sweepOrphanedContainers(
 	}
 
 	try {
-		await retireRuns(finished);
-		result.retired = finished;
+		result.retired = await retireRuns(finished);
 	} catch {
 		// A busy registry: these are still finished next pass.
 	}

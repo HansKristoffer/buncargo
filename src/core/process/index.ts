@@ -12,6 +12,7 @@ export {
 	isPortInUse,
 	killPortOwner,
 	killPortOwnerFoundBy,
+	mergeContainerOwners,
 	type PortContainerOwner,
 	type PortOwner,
 	type PortOwnerSnapshot,

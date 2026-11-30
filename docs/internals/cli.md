@@ -250,7 +250,9 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   app spawns, so a pid means a reader if there is one); a request nobody takes is withdrawn and
   the command exits 3. These waits, and `send`'s for its reply, wake when the request file is
   renamed away or the reply (or its `.queued` marker) lands (`watchRegistryFiles` on those paths),
-  with a 250 ms fallback read for a change the watcher missed, instead of polling every 4–50 ms. The answer waits out the app's `stopGraceMs`, since the old process
+  with a 250 ms fallback read for a change the watcher missed, instead of polling every 4–50 ms.
+  A replies directory the wait had to make for its watcher is removed with it while still empty,
+  so a run that never answers leaves none behind. The answer waits out the app's `stopGraceMs`, since the old process
   stops before the new one spawns; a queued request waits until `--wait`'s deadline, which counts
   from the request (`queuedUntil`, `Infinity` without `--wait`), with a check every second that
   the run's entry is still live (`awaitRestartReply`'s `runAlive`), and the command says what it

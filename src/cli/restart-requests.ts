@@ -6,6 +6,7 @@ import {
 	mkdirSync,
 	readFileSync,
 	renameSync,
+	rmdirSync,
 	rmSync,
 	watch,
 	writeFileSync,
@@ -50,10 +51,29 @@ function requestFile(root: string, sessionId: string, kind: RequestKind) {
 
 /** Wake when one of `paths` is created, replaced or removed, or on the fallback. */
 function watchPaths(paths: readonly string[]): RegistryWaker {
-	return watchRegistryFiles(
+	// Watching makes the directory: one this wait made (a replies directory
+	// the run has not written to yet) goes again with the wait, if still
+	// empty, so a run that never answers leaves none behind.
+	const made = [...new Set(paths.map((path) => dirname(path)))].filter(
+		(dir) => !existsSync(dir),
+	);
+	const waker = watchRegistryFiles(
 		paths.map((path) => ({ dir: dirname(path), name: basename(path) })),
 		{ fallbackMs: CLIENT_FALLBACK_MS },
 	);
+	return {
+		...waker,
+		close() {
+			waker.close();
+			for (const dir of made) {
+				try {
+					rmdirSync(dir);
+				} catch {
+					// Not empty (an answer landed meanwhile) or gone already.
+				}
+			}
+		},
+	};
 }
 
 function appendRequest(

@@ -611,15 +611,18 @@ function unchangedSince(
 	);
 }
 
-/** Drop entries, each only while it is still the one that was read. */
+/** Drop entries, each only while it is still the one that was read; returns those dropped. */
 export async function retireRuns(
 	entries: readonly LifecycleFields[],
-): Promise<void> {
-	if (entries.length === 0) return;
+): Promise<RunEntry[]> {
+	if (entries.length === 0) return [];
+	let retired: RunEntry[] = [];
 	await updateRuns(getRunsPath(), (runs) => {
-		const next = runs.filter((entry) => !unchangedSince(entries, entry));
-		return next.length === runs.length ? undefined : next;
+		retired = runs.filter((entry) => unchangedSince(entries, entry));
+		if (retired.length === 0) return undefined;
+		return runs.filter((entry) => !unchangedSince(entries, entry));
 	});
+	return retired;
 }
 
 /** A runtime, and the binary, a teardown took a project's containers down through. */
