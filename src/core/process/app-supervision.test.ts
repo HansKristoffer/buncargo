@@ -505,7 +505,8 @@ setTimeout(() => process.exit(1), 300);
 		await exited;
 
 		const deadline = performance.now() + 10_000;
-		while (cleared.length === 0) {
+		// The notice comes once both the ports and the group are done.
+		while (notices.length === 0) {
 			if (performance.now() > deadline) throw new Error("never cleared");
 			await Bun.sleep(20);
 		}
@@ -514,7 +515,7 @@ setTimeout(() => process.exit(1), 300);
 		expect(isProcessAlive(workerPid)).toBe(false);
 		expect(cleared).toEqual([[port, extra]]);
 		expect(notices.join("\n")).toContain(
-			`App "firebase" exited on its own; stopped what it left on port ${extra}`,
+			`App "firebase" exited without this run stopping it; stopped what it left on port ${extra}`,
 		);
 		expect(session.life("firebase").end).toMatchObject({
 			detail: "exit 1",

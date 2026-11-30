@@ -215,10 +215,12 @@ changed is never signalled. It is opt-in because a build tool's daemon (Nx, Grad
 outlive the app. `buncargo stop <app>` records the tree the same way when its row says `stopDescendants`
 (`terminateProcessGroup(…, { descendants: true })`). An app's process that exits on its own
 (`AppEnd.unasked`: not retired, the run not ending) is cleared by `AppSupervision.clearAfterExit`
-when it sets `stopDescendants`: what is left of its group goes, then `clearLeftovers` stops a
-process of this checkout on its port and `extraPorts` and leaves anyone else's (a crashed CLI's
-JVMs are the init process's by then, so only their ports name them). The exit's handling waits
-for it, so a restart never spawns beside them. The run's row records `exit` ("exit 1",
+when it sets `stopDescendants`, after the exit's verdict (a failing run never waits on it): what
+is left of its group goes, and `clearLeftovers` reads the port and `extraPorts` at once and stops
+only the process of this checkout it found on each, if it still holds it, leaving anyone else's
+and a newer start's (a crashed CLI's JVMs are the init process's by then, so only their ports
+name them). Both get 2 s, not `stopGraceMs`: what saved data is gone. The exit's handling waits for
+it, and `retire` and `stop()` wait for that, so a restart never spawns beside them. The run's row records `exit` ("exit 1",
 "signal SIGKILL"), which `status` prints as `exited (…)`; `nextAppRow` drops it on a new pid and
 when the row was already `stopped`, and `stop <app>` clears it, since its signal reached the run as
 an unasked exit. What a run that died outright left behind is cleared before the next spawn

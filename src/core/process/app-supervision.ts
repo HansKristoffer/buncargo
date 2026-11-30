@@ -41,6 +41,13 @@ function events(child: OwnedChild): OwnedChildEvents {
 
 const activeSessions = new Map<number, AppSupervision>();
 
+/**
+ * What a process that exited on its own left gets between SIGTERM and
+ * SIGKILL. Not the app's `stopGraceMs`: what saved its data was the process
+ * that is gone, and a crash's cleanup should not hold the run for a minute.
+ */
+const LEFTOVER_GRACE_MS = 2000;
+
 /** What the supervisor knows of an app before it spawns. */
 export interface SupervisedApp {
 	/** `essential: false`: its going down never ends the run. */
@@ -622,12 +629,6 @@ export class AppSupervision {
 		const before = entry.life;
 		this.apply(name, { type: "exited", exit, runEnding });
 
-		// Waited for like the exit: a restart retires it first, and must not
-		// spawn beside what it left.
-		if (!runEnding && entry.spec.stopDescendants) {
-			await this.clearAfterExit(name, child);
-		}
-
 		if (!runEnding) {
 			const outcome = afterExit(before, entry.life);
 			if (outcome === "fails") this.controller.abort(failure);
@@ -636,6 +637,13 @@ export class AppSupervision {
 					new RunInterrupted(`Attached app "${name}" exited`),
 				);
 			}
+		}
+
+		// After the verdict, which never waits on it; still part of the exit's
+		// handling, which a restart (`retire`) and `stop()` wait for, so
+		// nothing spawns beside what it left.
+		if (!runEnding && entry.spec.stopDescendants) {
+			await this.clearAfterExit(name, child);
 		}
 
 		this.settleIfDone();
@@ -649,29 +657,29 @@ export class AppSupervision {
 	 */
 	private async clearAfterExit(name: string, child: OwnedChild): Promise<void> {
 		const { spec } = this.entry(name);
+		const ports = [
+			...(spec.port === undefined ? [] : [spec.port]),
+			...(spec.extraPorts ?? []),
+		];
 		try {
-			await terminateOwnedProcess(
-				child,
-				spec.graceMs ?? this.options.shutdownGraceMs,
-				{
-					descendants: true,
-				},
-			);
-			const ports = [
-				...(spec.port === undefined ? [] : [spec.port]),
-				...(spec.extraPorts ?? []),
-			];
-			const freed = (await this.options.clearLeftovers?.(name, ports)) ?? [];
+			// The ports first, read now: a start of this checkout soon after
+			// binds them, and only what holds them at the exit is what it left.
+			// Its leader is gone and its servers are the init process's, so the
+			// tree names none of them (no `descendants`); its group still does.
+			const [freed] = await Promise.all([
+				this.options.clearLeftovers?.(name, ports) ?? [],
+				terminateOwnedProcess(child, LEFTOVER_GRACE_MS),
+			]);
 			if (freed.length > 0) {
 				this.options.onNotice?.(
 					name,
-					`App "${name}" exited on its own; stopped what it left on port${freed.length === 1 ? "" : "s"} ${freed.join(", ")}`,
+					`App "${name}" exited without this run stopping it; stopped what it left on port${freed.length === 1 ? "" : "s"} ${freed.join(", ")}`,
 				);
 			}
 		} catch (error) {
 			this.options.onNotice?.(
 				name,
-				`App "${name}" exited on its own, and what it left could not be stopped: ${toError(error).message}`,
+				`App "${name}" exited without this run stopping it, and what it left could not be stopped: ${toError(error).message}`,
 			);
 		}
 	}

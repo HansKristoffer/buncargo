@@ -48,6 +48,8 @@ import {
 	formatPortOwner,
 	getPortOwnerAsync,
 	killPortOwner,
+	killPortOwnerFoundBy,
+	type PortOwnerLookupOptions,
 	type PortOwnerSnapshot,
 } from "./port-owner";
 import type { AppChild } from "./pty-app";
@@ -332,7 +334,7 @@ async function clearExtraPorts(
 export async function clearLeftovers(
 	ports: readonly number[],
 	options: {
-		graceMs: number | undefined;
+		graceMs: number;
 		root: string;
 		projectName: string;
 		runtime: ContainerRuntimeAdapter | undefined;
@@ -349,13 +351,26 @@ export async function clearLeftovers(
 	const freed: number[] = [];
 	// One after another: a process on several of them is gone after the first.
 	for (const port of ports) {
-		const action = classifyPortOccupant(owners.owner(port), {
+		const owner = owners.owner(port);
+		const action = classifyPortOccupant(owner, {
 			root: options.root,
 			projectName: options.projectName,
 			runtime: runtime?.name,
 		});
-		if (action !== "kill") continue;
-		const released = await killPortOwner(port, {
+		if (action !== "kill" || owner?.kind !== "process") continue;
+		// Only the holder read above: a port that changed hands since (a new
+		// start of this checkout) is that start's.
+		const sameHolder = async (
+			_port: number,
+			lookup: PortOwnerLookupOptions,
+		) => {
+			const current = await getPortOwnerAsync(port, lookup);
+			return current?.kind === "process" &&
+				current.pids.join() === owner.pids.join()
+				? current
+				: null;
+		};
+		const released = await killPortOwnerFoundBy(sameHolder, port, {
 			runtime,
 			skipContainers,
 			timeout: options.graceMs,
@@ -693,9 +708,10 @@ export async function startDevServers(
 		requiredBy: afterAppsTask
 			? [{ label: afterAppsTask.label, apps: afterAppsTask.apps }]
 			: undefined,
-		clearLeftovers: (name, appPorts) =>
+		clearLeftovers: (_name, appPorts) =>
 			clearLeftovers(appPorts, {
-				graceMs: startable[name]?.stopGraceMs,
+				// Nothing left to save: the process that saved data is gone.
+				graceMs: 2000,
 				root,
 				projectName,
 				runtime: options.runtime,
