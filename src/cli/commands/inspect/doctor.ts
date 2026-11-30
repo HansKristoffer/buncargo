@@ -50,6 +50,7 @@ import {
 } from "../../../core/offset-claims";
 import { allocatedExtraPorts } from "../../../core/port-allocation";
 import { unallocatedPortsMessage } from "../../../core/port-exhaustion";
+import { appPorts } from "../../../core/ports";
 import {
 	classifyPortOccupant,
 	createPortOwnerSnapshotAsync,
@@ -394,7 +395,7 @@ export function liveAppOnPort(
 		// Its `extraPorts` too: the emulators the Firebase CLI serves.
 		const app = run.apps.find(
 			(candidate) =>
-				(candidate.port === port || candidate.extraPorts?.includes(port)) &&
+				appPorts(candidate).includes(port) &&
 				// One that crashed serves nothing: what holds its ports is left over.
 				candidate.status !== "stopped" &&
 				candidate.status !== "failed",

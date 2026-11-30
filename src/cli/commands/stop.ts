@@ -4,7 +4,7 @@ import {
 	readAllOffsetClaims,
 	releaseSuffixedClaimsOf,
 } from "../../core/offset-claims";
-import { findMonorepoRoot } from "../../core/ports";
+import { appPorts, findMonorepoRoot } from "../../core/ports";
 import { killPortOwner, waitForPortsReleased } from "../../core/process";
 import {
 	DEFAULT_STOP_GRACE_MS,
@@ -306,10 +306,7 @@ async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
 	}
 	// Its group is gone, yet a server it started in a group of its own may
 	// still be exiting on its ports: a start straight after would find it.
-	const ports = [
-		...(app.port === undefined ? [] : [app.port]),
-		...(app.extraPorts ?? []),
-	];
+	const ports = appPorts(app);
 	const held = await waitForPortsReleased(ports, {
 		timeoutMs: PORT_RELEASE_WAIT_MS,
 	});

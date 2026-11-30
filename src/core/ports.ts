@@ -10,6 +10,17 @@ import type {
 	ServiceConfig,
 } from "../types";
 
+/** Every port an app holds: its own, then its `extraPorts` (an emulator suite's). */
+export function appPorts(app: {
+	port?: number;
+	extraPorts?: readonly number[];
+}): number[] {
+	return [
+		...(app.port === undefined ? [] : [app.port]),
+		...(app.extraPorts ?? []),
+	];
+}
+
 /**
  * Ports keyed by an unknown set of names.
  *

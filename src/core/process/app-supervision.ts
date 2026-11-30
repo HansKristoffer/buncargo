@@ -1,5 +1,6 @@
 import { toError } from "hanzio";
 import { abortError, withSignal } from "../deadline";
+import { appPorts } from "../ports";
 import {
 	type AppEvent,
 	AppFailure,
@@ -214,10 +215,7 @@ export class AppSupervision {
 		await terminateOwnedProcess(child, graceMs, {
 			descendants: spec?.stopDescendants === true,
 		});
-		const ports = [
-			...(spec?.port === undefined ? [] : [spec.port]),
-			...(spec?.extraPorts ?? []),
-		];
+		const ports = spec ? appPorts(spec) : [];
 		// Still held at the deadline: by something else, which the next start
 		// names, or by a process that outlived its group without
 		// `stopDescendants`, which the next start of this checkout stops.
@@ -657,10 +655,7 @@ export class AppSupervision {
 	 */
 	private async clearAfterExit(name: string, child: OwnedChild): Promise<void> {
 		const { spec } = this.entry(name);
-		const ports = [
-			...(spec.port === undefined ? [] : [spec.port]),
-			...(spec.extraPorts ?? []),
-		];
+		const ports = appPorts(spec);
 		// Not "without this run stopping it": `buncargo stop <app>` signals from
 		// outside, and this run sees that as an exit nobody here asked for.
 		const how =
