@@ -13,7 +13,7 @@ import { useTempHome } from "../core/test-env.testing";
 import { lookupOnPath } from "../core/tool-binary";
 import { createDevEnvironment } from "../environment";
 import type { ExecResult, IntegrationAppContext } from "../types";
-import { emulatorTmpDir, firebase } from "./index";
+import { emulatorTmpDir, firebase, summaryLine } from "./index";
 import { shimDir } from "./path-shims";
 
 useTempHome("all");
@@ -629,4 +629,19 @@ describe("functionsBuild", () => {
 			failed: true,
 		});
 	});
+});
+
+// Nx ends a failed build on a hint; the step named it instead of the error.
+it("names the error a failed build printed, not its closing hint", () => {
+	expect(
+		summaryLine([
+			'✘ [ERROR] Unexpected ";"',
+			"\u001b[31m NX \u001b[39m Build failed with 1 error:",
+			'apps/functions/src/index.ts:166:22: ERROR: Unexpected ";"',
+			"Pass --verbose to see the stacktrace.",
+			"",
+			"Hint: run the command with --verbose for more details.",
+		]),
+	).toBe('apps/functions/src/index.ts:166:22: ERROR: Unexpected ";"');
+	expect(summaryLine(["compiling", "exit 1", ""])).toBe("exit 1");
 });

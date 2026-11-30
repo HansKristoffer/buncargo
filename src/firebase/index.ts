@@ -9,6 +9,7 @@ import {
 	resolve,
 	sep,
 } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { isRecord, safeJsonParse, toError } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { publicEnvCopies } from "../core/integration-cli";
@@ -607,10 +608,22 @@ function buildFailure(error: unknown): string {
 	return `exited with ${error.exitCode}${said}`;
 }
 
+/** The last line naming an error, else the last line, without colour codes. */
+export function summaryLine(lines: readonly string[]): string | undefined {
+	const plain = lines
+		.map((line) => stripVTControlCharacters(line).trim())
+		.filter(Boolean);
+	return plain.findLast((line) => /\berror\b/i.test(line)) ?? plain.at(-1);
+}
+
 /** A functions build that exited non-zero; the message ends with its output's tail. */
 class FunctionsBuildFailed extends Error {
 	readonly exitCode: number;
-	/** The last line it printed, for a one-line step. */
+	/**
+	 * For a one-line step: the last line it printed that names an error,
+	 * else its last line. Build tools end on a hint (Nx: "run the command
+	 * with --verbose"), with the error a few lines up.
+	 */
 	readonly lastLine: string | undefined;
 
 	constructor(command: Command, result: ExecResult) {
@@ -620,7 +633,7 @@ class FunctionsBuildFailed extends Error {
 		const failed = `The functions build (\`${commandLabel(command)}\`) exited with ${result.exitCode}. Fix the build, or run it yourself to see all of its output.`;
 		super(tail ? `${failed}\n${tail}` : failed);
 		this.exitCode = result.exitCode;
-		this.lastLine = output ? lines.at(-1)?.trim() : undefined;
+		this.lastLine = output ? summaryLine(lines) : undefined;
 	}
 }
 
