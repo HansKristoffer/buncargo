@@ -202,6 +202,58 @@ export function suitePorts(
 }
 
 /**
+ * The inspector port firebase-tools' `--inspect-functions` falls back to.
+ * Every checkout moves it with its block, so two never share it.
+ */
+export const FUNCTIONS_INSPECTOR_BASE_PORT = 9229;
+
+/**
+ * The base port of `firebase({ inspectFunctions })`: `true` is
+ * {@link FUNCTIONS_INSPECTOR_BASE_PORT}, a number is its own base. Moved by
+ * the checkout's offset like every other port of the suite.
+ */
+export function inspectorBasePort(
+	option: boolean | number | undefined,
+): number | undefined {
+	if (option === undefined || option === false) return undefined;
+	return option === true ? FUNCTIONS_INSPECTOR_BASE_PORT : option;
+}
+
+/**
+ * Where the shared worker's inspector listens: firebase-tools passes
+ * `--inspect=<host>:<port>` with the Functions emulator's host, a wildcard
+ * made connectable (`connectableHostname`: `0.0.0.0` → `127.0.0.1`,
+ * `::` → `::1`). buncargo writes `127.0.0.1` when the config sets none.
+ */
+export function inspectorAddress(raw: Json, port: number): string {
+	const host = record(emulatorsBlock(raw).functions).host;
+	const listen = typeof host === "string" && host !== "" ? host : "127.0.0.1";
+	const connectable =
+		listen === "0.0.0.0"
+			? "127.0.0.1"
+			: listen === "::" || listen === "[::]"
+				? "[::1]"
+				: listen.includes(":") && !listen.startsWith("[")
+					? `[${listen}]`
+					: listen;
+	return `${connectable}:${port}`;
+}
+
+/**
+ * How many Node.js codebases `functions` lists. firebase-tools refuses one
+ * inspector port for more than one ("Cannot debug on a single port with
+ * multiple codebases").
+ */
+export function nodeCodebaseCount(raw: Json): number {
+	const functions = raw.functions;
+	const entries = Array.isArray(functions) ? functions : [functions ?? {}];
+	return entries.filter((entry) => {
+		const runtime = record(entry).runtime;
+		return typeof runtime !== "string" || runtime.startsWith("node");
+	}).length;
+}
+
+/**
  * Collapse multi-target `storage` arrays (`[{ target, rules }, …]`) to a single
  * `{ rules }` object for `demo-*` projects: `.firebaserc` has no target
  * mappings for a demo project id, so `firebase emulators:start --project demo-*`

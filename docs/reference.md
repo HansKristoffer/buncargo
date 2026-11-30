@@ -45,7 +45,7 @@ bunx buncargo restart api --wait  # Return once the new process is ready
 bunx buncargo logs                # Every app's output from the current or last run
 bunx buncargo logs shopify --errors -f --since=5m
 bunx buncargo expo sim            # Open the Expo app in this checkout's own simulator
-bunx buncargo status              # One line per app (and the seed) first, then ports, containers (with services) and hosts
+bunx buncargo status              # One line per app (and the seed) first, its labelled values, then ports, containers (with services) and hosts
 bunx buncargo status --json       # The same as one object, its live runs (app states) first
 bunx buncargo sql                 # psql (or clickhouse-client) in this checkout's container
 bunx buncargo sql -c "select count(*) from users" --json
@@ -82,6 +82,7 @@ bunx buncargo env unset REDIS_URL
 bunx buncargo url                 # Every URL this run knows, by name: apps, services, captures
 bunx buncargo url postgres        # A service's URL; its connection URL when it has no HTTP one
 bunx buncargo url api --local     # The URL for a browser on this machine, whatever BUNCARGO_URL_HOST says
+bunx buncargo url "functions inspector"  # A labelled host:port a debugger attaches to (firebase({ inspectFunctions }))
 bunx buncargo open                # The primary app; or `open <name>` from `url`
 bunx buncargo open shopify previewUrl  # An app's captured URL (what its action key opens)
 bunx buncargo exec -- bun scripts/maintenance.ts

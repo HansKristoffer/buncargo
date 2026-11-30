@@ -174,3 +174,34 @@ describe("url with BUNCARGO_URL_HOST", () => {
 		).toBeUndefined();
 	});
 });
+
+// `firebase({ inspectFunctions })` describes where a debugger attaches as
+// `host:port`, which no browser opens.
+it("lists a labelled host:port for `url`, never for `open`", () => {
+	const env = {
+		apps: { firebase: {} },
+		services: {},
+		urls: { firebase: "http://localhost:4100" },
+		publicUrls: {},
+		captured: {},
+		details: () => ({
+			"Firebase Emulator UI": "http://localhost:4100",
+			"Functions inspector": "127.0.0.1:9329",
+			"Shopify store": "my-store",
+		}),
+	};
+	expect(urlOutput(env, { name: undefined, local: false }, undefined)).toEqual({
+		lines: [
+			"firebase             http://localhost:4100",
+			"Functions inspector  127.0.0.1:9329",
+		],
+		warning: undefined,
+	});
+	expect(
+		urlOutput(env, { name: "functions inspector", local: false }, undefined)
+			.lines,
+	).toEqual(["127.0.0.1:9329"]);
+	expect(
+		openTargets(env, { connectionUrls: false, urlHostSet: false }),
+	).toEqual({ firebase: "http://localhost:4100" });
+});

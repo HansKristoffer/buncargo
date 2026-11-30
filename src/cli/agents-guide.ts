@@ -238,6 +238,10 @@ const TOPICS: readonly Topic[] = [
   no secure context (\`crypto.randomUUID\`, the clipboard and service workers
   fail there): a browser you drive on this machine gets
   \`bunx buncargo url <app> --local\`.
+- Labelled values an integration describes are listed by \`url\` and under
+  the apps in \`status\`: with Firebase's \`inspectFunctions\`,
+  \`Functions inspector  127.0.0.1:<port>\` is where a debugger attaches to
+  the shared functions worker (\`bunx buncargo url "functions inspector"\`).
 - \`bunx buncargo env --get DATABASE_URL\` prints any variable the apps get, and
   \`bunx buncargo env --get ports.<name>\` one port.
   \`eval "$(bunx buncargo env --export)"\` loads them all into a shell.

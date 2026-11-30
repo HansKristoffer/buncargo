@@ -222,6 +222,31 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   run again, so neither does the build, and the emulator loads the bundle the watch kept current.
   An edit between the old process's exit and the new one's readiness falls in no watcher's life
   and waits for the next change.
+- `inspectFunctions` is firebase-tools' `--inspect-functions=<port>` (checked in 13.31.1, 14.27.0
+  and 15.37.0, identical in each): the Functions emulator runs in debug mode, the worker pool's
+  `getKey` returns `~shared~` for every trigger (`FunctionsExecutionMode.SEQUENTIAL`), timeouts are
+  disabled (`disabledRuntimeFeatures.timeout`), and the worker is spawned with
+  `--inspect=${connectableHostname(functions host)}:<port>` before the runtime script, which is
+  why `inspectorAddress` maps `0.0.0.0` to `127.0.0.1` and `::` to `[::1]`. A reload exits the
+  shared pool instead of refreshing it, so a rebuild still loads the new bundle. Nothing else of
+  the worker's start changes: the same `backend.bin` (the CLI's `process.execPath`), the same env
+  (the emulator's plus the functions' `.env`, so the guard's proxy variables in it), and
+  discovery, a separate process with `FUNCTIONS_DISCOVERY_TIMEOUT` and the `node` shim, runs as
+  before. `parseInspectionPort` takes `true` (a portfinder port from 9229, shared between
+  checkouts) or a number in 1024..65535; buncargo always passes a number from the block, takes a
+  base up to 56535 (an offset reaches 9000), and refuses at config time what firebase-tools would
+  refuse at start: a port outside that range, or a `functions` array with more than one Node.js
+  codebase. It also refuses a config that defines `apps.firebase` itself: that app never gets
+  the flag, and the inspector row (read from the integration's state, set only when its own app
+  carries the flag) would name a port nothing listens on. The command is built once
+  with base ports, so the flag reads `$FIREBASE_FUNCTIONS_INSPECTOR_PORT`, which `appEnv` sets on
+  every spawn from the app's allocated port. The base port is in `extraPorts`: claimed with the
+  block (another checkout's block that holds it is skipped), probed, cleared of a leftover
+  holder on spawn, and waited for on stop. The row is a `describe` value, so it reaches `env`,
+  `status` (`runDetailLines`), the run registry and `url`, which lists a labelled `host:port`
+  but never offers it to `open`. A start-time or `doctor` hint for piled-up default-mode workers
+  was left out: firebase-tools logs no per-worker line at the default verbosity, so it would mean
+  walking the app's process tree on a timer.
 - `FIREBASE_MILESTONES` gives the app firebase-tools' own lines as `milestones` (13.x
   `emulator/controller.js` and `functionsEmulator.js`): `Starting emulators: …`, `Loaded functions
   definitions from source: a, b, c.` counted as `functions loaded: 3`, and its `Failed to load`

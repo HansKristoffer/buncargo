@@ -409,6 +409,30 @@ export function appStatusLines(
 	];
 }
 
+/**
+ * The live runs' labelled values, `label: value`, each label once: what
+ * integrations `describe` (the Functions inspector) and labelled captures.
+ * One an app line already shows as its URL (the Emulator UI) is left out.
+ * `--json` has them all as each run's `details`.
+ */
+export function runDetailLines(
+	runs: readonly Pick<RunEntry, "details" | "apps">[],
+): string[] {
+	const shown = new Set(
+		runs.flatMap((run) => run.apps.map((app) => app.openUrl)),
+	);
+	const seen = new Set<string>();
+	const lines: string[] = [];
+	for (const { label, value } of runs.flatMap((run) => run.details ?? [])) {
+		if (seen.has(label) || shown.has(value)) continue;
+		seen.add(label);
+		lines.push(`${label}: ${value}`);
+	}
+	return lines.length > 0
+		? ["details:", ...lines.map((line) => `  ${line}`)]
+		: [];
+}
+
 function formatStatusLink(item: LinkInspection): string {
 	return typedSwitch(item.status, {
 		linked: () =>
@@ -439,6 +463,7 @@ function formatStatusLink(item: LinkInspection): string {
 
 function printStatus(status: StatusJson): void {
 	for (const line of appStatusLines(status.runs, Date.now())) log.line(line);
+	for (const line of runDetailLines(status.runs)) log.line(line);
 
 	log.line();
 	log.line(`project: ${status.project}`);

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveApps, resolveServices } from "../../../config/resolve";
 import { ROUTES_FILENAME } from "../../../core/hosts/paths";
+import type { RunEntry } from "../../../core/run-registry-read";
 import { CI_ENV_VARS } from "../../../core/runtime-flags";
 import {
 	dockerListLine,
@@ -21,6 +22,7 @@ import type { StatusJson } from "../../json-documents";
 import {
 	appStatusLines,
 	describePlannedOffset,
+	runDetailLines,
 	runHealth,
 	seedStatusLine,
 	startableIn,
@@ -485,3 +487,20 @@ it("leaves the container runtime out when the config has no services", async () 
 		docker.remove();
 	}
 }, 30_000);
+
+// The Functions inspector (`firebase({ inspectFunctions })`) is a `describe`
+// row: `status` prints it under the apps. The Emulator UI is too, but the
+// `firebase` app's line shows that URL already.
+it("prints each live run's labelled values once, leaving out an app's own URL", () => {
+	const details = [
+		{ label: "Firebase Emulator UI", value: "http://localhost:4100" },
+		{ label: "Functions inspector", value: "127.0.0.1:9329" },
+	];
+	const apps = [
+		{ name: "firebase", status: "ready", openUrl: "http://localhost:4100" },
+	] as RunEntry["apps"];
+	expect(
+		runDetailLines([{ details, apps }, { details, apps: [] }, { apps: [] }]),
+	).toEqual(["details:", "  Functions inspector: 127.0.0.1:9329"]);
+	expect(runDetailLines([])).toEqual([]);
+});
