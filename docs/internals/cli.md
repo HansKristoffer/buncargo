@@ -34,8 +34,8 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   (several agents in one fresh worktree install once), and runs with `BUNCARGO_INSTALLING=1`, so a
   buncargo in a postinstall script does not start another. Under the lock and before spawning,
   `unsetConfigVariables` (`package-manager.ts`) reads the config files the manager reads
-  (`configFiles`: `.npmrc`, plus `.yarnrc.yml` for Yarn, in the checkout and the user's home or
-  `npm_config_userconfig`) for `${NAME}` without a fallback whose variable is unset or empty; any
+  (`configFiles`: `.npmrc`, plus `.yarnrc.yml` for Yarn, in the checkout only: `~/.npmrc` often
+  names tokens for registries the project never uses, and an unset one there only warns) for `${NAME}` without a fallback whose variable is unset or empty; any
   such reference is a `CliError` and no install. A private-registry 401 fails a pnpm install after
   it unlinked the packages it meant to relink (the project's own buncargo included), so refusing
   keeps the stale but working `node_modules`, and a failed install's error says it may be partly

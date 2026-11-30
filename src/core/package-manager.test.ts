@@ -159,7 +159,7 @@ describe("config variables an install needs", () => {
 		]);
 	});
 
-	it("names the project's and the user's files whose variables are unset or empty", () => {
+	it("names the project's files whose variables are unset or empty, never the user's", () => {
 		const project = tempDir("npmrc-project");
 		const user = tempDir("npmrc-user");
 		writeFileSync(join(project, "pnpm-lock.yaml"), "");
@@ -173,17 +173,13 @@ describe("config variables an install needs", () => {
 
 		expect(unsetConfigVariables(project, manager, env)).toEqual([
 			{ file: join(project, ".npmrc"), names: ["EMPTY_TOKEN", "UNSET_TOKEN"] },
-			{ file: join(user, ".npmrc"), names: ["USER_TOKEN"] },
 		]);
-		// npm's and pnpm's `userconfig` replaces `~/.npmrc`.
-		const elsewhere = join(tempDir("userconfig"), "npmrc");
-		writeFileSync(elsewhere, "");
+		// An unset token for another registry in `~/.npmrc` only makes an install warn.
 		expect(
 			unsetConfigVariables(project, manager, {
 				...env,
 				EMPTY_TOKEN: "y",
 				UNSET_TOKEN: "z",
-				npm_config_userconfig: elsewhere,
 			}),
 		).toEqual([]);
 	});

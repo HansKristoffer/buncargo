@@ -153,9 +153,9 @@ its last install (a branch switch) before a command that runs the project (`dev`
 `slot`, `prisma`, `build`, `generate`, `typecheck`, `check`, `ci`, `setup`; never `stop`, `status`,
 `logs`, `predeploy` or the menu bar's buttons): the CLI prints one line, runs that package
 manager's frozen-lockfile install (the project's postinstall scripts included, its output on stderr
-so `--json` stays clean), and then runs the command. Before it installs, it reads the `.npmrc` the
-package manager reads (the checkout's and the user's, or `npm_config_userconfig`; with Yarn also
-`.yarnrc.yml`) for `${NAME}` references without a fallback (`${NAME?}` and `${NAME:-default}` are
+so `--json` stays clean), and then runs the command. Before it installs, it reads the checkout's `.npmrc`
+(with Yarn also `.yarnrc.yml`; not `~/.npmrc`, whose tokens are often for registries the project
+never uses) for `${NAME}` references without a fallback (`${NAME?}` and `${NAME:-default}` are
 optional): when one names a variable that is unset or empty (a private registry's token that is not
 exported), it does not install and names the variables and the file, because an install that fails
 halfway leaves `node_modules` partly unlinked. `BUNCARGO_SKIP_INSTALL=1` starts on the existing

@@ -7,7 +7,6 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { isRecord, typedSwitch } from "hanzio";
 
@@ -18,10 +17,7 @@ export interface PackageManagerSpec {
 	readonly lockfile: string;
 	readonly installCommand: string;
 	readonly frozenInstallDisplay: string;
-	/**
-	 * Config files it reads, in the install's directory and the home directory,
-	 * that expand `${VAR}` from the environment.
-	 */
+	/** Config files it reads in the install's directory that expand `${VAR}` from the environment. */
 	readonly configFiles: readonly string[];
 	frozenInstallArgs(): string[];
 	addDevCommand(pkg: string): string;
@@ -151,27 +147,21 @@ export function requiredConfigVariables(content: string): string[] {
 }
 
 /**
- * The config files `manager` reads for an install in `dir` (the project's,
- * then the user's) that reference unset or empty variables. A registry token
- * that is not exported fails the install halfway, after pnpm has unlinked
- * packages it was about to relink, so this is asked before it starts.
+ * The checkout's config files for an install in `dir` that reference unset or
+ * empty variables. A registry token that is not exported fails the install
+ * halfway, after pnpm has unlinked packages it was about to relink, so this is
+ * asked before it starts.
+ *
+ * Not the user's `~/.npmrc`: it often names tokens for registries this project
+ * never uses, and an unset one there only makes the install warn.
  */
 export function unsetConfigVariables(
 	dir: string,
 	manager: PackageManagerSpec,
 	env: NodeJS.ProcessEnv = process.env,
 ): UnsetConfigVariables[] {
-	const home = env.HOME || homedir();
-	const userNpmrc =
-		env.npm_config_userconfig || env.NPM_CONFIG_USERCONFIG || undefined;
-	const files = new Set<string>();
-	for (const name of manager.configFiles) files.add(join(dir, name));
-	for (const name of manager.configFiles) {
-		files.add(name === ".npmrc" && userNpmrc ? userNpmrc : join(home, name));
-	}
-
 	const unset: UnsetConfigVariables[] = [];
-	for (const file of files) {
+	for (const file of manager.configFiles.map((name) => join(dir, name))) {
 		let content: string;
 		try {
 			content = readFileSync(file, "utf8");
