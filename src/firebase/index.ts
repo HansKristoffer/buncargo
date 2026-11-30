@@ -287,6 +287,12 @@ export interface FirebaseIntegrationOptions {
 	/** How long the suite gets to export its data on stop. Default: 60000 */
 	stopGraceMs?: number;
 	/**
+	 * How long after `Shutting down emulators.` (the export is done by then)
+	 * the suite gets SIGTERM again, which skips the Functions emulator's wait
+	 * for queued calls (up to a minute). `false` lets it wait. Default: 2000
+	 */
+	stopAgainAfterMs?: number | false;
+	/**
 	 * Max heap (`-Xmx<size>`) of the emulators' JVMs, passed as an argument by
 	 * a `java` first on the `firebase` app's `PATH`. `"auto"` uses half of
 	 * system RAM in GiB (floored, clamped to `1g..8g`); or pass an explicit size
@@ -883,7 +889,14 @@ export function firebase(
 				stopGraceMs: options.stopGraceMs ?? DEFAULT_STOP_GRACE_MS,
 				// Its JVMs run detached; one the CLI leaves keeps its port.
 				stopDescendants: true,
-				stopAgain: FIREBASE_STOP_AGAIN,
+				stopAgain:
+					options.stopAgainAfterMs === false
+						? undefined
+						: {
+								...FIREBASE_STOP_AGAIN,
+								afterMs:
+									options.stopAgainAfterMs ?? FIREBASE_STOP_AGAIN.afterMs,
+							},
 				ephemeralData: options.persist === false,
 				milestones: FIREBASE_MILESTONES,
 				captures: {

@@ -482,6 +482,12 @@ describe("firebase()", () => {
 			),
 		).toBe(false);
 		expect(stopAgain?.pattern.test("i  Export complete")).toBe(false);
+
+		const waits = createDevEnvironment(
+			{ ...config, integrations: [firebase({ stopAgainAfterMs: false })] },
+			{ root },
+		);
+		expect(waits.apps.firebase?.stopAgain).toBeUndefined();
 	});
 
 	it("claims every port the suite listens on with the checkout's block", () => {
