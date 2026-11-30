@@ -14,7 +14,7 @@ import { lookupOnPath } from "../core/tool-binary";
 import { createDevEnvironment } from "../environment";
 import type { ExecResult, IntegrationAppContext } from "../types";
 import { emulatorTmpDir, firebase } from "./index";
-import { nodeShimDir } from "./node-shim";
+import { shimDir } from "./path-shims";
 
 useTempHome("all");
 
@@ -32,6 +32,7 @@ function guardEnv(port: number): Record<string, string> {
 		no_proxy: noProxy,
 		NODE_USE_ENV_PROXY: "1",
 		npm_config_update_notifier: "false",
+		NO_UPDATE_NOTIFIER: "1",
 	};
 }
 
@@ -166,8 +167,9 @@ describe("firebase functions behind the egress guard", () => {
 		const { env, integration } = setUp({});
 
 		const appEnv = integration.appEnv?.(appContext(env, guardEnv(4300)));
-		const shimDir = nodeShimDir(emulatorTmpDir(checkout));
-		expect(appEnv?.PATH?.split(delimiter)[0]).toBe(shimDir);
+		expect(appEnv?.PATH?.split(delimiter)[0]).toBe(
+			shimDir(emulatorTmpDir(checkout), "guard"),
+		);
 
 		const proxyOf = (env: Record<string, string>) =>
 			Bun.spawnSync(
@@ -194,6 +196,68 @@ describe("firebase functions behind the egress guard", () => {
 		expect(integration.appEnv?.(appContext(env, undefined))?.PATH).toBe(
 			undefined,
 		);
+	});
+
+	it("runs the CLI's firebase-functions version check offline, and only behind the guard", () => {
+		if (process.platform === "win32") return;
+		// A stand-in for the real npm, first on PATH, that tells what it got.
+		const fakeBin = join(checkout, "fake-bin");
+		mkdirSync(fakeBin);
+		writeFileSync(
+			join(fakeBin, "npm"),
+			'#!/bin/sh\necho "$* offline=$npm_config_offline"\n',
+			{ mode: 0o755 },
+		);
+		const prevPath = process.env.PATH;
+		process.env.PATH = `${fakeBin}${delimiter}${prevPath ?? ""}`;
+		try {
+			const { env, integration } = setUp({});
+			const appEnv = integration.appEnv?.(appContext(env, guardEnv(4300)));
+			const npm = (args: string[], extra: Record<string, string>) =>
+				Bun.spawnSync(["npm", ...args], {
+					env: { PATH: appEnv?.PATH ?? "", ...extra },
+					stdout: "pipe",
+				})
+					.stdout.toString()
+					.trim();
+			const guarded = { HTTPS_PROXY: "http://127.0.0.1:4300" };
+
+			// What firebase-tools runs on every load of the functions.
+			expect(npm(["show", "firebase-functions", "--json=true"], guarded)).toBe(
+				"show firebase-functions --json=true offline=true",
+			);
+			// Any other npm command, an npx download's included, still asks the
+			// registry, so the guard names the host when it blocks it.
+			expect(npm(["exec", "cowsay"], guarded)).toBe("exec cowsay offline=");
+			// A task that borrows the app's env with `egressGuard: false`.
+			expect(npm(["show", "firebase-functions"], {})).toBe(
+				"show firebase-functions offline=",
+			);
+		} finally {
+			process.env.PATH = prevPath;
+		}
+	});
+
+	it("keeps the guard's shims off the PATH of a process the guard does not cover, without removing them", () => {
+		if (!lookupOnPath("node") || !lookupOnPath("java")) return;
+		if (process.platform === "win32") return;
+		const tmpDir = emulatorTmpDir(checkout);
+		const guarded = setUp({ javaHeap: "1g" });
+		const guardedPath =
+			guarded.integration.appEnv?.(appContext(guarded.env, guardEnv(4300)))
+				?.PATH ?? "";
+		expect(guardedPath.split(delimiter).slice(0, 2)).toEqual([
+			shimDir(tmpDir, "guard"),
+			shimDir(tmpDir, "jvm"),
+		]);
+
+		// `buncargo run` of a task that borrows the app's env with
+		// `egressGuard: false`, beside the run that is still up.
+		const { env, integration } = setUp({ javaHeap: "1g" });
+		const path = integration.appEnv?.(appContext(env, undefined))?.PATH ?? "";
+		expect(path.split(delimiter)[0]).toBe(shimDir(tmpDir, "jvm"));
+		expect(path).not.toContain(shimDir(tmpDir, "guard"));
+		expect(existsSync(join(shimDir(tmpDir, "guard"), "node"))).toBe(true);
 	});
 
 	it("leaves the proxy out of a .env kept after the run, whose proxy is gone", async () => {
