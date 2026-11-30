@@ -685,3 +685,51 @@ it("keeps each environment's own unsetEnv from the commands it runs", async () =
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+it('runs exec on the Node the checkout asks for under node: "project", and keeps PATH out of the fingerprint', async () => {
+	const root = createWorktreeRoot("project-node");
+	const nvmDir = join(root, ".fake-nvm");
+	const binDir = join(nvmDir, "versions", "node", "v22.23.5", "bin");
+	mkdirSync(binDir, { recursive: true });
+	writeFileSync(join(binDir, "node"), '#!/bin/sh\necho "v22.23.5"\n', {
+		mode: 0o755,
+	});
+	writeFileSync(join(root, ".nvmrc"), "v22\n");
+	const savedNvmDir = process.env.NVM_DIR;
+	process.env.NVM_DIR = nvmDir;
+	const environment = (node: "project" | undefined) =>
+		createDevEnvironment(
+			{
+				projectPrefix: "node",
+				services: {},
+				apps: { web: { port: 3000, devCommand: "true" } },
+				...(node ? { node } : {}),
+			},
+			{ root },
+		);
+	try {
+		const chosen = environment("project");
+		expect(chosen.projectNode?.install).toMatchObject({
+			version: "22.23.5",
+			manager: "nvm",
+		});
+		const vars = (env: ReturnType<typeof environment>) =>
+			env.buildEnvVars() as Record<string, string>;
+		expect(vars(chosen).PATH?.split(":")[0]).toBe(binDir);
+		expect(
+			(await chosen.exec("node --version", { secrets: false })).stdout.trim(),
+		).toBe("v22.23.5");
+		// A cache key shared between machines never names this one's PATH.
+		expect(chosen.buildEnvFingerprint("web")).toBe(
+			environment(undefined).buildEnvFingerprint("web"),
+		);
+
+		const off = environment(undefined);
+		expect(off.projectNode).toBeUndefined();
+		expect(vars(off).PATH).toBeUndefined();
+	} finally {
+		if (savedNvmDir === undefined) delete process.env.NVM_DIR;
+		else process.env.NVM_DIR = savedNvmDir;
+		rmSync(root, { recursive: true, force: true });
+	}
+});

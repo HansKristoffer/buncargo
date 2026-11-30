@@ -6,6 +6,7 @@ import {
 	type SharedEnvExtras,
 	sharedEnv,
 } from "../core/checkout-view";
+import { pathWithNodeFirst } from "../core/child-env";
 import {
 	allowedHostsOf,
 	buildNoProxyList,
@@ -149,7 +150,13 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		production = false,
 		liveLinks: Readonly<Record<string, ResolvedLink | undefined>> = ctx.links,
 	): Record<string, string> {
-		return stringifyEnvValues(sharedEnv(ctx, extras(production, liveLinks)));
+		const vars = stringifyEnvValues(
+			sharedEnv(ctx, extras(production, liveLinks)),
+		);
+		// `node: "project"`: every process the run starts finds that Node first.
+		const nodeBin = ctx.projectNode?.install?.binDir;
+		if (nodeBin) vars.PATH = pathWithNodeFirst(process.env.PATH, nodeBin);
+		return vars;
 	}
 
 	function exportedEnv(
@@ -254,6 +261,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 							? { activeApps: ctx.activeApps }
 							: {}),
 						...(egressEnv ? { egressEnv } : {}),
+						...(shared.PATH ? { path: shared.PATH } : {}),
 					}),
 				);
 			}
@@ -328,17 +336,21 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			(ctx.egressProxyUrl
 				? Number(new URL(ctx.egressProxyUrl).port)
 				: undefined);
-		return portableEnvFingerprint(
-			buildAppEnvVars(appName, production, liveLinks),
-			{
-				ports: [
-					...Object.values(ports),
-					...linkedPortsOf(liveLinks),
-					...(egressProxyPort ? [egressProxyPort] : []),
-				],
-				names: [ctx.root, ctx.projectName, ctx.workspaceId, ...linkedNames],
-			},
+		// Without `PATH`: it names this machine's directories, and a cache key
+		// shared between machines would never match.
+		const { PATH: _path, ...vars } = buildAppEnvVars(
+			appName,
+			production,
+			liveLinks,
 		);
+		return portableEnvFingerprint(vars, {
+			ports: [
+				...Object.values(ports),
+				...linkedPortsOf(liveLinks),
+				...(egressProxyPort ? [egressProxyPort] : []),
+			],
+			names: [ctx.root, ctx.projectName, ctx.workspaceId, ...linkedNames],
+		});
 	}
 
 	function buildAppEnvVarsMap(

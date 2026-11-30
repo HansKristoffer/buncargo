@@ -311,21 +311,36 @@ export function parsePinnedNodeVersion(content: string): string | undefined {
 	return undefined;
 }
 
-/** Read a numeric Node version pin from `<dir>/.nvmrc` or `<dir>/.node-version`. */
-export function readPinnedNodeVersion(
+/**
+ * The first meaningful line of `<dir>/.nvmrc`, else `<dir>/.node-version`, as
+ * written (`v22`, `22.21`, `lts/*`), with the file it came from.
+ */
+export function readNodePin(
 	dir: string,
-): { version: string; source: string } | undefined {
+): { spec: string; source: string } | undefined {
 	for (const file of [".nvmrc", ".node-version"]) {
 		const path = join(dir, file);
 		if (!existsSync(path)) continue;
 		try {
-			const version = parsePinnedNodeVersion(readFileSync(path, "utf8"));
-			if (version) return { version, source: file };
+			const spec = readFileSync(path, "utf8")
+				.split(/\r?\n/)
+				.map((line) => line.trim())
+				.find((line) => line && !line.startsWith("#"));
+			if (spec) return { spec, source: file };
 		} catch {
 			// Unreadable file: check the next candidate.
 		}
 	}
 	return undefined;
+}
+
+/** Read a numeric Node version pin from `<dir>/.nvmrc` or `<dir>/.node-version`. */
+export function readPinnedNodeVersion(
+	dir: string,
+): { version: string; source: string } | undefined {
+	const pin = readNodePin(dir);
+	const version = pin && parsePinnedNodeVersion(pin.spec);
+	return pin && version ? { version, source: pin.source } : undefined;
 }
 
 /** Extract `major.minor.patch` from `node --version` output (`v22.14.0`). */

@@ -113,6 +113,12 @@ export interface IntegrationAppContext {
 	 * guard covers it and the proxy is up (see `HookContext.egressEnv`).
 	 */
 	egressEnv?: Readonly<Record<string, string>>;
+	/**
+	 * The `PATH` buncargo gives the app when it sets one (`node: "project"`
+	 * puts the chosen Node first), for an integration that puts directories of
+	 * its own ahead of it. Absent: the app gets buncargo's own `PATH`.
+	 */
+	path?: string;
 }
 
 /** One app that just passed readiness, handed to {@link BuncargoIntegration.onAppReady}. */

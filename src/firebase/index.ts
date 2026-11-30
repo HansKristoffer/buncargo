@@ -443,12 +443,13 @@ function firebaseShimPath(
 	tmpDir: string,
 	egressEnv: Readonly<Record<string, string>> | undefined,
 	heap: string | undefined,
+	basePath: string | undefined,
 ): { path: string; java: boolean } | undefined {
 	if (process.platform === "win32") return undefined;
 	// Without the shims' own directories: a buncargo started from a process
 	// that has one first would find a shim and exec it forever.
 	const root = shimRoot(tmpDir);
-	const path = (childProcessEnv().PATH ?? "")
+	const path = (basePath ?? "")
 		.split(delimiter)
 		.filter(
 			(entry) => entry && entry !== root && !entry.startsWith(`${root}${sep}`),
@@ -955,7 +956,15 @@ export function firebase(
 			// A heap the user's JVM options set already wins.
 			const heap = setsJavaHeap(process.env) ? undefined : resolvedJavaHeap;
 			// Built on every spawn: the place a respawn finds the proxy moved.
-			const shims = firebaseShimPath(tmpDir, app.egressEnv, heap);
+			// The app's own `PATH` beneath the shims: under `node: "project"`
+			// the `node` shim wraps the chosen Node, and the CLI and its
+			// function workers (`process.execPath`) run on it.
+			const shims = firebaseShimPath(
+				tmpDir,
+				app.egressEnv,
+				heap,
+				app.path ?? childProcessEnv().PATH,
+			);
 			if (shims) env.PATH = shims.path;
 			if (heap && !shims?.java) {
 				// No `java` shim (Windows, or no `java` on PATH): the JVM

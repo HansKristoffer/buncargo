@@ -1,0 +1,182 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	listNodeInstalls,
+	nodeInstallCommand,
+	parseNodeRequest,
+	resolveProjectNode,
+	satisfiesNodeRequest,
+} from "./node-installs";
+import { removeTempDir } from "./test-env.testing";
+
+const dirs: string[] = [];
+afterEach(() => {
+	for (const dir of dirs.splice(0)) removeTempDir(dir);
+});
+
+function tempDir(prefix: string): string {
+	const dir = mkdtempSync(join(tmpdir(), `buncargo-${prefix}-`));
+	dirs.push(dir);
+	return dir;
+}
+
+/** A fake install: `<binDir>/node`, which the lookup only checks exists. */
+function install(binDir: string): void {
+	mkdirSync(binDir, { recursive: true });
+	writeFileSync(join(binDir, "node"), "#!/bin/sh\n", { mode: 0o755 });
+}
+
+/** A checkout whose pin file holds `spec`. */
+function checkout(spec: string, file = ".nvmrc"): string {
+	const root = tempDir("checkout");
+	writeFileSync(join(root, file), `${spec}\n`);
+	return root;
+}
+
+describe("parseNodeRequest", () => {
+	it("reads versions, LTS aliases and the newest", () => {
+		expect(parseNodeRequest("v22")).toEqual({ kind: "version", parts: [22] });
+		expect(parseNodeRequest("22.21")).toEqual({
+			kind: "version",
+			parts: [22, 21],
+		});
+		expect(parseNodeRequest("lts/*")).toEqual({ kind: "lts" });
+		expect(parseNodeRequest("lts/jod")).toEqual({ kind: "lts", major: 22 });
+		expect(parseNodeRequest("node")).toEqual({ kind: "latest" });
+		expect(parseNodeRequest(">=22")).toBeUndefined();
+		expect(parseNodeRequest("lts/unknown")).toBeUndefined();
+		expect(parseNodeRequest("system")).toBeUndefined();
+	});
+
+	it("matches a version by its leading parts, and LTS by an even major", () => {
+		const v22 = { kind: "version", parts: [22] } as const;
+		expect(satisfiesNodeRequest("22.23.5", v22)).toBe(true);
+		expect(satisfiesNodeRequest("24.17.0", v22)).toBe(false);
+		expect(
+			satisfiesNodeRequest("22.20.9", { kind: "version", parts: [22, 21] }),
+		).toBe(false);
+		expect(satisfiesNodeRequest("23.1.0", { kind: "lts" })).toBe(false);
+		expect(satisfiesNodeRequest("24.1.0", { kind: "lts" })).toBe(true);
+	});
+});
+
+describe("resolveProjectNode", () => {
+	it("picks the newest matching install across the managers", () => {
+		const home = tempDir("home");
+		install(join(home, ".nvm/versions/node/v22.23.5/bin"));
+		install(join(home, ".nvm/versions/node/v24.17.0/bin"));
+		install(
+			join(home, ".local/share/fnm/node-versions/v22.12.0/installation/bin"),
+		);
+		install(join(home, ".volta/tools/image/node/22.30.1/bin"));
+		// mise keeps an alias beside the full version; only the version counts.
+		install(join(home, ".local/share/mise/installs/node/22/bin"));
+		install(join(home, ".asdf/installs/nodejs/20.18.0/bin"));
+
+		const resolved = resolveProjectNode(checkout("v22"), { HOME: home });
+
+		expect(resolved.install).toEqual({
+			version: "22.30.1",
+			binDir: join(home, ".volta/tools/image/node/22.30.1/bin"),
+			manager: "volta",
+		});
+		expect(resolved.pin).toEqual({ spec: "v22", source: ".nvmrc" });
+		expect(resolved.problem).toBeUndefined();
+	});
+
+	it("reads each manager's directory override, and fnm's macOS home", () => {
+		const home = tempDir("home");
+		const nvmDir = tempDir("nvm");
+		install(join(nvmDir, "versions/node/v22.1.0/bin"));
+		install(
+			join(
+				home,
+				"Library/Application Support/fnm/node-versions/v22.2.0/installation/bin",
+			),
+		);
+		const root = checkout("22", ".node-version");
+
+		expect(
+			resolveProjectNode(root, { HOME: home, NVM_DIR: nvmDir }, "linux").install
+				?.version,
+		).toBe("22.1.0");
+		expect(
+			resolveProjectNode(root, { HOME: home, NVM_DIR: nvmDir }, "darwin")
+				.install,
+		).toMatchObject({ version: "22.2.0", manager: "fnm" });
+	});
+
+	it("skips a directory an interrupted install left without node", () => {
+		const home = tempDir("home");
+		install(join(home, ".nvm/versions/node/v22.20.0/bin"));
+		mkdirSync(join(home, ".nvm/versions/node/v22.99.0/bin"), {
+			recursive: true,
+		});
+
+		expect(
+			resolveProjectNode(checkout("22"), { HOME: home }).install?.version,
+		).toBe("22.20.0");
+	});
+
+	it("names the install command of the manager it found when none matches", () => {
+		const home = tempDir("home");
+		install(
+			join(home, ".local/share/fnm/node-versions/v24.1.0/installation/bin"),
+		);
+
+		const resolved = resolveProjectNode(checkout("v22"), { HOME: home });
+
+		expect(resolved.install).toBeUndefined();
+		expect(resolved.problem).toContain(
+			"No Node v22 (.nvmrc) installed under fnm",
+		);
+		expect(resolved.problem).toContain("`fnm install 22`");
+	});
+
+	it("says what is missing without a pin, or with one it cannot read", () => {
+		const home = tempDir("home");
+		expect(
+			resolveProjectNode(tempDir("bare"), { HOME: home }).problem,
+		).toContain("no .nvmrc or .node-version");
+		expect(
+			resolveProjectNode(checkout(">=22"), { HOME: home }).problem,
+		).toContain('asks for ">=22"');
+	});
+
+	it("lists installs with one readdir per manager", () => {
+		const home = tempDir("home");
+		install(join(home, ".asdf/installs/nodejs/22.1.0/bin"));
+		mkdirSync(join(home, ".nvm/versions/node"), { recursive: true });
+
+		expect(listNodeInstalls({ HOME: home }, "linux")).toEqual({
+			installs: [
+				{
+					version: "22.1.0",
+					binDir: join(home, ".asdf/installs/nodejs/22.1.0/bin"),
+					manager: "asdf",
+				},
+			],
+			managers: ["nvm", "asdf"],
+		});
+	});
+});
+
+describe("nodeInstallCommand", () => {
+	it("speaks each manager's syntax", () => {
+		const v22 = { kind: "version", parts: [22] } as const;
+		expect(nodeInstallCommand("nvm", v22)).toBe("nvm install 22");
+		expect(nodeInstallCommand("volta", v22)).toBe("volta install node@22");
+		expect(nodeInstallCommand("mise", v22)).toBe("mise install node@22");
+		expect(nodeInstallCommand("asdf", v22)).toBe(
+			"asdf install nodejs latest:22",
+		);
+		expect(nodeInstallCommand("nvm", { kind: "lts" })).toBe(
+			"nvm install --lts",
+		);
+		expect(nodeInstallCommand("fnm", { kind: "lts" })).toBe(
+			"fnm install --lts",
+		);
+	});
+});

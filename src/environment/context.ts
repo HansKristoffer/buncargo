@@ -15,6 +15,7 @@ import type { EgressGuardProxy } from "../core/egress-guard";
 import type { EnvInput } from "../core/env-input";
 import { tailscaleBlockPorts } from "../core/hosts/tailscale-serve";
 import { resolveLiveLinksSync } from "../core/links";
+import { resolveProjectNode } from "../core/node-installs";
 import {
 	markOffsetClaimsReclaimed,
 	offsetClaimKey,
@@ -60,6 +61,7 @@ import type {
 	LinkInspection,
 	NamedHostsActivation,
 	PortOffsetProvenance,
+	ProjectNode,
 	ResolvedApp,
 	ResolvedDevConfig,
 	ResolvedLink,
@@ -143,6 +145,8 @@ export interface DevEnvContext {
 	readonly projectSuffix: string | undefined;
 	readonly worktree: boolean;
 	readonly localIp: string;
+	/** `node: "project"` resolved once, on first read; undefined when the setting is off. */
+	readonly projectNode: ProjectNode | undefined;
 	readonly services: Record<string, ResolvedService>;
 	readonly apps: Record<string, ResolvedApp>;
 	readonly ports: PortMap;
@@ -285,6 +289,7 @@ export function createDevEnvContext(
 	let startSelection: StartSelection | undefined;
 	let preparedSelection: string | undefined;
 	let activeEgressProxy: EgressGuardProxy | undefined;
+	let projectNode: ProjectNode | undefined;
 
 	/**
 	 * A suffixed environment, or any in CI, gives its port block back when it
@@ -446,6 +451,11 @@ export function createDevEnvContext(
 	}
 
 	return {
+		get projectNode() {
+			if (config.node !== "project") return undefined;
+			projectNode ??= resolveProjectNode(root, process.env);
+			return projectNode;
+		},
 		ownedServerPids: {},
 		captured: {},
 		inputEnv,

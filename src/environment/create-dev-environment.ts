@@ -345,6 +345,9 @@ function createEnvironment(
 		isWorktree: ctx.worktree,
 		worktreeIsolation: resolved.options?.worktreeIsolation !== false,
 		localIp: ctx.localIp,
+		get projectNode() {
+			return ctx.projectNode;
+		},
 		root: ctx.root,
 		composeFile: ctx.composeFile,
 		get containerRuntime() {

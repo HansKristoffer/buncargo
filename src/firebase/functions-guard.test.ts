@@ -198,6 +198,34 @@ describe("firebase functions behind the egress guard", () => {
 		);
 	});
 
+	it("wraps the Node on the app's PATH (node: \"project\"), not buncargo's own", () => {
+		if (process.platform === "win32") return;
+		// The chosen Node's `bin`, as `node: "project"` puts it first.
+		const chosenBin = join(checkout, "nvm", "v22.23.5", "bin");
+		mkdirSync(chosenBin, { recursive: true });
+		writeFileSync(join(chosenBin, "node"), '#!/bin/sh\necho "chosen $*"\n', {
+			mode: 0o755,
+		});
+		const { env, integration } = setUp({});
+		const appPath = [chosenBin, process.env.PATH ?? ""].join(delimiter);
+
+		const appEnv = integration.appEnv?.({
+			...appContext(env, guardEnv(4300)),
+			path: appPath,
+		});
+
+		const path = appEnv?.PATH ?? "";
+		expect(path.split(delimiter).slice(0, 2)).toEqual([
+			shimDir(emulatorTmpDir(checkout), "guard"),
+			chosenBin,
+		]);
+		const ran = Bun.spawnSync(["node", "--version"], {
+			env: { PATH: path, FUNCTIONS_CONTROL_API: "true" },
+			stdout: "pipe",
+		});
+		expect(ran.stdout.toString().trim()).toBe("chosen --version");
+	});
+
 	it("runs the CLI's firebase-functions version check offline, and only behind the guard", () => {
 		if (process.platform === "win32") return;
 		// A stand-in for the real npm, first on PATH, that tells what it got.

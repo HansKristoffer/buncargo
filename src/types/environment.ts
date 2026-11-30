@@ -131,6 +131,8 @@ export interface DevEnvironment<
 	readonly worktreeIsolation: boolean;
 	/** Local IP address for mobile connectivity */
 	readonly localIp: string;
+	/** `node: "project"` resolved for this checkout; undefined when the setting is off. */
+	readonly projectNode: ProjectNode | undefined;
 	/** Path to monorepo root */
 	readonly root: string;
 	/** Path passed to docker compose -f */
@@ -396,3 +398,23 @@ export type DevEnvironmentFor<TConfig extends DevConfigLike> =
 	>
 		? DevEnvironment<TServices, TApps, TEnv, TLinks>
 		: AnyDevEnvironment;
+
+/** A version manager buncargo finds Node installs under. */
+export type NodeManager = "nvm" | "fnm" | "volta" | "mise" | "asdf";
+
+/** One installed Node: its version (`22.23.5`) and the directory holding `node`. */
+export interface NodeInstall {
+	readonly version: string;
+	readonly binDir: string;
+	readonly manager: NodeManager;
+}
+
+/** The `node: "project"` setting, resolved for one checkout. */
+export interface ProjectNode {
+	/** The pin as written, and the file it came from; absent without one. */
+	readonly pin?: { readonly spec: string; readonly source: string };
+	/** The install that satisfies it; absent when none does. */
+	readonly install?: NodeInstall;
+	/** Why there is no install, with the command that adds one. */
+	readonly problem?: string;
+}
