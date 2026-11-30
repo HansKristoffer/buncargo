@@ -287,12 +287,15 @@ config and the tracker, which the app's milestones hold. What it depends on in `
   but never offers it to `open`.
 - Piled-up default-mode workers: firebase-tools logs no per-worker line at the default verbosity,
   so the hint is a `doctor` check (`worker-check.ts`, `fast: false`, so `dev` never runs it and
-  nothing polls). It reads the registry for a live run of the checkout whose `firebase` row is
-  owned (`ready`/`starting`) with `stopDescendants` and a pid, then one `ps -eo
-  pid=,ppid=,rss=,args=` (`core/process/process-table.ts`, the same columns on Linux and macOS),
-  and counts the descendants whose command line names `functionsEmulatorRuntime`. Above 5 it warns
-  with the count and their RSS, naming `inspectFunctions` and its trade-offs; with
-  `inspectFunctions` on it reads nothing.
+  nothing polls). It reads the registry doctor shares (`readRunsAndLiveness`) for a live run of
+  the checkout whose `firebase` row is owned (`ready`/`starting`) with `stopDescendants` and a
+  pid, then that suite's descendants (`readDescendantRows` in `core/process/process-table.ts`:
+  on Linux only that tree, from `/proc/<pid>/task/*/children`, each process's `cmdline` and
+  `VmRSS`; elsewhere one `ps -ww -eo pid=,ppid=,rss=,args=` per doctor run), and counts those whose
+  command line names `functionsEmulatorRuntime`. Above 5 it warns with the count and their RSS,
+  naming `inspectFunctions` and its trade-offs; with `inspectFunctions` on it reads nothing. The
+  registry, the process table and the path helpers are imported inside `check()`, so they stay
+  off `buncargo/firebase`'s config load.
 - The Functions emulator reloads the function list itself, through chokidar on
   `<project dir>/<functions.source>` with `/(^|[/\\])\../` among its `ignored` (13.x `connect()`,
   15.x `createIgnoredFilter`). chokidar 3 and 4 test that against the absolute path, so under any

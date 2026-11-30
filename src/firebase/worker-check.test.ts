@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
 	descendantRows,
 	parseProcessTable,
+	parseStatusRssKb,
 } from "../core/process/process-table";
 import { REGISTRY_VERSION } from "../core/run-registry";
 import { runEntry } from "../core/run-registry.testing";
@@ -14,6 +15,7 @@ import {
 	functionsWorkersCheck,
 	functionsWorkersOf,
 	functionsWorkersOutcome,
+	liveSuitePids,
 } from "./worker-check";
 
 const RUNTIME =
@@ -64,10 +66,16 @@ describe("process table", () => {
 
 describe("functions workers", () => {
 	it("counts only the suite's functions runtime processes and their memory", () => {
-		expect(functionsWorkersOf(parseProcessTable(listing(21)), 100)).toEqual({
+		const suite = descendantRows(parseProcessTable(listing(21)), 100);
+		expect(functionsWorkersOf(suite)).toEqual({
 			count: 21,
 			rssKb: 21 * 921600,
 		});
+	});
+
+	it("reads a process's resident memory from /proc status", () => {
+		expect(parseStatusRssKb("Name:\tnode\nVmRSS:\t  921600 kB\n")).toBe(921600);
+		expect(parseStatusRssKb("Name:\tzombie\n")).toBe(0);
 	});
 
 	it("warns above the threshold with the count, memory and inspectFunctions' trade-offs", () => {
@@ -82,46 +90,17 @@ describe("functions workers", () => {
 		expect(detail).toContain("one execution at a time");
 	});
 
-	it("reads the process table only for a live suite, and never when it runs one worker", async () => {
-		const ctx = { root: "/work/app" } as CheckContext;
-		let reads = 0;
-		const table = async () => {
-			reads++;
-			return parseProcessTable(listing(8));
-		};
-
-		const idle = functionsWorkersCheck({
-			appName: "firebase",
-			inspecting: () => false,
-			suitePids: async () => [],
-			processTable: table,
-		});
-		expect(await idle.check(ctx)).toBe(true);
-		expect(reads).toBe(0);
-
-		const inspecting = functionsWorkersCheck({
+	it("passes without reading anything when the suite runs one worker", async () => {
+		const check = functionsWorkersCheck({
 			appName: "firebase",
 			inspecting: () => true,
-			suitePids: async () => [100],
-			processTable: table,
 		});
-		expect(await inspecting.check(ctx)).toBe(true);
-		expect(reads).toBe(0);
-
-		const live = functionsWorkersCheck({
-			appName: "firebase",
-			inspecting: () => false,
-			suitePids: async (root, app) =>
-				root === "/work/app" && app === "firebase" ? [100] : [],
-			processTable: table,
-		});
-		expect(live.fast).toBe(false);
-		expect(await live.check(ctx)).toMatchObject({ ok: false });
-		expect(reads).toBe(1);
+		expect(check.fast).toBe(false);
+		expect(await check.check({ root: "/work/app" } as CheckContext)).toBe(true);
 	});
 
-	it("finds the suite's pid in a live run of this checkout only", async () => {
-		const suite = (pid: number) => ({
+	it("takes the pid of a live, running suite that stops its descendants", () => {
+		const suite = (pid: number, extra: object = {}) => ({
 			name: "firebase",
 			port: 4000,
 			url: "http://127.0.0.1:4000",
@@ -129,54 +108,38 @@ describe("functions workers", () => {
 			pid,
 			stopDescendants: true,
 			status: "ready" as const,
+			...extra,
 		});
+		const live = runEntry({
+			sessionId: "live",
+			apps: [
+				suite(100),
+				suite(101, { status: "stopped" }),
+				suite(102, { stopDescendants: false }),
+				{ ...suite(103), name: "web" },
+			],
+		});
+		const dead = runEntry({ sessionId: "dead", apps: [suite(300)] });
+		expect(
+			liveSuitePids([live, dead], (run) => run === live, "firebase"),
+		).toEqual([100]);
+	});
+
+	it("finds no suite, and passes, in a checkout with no live run", async () => {
 		mkdirSync(join(home(), ".buncargo"), { recursive: true });
 		writeFileSync(
 			join(home(), ".buncargo", "runs.json"),
 			JSON.stringify({
 				version: REGISTRY_VERSION,
-				runs: [
-					runEntry({
-						sessionId: "live",
-						root: "/work/app",
-						pid: process.pid,
-						apps: [suite(100)],
-					}),
-					runEntry({
-						sessionId: "dead",
-						root: "/work/app",
-						apps: [suite(300)],
-					}),
-					runEntry({
-						sessionId: "other",
-						root: "/work/other",
-						pid: process.pid,
-						apps: [suite(400)],
-					}),
-				],
+				runs: [runEntry({ sessionId: "other", root: "/work/other" })],
 			}),
 		);
-		const asked: number[][] = [];
 		const check = functionsWorkersCheck({
 			appName: "firebase",
 			inspecting: () => false,
-			processTable: async () => parseProcessTable(listing(8)),
 		});
-		const outcome = await check.check({ root: "/work/app" } as CheckContext);
-		expect(outcome).toMatchObject({ ok: false });
-		expect((outcome as { detail: string }).detail).toContain(
-			"8 Functions emulator workers",
+		expect(await check.check({ root: "/work/none" } as CheckContext)).toBe(
+			true,
 		);
-		expect(
-			await functionsWorkersCheck({
-				appName: "firebase",
-				inspecting: () => false,
-				processTable: async () => {
-					asked.push([]);
-					return parseProcessTable(listing(8));
-				},
-			}).check({ root: "/work/none" } as CheckContext),
-		).toBe(true);
-		expect(asked).toEqual([]);
 	});
 });

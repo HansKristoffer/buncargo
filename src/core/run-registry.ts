@@ -1,6 +1,6 @@
-import { realpathSync } from "node:fs";
 import { basename } from "node:path";
 import { isRecord, typedSwitch } from "hanzio";
+import { canonicalCheckoutPath } from "./canonical-path";
 import { buncargoCli } from "./cli-entry";
 import { withFileLock } from "./file-lock";
 import { getWorktreeName } from "./ports";
@@ -10,6 +10,7 @@ import {
 	readCurrentProcessIdentity,
 	readCurrentProcessIdentityAsync,
 } from "./process-identity";
+import { sharedRead } from "./read-scope";
 import {
 	defineListRegistry,
 	type ListRegistryReadOptions,
@@ -1010,14 +1011,6 @@ export function groupRunsByProject(runs: RunEntry[]): Map<string, RunEntry[]> {
 	return groups;
 }
 
-function canonicalRoot(root: string): string {
-	try {
-		return realpathSync(root);
-	} catch {
-		return root;
-	}
-}
-
 function matchesRoot(
 	runRoot: string,
 	root: string,
@@ -1026,7 +1019,7 @@ function matchesRoot(
 	return (
 		runRoot === root ||
 		runRoot === canonical ||
-		canonicalRoot(runRoot) === canonical
+		canonicalCheckoutPath(runRoot) === canonical
 	);
 }
 
@@ -1070,7 +1063,7 @@ export async function findRunsByRoot(
 	root: string,
 	memo?: LivenessMemo,
 ): Promise<RunEntry[]> {
-	const canonical = canonicalRoot(root);
+	const canonical = canonicalCheckoutPath(root);
 	const candidates = (await loadRuns({ strict: true })).filter((run) =>
 		matchesRoot(run.root, root, canonical),
 	);
@@ -1089,7 +1082,7 @@ export async function findRunsByRoot(
 export async function findCheckoutRuns(
 	root: string,
 ): Promise<{ live: RunEntry[]; held: RunEntry[] }> {
-	const canonical = canonicalRoot(root);
+	const canonical = canonicalCheckoutPath(root);
 	return readCheckoutRuns((run) => matchesRoot(run.root, root, canonical));
 }
 
@@ -1106,6 +1099,21 @@ export async function readCheckoutRuns(
 		live: runs.filter(alive),
 		held: runs.filter((run) => !alive(run) && run.services.length > 0),
 	};
+}
+
+/**
+ * Every entry with its liveness, read once per doctor run ({@link sharedRead}):
+ * the port owners, the sweep, the registry report and the Functions worker
+ * check all ask.
+ */
+export function readRunsAndLiveness(): Promise<{
+	runs: RunEntry[];
+	alive: (run: RunEntry) => boolean;
+}> {
+	return sharedRead("runs-and-liveness", async () => {
+		const runs = await readAllRuns();
+		return { runs, alive: await runLivenessAsync(runs) };
+	});
 }
 
 /** Inspection filters stale owners in memory without mutating persisted state. */

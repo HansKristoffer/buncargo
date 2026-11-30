@@ -1,11 +1,5 @@
-import { canonicalCheckoutPath } from "../core/canonical-path";
-// By its own path, not the `process` barrel: `buncargo/firebase` loads this
-// on every config load, and the barrel brings ports, Docker and terminate.
-import {
-	descendantRows,
-	type ProcessRow,
-	readProcessTable,
-} from "../core/process/process-table";
+import type { ProcessRow } from "../core/process/process-table";
+import type { RunEntry } from "../core/run-registry";
 import type { CheckOutcome, SetupCheck } from "../types";
 
 /**
@@ -23,12 +17,11 @@ export interface FunctionsWorkers {
 	rssKb: number;
 }
 
-/** The Functions emulator workers below `pid`, from one process table. */
+/** The Functions emulator workers among the processes below a suite. */
 export function functionsWorkersOf(
-	table: readonly ProcessRow[],
-	pid: number,
+	descendants: readonly ProcessRow[],
 ): FunctionsWorkers {
-	const workers = descendantRows(table, pid).filter((row) =>
+	const workers = descendants.filter((row) =>
 		row.command.includes(WORKER_COMMAND),
 	);
 	return {
@@ -64,22 +57,17 @@ export interface FunctionsWorkersDeps {
 	appName: string;
 	/** Whether the checkout's suite already runs one shared worker. */
 	inspecting: (root: string) => boolean;
-	/** Pids of the checkout's live, running suite apps. */
-	suitePids?: (root: string, appName: string) => Promise<number[]>;
-	processTable?: () => Promise<ProcessRow[] | undefined>;
 }
 
-async function liveSuitePids(root: string, appName: string): Promise<number[]> {
-	// Loaded here, as `doctor` asks: the registry stays off the config load.
-	const { readAllRuns, runLivenessAsync } =
-		await import("../core/run-registry");
-	// Through symlinks (macOS `/var` is `/private/var`), as runs are matched.
-	const checkout = canonicalCheckoutPath(root);
-	const runs = (await readAllRuns()).filter(
-		(run) => canonicalCheckoutPath(run.root) === checkout,
-	);
-	if (runs.length === 0) return [];
-	const alive = await runLivenessAsync(runs);
+/**
+ * Pids of the live, running suite apps among `runs` (already this
+ * checkout's): only one that stops its descendants is the suite's root.
+ */
+export function liveSuitePids(
+	runs: readonly RunEntry[],
+	alive: (run: RunEntry) => boolean,
+	appName: string,
+): number[] {
 	return runs
 		.filter(alive)
 		.flatMap((run) =>
@@ -95,9 +83,10 @@ async function liveSuitePids(root: string, appName: string): Promise<number[]> {
 }
 
 /**
- * `doctor`'s look at a live suite's Functions workers: one registry read and,
- * only when a suite runs, one `ps`. Not fast, so `dev` never runs it, and
- * nothing polls: the count is read when someone asks.
+ * `doctor`'s look at a live suite's Functions workers: the registry read the
+ * rest of doctor shares and, only when a suite runs, its process tree. Not
+ * fast, so `dev` never runs it, and nothing polls: the count is read when
+ * someone asks.
  */
 export function functionsWorkersCheck(deps: FunctionsWorkersDeps): SetupCheck {
 	return {
@@ -106,19 +95,34 @@ export function functionsWorkersCheck(deps: FunctionsWorkersDeps): SetupCheck {
 		severity: "warning",
 		check: async ({ root }) => {
 			if (deps.inspecting(root)) return true;
-			const pids = await (deps.suitePids ?? liveSuitePids)(root, deps.appName);
-			if (pids.length === 0) return true;
-			const table = await (deps.processTable ?? readProcessTable)();
-			if (!table) return true;
-			const total = pids
-				.map((pid) => functionsWorkersOf(table, pid))
-				.reduce(
-					(sum, workers) => ({
-						count: sum.count + workers.count,
-						rssKb: sum.rssKb + workers.rssKb,
-					}),
-					{ count: 0, rssKb: 0 },
-				);
+
+			// Loaded here, as `doctor` asks: the registry, the process table and
+			// the path helpers stay off `buncargo/firebase`'s config load.
+			const [
+				{ readRunsAndLiveness },
+				{ readDescendantRows },
+				{ canonicalCheckoutPath },
+			] = await Promise.all([
+				import("../core/run-registry"),
+				import("../core/process/process-table"),
+				import("../core/canonical-path"),
+			]);
+			// Through symlinks (macOS `/var` is `/private/var`), as runs are matched.
+			const checkout = canonicalCheckoutPath(root);
+			const { runs, alive } = await readRunsAndLiveness();
+			const ours = runs.filter(
+				(run) => canonicalCheckoutPath(run.root) === checkout,
+			);
+			const pids = liveSuitePids(ours, alive, deps.appName);
+
+			const total: FunctionsWorkers = { count: 0, rssKb: 0 };
+			for (const pid of pids) {
+				const descendants = await readDescendantRows(pid);
+				if (!descendants) continue;
+				const workers = functionsWorkersOf(descendants);
+				total.count += workers.count;
+				total.rssKb += workers.rssKb;
+			}
 			return functionsWorkersOutcome(total);
 		},
 	};
