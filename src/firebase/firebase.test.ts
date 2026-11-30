@@ -612,7 +612,7 @@ describe("firebase()", () => {
 		}
 	});
 
-	it("starts the CLI only after removing the checkout's hub locator, which firebase-tools 13 and 14 write without a pid", () => {
+	it("starts the CLI only after removing the checkout's hub locator (firebase-tools 13 and 14 write it without a pid) and dead workers' sockets", () => {
 		const env = createDevEnvironment(config, { root });
 		const command = String(env.apps.firebase?.devCommand);
 		const [prefix, rest] = command.split("; exec ");
@@ -631,8 +631,12 @@ describe("firebase()", () => {
 					origins: ["http://127.0.0.1:4400"],
 				}),
 			);
+			// A dead function worker's socket, which no suite removes.
+			const socket = join(dir, `fire_emu_${"a".repeat(16)}.sock`);
+			writeFileSync(socket, "");
 			Bun.spawnSync(["/bin/sh", "-c", String(prefix)]);
 			expect(existsSync(locator)).toBe(false);
+			expect(existsSync(socket)).toBe(false);
 		} finally {
 			rmSync(locator, { force: true });
 		}

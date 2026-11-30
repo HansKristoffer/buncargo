@@ -1006,12 +1006,13 @@ export function firebase(
 			// tell from a live hub's, and the next suite warns of "multiple
 			// instances". The temp dir is this checkout's alone and the suite
 			// is about to start on its ports, so whatever locator is there is
-			// the last suite's. Here and not in `appEnv`, which `exec` and
+			// the last suite's, as are the function workers' sockets, which no
+			// suite removes. Here and not in `appEnv`, which `exec` and
 			// `secrets` also call while a suite runs.
 			const startCommand =
 				process.platform === "win32"
 					? command
-					: `rm -f -- ${shellQuote(join(emulatorTmpDir(root), `hub-${projectId}.json`))}; exec ${command}`;
+					: `rm -f -- ${shellQuote(join(emulatorTmpDir(root), `hub-${projectId}.json`))} ${shellQuote(emulatorTmpDir(root))}/fire_emu_*.sock; exec ${command}`;
 
 			const apps: Record<string, AppConfig> = { ...(config.apps ?? {}) };
 			apps[FIREBASE_APP] ??= {
