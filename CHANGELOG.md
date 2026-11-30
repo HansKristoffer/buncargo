@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.4.0](https://github.com/HansKristoffer/buncargo/compare/v17.3.0...v17.4.0) (2026-11-30)
+
+
+### Features
+
+* **cli:** guard installs, free ports on stop, report restart steps ([#163](https://github.com/HansKristoffer/buncargo/issues/163)) ([8409dd7](https://github.com/HansKristoffer/buncargo/commit/8409dd7366db63f81b889f4a178a37c5bbe646e8))
+
 ## [17.3.0](https://github.com/HansKristoffer/buncargo/compare/v17.2.1...v17.3.0) (2026-11-29)
 
 
