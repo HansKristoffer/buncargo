@@ -1,5 +1,6 @@
 import { toError } from "hanzio";
 import { abortError, withSignal } from "../deadline";
+import { appPorts } from "../ports";
 import {
 	type AppEvent,
 	AppFailure,
@@ -214,10 +215,7 @@ export class AppSupervision {
 		await terminateOwnedProcess(child, graceMs, {
 			descendants: spec?.stopDescendants === true,
 		});
-		const ports = [
-			...(spec?.port === undefined ? [] : [spec.port]),
-			...(spec?.extraPorts ?? []),
-		];
+		const ports = spec ? appPorts(spec) : [];
 		// Still held at the deadline: by something else, which the next start
 		// names, or by a process that outlived its group without
 		// `stopDescendants`, which the next start of this checkout stops.
@@ -657,10 +655,7 @@ export class AppSupervision {
 	 */
 	private async clearAfterExit(name: string, child: OwnedChild): Promise<void> {
 		const { spec } = this.entry(name);
-		const ports = [
-			...(spec.port === undefined ? [] : [spec.port]),
-			...(spec.extraPorts ?? []),
-		];
+		const ports = appPorts(spec);
 		// Not "without this run stopping it": `buncargo stop <app>` signals from
 		// outside, and this run sees that as an exit nobody here asked for.
 		const how =
@@ -676,7 +671,12 @@ export class AppSupervision {
 				this.options.clearLeftovers?.(name, ports) ?? [],
 				terminateOwnedProcess(child, LEFTOVER_GRACE_MS),
 			]);
-			if (freed.length > 0) {
+			// SIGTERM or SIGINT was a stop someone asked for (`buncargo stop
+			// firebase`, which stops the same descendants itself): clearing up
+			// after it is that stop finishing, not news. A crash or a SIGKILL is.
+			const asked =
+				child.signalCode === "SIGTERM" || child.signalCode === "SIGINT";
+			if (freed.length > 0 && !asked) {
 				this.options.onNotice?.(
 					name,
 					`App "${name}" exited ${how}; stopped what it left on port${freed.length === 1 ? "" : "s"} ${freed.join(", ")}`,

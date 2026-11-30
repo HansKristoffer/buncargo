@@ -108,7 +108,10 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   Firebase Node check does when it compared versions, which tells that pass from its vacuous one.
 - `commands/inspect/doctor.ts` checks the config's environment, or `--profile`'s (built with
   `withProfile`, as `dev --profile` is). Without `--profile` it builds each other profile that
-  overrides `integrations` and runs only that environment's `setupChecks`; `profileOnlyResults`
+  overrides `integrations` and runs only the `setupChecks` of the integrations that profile
+  changes (`changedIntegrationChecks`: one it leaves alone is the same object in both
+  environments); what those ask the machine again (the Functions workers, Java, Node,
+  `git check-ignore`) is read once per doctor run (`shareReads`, `core/read-scope.ts`); `profileOnlyResults`
   keeps the ones whose outcome (ok and detail) differs from the selected environment's, named
   `(profile <name>)`, and their failures are warnings so the exit code stays the default
   environment's. With no services (`usesContainers`) the runtime notes and `checkSelectedRuntime`
@@ -117,13 +120,19 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   `usesContainers: false`, `containers: []`, and `composeFile` and `runtime` as before, the runtime
   probed only there. A port held by a process under the checkout is named after the live run's
   app on that port (`liveAppOnPort`), or warned about when no live run serves it.
-  Doctor asks which container runtimes answer once per run (`Reachable`, from
-  `availableContainerRuntimes` with the config's runtime and binary) and every check reads that:
-  the port owners list only reachable runtimes' containers (none when none answers), the orphan
-  sweep and the core "Container runtime is running" check (`allChecks`' `runtimeUp`) skip the
-  probe, and a runtime `checkSelectedRuntime` finds or starts (`--fix`) is added, so the checks
-  after it, prunable volumes included, see it. A run against a running Docker spawns one
-  `docker version` (it spawned four), and against a stopped one no listing.
+  Doctor lists each candidate runtime's containers once per run (`Reachable`, a map of the
+  runtimes whose listing answered, from `containerRuntimeCandidates` with the config's runtime and
+  binary): the listing is the probe, as in the sweep. Every check reads it: the port owners from
+  each reachable runtime's listing (the selected one's first, none when none answers), the orphan
+  sweep through an adapter that answers `containers()` from it, the prunable volumes from what the
+  sweep left plus the other runtimes' listings, and the core "Container runtime is running" check
+  (`allChecks`' `runtimeUp`). A runtime `checkSelectedRuntime` finds or starts (`--fix`) is listed
+  then and added. `runs.json` and its liveness are read once beside the listing
+  (`readRunsAndLiveness`, which the sweep and the Functions worker check share inside the run's
+  `shareReads`) for the port owners' live runs, the links, the run registry report and the
+  prunable volumes, less the runs the sweep retired. Against a running Docker doctor spawns one
+  `docker ps` and the prunable volumes' `docker volume ls` (it spawned five); against a stopped one
+  the failed listing and `ensureRunning`'s `docker version` and `docker context show`.
 - `preflight.ts` runs `config.preflight` (and integrations') after the fast checks, with the real
   terminal, filtered by each step's `apps`. A throw is a `CliError` with the step's name.
 - `dev-detach.ts` is `dev --detach`: the same argv without the flag, re-run with `detached: true`
@@ -239,7 +248,11 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   a retry is not a restart of it.
   The command first waits for the request file to be taken (`dev` reads it from before its first
   app spawns, so a pid means a reader if there is one); a request nobody takes is withdrawn and
-  the command exits 3. The answer waits out the app's `stopGraceMs`, since the old process
+  the command exits 3. These waits, and `send`'s for its reply, wake when the request file is
+  renamed away or the reply (or its `.queued` marker) lands (`watchRegistryFiles` on those paths),
+  with a 250 ms fallback read for a change the watcher missed, instead of polling every 4–50 ms.
+  A replies directory the wait had to make for its watcher is removed with it while still empty,
+  so a run that never answers leaves none behind. The answer waits out the app's `stopGraceMs`, since the old process
   stops before the new one spawns; a queued request waits until `--wait`'s deadline, which counts
   from the request (`queuedUntil`, `Infinity` without `--wait`), with a check every second that
   the run's entry is still live (`awaitRestartReply`'s `runAlive`), and the command says what it

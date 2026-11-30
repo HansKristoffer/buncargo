@@ -213,12 +213,15 @@ no config load, no Docker unless a service is the target.
   counted it as finished. When a finished run's containers come down is `holdExpiry`, which
   `decideSweep` and `ls` both read.
 - `sweepOrphanedContainers` lists every runtime without probing first (a failed `containers()` is the
-  probe, and records which runtimes *answered*), reads liveness once for the whole registry,
+  probe, and records which runtimes *answered*), reads `runs.json` and its liveness once for the
+  whole registry (`readRunsAndLiveness`: inside doctor's `shareReads` that is doctor's own read),
   decides each stack under its project's lifecycle lock (`project-lock.ts`; a busy lock is
   skipped, not failed), then retires entries whose containers are gone. Only when the runtime that
   held them answered: an empty listing from a daemon that is down means "cannot tell".
 - It throws when the registry cannot be read, before touching anything: with no registry every
-  stack looks unowned. It returns what it listed, so `ls` and `doctor` do not list again.
+  stack looks unowned. It returns what it listed and what is left standing, and the runs it
+  retired (`retired`), so `ls` and `doctor` neither list nor read the registry again. Doctor hands
+  it an adapter whose `containers()` answers from doctor's own listing.
 - A stack condemned from the sweep's snapshot is decided again from a fresh registry read under its
   lock, because a new run publishes its claim before it takes the lock to reuse those containers.
 - `retireRuns` and `clearRunStacks` take the entries as the pass read them and drop only those

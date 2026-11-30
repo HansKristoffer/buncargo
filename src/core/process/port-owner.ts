@@ -271,7 +271,7 @@ function runtimesToAsk(options: PortOwnerLookupOptions): {
  * both claim: it is the one this run can start, exec into and tear down. A
  * runtime that could not answer simply is not the owner.
  */
-function mergeContainerOwners(
+export function mergeContainerOwners(
 	readings: {
 		name: ContainerRuntimeName;
 		owners: Map<number, PortContainerOwner> | undefined;
@@ -641,13 +641,31 @@ export function isPortInUse(
 type KillPortOwnerOptions = PortOwnerLookupOptions & {
 	verbose?: boolean;
 	timeout?: number;
+	/**
+	 * Stop the holder only while it is still these processes, the ones a
+	 * caller judged: a port that changed hands since (a new start of the
+	 * checkout) is somebody else's, and is left alone.
+	 */
+	onlyPids?: readonly number[];
 };
 
 export function killPortOwner(
 	port: number,
 	options: KillPortOwnerOptions = {},
 ): Promise<boolean> {
-	return killPortOwnerFoundBy(getPortOwnerAsync, port, options);
+	const { onlyPids } = options;
+	if (onlyPids === undefined) {
+		return killPortOwnerFoundBy(getPortOwnerAsync, port, options);
+	}
+
+	const expected = onlyPids.join();
+	const sameHolder = async (_port: number, lookup: PortOwnerLookupOptions) => {
+		const current = await getPortOwnerAsync(port, lookup);
+		const same =
+			current?.kind === "process" && current.pids.join() === expected;
+		return same ? current : null;
+	};
+	return killPortOwnerFoundBy(sameHolder, port, options);
 }
 
 /** `killPortOwner` with the lookup that finds the holder passed in. */

@@ -335,7 +335,7 @@ describe("architecture", () => {
 		}
 	});
 
-	it("keeps buncargo/firebase free of the egress proxy and Infisical runtime on config load", () => {
+	it("keeps buncargo/firebase free of the egress proxy, Infisical runtime, registry and process table on config load", () => {
 		const graph = importGraph("src/firebase/index.ts", {
 			includeDynamic: false,
 		});
@@ -343,7 +343,10 @@ describe("architecture", () => {
 			(file) =>
 				file === "src/core/egress-guard/proxy.ts" ||
 				/^src\/core\/secrets\/(auth|fetch|http|app-secrets)\.ts$/.test(file) ||
-				file === "src/core/file-lock.ts",
+				file === "src/core/file-lock.ts" ||
+				// Only doctor's Functions worker check reads these, lazily.
+				file === "src/core/process/process-table.ts" ||
+				file === "src/core/run-registry.ts",
 		);
 		expect(forbidden).toEqual([]);
 	});

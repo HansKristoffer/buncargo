@@ -83,29 +83,51 @@ export function waitVerdict(input: {
 /** A wait's end: every {@link WaitVerdict} but polling again. */
 export type WaitOutcome = Exclude<WaitVerdict, { kind: "poll-again" }>;
 
+/** What a poll read, for a {@link pollApp} judge. */
+interface PollState {
+	interrupted: WaitSignal | undefined;
+	pastDeadline: boolean;
+}
+
 /**
  * Read `find` (the app's row in the registry, `undefined` while there is
  * none to read) each time `next` wakes (the registry changed, its fallback
- * ticked, or the deadline came) until {@link waitVerdict} settles: what
- * `wait --app` and `restart --wait` both wait on.
+ * ticked, or the deadline came) until `judge` settles: the one loop
+ * `wait --app`, `wait --step` and `restart --wait` wait in.
  */
-export async function pollAppReadiness(
+async function pollApp<T>(
 	find: () => Promise<RunAppEntry | undefined>,
+	judge: (app: RunAppEntry | undefined, state: PollState) => T | undefined,
 	options: {
 		deadline: number;
 		interrupted: () => WaitSignal | undefined;
 		next: (until: number) => Promise<unknown>;
 	},
-): Promise<WaitOutcome> {
+): Promise<T> {
 	for (;;) {
-		const verdict = waitVerdict({
-			app: await find(),
+		const app = await find();
+		const settled = judge(app, {
 			interrupted: options.interrupted(),
 			pastDeadline: Date.now() >= options.deadline,
 		});
-		if (verdict.kind !== "poll-again") return verdict;
+		if (settled !== undefined) return settled;
 		await options.next(options.deadline);
 	}
+}
+
+/** {@link pollApp} until {@link waitVerdict} settles: healthy, down, interrupted or timed out. */
+export function pollAppReadiness(
+	find: () => Promise<RunAppEntry | undefined>,
+	options: Parameters<typeof pollApp>[2],
+): Promise<WaitOutcome> {
+	return pollApp(
+		find,
+		(app, state) => {
+			const verdict = waitVerdict({ app, ...state });
+			return verdict.kind === "poll-again" ? undefined : verdict;
+		},
+		options,
+	);
 }
 
 /**
@@ -277,37 +299,41 @@ async function waitForStep(
 ): Promise<number> {
 	const seen = new Set<string>();
 	let found: ReturnType<typeof newestApp>;
-	for (;;) {
-		const signal = options.interrupted();
-		if (signal !== undefined) {
-			log.error(`Interrupted while waiting for ${name}.`);
-			return SIGNAL_EXIT[signal];
-		}
+	const find = async () => {
 		found = await findApp(runs, name);
-		const verdict = stepVerdict(found?.app, { ...step, seen });
-		for (const milestone of verdict.fresh) {
-			log.line(`${name}: ${milestone.text}`);
-		}
-		if (verdict.kind === "reached") return WAIT_EXIT.ok;
-		if (verdict.kind === "failed") {
-			log.error(`${name} reported a failed step before ${step.pattern}.`);
-			log.hint(`Its output: buncargo logs ${name}`);
-			return WAIT_EXIT.stepFailed;
-		}
-		if (verdict.kind === "down") {
-			log.error(`${name} is ${found?.app.status}.`);
-			return WAIT_EXIT.failed;
-		}
-		if (Date.now() >= options.deadline) {
+		return found?.app;
+	};
+	return pollApp(
+		find,
+		(app, { interrupted, pastDeadline }) => {
+			if (interrupted !== undefined) {
+				log.error(`Interrupted while waiting for ${name}.`);
+				return SIGNAL_EXIT[interrupted];
+			}
+			const verdict = stepVerdict(app, { ...step, seen });
+			for (const milestone of verdict.fresh) {
+				log.line(`${name}: ${milestone.text}`);
+			}
+			if (verdict.kind === "reached") return WAIT_EXIT.ok;
+			if (verdict.kind === "failed") {
+				log.error(`${name} reported a failed step before ${step.pattern}.`);
+				log.hint(`Its output: buncargo logs ${name}`);
+				return WAIT_EXIT.stepFailed;
+			}
+			if (verdict.kind === "down") {
+				log.error(`${name} is ${app?.status}.`);
+				return WAIT_EXIT.failed;
+			}
+			if (!pastDeadline) return undefined;
 			log.error(
 				found
 					? `${name} reported no step matching ${step.pattern} within ${options.timeoutSeconds}s.`
 					: `No buncargo run in ${root} has an app named ${name}.`,
 			);
 			return WAIT_EXIT.timeout;
-		}
-		await runs.next(options.deadline);
-	}
+		},
+		{ ...options, next: (until) => runs.next(until) },
+	);
 }
 
 export const waitCommand = defineCommand({

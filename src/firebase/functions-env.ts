@@ -130,9 +130,9 @@ export function renderFunctionsEnvFile(
 	const lines: string[] = [BUNCARGO_FUNCTIONS_ENV_HEADER];
 
 	const keys = Object.keys(values).sort((a, b) => a.localeCompare(b));
-	const guarded = new Set(
-		Object.keys(functionsEgressEnv(options.egressEnv ?? {})),
-	);
+	const guardEnv = functionsEgressEnv(options.egressEnv ?? {});
+	const guardKeys = Object.keys(guardEnv).sort((a, b) => a.localeCompare(b));
+	const guarded = new Set(guardKeys);
 	for (const key of keys) {
 		const raw = values[key];
 		if (raw === undefined || guarded.has(key)) continue;
@@ -151,8 +151,6 @@ export function renderFunctionsEnvFile(
 		writtenKeys.push(key);
 	}
 
-	const guardEnv = functionsEgressEnv(options.egressEnv ?? {});
-	const guardKeys = Object.keys(guardEnv).sort((a, b) => a.localeCompare(b));
 	if (guardKeys.length > 0) {
 		lines.push(
 			"# The run's egress guard, for the process that lists the functions",

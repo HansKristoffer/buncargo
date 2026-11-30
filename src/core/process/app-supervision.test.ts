@@ -525,3 +525,54 @@ setTimeout(() => process.exit(1), 300);
 		await session.stop();
 	}
 });
+
+// `buncargo stop firebase` stops the suite's descendants itself, and this run
+// raced it to the same holders, then said the clean stop left them.
+it("clears after a stopDescendants app stopped with SIGTERM without a notice", async () => {
+	const [port = 0, extra = 0] = freePorts(2);
+	const notices: string[] = [];
+	const cleared: (readonly number[])[] = [];
+	const session = new AppSupervision(
+		{
+			firebase: {
+				...serverOn(port),
+				checked: false,
+				extraPorts: [extra],
+				stopDescendants: true,
+			},
+		},
+		{
+			keepOthersOnFailure: true,
+			onNotice: (_name, text) => notices.push(text),
+			clearLeftovers: async (_name, ports) => {
+				cleared.push(ports);
+				return [extra];
+			},
+		},
+	);
+	try {
+		const cliProcess = spawn(
+			process.execPath,
+			["-e", "setInterval(() => {}, 1000)"],
+			{ detached: true, stdio: "ignore" },
+		);
+		const exited = new Promise((resolve) => cliProcess.once("exit", resolve));
+		await session.register("firebase", cliProcess, { probation: false });
+		cliProcess.kill("SIGTERM");
+		await exited;
+
+		const deadline = performance.now() + 10_000;
+		while (cleared.length === 0) {
+			if (performance.now() > deadline) throw new Error("never cleared");
+			await Bun.sleep(20);
+		}
+		// Waits for the exit's handling, the clearing included.
+		await session.stop();
+		expect(cleared).toEqual([[port, extra]]);
+		expect(
+			notices.filter((text) => text.includes("stopped what it left")),
+		).toEqual([]);
+	} finally {
+		await session.stop();
+	}
+});

@@ -132,16 +132,26 @@ function loopbackOnlyWarning(names: string[]): string | undefined {
 	return `Only this machine reaches ${names.join(", ")}: bound to loopback, whatever BUNCARGO_URL_HOST says. Listen on 0.0.0.0 (the app's \`host\`, or its integration's option, such as \`firebase({ reachable: true })\`) to open it from another machine.`;
 }
 
-/** Exact name first, then case-insensitive, so `open "shopify admin"` works. */
+/**
+ * The key `name` asks for: exact name first, then case-insensitive, so
+ * `open "shopify admin"` and `url Firebase` work.
+ */
+function targetKey(
+	targets: Record<string, string>,
+	name: string,
+): string | undefined {
+	if (targets[name]) return name;
+	const lower = name.toLowerCase();
+	return Object.keys(targets).find((key) => key.toLowerCase() === lower);
+}
+
+/** The URL of {@link targetKey}'s match. */
 export function findTarget(
 	targets: Record<string, string>,
 	name: string,
 ): string | undefined {
-	if (targets[name]) return targets[name];
-	const lower = name.toLowerCase();
-	return Object.entries(targets).find(
-		([key]) => key.toLowerCase() === lower,
-	)?.[1];
+	const key = targetKey(targets, name);
+	return key === undefined ? undefined : targets[key];
 }
 
 export function resolveTarget(
@@ -201,10 +211,12 @@ export function urlOutput(
 			.join("\n") || undefined;
 	if (request.name !== undefined) {
 		const url = resolveTarget(env, targets, request.name, "url");
-		const insecure = isInsecureRemoteUrl(url) ? [request.name] : [];
+		// The key it matched: `url Firebase` is the `firebase` app.
+		const key = targetKey(targets, request.name) ?? request.name;
+		const insecure = isInsecureRemoteUrl(url) ? [key] : [];
 		return {
 			lines: [url],
-			warning: warnings(insecure, loopbackOnly([[request.name, url]])),
+			warning: warnings(insecure, loopbackOnly([[key, url]])),
 		};
 	}
 
