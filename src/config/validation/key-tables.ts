@@ -48,6 +48,7 @@ export const CONFIG_KEYS = {
 	secrets: "shape",
 	egressGuard: "shape",
 	unsetEnv: "shape",
+	node: "shape",
 	docker: "shape",
 	setupChecks: "shape",
 	preflight: "shape",

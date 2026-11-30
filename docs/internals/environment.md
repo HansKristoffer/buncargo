@@ -11,7 +11,10 @@ services and apps (and resolves `ctx.links` live from `runs.json` + `.buncargo/l
 `env-vars.ts`, `lifecycle.ts`, `servers.ts` and `run-claim.ts` are built on it, and
 `create-dev-environment.ts` only composes them. `env-vars.ts` captures `ctx.links` once per
 `buildAppEnvVars`, `buildEnvFingerprint`, and `buildAppEnvVarsMap` call to avoid redundant reads
-and snapshot skew, injects `egressGuard` proxy variables when active (into guarded apps, and into
+and snapshot skew, puts `node: "project"`'s chosen `bin` first on `PATH` in `buildEnvVars` (so
+apps, tasks, `exec`, the seed and generated files all get it; `ctx.projectNode` resolves it once,
+on first read; `buildEnvFingerprint` drops `PATH`, which is machine-specific; integrations' `appEnv`
+gets it as `app.path`), injects `egressGuard` proxy variables when active (into guarded apps, and into
 guarded tasks through `buildTaskEnv`, beneath the task's own values), and builds `exportedEnv`
 from `exportableSharedEnv` (no `.env` passthroughs, `buncargo env set` overrides, Infisical
 secrets, or `secret: true` captures) merged over integration `exportEnv` hooks. `pipeline.ts`

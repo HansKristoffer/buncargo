@@ -85,7 +85,9 @@ const TOPICS: readonly Topic[] = [
   \`dev --detach --json\` prints the same as one JSON document: \`outcome\`,
   \`apps\` with their URLs, \`failures\`, \`hostsWarnings\` when named
   URLs fell back to \`localhost:port\`, and \`linkWarnings\` for optional
-  cross-repo link warnings.
+  cross-repo link warnings. \`dev --detach --timing\` (or \`--timing-json\`)
+  waits until the run is ready, a \`seed.afterApps\` included, and prints the
+  startup breakdown; with \`--json\` it is the document's \`startup\`.
 - \`bunx buncargo dev --detach api\` starts only some apps (and the apps
   they require). \`--profile=<name>\` applies a configured profile (apps, env,
   secrets, links, egressGuard, tasks and integrations overrides; \`env\`,
@@ -555,7 +557,12 @@ const TOPICS: readonly Topic[] = [
 - Tools that change behaviour in an agent's shell can be kept from seeing it with
   \`unsetEnv: ["VAR", …]\`, which removes those variables from every process
   buncargo starts, except the Prisma CLI: Prisma reads them to guard its
-  destructive actions.`,
+  destructive actions.
+- Processes running on the wrong Node (\`doctor\` warns against \`.nvmrc\`, or the
+  Functions emulator's "requested node version" warning): \`node: "project"\`
+  runs the apps, tasks, \`exec\` and the seed on a matching install from nvm, fnm,
+  Volta, mise or asdf; ask the user before adding it. \`doctor\` names the Node
+  it chose, or the install command when none matches.`,
 	},
 ];
 

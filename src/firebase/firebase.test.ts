@@ -33,6 +33,7 @@ import type {
 import {
 	evaluateJavaVersion,
 	firebaseChecks,
+	functionsNodeFix,
 	parseJavaMajorVersion,
 	requestedFunctionsNode,
 } from "./checks";
@@ -1247,6 +1248,76 @@ describe("requestedFunctionsNode", () => {
 		expect(
 			requestedFunctionsNode({ functions: { runtime: "python312" } }, {}),
 		).toBeUndefined();
+	});
+});
+
+describe("Cloud Functions run on the Node they ask for", () => {
+	const dirs: string[] = [];
+	afterEach(() => {
+		for (const dir of dirs.splice(0))
+			rmSync(dir, { recursive: true, force: true });
+	});
+	const temp = () => {
+		const dir = mkdtempSync(join(tmpdir(), "buncargo-fn-node-"));
+		dirs.push(dir);
+		return dir;
+	};
+
+	const runCheck = (projectNode: AnyDevEnvironment["projectNode"]) => {
+		const root = temp();
+		writeFileSync(
+			join(root, "firebase.json"),
+			JSON.stringify({
+				functions: { source: "functions", runtime: "nodejs22" },
+				emulators: { functions: { port: 5001 } },
+			}),
+		);
+		const entry = firebaseChecks({
+			project: () => readFirebaseProject(root),
+			workdir: () => root,
+			emulators: () => ["functions"],
+			dataDir: () => undefined,
+		}).find(
+			(item) => item.name === "Cloud Functions run on the Node they ask for",
+		);
+		if (!entry) throw new Error("missing the functions' Node check");
+		return entry.check({
+			root,
+			env: { projectNode } as AnyDevEnvironment,
+		} as CheckContext);
+	};
+	const chosen = (version: string) => ({
+		pin: { spec: version.split(".")[0] ?? "", source: ".nvmrc" },
+		install: { version, binDir: "/nvm/bin", manager: "nvm" as const },
+	});
+
+	it('compares the Node node: "project" chose, without spawning PATH\'s', async () => {
+		expect(await runCheck(chosen("22.23.5"))).toEqual({
+			ok: true,
+			detail: "Node 22 (nvm)",
+		});
+
+		const outcome = await runCheck(chosen("24.17.0"));
+		expect(outcome).toMatchObject({ ok: false });
+		const detail = typeof outcome === "object" ? outcome.detail : "";
+		expect(detail).toContain("Node 24, from nvm");
+		expect(detail).toContain("Pin Node 22 in .nvmrc");
+	});
+
+	it("points at the setting when an install matches, else at the install command", () => {
+		const home = temp();
+		const nvm = join(home, ".nvm", "versions", "node");
+		mkdirSync(join(nvm, "v24.17.0", "bin"), { recursive: true });
+		writeFileSync(join(nvm, "v24.17.0", "bin", "node"), "");
+		expect(functionsNodeFix(22, false, { HOME: home }, "linux")).toBe(
+			'Install it (`nvm install 22`), pin 22 in .nvmrc and set `node: "project"` in dev.config.ts',
+		);
+
+		mkdirSync(join(nvm, "v22.23.5", "bin"), { recursive: true });
+		writeFileSync(join(nvm, "v22.23.5", "bin", "node"), "");
+		expect(functionsNodeFix(22, false, { HOME: home }, "linux")).toBe(
+			'Node 22.23.5 is installed under nvm: set `node: "project"` in dev.config.ts with 22 in .nvmrc',
+		);
 	});
 });
 

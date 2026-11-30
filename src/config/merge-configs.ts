@@ -118,6 +118,7 @@ export function mergeConfigs(
 						]),
 					]
 				: undefined,
+		node: overrides.node ?? base.node,
 		profiles: mergeGroup(base.profiles, overrides.profiles),
 	};
 }

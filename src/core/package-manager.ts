@@ -1,6 +1,5 @@
 /**
- * Package manager detection, `pnpm-workspace.yaml` parsing, and pinned Node
- * version checks (`.nvmrc` / `.node-version`).
+ * Package manager detection and `pnpm-workspace.yaml` parsing.
  *
  * Single concern owner for deciding how a checkout installs dependencies and
  * runs package scripts across Bun, pnpm, Yarn and npm repositories.
@@ -296,47 +295,4 @@ export function readPnpmWorkspacePackages(dir: string): string[] | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-const NUMERIC_NODE_PIN = /^v?(\d+(?:\.\d+){0,2})$/;
-
-/** Parse a pinned numeric Node version from `.nvmrc` / `.node-version` contents. */
-export function parsePinnedNodeVersion(content: string): string | undefined {
-	for (const rawLine of content.split(/\r?\n/)) {
-		const line = rawLine.trim();
-		if (!line || line.startsWith("#")) continue;
-		const match = NUMERIC_NODE_PIN.exec(line);
-		return match?.[1];
-	}
-	return undefined;
-}
-
-/** Read a numeric Node version pin from `<dir>/.nvmrc` or `<dir>/.node-version`. */
-export function readPinnedNodeVersion(
-	dir: string,
-): { version: string; source: string } | undefined {
-	for (const file of [".nvmrc", ".node-version"]) {
-		const path = join(dir, file);
-		if (!existsSync(path)) continue;
-		try {
-			const version = parsePinnedNodeVersion(readFileSync(path, "utf8"));
-			if (version) return { version, source: file };
-		} catch {
-			// Unreadable file: check the next candidate.
-		}
-	}
-	return undefined;
-}
-
-/** Extract `major.minor.patch` from `node --version` output (`v22.14.0`). */
-export function parseNodeVersionOutput(output: string): string | undefined {
-	const match = /v?(\d+\.\d+\.\d+)/.exec(output.trim());
-	return match?.[1];
-}
-
-/** Whether `actual` (`22.14.0`) satisfies a numeric pin (`22`, `22.14`, `22.14.0`). */
-export function matchesNodeVersion(actual: string, pinned: string): boolean {
-	const actualParts = actual.replace(/^v/, "").split(".");
-	const pinnedParts = pinned.replace(/^v/, "").split(".");
-	return pinnedParts.every((part, index) => actualParts[index] === part);
 }

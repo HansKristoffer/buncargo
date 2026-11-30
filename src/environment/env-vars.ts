@@ -6,6 +6,7 @@ import {
 	type SharedEnvExtras,
 	sharedEnv,
 } from "../core/checkout-view";
+import { childProcessEnv, pathWithNodeFirst } from "../core/child-env";
 import {
 	allowedHostsOf,
 	buildNoProxyList,
@@ -149,7 +150,17 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		production = false,
 		liveLinks: Readonly<Record<string, ResolvedLink | undefined>> = ctx.links,
 	): Record<string, string> {
-		return stringifyEnvValues(sharedEnv(ctx, extras(production, liveLinks)));
+		const vars = stringifyEnvValues(
+			sharedEnv(ctx, extras(production, liveLinks)),
+		);
+		// `node: "project"`: every process the run starts finds that Node first,
+		// ahead of any `PATH` the config's own env set.
+		const nodeBin = ctx.projectNode?.install?.binDir;
+		if (nodeBin) {
+			const base = vars.PATH ?? childProcessEnv().PATH;
+			vars.PATH = pathWithNodeFirst(base, nodeBin);
+		}
+		return vars;
 	}
 
 	function exportedEnv(
@@ -246,6 +257,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 							? { activeApps: ctx.activeApps }
 							: {}),
 						...(egressEnv ? { egressEnv } : {}),
+						...(shared.PATH ? { path: shared.PATH } : {}),
 					}),
 				);
 			}
@@ -320,17 +332,21 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			(ctx.egressProxyUrl
 				? Number(new URL(ctx.egressProxyUrl).port)
 				: undefined);
-		return portableEnvFingerprint(
-			buildAppEnvVars(appName, production, liveLinks),
-			{
-				ports: [
-					...Object.values(ports),
-					...linkedPortsOf(liveLinks),
-					...(egressProxyPort ? [egressProxyPort] : []),
-				],
-				names: [ctx.root, ctx.projectName, ctx.workspaceId, ...linkedNames],
-			},
+		// Without `PATH`: it names this machine's directories, and a cache key
+		// shared between machines would never match.
+		const { PATH: _path, ...vars } = buildAppEnvVars(
+			appName,
+			production,
+			liveLinks,
 		);
+		return portableEnvFingerprint(vars, {
+			ports: [
+				...Object.values(ports),
+				...linkedPortsOf(liveLinks),
+				...(egressProxyPort ? [egressProxyPort] : []),
+			],
+			names: [ctx.root, ctx.projectName, ctx.workspaceId, ...linkedNames],
+		});
 	}
 
 	function buildAppEnvVarsMap(
@@ -518,14 +534,14 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		const guard = config.egressGuard;
 		if (!guard || !guardsTask(guard, task)) return undefined;
 
-		const report = createBlockedEgressReporter();
+		const reporter = createBlockedEgressReporter((line) =>
+			console.warn(formatWarn(line)),
+		);
 		const proxy = await startEgressGuardProxy({
 			allow: guard.allow,
 			mode: guard.mode,
-			onBlocked: (event) => {
-				const line = report(event);
-				if (line !== undefined) console.warn(formatWarn(line));
-			},
+			onBlocked: reporter.report,
+			onClose: reporter.flush,
 		});
 		try {
 			if (guard.allowHostsOf.length > 0) {

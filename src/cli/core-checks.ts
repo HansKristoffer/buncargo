@@ -26,11 +26,13 @@ import {
 	type StrayLoopbackUrl,
 } from "../core/loopback-env";
 import {
-	detectPackageManager,
+	describeNodeInstall,
 	matchesNodeVersion,
 	parseNodeVersionOutput,
 	readPinnedNodeVersion,
-} from "../core/package-manager";
+	resolveProjectNode,
+} from "../core/node-installs";
+import { detectPackageManager } from "../core/package-manager";
 import { allocatedExtraPorts } from "../core/port-allocation";
 import { canBindPort } from "../core/process";
 import { isInteractive } from "../core/prompt";
@@ -45,7 +47,12 @@ import {
 	prismaSchemaHash,
 	readGeneratedPrismaHash,
 } from "../prisma/schema-hash";
-import type { AnyDevEnvironment, ResolvedLink, SetupCheck } from "../types";
+import type {
+	AnyDevEnvironment,
+	ProjectNode,
+	ResolvedLink,
+	SetupCheck,
+} from "../types";
 import {
 	bunInstallCommand,
 	pinnedBunVersion,
@@ -190,6 +197,39 @@ function detectNodeVersion(): string | undefined {
 	}
 }
 
+/**
+ * `node: "project"`: the Node the checkout runs on, or why it runs on PATH's.
+ * Not on `dev`'s fast path: the start says the same itself.
+ */
+function projectNodeCheck(projectNode: ProjectNode): SetupCheck {
+	if (projectNode.install) {
+		return {
+			name: `Runs on ${describeNodeInstall(projectNode)}`,
+			fast: false,
+			check: () => true,
+		};
+	}
+	const { pin, problem } = projectNode;
+	const asked = pin ? `Node ${pin.spec} (${pin.source})` : "The project's Node";
+	return {
+		name: `${asked} is installed`,
+		severity: "warning",
+		fast: false,
+		check: () => ({ ok: false, detail: problem }),
+	};
+}
+
+/**
+ * With `node: "project"` off and PATH's Node not the one asked for: the
+ * setting, when an install that matches is there already.
+ */
+function projectNodeHint(root: string): string {
+	const resolved = resolveProjectNode(root, process.env, process.platform);
+	if (!resolved.install) return "";
+	const chosen = describeNodeInstall(resolved);
+	return `; ${chosen} is installed: set \`node: "project"\` in dev.config.ts to run the checkout on it`;
+}
+
 function coreChecks(
 	env: AnyDevEnvironment,
 	options: { egressGuardEnabled?: boolean } = {},
@@ -267,12 +307,15 @@ function coreChecks(
 		});
 	}
 
-	if (pinnedNode) {
+	const projectNode = env.projectNode;
+	if (projectNode) {
+		checks.push(projectNodeCheck(projectNode));
+	} else if (pinnedNode) {
 		checks.push({
 			name: `Node ${pinnedNode.version} (${pinnedNode.source})`,
 			severity: "warning",
 			fast: false,
-			check: () => {
+			check: ({ root }) => {
 				const actual = getNodeVersion();
 				if (!actual) {
 					return {
@@ -280,23 +323,24 @@ function coreChecks(
 						detail: `node not found on PATH (expected ${pinnedNode.version})`,
 					};
 				}
-				return (
-					matchesNodeVersion(actual, pinnedNode.version) || {
-						ok: false,
-						detail: `running ${actual}`,
-					}
-				);
+				if (matchesNodeVersion(actual, pinnedNode.version)) return true;
+				return {
+					ok: false,
+					detail: `running ${actual}${projectNodeHint(root)}`,
+				};
 			},
 		});
 	}
 
 	if (options.egressGuardEnabled) {
+		// Under `node: "project"` the apps run on the chosen Node, not PATH's.
+		const chosenNode = projectNode?.install?.version;
 		checks.push({
 			name: "Node supports NODE_USE_ENV_PROXY (egressGuard)",
 			severity: "warning",
-			fast: false,
+			fast: chosenNode !== undefined,
 			check: () => {
-				const actual = getNodeVersion();
+				const actual = chosenNode ?? getNodeVersion();
 				if (!actual) return true;
 				return (
 					supportsNodeEnvProxy(actual) || {

@@ -568,6 +568,7 @@ export function validateSupplementShapes(
 		strings(value.unsetEnv),
 		"an array of variable names",
 	);
+	check(value.node, "node", value.node === "project", '"project"');
 	check(
 		value.exportEnv,
 		"exportEnv",

@@ -10,6 +10,13 @@ import { formatSection } from "./style";
  * running the command.
  */
 
+/** A finished startup breakdown, as `--timing-json` prints it (without its `type`). */
+export interface StartupTiming {
+	totalMs: number;
+	phases: Array<{ name: string; durationMs: number }>;
+	counters: Record<string, number>;
+}
+
 export interface PhaseTimer {
 	/** Time `operation`, recording it under `name`. */
 	measure<T>(name: string, operation: () => Promise<T>): Promise<T>;
@@ -23,6 +30,8 @@ export interface PhaseTimer {
 	elapsedMs(): number;
 	/** Print the report, or nothing when timing is off. */
 	report(): void;
+	/** The breakdown {@link report} printed; undefined before it, or when timing is off. */
+	reported(): StartupTiming | undefined;
 }
 
 /** A timer that records nothing, so callers never branch on whether it is on. */
@@ -34,6 +43,7 @@ export function createNoopPhaseTimer(): PhaseTimer {
 		phases: () => [],
 		elapsedMs: () => 0,
 		report: () => {},
+		reported: () => undefined,
 	};
 }
 
@@ -48,7 +58,7 @@ export function createPhaseTimer(
 	const now = deps.now ?? (() => performance.now());
 	const log = deps.log ?? ((message: string) => console.log(message));
 	const startedAt = deps.startedAt ?? now();
-	let reported = false;
+	let reported: StartupTiming | undefined;
 
 	const counters: Record<string, number> = {};
 	const stopObserving = observeStartupMetrics((name, amount) => {
@@ -90,42 +100,46 @@ export function createPhaseTimer(
 		elapsedMs: () => now() - startedAt,
 		report() {
 			if (reported) return;
-			reported = true;
 			stopObserving();
-
-			const total = now() - startedAt;
-			if (deps.json) {
-				log(
-					JSON.stringify({
-						type: "buncargo.startup",
-						totalMs: Math.round(total),
-						phases: recorded,
-						counters,
-					}),
-				);
-				return;
+			reported = {
+				totalMs: Math.round(now() - startedAt),
+				phases: recorded,
+				counters,
+			};
+			for (const line of formatStartupTiming(reported, deps.json === true)) {
+				log(line);
 			}
-
-			const width = recorded.reduce(
-				(widest, phase) => Math.max(widest, phase.name.length),
-				5,
-			);
-			log("");
-			log(formatSection("Startup"));
-
-			for (const phase of recorded) {
-				log(
-					`  ${phase.name.padEnd(width)}  ${String(phase.durationMs).padStart(6)}ms`,
-				);
-			}
-			log(
-				`  ${"total".padEnd(width)}  ${String(Math.round(total)).padStart(6)}ms`,
-			);
-
-			for (const [name, amount] of Object.entries(counters)) {
-				log(`  ${name}: ${Math.round(amount)}`);
-			}
-			log("");
 		},
+		reported: () => reported,
 	};
+}
+
+/**
+ * The lines of a breakdown: one `buncargo.startup` JSON line for `json`, else
+ * the `Startup` section `--timing` prints.
+ */
+export function formatStartupTiming(
+	timing: StartupTiming,
+	json: boolean,
+): string[] {
+	if (json) {
+		return [JSON.stringify({ type: "buncargo.startup", ...timing })];
+	}
+
+	const width = timing.phases.reduce(
+		(widest, phase) => Math.max(widest, phase.name.length),
+		5,
+	);
+	const row = (name: string, ms: number) =>
+		`  ${name.padEnd(width)}  ${String(ms).padStart(6)}ms`;
+	return [
+		"",
+		formatSection("Startup"),
+		...timing.phases.map((phase) => row(phase.name, phase.durationMs)),
+		row("total", timing.totalMs),
+		...Object.entries(timing.counters).map(
+			([name, amount]) => `  ${name}: ${Math.round(amount)}`,
+		),
+		"",
+	];
 }

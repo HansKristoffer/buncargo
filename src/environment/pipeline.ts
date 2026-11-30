@@ -348,14 +348,12 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					tasks.some((task) => guardsTask(guard, task)));
 			if (!needsEgressProxy || !guard) return;
 
-			const report = createBlockedEgressReporter();
+			const reporter = createBlockedEgressReporter(announceEgress);
 			startedProxy = await startEgressGuardProxy({
 				allow: guard.allow,
 				mode: guard.mode,
-				onBlocked: (event) => {
-					const line = report(event);
-					if (line !== undefined) announceEgress(line);
-				},
+				onBlocked: reporter.report,
+				onClose: reporter.flush,
 			});
 			await deps.setEgressProxy(startedProxy);
 		};

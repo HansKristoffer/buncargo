@@ -136,7 +136,12 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   cause failed: agents read `dev | tail`, and the tail was a warning of kilobytes. An app that
   crashed while it started reads `failed` from its exit before it is parked and reported, so the
   parent gives a settled run's down apps `REPORT_GRACE_MS` for their reports before printing.
-  Still starting at the timeout exits 2, as `wait` does, apart from a failure's 1.
+  Still starting at the timeout exits 2, as `wait` does, apart from a failure's 1. With `--timing`
+  or `--timing-json` (`detachedTiming`), the run's timer is wrapped (`reportingDetachedTiming`) so
+  its `report()` also writes the breakdown into the report as `startup`; the parent keeps waiting
+  past a settled run with no down app until that is there, since the run reports at `onReady`,
+  after a `seed.afterApps`, and then prints it after the outcome (the JSON line, or `startup` in
+  the `--json` document).
   `--keep` is not passed on: the child learns it from `BUNCARGO_DETACHED`
   (`1` or `keep`), and records the idle limit the watchdog enforces
   ([run registry](./run-registry-and-sweep.md#detached-runs-that-end)).

@@ -14,7 +14,13 @@ import {
 import { basename, join } from "node:path";
 import { isBoolean, isRecord, isString } from "hanzio";
 import { canonicalCheckoutPath } from "../core/canonical-path";
-import { arrayOf, object, optional } from "../core/json-shape";
+import {
+	arrayOf,
+	isFiniteNumber,
+	object,
+	optional,
+	recordOf,
+} from "../core/json-shape";
 import { logsRoot } from "../core/process/app-logs";
 import { isProcessAlive } from "../core/process/lifecycle";
 import { inOwnUserScope } from "../core/process/user-scope";
@@ -30,6 +36,11 @@ import {
 } from "../core/run-registry";
 import { DETACHED_ENV, detachedRunEnv } from "../core/runtime-flags";
 import { getStateDir } from "../core/state-paths";
+import {
+	formatStartupTiming,
+	type PhaseTimer,
+	type StartupTiming,
+} from "../core/timing";
 import { DETACH_ONLY_FLAGS } from "./dev-flags";
 import type { DetachedResultJson } from "./json-documents";
 import * as log from "./log";
@@ -104,6 +115,8 @@ export interface DetachedReport {
 	 * recorded once it has planned: only the run loads the config.
 	 */
 	expectApps?: boolean;
+	/** The `--timing` breakdown, once the run printed it to its log. */
+	startup?: StartupTiming;
 }
 
 /**
@@ -170,6 +183,12 @@ export function pruneDetachedFiles(root: string, now: number): void {
 	}
 }
 
+const isStartupTiming = object({
+	totalMs: isFiniteNumber,
+	phases: arrayOf(object({ name: isString, durationMs: isFiniteNumber })),
+	counters: recordOf(isFiniteNumber),
+});
+
 const isRunFailure = object({
 	cause: isString,
 	step: optional(isString),
@@ -185,7 +204,8 @@ function validateReport(value: unknown): DetachedReport | undefined {
 		!Array.isArray(value.failures) ||
 		!Array.isArray(value.hostsWarnings) ||
 		!(value.linkWarnings === undefined || Array.isArray(value.linkWarnings)) ||
-		!(value.expectApps === undefined || isBoolean(value.expectApps))
+		!(value.expectApps === undefined || isBoolean(value.expectApps)) ||
+		!(value.startup === undefined || isStartupTiming(value.startup))
 	) {
 		return undefined;
 	}
@@ -199,6 +219,7 @@ function validateReport(value: unknown): DetachedReport | undefined {
 			? { linkWarnings: value.linkWarnings.filter(isString) }
 			: {}),
 		...(value.expectApps !== undefined && { expectApps: value.expectApps }),
+		...(value.startup !== undefined && { startup: value.startup }),
 	};
 }
 
@@ -349,6 +370,11 @@ export async function runDetached(input: {
 	argv: readonly string[];
 	/** How long apps may take to settle before this exits 2. */
 	timeoutMs: number;
+	/**
+	 * `--timing` (`"text"`), `--timing-json` (`"json"`) or `BUNCARGO_TIMING`:
+	 * wait for the run's breakdown and print it as attached `dev` does.
+	 */
+	timing?: "text" | "json";
 }): Promise<number> {
 	const outcome = await startAndWait(input);
 	const exitCode = OUTCOME_EXIT[outcome.outcome];
@@ -364,9 +390,35 @@ export async function runDetached(input: {
 		);
 	} else {
 		printOutcome(outcome, input.timeoutMs);
+		if (outcome.startup && input.timing) {
+			const lines = formatStartupTiming(
+				outcome.startup,
+				input.timing === "json",
+			);
+			for (const line of lines) log.line(line);
+		}
 	}
 
 	return exitCode;
+}
+
+/**
+ * The run's timer, also writing its breakdown into the detached report when
+ * it prints it, for the `dev --detach --timing` waiting on the run.
+ */
+export function reportingDetachedTiming(
+	timer: PhaseTimer,
+	root: string,
+): PhaseTimer {
+	return {
+		...timer,
+		report() {
+			timer.report();
+			const startup = timer.reported();
+			if (startup)
+				recordDetachedReport(root, (report) => ({ ...report, startup }));
+		},
+	};
 }
 
 async function startAndWait(input: {
@@ -374,6 +426,7 @@ async function startAndWait(input: {
 	keep: boolean;
 	argv: readonly string[];
 	timeoutMs: number;
+	timing?: "text" | "json";
 }): Promise<DetachedOutcome> {
 	const { root, timeoutMs } = input;
 	const argv = detachedArgv(input.argv);
@@ -491,6 +544,7 @@ async function startAndWait(input: {
 					hostsWarnings: report?.hostsWarnings ?? [],
 					linkWarnings: report?.linkWarnings ?? [],
 					failures: exited === 0 || !failure ? [] : [failure],
+					...startupOf(report),
 					exited,
 					output: tail(logPath),
 				};
@@ -521,13 +575,23 @@ async function startAndWait(input: {
 				settledAt !== undefined &&
 				unreportedApps(down, report).length > 0 &&
 				Date.now() - settledAt < REPORT_GRACE_MS;
+			// The breakdown comes once the run is ready, a `seed.afterApps`
+			// included: after its apps settle. Not for a run whose app failed,
+			// which never gets there, and not past the deadline: asking for the
+			// timing never turns an `up` into a timeout.
+			const remaining = deadline - Date.now();
+			const awaitingTiming =
+				input.timing !== undefined &&
+				down.length === 0 &&
+				report?.startup === undefined &&
+				remaining > 0;
 			const apps = (run?.apps ?? []).map((app) => ({
 				name: app.name,
 				status: app.status,
 				url: app.openUrl ?? null,
 			}));
 
-			if (run && settled && !awaitingReport) {
+			if (run && settled && !awaitingReport && !awaitingTiming) {
 				return {
 					...base,
 					apps,
@@ -547,10 +611,10 @@ async function startAndWait(input: {
 								setupHints: report?.setupHints ?? [],
 							}),
 					),
+					...startupOf(report),
 				};
 			}
 
-			const remaining = deadline - Date.now();
 			if (remaining <= 0) {
 				return {
 					...base,
@@ -567,6 +631,13 @@ async function startAndWait(input: {
 	} finally {
 		runsWatcher?.close();
 	}
+}
+
+/** The run's breakdown for the outcome, when it recorded one. */
+function startupOf(
+	report: DetachedReport | undefined,
+): Pick<DetachedResultJson, "startup"> {
+	return report?.startup ? { startup: report.startup } : {};
 }
 
 /** Print a failure block, past Bun's buffer: the parent exits right after. */

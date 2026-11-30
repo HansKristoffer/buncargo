@@ -5,6 +5,12 @@ import { isRecord } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { guardsApp } from "../core/egress-guard/rules";
 import { appendToGitignore, isGitIgnored } from "../core/gitignore";
+import {
+	listNodeInstalls,
+	type NodeLookupEnv,
+	nodeInstallCommand,
+	pickNodeInstall,
+} from "../core/node-installs";
 import { detectPackageManager, findLockfile } from "../core/package-manager";
 import { lookupOnPath } from "../core/tool-binary";
 import { parseVersion } from "../core/version";
@@ -289,6 +295,31 @@ function readPackageVersion(
 	return undefined;
 }
 
+/**
+ * What runs the functions on Node `major`: `.nvmrc` under `node: "project"`;
+ * else that setting when an install is there, else the command that adds one.
+ */
+export function functionsNodeFix(
+	major: number,
+	projectNodeOn: boolean,
+	env: NodeLookupEnv,
+	platform: NodeJS.Platform,
+): string {
+	if (projectNodeOn) {
+		return `Pin Node ${major} in .nvmrc, which \`node: "project"\` runs the checkout on`;
+	}
+	const request = { kind: "version", parts: [major] } as const;
+	const { installs, managers } = listNodeInstalls(env, platform);
+	const install = pickNodeInstall(installs, request, (binDir) =>
+		existsSync(join(binDir, "node")),
+	);
+	if (install) {
+		return `Node ${install.version} is installed under ${install.manager}: set \`node: "project"\` in dev.config.ts with ${major} in .nvmrc`;
+	}
+	const manager = managers[0] ?? "nvm";
+	return `Install it (\`${nodeInstallCommand(manager, request)}\`), pin ${major} in .nvmrc and set \`node: "project"\` in dev.config.ts`;
+}
+
 export function firebaseChecks(state: {
 	project: (root: string) => FirebaseProject;
 	workdir: (root: string) => string;
@@ -501,7 +532,7 @@ export function firebaseChecks(state: {
 		name: "Cloud Functions run on the Node they ask for",
 		severity: "warning",
 		fast: false,
-		check: whenActive(async ({ root }) => {
+		check: whenActive(async ({ root, env }) => {
 			if (!state.emulators(root).includes("functions")) return true;
 
 			const project = state.project(root);
@@ -515,16 +546,24 @@ export function firebaseChecks(state: {
 			);
 			if (!requested) return true;
 
-			const host = await detectNodeMajor(childProcessEnv());
-			if (host === undefined) return true;
+			// `node: "project"` runs the CLI, and with it the functions, on the
+			// chosen Node; without a match, on PATH's.
+			const chosen = env.projectNode?.install;
+			const runsOn = chosen
+				? { major: majorVersionOf(chosen.version), from: chosen.manager }
+				: {
+						major: await detectNodeMajor(childProcessEnv()),
+						from: "PATH",
+					};
+			if (runsOn.major === undefined) return true;
 			// A detail on a pass tells it from the vacuous one above, which
 			// `doctor` needs to say the check a profile makes relevant.
-			if (host === requested.major) {
-				return { ok: true, detail: `Node ${host}` };
+			if (runsOn.major === requested.major) {
+				return { ok: true, detail: `Node ${runsOn.major} (${runsOn.from})` };
 			}
 			return {
 				ok: false,
-				detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${host}, from PATH. Put Node ${requested.major} first on PATH before \`buncargo dev\` (\`nvm use ${requested.major}\`)`,
+				detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${runsOn.major}, from ${runsOn.from}. ${functionsNodeFix(requested.major, chosen !== undefined, process.env, process.platform)}`,
 			};
 		}),
 	});

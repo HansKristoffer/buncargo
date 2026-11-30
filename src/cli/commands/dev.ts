@@ -6,6 +6,7 @@ import {
 	DEV_EXITS,
 	DEV_JSON,
 	DEV_SPEC,
+	detachedTiming,
 	ignoredFlagWarnings,
 	requestedApps,
 	timingRequested,
@@ -42,6 +43,7 @@ export const devCommand = defineCommand({
 				json: parsed.values.json,
 				argv: process.argv,
 				timeoutMs: DETACH_TIMEOUT_MS,
+				timing: detachedTiming(parsed.values),
 			});
 		}
 

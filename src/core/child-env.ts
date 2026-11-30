@@ -1,3 +1,4 @@
+import { delimiter } from "node:path";
 import { CONNECT_TOKENS_ENV, DETACHED_ENV } from "./runtime-flags";
 
 /**
@@ -44,4 +45,18 @@ export function agentAwareProcessEnv(
 	// A detached run's own mark: a `buncargo dev` an app starts is not that run.
 	delete child[DETACHED_ENV];
 	return child;
+}
+
+/**
+ * `path` with `binDir` first, for `node: "project"`: the chosen Node's `bin`
+ * ahead of every other `node`, moved there when `path` has it further back.
+ */
+export function pathWithNodeFirst(
+	path: string | undefined,
+	binDir: string,
+): string {
+	const rest = (path ?? "")
+		.split(delimiter)
+		.filter((entry) => entry && entry !== binDir);
+	return [binDir, ...rest].join(delimiter);
 }

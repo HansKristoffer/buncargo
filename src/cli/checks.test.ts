@@ -317,3 +317,57 @@ describe("infisical setup check fix", () => {
 		}
 	});
 });
+
+describe('node: "project" in doctor', () => {
+	it("names the chosen Node, and judges the egress guard's Node check by it", async () => {
+		const { allChecks } = await import("./core-checks");
+		const env = {
+			root: "/checkout",
+			services: {},
+			apps: {},
+			projectNode: {
+				pin: { spec: "v22", source: ".nvmrc" },
+				install: {
+					version: "22.20.0",
+					binDir: "/nvm/v22.20.0/bin",
+					manager: "nvm",
+				},
+			},
+		} as unknown as AnyDevEnvironment;
+		const checks = allChecks(env, undefined, { egressGuardEnabled: true });
+		const names = checks.map((check) => check.name);
+		expect(names).toContain("Runs on Node 22.20.0 (nvm, .nvmrc v22)");
+
+		const proxy = checks.filter(
+			(check) =>
+				check.name === "Node supports NODE_USE_ENV_PROXY (egressGuard)",
+		);
+		const [result] = await runChecks(proxy, { root: env.root, env });
+		expect(result).toMatchObject({ ok: false });
+		expect(result?.detail).toContain("Node 22.20.0 ignores NODE_USE_ENV_PROXY");
+	});
+
+	it("warns with the lookup's reason when no install matches", async () => {
+		const { allChecks } = await import("./core-checks");
+		const env = {
+			root: "/checkout",
+			services: {},
+			apps: {},
+			projectNode: {
+				pin: { spec: "22", source: ".nvmrc" },
+				problem:
+					"No Node 22 (.nvmrc) installed under nvm; run `nvm install 22`",
+			},
+		} as unknown as AnyDevEnvironment;
+		const check = allChecks(env, undefined).find(
+			(item) => item.name === "Node 22 (.nvmrc) is installed",
+		);
+		if (!check) throw new Error("missing the project Node check");
+		const [result] = await runChecks([check], { root: env.root, env });
+		expect(result).toMatchObject({
+			ok: false,
+			severity: "warning",
+			detail: "No Node 22 (.nvmrc) installed under nvm; run `nvm install 22`",
+		});
+	});
+});
