@@ -11,7 +11,8 @@ import { loadLiveEnv } from "./load-env";
  * the name `url` lists it by. App names first, then services, then capture
  * names, then the labels of captures and integrations, which is what
  * BuncargoBar shows. `url` also prints a service's connection URL
- * (`postgres://…`); `open` takes only what a browser can open.
+ * (`postgres://…`) and a labelled `host:port` (the Functions inspector);
+ * `open` takes only what a browser can open.
  */
 
 export interface OpenSource {
@@ -30,6 +31,14 @@ const isHttpUrl = (value: string | undefined): value is string =>
 
 const isAnyUrl = (value: string | undefined): value is string =>
 	value !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+
+/**
+ * A URL, or a bare `host:port` (`127.0.0.1:9329`): what a debugger attaches
+ * to, such as the Functions inspector's row.
+ */
+const isAddress = (value: string | undefined): value is string =>
+	isAnyUrl(value) ||
+	(value !== undefined && /^(\[[0-9a-f:]+\]|[a-z0-9.-]+):\d+$/i.test(value));
 
 /**
  * Name → URL, each URL once, under the first name that reaches it. `open`
@@ -72,7 +81,11 @@ export function openTargets(
 	}
 
 	for (const [name, value] of Object.entries(env.captured)) add(name, value);
-	for (const [label, value] of Object.entries(env.details())) add(label, value);
+	// `url` also lists an address a tool dials rather than a browser opens.
+	const detailAccepts = options.connectionUrls ? isAddress : isHttpUrl;
+	for (const [label, value] of Object.entries(env.details())) {
+		add(label, value, detailAccepts);
+	}
 
 	return targets;
 }

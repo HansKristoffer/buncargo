@@ -50,6 +50,9 @@ import {
 	type FirebaseEmulator,
 	firebaseWebConfig,
 	generatedFirebaseConfig,
+	inspectorAddress,
+	inspectorBasePort,
+	nodeCodebaseCount,
 	selectEmulators,
 	suitePorts,
 	uiEnabled,
@@ -124,6 +127,14 @@ export {
 } from "./project";
 export { ensurePubsubTopics } from "./pubsub";
 
+/**
+ * The `describe` row (`buncargo url`, `status`, `env`) naming where a
+ * debugger attaches to the shared Functions worker: `host:port`, what
+ * Chrome's `chrome://inspect` targets, VS Code's `attach` and
+ * `node inspect` take.
+ */
+export const FUNCTIONS_INSPECTOR_LABEL = "Functions inspector";
+
 /** The app the emulator suite runs as. */
 export const FIREBASE_APP = "firebase";
 
@@ -143,6 +154,13 @@ const READY_TIMEOUT_MS = 180_000;
  * emulators then report ready with no functions.
  */
 const FUNCTIONS_DISCOVERY_TIMEOUT_ENV = "FUNCTIONS_DISCOVERY_TIMEOUT";
+
+/**
+ * The `firebase` app's variable holding the inspector port this checkout
+ * moved `inspectFunctions` to: the command is written with base ports, so
+ * the flag reads it from here (`appEnv`).
+ */
+const INSPECTOR_PORT_ENV = "FIREBASE_FUNCTIONS_INSPECTOR_PORT";
 
 /** The discovery timeout buncargo sets when the config and shell set none. */
 const DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S = 60;
@@ -320,6 +338,17 @@ export interface FirebaseIntegrationOptions {
 	 * change. Only when the run starts the `functions` emulator.
 	 */
 	functionsBuild?: FirebaseFunctionsBuildOptions;
+	/**
+	 * Start the Functions emulator with `--inspect-functions`, firebase-tools'
+	 * debug mode: one shared worker for every function instead of one per
+	 * function, one execution at a time, no function timeouts, and a Node
+	 * inspector. `true` puts the inspector on 9229 moved by the checkout's
+	 * offset; a number is the base port to move instead. Only when the run
+	 * starts the `functions` emulator. It pays for a large bundle (each worker
+	 * loads all of it) or for debugging; an HTTPS function that calls another
+	 * function and waits for it would wait forever. Default: `false`.
+	 */
+	inspectFunctions?: boolean | number;
 }
 
 /**
@@ -689,6 +718,28 @@ export function firebase(
 			selectEmulators(projectOf(root).raw, options.emulators)
 		).includes("functions");
 
+	/** `inspectFunctions`' base port, when the run starts the Functions emulator. */
+	const inspectorBaseOf = (root: string): number | undefined =>
+		functionsSelected(root)
+			? inspectorBasePort(options.inspectFunctions)
+			: undefined;
+
+	/**
+	 * Where this checkout's shared worker inspector listens, from the
+	 * `firebase` app's allocated port; undefined when the option is off.
+	 */
+	const inspectorOf = (
+		root: string,
+		appPort: number | undefined,
+	): { port: number; address: string } | undefined => {
+		const inspector = inspectorBaseOf(root);
+		if (inspector === undefined) return undefined;
+		const raw = projectOf(root).raw;
+		const anchor = anchorPort(raw);
+		const port = inspector + (appPort ?? anchor) - anchor;
+		return { port, address: inspectorAddress(raw, port) };
+	};
+
 	/** Run the functions build, throwing with its output when it fails. */
 	const buildFunctions = async (
 		exec: HookContext<
@@ -830,6 +881,23 @@ export function firebase(
 			const offsetOf = (ports: Readonly<Record<string, number>>) =>
 				(ports[FIREBASE_APP] ?? base) - base;
 
+			const inspector = inspectorBaseOf(root);
+			if (
+				inspector !== undefined &&
+				(!Number.isInteger(inspector) || inspector < 1024 || inspector > 65535)
+			) {
+				// firebase-tools' own range (`parseInspectionPort`).
+				throw new Error(
+					`firebase({ inspectFunctions: ${inspector} }) must be true or a base port from 1024 to 65535.`,
+				);
+			}
+			const codebases = nodeCodebaseCount(raw);
+			if (inspector !== undefined && codebases > 1) {
+				throw new Error(
+					`firebase({ inspectFunctions }) needs a single Node.js functions codebase: ${configFile} lists ${codebases}, and firebase-tools refuses one inspector port for several ("Cannot debug on a single port with multiple codebases").`,
+				);
+			}
+
 			const command = [
 				shellQuote(firebaseCli.resolve([workdirOf(root), root])),
 				"emulators:start",
@@ -838,6 +906,9 @@ export function firebase(
 				"--project",
 				shellQuote(projectId),
 				...(selected.length > 0 ? ["--only", selected.join(",")] : []),
+				...(inspector !== undefined
+					? [`--inspect-functions="$${INSPECTOR_PORT_ENV}"`]
+					: []),
 				...(dataDir
 					? [
 							"--import",
@@ -851,7 +922,10 @@ export function firebase(
 			const apps: Record<string, AppConfig> = { ...(config.apps ?? {}) };
 			apps[FIREBASE_APP] ??= {
 				port: base,
-				extraPorts: suitePorts(emulatorPorts(raw, selected, 0), base),
+				extraPorts: [
+					...suitePorts(emulatorPorts(raw, selected, 0), base),
+					...(inspector !== undefined ? [inspector] : []),
+				],
 				devCommand: command,
 				cwd: workdirOption,
 				readyWhen: /All emulators ready/,
@@ -945,6 +1019,9 @@ export function firebase(
 			const env: Record<string, string> = {
 				TMPDIR: tmpDir,
 			};
+
+			const inspector = inspectorOf(app.root, app.port);
+			if (inspector) env[INSPECTOR_PORT_ENV] = String(inspector.port);
 
 			if (isBrokenJavaHome(process.env.JAVA_HOME)) {
 				env.JAVA_HOME = "";
@@ -1195,7 +1272,12 @@ export function firebase(
 		bannerHint: (app) => {
 			if (app.name !== FIREBASE_APP) return undefined;
 			const selected = stateOf(app.root)?.selected ?? [];
-			return selected.length > 0 ? selected.join(", ") : undefined;
+			const inspector = inspectorOf(app.root, app.port);
+			const hints = [
+				...(selected.length > 0 ? [selected.join(", ")] : []),
+				...(inspector ? [`inspector ${inspector.address}`] : []),
+			];
+			return hints.length > 0 ? hints.join("; ") : undefined;
 		},
 
 		get setupChecks() {
@@ -1224,6 +1306,9 @@ export function firebase(
 			if (url && state && uiEnabled(state.project.raw)) {
 				rows["Firebase Emulator UI"] = url;
 			}
+			const port = (ctx.ports as Record<string, number>)[FIREBASE_APP];
+			const inspector = inspectorOf(ctx.root, port);
+			if (inspector) rows[FUNCTIONS_INSPECTOR_LABEL] = inspector.address;
 			return rows;
 		},
 

@@ -21,6 +21,7 @@ import type { StatusJson } from "../../json-documents";
 import {
 	appStatusLines,
 	describePlannedOffset,
+	runDetailLines,
 	runHealth,
 	seedStatusLine,
 	startableIn,
@@ -442,3 +443,17 @@ it("plans an unclaimed hash block from the same reading, without a probe of its 
 		docker.remove();
 	}
 }, 30_000);
+
+// The Emulator UI and the Functions inspector (`firebase({ inspectFunctions })`)
+// are `describe` rows: `status` prints them under the apps.
+it("prints each live run's labelled values once", () => {
+	const details = [
+		{ label: "Firebase Emulator UI", value: "http://localhost:4100" },
+		{ label: "Functions inspector", value: "127.0.0.1:9329" },
+	];
+	expect(runDetailLines([{ details }, { details }, {}])).toEqual([
+		"  Firebase Emulator UI: http://localhost:4100",
+		"  Functions inspector: 127.0.0.1:9329",
+	]);
+	expect(runDetailLines([])).toEqual([]);
+});
