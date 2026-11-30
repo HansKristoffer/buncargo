@@ -69,9 +69,15 @@ describe("runs.json v2 fixture", () => {
 		expect(run?.apps[1]?.openUrl).toBe(run?.apps[1]?.publicUrl);
 		// The Expo app is the one the app offers a simulator button for.
 		expect(run?.apps[1]?.integrations?.expo?.scheme).toBe("lullu");
-		// The steps of its start `restart --wait` prints.
+		// The steps `restart --wait` prints and `wait --step` waits for; a
+		// failed one ends that wait.
 		expect(run?.apps[1]?.milestones).toEqual([
 			{ text: "functions loaded: 122", at: "2026-11-30T12:00:02.500Z" },
+			{
+				text: "functions rebuild failed (src/index.ts changed): exited with 2",
+				at: "2026-11-30T12:01:10.000Z",
+				failed: true,
+			},
 		]);
 		// Integration rows and captures, exported env, and the lease an app holds.
 		expect(run?.details?.[0]?.label).toBe("Shopify preview");

@@ -115,6 +115,29 @@ export interface IntegrationAppContext {
 	egressEnv?: Readonly<Record<string, string>>;
 }
 
+/**
+ * Report a step of an app's process that its own output does not show (an
+ * integration's rebuild): recorded with its `milestones` on the app's row in
+ * the run registry (`buncargo status`, `wait --step`, `restart --wait`),
+ * written to its log and `buncargo.log`, and printed in stream mode.
+ * `failed` marks one that went wrong, which ends a `wait --step`.
+ */
+export type AppStepReporter = (
+	text: string,
+	options?: { failed?: boolean },
+) => void;
+
+/** What the run hands an app's `onAppReady`, bound to that app's process. */
+export interface AppReadyTools {
+	step: AppStepReporter;
+	/**
+	 * Restart the app, as a `watch` change would (an app the user stopped
+	 * stays stopped); `reason` shows in its output. Resolves to whether its
+	 * process was replaced.
+	 */
+	restart(reason: string): Promise<boolean>;
+}
+
 /** One app that just passed readiness, handed to {@link BuncargoIntegration.onAppReady}. */
 export interface IntegrationAppReadyContext extends IntegrationAppContext {
 	ports: Readonly<Record<string, number>>;
@@ -127,6 +150,14 @@ export interface IntegrationAppReadyContext extends IntegrationAppContext {
 	 * optional only for direct callers.
 	 */
 	watch?: boolean;
+	/**
+	 * Report a step of this app's current process (see
+	 * {@link AppStepReporter}). Buncargo always sets it; it is optional only
+	 * for direct callers.
+	 */
+	step?: AppStepReporter;
+	/** Restart the app (see {@link AppReadyTools.restart}); set like `step`. */
+	restart?: AppReadyTools["restart"];
 }
 
 /** The runtime an integration command gets. */

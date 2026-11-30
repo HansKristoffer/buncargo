@@ -89,7 +89,8 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	/**
 	 * Steps of this app's start worth reporting, picked out of its output
 	 * line by line (see {@link AppMilestone}): recorded on its row in the run
-	 * registry, and printed as they happen by `buncargo restart --wait`.
+	 * registry, shown by `buncargo status`, printed as they happen by
+	 * `buncargo restart --wait`, and waited for by `buncargo wait --step`.
 	 */
 	milestones?: readonly AppMilestone[];
 	/**
@@ -193,6 +194,11 @@ export interface AppMilestone {
 	pattern: RegExp;
 	/** What to report: fixed, or built from the match. */
 	text: string | ((match: RegExpExecArray) => string);
+	/**
+	 * A step that went wrong (a reload that failed): recorded as `failed`,
+	 * and it ends a `buncargo wait --step` that has not matched yet.
+	 */
+	failed?: boolean;
 }
 
 /**

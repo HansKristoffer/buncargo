@@ -791,7 +791,8 @@ export interface RunPatch {
 	hosts?: { active: boolean; tld: string } | null;
 	primaryApp?: string;
 	/**
-	 * Steps apps' processes reached (`AppConfig.milestones`), appended to
+	 * Steps apps' processes reached (`AppConfig.milestones`, and steps
+	 * integrations report), appended to
 	 * each app's row while it still shows that `pid`: a step a replaced
 	 * process printed late is never the new one's.
 	 */
@@ -875,7 +876,9 @@ function withMilestones(
 	if (reached.length === 0) return row;
 	const appended = [
 		...(row.milestones ?? []),
-		...reached.map(({ text, at }) => ({ text, at })),
+		...reached.map(({ text, at, failed }) =>
+			failed ? { text, at, failed } : { text, at },
+		),
 	];
 	return { ...row, milestones: appended.slice(-MAX_APP_MILESTONES) };
 }

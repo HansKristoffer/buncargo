@@ -394,10 +394,15 @@ export function appStatusLines(
 	);
 	return [
 		"apps:",
-		...apps.map((app) => {
+		...apps.flatMap((app) => {
 			const name = app.name.padEnd(nameWidth);
 			const status = app.status.padEnd(statusWidth);
-			return `  ${name}  ${status}  ${app.openUrl ?? ""}`.trimEnd();
+			const row = `  ${name}  ${status}  ${app.openUrl ?? ""}`.trimEnd();
+			const last = "milestones" in app ? app.milestones?.at(-1) : undefined;
+			if (!last) return [row];
+			const ago = formatSeconds(now - Date.parse(last.at));
+			const failed = last.failed ? "failed: " : "";
+			return [row, `    last step: ${failed}${last.text} (${ago} ago)`];
 		}),
 		...seeds,
 	];

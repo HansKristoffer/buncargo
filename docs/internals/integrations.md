@@ -217,15 +217,41 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   a stop ends it, unless the run does not watch (`IntegrationAppReadyContext.watch`, false under
   `dev --no-watch`). The functions' source folder is always ignored: the build and the `.env`
   write into it, and watched they would start the next build. Builds run one at a time through the `beforeServers` context's `exec`, a change
-  during one queues one more, and each is followed by `rewriteFunctionsEnv`. A restart of the
+  during one queues one more (named after the first file it saw), and each is followed by
+  `rewriteFunctionsEnv`. Each reports its start and end through `IntegrationAppReadyContext.step`
+  (`functions rebuild started (<file> changed)`, `functions rebuilt in <s>`, or a `failed` step with
+  the exit code and the output's last line; the 20-line tail still goes to the console). Core turns
+  a step into a milestone of the app's current process, an event in its pane and log, a
+  `buncargo.log` line and a stream-mode line (`reportStep` in `dev-servers.ts`), so `status`,
+  `restart --wait` and `wait --step` read rebuilds the way they read the emulator's own lines. A restart of the
   `firebase` app replaces only its process (the supervisor's spawner): `beforeServers` does not
   run again, so neither does the build, and the emulator loads the bundle the watch kept current.
   An edit between the old process's exit and the new one's readiness falls in no watcher's life
   and waits for the next change.
+- The Functions emulator reloads the function list itself, through chokidar on
+  `<project dir>/<functions.source>` with `/(^|[/\\])\../` among its `ignored` (13.x `connect()`,
+  15.x `createIgnoredFilter`). chokidar 3 and 4 test that against the absolute path, so under any
+  hidden folder (`~/.t3/worktrees/…`) no change ever reloads. `watch-path.ts` plans around it in
+  `config()`: `direct` when no folder on the way starts with a dot; `link` when only the project
+  directory's path has one; `unfixable` when the source itself has one inside the project, or no
+  place for the link is safe. For `link`, the command reads `--config "$BUNCARGO_FIREBASE_CONFIG"`
+  and `appEnv` sets it on every spawn to `<link>/firebase.buncargo.json`, making (or keeping) the
+  link `<emulator temp dir>/project` -> the project directory first; when `TMPDIR` or what it
+  resolves to has a hidden folder (macOS spells `/var/folders` as `/private/var/folders`), `/tmp`
+  instead. firebase-tools takes the project directory from the `--config` path without resolving
+  it (`detectProjectRoot`), and `Config.path()` refuses a source outside it, so the link stands in
+  for the project directory, not the source folder. Rules files, `.firebaserc` and the functions'
+  `.env` resolve through it; `--import`/`--export-on-exit` resolve against the cwd, which stays
+  the real workdir, as do the kernel's cwds of the CLI and its workers that port-owner and
+  leftover checks match. chokidar 3's FSEvents backend watches the real path and maps events back
+  onto the link's. A link that cannot be made falls back to the real config with a warning;
+  `unfixable` warns at start, and with `persist` on a successful watch rebuild restarts the app
+  (`IntegrationAppReadyContext.restart`). An emptying rebuild deletes the watched folder, after
+  which chokidar sees nothing more: `watch.command` should keep the output folder.
 - `FIREBASE_MILESTONES` gives the app firebase-tools' own lines as `milestones` (13.x
   `emulator/controller.js` and `functionsEmulator.js`): `Starting emulators: …`, `Loaded functions
   definitions from source: a, b, c.` counted as `functions loaded: 3`, and its `Failed to load`
-  line. That is how the integration tells `restart --wait` what the boot is doing without a hook
+  and (15.x) `Failed to reload triggers` lines, both `failed`. That is how the integration tells `restart --wait` what the boot is doing without a hook
   of its own: core records them per process and knows nothing of Firebase.
 - `doctor` warns when the Node on `PATH` is not the major `functions.runtime` (or the functions'
   `engines.node`) asks for: the CLI runs them on its own Node (`process.execPath`) and only warns

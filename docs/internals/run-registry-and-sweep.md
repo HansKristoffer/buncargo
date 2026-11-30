@@ -14,7 +14,8 @@ synchronously for ad-hoc cross-repo endpoint discovery (branch-first, then newes
 (`captures`); `tunnelUrl` marks the tunnel's, and a run reusing that app inherits only it. An app
 row's `milestones` are its current process's (`RunPatch.milestones` carries the pid, and one for
 another pid is dropped; a new pid starts the list over; a describe keeps it with the pid), the
-last 20, for `restart --wait`. Several sessions in one root coexist. Updates are serialized and
+last 20, each `{ text, at, failed? }`, from its output or an integration's `step` (a Firebase
+functions rebuild), for `restart --wait`, `wait --step` and the last-step line of `status`. Several sessions in one root coexist. Updates are serialized and
 terminal states cannot regress to ready. Read-only consumers filter live entries without writing;
 writers prune. `stop --run` selects an exact session.
 

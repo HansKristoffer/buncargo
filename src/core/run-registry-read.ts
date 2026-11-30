@@ -50,8 +50,16 @@ function endpointComplete(row: {
 	);
 }
 
-/** One step of an app's start (`AppConfig.milestones`), as the run saw it. */
-const isRunAppMilestone = object({ text: isString, at: isString });
+/**
+ * One step of an app's process, as the run saw it: from its output
+ * (`AppConfig.milestones`) or reported by an integration (a Firebase
+ * functions rebuild). `failed` marks one that went wrong.
+ */
+const isRunAppMilestone = object({
+	text: isString,
+	at: isString,
+	failed: optional(isBoolean),
+});
 
 /** How many milestones an app row keeps. */
 export const MAX_APP_MILESTONES = 20;

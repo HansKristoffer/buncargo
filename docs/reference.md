@@ -45,7 +45,7 @@ bunx buncargo restart api --wait  # Return once the new process is ready
 bunx buncargo logs                # Every app's output from the current or last run
 bunx buncargo logs shopify --errors -f --since=5m
 bunx buncargo expo sim            # Open the Expo app in this checkout's own simulator
-bunx buncargo status              # One line per app (and the seed) first, then ports, containers and hosts
+bunx buncargo status              # One line per app (its last step under it, and the seed) first, then ports, containers and hosts
 bunx buncargo status --json       # The same as one object, its live runs (app states) first
 bunx buncargo sql                 # psql (or clickhouse-client) in this checkout's container
 bunx buncargo sql -c "select count(*) from users" --json
@@ -93,6 +93,7 @@ bunx buncargo prisma migration new add_orders  # Write a migration and print its
 bunx buncargo prisma migration check  # Fail on migration timestamps out of order with the base branch
 bunx buncargo prisma --db=scratch_migcheck migrate deploy  # Against a scratch database
 bunx buncargo wait --app=api --hold   # Block until an app is healthy (and stay)
+bunx buncargo wait --app=firebase --step="functions loaded" --since=30s  # Until an app records a step
 bunx buncargo generate            # Render generatedFiles without starting anything
 bunx buncargo build --discovered  # Every discovered app's build, in order
 bunx buncargo secrets ls --app=api [--profile=dev]   # Key names and their source, never values
@@ -555,6 +556,8 @@ bun run benchmark:startup --samples=10 --baseline=.buncargo/benchmarks/baseline.
 
 `buncargo wait --app=<name> [--timeout=<seconds>] [--hold]` blocks until an app of this checkout's run is healthy, then exits 0; it exits 1 when the app failed or stopped, 2 at the timeout, and 130 or 143 when interrupted before the app is healthy. With `--hold` it stays alive until the app or its run stops, and a signal after the app is healthy exits 0. That is what a script or Playwright needs ("wait for the stack, then test"), and what the Shopify integration's generated web runs.
 
+`buncargo wait --app=<name> --step=<regex> [--since=<when>]` waits for a step instead: one the app's current process records (its [`milestones`](#milestones), or an integration's, such as a Firebase functions rebuild) at or after `--since` (a duration back from now like `30s`, or a timestamp; default: when the wait starts), matched against the step's text. It prints each step it sees and exits 0 on a match, 3 when a failed step came first, 1 when the app went down and 2 at the timeout. `buncargo status` shows each app's last step, and `status --json` has them all on its row (`milestones`: `text`, `at`, `failed`).
+
 ## Discovered workspaces
 
 ```typescript
@@ -613,10 +616,15 @@ generatedFiles: [{
 `milestones` name the steps of an app's start worth reporting, picked out of
 its output like `captures` (complete lines, colour codes and box-drawing
 stripped): each a `pattern` and the `text` to report, fixed or built from the
-match. Every match of every process counts, so a step the app prints again (a
+match, and `failed: true` for a step that went wrong (a reload that failed).
+Every match of every process counts, so a step the app prints again (a
 reload) is reported again. The run records them on the app's row in the run
-registry, under the process that printed them, the last 20 per process, and
-`buncargo restart <app> --wait` prints them as they come.
+registry, under the process that printed them, the last 20 per process, with
+the steps integrations report (`step()` in `onAppReady`, such as a Firebase
+functions rebuild). `buncargo status` shows the last one,
+`buncargo restart <app> --wait` prints them as they come, and
+`buncargo wait --app=<app> --step=<regex>` waits for one (exit 3 when a failed
+one comes first).
 
 ```ts
 web: {
@@ -1992,7 +2000,7 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `startAfter` | `string[]` | `[]` | Spawn once these apps are healthy; also selects them |
 | `prebuild` | `string` | `undefined` | Command run to completion before `devCommand` |
 | `captures` | `Record<string, { pattern, as, label?, env?, secret? }>` | `{}` | Values picked from output: `publicUrl`, `value` or `event`, optionally shown under `label` and set as `env`. `secret` keeps one out of the run registry |
-| `milestones` | `{ pattern, text }[]` | `[]` | Steps of its start picked from output, recorded in the run registry and printed by `restart --wait`. See [milestones](#milestones) |
+| `milestones` | `{ pattern, text, failed? }[]` | `[]` | Steps picked from output, recorded in the run registry, shown by `status`, printed by `restart --wait` and waited for by `wait --step`. See [milestones](#milestones) |
 | `restartOn` | `string[]` | `[]` | `captured.<name>`, `publicUrls.<app>`, or `links.<alias>` changes that restart this app |
 | `exclusive` | `string` | `undefined` | Machine-wide lease key; see [leases](#exclusive-leases) |
 | `expose` | `boolean` | `false` | Eligible for `--expose` |

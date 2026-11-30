@@ -560,9 +560,14 @@ export function appRowEvents(
 	run: RunSession,
 ): Required<Pick<StartDevServersOptions, "onAppPhase" | "onMilestone">> {
 	return {
-		onMilestone: (name, pid, text) => {
+		onMilestone: (name, pid, { text, failed }) => {
+			const at = new Date().toISOString();
 			void patchCurrentRun(run, {
-				milestones: [{ app: name, pid, text, at: new Date().toISOString() }],
+				milestones: [
+					failed
+						? { app: name, pid, text, at, failed }
+						: { app: name, pid, text, at },
+				],
 			});
 		},
 		onAppPhase: (name, life, previous) => {

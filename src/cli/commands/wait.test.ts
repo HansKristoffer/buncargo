@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildRunEntry, patchRun, publishRun } from "../../core/run-registry";
 import { useTempHome } from "../../core/test-env.testing";
-import { waitVerdict } from "./wait";
+import { parseStepSince, stepVerdict, WAIT_EXIT, waitVerdict } from "./wait";
 
 const cli = resolve(import.meta.dir, "../bin.ts");
 const home = useTempHome();
@@ -29,6 +29,7 @@ beforeEach(async () => {
 				url: "http://localhost:5173",
 				loopbackUrl: "http://localhost:5173",
 				status: "starting",
+				pid: process.pid,
 			},
 		],
 	});
@@ -93,4 +94,118 @@ it("times out, naming a missing app", async () => {
 	expect(await new Response(child.stderr).text()).toContain(
 		"has an app named nope",
 	);
+});
+
+describe("wait --step", () => {
+	const at = (ms: number) => new Date(ms).toISOString();
+	const row = (milestones: { text: string; at: string; failed?: boolean }[]) =>
+		({ name: "firebase", status: "ready", milestones }) as const;
+
+	it("reaches the first matching step at or after --since, and passes over older ones", () => {
+		const seen = new Set<string>();
+		const app = row([
+			{ text: "functions loaded: 3", at: at(1_000) },
+			{ text: "functions rebuild started (src/a.ts changed)", at: at(2_000) },
+			{ text: "functions loaded: 4", at: at(3_000) },
+		]);
+		const verdict = stepVerdict(app, {
+			pattern: /functions loaded/,
+			sinceMs: 2_000,
+			seen,
+		});
+		expect(verdict.kind).toBe("reached");
+		expect(verdict.fresh.map((step) => step.text)).toEqual([
+			"functions rebuild started (src/a.ts changed)",
+			"functions loaded: 4",
+		]);
+	});
+
+	it("stops at a failed step that comes before a match, and reports each step once", () => {
+		const seen = new Set<string>();
+		const pending = row([{ text: "functions rebuild started", at: at(2_000) }]);
+		const input = { pattern: /functions loaded/, sinceMs: 0, seen };
+		expect(stepVerdict(pending, input)).toMatchObject({ kind: "pending" });
+		const failed = row([
+			{ text: "functions rebuild started", at: at(2_000) },
+			{
+				text: "functions rebuild failed: exited with 2",
+				at: at(3_000),
+				failed: true,
+			},
+			{ text: "functions loaded: 4", at: at(4_000) },
+		]);
+		const verdict = stepVerdict(failed, input);
+		expect(verdict.kind).toBe("failed");
+		expect(verdict.fresh.map((step) => step.text)).toEqual([
+			"functions rebuild failed: exited with 2",
+		]);
+	});
+
+	it("ends when the app goes down", () => {
+		expect(
+			stepVerdict(
+				{ name: "firebase", status: "failed" },
+				{ pattern: /x/, sinceMs: 0, seen: new Set() },
+			).kind,
+		).toBe("down");
+	});
+
+	it("reads --since as a duration back from now or a timestamp", () => {
+		expect(parseStepSince("30s", 100_000)).toBe(70_000);
+		expect(parseStepSince("2026-11-30T12:00:00.000Z", 0)).toBe(
+			Date.parse("2026-11-30T12:00:00.000Z"),
+		);
+		expect(parseStepSince("soon", 0)).toBeUndefined();
+	});
+
+	it("exits 0 on the step, and 3 when a failed step comes first", async () => {
+		const pid = process.pid;
+		const before = new Date().toISOString();
+		await patchRun("wait-session", {
+			milestones: [
+				{ app: "platform", pid, text: "functions rebuilt in 1.0s", at: before },
+				{ app: "platform", pid, text: "functions loaded: 2", at: before },
+			],
+		});
+		const reached = wait(
+			"--app=platform",
+			"--step=functions loaded",
+			`--since=${before}`,
+			"--timeout=10",
+		);
+		expect(await reached.exited).toBe(WAIT_EXIT.ok);
+		expect(await new Response(reached.stdout).text()).toContain(
+			"platform: functions loaded: 2",
+		);
+
+		const later = new Date(Date.parse(before) + 1).toISOString();
+		await patchRun("wait-session", {
+			milestones: [
+				{
+					app: "platform",
+					pid,
+					text: "functions rebuild failed: exited with 2",
+					at: later,
+					failed: true,
+				},
+			],
+		});
+		const failing = wait(
+			"--app=platform",
+			"--step=functions loaded",
+			`--since=${later}`,
+			"--timeout=10",
+		);
+		expect(await failing.exited).toBe(WAIT_EXIT.stepFailed);
+	}, 15_000);
+
+	it("refuses --since without --step, and a --step that is no regular expression", async () => {
+		const since = wait("--app=platform", "--since=5m");
+		expect(await since.exited).toBe(1);
+		const bad = wait("--app=platform", "--step=(");
+		expect(await bad.exited).toBe(1);
+		expect(await new Response(bad.stderr).text()).toContain(
+			"--step is not a regular expression",
+		);
+	});
 });

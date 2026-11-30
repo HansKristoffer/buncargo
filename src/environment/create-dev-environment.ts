@@ -271,7 +271,7 @@ function createEnvironment(
 		appEnv: (name, production) => envVars.buildAppEnvVars(name, production),
 		buildTaskEnv: envVars.buildTaskEnv,
 		runHook: createServerHookRunner(ctx, envVars),
-		onAppReady: async (name, signal, watch) => {
+		onAppReady: async (name, signal, watch, tools) => {
 			const appConfig = ctx.apps[name];
 			if (!appConfig) return;
 			for (const integration of resolved.integrations ?? []) {
@@ -289,6 +289,8 @@ function createEnvironment(
 						: {}),
 					signal,
 					watch,
+					step: tools.step,
+					restart: tools.restart,
 				});
 			}
 		},
