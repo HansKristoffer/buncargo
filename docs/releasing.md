@@ -1,6 +1,6 @@
 # Releasing Buncargo
 
-Release-please owns CLI and BuncargoBar versions and changelogs. Squash PRs with conventional titles: `fix:` for a patch, `feat:` for a minor, and `feat!:`/a breaking-change footer for a major. Do not edit versions or changelogs manually.
+Release-please owns CLI and BuncargoBar versions and changelogs. Squash PRs with conventional titles: `fix:` for a patch, `feat:` for a minor, and `feat!:`/a breaking-change footer for a major. The `PR title` check (`.github/workflows/pr-title.yml`) enforces this; editing a title or body reruns only that check, not CI. Do not edit versions or changelogs manually.
 
 The combined release PR tracks the root package (CLI plus relay) and `menubar/` separately. Root tags remain `v*`, bar tags `bar-v*`. Keep the root component's `package-name` empty: changing it breaks recognition of combined release metadata.
 
@@ -10,7 +10,7 @@ Merging the release PR triggers `.github/workflows/release.yml`:
 
 1. Release-please creates the appropriate tags/releases. `scripts/release-targets.cjs` also resolves already-created releases at this exact commit for retries.
 2. `deploy-connect.yml` builds a checksummed Linux relay artifact, uploads it for inspection, and deploys it to Hetzner. It validates HTTP health, relay TLS, and authenticated transport before allowing clients to ship. A bar-only release verifies the running server and skips rebuilding it.
-3. The existing reusable npm and bar workflows publish their verified artifacts after the server gate succeeds.
+3. `publish.yml` builds and verifies the npm tarball (`stage: candidate`) while the relay deploys, so the deploy and the candidate overlap. Its upload (`stage: publish`) and the bar workflow wait for the server gate, and the upload also waits for the candidate.
 
 The workflow explicitly invokes downstream jobs; no workflow listens for the tags it creates. Release Please uses the `RELEASE_PLEASE_TOKEN` secret when it exists, so its release PR starts CI; without it, close and reopen the release PR to start CI. A deployment failure blocks client publication. The initial server launch fails closed; subsequent failed activations restore the previous release directory.
 
