@@ -22,7 +22,7 @@ import { applyEnvOverrides, warnShadowedSecrets } from "../core/env-overrides";
 import { linkedPortsOf, pickExportedEnv } from "../core/links";
 import { unallocatedPortsMessage } from "../core/port-exhaustion";
 import { type ExecResult, execAsync } from "../core/process";
-import { isCI } from "../core/runtime-flags";
+import { isCI, urlHostOverride } from "../core/runtime-flags";
 import {
 	describeSecretsError,
 	loadScopeSecrets,
@@ -195,21 +195,13 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 
 	/** What points a process at the egress proxy at `proxyUrl`, this checkout's hosts exempt. */
 	function egressEnvFor(proxyUrl: string): Record<string, string> {
-		const extraNoProxy: string[] = [];
-		if (ctx.localIp) {
-			extraNoProxy.push(ctx.localIp);
-		}
-		if (ctx.hosts?.tld && ctx.hosts.tld !== "localhost") {
-			extraNoProxy.push(`.${ctx.hosts.tld}`);
-		}
-		for (const url of Object.values(ctx.hosts?.tailscaleUrls ?? {})) {
-			try {
-				extraNoProxy.push(new URL(url).hostname);
-			} catch {
-				// Ignore non-URL strings.
-			}
-		}
-		return egressGuardEnv(proxyUrl, buildNoProxyList(extraNoProxy));
+		const exempt = egressExemptHosts({
+			localIp: ctx.localIp,
+			tld: ctx.hosts?.tld,
+			tailscaleUrls: ctx.hosts?.tailscaleUrls,
+			urlHost: urlHostOverride(),
+		});
+		return egressGuardEnv(proxyUrl, buildNoProxyList(exempt));
 	}
 
 	/** What points `appName` at the run's egress proxy, when the guard covers it and one is up. */
@@ -647,4 +639,27 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		buildTaskEnv,
 		startTaskEgressGuard,
 	};
+}
+
+/**
+ * The names of this machine a guarded process dials directly (`NO_PROXY`):
+ * the LAN address, a hosts `tld` other than `localhost`, Tailscale URLs, and
+ * `BUNCARGO_URL_HOST`, which code reading a browser variable on the server
+ * (a reachable `firebase()` suite's) dials.
+ */
+export function egressExemptHosts(source: {
+	localIp?: string;
+	tld?: string;
+	tailscaleUrls?: Readonly<Record<string, string>>;
+	urlHost?: string;
+}): string[] {
+	const hosts: string[] = [];
+	if (source.localIp) hosts.push(source.localIp);
+	if (source.tld && source.tld !== "localhost") hosts.push(`.${source.tld}`);
+	for (const url of Object.values(source.tailscaleUrls ?? {})) {
+		const hostname = URL.parse(url)?.hostname;
+		if (hostname) hosts.push(hostname);
+	}
+	if (source.urlHost) hosts.push(source.urlHost);
+	return hosts;
 }
