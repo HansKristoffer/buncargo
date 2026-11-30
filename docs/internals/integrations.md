@@ -196,8 +196,11 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   into `bin/guard/` under the suite's temp dir (`path-shims.ts`) and puts it first on the app's
   `PATH`, which discovery keeps: when `FUNCTIONS_CONTROL_API=true` (firebase-tools' mark on that
   process, in 13.x and 15.x) it exports every guard variable, and it always execs the `node` that
-  was first on `PATH` without the shim directories, so `NODE_USE_ENV_PROXY` takes effect at
-  Node's start. The mark keeps the shim out of every other `node`: a task that borrows the app's
+  was first on the app's `PATH` (`app.path`, which under `node: "project"` starts with the chosen
+  Node, else buncargo's own) without the shim directories, so `NODE_USE_ENV_PROXY` takes effect at
+  Node's start. firebase-tools runs the function workers on `process.execPath`
+  (`getNodeBinary` in `deploy/functions/runtimes/node`, 13.x to 15.x), so the CLI running on the
+  chosen Node is what puts the workers on it. The mark keeps the shim out of every other `node`: a task that borrows the app's
   env with `egressGuard: false` gets the shim on its `PATH` too, and must stay unguarded. `appEnv`
   runs on every spawn, so a respawn that finds the proxy moved rewrites both
   (`WrittenFunctionsEnv.egressEnv`). On every load of the functions firebase-tools runs

@@ -14,7 +14,16 @@ Cross-cutting utilities in `src/core/` that most features touch.
   `unsetEnv`, which the environment that spawns it passes down. It was module state once, and the
   environment built last decided for every environment in the process. buncargo's own tools (the
   connect coordinator, frpc, cloudflared, the Infisical CLI) get `connectProcessEnv` from the same
-  module: no connect tokens, but the full environment.
+  module: no connect tokens, but the full environment. `pathWithNodeFirst` puts `node: "project"`'s
+  chosen `bin` at the front of a `PATH`, moving it there when the `PATH` has it further back.
+- `node-installs.ts` owns `node: "project"`: `parseNodeRequest` reads a pin (`22`, `22.21`,
+  `lts/*`, `lts/<codename>`, `node`; anything else is unsupported and said so),
+  `listNodeInstalls` lists nvm, fnm, Volta, mise and asdf installs with one `readdir` per manager
+  directory (each manager's own env override, fnm's XDG and macOS homes), `pickNodeInstall` takes
+  the newest match whose `bin/node` exists, and `resolveProjectNode` returns it or the problem,
+  with the install command of the first manager found. No candidate's `node --version` is run:
+  the directory name is the version, and the lookup is on every start. Pins are read through
+  `package-manager.ts`'s `readNodePin`.
 - `state-paths.ts` owns both state directories: `~/.buncargo` (machine-wide: routes, runs,
   certificates, downloaded tools) and `<root>/.buncargo` (per-checkout: tunnel
   registry, `env.json` overrides, `links.json` cross-repo pins, typecheck artifacts), plus the `sudo`-aware home resolution and chown that make the
@@ -47,7 +56,10 @@ Cross-cutting utilities in `src/core/` that most features touch.
   `proxy.ts` runs an ephemeral `127.0.0.1:0` proxy for the run's lifetime, blocking or warning on non-allowlisted outbound traffic. `createBlockedEgressReporter`
   decides what each block logs: a known harmless host (`harmlessEgress`: the cloud metadata server, the
   Firebase CLI's message of the day; never `registry.npmjs.org`, where an `npx` download goes too) once per reporter, naming what it
-  is, and every other block each time. Hooks see the proxy as `HookContext.egressProxyUrl` and an
+  is. Every other block of a `mode host:port` is said at once the first time; its repeats in the next
+  10 s are counted and summed in one line when that window ends (an injected `schedule` in tests),
+  repeats open the next window, and a quiet window closes it. The proxy's `onClose` flushes what is
+  still counted, so a run that ends mid-window loses no count. Hooks see the proxy as `HookContext.egressProxyUrl` and an
   app's variables as `egressEnv(app)`; integrations' `appEnv` as `app.egressEnv`. Its allowlist grows at runtime (`allowHosts`): the
   pipeline resolves `allowHostsOf` keys (`allowedHostsOf`, pure) from each guarded app's spawn
   env, secrets included, through `startDevServers`' `onAppEnv`, because secrets load after the
@@ -86,7 +98,8 @@ Cross-cutting utilities in `src/core/` that most features touch.
   launchd job executes.
 - `timing.ts` measures CLI entry through actual app readiness (or startup failure), including
   config/ports, preparation, tunnels and both waves. `--timing-json` includes numeric-only startup
-  metrics. Keep diagnostics free of commands, secrets and environment values; counters are dormant
+  metrics. `reported()` returns the breakdown `report()` printed and `formatStartupTiming` renders
+  one, so a detached run's parent prints what the run measured. Keep diagnostics free of commands, secrets and environment values; counters are dormant
   when unobserved.
 
 ## Shared answers
