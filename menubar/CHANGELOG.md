@@ -1,5 +1,12 @@
 # Changelog
 
+## [15.6.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.5.0...bar-v15.6.0) (2026-11-30)
+
+
+### Features
+
+* **cli:** dev --detach --wait-seed, wait --warmed, and quieter egress guard output ([#174](https://github.com/HansKristoffer/buncargo/issues/174)) ([a09d255](https://github.com/HansKristoffer/buncargo/commit/a09d255191310f0608264733288e2158ed58e9c0))
+
 ## [15.5.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.4.0...bar-v15.5.0) (2026-11-30)
 
 
