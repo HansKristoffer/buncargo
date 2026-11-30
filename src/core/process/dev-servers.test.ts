@@ -13,6 +13,7 @@ import { clearScopeSecretsCache } from "../secrets/index";
 import { freePorts, useTempHome } from "../test-env.testing";
 import type { AppLife } from "./app-lifecycle";
 import {
+	clearLeftovers,
 	type SessionControls,
 	startDevServers,
 	stopDevServers,
@@ -1603,4 +1604,99 @@ describe("startDevServers milestones", () => {
 			}
 		}, 20_000);
 	}
+});
+
+describe("clearLeftovers", () => {
+	it("stops a process of this checkout on the ports and leaves anyone else's", async () => {
+		const root = await realpath(
+			await mkdtemp(join(tmpdir(), "buncargo-leftovers-")),
+		);
+		const elsewhere = await realpath(
+			await mkdtemp(join(tmpdir(), "buncargo-leftovers-other-")),
+		);
+		const [ours = 0, theirs = 0] = freePorts(2);
+		const listen = (port: number, cwd: string) =>
+			Bun.spawn(
+				[
+					process.execPath,
+					"-e",
+					`Bun.serve({ port: ${port}, fetch: () => new Response("x") }); console.log("up"); setInterval(() => {}, 60000);`,
+				],
+				{ cwd, stdio: ["ignore", "pipe", "ignore"] },
+			);
+		const leftover = listen(ours, root);
+		const foreign = listen(theirs, elsewhere);
+		try {
+			await leftover.stdout.getReader().read();
+			await foreign.stdout.getReader().read();
+
+			const freed = await clearLeftovers([ours, theirs], {
+				graceMs: 2000,
+				root,
+				projectName: "leftovers",
+				runtime: undefined,
+				skipContainers: true,
+			});
+
+			expect(freed).toEqual([ours]);
+			expect(await leftover.exited).not.toBeNull();
+			expect(foreign.exitCode).toBeNull();
+		} finally {
+			leftover.kill("SIGKILL");
+			foreign.kill("SIGKILL");
+			await Promise.all([leftover.exited, foreign.exited]);
+			await rm(root, { recursive: true, force: true });
+			await rm(elsewhere, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("stopAgain", () => {
+	it("stops an app that waits a minute on its first SIGTERM in seconds", async () => {
+		const root = await mkdtemp(join(tmpdir(), "buncargo-stop-again-"));
+		const [port = 0] = freePorts(1);
+		// Ready, and on SIGTERM the shutdown line, then a minute's wait that
+		// only a second SIGTERM cuts short.
+		await writeFile(
+			join(root, "cli.js"),
+			`Bun.serve({ port: ${port}, fetch: () => new Response("ok") });
+console.log("All emulators ready");
+let signals = 0;
+process.on("SIGTERM", () => {
+	if (++signals > 1) process.exit(0);
+	console.log("i  emulators: Shutting down emulators.");
+	setTimeout(() => process.exit(0), 60000);
+});
+setInterval(() => {}, 60000);
+`,
+		);
+		let pids: Record<string, number> | undefined;
+		try {
+			pids = await startDevServers(
+				resolveApps({
+					firebase: {
+						port,
+						readyWhen: /All emulators ready/,
+						stopGraceMs: 60_000,
+						stopAgain: {
+							pattern: /emulators: Shutting down emulators\./,
+							afterMs: 300,
+						},
+						devCommand: `${process.execPath} cli.js`,
+					},
+				}),
+				root,
+				{},
+				{ firebase: port },
+				{ verbose: false, waitForExit: false, skipContainers: true },
+			);
+			const started = performance.now();
+			await stopDevServers(pids);
+			pids = undefined;
+			expect(performance.now() - started).toBeLessThan(10_000);
+		} finally {
+			if (pids) await stopDevServers(pids);
+			await rm(root, { recursive: true, force: true });
+		}
+	}, 20_000);
 });

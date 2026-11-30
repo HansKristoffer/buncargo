@@ -153,8 +153,10 @@ const TOPICS: readonly Topic[] = [
   \`steps\` (\`step\`: \`spawned\`, \`milestone\`, \`ready\`, \`seed-started\`,
   \`seed-ended\`; \`text\`; \`elapsedMs\` from the request). With \`--json\`
   the steps print to stderr as they happen; stdout stays the one document.
-- Stopping can take as long as an app's \`stopGraceMs\`: up to a minute for
-  an app that saves data as it exits, such as the Firebase emulators. Let it
+- Stopping usually takes seconds, the Firebase emulators included: they save
+  their data first, then get a second SIGTERM that skips the Functions
+  emulator's wait for queued calls (\`stopAgain\`). An app may still take its
+  \`stopGraceMs\` (a minute for the emulators) when saving is slow. Let it
   finish; killing it loses that data.
 - An app already running in another terminal is reused, not started twice.
   One that fails its health check is replaced when its run was started with
@@ -246,10 +248,12 @@ const TOPICS: readonly Topic[] = [
   as one object. A run whose service container stopped under it has
   \`health: "degraded"\` and the service's \`problem\`; \`plannedOffset\` set
   means the next \`dev\` moves the ports, so start the run before testing
-  against them. Apps a run left out are listed \`off\` with the command that
-  starts each; in \`--json\`, each run's \`startable\` (\`apps\` it starts,
-  \`missingServices\`, \`command\`). A seed after the apps (\`seed.afterApps\`)
-  can still run while every app reads ready: \`status\` prints a \`seed:\` line
+  against them. An app whose process crashed or was killed, rather than
+  stopped, reads \`exited (exit 1)\` (\`exit\` on its row in \`--json\`);
+  \`restart <app>\` starts it again. Apps a run left out are listed \`off\`
+  with the command that starts each; in \`--json\`, each run's \`startable\`
+  (\`apps\` it starts, \`missingServices\`, \`command\`). A seed after the
+  apps (\`seed.afterApps\`) can still run while every app reads ready: \`status\` prints a \`seed:\` line
   (running for how long, or succeeded/failed and how long it took), and
   \`--json\` each run's \`seed\` (\`status\`: \`running\`, \`succeeded\`,
   \`failed\`, \`not-needed\`; \`command\`, \`startedAt\`, \`durationMs\`, and

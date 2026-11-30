@@ -528,6 +528,42 @@ describe("patchRun", () => {
 		expect((await loadRuns())[0]?.apps[0]?.status).toBe("stopped");
 	});
 
+	it("records an unasked exit, unless `stop <app>` stopped it, in either order", async () => {
+		const read = async () => (await loadRuns())[0]?.apps[0];
+
+		// Crashed: the run's word is all there is.
+		await publishRun(makeRun());
+		await patchRun("s1", {
+			apps: [{ name: "api", status: "stopped", exit: "exit 0" }],
+		});
+		expect(await read()).toMatchObject({ status: "stopped", exit: "exit 0" });
+
+		// `stop api` signalled it from outside, and wrote after its run did.
+		await patchRun("s1", {
+			apps: [{ name: "api", status: "stopped", exit: undefined }],
+		});
+		expect((await read())?.exit).toBeUndefined();
+
+		// ...or before it.
+		await publishRun(makeRun());
+		await patchRun("s1", {
+			apps: [{ name: "api", status: "stopped", exit: undefined }],
+		});
+		await patchRun("s1", {
+			apps: [{ name: "api", status: "stopped", exit: "exit 0" }],
+		});
+		expect((await read())?.exit).toBeUndefined();
+
+		// A new process is not the one that exited.
+		await publishRun(makeRun());
+		await patchRun("s1", {
+			apps: [{ name: "api", status: "failed", exit: "exit 1" }],
+		});
+		await patchRun("s1", { apps: [{ name: "api", pid: process.ppid }] });
+		expect(await read()).toMatchObject({ status: "starting" });
+		expect((await read())?.exit).toBeUndefined();
+	});
+
 	it("lets a restarted app (a new pid) start over after it stopped", async () => {
 		await publishRun(makeRun());
 		const read = async () => (await loadRuns())[0]?.apps[0];

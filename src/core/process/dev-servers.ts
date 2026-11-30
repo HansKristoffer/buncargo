@@ -50,9 +50,11 @@ import {
 	killPortOwner,
 	type PortOwnerSnapshot,
 } from "./port-owner";
+import type { AppChild } from "./pty-app";
 import { ReactiveTaskRunner } from "./reactive-tasks";
 import { printStream, RunOutput } from "./run-output";
 import { planSpawnOrder } from "./start-order";
+import { watchForStopAgain } from "./stop-again";
 import { spawnOwnedWorker } from "./worker-ownership";
 
 export { stopDevServers } from "./app-supervision";
@@ -319,6 +321,48 @@ async function clearExtraPorts(
 			skipContainers,
 		);
 	}
+}
+
+/**
+ * Stop what a process of this checkout holds on `ports`, and nothing else: an
+ * app's process exited on its own and its servers stayed. Unlike a start,
+ * a port held by something else is left alone and not refused, since nothing
+ * is starting on it. Resolves with the ports it freed.
+ */
+export async function clearLeftovers(
+	ports: readonly number[],
+	options: {
+		graceMs: number | undefined;
+		root: string;
+		projectName: string;
+		runtime: ContainerRuntimeAdapter | undefined;
+		skipContainers: boolean | undefined;
+	},
+): Promise<number[]> {
+	if (ports.length === 0) return [];
+	const { runtime, skipContainers } = options;
+	const owners = await createPortOwnerSnapshotAsync({
+		runtime,
+		skipContainers,
+		ports: [...ports],
+	});
+	const freed: number[] = [];
+	// One after another: a process on several of them is gone after the first.
+	for (const port of ports) {
+		const action = classifyPortOccupant(owners.owner(port), {
+			root: options.root,
+			projectName: options.projectName,
+			runtime: runtime?.name,
+		});
+		if (action !== "kill") continue;
+		const released = await killPortOwner(port, {
+			runtime,
+			skipContainers,
+			timeout: options.graceMs,
+		});
+		if (released) freed.push(port);
+	}
+	return freed;
 }
 
 async function preparePort(
@@ -649,6 +693,14 @@ export async function startDevServers(
 		requiredBy: afterAppsTask
 			? [{ label: afterAppsTask.label, apps: afterAppsTask.apps }]
 			: undefined,
+		clearLeftovers: (name, appPorts) =>
+			clearLeftovers(appPorts, {
+				graceMs: startable[name]?.stopGraceMs,
+				root,
+				projectName,
+				runtime: options.runtime,
+				skipContainers: options.skipContainers,
+			}),
 		onPhase: (name, life, previous, event) => {
 			if (life.phase === "ready" && previous.phase !== "ready") {
 				overlapTask?.onAppReady(name);
@@ -893,20 +945,32 @@ export async function startDevServers(
 						: undefined;
 					return known !== undefined && known !== replaced ? known : pid;
 				};
+				let spawned: AppChild | undefined;
 				const child = spawnManagedApp(name, config, root, appEnv(name), {
 					attached,
 					extraArgs: attached ? extraArgs : [],
 					productionBuild,
 					waitForExit,
 					output,
-					onText: watchForMilestones(
-						name,
-						config,
-						pidOf,
-						watchForReady(name, config, onText),
+					onText: watchForStopAgain(
+						config.stopAgain,
+						() => spawned,
+						watchForMilestones(
+							name,
+							config,
+							pidOf,
+							watchForReady(name, config, onText),
+						),
+						(afterMs) => {
+							const text = `still running ${afterMs / 1000}s after it began shutting down: sent SIGTERM again (stopAgain)`;
+							output.announce(name, text, {
+								raw: formatStep(`${name} ${text}`),
+							});
+						},
 					),
 					unsetEnv: options.unsetEnv,
 				});
+				spawned = child;
 				pid = child.pid;
 				return child;
 			};

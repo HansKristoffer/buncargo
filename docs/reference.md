@@ -1514,9 +1514,16 @@ An app gets its `stopGraceMs` (5 seconds unless set) to exit after SIGTERM
 before it is killed. Stopping a whole run waits 10 seconds plus the longest
 grace among its apps, because the run stops its apps itself. When a run
 stops or restarts an app, it then waits up to 2 seconds more for its port and
-`extraPorts` to be free (`buncargo stop <app>` waits for its port only, since
-`runs.json` does not record the extra ones), so a `dev` or respawn straight after does not find
-them held by a process that is still exiting. A start that finds an app's
+`extraPorts` to be free (`buncargo stop <app>` too, from the ports `runs.json`
+records, and it warns when one is still held), so a `dev` or respawn straight
+after does not find them held by a process that is still exiting. An app with
+`stopAgain` gets SIGTERM again once it prints its shutdown line, which cuts a
+long clean shutdown short (the Firebase emulators' wait for queued function
+calls); `stopGraceMs` stays the limit. When a `stopDescendants` app's process
+exits without anyone stopping it, the run stops what it left (the rest of its
+group and a process of this checkout on its ports), and `buncargo status`
+shows the app as `exited (exit 1)` or `exited (signal SIGKILL)` rather than
+`stopped` (`exit` on its row in `status --json`). A start that finds an app's
 port held by a process outside the checkout reads the port again for up to a
 second before refusing it, so a holder that has exited by then does not stop
 the start.
@@ -2002,7 +2009,8 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `interactive` | `boolean` | `false` | Own the TTY in stream mode. Only one app may set this; the TUI ignores it |
 | `essential` | `boolean` | `true` | `false`: the run keeps going when this app exits; `r` / `buncargo restart` starts it again |
 | `stopGraceMs` | `number` | `5000` | Time between SIGTERM and SIGKILL on stop, restart, takeover and `buncargo stop`. Raise it for a process that saves data as it exits |
-| `stopDescendants` | `boolean` | `false` | Also stop what the app started in process groups of its own when it stops or restarts: a CLI that runs its servers detached, whose servers otherwise outlive it on their ports (the Firebase emulators' JVMs; `firebase()` sets it). Leave it off for a tool whose daemon should outlive the app (Nx, Gradle) |
+| `stopDescendants` | `boolean` | `false` | Also stop what the app started in process groups of its own when it stops or restarts: a CLI that runs its servers detached, whose servers otherwise outlive it on their ports (the Firebase emulators' JVMs; `firebase()` sets it). Leave it off for a tool whose daemon should outlive the app (Nx, Gradle). A process that exits on its own has what it left stopped at once |
+| `stopAgain` | `{ pattern: RegExp; afterMs?: number }` | `undefined` | Once the app prints a line matching `pattern`, send its process group SIGTERM again `afterMs` (default 2000) later if it still runs: for a CLI that skips a long clean shutdown on a second signal (`firebase()` sets it to `/emulators: Shutting down emulators\./`). Holds whoever sent the first signal, since the run reads the app's output; a pattern the app prints only while stopping. `stopGraceMs` stays the limit |
 | `ephemeralData` | `boolean` | `false` | The app keeps its data only in memory (an emulator without persistence), so a restart empties it. In `seed.afterApps`, `buncargo dev` reruns the seed once a restart of it is ready |
 | `extraPorts` | `number[]` | `[]` | Base ports the app also listens on. Moved by the checkout's offset and claimed and checked with its block; no env vars or URLs. Servers only |
 | `actions` | `{ key, label, open }[]` | `[]` | Keys that open a captured URL from the TUI footer. Unique, and not `o e r l q j k` |

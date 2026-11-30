@@ -95,6 +95,15 @@ export interface AppSupervisionOptions {
 	keepOthersOnFailure?: boolean;
 	/** Non-app tasks (such as `seed.afterApps`) whose prerequisites cannot be parked. */
 	requiredBy?: readonly RequiredByTask[];
+	/**
+	 * Stop what a process of this checkout still holds on these ports: what a
+	 * `stopDescendants` app's process left when it exited on its own (its
+	 * servers in groups of their own). Resolves with the ports it freed.
+	 */
+	clearLeftovers?: (
+		name: string,
+		ports: readonly number[],
+	) => Promise<readonly number[]>;
 }
 
 /**
@@ -613,6 +622,12 @@ export class AppSupervision {
 		const before = entry.life;
 		this.apply(name, { type: "exited", exit, runEnding });
 
+		// Waited for like the exit: a restart retires it first, and must not
+		// spawn beside what it left.
+		if (!runEnding && entry.spec.stopDescendants) {
+			await this.clearAfterExit(name, child);
+		}
+
 		if (!runEnding) {
 			const outcome = afterExit(before, entry.life);
 			if (outcome === "fails") this.controller.abort(failure);
@@ -624,6 +639,41 @@ export class AppSupervision {
 		}
 
 		this.settleIfDone();
+	}
+
+	/**
+	 * A `stopDescendants` app's process exited on its own (crashed, killed,
+	 * forced out): what it left goes as it would on a stop, the rest of its
+	 * group and whatever of this checkout holds its ports, rather than
+	 * holding them and their memory until the next start.
+	 */
+	private async clearAfterExit(name: string, child: OwnedChild): Promise<void> {
+		const { spec } = this.entry(name);
+		try {
+			await terminateOwnedProcess(
+				child,
+				spec.graceMs ?? this.options.shutdownGraceMs,
+				{
+					descendants: true,
+				},
+			);
+			const ports = [
+				...(spec.port === undefined ? [] : [spec.port]),
+				...(spec.extraPorts ?? []),
+			];
+			const freed = (await this.options.clearLeftovers?.(name, ports)) ?? [];
+			if (freed.length > 0) {
+				this.options.onNotice?.(
+					name,
+					`App "${name}" exited on its own; stopped what it left on port${freed.length === 1 ? "" : "s"} ${freed.join(", ")}`,
+				);
+			}
+		} catch (error) {
+			this.options.onNotice?.(
+				name,
+				`App "${name}" exited on its own, and what it left could not be stopped: ${toError(error).message}`,
+			);
+		}
 	}
 
 	/**

@@ -14,7 +14,11 @@ synchronously for ad-hoc cross-repo endpoint discovery (branch-first, then newes
 (`captures`); `tunnelUrl` marks the tunnel's, and a run reusing that app inherits only it. An app
 row's `milestones` are its current process's (`RunPatch.milestones` carries the pid, and one for
 another pid is dropped; a new pid starts the list over; a describe keeps it with the pid), the
-last 20, for `restart --wait`. Several sessions in one root coexist. Updates are serialized and
+last 20, for `restart --wait`. `extraPorts` and `stopDescendants` are what `stop <app>` stops and
+waits for besides the app's port, without the config. `exit` says how a process exited that nothing
+asked to stop ("exit 1", "signal SIGKILL"; `status` prints `exited (…)`): a new pid drops it, a
+row already `stopped` never takes it, and `stop <app>` clears it, since its signal reaches the run
+as an unasked exit. Several sessions in one root coexist. Updates are serialized and
 terminal states cannot regress to ready. Read-only consumers filter live entries without writing;
 writers prune. `stop --run` selects an exact session.
 

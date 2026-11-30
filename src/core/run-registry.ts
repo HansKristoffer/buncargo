@@ -823,11 +823,20 @@ export function nextAppRow(
 	const newProcess = update.pid !== undefined && update.pid !== row.pid;
 	if (newProcess) {
 		const fresh = ended ? "starting" : row.status;
-		// The steps were the last process's.
-		const { milestones: _last, ...kept } = row;
+		// The steps and the exit were the last process's.
+		const { milestones: _last, exit: _exit, ...kept } = row;
 		return { ...kept, ...update, status: update.status ?? fresh };
 	}
-	return { ...row, ...update, status: nextAppStatus(row.status, update) };
+	// `stop <app>` signals from outside, so its run sees an unasked exit,
+	// recorded before or after the stop's own: stopped is what happened.
+	const { exit, ...rest } = update;
+	const stoppedAlready = row.status === "stopped" && exit !== undefined;
+	return {
+		...row,
+		...rest,
+		...(stoppedAlready || !("exit" in update) ? {} : { exit }),
+		status: nextAppStatus(row.status, update),
+	};
 }
 
 function nextAppStatus(
@@ -853,7 +862,7 @@ function mergeApps(
 	return current.map((row) => {
 		const restarted =
 			restarting.has(row.name) && row.status !== "reused"
-				? { ...row, status: "starting" as const }
+				? { ...row, status: "starting" as const, exit: undefined }
 				: row;
 		// An update for an app not in the run is dropped rather than inserted:
 		// a half-populated entry would show in the UI as a real app.

@@ -299,9 +299,22 @@ export async function terminateProcessGroup(
 	pid: number,
 	identity: string,
 	graceMs = DEFAULT_STOP_GRACE_MS,
+	options: Pick<TerminateOptions, "descendants"> = {},
 ): Promise<boolean> {
 	const check = await checkProcessIdentityAsync(pid, identity);
 	if (!confirmedOurs(check, pid, "SIGTERM")) return false;
-	await signalUntilGone(new DetachedApp(pid, identity), graceMs, "SIGTERM");
+
+	const descendants = options.descendants ? new Descendants(pid) : undefined;
+	await descendants?.record().catch(() => {});
+	try {
+		await signalUntilGone(
+			new DetachedApp(pid, identity),
+			graceMs,
+			"SIGTERM",
+			descendants,
+		);
+	} finally {
+		await descendants?.stopSurvivors().catch(() => {});
+	}
 	return true;
 }

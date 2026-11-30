@@ -62,6 +62,13 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 */
 	stopDescendants?: boolean;
 	/**
+	 * Send the stop signal again once the app says it is stopping (see
+	 * {@link AppStopAgain}): for a CLI that skips a long clean shutdown on a
+	 * second signal (the Firebase emulators wait up to a minute for queued
+	 * function calls). `stopGraceMs` stays the limit before SIGKILL.
+	 */
+	stopAgain?: AppStopAgain;
+	/**
 	 * The app keeps its data only in memory, like an emulator without
 	 * persistence, so a restart empties it. When it is in `seed.afterApps`,
 	 * `buncargo dev` reruns the seed once a restart of it is ready (never
@@ -181,6 +188,23 @@ interface AppAction {
 	label: string;
 	/** The name of one of this app's `captures`. */
 	open: string;
+}
+
+/**
+ * When the app prints a line matching `pattern`, its process group gets
+ * SIGTERM again `afterMs` later if the app still runs. Read from the output of
+ * every process buncargo spawned, whoever sent the first signal (`stop`,
+ * `stop <app>`, `restart`, Ctrl-C, the idle stop, `--takeover`), so the
+ * pattern should be a line the app prints only on its way out.
+ */
+export interface AppStopAgain {
+	pattern: RegExp;
+	/**
+	 * How long the clean shutdown gets after the line before the second
+	 * signal, in milliseconds. Keep it above any window in which the app
+	 * ignores a repeated signal (firebase-tools: 100 ms). Default: 2000.
+	 */
+	afterMs?: number;
 }
 
 /**

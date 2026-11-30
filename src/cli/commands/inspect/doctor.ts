@@ -45,6 +45,7 @@ import {
 	readHeldOffsetClaims,
 	sharedProjectNameClaims,
 } from "../../../core/offset-claims";
+import { allocatedExtraPorts } from "../../../core/port-allocation";
 import { unallocatedPortsMessage } from "../../../core/port-exhaustion";
 import {
 	classifyPortOccupant,
@@ -207,14 +208,23 @@ async function checkPortOwnership(
 		(candidate) => candidate.name !== runtime.name,
 	);
 
+	// An app's `extraPorts` too: what an emulator CLI left holds those.
+	const checked: [string, number][] = [
+		...Object.entries(env.ports),
+		...Object.entries(env.apps).flatMap(([name, app]) =>
+			allocatedExtraPorts({ [name]: app }, env.ports).map(
+				(port): [string, number] => [name, port],
+			),
+		),
+	];
 	const snapshot = await createPortOwnerSnapshotAsync({
 		runtime,
 		fallbackRuntimes,
-		ports: Object.values(env.ports),
+		ports: checked.map(([, port]) => port),
 	});
 	const lookup = withBindProbe((port) => snapshot.owner(port));
 
-	for (const [name, port] of Object.entries(env.ports)) {
+	for (const [name, port] of checked) {
 		const owner = lookup(port);
 		if (!owner) continue;
 		const action = classifyPortOccupant(owner, {
