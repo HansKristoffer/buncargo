@@ -114,4 +114,27 @@ describe("Descendants", () => {
 		await descendants.stopSurvivors(0);
 		expect(sent).toEqual(["SIGTERM 11", "SIGKILL 11"]);
 	});
+
+	it("returns once a killed survivor is gone, not when the signal is sent", async () => {
+		const { identities, sent, deps } = table({ 11: "jvm" });
+		// A killed process lingers (and holds its ports) until it is reaped.
+		let killedFor = 0;
+		const lingering: DescendantDeps = {
+			...deps,
+			kill: (pid, signal) => {
+				sent.push(`${signal} ${pid}`);
+				if (signal === "SIGKILL") killedFor = 3;
+			},
+			alive: (pid) => identities.has(pid),
+			sleep: async () => {
+				if (killedFor > 0 && --killedFor === 0) identities.delete(11);
+			},
+		};
+		const descendants = new Descendants(10, lingering);
+		await descendants.record();
+
+		await descendants.stopSurvivors(0);
+		expect(sent).toEqual(["SIGTERM 11", "SIGKILL 11"]);
+		expect(identities.has(11)).toBe(false);
+	});
 });

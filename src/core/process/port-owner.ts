@@ -134,6 +134,62 @@ export function canBindPort(port: number): boolean {
 	return probePortBind(port) !== "in-use";
 }
 
+interface Polling {
+	timeoutMs: number;
+	sleep?: (ms: number) => Promise<void>;
+	now?: () => number;
+}
+
+export interface PortReleaseWait extends Polling {
+	canBind?: (port: number) => boolean;
+}
+
+/**
+ * Wait, up to `timeoutMs`, until every port binds. Resolves with the ports
+ * still held at the deadline. A free port costs one bind probe and no wait.
+ */
+export async function waitForPortsReleased(
+	ports: readonly number[],
+	{
+		timeoutMs,
+		canBind = canBindPort,
+		sleep = promiseTimeout,
+		now = performance.now.bind(performance),
+	}: PortReleaseWait,
+): Promise<number[]> {
+	const deadline = now() + timeoutMs;
+	let held = ports.filter((port) => !canBind(port));
+	let delayMs = 10;
+	while (held.length > 0 && now() < deadline) {
+		await sleep(Math.min(delayMs, Math.max(0, deadline - now())));
+		held = held.filter((port) => !canBind(port));
+		delayMs = Math.min(100, delayMs * 2);
+	}
+	return held;
+}
+
+/**
+ * Who still holds a port a snapshot found taken, read again until it is free
+ * or `timeoutMs` passes. A snapshot is read once for a whole wave, and the
+ * process it names may have exited since (an app of the run that was just
+ * stopped, still exiting then): that port is free, not a reason to refuse.
+ */
+export async function currentPortOwner(
+	lookup: () => Promise<PortOwner | null>,
+	{
+		timeoutMs,
+		sleep = promiseTimeout,
+		now = performance.now.bind(performance),
+	}: Polling,
+): Promise<PortOwner | null> {
+	const deadline = now() + timeoutMs;
+	for (;;) {
+		const owner = await lookup();
+		if (!owner || now() >= deadline) return owner;
+		await sleep(Math.min(100, Math.max(0, deadline - now())));
+	}
+}
+
 /**
  * An owner lookup that also catches the holders it cannot see.
  *

@@ -87,7 +87,11 @@ nor restart it.
 `port-drift.ts` watches every wave (one watcher per wave, or per side check, over whichever of its
 apps are still coming up, one listener snapshot a second): an app whose process tree listens on
 another port while its own is held by something else fails at once. It connects to the assigned
-port and never binds it, because a probe that bound it could push the booting app off.
+port and never binds it, because a probe that bound it could push the booting app off. A port the
+snapshot does not list but that answers is read again before it counts as an unidentified holder:
+an app that binds its port after its other ones (the Firebase emulator UI, after the emulators)
+can do so while a slow `lsof` runs, and the connect then reached the app itself, failing a healthy
+start with "held by an unidentified process (… often a system service)".
 
 An `essential: false` app's exit never ends the run; `AppSupervision.wait()` keeps waiting while
 a spared app is down, and its readiness never gates a wave (it is checked on the side, also after
@@ -171,12 +175,22 @@ timeout too. `runs.json` records the grace, so `buncargo stop <app>` waits as lo
 whole run waits 5 s plus the longest one before killing the `dev` process, which is still stopping
 its apps.
 
+Once an app's process is down, `AppSupervision.terminate` waits up to 2 s
+(`waitForPortsReleased`) for its port and `extraPorts` to bind: on stop, restart and retire,
+before a respawn and before the `dev` process exits, so `buncargo stop` (which waits for that exit)
+returns with the ports free. A free port costs one bind probe. A port still held at the deadline
+is left to the next start, which stops a holder of this checkout and names any other;
+`buncargo stop <app>`, which signals the app itself, waits on its recorded port the same way. A
+start whose wave snapshot names a foreign holder reads the port again for up to a second
+(`currentPortOwner`) before refusing it: the holder may have exited since the snapshot.
+
 Signals reach the app's process group. A CLI that spawns its servers `detached` (the Firebase
 emulators' JVMs) puts them in groups of their own, which outlive it on their ports, and once their
 parent is gone nothing links them to the app. An app with `stopDescendants` is stopped through
 `terminateOwnedProcess(…, { descendants: true })`: `Descendants` records its process tree (pid and
 birth identity) before the first signal and again every 250 ms while it stops, and once the group
-is down sends what still runs as itself SIGTERM, then SIGKILL after 2 s. A pid whose identity
+is down sends what still runs as itself SIGTERM, then SIGKILL after 2 s, and waits up to 1 s for
+the killed ones to be gone, since they hold their ports until then. A pid whose identity
 changed is never signalled. It is opt-in because a build tool's daemon (Nx, Gradle) is meant to
 outlive the app. What a process that died on its own, or a run that died outright, left behind is
 cleared before the next spawn instead: `clearExtraPorts` treats a process of this checkout on one

@@ -103,33 +103,47 @@ export async function checkPortDrift(
 	return undefined;
 }
 
+function isListed(listeners: ListenerSnapshot, port: number): boolean {
+	return (listeners.pidsByPort.get(port)?.length ?? 0) > 0;
+}
+
 export function systemDriftProbe(options: {
 	root: string;
 	projectName: string;
 }): DriftProbe {
-	return {
+	const probe: DriftProbe = {
 		listeners: (signal) => readListenerSnapshotAsync(signal),
 		async foreignHolder(port, listeners, signal) {
-			const isListed = (listeners.pidsByPort.get(port)?.length ?? 0) > 0;
-			if (isListed) {
-				// Visible: ours (the app, or a server it detached) is no drift.
+			// Visible: ours (the app, or a server it detached) is no drift.
+			const visibleForeign = (snapshot: ListenerSnapshot) => {
 				const owner = createPortOwnerSnapshot({
-					listeners,
+					listeners: snapshot,
 					containers: new Map(),
 					ports: [port],
 				}).owner(port);
 				return classifyPortOccupant(owner, options) === "fail" ? owner : null;
-			}
+			};
+			if (isListed(listeners, port)) return visibleForeign(listeners);
 
 			// Nothing listed, yet something answers: a holder `lsof` cannot show
 			// this user. Connecting, never binding: a probe that bound the port
 			// could itself push a booting app off it.
+			if (!(await isTcpPortOpen(port, "127.0.0.1", 500, signal))) return null;
+
+			// Or the app itself, binding its port after the snapshot was read: the
+			// Firebase emulator UI comes up after the emulators' own ports, and a
+			// loaded machine's `lsof` takes long enough to miss it. Only a holder
+			// a fresh read still cannot list, and that still answers, is
+			// unidentified: one that exited meanwhile is nobody's.
+			const fresh = await probe.listeners(signal);
+			if (isListed(fresh, port)) return visibleForeign(fresh);
 			return (await isTcpPortOpen(port, "127.0.0.1", 500, signal))
 				? { kind: "unidentified" }
 				: null;
 		},
 		processTree: collectProcessTree,
 	};
+	return probe;
 }
 
 /**

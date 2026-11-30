@@ -18,5 +18,6 @@ export {
 	type PortOwnerLookupOptions,
 	type PortOwnerSnapshot,
 	staleStackProject,
+	waitForPortsReleased,
 	withBindProbe,
 } from "./port-owner";

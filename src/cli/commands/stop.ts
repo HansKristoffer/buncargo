@@ -5,7 +5,7 @@ import {
 	releaseSuffixedClaimsOf,
 } from "../../core/offset-claims";
 import { findMonorepoRoot } from "../../core/ports";
-import { killPortOwner } from "../../core/process";
+import { killPortOwner, waitForPortsReleased } from "../../core/process";
 import {
 	DEFAULT_STOP_GRACE_MS,
 	ProcessIdentityUnreadable,
@@ -47,6 +47,9 @@ import * as log from "../log";
  * identified. BuncargoBar always passes `--force` and shows a 3's reason.
  */
 export const STOP_EXIT = { ok: 0, failed: 1, notFound: 2, refused: 3 } as const;
+
+/** How long stopping one app waits for its port to be free. */
+const PORT_RELEASE_WAIT_MS = 2000;
 
 const STOP_SPEC = {
 	name: "stop",
@@ -300,6 +303,10 @@ async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
 		log.hint("Run `buncargo runs` to see the current run.");
 		return STOP_EXIT.refused;
 	}
+	// Its group is gone, yet a server it started in a group of its own may
+	// still be exiting on the port: a start straight after would find it.
+	if (app.port !== undefined)
+		await waitForPortsReleased([app.port], { timeoutMs: PORT_RELEASE_WAIT_MS });
 	log.done(`Stopped ${app.name}`);
 	return STOP_EXIT.ok;
 }

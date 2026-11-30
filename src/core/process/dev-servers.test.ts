@@ -17,7 +17,7 @@ import {
 	startDevServers,
 	stopDevServers,
 } from "./dev-servers";
-import { signalProcessTree } from "./port-owner";
+import { type PortOwner, signalProcessTree } from "./port-owner";
 import { RunOutput } from "./run-output";
 
 /** Poll `check` until it holds, failing the test after `timeoutMs`. */
@@ -34,6 +34,42 @@ function newFailure(life: AppLife, previous: AppLife) {
 }
 
 describe("startDevServers", () => {
+	it("starts on a port the wave's snapshot found held by a process that has since exited", async () => {
+		const root = await mkdtemp(join(tmpdir(), "buncargo-process-"));
+		const [port] = freePorts(1);
+		// Read while the previous run's UI was still exiting, outside the checkout.
+		const exiting: PortOwner = {
+			kind: "process",
+			pids: [999_999],
+			command: "node",
+			cwd: "/elsewhere",
+		};
+		let pids: Record<string, number> | undefined;
+		try {
+			pids = await startDevServers(
+				resolveApps({
+					ui: {
+						port,
+						healthEndpoint: false,
+						devCommand: "bun -e 'setInterval(() => {}, 60000)'",
+					},
+				}),
+				root,
+				{},
+				{ ui: port },
+				{
+					verbose: false,
+					waitForExit: false,
+					initialPortOwners: { owner: () => exiting, isBusy: () => true },
+				},
+			);
+			expect(typeof pids.ui).toBe("number");
+		} finally {
+			if (pids) await stopDevServers(pids);
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	it("skips healthEndpoint: false / devCommand: false and honors attach", async () => {
 		const root = await mkdtemp(join(tmpdir(), "buncargo-process-"));
 		const [skipPort, silentPort, attachPort] = freePorts(3);

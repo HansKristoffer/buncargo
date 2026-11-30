@@ -31,6 +31,8 @@ const systemDeps: DescendantDeps = {
 /** How long survivors get between SIGTERM and SIGKILL. */
 const SURVIVOR_GRACE_MS = 2000;
 const SURVIVOR_POLL_MS = 50;
+/** How long a SIGKILLed survivor gets to be gone. */
+const SURVIVOR_KILL_WAIT_MS = 1000;
 
 export class Descendants {
 	private readonly known = new Map<number, string>();
@@ -67,8 +69,15 @@ export class Descendants {
 			await this.deps.sleep(SURVIVOR_POLL_MS);
 		}
 
+		// Awaited too: a killed process holds its ports until it is gone, and
+		// a `dev` started straight after `stop` found the emulator UI's.
 		const left = await this.survivors();
 		this.signal(left, "SIGKILL");
+		const killDeadline = performance.now() + SURVIVOR_KILL_WAIT_MS;
+		while (left.some((pid) => this.deps.alive(pid))) {
+			if (performance.now() >= killDeadline) break;
+			await this.deps.sleep(SURVIVOR_POLL_MS);
+		}
 		return survivors;
 	}
 
