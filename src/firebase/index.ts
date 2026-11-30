@@ -106,6 +106,7 @@ import {
 	planFunctionsWatch,
 	realpathOfExisting,
 } from "./watch-path";
+import { functionsWorkersCheck } from "./worker-check";
 
 /**
  * `buncargo/firebase`: the Firebase Emulator Suite, one per checkout.
@@ -1700,21 +1701,30 @@ export function firebase(
 		},
 
 		get setupChecks() {
-			return firebaseChecks({
-				project: projectOf,
-				workdir: workdirOf,
-				emulators: (root) =>
-					stateByRoot.get(root)?.selected ??
-					selectEmulators(projectOf(root).raw, options.emulators),
-				dataDir: () =>
-					dataDir && normalize(join(workdirOption ?? ".", dataDir)),
-				...(options.functionsEnv
-					? { functionsEnvPath: (root: string) => functionsEnvRelPath(root) }
-					: {}),
-				configFile,
-				root: lastRoot,
+			const workers = functionsWorkersCheck({
 				appName: FIREBASE_APP,
+				inspecting: () =>
+					options.inspectFunctions !== undefined &&
+					options.inspectFunctions !== false,
 			});
+			return [
+				...firebaseChecks({
+					project: projectOf,
+					workdir: workdirOf,
+					emulators: (root) =>
+						stateByRoot.get(root)?.selected ??
+						selectEmulators(projectOf(root).raw, options.emulators),
+					dataDir: () =>
+						dataDir && normalize(join(workdirOption ?? ".", dataDir)),
+					...(options.functionsEnv
+						? { functionsEnvPath: (root: string) => functionsEnvRelPath(root) }
+						: {}),
+					configFile,
+					root: lastRoot,
+					appName: FIREBASE_APP,
+				}),
+				workers,
+			];
 		},
 
 		describe: (ctx) => {

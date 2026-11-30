@@ -272,9 +272,15 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   block (another checkout's block that holds it is skipped), probed, cleared of a leftover
   holder on spawn, and waited for on stop. The row is a `describe` value, so it reaches `env`,
   `status` (`runDetailLines`), the run registry and `url`, which lists a labelled `host:port`
-  but never offers it to `open`. A start-time or `doctor` hint for piled-up default-mode workers
-  was left out: firebase-tools logs no per-worker line at the default verbosity, so it would mean
-  walking the app's process tree on a timer.
+  but never offers it to `open`.
+- Piled-up default-mode workers: firebase-tools logs no per-worker line at the default verbosity,
+  so the hint is a `doctor` check (`worker-check.ts`, `fast: false`, so `dev` never runs it and
+  nothing polls). It reads the registry for a live run of the checkout whose `firebase` row is
+  owned (`ready`/`starting`) with `stopDescendants` and a pid, then one `ps -eo
+  pid=,ppid=,rss=,args=` (`core/process/process-table.ts`, the same columns on Linux and macOS),
+  and counts the descendants whose command line names `functionsEmulatorRuntime`. Above 5 it warns
+  with the count and their RSS, naming `inspectFunctions` and its trade-offs; with
+  `inspectFunctions` on it reads nothing.
 - The Functions emulator reloads the function list itself, through chokidar on
   `<project dir>/<functions.source>` with `/(^|[/\\])\../` among its `ignored` (13.x `connect()`,
   15.x `createIgnoredFilter`). chokidar 3 and 4 test that against the absolute path, so under any
