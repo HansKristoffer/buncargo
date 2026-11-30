@@ -1030,14 +1030,55 @@ function matchesRoot(
 	);
 }
 
-/** Every independent live session using this checkout. */
-export async function findRunsByRoot(root: string): Promise<RunEntry[]> {
+/**
+ * The liveness a waiting reader last read, by each entry's process and
+ * lifecycle: re-read only for an entry it has not seen or after
+ * {@link LivenessMemo.forget}. A reader that re-reads `runs.json` on every
+ * change otherwise forks a `ps` per change on macOS.
+ */
+export interface LivenessMemo {
+	forget(): void;
+	liveness(runs: readonly RunEntry[]): Promise<(run: RunEntry) => boolean>;
+}
+
+export function newLivenessMemo(): LivenessMemo {
+	let known = new Map<string, boolean>();
+	const key = (run: RunEntry) =>
+		[
+			run.sessionId,
+			run.pid,
+			run.processIdentity ?? "",
+			run.lifecycle.state,
+		].join("\0");
+	return {
+		forget: () => known.clear(),
+		async liveness(runs) {
+			if (!runs.every((run) => known.has(key(run)))) {
+				const alive = await runLivenessAsync(runs);
+				known = new Map(runs.map((run) => [key(run), alive(run)]));
+			}
+			return (run) => known.get(key(run)) ?? false;
+		},
+	};
+}
+
+/**
+ * Every independent live session using this checkout. With `memo`, liveness
+ * is asked only of entries it has not seen since it was last forgotten.
+ */
+export async function findRunsByRoot(
+	root: string,
+	memo?: LivenessMemo,
+): Promise<RunEntry[]> {
 	const canonical = canonicalRoot(root);
 	const candidates = (await loadRuns({ strict: true })).filter((run) =>
 		matchesRoot(run.root, root, canonical),
 	);
 	if (candidates.length === 0) return [];
-	return candidates.filter(await runLivenessAsync(candidates));
+	const alive = memo
+		? await memo.liveness(candidates)
+		: await runLivenessAsync(candidates);
+	return candidates.filter(alive);
 }
 
 /**

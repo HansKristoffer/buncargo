@@ -16,6 +16,15 @@ row's `milestones` are its current process's (`RunPatch.milestones` carries the 
 another pid is dropped; a new pid starts the list over; a describe keeps it with the pid), the
 last 20, each `{ text, at, failed? }`, from its output or an integration's `step` (a Firebase
 functions rebuild), for `restart --wait`, `wait --step` and the last-step line of `status`.
+Those waiters, and `dev --detach`, wait on the file through `core/run-registry-watch.ts`
+(`watchRegistryFiles`, `watchCheckoutRuns`): `fs.watch` on the state directory wakes them when a
+write renames over `runs.json`, so a milestone is read about a millisecond after it lands, where a
+500 ms poll took 250 ms on average and asked `ps` each time. A fallback tick every
+`REGISTRY_FALLBACK_MS` (2 s), counted from the last tick so steady writes cannot postpone it,
+notices a run killed without writing and filesystems `fs.watch` cannot see. `watchCheckoutRuns`
+keeps a `LivenessMemo` (`findRunsByRoot`'s optional argument): it asks liveness only on the first
+read, after a fallback tick, or for an entry whose `sessionId`, `pid`, `processIdentity` or
+lifecycle it has not seen, since a rewrite that only moved an app's status cannot have ended the run.
 `extraPorts` and `stopDescendants` are what `stop <app>` stops and
 waits for besides the app's port, without the config. `exit` says how a process exited that nothing
 asked to stop ("exit 1", "signal SIGKILL"; `status` prints `failed (…)` or, on a `stopped` row, `exited (…)`): a new pid drops it, a

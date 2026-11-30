@@ -1,6 +1,5 @@
 import {
 	closeSync,
-	type FSWatcher,
 	mkdirSync,
 	openSync,
 	readdirSync,
@@ -9,7 +8,6 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
-	watch,
 } from "node:fs";
 import { basename, join } from "node:path";
 import { isBoolean, isRecord, isString } from "hanzio";
@@ -34,8 +32,12 @@ import {
 	type RunEntry,
 	readAllRuns,
 } from "../core/run-registry";
+import {
+	REGISTRY_FALLBACK_MS,
+	runsFile,
+	watchRegistryFiles,
+} from "../core/run-registry-watch";
 import { DETACHED_ENV, detachedRunEnv } from "../core/runtime-flags";
-import { getStateDir } from "../core/state-paths";
 import {
 	formatStartupTiming,
 	type PhaseTimer,
@@ -61,8 +63,6 @@ import {
  * on the run registry, the same record `wait`, `stop` and BuncargoBar read,
  * until every app has settled.
  */
-
-const POLL_MS = 250;
 
 /**
  * Where a detached run's own output goes, one log per run by its pid; app
@@ -132,8 +132,8 @@ const REPORT_FILE = /^detached-report-(\d+)\.json$/;
 const LOG_FILE = /^detached-(\d+)\.log$/;
 
 /**
- * How long a run's report and log outlive the run: its parent polls every
- * {@link POLL_MS} and reads both only after the run has exited.
+ * How long a run's report and log outlive the run: its parent reads both
+ * on each change and only after the run has exited.
  */
 const DETACHED_FILE_GRACE_MS = 60_000;
 
@@ -471,56 +471,24 @@ async function startAndWait(input: {
 	// run's failure. Removed before the run has loaded anything to report.
 	rmSync(detachedReportPath(root, child.pid), { force: true });
 
+	// Woken when the run rewrites `runs.json` or its report, when it exits,
+	// and on a fallback tick for filesystems `fs.watch` cannot see.
+	const changes = watchRegistryFiles(
+		[
+			runsFile(),
+			{
+				dir: logsRoot(root),
+				name: basename(detachedReportPath(root, child.pid)),
+			},
+		],
+		{ fallbackMs: REGISTRY_FALLBACK_MS },
+	);
 	let exited: number | undefined;
 	let settledAt: number | undefined;
-	let wake: (() => void) | undefined;
-	let woken = false;
-	const triggerWake = () => {
-		const resolve = wake;
-		wake = undefined;
-		if (resolve) {
-			resolve();
-		} else {
-			woken = true;
-		}
-	};
 	void child.exited.then((code) => {
 		exited = code;
-		triggerWake();
+		changes.wake();
 	});
-
-	let runsWatcher: FSWatcher | undefined;
-	try {
-		const stateDir = getStateDir();
-		mkdirSync(stateDir, { recursive: true });
-		runsWatcher = watch(stateDir, { persistent: false }, (_event, filename) => {
-			if (!filename || String(filename) === "runs.json") triggerWake();
-		});
-		runsWatcher.on("error", () => {
-			runsWatcher?.close();
-			runsWatcher = undefined;
-		});
-	} catch {
-		// Unwatchable filesystem: the poll timer below still wakes the loop.
-	}
-
-	const waitTick = (ms: number) => {
-		if (woken) {
-			woken = false;
-			return Promise.resolve();
-		}
-		return new Promise<void>((resolve) => {
-			const timer = setTimeout(() => {
-				if (wake === finish) wake = undefined;
-				resolve();
-			}, ms);
-			const finish = () => {
-				clearTimeout(timer);
-				resolve();
-			};
-			wake = finish;
-		});
-	};
 
 	const canonicalRoot = canonicalCheckoutPath(root);
 	const base = {
@@ -626,10 +594,15 @@ async function startAndWait(input: {
 				};
 			}
 
-			await waitTick(Math.min(POLL_MS, remaining));
+			// The report grace ends without a write: wake for it too.
+			const graceEnds =
+				awaitingReport && settledAt !== undefined
+					? settledAt + REPORT_GRACE_MS
+					: Number.POSITIVE_INFINITY;
+			await changes.next(Math.min(deadline, graceEnds));
 		}
 	} finally {
-		runsWatcher?.close();
+		changes.close();
 	}
 }
 

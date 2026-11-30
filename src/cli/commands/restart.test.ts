@@ -75,8 +75,8 @@ afterEach(() => {
 });
 
 // The run polls twice a second; a run that takes nothing is waited out quickly.
-const DEV = { takenMs: 5_000, answerMs: 5_000, pollMs: 10 };
-const NOBODY = { takenMs: 200, answerMs: 200, pollMs: 10 };
+const DEV = { takenMs: 5_000, answerMs: 5_000, fallbackMs: 10 };
+const NOBODY = { takenMs: 200, answerMs: 200, fallbackMs: 10 };
 const request = () =>
 	join(getProjectStateDir(root), "restart", "restart-session");
 const apiRow = async () => (await loadRuns())[0]?.apps[0];

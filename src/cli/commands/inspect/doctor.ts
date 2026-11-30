@@ -6,7 +6,6 @@ import {
 	claimedCheckouts,
 	containerRuntimeForEnv,
 	getContainerRuntimeAdapter,
-	isRuntimeUp,
 	listBuncargoContainers,
 	orphanedVolumes,
 	planVolumePrune,
@@ -95,11 +94,13 @@ type DevEnv = Awaited<ReturnType<typeof loadDevEnv>>;
 async function checkSetupChecks(
 	report: DoctorReport,
 	env: DevEnv,
+	reachable: Reachable,
 ): Promise<CheckResult[]> {
 	const anyEnv = env as AnyDevEnvironment;
 	const internals = internalsOf(anyEnv);
 	const checks = allChecks(anyEnv, internals.setupChecks, {
 		egressGuardEnabled: internals.egressGuard?.enabled,
+		runtimeUp: () => reachable.has(containerRuntimeForEnv(env)),
 	});
 	const results = await runChecks(checks, buildCheckContext(anyEnv, internals));
 
@@ -184,6 +185,28 @@ async function checkOtherProfiles(
 			const [line] = describeCheckFailures([result]);
 			report.warn(`${line} (\`buncargo doctor --profile=${name}\` checks it)`);
 		}
+	}
+}
+
+/**
+ * The container runtimes that answered, asked once per doctor run: each
+ * check asking again cost a `docker version` apiece, and the port check's
+ * own probe dropped the config's runtime binary. A runtime `--fix` (or the
+ * second look without it) found running is added.
+ */
+class Reachable {
+	readonly runtimes: ContainerRuntimeAdapter[];
+
+	constructor(runtimes: readonly ContainerRuntimeAdapter[]) {
+		this.runtimes = [...runtimes];
+	}
+
+	has(runtime: Pick<ContainerRuntimeAdapter, "name">): boolean {
+		return this.runtimes.some((item) => item.name === runtime.name);
+	}
+
+	add(runtime: ContainerRuntimeAdapter): void {
+		if (!this.has(runtime)) this.runtimes.push(runtime);
 	}
 }
 
@@ -320,16 +343,19 @@ async function checkPortOwnership(
 	report: DoctorReport,
 	env: DevEnv,
 	runtime: ContainerRuntimeAdapter,
+	reachable: Reachable,
 	fix: boolean,
 ): Promise<void> {
 	const liveRuns = (await readLiveRuns().catch(() => [])).filter(
 		(run) => run.root === env.root,
 	);
-	// doctor is the command people run *because* something is wrong, so it pays
-	// the extra probe to spot a container the other backend is holding a port with.
-	const fallbackRuntimes = availableContainerRuntimes().filter(
+	// doctor is the command people run *because* something is wrong, so it
+	// lists every reachable backend's containers, to spot one the other
+	// backend is holding a port with. None reachable lists nothing.
+	const others = reachable.runtimes.filter(
 		(candidate) => candidate.name !== runtime.name,
 	);
+	const listed = reachable.has(runtime) ? [runtime, ...others] : others;
 
 	// An app's `extraPorts` too: what an emulator CLI left holds those.
 	const checked: [string, number][] = [
@@ -341,8 +367,9 @@ async function checkPortOwnership(
 		),
 	];
 	const snapshot = await createPortOwnerSnapshotAsync({
-		runtime,
-		fallbackRuntimes,
+		runtime: listed[0],
+		fallbackRuntimes: listed.slice(1),
+		skipContainers: listed.length === 0,
 		ports: checked.map(([, port]) => port),
 	});
 	const lookup = withBindProbe((port) => snapshot.owner(port));
@@ -438,8 +465,9 @@ async function checkOrphanedContainers(
 	report: DoctorReport,
 	env: DevEnv,
 	runtime: ContainerRuntimeAdapter,
+	reachable: Reachable,
 ): Promise<void> {
-	if (!isRuntimeUp(runtime)) return;
+	if (!reachable.has(runtime)) return;
 	try {
 		const result = await sweepOrphanedContainers({
 			runtimes: [runtime],
@@ -721,10 +749,10 @@ function reportDaemonRouteGap(
 async function checkSelectedRuntime(
 	report: DoctorReport,
 	runtime: ContainerRuntimeAdapter,
-	available: ContainerRuntimeAdapter[],
+	reachable: Reachable,
 	fix: boolean,
 ): Promise<void> {
-	if (available.some((item) => item.name === runtime.name)) return;
+	if (reachable.has(runtime)) return;
 	try {
 		// Without --fix only the diagnosis: not running, or running and hung.
 		await runtime.ensureRunning(
@@ -737,6 +765,7 @@ async function checkSelectedRuntime(
 				? `${runtime.displayName} was down and has been started`
 				: `${runtime.displayName} is reachable`,
 		);
+		reachable.add(runtime);
 	} catch (error) {
 		const message = getErrorMessage(error);
 		report.issue(
@@ -908,15 +937,18 @@ async function doctor(
 	}
 	if (profile !== undefined && env) report.note(`Profile ${profile}`);
 
-	const available = availableContainerRuntimes({
-		runtime: env?.containerRuntime,
-		binary: env?.containerRuntimeBinary,
-	});
+	// Asked once per run, and every check below reads this answer.
+	const reachable = new Reachable(
+		availableContainerRuntimes({
+			runtime: env?.containerRuntime,
+			binary: env?.containerRuntimeBinary,
+		}),
+	);
 	// With no services the runtime is nobody's concern here: `dev` starts
 	// without it, so neither its state nor starting it belongs in the report.
 	const containers = usesContainers(env);
 	if (containers) {
-		for (const runtime of available) {
+		for (const runtime of reachable.runtimes) {
 			report.note(`${runtime.displayName} is reachable`);
 		}
 	}
@@ -926,7 +958,7 @@ async function doctor(
 	const selected = env
 		? containerRuntimeForEnv(env)
 		: getContainerRuntimeAdapter("docker");
-	if (containers) await checkSelectedRuntime(report, selected, available, fix);
+	if (containers) await checkSelectedRuntime(report, selected, reachable, fix);
 
 	// Repairs run before the checks, so the report describes the machine as
 	// the fix left it: a check ahead of its own repair reported the same
@@ -945,20 +977,20 @@ async function doctor(
 		if (env.portOffsetProvenance === "unallocated") {
 			report.warn(unallocatedPortsMessage(env.root));
 		} else {
-			await checkPortOwnership(report, env, selected, fix);
+			await checkPortOwnership(report, env, selected, reachable, fix);
 		}
 		// Also without services: these cover the machine (another project's
 		// container on a port of ours, stacks no run owns), and say nothing
 		// when the runtime is down; only the runtime's own checks need services.
-		await checkOrphanedContainers(report, env, selected);
+		await checkOrphanedContainers(report, env, selected, reachable);
 		await checkNamedHosts(report, env, hostsFix);
 		await checkLinks(report, env);
-		const results = await checkSetupChecks(report, env);
+		const results = await checkSetupChecks(report, env, reachable);
 		if (profile === undefined) await checkOtherProfiles(report, env, results);
 	}
 
 	await checkRunRegistry(report, env?.root);
-	await checkPrunableVolumes(report, available);
+	await checkPrunableVolumes(report, reachable.runtimes);
 	checkMenuBarApp(report);
 	checkFileTable(report);
 	checkOffsetClaims(report);

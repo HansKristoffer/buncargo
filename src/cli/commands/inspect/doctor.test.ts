@@ -9,6 +9,10 @@ import {
 import { claimOffset } from "../../../core/offset-claims";
 import { CI_ENV_VARS } from "../../../core/runtime-flags";
 import { useTempHome } from "../../../core/test-env.testing";
+import {
+	type FakeDockerReply,
+	fakeDocker,
+} from "../../../docker/fake-docker.testing";
 import type { CheckResult } from "../../checks";
 import {
 	doctorReportLines,
@@ -272,4 +276,63 @@ describe("doctorReportLines", () => {
 		expect(lines.some((line) => line.includes("✓ warning"))).toBe(false);
 		expect(lines.at(-1)).toBe("No issues found.");
 	});
+});
+
+// Doctor asked the runtime the same question in several checks: the probe
+// again for the port owners (and with the configured binary dropped), a
+// listing of containers even with the daemon down, and the probe again
+// before the orphan sweep. It now probes once per run.
+describe("buncargo doctor's docker processes", () => {
+	async function doctorDockerCalls(version: FakeDockerReply) {
+		const docker = fakeDocker({ version });
+		try {
+			writeFileSync(
+				join(dir, "dev.config.ts"),
+				`export default {
+					projectPrefix: "doctorforks",
+					docker: { runtime: "docker", binary: ${JSON.stringify(docker.binary)} },
+					services: { postgres: { port: 15432, docker: { image: "postgres:16" } } },
+					apps: { web: { port: 15173, devCommand: "true" } },
+				};`,
+			);
+			await doctorRun({
+				BUNCARGO_HOSTS: "0",
+				BUNCARGO_PORT_OFFSET: "0",
+				// An unpinned `docker` is the fake too, so every fork is counted.
+				PATH: `${docker.root}:${process.env.PATH}`,
+			});
+			return docker.calls().map((args) => args.slice(0, 2).join(" "));
+		} finally {
+			docker.remove();
+		}
+	}
+
+	// Was 8: four `docker version`, three listings and the volume listing.
+	it("probes a running Docker once", async () => {
+		expect(await doctorDockerCalls({ stdout: "27.0.0\n" })).toEqual([
+			"version --format",
+			// The port owners, then the orphan sweep.
+			"ps --all",
+			"ps --all",
+			// The prunable volumes, and the containers that still use them.
+			"volume ls",
+			"ps --all",
+		]);
+	}, 30_000);
+
+	// Was 7: five `docker version` and a listing of the stopped daemon.
+	it("probes a stopped Docker once and lists nothing", async () => {
+		expect(
+			await doctorDockerCalls({
+				exitCode: 1,
+				stderr:
+					"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n",
+			}),
+		).toEqual([
+			"version --format",
+			// `ensureRunning`'s own diagnosis of why it is down.
+			"version --format",
+			"context show",
+		]);
+	}, 30_000);
 });
