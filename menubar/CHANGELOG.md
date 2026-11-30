@@ -1,5 +1,23 @@
 # Changelog
 
+## [15.4.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.3.0...bar-v15.4.0) (2026-11-30)
+
+
+### Features
+
+* **config:** add node project to run the checkout on the Node its nvmrc asks for ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **firebase:** add inspectFunctions to run every function in one shared worker with a debugger port of the checkout's own ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **firebase:** add reachable to open the emulators to other machines at BUNCARGO_URL_HOST ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **firebase:** reload rebuilt functions in checkouts under hidden folders and record each rebuild as a step buncargo wait can wait for ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **firebase:** stop the emulators in seconds by sending SIGTERM again once they start shutting down, after any export ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+
+
+### Bug Fixes
+
+* **cli:** keep apps bound to loopback on loopback URLs whatever BUNCARGO_URL_HOST says, so set host 0.0.0.0 on an app you open from another machine ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **cli:** print the startup breakdown from dev --detach --timing and sum repeated egress blocks into one line ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **doctor:** leave Docker out of doctor, setup and the printed status when the config has no services, and add doctor --profile ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+
 ## [15.3.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.2.0...bar-v15.3.0) (2026-11-30)
 
 

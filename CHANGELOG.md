@@ -1,5 +1,32 @@
 # Changelog
 
+## [17.5.0](https://github.com/HansKristoffer/buncargo/compare/v17.4.0...v17.5.0) (2026-11-30)
+
+
+### Features
+
+* **config:** add node project to run the checkout on the Node its nvmrc asks for ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **doctor:** warn when the Functions emulator piles up workers and point at inspectFunctions ([e7abf74](https://github.com/HansKristoffer/buncargo/commit/e7abf74c8035eccb7bdf2951764d05c169bbf788))
+* **firebase:** add inspectFunctions to run every function in one shared worker with a debugger port of the checkout's own ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **firebase:** add reachable to open the emulators to other machines at BUNCARGO_URL_HOST ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **firebase:** reload rebuilt functions in checkouts under hidden folders and record each rebuild as a step buncargo wait can wait for ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **firebase:** stop the emulators in seconds by sending SIGTERM again once they start shutting down, after any export ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **gc:** remove the temp folders an integration kept for a deleted checkout, such as the Firebase emulator folder ([e7abf74](https://github.com/HansKristoffer/buncargo/commit/e7abf74c8035eccb7bdf2951764d05c169bbf788))
+
+
+### Bug Fixes
+
+* **cli:** keep apps bound to loopback on loopback URLs whatever BUNCARGO_URL_HOST says, so set host 0.0.0.0 on an app you open from another machine ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **cli:** print the startup breakdown from dev --detach --timing and sum repeated egress blocks into one line ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+* **doctor:** check lts pins in nvmrc and match runs to the checkout through symlinks ([e7abf74](https://github.com/HansKristoffer/buncargo/commit/e7abf74c8035eccb7bdf2951764d05c169bbf788))
+* **doctor:** leave Docker out of doctor, setup and the printed status when the config has no services, and add doctor --profile ([57a35a0](https://github.com/HansKristoffer/buncargo/commit/57a35a033c6097b352edff3d089bcefafc2849d9))
+
+
+### Performance Improvements
+
+* **cli:** wake wait, restart --wait and dev --detach when runs.json changes instead of polling ([e7abf74](https://github.com/HansKristoffer/buncargo/commit/e7abf74c8035eccb7bdf2951764d05c169bbf788))
+* **doctor:** list each container runtime once and read the run registry once per run ([e7abf74](https://github.com/HansKristoffer/buncargo/commit/e7abf74c8035eccb7bdf2951764d05c169bbf788))
+
 ## [17.4.0](https://github.com/HansKristoffer/buncargo/compare/v17.3.0...v17.4.0) (2026-11-30)
 
 
