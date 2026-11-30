@@ -56,7 +56,11 @@ Bun.spawnSync = ((...args: Parameters<typeof Bun.spawnSync>) =>
 // own, never the real `/tmp`, where a deleted real checkout's would go; and
 // the Firebase integration makes its `bcfb-*` folder there too, which the
 // run removes. Straight in `/tmp`, 426 had piled up on one machine.
-const tempParents = mkdtempSync(join(tmpdir(), "buncargo-test-temp-parents-"));
+// Under `/tmp`, not macOS's long `/var/folders/…/T`: a Functions emulator
+// socket inside must stay under 104 bytes.
+const tempParents = mkdtempSync(
+	join(process.platform === "win32" ? tmpdir() : "/tmp", "bc-test-tmp-"),
+);
 process.env.BUNCARGO_TEMP_PARENTS = tempParents;
 afterAll(() => rmSync(tempParents, { recursive: true, force: true }));
 

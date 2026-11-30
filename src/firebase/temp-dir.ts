@@ -31,15 +31,14 @@ export function emulatorTmpDir(root: string): string {
 	const folder = emulatorTmpFolder(root);
 	// Where `gc` looks instead of the system's folders, when that is moved
 	// (the test preload): the integration's folders go there too.
-	const parent = tempParentsOverride()?.[0];
-	if (parent) return join(parent, folder);
-	const preferred = join(tmpdir(), folder);
+	const [parent, fallbackParent] = tempParentsOverride() ?? [tmpdir(), "/tmp"];
+	const preferred = join(parent ?? tmpdir(), folder);
 	const preferredBytes =
 		Buffer.byteLength(preferred) + FUNCTIONS_SOCKET_RESERVE;
 	if (preferredBytes <= MAX_UNIX_SOCKET_BYTES || process.platform === "win32") {
 		return preferred;
 	}
-	return join("/tmp", folder);
+	return join(fallbackParent ?? "/tmp", folder);
 }
 
 /** The name of the suite's temp dir (see {@link emulatorTmpDir}). */
