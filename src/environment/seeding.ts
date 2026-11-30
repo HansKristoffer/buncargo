@@ -230,6 +230,10 @@ export async function runSeedIfNeeded(
 		unsetEnv: ctx.config.unsetEnv,
 	});
 
+	// Stopped, not failed: its exit code is the kill's (a restart of an app it
+	// needs, or the run's end).
+	options.signal?.throwIfAborted();
+
 	if (result.exitCode !== 0) {
 		const failedLine = formatFail("Seeding failed");
 		if (options.onOutputLine) ctx.output.log(failedLine);

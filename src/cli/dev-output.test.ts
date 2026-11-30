@@ -85,6 +85,29 @@ it("answers a restart request with what the supervisor made of it", async () => 
 	});
 });
 
+// A restart that stops a running seed reruns it: known only once the
+// restart took the app down, so the answer asks after it.
+it("says the seed reruns when the restart stopped a running one", async () => {
+	const output = new RunOutput({ terminals: "pipe" });
+	output.state("admin", { state: "ready" });
+	let stoppedSeed = false;
+	output.controls = {
+		restart: async () => {
+			stoppedSeed = true;
+			return true;
+		},
+		stop: async () => false,
+	};
+	const run = {
+		leftOut: new Set<string>(),
+		reseed: () => (stoppedSeed ? "pnpm -s seed" : undefined),
+	};
+	expect(await restartReply(output, "admin", run, notQueued)).toEqual({
+		status: "began",
+		reseed: "pnpm -s seed",
+	});
+});
+
 it("answers a restart request for an app the run left out by starting it", async () => {
 	const output = new RunOutput({ terminals: "pipe" });
 	output.controls = {

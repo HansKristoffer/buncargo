@@ -54,6 +54,7 @@ import {
 	type PrepareOptions,
 	reseedingApps,
 	SeedFailedError,
+	type SeedRuns,
 	TERMINAL_OUTPUT,
 } from "../environment";
 import { assertSeedSucceeded } from "../environment/seed-startup";
@@ -1317,12 +1318,17 @@ async function runDevFlow<
 				env.apps,
 				new Set([...classifiedApps.startNames, ...classifiedApps.reusedNames]),
 			);
-	// A restart of one of these empties its data: the run seeds it again.
+	// A restart of one of these empties its data: the run seeds it again. So
+	// does one of an app the seed needs while the seed runs, which stops it.
 	const reseeding = reseedingApps(prepared.seed, env.apps);
-	const reseed =
-		pipeline.seed && reseeding.length > 0
-			? { apps: reseeding, command: pipeline.seed.command }
-			: undefined;
+	let seedRuns: Pick<SeedRuns, "rerunsAfterRestart"> | undefined;
+	const reseed = pipeline.seed
+		? {
+				command: pipeline.seed.command,
+				reruns: (app: string) =>
+					seedRuns?.rerunsAfterRestart(app) ?? reseeding.includes(app),
+			}
+		: undefined;
 	const view = await openDevOutput(env, classifiedApps.startApps, {
 		tui: tuiMode(args.values),
 		tasks: reactiveTaskNames,
@@ -1505,7 +1511,10 @@ async function runDevFlow<
 			extraArgs: [...args.passthrough],
 			output: view.output,
 			waitForExit: true,
-			reseedAfterRestart: reseed?.apps,
+			reseedAfterRestart: reseeding,
+			onSeedRuns: (runs) => {
+				seedRuns = runs;
+			},
 			onSignal: () => {
 				// Teardown releases again and reports a failure that stays.
 				void env

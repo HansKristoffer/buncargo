@@ -258,8 +258,10 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   the run's entry is still live (`awaitRestartReply`'s `runAlive`), and the command says what it
   waits for (the entry's `seed` while it runs). A queued request stays the run's once the command
   gives up or is interrupted: the app starts when the startup is done. `began` carries `reseed` (the seed
-  command) for an app `reseedingApps` names, since the run reruns the seed once it is ready
-  again. `--wait` then reads the app's row with `wait`'s `pollAppReadiness` (one reader, not a
+  command) when the run reruns the seed once the app is ready again (`restartReply` asks the
+  run's `SeedRuns.rerunsAfterRestart` after the restart replaced the process): an app
+  `reseedingApps` names, one whose restart stopped a running seed, or one the run's own seed,
+  not yet begun, waits on. `--wait` then reads the app's row with `wait`'s `pollAppReadiness` (one reader, not a
   second), woken by each rewrite of `runs.json` (`watchCheckoutRuns`, fallback
   `RestartTimeouts.fallbackMs`), through `rowAfterRequest`: only a pid newer than the one before the request, or a
   pid-less row once it was seen `starting`, because the `restarting` mark and the new pid are

@@ -125,7 +125,13 @@ const TOPICS: readonly Topic[] = [
   Restarting an \`ephemeralData\` app in \`seed.afterApps\` (Firebase emulators
   with \`persist: false\`) empties it, so the run reruns the seed once it is
   ready (\`restart\` says so); \`--wait\` waits for that seed too, and exits 6
-  when the seed failed. On the way \`--wait\` prints each step as it sees
+  when the seed failed. Restarting or stopping an app the seed needs
+  (\`seed.afterApps\` and what they start after) while a seed runs, the
+  run's own seed right after \`dev --detach\` included, never ends the run:
+  the run stops that seed, never counts it as failed, and runs it again,
+  forced, once those apps are ready (a stopped one once you \`restart\` it;
+  one that failed fails the seed); \`restart\` says so and \`--wait\` waits
+  for it. On the way \`--wait\` prints each step as it sees
   it, timed from the request: the new process, the steps its output showed
   (the app's \`milestones\`; for Firebase the emulators starting and
   "functions loaded: <count>"), the seed rerun starting; then ready and the
@@ -282,7 +288,8 @@ const TOPICS: readonly Topic[] = [
   (running for how long, or succeeded/failed and how long it took), and
   \`--json\` each run's \`seed\` (\`status\`: \`running\`, \`succeeded\`,
   \`failed\`, \`not-needed\`; \`command\`, \`startedAt\`, \`durationMs\`, and
-  \`rerunAfter\` for a rerun after a restart). Test against seeded data only
+  \`rerunAfter\` for a rerun after a restart, or after the apps that went
+  down under a seed and stopped it). Test against seeded data only
   once it is no longer \`running\`.
 - \`bunx buncargo env set KEY=VALUE\` overrides a variable for every run, exec,
   task, \`env\` and \`sql\` of this checkout (\`env unset KEY\` drops it). Use it

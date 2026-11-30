@@ -57,12 +57,26 @@ readiness. Concurrent output is prefixed by `exec`'s `outputPrefix` without an o
 time, each recorded on the run's entry (`RunEntry.seed`, through the claim's `recordSeed`), because
 with `beforeApps: false` every app read `ready` in `status` while the seed still filled them. In
 `buncargo dev` it also reruns the seed after a restart: `reseedingApps` (pure) is the
-`after-apps` seed's apps with `ephemeralData`, which the CLI computes once and hands to both
-`spawn()` (`reseedAfterRestart`) and its restart answers (`reseed`). An app's first readiness is
-the run's own seed's; readiness after it was ready once (`isReadyAgain`, from `onAppPhase`) queues
-a rerun, forced past `seed.check`, which reads services that kept their data. Restarts while a
-seed runs join one rerun after it, and a failed rerun is announced, never the run's end. A
-library `start()` passes no apps, so it never reruns the seed.
+`after-apps` seed's apps with `ephemeralData`, which the CLI hands to `spawn()`
+(`reseedAfterRestart`). An app's first readiness is the run's own seed's; readiness after it was
+ready once (`isReadyAgain`, from `onAppPhase`) queues a rerun, forced past `seed.check`, which reads
+services that kept their data. A failed rerun is announced, never the run's end. A library
+`start()` passes no apps, so it never reruns the seed for that.
+
+Every seed it runs, the run's own included, is interruptible (`runToEnd`): `dev --detach` returns
+before an `after-apps` seed, so a `restart` right after it lands on that seed. `seedPrerequisites`
+(pure) is `seed.afterApps` plus what they `startAfter`, transitively (`needs`). One of them leaving
+`ready` after it was ready once (a restart, a stop) aborts the running attempt, whose end is then
+never recorded nor counted as failed, and the same seed runs again, forced, once every needed app
+is `ready` (`down` empties): with the apps that went down as its `rerunAfter`. One that went
+down failed (`onAppPhase`'s `failed`) fails the seed instead, recorded as failed, rather than
+waiting for an app nobody may restart. Since the seed's
+own promise only settles at the end, the core's `afterAppsTask` (and a failed first seed ending
+the run) never sees an interrupted attempt. That seed covers a reseeding app's restart, so its
+readiness queues no second rerun; neither does a restart before the run's own seed began, which
+waits for the app if it is down. `rerunsAfterRestart` is what the CLI's restart answers (`reseed`)
+ask, through `spawn()`'s `onSeedRuns`, once the restart replaced the process. This runs in a
+library `start()` too: it is the same `spawn()`.
 
 ## One pipeline
 

@@ -34,7 +34,7 @@ import type {
 import { type LeasePolicy, libraryLeasePolicy } from "./app-leases";
 import type { StartSelection } from "./context";
 import type { DevRunClaimApi } from "./run-claim";
-import { createSeedRuns } from "./seed-runs";
+import { createSeedRuns, type SeedRuns, seedPrerequisites } from "./seed-runs";
 import { startServerSession } from "./server-session";
 import { assertAppWorkingDirectories } from "./servers";
 
@@ -123,9 +123,12 @@ type SpawnOptions = Omit<
 	onLateStart?: (start: LateStart) => void;
 	/**
 	 * Apps whose restart reruns the seed once they are ready again
-	 * (`reseedingApps`). `buncargo dev` only: a library `start()` passes none.
+	 * (`reseedingApps`). `buncargo dev` only: a library `start()` passes none,
+	 * though an app going down under its running seed reruns it there too.
 	 */
 	reseedAfterRestart?: readonly string[];
+	/** Asks whether a restart reruns the seed, for what `restart` answers. */
+	onSeedRuns?: (runs: Pick<SeedRuns, "rerunsAfterRestart">) => void;
 };
 
 /**
@@ -285,6 +288,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 						run: runSeedCommand,
 						record: (seed) => deps.claim.recordSeed(seed),
 						reseeding: new Set(options.reseedAfterRestart),
+						needs: new Set(seedPrerequisites(prepared.seed, prepared.apps)),
 						signal: anySignal(options.signal, session.signal),
 						announce: (text, level) => {
 							const raw = level ? formatWarn(text) : formatStep(text);
@@ -292,6 +296,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 							else if (verbose) console.log(raw);
 						},
 					});
+		if (seedRuns) options.onSeedRuns?.(seedRuns);
 		const runSeed = (signal: AbortSignal, force = false) =>
 			seedRuns ? seedRuns.run(signal, force) : runSeedCommand(signal, force);
 		const afterAppsSeed =
@@ -480,7 +485,12 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					deferPublicUrlApps: options.deferPublicUrlApps ?? false,
 					onAppPhase: (name, life, previous) => {
 						if (life.pid !== undefined) deps.ownedServerPids[name] = life.pid;
-						seedRuns?.onAppPhase(name, life.phase, previous.phase);
+						seedRuns?.onAppPhase(
+							name,
+							life.phase,
+							previous.phase,
+							life.phase === "down" && life.end?.verdict === "failed",
+						);
 						deps.claim.appEvents.onAppPhase?.(name, life, previous);
 						return options.onAppPhase?.(name, life, previous);
 					},
