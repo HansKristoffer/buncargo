@@ -60,7 +60,10 @@ interface FirebaseCheckout {
  */
 export class FirebaseCheckouts {
 	readonly #byRoot = new Map<string, FirebaseCheckout>();
-	/** The root `config()` last ran for: what a hook without a root means. */
+	/**
+	 * The root `config()` last ran for: what a caller handed no root means
+	 * (`secretScopes`, a setup check). Never a fallback for a given root.
+	 */
 	lastRoot: string | undefined;
 
 	/** The checkout's state, made on first use. */
@@ -86,10 +89,12 @@ export class FirebaseCheckouts {
 		return this.#byRoot.get(root);
 	}
 
-	/** The checkout's config, else that of the root `config()` last ran for. */
+	/**
+	 * What `config()` settled for this checkout; never another's, whose
+	 * temp dir or project would be the wrong one.
+	 */
 	configOf(root: string): FirebaseCheckoutConfig | undefined {
-		const last = this.lastRoot ? this.#byRoot.get(this.lastRoot) : undefined;
-		return this.#byRoot.get(root)?.config ?? last?.config;
+		return this.#byRoot.get(root)?.config;
 	}
 
 	/** Every checkout with state. */

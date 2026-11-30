@@ -1,9 +1,11 @@
 import {
+	type Dirent,
 	lstatSync,
 	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
+	type Stats,
 } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -18,34 +20,28 @@ import {
 } from "node:path";
 import { isRecord, isString, safeJsonParse } from "hanzio";
 import type { CheckoutPresence } from "./checkout-presence";
-import { withFileLock } from "./file-lock";
-import {
-	arrayOf,
-	type Guarded,
-	isFiniteNumber,
-	object,
-	optional,
-	recordOf,
-	refine,
-} from "./json-shape";
-import { readJsonDocumentSync, writeJsonDocument } from "./registry-file";
-import { getStateDir, stateFilePath } from "./state-paths";
+import { arrayOf, type Guarded, object, optional } from "./json-shape";
+import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
+import { tempParentsOverride } from "./runtime-flags";
+import { getStateDir } from "./state-paths";
 
 /**
  * Temp folders that belong to one checkout, outside it (an integration's
- * sockets, shims and links under `/tmp`), kept in `~/.buncargo/temp-dirs.json`
- * so `buncargo gc` can remove them once their checkout is deleted.
+ * sockets, shims and links under `/tmp`), which `buncargo gc` removes once
+ * their checkout is deleted.
  *
- * Such a folder is named by a hash, so nothing on disk says whose it is, and
- * `gc` runs with no config to ask an integration. The integration records the
- * folder when it makes it; core knows nothing about what is inside beyond the
- * generic signs of use below.
+ * Such a folder is named by a hash, and `gc` runs with no config to ask an
+ * integration, so the folder says whose it is: the integration writes an
+ * owner marker into it when it makes it, and `gc` finds folders by their
+ * marker, one level inside the system's temp folders. Removing the folder
+ * forgets it. Core knows nothing about what is inside beyond the generic
+ * signs of use below.
  */
 
-const TEMP_DIRS_VERSION = 1;
-const TEMP_DIRS_FILE = "temp-dirs.json";
+/** The owner marker's file name, inside the folder it describes. */
+const OWNER_MARKER = ".buncargo-owner.json";
 
-const isTempDirRecord = object({
+const isOwnerMarker = object({
 	/** The integration that made it (`firebase`). */
 	owner: isString,
 	/** Checkouts using it: more than one only when two hashes collide. */
@@ -56,110 +52,145 @@ const isTempDirRecord = object({
 	 */
 	pidFiles: optional(arrayOf(isString)),
 });
-type TempDirRecord = Guarded<typeof isTempDirRecord>;
+type OwnerMarker = Guarded<typeof isOwnerMarker>;
 
-const isTempDirsFile = object({
-	version: refine(isFiniteNumber, (version) => version === TEMP_DIRS_VERSION),
-	dirs: recordOf(isTempDirRecord),
-});
-
-export interface CheckoutTempDir extends TempDirRecord {
+export interface CheckoutTempDir extends OwnerMarker {
 	path: string;
 }
 
-function tempDirsPath(): string {
-	return stateFilePath(TEMP_DIRS_FILE);
-}
+/** Larger than any marker: a bigger file is not one. */
+const MAX_MARKER_BYTES = 64 * 1024;
 
-function readRecords(): Record<string, TempDirRecord> {
-	return (
-		readJsonDocumentSync(tempDirsPath(), (value) =>
-			isTempDirsFile(value) ? value : undefined,
-		)?.dirs ?? {}
+/**
+ * The folder's marker, when it is a small regular file this user owns:
+ * never through a link, and never a FIFO or device that would hang or
+ * flood the read (anyone can write into `/tmp`).
+ */
+function readMarker(dir: string): OwnerMarker | undefined {
+	const path = join(dir, OWNER_MARKER);
+	const isMarkerFile = (stats: Stats) =>
+		stats.isFile() && stats.size <= MAX_MARKER_BYTES;
+	if (!isOwnedBy(path, isMarkerFile)) return undefined;
+	return readJsonDocumentSync(path, (value) =>
+		isOwnerMarker(value) ? value : undefined,
 	);
 }
 
-/** Every registered folder; an unreadable file reads as none. */
-export function readCheckoutTempDirs(): CheckoutTempDir[] {
-	return Object.entries(readRecords()).map(([path, record]) => ({
-		path,
-		...record,
-	}));
-}
-
-/**
- * Record `path` as `root`'s temp folder. Reads first and writes only when
- * something is new, so a start that already registered it costs one small
- * read. Never throws: a run that cannot record its folder still works.
- */
-export async function registerCheckoutTempDir(input: {
-	path: string;
-	root: string;
-	owner: string;
-	pidFiles?: readonly string[];
-}): Promise<void> {
-	const path = resolve(input.path);
-	const isCurrent = (record: TempDirRecord | undefined): boolean =>
-		record !== undefined &&
-		record.owner === input.owner &&
-		record.roots.includes(input.root) &&
-		sameList(record.pidFiles ?? [], input.pidFiles ?? []);
+/** Whether `path` itself (not what a link names) passes `kind` and is this user's. */
+function isOwnedBy(path: string, kind: (stats: Stats) => boolean): boolean {
+	let stats: Stats;
 	try {
-		if (isCurrent(readRecords()[path])) return;
-		const file = tempDirsPath();
-		await withFileLock(file, async () => {
-			const dirs = readRecords();
-			const record = dirs[path];
-			if (isCurrent(record)) return;
-			const roots = record?.roots.includes(input.root)
-				? record.roots
-				: [...(record?.roots ?? []), input.root];
-			dirs[path] = {
-				owner: input.owner,
-				roots,
-				...(input.pidFiles?.length ? { pidFiles: [...input.pidFiles] } : {}),
-			};
-			await writeJsonDocument(file, { version: TEMP_DIRS_VERSION, dirs });
-		});
+		stats = lstatSync(path);
 	} catch {
-		// Best effort, like every other status write of a run.
+		return false;
 	}
-}
-
-/** Forget `paths` (removed, or gone with their checkouts). */
-async function forgetCheckoutTempDirs(paths: readonly string[]): Promise<void> {
-	if (paths.length === 0) return;
-	const file = tempDirsPath();
-	await withFileLock(file, async () => {
-		const dirs = readRecords();
-		for (const path of paths) delete dirs[path];
-		await writeJsonDocument(file, { version: TEMP_DIRS_VERSION, dirs });
-	});
+	const uid = process.getuid?.();
+	return kind(stats) && (uid === undefined || stats.uid === uid);
 }
 
 function sameList(a: readonly string[], b: readonly string[]): boolean {
 	return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
-export type TempDirVerdict =
-	| { kind: "remove"; root: string; reason: string }
-	| { kind: "keep"; reason: string }
-	| { kind: "forget"; reason: string };
+/**
+ * Mark `path` as `root`'s, for `gc`. Reads first and writes only when the
+ * marker is missing or does not list `root` and `pidFiles`, so a start that
+ * marked it already costs one small read. No lock: two checkouts whose
+ * hashes collide, starting in the same instant, may leave one root out,
+ * and then only a listening socket keeps the folder from `gc` (accepted:
+ * it costs a folder the next start remakes). Never throws: a run that
+ * cannot mark its folder still works.
+ */
+export function markCheckoutTempDir(input: {
+	path: string;
+	root: string;
+	owner: string;
+	pidFiles: readonly string[];
+}): void {
+	try {
+		const marker = readMarker(input.path);
+		const current =
+			marker?.owner === input.owner &&
+			marker.roots.includes(input.root) &&
+			sameList(marker.pidFiles ?? [], input.pidFiles);
+		if (current) return;
+		const roots =
+			marker?.owner === input.owner
+				? [...marker.roots, input.root]
+				: [input.root];
+		writeJsonDocumentSync(join(input.path, OWNER_MARKER), {
+			owner: input.owner,
+			roots,
+			...(input.pidFiles.length > 0 ? { pidFiles: [...input.pidFiles] } : {}),
+		});
+	} catch {
+		// Best effort, like every other status write of a run.
+	}
+}
 
 /**
- * What `gc` does with one folder, pure. It goes only when every checkout
- * that registered it is confirmed deleted (`unknown` counts as present, as
- * everywhere else), no live run is rooted there, and nothing in it is in
- * use. One already gone is only forgotten.
+ * Where an integration's temp folders live: `tmpdir()`, else `/tmp`
+ * (`/private/tmp` on macOS), or what `BUNCARGO_TEMP_PARENTS` names.
+ */
+export function systemTempParents(): string[] {
+	return tempParentsOverride() ?? [tmpdir(), "/tmp", "/private/tmp"];
+}
+
+/**
+ * Every marked folder directly inside `parents`, each parent read once
+ * however many spellings name it (macOS `/tmp` is `/private/tmp`). A folder
+ * that is a link or another user's, or whose marker is missing, unreadable
+ * or not a small regular file of this user's, is not one.
+ */
+export function findCheckoutTempDirs(
+	parents: readonly string[],
+): CheckoutTempDir[] {
+	const seen = new Set<string>();
+	const dirs: CheckoutTempDir[] = [];
+	for (const parent of parents) {
+		const real = withRealPath(parent).at(-1) ?? parent;
+		if (seen.has(real)) continue;
+		seen.add(real);
+
+		let entries: Dirent[];
+		try {
+			entries = readdirSync(parent, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const entry of entries) {
+			if (!entry.isDirectory()) continue;
+			const path = join(resolve(parent), entry.name);
+			// Another user's folder is never a candidate, whatever it says.
+			if (!isOwnedBy(path, (stats) => stats.isDirectory())) continue;
+			const marker = readMarker(path);
+			if (marker) dirs.push({ path, ...marker });
+		}
+	}
+	return dirs;
+}
+
+export type TempDirVerdict =
+	| { kind: "remove"; root: string; reason: string }
+	| { kind: "keep"; reason: string };
+
+/**
+ * What `gc` does with one folder, pure. It goes only when it names at least
+ * one checkout and every one is confirmed deleted (`unknown` counts as
+ * present, as everywhere else), no live run is rooted there, and nothing in
+ * it is in use.
  */
 export function decideTempDir(input: {
 	dir: CheckoutTempDir;
-	exists: boolean;
 	checkoutPresence: (root: string) => CheckoutPresence;
 	liveRoot: (root: string) => boolean;
 	inUse: string | undefined;
 }): TempDirVerdict {
 	const { dir } = input;
+	const [first] = dir.roots;
+	if (first === undefined) {
+		return { kind: "keep", reason: "its marker names no checkout" };
+	}
 	const kept = dir.roots.find(
 		(root) => input.checkoutPresence(root) !== "deleted",
 	);
@@ -168,25 +199,21 @@ export function decideTempDir(input: {
 	if (live !== undefined) {
 		return { kind: "keep", reason: `a run of ${live} is live` };
 	}
-	if (!input.exists) return { kind: "forget", reason: "already gone" };
 	if (input.inUse !== undefined) return { kind: "keep", reason: input.inUse };
-	return {
-		kind: "remove",
-		root: dir.roots[0] ?? "",
-		reason: "checkout deleted",
-	};
+	return { kind: "remove", root: first, reason: "checkout deleted" };
 }
 
 export interface TempDirUseProbes {
 	isAlive: (pid: number) => boolean;
-	/** Whether a Unix socket accepts a connection. */
-	listening?: (socketPath: string) => Promise<boolean>;
+	/** Whether a Unix socket accepts a connection ({@link socketListening}). */
+	listening: (socketPath: string) => Promise<boolean>;
 }
 
 /**
- * Why the folder is in use, or `undefined`: a registered pid file naming a
- * live pid, or a top-level Unix socket that accepts a connection (a listener
- * the suite still holds; a dead suite's sockets refuse).
+ * Why the folder is in use, or `undefined`: a pid file its marker names
+ * holding a live pid, or a top-level Unix socket that accepts a connection
+ * (a listener the suite still holds; a dead suite's sockets refuse). Its
+ * sockets are asked all at once.
  */
 export async function tempDirInUse(
 	dir: CheckoutTempDir,
@@ -198,25 +225,30 @@ export async function tempDirInUse(
 	} catch {
 		return undefined;
 	}
+
 	const pidPatterns = (dir.pidFiles ?? []).map((glob) => new Bun.Glob(glob));
-	const listening = probes.listening ?? socketListening;
 	for (const name of names) {
-		const path = join(dir.path, name);
-		if (pidPatterns.some((pattern) => pattern.match(name))) {
-			const pid = pidIn(path);
-			if (pid !== undefined && probes.isAlive(pid)) {
-				return `${name} names live pid ${pid}`;
-			}
+		if (!pidPatterns.some((pattern) => pattern.match(name))) continue;
+		const pid = pidIn(join(dir.path, name));
+		if (pid !== undefined && probes.isAlive(pid)) {
+			return `${name} names live pid ${pid}`;
 		}
-		let isSocket = false;
-		try {
-			isSocket = lstatSync(path).isSocket();
-		} catch {
-			continue;
-		}
-		if (isSocket && (await listening(path))) return `${name} is listening`;
 	}
-	return undefined;
+
+	const sockets = names.filter((name) => isSocket(join(dir.path, name)));
+	const listening = await Promise.all(
+		sockets.map((name) => probes.listening(join(dir.path, name))),
+	);
+	const busy = sockets.find((_, index) => listening[index]);
+	return busy === undefined ? undefined : `${busy} is listening`;
+}
+
+function isSocket(path: string): boolean {
+	try {
+		return lstatSync(path).isSocket();
+	} catch {
+		return false;
+	}
 }
 
 function pidIn(path: string): number | undefined {
@@ -233,7 +265,8 @@ function pidIn(path: string): number | undefined {
 		: undefined;
 }
 
-function socketListening(path: string): Promise<boolean> {
+/** Whether the Unix socket at `path` accepts a connection. */
+export function socketListening(path: string): Promise<boolean> {
 	return new Promise((done) => {
 		const socket = createConnection({ path });
 		const finish = (listening: boolean) => {
@@ -250,17 +283,17 @@ function socketListening(path: string): Promise<boolean> {
 }
 
 /**
- * Remove a registered folder without following links: a link (the folder
+ * Remove a marked folder without following links: a link (the folder
  * itself, or anything inside, such as a `project` link to the checkout) is
  * unlinked, never entered. Refuses anything that cannot be a temp folder: a
- * short path, one outside the system's temp folders, one holding a checkout
- * it served, the home or state directory, or something not a directory or
+ * short path, one not directly in `tempParents`, one holding a checkout it
+ * served, the home or state directory, or something not a directory or
  * link this user owns.
  */
 export function removeCheckoutTempDir(
 	path: string,
-	roots: readonly string[] = [],
-	tempParents: readonly string[] = systemTempParents(),
+	roots: readonly string[],
+	tempParents: readonly string[],
 ): void {
 	const refuse = (why: string): never => {
 		throw new Error(`refusing to remove ${path}: ${why}`);
@@ -269,8 +302,8 @@ export function removeCheckoutTempDir(
 		refuse("not a temp folder path");
 	}
 	const resolved = resolve(path);
-	// An allow-list, not only the deny-list below: a corrupt or hand-edited
-	// record must never name a folder outside the temp folders.
+	// An allow-list, not only the deny-list below: a hand-written marker
+	// must never take a folder outside the temp folders.
 	const parent = dirname(resolved);
 	const allowed = new Set(tempParents.flatMap(withRealPath));
 	if (!withRealPath(parent).some((candidate) => allowed.has(candidate))) {
@@ -286,7 +319,7 @@ export function removeCheckoutTempDir(
 	for (const protectedPath of [...roots, homedir(), getStateDir()]) {
 		if (holds(protectedPath)) refuse(`it holds ${protectedPath}`);
 	}
-	let stats: ReturnType<typeof lstatSync>;
+	let stats: Stats;
 	try {
 		stats = lstatSync(resolved);
 	} catch {
@@ -298,11 +331,6 @@ export function removeCheckoutTempDir(
 	const uid = process.getuid?.();
 	if (uid !== undefined && stats.uid !== uid) refuse("owned by another user");
 	rmSync(resolved, { recursive: true, force: true });
-}
-
-/** Where an integration's temp folders live: `tmpdir()`, else `/tmp`. */
-function systemTempParents(): string[] {
-	return [tmpdir(), "/tmp", "/private/tmp"];
 }
 
 /** A path and what it resolves to (macOS `/tmp` is `/private/tmp`). */
@@ -325,41 +353,39 @@ export interface TempDirItem {
 }
 
 /**
- * Decide every registered folder and, unless `dryRun`, remove what goes and
- * forget it (and folders already gone with their checkouts). Each folder is
- * decided right before it is removed, from a fresh look at its checkouts.
+ * Find every marked folder in `tempParents`, decide it, and unless `dryRun`
+ * remove what goes. Each folder is decided right before it is removed, from
+ * a fresh look at its checkouts. `liveRoot` is called once, and only when a
+ * folder's checkouts are all deleted, so a machine with none reads no runs.
  */
 export async function cleanCheckoutTempDirs(input: {
 	dryRun: boolean;
+	tempParents: readonly string[];
 	checkoutPresence: (root: string) => CheckoutPresence;
-	liveRoot: (root: string) => boolean;
+	liveRoot: () => Promise<(root: string) => boolean>;
 	probes: TempDirUseProbes;
-	/** Where a removable folder may sit. Default: the system's temp folders. */
-	tempParents?: readonly string[];
 }): Promise<TempDirItem[]> {
 	const items: TempDirItem[] = [];
-	const forget: string[] = [];
-	for (const dir of readCheckoutTempDirs()) {
-		const facts = {
-			dir,
-			exists: pathExists(dir.path),
-			checkoutPresence: input.checkoutPresence,
-			liveRoot: input.liveRoot,
-		};
-		let verdict = decideTempDir({ ...facts, inUse: undefined });
-		// Probed only when nothing else keeps it: a live checkout's sockets
-		// are never connected to.
-		if (verdict.kind === "remove") {
-			verdict = decideTempDir({
-				...facts,
-				inUse: await tempDirInUse(dir, input.probes),
-			});
-		}
-		if (verdict.kind === "forget") {
-			forget.push(dir.path);
-			continue;
-		}
+	let live: Promise<(root: string) => boolean> | undefined;
+	for (const dir of findCheckoutTempDirs(input.tempParents)) {
+		const facts = { dir, checkoutPresence: input.checkoutPresence };
+		// Cheapest first: runs are read only once a folder's checkouts are
+		// gone, and a live checkout's sockets are never connected to.
+		const allDeleted =
+			dir.roots.length > 0 &&
+			dir.roots.every((root) => input.checkoutPresence(root) === "deleted");
+		if (!allDeleted) continue;
+		live ??= input.liveRoot();
+		const liveRoot = await live;
+		const byRuns = decideTempDir({ ...facts, liveRoot, inUse: undefined });
+		if (byRuns.kind !== "remove") continue;
+		const verdict = decideTempDir({
+			...facts,
+			liveRoot,
+			inUse: await tempDirInUse(dir, input.probes),
+		});
 		if (verdict.kind !== "remove") continue;
+
 		const item: TempDirItem = {
 			path: dir.path,
 			owner: dir.owner,
@@ -372,22 +398,9 @@ export async function cleanCheckoutTempDirs(input: {
 		try {
 			removeCheckoutTempDir(dir.path, dir.roots, input.tempParents);
 			item.removed = true;
-			forget.push(dir.path);
 		} catch (error) {
 			item.error = error instanceof Error ? error.message : String(error);
 		}
 	}
-	if (!input.dryRun) {
-		await forgetCheckoutTempDirs(forget).catch(() => {});
-	}
 	return items;
-}
-
-function pathExists(path: string): boolean {
-	try {
-		lstatSync(path);
-		return true;
-	} catch {
-		return false;
-	}
 }

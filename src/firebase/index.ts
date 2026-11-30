@@ -81,8 +81,8 @@ import {
 import { ensurePubsubTopics } from "./pubsub";
 import {
 	emulatorTmpDir,
+	markFirebaseTempDir,
 	projectLinkDirs,
-	registerFirebaseTempDir,
 	removeStaleHubLocators,
 } from "./temp-dir";
 import {
@@ -390,9 +390,8 @@ export function firebase(
 		return readFirebaseProject(workdirOf(root), configFile);
 	};
 
-	const shouldIsolateCredentials = (root?: string) => {
-		const stateRoot = root ?? checkouts.lastRoot;
-		const state = stateRoot ? checkouts.configOf(stateRoot) : undefined;
+	const shouldIsolateCredentials = (root: string) => {
+		const state = checkouts.configOf(root);
 		const activeProjectId =
 			state?.resolvedProjectId ??
 			options.projectId ??
@@ -443,28 +442,41 @@ export function firebase(
 	};
 
 	/**
+	 * Make (or keep) the link standing in for a checkout under a hidden
+	 * folder, and mark its folder for `gc`, once per run (`beforeServers`).
+	 * One that cannot be made warns once and leaves `linkProblem` set.
+	 */
+	const ensureCheckoutLink = async (root: string) => {
+		const plan = checkouts.configOf(root)?.watchPlan;
+		if (plan?.kind !== "link") return;
+		const checkout = checkouts.of(root);
+		try {
+			ensureProjectLink(plan.link, plan.projectDir);
+			checkout.linkProblem = undefined;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			const reason = `the link to the project at ${plan.link} could not be made (${message})`;
+			checkout.linkProblem = reason;
+			console.warn(formatWarn(reloadWarning(reason, reloadFallback)));
+			return;
+		}
+		await markFirebaseTempDir(dirname(plan.link), root);
+	};
+
+	/**
 	 * `--config` for a checkout under a hidden folder: the config through the
-	 * link, made (or kept) here on every spawn; else the config itself, with
-	 * a warning. `undefined` when no link is planned.
+	 * link `beforeServers` made, else the config itself when it could not.
+	 * `undefined` when no link is planned. Reads nothing from disk: `appEnv`
+	 * also serves `buncargo env` and `secrets`.
 	 */
 	const linkedConfigPath = (root: string): string | undefined => {
 		const plan = checkouts.configOf(root)?.watchPlan;
 		if (plan?.kind !== "link") return undefined;
-		const checkout = checkouts.of(root);
-		try {
-			ensureProjectLink(plan.link, plan.projectDir);
-			void registerFirebaseTempDir(dirname(plan.link), root);
-			checkout.linkProblem = undefined;
-			return join(plan.link, FIREBASE_GENERATED_CONFIG_FILE);
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			if (checkout.linkProblem === undefined) {
-				const reason = `the link to the project at ${plan.link} could not be made (${message})`;
-				checkout.linkProblem = reason;
-				console.warn(formatWarn(reloadWarning(reason, reloadFallback)));
-			}
-			return join(plan.projectDir, FIREBASE_GENERATED_CONFIG_FILE);
-		}
+		const dir =
+			checkouts.get(root)?.linkProblem === undefined
+				? plan.link
+				: plan.projectDir;
+		return join(dir, FIREBASE_GENERATED_CONFIG_FILE);
 	};
 
 	/** Say once, as the suite is first ready, that rebuilds will not reload. */
@@ -677,7 +689,7 @@ export function firebase(
 				shellQuote(firebaseCli.resolve([workdirOf(root), root])),
 				"emulators:start",
 				"--config",
-				// Under a hidden folder, through the link `appEnv` makes.
+				// Under a hidden folder, through the link `beforeServers` makes.
 				watchPlan?.kind === "link"
 					? `"$${FIREBASE_CONFIG_PATH_ENV}"`
 					: shellQuote(generatedConfigInWorkdir),
@@ -843,7 +855,10 @@ export function firebase(
 
 			// A heap the user's JVM options set already wins.
 			const heap = setsJavaHeap(process.env) ? undefined : resolvedJavaHeap;
-			// Built on every spawn: the place a respawn finds the proxy moved.
+			// Built on every spawn: the place a respawn finds the proxy moved,
+			// as no hook runs then. The one write left here: a shim is
+			// rewritten only when its content changed, so `buncargo env`
+			// after a run writes nothing.
 			// The app's own `PATH` beneath the shims: under `node: "project"`
 			// the `node` shim wraps the chosen Node, and the CLI and its
 			// function workers (`process.execPath`) run on it.
@@ -955,12 +970,12 @@ export function firebase(
 				}
 				const dir = tmpDirOf(ctx.root);
 				mkdirSync(dir, { recursive: true });
-				// Not awaited: nothing after it reads the record, and every start pays.
-				void registerFirebaseTempDir(dir, ctx.root);
+				await markFirebaseTempDir(dir, ctx.root);
 				if (shouldIsolateCredentials(ctx.root)) {
 					mkdirSync(emulatorCloudSdkDir(dir), { recursive: true });
 				}
 				removeStaleHubLocators(dir);
+				await ensureCheckoutLink(ctx.root);
 
 				if (!functionsSelected(ctx.root)) return;
 

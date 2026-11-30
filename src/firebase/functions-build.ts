@@ -8,7 +8,6 @@
 import { relative } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { toError } from "hanzio";
-import { watchApp } from "../core/process/app-watch";
 import { formatWarn } from "../core/style";
 import type {
 	AppConfig,
@@ -250,17 +249,30 @@ export function watchFunctions(
 		}
 	};
 
-	watchApp({
-		name: app.name,
-		dir: input.watchDir,
-		config: {
-			paths: watch.paths,
-			ignore,
-			...(watch.debounceMs !== undefined
-				? { debounceMs: watch.debounceMs }
-				: {}),
-		},
-		signal,
-		onChange: (reason) => void rebuild(reason),
-	});
+	// Loaded here: the watcher stays off the imports of every config load.
+	void import("../core/process/app-watch")
+		.then(({ watchApp }) => {
+			if (signal.aborted) return;
+			watchApp({
+				name: app.name,
+				dir: input.watchDir,
+				config: {
+					paths: watch.paths,
+					ignore,
+					...(watch.debounceMs !== undefined
+						? { debounceMs: watch.debounceMs }
+						: {}),
+				},
+				signal,
+				onChange: (reason) => void rebuild(reason),
+			});
+		})
+		.catch((error: unknown) => {
+			const why = toError(error).message;
+			console.warn(
+				formatWarn(
+					`Functions will not rebuild on change: the watcher did not load (${why}).`,
+				),
+			);
+		});
 }

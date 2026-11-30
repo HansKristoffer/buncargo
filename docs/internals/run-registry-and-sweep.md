@@ -387,24 +387,38 @@ the containers from there; nothing here removes a container or a volume.
 An integration may keep a folder per checkout outside it: Firebase's suite temp dir
 `bcfb-<hash>` (hub locator, worker sockets, shims, `gcloud` config, the `project` link) under the
 system's temp dir, or `/tmp`. Its name is only a hash of the root, and `gc` loads no config to ask
-the integration, so the integration records the folder when it makes it
-(`registerCheckoutTempDir`, from Firebase's `beforeServers` and wherever it makes the link) in
-`~/.buncargo/temp-dirs.json`: path, owner, the roots using it (two only if hashes collide) and
-optional pid-file patterns (`hub-*.json`). A start that already recorded it pays one small read.
+the integration, so the folder says whose it is: the integration writes an owner marker,
+`.buncargo-owner.json` with `{ owner, roots, pidFiles? }`, into it when it makes it
+(`markCheckoutTempDir`, from Firebase's `beforeServers`, for its temp dir and the `/tmp` folder
+holding the link). It writes only when the marker is missing or does not list the root, so a start
+that marked it already pays one small read. `roots` holds two only if hashes collide. There is no
+central registry and no lock: removing the folder is forgetting it, and two colliding checkouts
+starting in the same instant may leave one root out (then only a listening socket keeps the
+folder; accepted, as the next start remakes it). A folder made outside `beforeServers` carries
+no marker: `buncargo env --app=firebase` with `javaHeap` or the egress guard on, in a checkout
+never started, writes the shims into a `bcfb-<hash>` that `gc` never sees (accepted: a few small
+files).
 
-`gc` (`finishGc`, on every path, so a machine with no runtime up still sheds them) decides each
-folder with `decideTempDir`: it goes only when every recorded root is confirmed deleted
-(`unknown` keeps it), no live run of those roots is on record, and only then `tempDirInUse`
-finds no live pid in a recorded pid file and no top-level Unix socket that accepts a connection
-(so a live checkout's sockets are never connected to)
-(firebase-tools 13 and 14 write no pid in the hub locator, so the worker sockets are the signal
-there). Folders are disposable like containers: no confirmation, `--dry-run` lists them. The
-removal is `rm -r` on the folder, which unlinks links rather than following them (the `project`
-link points at the checkout), and refuses a path too short to be a temp folder, one holding a
-root it served, the home or state directory, or anything not a directory or link this user owns. A folder already
-gone is forgotten. Folders made before the record existed are unknown to it and stay. The sweep
-does not remove them: nothing in them is worth a watchdog pass, and `gc` is the command people
-run on servers.
+`gc` (`finishGc`, on every path, so a machine with no runtime up still sheds them) scans one level
+of `tmpdir()`, `/tmp` and `/private/tmp`, each read once however many spellings name it
+(`findCheckoutTempDirs`; `BUNCARGO_TEMP_PARENTS` replaces the list, which the test preload points
+at an empty folder), for directories this user owns holding a marker that is a small regular file
+of this user's: anyone can write into `/tmp`, so a link, another user's folder, or a FIFO or
+device posing as a marker is never read. An unreadable `runs.json` leaves every folder and fails
+the run (exit 1, a `failed` entry). `decideTempDir` keeps a
+folder whose marker names no checkout, and removes one only when every root is confirmed deleted
+(`unknown` keeps it), no live run of those roots is on record, and only then `tempDirInUse` finds
+no live pid in a pid file the marker names and no top-level Unix socket that accepts a connection,
+all sockets asked at once (so a live checkout's sockets are never connected to; firebase-tools 13
+and 14 write no pid in the hub locator, so the worker sockets are the signal there). Runs and
+their liveness are read once, and only when some folder's checkouts are all deleted; a `gc` path
+that read them already hands them over. Folders are disposable like containers: no confirmation,
+`--dry-run` lists them. The removal is `rm -r` on the folder, which unlinks links rather than
+following them (the `project` link points at the checkout), and refuses a path too short to be a
+temp folder, one not directly in a scanned temp folder, one holding a root it served, the home or
+state directory, or anything not a directory or link this user owns. Folders made before markers
+existed carry none and stay. The sweep does not remove them: nothing in them is worth a watchdog
+pass, and `gc` is the command people run on servers.
 
 ## Volumes
 
