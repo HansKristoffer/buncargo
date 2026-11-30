@@ -51,6 +51,8 @@ describe("process table", () => {
 				command: "/Applications/My App.app/Contents/MacOS/My App --flag",
 			},
 		]);
+		const long = `/Users/someone/${"deep/".repeat(40)}node_modules/firebase-tools/lib/emulator/functionsEmulatorRuntime`;
+		expect(parseProcessTable(`7 1 5 ${long}\n`)[0]?.command).toBe(long);
 		const suite = parseProcessTable(listing(2));
 		expect(
 			descendantRows(suite, 100)

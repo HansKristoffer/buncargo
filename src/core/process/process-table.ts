@@ -1,3 +1,5 @@
+import { connectProcessEnv } from "../child-env";
+
 /**
  * Every process with its parent, resident memory and command line, from one
  * `ps` call, for a reader that wants to know what a process tree is made of
@@ -14,7 +16,7 @@ export interface ProcessRow {
 	command: string;
 }
 
-/** `ps -eo pid=,ppid=,rss=,args=` output, the same columns on Linux and macOS. */
+/** `ps -ww -eo pid=,ppid=,rss=,args=` output, the same columns on Linux and macOS. */
 export function parseProcessTable(output: string): ProcessRow[] {
 	const rows: ProcessRow[] = [];
 	for (const line of output.split(/\r?\n/)) {
@@ -35,10 +37,13 @@ export function parseProcessTable(output: string): ProcessRow[] {
 export async function readProcessTable(): Promise<ProcessRow[] | undefined> {
 	if (process.platform === "win32") return undefined;
 	try {
-		const child = Bun.spawn(["ps", "-eo", "pid=,ppid=,rss=,args="], {
+		// `-ww`: Linux `ps` cuts lines to `$COLUMNS` otherwise, and a worker's
+		// command line is far longer than a terminal.
+		const { COLUMNS: _columns, ...env } = connectProcessEnv();
+		const child = Bun.spawn(["ps", "-ww", "-eo", "pid=,ppid=,rss=,args="], {
 			stdout: "pipe",
 			stderr: "ignore",
-			env: { ...process.env, LC_ALL: "C" },
+			env: { ...env, LC_ALL: "C" },
 		});
 		const [output, exitCode] = await Promise.all([
 			new Response(child.stdout).text(),

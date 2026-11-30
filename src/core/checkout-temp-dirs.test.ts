@@ -9,7 +9,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutPresence } from "./checkout-presence";
 import {
@@ -177,6 +177,22 @@ describe("removeCheckoutTempDir", () => {
 		expect(readFileSync(join(checkout, "keep.txt"), "utf8")).toBe("data");
 	});
 
+	it("refuses a folder holding a checkout it served, the home directory, or a file", () => {
+		const base = scratch();
+		const checkout = join(base, "checkouts", "app-checkout");
+		mkdirSync(checkout, { recursive: true });
+		expect(() =>
+			removeCheckoutTempDir(join(base, "checkouts"), [checkout]),
+		).toThrow(/holds/);
+		expect(() => removeCheckoutTempDir(checkout, [checkout])).toThrow(/holds/);
+		expect(() => removeCheckoutTempDir(homedir())).toThrow(/holds|refusing/);
+		writeFileSync(join(base, "bcfb-file0000"), "");
+		expect(() => removeCheckoutTempDir(join(base, "bcfb-file0000"))).toThrow(
+			/not a directory/,
+		);
+		expect(existsSync(checkout)).toBe(true);
+	});
+
 	it("refuses a path that cannot be a temp folder", () => {
 		expect(() => removeCheckoutTempDir("/")).toThrow(/refusing/);
 		expect(() => removeCheckoutTempDir("/tmp")).toThrow(/refusing/);
@@ -220,10 +236,23 @@ describe("registry and cleanCheckoutTempDirs", () => {
 			readCheckoutTempDirs().find((d) => d.path === goneDir)?.roots,
 		).toEqual([gone]);
 
+		// A live checkout's worker socket: never connected to.
+		const server = createServer();
+		servers.push(server);
+		await new Promise<void>((done) =>
+			server.listen(join(liveDir, "fire_emu_1.sock"), done),
+		);
+		const probed: string[] = [];
 		const options = {
 			checkoutPresence,
 			liveRoot: () => false,
-			probes: { isAlive: () => false },
+			probes: {
+				isAlive: () => false,
+				listening: async (path: string) => {
+					probed.push(path);
+					return true;
+				},
+			},
 		};
 		const preview = await cleanCheckoutTempDirs({ ...options, dryRun: true });
 		expect(preview).toEqual([
@@ -245,6 +274,7 @@ describe("registry and cleanCheckoutTempDirs", () => {
 		expect(existsSync(goneDir)).toBe(false);
 		expect(existsSync(liveDir)).toBe(true);
 		expect(readCheckoutTempDirs().map((d) => d.path)).toEqual([liveDir]);
+		expect(probed).toEqual([]);
 	});
 
 	it("keeps a deleted checkout's folder while its run is live", async () => {

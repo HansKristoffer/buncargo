@@ -385,12 +385,14 @@ optional pid-file patterns (`hub-*.json`). A start that already recorded it pays
 
 `gc` (`finishGc`, on every path, so a machine with no runtime up still sheds them) decides each
 folder with `decideTempDir`: it goes only when every recorded root is confirmed deleted
-(`unknown` keeps it), no live run of those roots is on record, and `tempDirInUse` finds no live
-pid in a recorded pid file and no top-level Unix socket that accepts a connection
+(`unknown` keeps it), no live run of those roots is on record, and only then `tempDirInUse`
+finds no live pid in a recorded pid file and no top-level Unix socket that accepts a connection
+(so a live checkout's sockets are never connected to)
 (firebase-tools 13 and 14 write no pid in the hub locator, so the worker sockets are the signal
 there). Folders are disposable like containers: no confirmation, `--dry-run` lists them. The
 removal is `rm -r` on the folder, which unlinks links rather than following them (the `project`
-link points at the checkout), and refuses a path too short to be a temp folder. A folder already
+link points at the checkout), and refuses a path too short to be a temp folder, one holding a
+root it served, the home or state directory, or anything not a directory or link this user owns. A folder already
 gone is forgotten. Folders made before the record existed are unknown to it and stay. The sweep
 does not remove them: nothing in them is worth a watchdog pass, and `gc` is the command people
 run on servers.

@@ -543,14 +543,12 @@ async function finishGc(
 			});
 		}
 	}
-	if (
-		noRuntime !== undefined &&
-		!request.json &&
-		document.tempDirs.length === 0 &&
-		document.failed.length === 0
-	) {
-		log.info(`${noRuntime} Nothing to clean.`);
-		return 0;
+	if (noRuntime !== undefined && !request.json) {
+		if (document.tempDirs.length === 0 && document.failed.length === 0) {
+			log.info(`${noRuntime} Nothing to clean.`);
+			return 0;
+		}
+		log.info(`${noRuntime} Containers and volumes were not looked at.`);
 	}
 	reportGc(document, request.json);
 	return document.failed.length > 0 ? 1 : 0;

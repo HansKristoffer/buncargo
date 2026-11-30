@@ -2,7 +2,7 @@ import {
 	descendantRows,
 	type ProcessRow,
 	readProcessTable,
-} from "../core/process/process-table";
+} from "../core/process";
 import type { CheckOutcome, SetupCheck } from "../types";
 
 /**

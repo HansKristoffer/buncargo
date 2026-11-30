@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isRecord, isString, safeJsonParse } from "hanzio";
 import type { CheckoutPresence } from "./checkout-presence";
 import { withFileLock } from "./file-lock";
@@ -14,7 +15,7 @@ import {
 	refine,
 } from "./json-shape";
 import { readJsonDocumentSync, writeJsonDocument } from "./registry-file";
-import { stateFilePath } from "./state-paths";
+import { getStateDir, stateFilePath } from "./state-paths";
 
 /**
  * Temp folders that belong to one checkout, outside it (an integration's
@@ -36,7 +37,7 @@ const isTempDirRecord = object({
 	/** Checkouts using it: more than one only when two hashes collide. */
 	roots: arrayOf(isString),
 	/**
-	 * Top-level file names (`*` wildcards) holding JSON with a `pid`: a live
+	 * Top-level file names (globs) holding JSON with a `pid`: a live
 	 * pid in one means the folder is in use.
 	 */
 	pidFiles: optional(arrayOf(isString)),
@@ -162,14 +163,6 @@ export function decideTempDir(input: {
 	};
 }
 
-function wildcard(pattern: string): RegExp {
-	const escaped = pattern
-		.split("*")
-		.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-		.join(".*");
-	return new RegExp(`^${escaped}$`);
-}
-
 export interface TempDirUseProbes {
 	isAlive: (pid: number) => boolean;
 	/** Whether a Unix socket accepts a connection. */
@@ -191,11 +184,11 @@ export async function tempDirInUse(
 	} catch {
 		return undefined;
 	}
-	const pidPatterns = (dir.pidFiles ?? []).map(wildcard);
+	const pidPatterns = (dir.pidFiles ?? []).map((glob) => new Bun.Glob(glob));
 	const listening = probes.listening ?? socketListening;
 	for (const name of names) {
 		const path = join(dir.path, name);
-		if (pidPatterns.some((pattern) => pattern.test(name))) {
+		if (pidPatterns.some((pattern) => pattern.match(name))) {
 			const pid = pidIn(path);
 			if (pid !== undefined && probes.isAlive(pid)) {
 				return `${name} names live pid ${pid}`;
@@ -245,17 +238,43 @@ function socketListening(path: string): Promise<boolean> {
 /**
  * Remove a registered folder without following links: a link (the folder
  * itself, or anything inside, such as a `project` link to the checkout) is
- * unlinked, never entered. Refuses a path too short to be a temp folder.
+ * unlinked, never entered. Refuses anything that cannot be a temp folder: a
+ * short path, one holding a checkout it served, the home or state directory,
+ * or something not a directory or link this user owns.
  */
-export function removeCheckoutTempDir(path: string): void {
-	if (
-		!isAbsolute(path) ||
-		basename(path).length < 4 ||
-		path.split("/").length < 3
-	) {
-		throw new Error(`refusing to remove ${path}: not a temp folder path`);
+export function removeCheckoutTempDir(
+	path: string,
+	roots: readonly string[] = [],
+): void {
+	const refuse = (why: string): never => {
+		throw new Error(`refusing to remove ${path}: ${why}`);
+	};
+	if (!isAbsolute(path) || basename(path).length < 4) {
+		refuse("not a temp folder path");
 	}
-	rmSync(path, { recursive: true, force: true });
+	const resolved = resolve(path);
+	if (resolved.split(sep).filter(Boolean).length < 2) {
+		refuse("not a temp folder path");
+	}
+	const holds = (other: string) => {
+		const inner = relative(resolved, resolve(other));
+		return inner === "" || (!inner.startsWith("..") && !isAbsolute(inner));
+	};
+	for (const protectedPath of [...roots, homedir(), getStateDir()]) {
+		if (holds(protectedPath)) refuse(`it holds ${protectedPath}`);
+	}
+	let stats: ReturnType<typeof lstatSync>;
+	try {
+		stats = lstatSync(resolved);
+	} catch {
+		return;
+	}
+	if (!stats.isDirectory() && !stats.isSymbolicLink()) {
+		refuse("not a directory");
+	}
+	const uid = process.getuid?.();
+	if (uid !== undefined && stats.uid !== uid) refuse("owned by another user");
+	rmSync(resolved, { recursive: true, force: true });
 }
 
 export interface TempDirItem {
@@ -281,13 +300,21 @@ export async function cleanCheckoutTempDirs(input: {
 	const items: TempDirItem[] = [];
 	const forget: string[] = [];
 	for (const dir of readCheckoutTempDirs()) {
-		const verdict = decideTempDir({
+		const facts = {
 			dir,
 			exists: pathExists(dir.path),
 			checkoutPresence: input.checkoutPresence,
 			liveRoot: input.liveRoot,
-			inUse: await tempDirInUse(dir, input.probes),
-		});
+		};
+		let verdict = decideTempDir({ ...facts, inUse: undefined });
+		// Probed only when nothing else keeps it: a live checkout's sockets
+		// are never connected to.
+		if (verdict.kind === "remove") {
+			verdict = decideTempDir({
+				...facts,
+				inUse: await tempDirInUse(dir, input.probes),
+			});
+		}
 		if (verdict.kind === "forget") {
 			forget.push(dir.path);
 			continue;
@@ -303,7 +330,7 @@ export async function cleanCheckoutTempDirs(input: {
 		items.push(item);
 		if (input.dryRun) continue;
 		try {
-			removeCheckoutTempDir(dir.path);
+			removeCheckoutTempDir(dir.path, dir.roots);
 			item.removed = true;
 			forget.push(dir.path);
 		} catch (error) {
