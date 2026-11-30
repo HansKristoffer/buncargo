@@ -22,8 +22,10 @@ import {
 	getRunsPath,
 	isRunEntry,
 	LIVE,
+	MAX_APP_MILESTONES,
 	REGISTRY_VERSION,
 	type RunAppEntry,
+	type RunAppMilestone,
 	type RunAppStatus,
 	type RunDetailEntry,
 	type RunEntry,
@@ -46,8 +48,10 @@ export {
 	CHECKOUT_HOLD,
 	getRunsPath,
 	LIVE,
+	MAX_APP_MILESTONES,
 	REGISTRY_VERSION,
 	type RunAppEntry,
+	type RunAppMilestone,
 	type RunAppStatus,
 	type RunDetailEntry,
 	type RunEntry,
@@ -442,6 +446,9 @@ function describedApp(
 		...(previous.pid === undefined
 			? {}
 			: { pid: previous.pid, processIdentity: previous.processIdentity }),
+		...(previous.milestones === undefined
+			? {}
+			: { milestones: previous.milestones }),
 		attached: app.attached ?? previous.attached,
 		status: previous.status,
 	};
@@ -783,6 +790,12 @@ export interface RunPatch {
 	services?: Array<Partial<RunServiceEntry> & { name: string }>;
 	hosts?: { active: boolean; tld: string } | null;
 	primaryApp?: string;
+	/**
+	 * Steps apps' processes reached (`AppConfig.milestones`), appended to
+	 * each app's row while it still shows that `pid`: a step a replaced
+	 * process printed late is never the new one's.
+	 */
+	milestones?: Array<RunAppMilestone & { app: string; pid: number }>;
 	/** Merged into the existing captures. */
 	captures?: Record<string, string>;
 	/** Replaces the non-secret exported env published to linked checkouts. */
@@ -810,7 +823,9 @@ export function nextAppRow(
 	const newProcess = update.pid !== undefined && update.pid !== row.pid;
 	if (newProcess) {
 		const fresh = ended ? "starting" : row.status;
-		return { ...row, ...update, status: update.status ?? fresh };
+		// The steps were the last process's.
+		const { milestones: _last, ...kept } = row;
+		return { ...kept, ...update, status: update.status ?? fresh };
 	}
 	return { ...row, ...update, status: nextAppStatus(row.status, update) };
 }
@@ -832,7 +847,7 @@ function nextAppStatus(
 
 function mergeApps(
 	current: RunAppEntry[],
-	patch: Pick<RunPatch, "apps" | "restarting">,
+	patch: Pick<RunPatch, "apps" | "restarting" | "milestones">,
 ): RunAppEntry[] {
 	const restarting = new Set(patch.restarting);
 	return current.map((row) => {
@@ -842,10 +857,27 @@ function mergeApps(
 				: row;
 		// An update for an app not in the run is dropped rather than inserted:
 		// a half-populated entry would show in the UI as a real app.
-		return (patch.apps ?? [])
+		const updated = (patch.apps ?? [])
 			.filter((update) => update.name === row.name)
 			.reduce(nextAppRow, restarted);
+		return withMilestones(updated, patch.milestones);
 	});
+}
+
+/** `row` with the milestones its current process reached appended, capped. */
+function withMilestones(
+	row: RunAppEntry,
+	milestones: RunPatch["milestones"],
+): RunAppEntry {
+	const reached = (milestones ?? []).filter(
+		(milestone) => milestone.app === row.name && milestone.pid === row.pid,
+	);
+	if (reached.length === 0) return row;
+	const appended = [
+		...(row.milestones ?? []),
+		...reached.map(({ text, at }) => ({ text, at })),
+	];
+	return { ...row, milestones: appended.slice(-MAX_APP_MILESTONES) };
 }
 
 /**

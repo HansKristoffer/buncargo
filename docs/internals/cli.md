@@ -217,6 +217,12 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   task, which has no readiness, so `--wait` returns at once. With `reseed` it then waits for an
   entry `seed` that started after the request, ended, and follows this app's restart
   (`seedRerunVerdict`: `rerunAfter` names it, or it is the run's own seed). `--timeout` is `wait`'s (`validateTimeoutSeconds`, `waitDeadline`).
+  On every poll `RestartSteps` turns what it reads into steps, each once: the new pid, the row's
+  `milestones` (timed by their `at`, the run's clock when it saw the line, and keyed by it, since
+  the row keeps only the last 20), `ready`, and the seed rerun's start and end (by its
+  `startedAt` and `durationMs`). All go into `wait.steps`; the ones the verdict lines do not
+  already say print as they are seen, to stdout, or to stderr with `--json` so stdout stays one
+  document.
   Each app's answer becomes one `RestartResultJson` (`restartApp`, with `queued`, `reseed` and
   `wait`), printed as lines or, with `--json`, collected into one `RestartJson`; `restartExit`
   maps it to the exit code (4 to 6 only for `--wait`).

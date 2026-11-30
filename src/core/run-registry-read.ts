@@ -50,6 +50,12 @@ function endpointComplete(row: {
 	);
 }
 
+/** One step of an app's start (`AppConfig.milestones`), as the run saw it. */
+const isRunAppMilestone = object({ text: isString, at: isString });
+
+/** How many milestones an app row keeps. */
+export const MAX_APP_MILESTONES = 20;
+
 const isRunApp = refine(
 	object({
 		/** Transport used when sharing this endpoint through frp. */
@@ -85,6 +91,11 @@ const isRunApp = refine(
 		exclusive: optional(isString),
 		/** `AppConfig.stopGraceMs`: how long `stop` waits for it after SIGTERM. */
 		stopGraceMs: optional(refine(isFiniteNumber, (ms) => ms > 0)),
+		/**
+		 * The steps of this process's start its `milestones` recognized, oldest
+		 * first, the last {@link MAX_APP_MILESTONES}. A new process starts over.
+		 */
+		milestones: optional(arrayOf(isRunAppMilestone)),
 		/** `reused`: served by a process this run did not spawn, so it cannot stop it either. */
 		status: isOneOf(["starting", "ready", "reused", "failed", "stopped"]),
 	}),
@@ -283,6 +294,7 @@ export const isRunEntry = object({
 export type RunEntry = Guarded<typeof isRunEntry>;
 export type RunAppEntry = Guarded<typeof isRunApp>;
 export type RunAppStatus = RunAppEntry["status"];
+export type RunAppMilestone = Guarded<typeof isRunAppMilestone>;
 export type RunServiceEntry = Guarded<typeof isRunService>;
 export type RunServiceStatus = RunServiceEntry["status"];
 export type RunServiceProblem = Guarded<typeof isRunServiceProblem>;

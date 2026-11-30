@@ -600,6 +600,24 @@ generatedFiles: [{
 
 `captures` read an app's stdout and stderr, with colour codes and box-drawing characters stripped and only complete lines matched. In the TUI every app runs under its own pseudo-terminal; a hyperlink is read as its target and a cursor jump as a line break, so URLs inside a full-screen app's links are captured too. A stream-mode attached app runs under `script` so it keeps its TTY while its output is read. A `publicUrl` capture becomes `publicUrls.<app>` and `<APP>_PUBLIC_URL`, exactly like a tunnel URL, normalized to its origin. A `value` capture becomes `captured.<name>` in hooks, `envVars`, generated files and `buncargo env --get captured.<name>`. An `event` capture only fires `onCapture`, which every kind also fires. A capture's `label` shows the value in `buncargo env`, `buncargo url` / `open`, the run registry and BuncargoBar, and its `env` sets that env var for every process, beneath the config's own `env`. So `stripe listen` needs no integration to put its webhook secret in `STRIPE_WEBHOOK_SECRET`. Mark a credential like that one `secret: true`: it stays in this run's environment, hooks and generated files, and never reaches the run registry, so BuncargoBar, a `label` and `buncargo env` in another terminal never show it. A value is reported when it appears and whenever it changes. When one changes, generated files re-render, and apps whose `restartOn` names it restart with fresh env.
 
+#### Milestones
+
+`milestones` name the steps of an app's start worth reporting, picked out of
+its output like `captures` (complete lines, colour codes and box-drawing
+stripped): each a `pattern` and the `text` to report, fixed or built from the
+match. Every match of every process counts, so a step the app prints again (a
+reload) is reported again. The run records them on the app's row in the run
+registry, under the process that printed them, the last 20 per process, and
+`buncargo restart <app> --wait` prints them as they come.
+
+```ts
+web: {
+	port: 3000,
+	devCommand: "next dev",
+	milestones: [{ pattern: /Compiled .* in (\S+)/, text: (m) => `compiled in ${m[1]}` }],
+},
+```
+
 A URL wider than the app's terminal is wrapped by the app itself (Ink, which Shopify CLI draws with, inserts hard newlines at the pane's width), so the scanner joins a row back onto a line that ends in a URL when the row continues it: a single token of URL characters, padding and frame aside, or the first token when the URL above cannot be complete without it. A URL counts as complete when its host is `localhost`, an IP, or a dotted name with a plausible TLD that does not stop part-way through a known tunnel domain (`https://a-b.trycloudflare` does). A `publicUrl` capture only ever takes a complete URL; a URL ending the newest line that cannot be complete waits for the next row; and a later, longer match replaces one that looked complete too early.
 
 `generatedFiles` render before servers start (render a placeholder for what is not known yet) and again when a capture, a tunnel URL or a port changes. They are written atomically, and not at all when the content is unchanged, so watchers stay quiet. `buncargo generate` renders them once without starting anything; it uses a live run's captures, or what the environment hands it in CI (`BASE_URL=https://… bunx buncargo generate`). `setup` and `doctor` warn about a `gitignore: true` file that git does not ignore.
@@ -1450,14 +1468,27 @@ reactive task has no readiness, so `--wait` returns once it is triggered.
 Restarting an `ephemeralData` app in `seed.afterApps` reruns the seed (see
 [`seed.afterApps`](#selection-aware-preparation)); `restart` names the seed
 command, and `--wait` waits for that seed too.
+On the way, `--wait` prints each step as it sees it, timed from the request:
+the new process and its pid, each step its output showed (the app's
+[`milestones`](#milestones); `firebase()` reports the emulators starting and
+`functions loaded: <count>`), and the seed rerun starting. The verdicts that
+follow carry their times too (`firebase is ready (+48.2s).`). It reads them
+from the run registry, so they are as current as its poll, twice a second;
+a milestone keeps the time the run saw its line. Restarting `firebase` does
+not rerun `functionsBuild`: that runs once as the run starts, and the watch
+keeps the bundle current while the run lives, so what a restart waits for is
+the emulators booting, the Functions emulator loading the bundle and the seed.
 `--json` prints one `RestartJson` document instead of lines: `exitCode`, and per
 app asked, up to the first that did not restart, its `outcome` (`restarted`,
 `started`, `failed`, `not-found` or `refused`), `message`, `hints`, for
 `started` the `apps` it starts, `queued: true` when it waited for the run's
 startup, `reseed` (the seed command) when the seed reruns, and with `--wait`
 a `wait` object: `app` (`ready`, `failed`, `stopped`, `run-ended` or
-`timed-out`) and, when the seed reruns, `seed` (`succeeded`, `failed`,
-`run-ended` or `timed-out`).
+`timed-out`), when the seed reruns `seed` (`succeeded`, `failed`,
+`run-ended` or `timed-out`), and `steps`, what it saw in order: each a `step`
+(`spawned`, `milestone`, `ready`, `seed-started` or `seed-ended`), its `text`
+and `elapsedMs` from the request. With `--json` the step lines go to stderr as
+they happen, so stdout stays the one document.
 Exit codes are `0` the app's process was replaced or the left-out app's start
 began (with `--wait`: it is ready, and a seed rerun after it succeeded), `1`
 the replacement failed (the error says why), the run did not answer in time or
@@ -1944,6 +1975,7 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `startAfter` | `string[]` | `[]` | Spawn once these apps are healthy; also selects them |
 | `prebuild` | `string` | `undefined` | Command run to completion before `devCommand` |
 | `captures` | `Record<string, { pattern, as, label?, env?, secret? }>` | `{}` | Values picked from output: `publicUrl`, `value` or `event`, optionally shown under `label` and set as `env`. `secret` keeps one out of the run registry |
+| `milestones` | `{ pattern, text }[]` | `[]` | Steps of its start picked from output, recorded in the run registry and printed by `restart --wait`. See [milestones](#milestones) |
 | `restartOn` | `string[]` | `[]` | `captured.<name>`, `publicUrls.<app>`, or `links.<alias>` changes that restart this app |
 | `exclusive` | `string` | `undefined` | Machine-wide lease key; see [leases](#exclusive-leases) |
 | `expose` | `boolean` | `false` | Eligible for `--expose` |

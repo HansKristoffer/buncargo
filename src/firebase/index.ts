@@ -30,6 +30,7 @@ import { lookupOnPath } from "../core/tool-binary";
 import { workspaceId } from "../core/workspace-identity";
 import type {
 	AppConfig,
+	AppMilestone,
 	BuncargoIntegration,
 	EnvValues,
 	ExecOptions,
@@ -276,6 +277,34 @@ export interface FirebaseIntegrationOptions {
 	 */
 	functionsBuild?: FirebaseFunctionsBuildOptions;
 }
+
+/**
+ * The steps of an emulator start `restart firebase --wait` reports, from
+ * firebase-tools' own lines (13.x: `emulator/controller.js`,
+ * `emulator/functionsEmulator.js`). The function count is the length of the
+ * "Loaded functions definitions" list, printed again after each reload.
+ */
+const FIREBASE_MILESTONES: readonly AppMilestone[] = [
+	{
+		pattern: /emulators: Starting emulators: (.+)$/,
+		text: (match) => `starting emulators: ${match[1]?.trim()}`,
+	},
+	{
+		pattern: /functions: Loaded functions definitions from source: ?(.*)$/,
+		text: (match) => {
+			const names = (match[1] ?? "")
+				.replace(/\.\s*$/, "")
+				.split(",")
+				.map((name) => name.trim())
+				.filter(Boolean);
+			return `functions loaded: ${names.length}`;
+		},
+	},
+	{
+		pattern: /functions: Failed to load function definition from source/,
+		text: "functions failed to load (see buncargo logs firebase)",
+	},
+];
 
 /**
  * Longest Unix domain socket the Functions emulator creates inside `TMPDIR`,
@@ -759,6 +788,7 @@ export function firebase(
 				// Its JVMs run detached; one the CLI leaves keeps its port.
 				stopDescendants: true,
 				ephemeralData: options.persist === false,
+				milestones: FIREBASE_MILESTONES,
 				captures: {
 					firebaseOom: {
 						pattern: /java\.lang\.OutOfMemoryError[^\r\n]*/,

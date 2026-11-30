@@ -123,7 +123,12 @@ const TOPICS: readonly Topic[] = [
   Restarting an \`ephemeralData\` app in \`seed.afterApps\` (Firebase emulators
   with \`persist: false\`) empties it, so the run reruns the seed once it is
   ready (\`restart\` says so); \`--wait\` waits for that seed too, and exits 6
-  when the seed failed.
+  when the seed failed. On the way \`--wait\` prints each step as it sees
+  it, timed from the request: the new process, the steps its output showed
+  (the app's \`milestones\`; for Firebase the emulators starting and
+  "functions loaded: <count>"), the seed rerun starting; then ready and the
+  seed's end with their times. A restart does not rerun Firebase's
+  \`functionsBuild\`: the watch keeps the bundle current while the run lives.
 - An app the running \`dev\` left out (not in its \`--apps\` or profile) is
   started in that run by \`bunx buncargo restart <app>\` (\`r\` on it in the
   TUI), with the \`requiredApps\` it has not started; then
@@ -144,7 +149,10 @@ const TOPICS: readonly Topic[] = [
   and \`hints\`, for \`started\` the \`apps\` it starts, \`queued: true\` when it
   waited for the run's startup, \`reseed\` (the seed command) when the seed
   reruns, and with \`--wait\` a \`wait\` object: \`app\` (\`ready\`, \`failed\`,
-  \`stopped\`, \`run-ended\`, \`timed-out\`) and \`seed\` for the rerun.
+  \`stopped\`, \`run-ended\`, \`timed-out\`), \`seed\` for the rerun, and
+  \`steps\` (\`step\`: \`spawned\`, \`milestone\`, \`ready\`, \`seed-started\`,
+  \`seed-ended\`; \`text\`; \`elapsedMs\` from the request). With \`--json\`
+  the steps print to stderr as they happen; stdout stays the one document.
 - Stopping can take as long as an app's \`stopGraceMs\`: up to a minute for
   an app that saves data as it exits, such as the Firebase emulators. Let it
   finish; killing it loses that data.

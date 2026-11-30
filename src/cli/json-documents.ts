@@ -149,11 +149,27 @@ export interface RestartResultJson {
 	 * With `--wait`: how the wait ended. `app`: `ready`, `failed` or
 	 * `stopped` (instead of ready), `run-ended`, or `timed-out`. `seed`,
 	 * when the seed reruns (`reseed`) and the app came up: how that ended.
+	 * `steps`: what it saw on the way, in order (printed to stderr as they
+	 * happen); absent when it read nothing of the new process.
 	 */
 	wait?: {
 		app: "ready" | "failed" | "stopped" | "run-ended" | "timed-out";
 		seed?: "succeeded" | "failed" | "run-ended" | "timed-out";
+		steps?: RestartStepJson[];
 	};
+}
+
+/** One step `restart --wait` saw the restarted app take. */
+export interface RestartStepJson {
+	/**
+	 * `spawned`: its new process (`text` names the pid). `milestone`: a step
+	 * its output showed (`AppConfig.milestones`, e.g. Firebase's "functions
+	 * loaded: 122"). `ready`. `seed-started` and `seed-ended`: the seed rerun.
+	 */
+	step: "spawned" | "milestone" | "ready" | "seed-started" | "seed-ended";
+	text: string;
+	/** Milliseconds from the request. */
+	elapsedMs: number;
 }
 
 /** `buncargo links --json`: cross-repo links and their live status. */

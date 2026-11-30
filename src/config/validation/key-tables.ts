@@ -80,6 +80,7 @@ export const APP_KEYS = {
 	requiredApps: "shape",
 	startAfter: "shape",
 	captures: "shape",
+	milestones: "shape",
 	restartOn: "shape",
 	readyWhen: "shape",
 	watch: "shape",

@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
+import {
+	afterEach,
+	beforeEach,
+	expect,
+	it,
+	setSystemTime,
+	spyOn,
+} from "bun:test";
 import {
 	existsSync,
 	mkdtempSync,
@@ -26,6 +33,7 @@ import {
 	withdrawRestartRequest,
 } from "../restart-requests";
 import {
+	formatElapsed,
 	RESTART_EXIT,
 	restartApps,
 	restartExit,
@@ -291,10 +299,14 @@ it("withdraws only its own request", () => {
 async function restartJson(
 	names: string[],
 	wait: number | undefined,
+	stderr: string[] = [],
 ): Promise<RestartJson> {
 	const printed: string[] = [];
 	const spy = spyOn(console, "log").mockImplementation((line) => {
 		printed.push(String(line));
+	});
+	const errors = spyOn(console, "error").mockImplementation((line) => {
+		stderr.push(String(line));
 	});
 	try {
 		await restartApps(
@@ -303,6 +315,7 @@ async function restartJson(
 		);
 	} finally {
 		spy.mockRestore();
+		errors.mockRestore();
 	}
 	return JSON.parse(printed[0] ?? "");
 }
@@ -347,12 +360,12 @@ it("--wait returns once the new process is ready, and exits 4 when it failed", a
 	await withRun(replaceApi("ready"), async () => {
 		const document = await restartJson(["api"], 0);
 		expect(document.exitCode).toBe(RESTART_EXIT.ok);
-		expect(document.results[0]?.wait).toEqual({ app: "ready" });
+		expect(document.results[0]?.wait).toMatchObject({ app: "ready" });
 	});
 	await withRun(replaceApi("failed"), async () => {
 		const document = await restartJson(["api"], 0);
 		expect(document.exitCode).toBe(RESTART_EXIT.notReady);
-		expect(document.results[0]?.wait).toEqual({ app: "failed" });
+		expect(document.results[0]?.wait).toMatchObject({ app: "failed" });
 	});
 });
 
@@ -401,7 +414,10 @@ it("--wait follows the seed the run reruns after the restart", async () => {
 	await withRun(rerun("failed"), async () => {
 		const document = await restartJson(["api"], 0);
 		expect(document.exitCode).toBe(RESTART_EXIT.seedFailed);
-		expect(document.results[0]?.wait).toEqual({ app: "ready", seed: "failed" });
+		expect(document.results[0]?.wait).toMatchObject({
+			app: "ready",
+			seed: "failed",
+		});
 	});
 });
 
@@ -558,4 +574,109 @@ it("--wait returns at once for a reactive task, which has no row to read", async
 			expect(document.results[0]?.wait).toBeUndefined();
 		},
 	);
+});
+
+// `restart firebase --wait` took 1 min 42 s and printed nothing between
+// "Restarted" and "ready": each step now shows as the run records it.
+it("--wait reports each step of the restart as it sees it, timed from the request", async () => {
+	// Each request at its own frozen time: one's seed rerun is not the next's.
+	let requested = Date.UTC(2026, 10, 30, 12, 0, 0);
+	const at = (ms: number) => new Date(requested + ms).toISOString();
+	setSystemTime(new Date(requested));
+	// The run's patches, in its order: the new process, a step it printed,
+	// ready, then the seed rerun.
+	const replaceWithSteps = async (): Promise<RestartReply> => {
+		nextPid += 1;
+		const pid = nextPid;
+		setImmediate(async () => {
+			await patchRun("restart-session", { restarting: ["api"] });
+			await patchRun("restart-session", { apps: [{ name: "api", pid }] });
+			await patchRun("restart-session", {
+				milestones: [
+					{ app: "api", pid, text: "functions loaded: 122", at: at(2_500) },
+				],
+			});
+			await patchRun("restart-session", {
+				apps: [{ name: "api", status: "ready" }],
+			});
+			await patchRun("restart-session", {
+				seed: { ...seedState("running", ["api"]), startedAt: at(9_000) },
+			});
+			await patchRun("restart-session", {
+				seed: {
+					...seedState("succeeded", ["api"]),
+					startedAt: at(9_000),
+					durationMs: 4_000,
+				},
+			});
+		});
+		return { status: "began", reseed: "pnpm -s seed" };
+	};
+
+	try {
+		await withRun(replaceWithSteps, async () => {
+			const errors: string[] = [];
+			const document = await restartJson(["api"], 0, errors);
+			expect(document.exitCode).toBe(RESTART_EXIT.ok);
+			const steps = document.results[0]?.wait?.steps ?? [];
+			expect(steps.map(({ step }) => step)).toEqual([
+				"spawned",
+				"milestone",
+				"ready",
+				"seed-started",
+				"seed-ended",
+			]);
+			expect(steps[0]?.text).toBe(`api started (pid ${nextPid})`);
+			expect(steps.slice(1)).toEqual([
+				{ step: "milestone", text: "functions loaded: 122", elapsedMs: 2_500 },
+				{ step: "ready", text: "api is ready", elapsedMs: 0 },
+				{
+					step: "seed-started",
+					text: "The seed rerun (pnpm -s seed) started",
+					elapsedMs: 9_000,
+				},
+				{
+					step: "seed-ended",
+					text: "The seed rerun (pnpm -s seed) succeeded",
+					elapsedMs: 13_000,
+				},
+			]);
+			// Beside the document, on stderr: what happened so far, as it did.
+			expect(errors.join("\n")).toContain("api: functions loaded: 122 (+2.5s)");
+		});
+
+		// Without --json: the same steps as lines, and the verdicts with their time.
+		requested += 60_000;
+		setSystemTime(new Date(requested));
+		await withRun(replaceWithSteps, async () => {
+			const printed: string[] = [];
+			const spy = spyOn(console, "log").mockImplementation((line) => {
+				printed.push(String(line));
+			});
+			try {
+				const exit = await restartApps(
+					{ root, session: undefined, names: ["api"], json: false, wait: 0 },
+					DEV,
+				);
+				expect(exit).toBe(RESTART_EXIT.ok);
+			} finally {
+				spy.mockRestore();
+			}
+			const text = printed.join("\n");
+			expect(text).toContain(`api started (pid ${nextPid}) (+0.0s)`);
+			expect(text).toContain("api: functions loaded: 122 (+2.5s)");
+			expect(text).toContain("The seed rerun (pnpm -s seed) started (+9.0s)");
+			expect(text).toContain(
+				"The seed rerun (pnpm -s seed) finished (+13.0s).",
+			);
+		});
+	} finally {
+		setSystemTime();
+	}
+});
+
+it("formats how long after the request a step came", () => {
+	expect(formatElapsed(0)).toBe("+0.0s");
+	expect(formatElapsed(102_450)).toBe("+102.5s");
+	expect(formatElapsed(-5)).toBe("+0.0s");
 });

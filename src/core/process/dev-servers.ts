@@ -31,6 +31,7 @@ import {
 import { AppSupervision, type SupervisedApp } from "./app-supervision";
 import { watchApp } from "./app-watch";
 import { createCaptureRestarts } from "./capture-restarts";
+import { createMilestoneScanner } from "./milestones";
 import {
 	type CapturedValue,
 	createOutputCaptureScanner,
@@ -152,6 +153,11 @@ export interface StartDevServersOptions {
 		life: AppLife,
 		previous: AppLife,
 	) => void | Promise<void>;
+	/**
+	 * An app's process printed a line one of its `milestones` matched, with
+	 * that process's pid: a step of its start worth reporting.
+	 */
+	onMilestone?: (name: string, pid: number, text: string) => void;
 	/**
 	 * An app printed a value one of its `captures` matched. Returns the keys
 	 * that changed (`captured.<name>`, `publicUrls.<app>`); apps whose
@@ -837,16 +843,37 @@ export async function startDevServers(
 			const attached = name === attachedName;
 			const onText = scannerFor(name, config);
 
-			const spawnOnce = () =>
-				spawnManagedApp(name, config, root, appEnv(name), {
+			const spawnOnce = () => {
+				// The supervisor's pid once it knows this process (a server
+				// its launcher detached included); the child's before that, as
+				// it can print before it is registered.
+				const replaced = supervisor.has(name)
+					? supervisor.life(name).pid
+					: undefined;
+				let pid: number | undefined;
+				const pidOf = () => {
+					const known = supervisor.has(name)
+						? supervisor.life(name).pid
+						: undefined;
+					return known !== undefined && known !== replaced ? known : pid;
+				};
+				const child = spawnManagedApp(name, config, root, appEnv(name), {
 					attached,
 					extraArgs: attached ? extraArgs : [],
 					productionBuild,
 					waitForExit,
 					output,
-					onText: watchForReady(name, config, onText),
+					onText: watchForMilestones(
+						name,
+						config,
+						pidOf,
+						watchForReady(name, config, onText),
+					),
 					unsetEnv: options.unsetEnv,
 				});
+				pid = child.pid;
+				return child;
+			};
 
 			const spawnApp = (onProbation = false) =>
 				config.port === undefined
@@ -904,6 +931,29 @@ export async function startDevServers(
 				seen = true;
 				printed.resolve();
 			}
+		};
+	}
+
+	/**
+	 * `milestones`: a fresh scanner per spawn, each reported under the pid of
+	 * the process that printed it.
+	 */
+	function watchForMilestones(
+		name: string,
+		config: ResolvedApp,
+		pidOf: () => number | undefined,
+		onText: ((text: string) => void) | undefined,
+	): ((text: string) => void) | undefined {
+		const report = options.onMilestone;
+		if (!report || !config.milestones?.length) return onText;
+
+		const scanner = createMilestoneScanner(config.milestones);
+		return (text) => {
+			onText?.(text);
+			const reached = scanner.push(text);
+			const pid = pidOf();
+			if (pid === undefined) return;
+			for (const milestone of reached) report(name, pid, milestone);
 		};
 	}
 
