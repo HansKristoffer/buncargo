@@ -311,7 +311,7 @@ describe("unreportedApps", () => {
  */
 function detachInProcess(
 	script: (root: string) => string,
-	options: { json?: boolean } = {},
+	options: { json?: boolean; timing?: "text" | "json" } = {},
 ) {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-detach-")));
 	try {
@@ -326,6 +326,7 @@ process.exitCode = await runDetached({
 	json: ${options.json === true},
 	argv: ["bun", ${JSON.stringify(join(root, "run.ts"))}],
 	timeoutMs: 10_000,
+	timing: ${JSON.stringify(options.timing)},
 });
 `,
 		);
@@ -409,6 +410,63 @@ setTimeout(() => {}, 30_000);
 		hostsWarnings: ["Named URLs unavailable: the daemon is down."],
 		linkWarnings: [],
 		failures: [],
+	});
+});
+
+// `dev --detach --timing` printed nothing: the parent returned once the apps
+// were up, and the run printed its breakdown only to its log, after a
+// `seed.afterApps` finished.
+describe("dev --detach --timing", () => {
+	const detach = join(import.meta.dir, "dev-detach.ts");
+	const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
+	const startup = {
+		totalMs: 3342,
+		phases: [{ name: "seed", durationMs: 3008 }],
+		counters: { subprocesses: 2 },
+	};
+	// Up first, its breakdown a moment later, as a run with a seed after its apps.
+	const run = (
+		root: string,
+	) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
+import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
+const root = ${JSON.stringify(root)};
+recordDetachedReport(root, (report) => ({ ...report, expectApps: true }));
+await publishRun({
+	...buildRunEntry({ sessionId: "timing", projectPrefix: "stub", projectName: "stub-timing", root, isWorktree: false }),
+	apps: [{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }],
+});
+setTimeout(() => {
+	recordDetachedReport(root, (report) => ({ ...report, startup: ${JSON.stringify(startup)} }));
+}, 300);
+setTimeout(() => {}, 30_000);
+`;
+	const pidOf = (stdout: string) =>
+		Number(/pid (\d+)/.exec(stdout)?.[1] ?? Number.NaN);
+
+	it("waits for the run's breakdown and prints it after the outcome", () => {
+		const { code, stdout } = detachInProcess(run, { timing: "text" });
+		process.kill(pidOf(stdout), "SIGTERM");
+		expect(code).toBe(0);
+		const lines = stdout.split("\n");
+		const section = lines.findIndex((line) => line.includes("Startup"));
+		expect(section).toBeGreaterThan(
+			lines.findIndex((line) => line.includes("Running in the background")),
+		);
+		expect(stdout).toMatch(/seed\s+3008ms/);
+		expect(stdout).toMatch(/total\s+3342ms/);
+	});
+
+	it("prints the buncargo.startup line for --timing-json, and carries it in --json", () => {
+		const line = detachInProcess(run, { timing: "json" });
+		process.kill(pidOf(line.stdout), "SIGTERM");
+		expect(line.stdout).toContain(
+			JSON.stringify({ type: "buncargo.startup", ...startup }),
+		);
+
+		const json = detachInProcess(run, { timing: "json", json: true });
+		const document = JSON.parse(json.stdout) as DetachedResultJson;
+		process.kill(document.pid, "SIGTERM");
+		expect(document.startup).toEqual(startup);
 	});
 });
 

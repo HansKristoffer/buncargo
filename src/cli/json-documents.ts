@@ -5,6 +5,7 @@ import type { StrayLoopbackUrl } from "../core/loopback-env";
 import type { RemovalRecord } from "../core/removal-log";
 import type { REGISTRY_VERSION, RunEntry } from "../core/run-registry";
 import type { InfisicalScope } from "../core/secrets/scope";
+import type { StartupTiming } from "../core/timing";
 import type {
 	HostsRuntime,
 	LinkInspection,
@@ -41,6 +42,12 @@ export interface DetachedResultJson {
 	failures: RunFailure[];
 	/** How long the run may idle before it stops itself; null for never. */
 	idleLimitMs: number | null;
+	/**
+	 * With `--timing` or `--timing-json`: where the run spent its startup, as
+	 * the `buncargo.startup` line prints it. Absent when the run did not get
+	 * that far (an app failed, or it exited first).
+	 */
+	startup?: StartupTiming;
 }
 
 /** `buncargo runs --json`: every live run on this machine and the leases. */
