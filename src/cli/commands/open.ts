@@ -129,7 +129,13 @@ const LOOPBACK_ADDRESS = /^(localhost|127(\.\d+){3}|\[::1\])$/;
  */
 function loopbackOnlyWarning(names: string[]): string | undefined {
 	if (names.length === 0) return undefined;
-	return `Only this machine reaches ${names.join(", ")}: bound to loopback, whatever BUNCARGO_URL_HOST says. Listen on 0.0.0.0 (the app's \`host\`, \`firebase({ reachable: true })\`) to open it from another machine.`;
+	// The Firebase suite's listen hosts come from `firebase()`, not `host`.
+	const how = names.every((name) => name === "firebase")
+		? "`firebase({ reachable: true })`"
+		: names.includes("firebase")
+			? "the app's `host`, `firebase({ reachable: true })` for firebase"
+			: "the app's `host`";
+	return `Only this machine reaches ${names.join(", ")}: bound to loopback, whatever BUNCARGO_URL_HOST says. Listen on 0.0.0.0 (${how}) to open it from another machine.`;
 }
 
 /** Exact name first, then case-insensitive, so `open "shopify admin"` works. */

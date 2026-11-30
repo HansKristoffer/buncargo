@@ -173,6 +173,8 @@ describe("url with BUNCARGO_URL_HOST", () => {
 		const one = urlOutput(bound, { name: "admin", local: false }, urlHost);
 		expect(one.lines).toEqual(["http://127.0.0.1:4000"]);
 		expect(one.warning).toStartWith("Only this machine reaches admin:");
+		// A Next app is moved by its own `host`, not by the Firebase option.
+		expect(one.warning).toContain("(the app's `host`)");
 		const all = urlOutput(bound, { name: undefined, local: false }, urlHost);
 		expect(all.warning).toContain("`buncargo url api --local`");
 		expect(all.warning).toContain("Only this machine reaches admin:");
