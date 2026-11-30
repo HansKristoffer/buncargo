@@ -103,7 +103,7 @@ async function checkSetupChecks(
 		if (result.ok) {
 			report.note(result.check.name);
 		} else if (isWarning(result)) {
-			report.warn(`${line}`);
+			report.warn(line);
 		} else {
 			report.issue(`${line} (\`buncargo setup\` offers the fix)`);
 		}
@@ -631,7 +631,7 @@ async function checkRunRegistry(
 
 				const line = `${run.projectName} (${run.root}): ${service.problem.detail}`;
 				if (run.root === root) report.issue(line);
-				else report.warn(`${line}`);
+				else report.warn(line);
 			}
 		}
 
