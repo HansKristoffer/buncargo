@@ -15,6 +15,7 @@ import { publicEnvCopies } from "../core/integration-cli";
 import { findMonorepoRoot } from "../core/ports";
 import { watchApp } from "../core/process/app-watch";
 import { isProcessAlive } from "../core/process/lifecycle";
+import { urlHostOverride } from "../core/runtime-flags";
 import {
 	fillScopeProjectId,
 	readInfisicalProjectId,
@@ -43,6 +44,7 @@ import type {
 import { firebaseChecks } from "./checks";
 import { firebaseCli } from "./cli";
 import {
+	anchorListenHost,
 	anchorPort,
 	emulatorEnv,
 	emulatorPorts,
@@ -51,6 +53,7 @@ import {
 	firebaseWebConfig,
 	generatedFirebaseConfig,
 	selectEmulators,
+	suiteListenHost,
 	suitePorts,
 	uiEnabled,
 	unselectedEmulatorEnv,
@@ -276,6 +279,18 @@ export interface FirebaseIntegrationOptions {
 	 * `publicEnvPrefix`.
 	 */
 	webConfigEnv?: string;
+	/**
+	 * Let other machines reach the emulators and the Emulator UI: every
+	 * listener `firebase.json` gives no host binds `0.0.0.0` instead of
+	 * `127.0.0.1`, and the browser's variables (`publicEnvPrefix` copies,
+	 * `webConfigEnv`'s `authDomain`) name `BUNCARGO_URL_HOST`, so a page
+	 * opened at that host reaches them. Server-side variables keep
+	 * `127.0.0.1`. Without `BUNCARGO_URL_HOST` the browser's variables keep
+	 * `127.0.0.1` too. Anyone who can reach the host can then read and write
+	 * the emulators' data: the emulators check no credentials beyond the
+	 * project's own rules. Default: `false`
+	 */
+	reachable?: boolean;
 	/**
 	 * Keep the emulators' data between runs: imported on start, exported on
 	 * stop and restart. A directory relative to the workdir, or false to start
@@ -507,6 +522,7 @@ export function firebase(
 		join(dirname(configFile), FIREBASE_GENERATED_CONFIG_FILE),
 	);
 	const workdirOf = (root: string) => resolve(root, workdirOption ?? ".");
+	const listenHost = suiteListenHost(options.reachable === true);
 	const dataDir =
 		options.persist === false
 			? undefined
@@ -599,16 +615,38 @@ export function firebase(
 				: {};
 		const env = {
 			...unreachable,
-			...emulatorEnv(selected, emulatorPorts(raw, selected, offset), projectId),
+			...emulatorEnv(
+				selected,
+				emulatorPorts(raw, selected, offset, { listenHost }),
+				projectId,
+			),
 		};
+		// A reachable suite is dialed by other machines' browsers at the URL
+		// host; servers on this machine keep loopback.
+		const browserHost = options.reachable ? urlHostOverride() : undefined;
+		const browserEnv = browserHost
+			? {
+					...unreachable,
+					...emulatorEnv(
+						selected,
+						emulatorPorts(raw, selected, offset, {
+							listenHost,
+							wildcardHost: browserHost,
+						}),
+						projectId,
+					),
+				}
+			: env;
 		return {
 			...env,
 			...(options.webConfigEnv
-				? { [options.webConfigEnv]: firebaseWebConfig(projectId) }
+				? {
+						[options.webConfigEnv]: firebaseWebConfig(projectId, browserHost),
+					}
 				: {}),
 			...publicEnvCopies(
 				Object.fromEntries(
-					FIREBASE_PUBLIC_ENV.map((name) => [name, env[name]]),
+					FIREBASE_PUBLIC_ENV.map((name) => [name, browserEnv[name]]),
 				),
 				options.publicEnvPrefix,
 			),
@@ -851,6 +889,8 @@ export function firebase(
 			const apps: Record<string, AppConfig> = { ...(config.apps ?? {}) };
 			apps[FIREBASE_APP] ??= {
 				port: base,
+				// Where the UI listens, so its URLs never name an address it refuses.
+				host: anchorListenHost(raw, listenHost),
 				extraPorts: suitePorts(emulatorPorts(raw, selected, 0), base),
 				devCommand: command,
 				cwd: workdirOption,
@@ -892,6 +932,7 @@ export function firebase(
 									selected,
 									emulatorPorts(raw, selected, offsetOf(renderCtx.ports)),
 									projectId,
+									listenHost,
 								),
 								null,
 								2,

@@ -135,6 +135,22 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
 - `webConfigEnv` writes `firebaseWebConfig(projectId)`: the emulators never check the API key, and
   the browser SDK uploads nothing without a default bucket, even to the Storage emulator, so the
   JSON carries a fake key and `<projectId>.appspot.com`.
+- The suite listens on `127.0.0.1` unless `reachable` is set, and the `firebase` app declares
+  that host (`anchorListenHost`): an app URL with `BUNCARGO_URL_HOST` or the LAN address refused
+  the connection. With `reachable` every listener `firebase.json` gives no host binds `0.0.0.0`,
+  hub and logging included: the Emulator UI's browser code opens the logging socket and each
+  emulator itself. firebase-tools (13.x to 15.x) advertises a wildcard listener as `127.0.0.1`
+  (`connectableHostname`) in the hub's and the UI's `/api/config`, but sends the `listen` specs
+  beside it, and the UI's client (1.14) swaps a `0.0.0.0` address for `window.location.hostname`,
+  so the UI works from another machine. What firebase-tools still keeps local: 14.x and 15.x
+  answer the Functions emulator's `/backends` only to the UI's loopback origins
+  (`getAllowedEmulatorUIOrigins`), so the UI's functions list stays empty from elsewhere; the
+  hub's export refuses any request with an `Origin`. The browser's variables take the URL host
+  rather than the LAN address: a page on a named `https://` host on this machine could not dial a
+  plain-HTTP LAN address (mixed content), while `127.0.0.1` passes. The Firebase JS SDK's email
+  sign-in against the Auth emulator and its IndexedDB persistence need no secure context
+  (`crypto.subtle` is only on its Cordova redirect path), so plain HTTP on the URL host works for
+  the SDK.
 - The hub writes `hub-<project id>.json` in `os.tmpdir()`, and a second suite on the same id reads
   the first one's (the CLI only warns). Each checkout's suite gets its own `TMPDIR` rather than its
   own project id, so the id the apps' SDK config uses stays the project's. It is a short directory

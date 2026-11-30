@@ -1870,6 +1870,8 @@ apps: {
 
 It runs `next dev --port=$PORT --hostname=$HOST`: `next dev` reads `PORT` but no `HOST`, so without the flag it listens on every interface whatever `host` says. It sets `host: "127.0.0.1"`, which the named hosts and Tailscale Serve still reach, and `readyWhen: /Ready in/`, because Next compiles a route on its first request and a health request would be slow. `next` is how to run Next from the app's `cwd` (default `next`), `args` are more `next dev` arguments (Turbopack is the caller's choice: `--turbopack` on a Next that does not default to it), `wrap` gets the built command and returns the one to run (to pipe its logs through a formatter, say), and every other option is the app's own, winning over these.
 
+To open the app from another machine at `BUNCARGO_URL_HOST`, give it `host: "0.0.0.0"` and keep `withBuncargo()` in its config; an app on the Firebase emulators also needs `firebase({ reachable: true })` (see [Next.js and Firebase](../readme.md#nextjs-and-firebase)).
+
 Next is not a dependency of buncargo, and the wrapper imports nothing from it.
 
 ### Read by buncargo
@@ -1877,9 +1879,9 @@ Next is not a dependency of buncargo, and the wrapper imports nothing from it.
 | Variable | Meaning |
 | --- | --- |
 | `BUNCARGO_PORT_OFFSET` | Hard port offset; skips probing |
-| `BUNCARGO_URL_HOST` | Host in app URLs (`<APP>_URL`, the banner, `url`, `open`, `status`), for a machine people reach from another one, such as `worker.<tailnet>.ts.net`. Service URLs, health checks and `<APP>_LOOPBACK_URL` stay on `localhost`. Vite apps then accept that host, and the Vite plugin listens on `0.0.0.0`. A browser gives a plain `http://` page on that host no secure context (no `crypto.randomUUID`, clipboard or service workers), so `url` warns, and `url <app> --local` prints the loopback URL for a browser on this machine |
+| `BUNCARGO_URL_HOST` | Host in app URLs (`<APP>_URL`, the banner, `url`, `open`, `status`), for a machine people reach from another one, such as `worker.<tailnet>.ts.net`. An app bound to `127.0.0.1` (`nextApp()`'s default, the Firebase Emulator UI without `reachable`) keeps its loopback URL, the only one it answers on, and `url` warns that only this machine reaches it. Service URLs, health checks and `<APP>_LOOPBACK_URL` stay on `localhost`. Vite apps then accept that host, and the Vite plugin listens on `0.0.0.0`. A browser gives a plain `http://` page on that host no secure context (no `crypto.randomUUID`, clipboard or service workers), so `url` warns, and `url <app> --local` prints the loopback URL for a browser on this machine |
 | `BUNCARGO_TAILNET_DIRECTORY` | `0`: do not list this machine's runs to BuncargoBar on the other machines of its tailnet (see [watchdog](#watchdog)), and keep its Vite apps on `127.0.0.1` |
-| `BUNCARGO_LOCAL_IP` | Address for the `<app>Local` URLs instead of the first network interface's |
+| `BUNCARGO_LOCAL_IP` | Address for the `<app>Local` URLs and the banner's network line instead of the first network interface's. An app bound to `127.0.0.1` gets its loopback URL there instead |
 | `BUNCARGO_PRUNE_DELETED_CHECKOUTS` | `1`: the sweep also removes the volumes of a checkout whose directory is gone (see [watchdog](#watchdog)) |
 | `BUNCARGO_SYSTEMD_SCOPE` | `0`: on Linux, start the watchdog, `dev --detach` runs and the sharing coordinator in the caller's cgroup instead of a systemd user scope of their own |
 | `BUNCARGO_CONTAINER_RUNTIME` | `docker` \| `apple` \| `auto`; overrides `docker.runtime` |
@@ -1981,7 +1983,7 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `prodCommand` | `string` | `devCommand` | Production start command |
 | `buildCommand` | `string` | `undefined` | Production build command |
 | `cwd` | `string` | repo root | Working directory relative to root |
-| `host` | `string` | `"0.0.0.0"` | Address the server listens on, passed as `HOST`: `"127.0.0.1"` keeps it off the network. buncargo dials it there too: `<NAME>_LOOPBACK_URL`, its localhost `<NAME>_URL`, health checks, port reuse and `--expose` tunnels. A server that reads no `HOST` takes it from its command (`next dev --hostname=$HOST`). `"127.0.0.1"`, `"0.0.0.0"` or `"::"`, the binds named URLs and Tailscale Serve still reach; not for workers |
+| `host` | `string` | `"0.0.0.0"` | Address the server listens on, passed as `HOST`: `"127.0.0.1"` keeps it off the network. buncargo dials it there too: `<NAME>_LOOPBACK_URL`, its localhost `<NAME>_URL`, health checks, port reuse and `--expose` tunnels. An app on `127.0.0.1` gets loopback URLs everywhere, `<NAME>_URL`, `<NAME>LOCAL_URL`, the banner, `url`, `open` and `status` included, whatever `BUNCARGO_URL_HOST` or `BUNCARGO_LOCAL_IP` say, and the banner prints no network address for it. A server that reads no `HOST` takes it from its command (`next dev --hostname=$HOST`). `"127.0.0.1"`, `"0.0.0.0"` or `"::"`, the binds named URLs and Tailscale Serve still reach; not for workers |
 | `healthEndpoint` | `string \| false` | `"/"` | HTTP path to wait on. `false` skips the wait |
 | `healthTimeout` | `number` | `60000` (`120000` in CI) | App readiness timeout (ms) |
 | `readyWhen` | `RegExp` | `undefined` | Ready once the app's output matches, instead of its `healthEndpoint`. See [ready by output](#ready-by-output) |
