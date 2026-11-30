@@ -1174,6 +1174,60 @@ describe("firebase()", () => {
 		expect(existsSync(envPath)).toBe(false);
 		rmSync(fnCheckout, { recursive: true, force: true });
 	});
+
+	it("restores a checkout's earlier functionsEnv when its path moves before a stop", async () => {
+		const fnCheckout = join(root, "fn-env-moved");
+		const writeConfig = (source: string) => {
+			mkdirSync(join(fnCheckout, source), { recursive: true });
+			writeFileSync(
+				join(fnCheckout, "firebase.json"),
+				JSON.stringify({
+					functions: { source },
+					emulators: { functions: { port: 5001 } },
+				}),
+			);
+		};
+		const integration = firebase({
+			functionsEnv: { values: { UNLEASH_URL: "https://unleash.example.com" } },
+		});
+		const startRun = async () => {
+			const env = createDevEnvironment(
+				{
+					projectPrefix: "fnmoved",
+					services: {},
+					integrations: [integration],
+					apps: {},
+				},
+				{ root: fnCheckout },
+			);
+			await integration.hooks?.beforeServers?.({
+				root: fnCheckout,
+				selectedApps: ["firebase"],
+				ports: env.ports,
+			} as never);
+		};
+		const firstPath = join(fnCheckout, "functions", ".env");
+		const movedPath = join(fnCheckout, "functions-next", ".env");
+
+		try {
+			writeConfig("functions");
+			writeFileSync(firstPath, "USER_KEY=mine\n");
+			await startRun();
+			expect(readFileSync(firstPath, "utf8")).toContain("UNLEASH_URL=");
+
+			writeConfig("functions-next");
+			await startRun();
+			expect(readFileSync(firstPath, "utf8")).toBe("USER_KEY=mine\n");
+			expect(readFileSync(movedPath, "utf8")).toContain("UNLEASH_URL=");
+
+			await integration.hooks?.afterServersStop?.({
+				root: fnCheckout,
+			} as never);
+			expect(existsSync(movedPath)).toBe(false);
+		} finally {
+			rmSync(fnCheckout, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("javaHeap helpers", () => {

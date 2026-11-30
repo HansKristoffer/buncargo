@@ -111,7 +111,19 @@ limit comes from. Compose ignores those containers on `down`: they have no
 ## Firebase
 
 The Emulator Suite is a process, not containers, so it is an app rather than a stack, and it is not
-held between runs. What it depends on in `firebase-tools` (checked against 15.34):
+held between runs. `src/firebase/index.ts` is the `buncargo/firebase` entry: the options, the
+public exports and the `firebase()` hooks wiring the rest. Beside it: `emulators.ts` (pure: which
+emulators, their ports and env), `project.ts` (reading `firebase.json` and `.firebaserc`, and
+`functionsCodebases`, the one reader of the `functions` object-or-array), `functions-build.ts`
+(`functionsBuild` and its watch), `functions-env.ts` (the Functions `.env`: values, write, rewrite,
+restore), `milestones.ts`, `temp-dir.ts` (the per-checkout temp dir and hub locators),
+`path-shims.ts`, `watch-path.ts`, `reload-tracker.ts`, `jvm.ts`, `pubsub.ts` and `checks.ts`. One
+`firebase()` instance serves every checkout and profile that uses it, so its state is one
+`FirebaseCheckout` per checkout root (`checkout-state.ts`): what `config()` settled, and the
+current run's build `exec`, reload tracker, restart mark, link problem, warning flag and written
+`.env`. `afterServersStop` ends that run (`FirebaseCheckouts.endRun`, one root or all) and keeps the
+config and the tracker, which the app's milestones hold. What it depends on in `firebase-tools`
+(checked against 15.34):
 
 - Ports live only in the Firebase config (`configFile`, default `firebase.json`); there is no env
   override. `--config <file>` makes the file's directory the project directory, and
@@ -230,7 +242,7 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   checkout (`buncargo run` of a task that borrows the app's env), whose settings may differ from
   those of the run still using the shims. A `.env` kept by `keepOnExit` is rewritten without them on
   `afterServersStop`: it outlives the proxy, and a deploy would upload it.
-- `functionsBuild` runs in `beforeServers` before the `.env` is written: a build that empties its
+- `functionsBuild` (`functions-build.ts`) runs in `beforeServers` before the `.env` is written: a build that empties its
   output folder (`nx build`) would take it. A failure throws with the build's last 20 lines.
   `watch` is armed in `onAppReady` with the emulator process's signal, so a restart re-arms it and
   a stop ends it, unless the run does not watch (`IntegrationAppReadyContext.watch`, false under
@@ -295,7 +307,7 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   rejection that would end the run). `step` and `restart` are bound to the process that became
   ready: one a restart replaced drops them, so a late "rebuilt" never lands on the new row. An emptying rebuild deletes the watched folder, after
   which chokidar sees nothing more: `watch.command` should keep the output folder.
-- `firebaseMilestones` gives the app firebase-tools' own lines as `milestones` (13.x
+- `firebaseMilestones` (`milestones.ts`) gives the app firebase-tools' own lines as `milestones` (13.x
   `emulator/controller.js` and `functionsEmulator.js`): `Starting emulators: …`, `Watching "…"
   for Cloud Functions` as `loading functions`, `Loaded functions definitions from source: a, b,
   c.` counted as `functions loaded: 3`, and its `Failed to load` and (15.x) `Failed to reload
@@ -352,13 +364,14 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   the app's `extraPorts`, as a start does one on the port itself. A suite forced out by
   `stopAgain` leaves its locator, and the next start printed "multiple instances of the emulator
   suite". firebase-tools 13 and 14 write it without a pid (15 adds one), so nothing can tell it
-  from a live hub's; the app's command starts with `rm -f -- <temp dir>/hub-<project>.json
-  <temp dir>/fire_emu_*.sock; exec firebase …` (not on Windows), since the temp dir is this
+  from a live hub's; the app's command starts with a `find <temp dir> -maxdepth 1` that deletes
+  `hub-<project>.json` and `fire_emu_*.sock` (quoted patterns: zsh aborts a line on a glob that
+  matches nothing), then `exec firebase …` (not on Windows), since the temp dir is this
   checkout's alone and the suite is about to start on its ports. That runs on every spawn, a
   `restart firebase` included, which `beforeServers` never sees, and never from `exec` or
   `secrets`, which build `appEnv` while a suite runs. The sockets are the function workers',
   which no suite removes (300 had piled up in Kanpla's). `beforeServers` still removes a
-  locator whose pid no longer runs.
+  locator of any project id whose pid no longer runs (`removeStaleHubLocators` in `temp-dir.ts`).
 - The data directory defaults to `.firebase-emulator-data` beside `firebase.json`, not under the
   per-checkout `.buncargo/`, which is disposable state; nothing in buncargo removes it. With
   `persist: false` there is none, so the added app sets `ephemeralData`: a restart of the suite

@@ -38,8 +38,9 @@ import {
 	renameSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join, sep } from "node:path";
 import { shellQuote } from "../core/shell-quote";
+import { lookupOnPath } from "../core/tool-binary";
 
 /** Marker line of the `node` shim. */
 const NODE_SHIM_HEADER =
@@ -60,7 +61,7 @@ const JAVA_SHIM_HEADER =
 export type ShimSet = "guard" | "jvm";
 
 /** All of the suite's shim directories live under this one, inside its temp dir. */
-export function shimRoot(tmpDir: string): string {
+function shimRoot(tmpDir: string): string {
 	return join(tmpDir, "bin");
 }
 
@@ -70,7 +71,7 @@ export function shimDir(tmpDir: string, set: ShimSet): string {
 }
 
 /** The `node` shim: export `env` in the process that lists the functions, then run the real `node`. */
-export function renderNodeShim(
+function renderNodeShim(
 	realNode: string,
 	env: Readonly<Record<string, string>>,
 ): string {
@@ -89,7 +90,7 @@ export function renderNodeShim(
 }
 
 /** The `npm` shim: `npm show firebase-functions` offline while `HTTPS_PROXY` is `proxyUrl`, then the real `npm`. */
-export function renderNpmShim(realNpm: string, proxyUrl: string): string {
+function renderNpmShim(realNpm: string, proxyUrl: string): string {
 	return [
 		"#!/bin/sh",
 		NPM_SHIM_HEADER,
@@ -106,7 +107,7 @@ export function renderNpmShim(realNpm: string, proxyUrl: string): string {
  * arguments, unless one of the JVM's option variables sets `-Xmx`, which an
  * argument would override. Checked when it runs: the app's own env may set one.
  */
-export function renderJavaShim(realJava: string, heap: string): string {
+function renderJavaShim(realJava: string, heap: string): string {
 	const java = shellQuote(realJava);
 	const heapFlag = shellQuote(`-Xmx${heap}`);
 	return [
@@ -124,7 +125,7 @@ export function renderJavaShim(realJava: string, heap: string): string {
  * Write the shim `name` into `dir` unless it already holds `content`, so a
  * restart that finds nothing changed writes nothing.
  */
-export function writeShim(dir: string, name: string, content: string): void {
+function writeShim(dir: string, name: string, content: string): void {
 	const path = join(dir, name);
 	let current: string | undefined;
 	try {
@@ -139,4 +140,56 @@ export function writeShim(dir: string, name: string, content: string): void {
 	writeFileSync(temp, content, { mode: 0o700 });
 	chmodSync(temp, 0o700);
 	renameSync(temp, path);
+}
+
+/**
+ * The `PATH` that puts the suite's shims first (see above): `node`
+ * and `npm` when the guard covers the app, `java` when `heap` is set.
+ * `undefined` when none applies or there is no `sh`; `java` tells whether
+ * that shim is in.
+ */
+export function firebaseShimPath(
+	tmpDir: string,
+	egressEnv: Readonly<Record<string, string>> | undefined,
+	heap: string | undefined,
+	basePath: string | undefined,
+): { path: string; java: boolean } | undefined {
+	if (process.platform === "win32") return undefined;
+	// Without the shims' own directories: a buncargo started from a process
+	// that has one first would find a shim and exec it forever.
+	const root = shimRoot(tmpDir);
+	const path = (basePath ?? "")
+		.split(delimiter)
+		.filter(
+			(entry) => entry && entry !== root && !entry.startsWith(`${root}${sep}`),
+		)
+		.join(delimiter);
+	const dirs: string[] = [];
+
+	if (egressEnv) {
+		const guardDir = shimDir(tmpDir, "guard");
+		const realNode = lookupOnPath("node", { PATH: path });
+		if (realNode)
+			writeShim(guardDir, "node", renderNodeShim(realNode, egressEnv));
+		// The URL the guard's own variables point at, as the shim compares it.
+		const proxyUrl = egressEnv.HTTPS_PROXY;
+		const realNpm = proxyUrl && lookupOnPath("npm", { PATH: path });
+		if (proxyUrl && realNpm) {
+			writeShim(guardDir, "npm", renderNpmShim(realNpm, proxyUrl));
+		}
+		if (realNode || realNpm) dirs.push(guardDir);
+	}
+
+	const realJava = heap && lookupOnPath("java", { PATH: path });
+	if (heap && realJava) {
+		const jvmDir = shimDir(tmpDir, "jvm");
+		writeShim(jvmDir, "java", renderJavaShim(realJava, heap));
+		dirs.push(jvmDir);
+	}
+
+	if (dirs.length === 0) return undefined;
+	return {
+		path: [...dirs, path].filter(Boolean).join(delimiter),
+		java: Boolean(realJava),
+	};
 }

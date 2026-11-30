@@ -22,7 +22,11 @@ import {
 	uiEnabled,
 } from "./emulators";
 import { resolveFunctionsSourceDir } from "./functions-env";
-import { FIREBASE_CONFIG_FILE, type FirebaseProject } from "./project";
+import {
+	FIREBASE_CONFIG_FILE,
+	type FirebaseProject,
+	functionsCodebases,
+} from "./project";
 
 /** The emulators `firebase-tools` runs on the JVM. */
 const JAVA_EMULATORS: readonly FirebaseEmulator[] = [
@@ -56,9 +60,7 @@ export function requestedFunctionsNode(
 	rawFirebaseConfig: Readonly<Record<string, unknown>>,
 	functionsPackageJson: unknown,
 ): { major: number; from: string } | undefined {
-	const functions = rawFirebaseConfig.functions;
-	const entry = Array.isArray(functions) ? functions[0] : functions;
-	const runtime = isRecord(entry) ? entry.runtime : undefined;
+	const runtime = functionsCodebases(rawFirebaseConfig).at(0)?.runtime;
 	const fromRuntime =
 		typeof runtime === "string"
 			? /^nodejs(\d+)$/.exec(runtime)?.[1]
