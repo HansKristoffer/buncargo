@@ -60,6 +60,104 @@ export function allowedHostsOf(
 	return { hosts: [...hosts], unresolved };
 }
 
+/**
+ * Keys of clients that open their own connections, which the guard's proxy
+ * variables never reach: `@elastic/transport` builds an undici `Pool` of
+ * its own. Kanpla's SuperAdmin read production data from Elastic Cloud
+ * behind the guard. Only names that mean a remote service (a cloud id, not
+ * a URL that may be a local container's).
+ */
+const UNPROXIED_CLIENT_KEYS: ReadonlyArray<{
+	readonly keys: readonly string[];
+	readonly client: string;
+}> = [
+	{
+		keys: ["ELASTIC_CLOUD_ID", "ELASTICSEARCH_CLOUD_ID"],
+		client: "Elastic Cloud's client (@elastic/transport, its own undici Pool)",
+	},
+];
+
+/**
+ * What one run says about its guarded processes' final environments:
+ *
+ * - `allowHostsOf`: each process's hosts, and one warning per key none of
+ *   them resolved. A key only one app holds (Admin's Unleash URL) is no
+ *   problem for the apps without it.
+ * - Keys of a client the guard cannot see ({@link UNPROXIED_CLIENT_KEYS}):
+ *   one warning per key, as it comes.
+ */
+export interface GuardedEnvLedger {
+	/** The hosts `process`'s final `env` lets through. */
+	learn(
+		process: string,
+		env: Readonly<Record<string, string | undefined>>,
+	): string[];
+	/**
+	 * Startup is done: warn for each `allowHostsOf` key no process so far
+	 * resolved. From now on a process that leaves a key unresolved nobody
+	 * resolved is warned about as it comes.
+	 */
+	settle(): void;
+}
+
+export function createGuardedEnvLedger(
+	keys: readonly string[],
+	say: (line: string) => void,
+): GuardedEnvLedger {
+	const resolved = new Set<string>();
+	// The processes that left each key unresolved, in the order they came.
+	const missingIn = new Map<string, string[]>();
+	const warned = new Set<string>();
+	let settled = false;
+
+	const warnUnresolved = () => {
+		for (const [key, processes] of missingIn) {
+			if (resolved.has(key) || warned.has(key)) continue;
+			warned.add(key);
+			say(
+				`egressGuard.allowHostsOf: no guarded process has a URL in ${key} (${processes.join(", ")}), so no host is let through for it. Add ${key} to the secrets or env of the app or task that calls that host.`,
+			);
+		}
+	};
+
+	const unproxiedSaid = new Set<string>();
+	const warnUnproxied = (
+		process: string,
+		env: Readonly<Record<string, string | undefined>>,
+	) => {
+		for (const { keys: clientKeys, client } of UNPROXIED_CLIENT_KEYS) {
+			for (const key of clientKeys) {
+				if (!env[key] || unproxiedSaid.has(key)) continue;
+				unproxiedSaid.add(key);
+				say(
+					`egressGuard: ${process} has ${key}, the key of ${client}. That client opens its own connections, which the guard never sees: keep the key out of guarded runs (an Infisical scope's exclude).`,
+				);
+			}
+		}
+	};
+
+	return {
+		learn(process, env) {
+			warnUnproxied(process, env);
+			const { hosts, unresolved } = allowedHostsOf(keys, env);
+			for (const key of keys) {
+				if (!unresolved.includes(key)) resolved.add(key);
+			}
+			for (const key of unresolved) {
+				const processes = missingIn.get(key) ?? [];
+				if (!processes.includes(process)) processes.push(process);
+				missingIn.set(key, processes);
+			}
+			if (settled) warnUnresolved();
+			return hosts;
+		},
+		settle() {
+			settled = true;
+			warnUnresolved();
+		},
+	};
+}
+
 /** A URL's exact hostname; never a pattern (`https://*.com` names no host). */
 function urlHostname(value: string | undefined): string | undefined {
 	if (!value) return undefined;
@@ -300,12 +398,51 @@ export function supportsNodeEnvProxy(version: string): boolean {
 	return false;
 }
 
+/** Turns off the `UNDICI-EHPA` warning `NODE_USE_ENV_PROXY` makes Node print in each process. */
+export const ENV_PROXY_WARNING_OFF = "--disable-warning=UNDICI-EHPA";
+
+/**
+ * Whether a Node.js version takes `--disable-warning` in `NODE_OPTIONS`
+ * (20.11+, 21.3+): an older one refuses to start on a flag it does not know.
+ */
+export function supportsDisableWarning(version: string): boolean {
+	const match = /^v?(\d+)\.(\d+)/.exec(version.trim());
+	if (!match?.[1] || !match[2]) return false;
+	const major = Number.parseInt(match[1], 10);
+	const minor = Number.parseInt(match[2], 10);
+	if (major >= 22) return true;
+	if (major === 21) return minor >= 3;
+	if (major === 20) return minor >= 11;
+	return false;
+}
+
+/**
+ * `nodeOptions` with the `UNDICI-EHPA` warning turned off, once: a restart,
+ * a nested run or `exec` inside a guarded app finds it there already.
+ */
+export function withEnvProxyWarningOff(
+	nodeOptions: string | undefined,
+): string {
+	const current = nodeOptions?.trim() ?? "";
+	if (current.split(/\s+/).includes(ENV_PROXY_WARNING_OFF)) return current;
+	return current
+		? `${current} ${ENV_PROXY_WARNING_OFF}`
+		: ENV_PROXY_WARNING_OFF;
+}
+
 /**
  * Calls every start makes that the guard blocks and that cost nothing when
- * blocked, by host: what they are. A tool asks, gets a 403 and moves on. Only
- * hosts nothing else is reached at: `registry.npmjs.org` is not one, since
- * an `npx` download goes there too (the update check has its own off switch,
- * {@link egressGuardEnv}).
+ * blocked, by host: what they are. A tool asks, gets a 403 and moves on.
+ *
+ * Two of them are hosts something else may need, so their line names what
+ * that would take. `registry.npmjs.org`: Next checks for a newer version on
+ * every `next dev` start and has no off switch (a package manager's update
+ * check has one, {@link egressGuardEnv}), and an `npx` download goes there
+ * too. `oauth2.googleapis.com`: Google's auth library refreshes gcloud's
+ * application default credentials, which it finds in
+ * `$HOME/.config/gcloud` whatever `CLOUDSDK_CONFIG` says, on every Firebase
+ * CLI start (Kanpla's demo project included), and an app calling Google APIs
+ * gets its tokens there.
  */
 const HARMLESS_EGRESS: ReadonlyArray<{
 	readonly hosts: readonly string[];
@@ -318,6 +455,14 @@ const HARMLESS_EGRESS: ReadonlyArray<{
 	{
 		hosts: ["firebase-public.firebaseio.com"],
 		what: "the Firebase CLI's message of the day",
+	},
+	{
+		hosts: ["registry.npmjs.org"],
+		what: 'Next.js\'s check for a newer version at `next dev` start; a package download (npx) would need "registry.npmjs.org" in egressGuard.allow',
+	},
+	{
+		hosts: ["oauth2.googleapis.com"],
+		what: "Google's auth library refreshing a login it found on this machine (gcloud's application default credentials, which the Firebase CLI tries on every start); an app that calls Google APIs would need \"oauth2.googleapis.com\" in egressGuard.allow",
 	},
 ];
 

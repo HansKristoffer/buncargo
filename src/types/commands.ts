@@ -112,7 +112,9 @@ export interface TaskConfig<
 	/**
 	 * Re-run this finite task automatically during `buncargo dev` whenever
 	 * watched files change (exit code 0 counts as success; disabled by
-	 * `--no-watch`). Single-flight coalesced and non-fatal on failure.
+	 * `--no-watch`). Single-flight coalesced and non-fatal on failure. Its
+	 * `paths` and `ignore` are relative to the task's working directory: its
+	 * `cwd`, else its app's, else the root.
 	 */
 	watch?: AppWatchConfig;
 }

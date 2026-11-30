@@ -422,3 +422,48 @@ describe('node: "project" in doctor', () => {
 		});
 	});
 });
+
+describe("watch.paths check", () => {
+	it("warns about an app's or a task's watch path that names nothing, with its base", async () => {
+		const { allChecks } = await import("./core-checks");
+		const root = mkdtempSync(join(tmpdir(), "buncargo-watch-check-"));
+		try {
+			const env = {
+				root,
+				services: {},
+				apps: { admin: { cwd: "apps/backend", watch: { paths: ["src"] } } },
+			} as unknown as AnyDevEnvironment;
+			const check = allChecks(env, undefined, {
+				tasks: {
+					routes: { app: "admin", watch: { paths: ["pages-tanstack"] } },
+					own: { cwd: "tools", watch: { paths: ["."] } },
+				},
+			}).find((item) => item.name === "watch.paths exist");
+			expect(check?.severity).toBe("warning");
+
+			const [result] = await runChecks(check ? [check] : [], { root, env });
+			expect(result?.ok).toBe(false);
+			expect(result?.detail).toBe(
+				'apps.admin.watch.paths "src": apps/backend/src does not exist (relative to the app\'s cwd apps/backend); ' +
+					'tasks.routes.watch.paths "pages-tanstack": apps/backend/pages-tanstack does not exist (relative to app admin\'s cwd apps/backend); ' +
+					'tasks.own.watch.paths ".": tools does not exist (relative to the task\'s cwd tools). Changes there are never seen.',
+			);
+		} finally {
+			removeTempDir(root);
+		}
+	});
+
+	it("adds no check when nothing is watched", async () => {
+		const { allChecks } = await import("./core-checks");
+		const env = {
+			root: "/repo",
+			services: {},
+			apps: {},
+		} as unknown as AnyDevEnvironment;
+		expect(
+			allChecks(env, undefined).some(
+				(item) => item.name === "watch.paths exist",
+			),
+		).toBe(false);
+	});
+});

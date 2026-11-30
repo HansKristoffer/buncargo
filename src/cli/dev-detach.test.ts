@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import type { RunEntry } from "../core/run-registry";
 import { freePorts, useTempHome } from "../core/test-env.testing";
 import { standInForWatchdog } from "../core/watchdog.testing";
+import { WAIT_EXIT } from "./commands/wait";
 import {
 	detachedArgv,
 	detachedLogPath,
@@ -319,6 +320,7 @@ async function detachInProcess(
 		json?: boolean;
 		timing?: "text" | "json";
 		timeoutMs?: number;
+		waitSeed?: boolean;
 	} = {},
 ) {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-detach-")));
@@ -335,6 +337,7 @@ process.exitCode = await runDetached({
 	argv: ["bun", ${JSON.stringify(join(root, "run.ts"))}],
 	timeoutMs: ${options.timeoutMs ?? 10_000},
 	timing: ${JSON.stringify(options.timing)},
+	waitSeed: ${options.waitSeed === true},
 });
 `,
 		);
@@ -534,6 +537,106 @@ setTimeout(() => {}, 30_000);
 			const document = JSON.parse(json.stdout) as DetachedResultJson;
 			process.kill(document.pid, "SIGTERM");
 			expect(document.startup).toEqual(startup);
+		},
+		SPAWNS_MS,
+	);
+});
+
+// `dev --detach --timing` waited for Kanpla's `seed.afterApps` seed (22 s
+// warm, 47 s cold) where `dev --detach` returned at 12 s: asking for the
+// timing changed when it returned. `--wait-seed` is the way to wait for it.
+describe("dev --detach and the seed after the apps", () => {
+	const detach = join(import.meta.dir, "dev-detach.ts");
+	const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
+	const startup = {
+		totalMs: 9000,
+		phases: [{ name: "seed", durationMs: 6000 }],
+		counters: {},
+	};
+	// Up at once with its seed running; the seed ends (as `ends`) after 600 ms,
+	// and the breakdown is reported then, as a real run does.
+	const stand = (ends: "succeeded" | "failed") => (root: string) =>
+		`import { recordDetachedReport } from ${JSON.stringify(detach)};
+import { buildRunEntry, patchRun, publishRun } from ${JSON.stringify(registry)};
+const root = ${JSON.stringify(root)};
+recordDetachedReport(root, (report) => ({ ...report, expectApps: true }));
+const startedAt = new Date().toISOString();
+await publishRun({
+	...buildRunEntry({ sessionId: "seeded", projectPrefix: "stub", projectName: "stub-seeded", root, isWorktree: false }),
+	apps: [{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }],
+	seedPlanned: true,
+	seed: { status: "running", command: "pnpm seed", startedAt },
+});
+setTimeout(async () => {
+	await patchRun("seeded", { seed: { status: ${JSON.stringify(ends)}, command: "pnpm seed", startedAt, durationMs: 600 } });
+	if (${JSON.stringify(ends)} === "succeeded") recordDetachedReport(root, (report) => ({ ...report, startup: ${JSON.stringify(startup)} }));
+}, 600);
+setTimeout(() => {}, 30_000);
+`;
+
+	it(
+		"returns before the seed with --timing, and says where its timing comes from",
+		async () => {
+			const { code, stdout, stderr } = await detachInProcess(
+				stand("succeeded"),
+				{ timing: "text" },
+			);
+			process.kill(Number(/pid (\d+)/.exec(stdout)?.[1]), "SIGTERM");
+			expect(code).toBe(0);
+			expect(stdout).toContain("Running in the background");
+			expect(stdout).not.toContain("Startup");
+			expect(stderr.join("\n")).toContain("--wait-seed --timing");
+
+			const json = await detachInProcess(stand("succeeded"), {
+				timing: "json",
+				json: true,
+			});
+			const document = JSON.parse(json.stdout) as DetachedResultJson;
+			process.kill(document.pid, "SIGTERM");
+			expect(document.seed?.status).toBe("running");
+			expect(document.startup).toBeUndefined();
+		},
+		SPAWNS_MS,
+	);
+
+	it(
+		"waits for the seed with --wait-seed, and then for the breakdown",
+		async () => {
+			const { code, stdout } = await detachInProcess(stand("succeeded"), {
+				json: true,
+				timing: "json",
+				waitSeed: true,
+			});
+			const document = JSON.parse(stdout) as DetachedResultJson;
+			process.kill(document.pid, "SIGTERM");
+			expect(code).toBe(0);
+			expect(document).toMatchObject({
+				outcome: "up",
+				seed: { status: "succeeded", durationMs: 600 },
+				startup,
+			});
+		},
+		SPAWNS_MS,
+	);
+
+	it(
+		"exits 1 as wait --seed does when the seed failed, the apps left running",
+		async () => {
+			const { code, stdout } = await detachInProcess(stand("failed"), {
+				json: true,
+				waitSeed: true,
+			});
+			const document = JSON.parse(stdout) as DetachedResultJson;
+			process.kill(document.pid, "SIGTERM");
+			expect(code).toBe(WAIT_EXIT.failed);
+			expect(document).toMatchObject({
+				outcome: "failed",
+				apps: [{ name: "api", status: "ready" }],
+				seed: { status: "failed" },
+				failures: [
+					{ step: "seed", cause: expect.stringContaining("pnpm seed") },
+				],
+			});
 		},
 		SPAWNS_MS,
 	);

@@ -79,6 +79,8 @@ describe("runs.json v2 fixture", () => {
 				failed: true,
 			},
 		]);
+		// The paths `wait --warmed` waits for.
+		expect(run?.apps[0]?.warm).toEqual(["/login", "/dashboard"]);
 		// Integration rows and captures, exported env, and the lease an app holds.
 		expect(run?.details?.[0]?.label).toBe("Shopify preview");
 		expect(run?.captures?.appUrl).toBe("https://example.trycloudflare.com");

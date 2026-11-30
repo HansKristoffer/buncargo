@@ -172,6 +172,7 @@ function fixture(
 		seedCommand: undefined,
 		egressGuard: undefined,
 		setEgressProxy: async () => {},
+		primeGuardedNodeVersion: async () => {},
 		runtime: () => runtime,
 		appEnv: (name, production) => envVars.buildAppEnvVars(name, production),
 		runHook: createServerHookRunner(ctx, envVars),

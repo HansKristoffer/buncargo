@@ -13,19 +13,21 @@ import {
 } from "../../core/run-registry-watch";
 import { defineCommand } from "../command-spec";
 import { SIGNAL_EXIT } from "../dev-interrupts";
-import { parseSinceDuration } from "../duration";
+import { formatSeconds, parseSinceDuration } from "../duration";
 import { argumentsError } from "../errors";
 import type { WaitSeedJson } from "../json-documents";
 import * as log from "../log";
 
 /**
- * 0 healthy (with `--step`: the step was reached; with `--seed`: the seed
- * succeeded or was not needed) · 1 failed or stopped (`--seed`: the seed
- * failed) · 2 timed out waiting · 3 with `--step`: a failed step came first
- * (a rebuild that failed) · 4 with `--seed`: the run runs no seed after its
- * apps · 5 with `--seed`: no run, or it ended before its seed did · 128 +
- * the signal when interrupted before that (130 Ctrl-C, 143 SIGTERM). A
- * signal while `--hold` holds a healthy app exits 0.
+ * 0 healthy (with `--step`: the step was reached; with `--warmed`: every
+ * `warm` path was warmed; with `--seed`: the seed succeeded or was not
+ * needed) · 1 failed or stopped (`--seed`: the seed failed) · 2 timed out
+ * waiting · 3 with `--step`: a failed step came first (a rebuild that
+ * failed); with `--warmed`: a path failed to warm · 4 nothing to wait for:
+ * with `--seed`, the run runs no seed after its apps; with `--warmed`, the
+ * app has no `warm` list · 5 with `--seed`: no run, or it ended before its
+ * seed did · 128 + the signal when interrupted before that (130 Ctrl-C, 143
+ * SIGTERM). A signal while `--hold` holds a healthy app exits 0.
  */
 export const WAIT_EXIT = {
 	ok: 0,
@@ -183,6 +185,48 @@ export function stepVerdict(
 	return { kind: isDown(app) ? "down" : "pending", fresh };
 }
 
+/**
+ * What `wait --warmed` makes of the app's row: `warmed` once every path of
+ * its `warm` list has a `warmed <path> in …` step from its current process
+ * (a restart warms again, and starts its steps over), `failed` once one
+ * failed to warm, `no-warm` for an app without the list. `fresh` holds the
+ * warm-up steps `seen` did not hold yet (added to it), in order.
+ */
+export function warmVerdict(
+	app: RunAppEntry | undefined,
+	seen: Set<string>,
+): {
+	kind: "warmed" | "failed" | "no-warm" | "down" | "pending";
+	fresh: RunAppMilestone[];
+	failed: RunAppMilestone[];
+} {
+	const paths = app?.warm ?? [];
+	const steps = (app?.milestones ?? []).filter((milestone) =>
+		paths.some((path) => warmStepPath(milestone, path)),
+	);
+	const fresh = steps.filter(
+		(milestone) => !seen.has(`${milestone.at}\n${milestone.text}`),
+	);
+	for (const milestone of fresh) seen.add(`${milestone.at}\n${milestone.text}`);
+
+	if (!app) return { kind: "pending", fresh, failed: [] };
+	if (isDown(app)) return { kind: "down", fresh, failed: [] };
+	if (paths.length === 0) return { kind: "no-warm", fresh, failed: [] };
+	const failed = steps.filter((milestone) => milestone.failed);
+	if (failed.length > 0) return { kind: "failed", fresh, failed };
+	const warmed = paths.every((path) =>
+		steps.some((milestone) => warmStepPath(milestone, path)),
+	);
+	return { kind: warmed ? "warmed" : "pending", fresh, failed: [] };
+}
+
+/** Whether `milestone` is the warm-up's answer for `path` (see `warm-up.ts`). */
+function warmStepPath(milestone: RunAppMilestone, path: string): boolean {
+	return milestone.failed
+		? milestone.text.startsWith(`warming ${path} `)
+		: milestone.text.startsWith(`warmed ${path} in `);
+}
+
 /** What `wait --seed` makes of one read of the checkout's runs. */
 export type SeedWaitVerdict =
 	"succeeded" | "not-needed" | "failed" | "no-seed" | "run-ended" | "pending";
@@ -279,10 +323,14 @@ async function waitForSeed(
 				);
 			}
 			if (verdict !== "pending") {
+				const took =
+					seed?.durationMs === undefined
+						? ""
+						: ` ${verdict === "failed" ? "after" : "in"} ${formatSeconds(seed.durationMs)}`;
 				const message = {
-					succeeded: `${what} succeeded.`,
+					succeeded: `${what} succeeded${took}.`,
 					"not-needed": `${what} was not needed (seed.check found data).`,
-					failed: `${what} failed.`,
+					failed: `${what} failed${took}.`,
 					"no-seed": `This run (pid ${run?.pid}) runs no seed after its apps; a seed before them had finished when dev --detach returned.`,
 					"run-ended": sawRun
 						? "The run ended before its seed did."
@@ -314,17 +362,36 @@ export function parseStepSince(value: string, now: number): number | undefined {
 	return Number.isNaN(at) ? undefined : at;
 }
 
-async function findApp(runs: CheckoutRunsWatch, name: string) {
-	return newestApp(await runs.read().catch((): RunEntry[] => []), name);
+async function findApp(
+	runs: CheckoutRunsWatch,
+	name: string,
+	options: { owner?: boolean } = {},
+) {
+	return newestApp(
+		await runs.read().catch((): RunEntry[] => []),
+		name,
+		options,
+	);
 }
 
-function newestApp(runs: RunEntry[], name: string) {
+/**
+ * The newest run's row for app `name`. `owner`: only a row of the run that
+ * spawned it, which records its steps; a run reusing it records none.
+ */
+function newestApp(
+	runs: RunEntry[],
+	name: string,
+	options: { owner?: boolean } = {},
+) {
 	// The newest run owns the app when a takeover left two entries behind.
 	const newestFirst = runs.sort((a, b) =>
 		b.startedAt.localeCompare(a.startedAt),
 	);
 	for (const run of newestFirst) {
-		const app = run.apps.find((entry) => entry.name === name);
+		const app = run.apps.find(
+			(entry) =>
+				entry.name === name && !(options.owner && entry.status === "reused"),
+		);
 		if (app) return { run, app };
 	}
 	return undefined;
@@ -344,6 +411,7 @@ async function waitFor(
 	timeoutSeconds: number,
 	hold: boolean,
 	step: { pattern: RegExp; sinceMs: number; startedMs?: number } | undefined,
+	warmed = false,
 ): Promise<number> {
 	const root = findMonorepoRoot();
 	const deadline = waitDeadline(timeoutSeconds);
@@ -366,6 +434,13 @@ async function waitFor(
 	try {
 		if (step) {
 			return await waitForStep(root, runs, name, step, {
+				deadline,
+				timeoutSeconds,
+				interrupted: () => interrupted,
+			});
+		}
+		if (warmed) {
+			return await waitForWarmed(root, runs, name, {
 				deadline,
 				timeoutSeconds,
 				interrupted: () => interrupted,
@@ -466,12 +541,77 @@ async function waitForStep(
 	);
 }
 
+/**
+ * `--warmed`: read the app's row on each registry change until every path of
+ * its `warm` list was warmed, those warmed before the call included, printing
+ * each answer as it is seen.
+ */
+async function waitForWarmed(
+	root: string,
+	runs: CheckoutRunsWatch,
+	name: string,
+	options: {
+		deadline: number;
+		timeoutSeconds: number;
+		interrupted: () => WaitSignal | undefined;
+	},
+): Promise<number> {
+	const seen = new Set<string>();
+	let found: ReturnType<typeof newestApp>;
+	const find = async () => {
+		found = await findApp(runs, name, { owner: true });
+		return found?.app;
+	};
+	return pollApp(
+		find,
+		(app, { interrupted, pastDeadline }) => {
+			if (interrupted !== undefined) {
+				log.error(`Interrupted while waiting for ${name} to warm.`);
+				return SIGNAL_EXIT[interrupted];
+			}
+			const verdict = warmVerdict(app, seen);
+			for (const milestone of verdict.fresh) {
+				log.line(`${name}: ${milestone.text}`);
+			}
+			switch (verdict.kind) {
+				case "warmed":
+					log.success(`${name} warmed ${app?.warm?.join(", ")}.`);
+					return WAIT_EXIT.ok;
+				case "failed":
+					log.error(
+						`${name} did not warm: ${verdict.failed.map((step) => step.text).join("; ")}.`,
+					);
+					log.hint(`Its output: buncargo logs ${name}`);
+					return WAIT_EXIT.stepFailed;
+				case "no-warm":
+					log.error(
+						`${name} has no warm list: nothing to wait for. Set \`warm\` on the app in dev.config.ts.`,
+					);
+					return WAIT_EXIT.noSeed;
+				case "down":
+					log.error(`${name} is ${app?.status}.`);
+					return WAIT_EXIT.failed;
+				case "pending":
+					break;
+			}
+			if (!pastDeadline) return undefined;
+			log.error(
+				found
+					? `${name} did not finish warming ${app?.warm?.join(", ")} within ${options.timeoutSeconds}s.`
+					: `No buncargo run in ${root} has an app named ${name}.`,
+			);
+			return WAIT_EXIT.timeout;
+		},
+		{ ...options, next: (until) => runs.next(until) },
+	);
+}
+
 export const waitCommand = defineCommand({
 	spec: {
 		name: "wait",
 		usage: "wait --app=<name> | --seed [options]",
 		summary:
-			"Block until an app of this checkout's run is healthy or reaches a step, or its seed ended",
+			"Block until an app of this checkout's run is healthy, reaches a step or has warmed its pages, or its seed ended",
 		flags: {
 			app: {
 				kind: "string",
@@ -511,6 +651,11 @@ export const waitCommand = defineCommand({
 					}
 				},
 			},
+			warmed: {
+				kind: "boolean",
+				description:
+					"Wait until every path of the app's warm list was warmed, before the call included, instead of health",
+			},
 			since: {
 				kind: "string",
 				value: "<when>",
@@ -533,6 +678,11 @@ export const waitCommand = defineCommand({
 					"Start the run and return once its seed.afterApps seed has succeeded",
 			},
 			{
+				command: "buncargo wait --app=admin --warmed",
+				description:
+					"Return once every page in admin's warm list has compiled, even if that was before the call",
+			},
+			{
 				command: 'buncargo wait --app=firebase --step="functions reloaded"',
 				description:
 					"Right after editing a function: wait until the emulator reloaded the rebuilt bundle",
@@ -545,8 +695,9 @@ export const waitCommand = defineCommand({
 		[WAIT_EXIT.failed]: "the app failed or stopped, or bad arguments",
 		[WAIT_EXIT.timeout]: "timed out waiting",
 		[WAIT_EXIT.stepFailed]:
-			"--step: the app reported a failed step first (a rebuild or reload that failed)",
-		[WAIT_EXIT.noSeed]: "--seed: the run runs no seed after its apps",
+			"--step: the app reported a failed step first (a rebuild or reload that failed); --warmed: a path failed to warm",
+		[WAIT_EXIT.noSeed]:
+			"--seed: the run runs no seed after its apps; --warmed: the app has no warm list",
 		[WAIT_EXIT.runEnded]:
 			"--seed: no run of this checkout, or it ended before its seed did",
 		130: "interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM",
@@ -554,9 +705,9 @@ export const waitCommand = defineCommand({
 	run: ({ values }) => {
 		const timeout = Number(values.timeout ?? DEFAULT_WAIT_SECONDS);
 		if (values.seed) {
-			const others = (["app", "step", "since", "hold"] as const).filter(
-				(flag) => values[flag] !== undefined && values[flag] !== false,
-			);
+			const others = (
+				["app", "step", "since", "hold", "warmed"] as const
+			).filter((flag) => values[flag] !== undefined && values[flag] !== false);
 			if (others.length > 0) {
 				throw argumentsError(
 					others.map((flag) => `--seed and --${flag} do not go together`),
@@ -568,6 +719,18 @@ export const waitCommand = defineCommand({
 		if (values.json) throw argumentsError(["--json needs --seed"], "wait");
 		if (values.app === undefined)
 			throw argumentsError(["--app (or --seed) is required"], "wait");
+		if (values.warmed) {
+			const others = (["step", "since", "hold"] as const).filter(
+				(flag) => values[flag] !== undefined && values[flag] !== false,
+			);
+			if (others.length > 0) {
+				throw argumentsError(
+					others.map((flag) => `--warmed and --${flag} do not go together`),
+					"wait",
+				);
+			}
+			return waitFor(values.app, timeout, false, undefined, true);
+		}
 		return waitFor(values.app, timeout, values.hold, stepOption(values));
 	},
 });

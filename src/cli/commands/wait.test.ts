@@ -11,6 +11,7 @@ import {
 	stepVerdict,
 	WAIT_EXIT,
 	waitVerdict,
+	warmVerdict,
 } from "./wait";
 
 const cli = resolve(import.meta.dir, "../bin.ts");
@@ -252,6 +253,94 @@ describe("wait --step", () => {
 
 // `dev --detach` returns before a seed.afterApps seed, and only `--timing`
 // waited for it: scripts had no direct way to.
+// `wait --step=warmed` timed out when warm-up had finished before the call,
+// and matched the first path warmed rather than all of them.
+describe("wait --warmed", () => {
+	const at = (ms: number) => new Date(ms).toISOString();
+	const row = (
+		milestones: { text: string; at: string; failed?: boolean }[],
+		warm: string[] = ["/login", "/t"],
+		status: "starting" | "ready" | "failed" = "ready",
+	) => ({ name: "admin", status, warm, milestones }) as const;
+
+	it("waits for every path of the warm list, those warmed before the call included", () => {
+		const seen = new Set<string>();
+		const first = row([
+			{ text: "compiled", at: at(500) },
+			{ text: "warmed /login in 51.1s", at: at(1_000) },
+		]);
+		const pending = warmVerdict(first, seen);
+		expect(pending.kind).toBe("pending");
+		expect(pending.fresh.map((step) => step.text)).toEqual([
+			"warmed /login in 51.1s",
+		]);
+
+		const done = warmVerdict(
+			row([...first.milestones, { text: "warmed /t in 4.1s", at: at(2_000) }]),
+			seen,
+		);
+		expect(done.kind).toBe("warmed");
+		// Each step once.
+		expect(done.fresh.map((step) => step.text)).toEqual(["warmed /t in 4.1s"]);
+	});
+
+	it("tells a path apart from one it prefixes", () => {
+		expect(
+			warmVerdict(
+				row([{ text: "warmed /tt in 1.0s", at: at(1) }], ["/t", "/tt"]),
+				new Set(),
+			).kind,
+		).toBe("pending");
+	});
+
+	it("fails on a path that failed to warm, and has nothing to wait for without a warm list", () => {
+		const failed = warmVerdict(
+			row([
+				{ text: "warmed /login in 5.2s", at: at(1) },
+				{ text: "warming /t answered 500 after 3.1s", at: at(2), failed: true },
+			]),
+			new Set(),
+		);
+		expect(failed.kind).toBe("failed");
+		expect(failed.failed.map((step) => step.text)).toEqual([
+			"warming /t answered 500 after 3.1s",
+		]);
+		expect(
+			warmVerdict({ name: "admin", status: "ready" }, new Set()).kind,
+		).toBe("no-warm");
+		expect(warmVerdict(row([], ["/"], "failed"), new Set()).kind).toBe("down");
+		expect(warmVerdict(undefined, new Set()).kind).toBe("pending");
+	});
+
+	it("returns at once when warm-up finished before the call, and exits 4 without a warm list", async () => {
+		await patchRun("wait-session", {
+			apps: [{ name: "platform", status: "ready" }],
+		});
+		const none = wait("--app=platform", "--warmed", "--timeout=5");
+		expect(await none.exited).toBe(WAIT_EXIT.noSeed);
+		expect(await new Response(none.stderr).text()).toContain(
+			"has no warm list",
+		);
+
+		await patchRun("wait-session", {
+			apps: [{ name: "platform", status: "ready", warm: ["/login"] }],
+			milestones: [
+				{
+					app: "platform",
+					pid: process.pid,
+					text: "warmed /login in 1.0s",
+					at: new Date().toISOString(),
+				},
+			],
+		});
+		const warmed = wait("--app=platform", "--warmed", "--timeout=5");
+		expect(await warmed.exited).toBe(WAIT_EXIT.ok);
+		expect(await new Response(warmed.stdout).text()).toContain(
+			"platform: warmed /login in 1.0s",
+		);
+	}, 15_000);
+});
+
 describe("wait --seed", () => {
 	const seed = (status: "running" | "succeeded" | "failed" | "not-needed") => ({
 		status,

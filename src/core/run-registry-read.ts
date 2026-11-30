@@ -114,6 +114,12 @@ const isRunApp = refine(
 		 * first, the last {@link MAX_APP_MILESTONES}. A new process starts over.
 		 */
 		milestones: optional(arrayOf(isRunAppMilestone)),
+		/**
+		 * `AppConfig.warm`: the paths requested once the app is ready, each
+		 * answered as a milestone (`warmed /login in 4.1s`), which
+		 * `wait --warmed` waits for.
+		 */
+		warm: optional(arrayOf(isString)),
 		/** `reused`: served by a process this run did not spawn, so it cannot stop it either. */
 		status: isOneOf(["starting", "ready", "reused", "failed", "stopped"]),
 	}),

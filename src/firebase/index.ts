@@ -301,7 +301,10 @@ export interface FirebaseIntegrationOptions {
 	 * Clear `GOOGLE_APPLICATION_CREDENTIALS` and point `CLOUDSDK_CONFIG` at an
 	 * empty directory inside the emulator temp dir for the `firebase` app,
 	 * sibling apps, and exported link env, so developer `gcloud` / ADC
-	 * credentials never leak into local demo emulators.
+	 * credentials never leak into local demo emulators. Google's auth library
+	 * still reads gcloud's application default credentials from
+	 * `$HOME/.config/gcloud`, whatever `CLOUDSDK_CONFIG` says; behind the egress
+	 * guard their refresh is blocked and logged once as harmless.
 	 * Default: `true` when `projectId` starts with `"demo-"`, else `false`.
 	 */
 	isolateCredentials?: boolean;
@@ -1087,6 +1090,16 @@ export function firebase(
 					configFile,
 					root: checkouts.lastRoot,
 					appName: FIREBASE_APP,
+					...(options.functionsBuild?.watch
+						? {
+								functionsBuildWatch: {
+									field: "functionsBuild.watch.paths",
+									paths: options.functionsBuild.watch.paths,
+									cwd: options.functionsBuild.cwd,
+									base: "functionsBuild.cwd",
+								},
+							}
+						: {}),
 				}),
 				workers,
 			];

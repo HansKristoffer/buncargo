@@ -106,8 +106,9 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 * (`next dev`) has compiled them before anyone opens one: `["/login"]`.
 	 * Never delays the app's readiness or `dev --detach`, never fails the
 	 * app, and runs again after each restart. Requested over loopback; each
-	 * answer is a step on the app's row ("warmed /login in 11.2s"), which
-	 * `buncargo wait --app=<app> --step=warmed` waits for. An HTML request
+	 * answer is a step on the app's row ("warmed /login in 11.2s"), and
+	 * `buncargo wait --app=<app> --warmed` returns once every path has one.
+	 * An HTML request
 	 * compiles a server route and the app shell: a client-side route's
 	 * chunks compile only when a browser loads them.
 	 */

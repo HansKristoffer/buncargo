@@ -2,7 +2,6 @@ import { anySignal, mapValues, startTimer } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime";
 import type { SkippedLeaseApp } from "../core/app-leases";
 import {
-	allowedHostsOf,
 	createBlockedEgressReporter,
 	type EgressGuardProxy,
 	guardsApp,
@@ -167,6 +166,8 @@ export interface AppPipelineDeps {
 	/** The run's active egress proxy, which learns `allowHostsOf` hosts per process. */
 	readonly egressProxy?: () => EgressGuardProxy | undefined;
 	setEgressProxy(proxy: EgressGuardProxy | undefined): Promise<void>;
+	/** The Node guarded processes run on, learned before they spawn (see `DevEnvVarsApi`). */
+	primeGuardedNodeVersion(): Promise<void>;
 	runtime(): ContainerRuntimeAdapter;
 	appEnv(name: string, production: boolean): Record<string, string>;
 	/** Build full env (active profile, live URLs, resolved secrets) for one reactive task run. */
@@ -356,12 +357,18 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 			if (!needsEgressProxy || !guard) return;
 
 			const reporter = createBlockedEgressReporter(announceEgress);
-			startedProxy = await startEgressGuardProxy({
-				allow: guard.allow,
-				mode: guard.mode,
-				onBlocked: reporter.report,
-				onClose: reporter.flush,
-			});
+			const [proxy] = await Promise.all([
+				startEgressGuardProxy({
+					allow: guard.allow,
+					mode: guard.mode,
+					onBlocked: reporter.report,
+					onClose: reporter.flush,
+					allowHostsOf: guard.allowHostsOf,
+					onEnvWarning: announceEgress,
+				}),
+				deps.primeGuardedNodeVersion(),
+			]);
+			startedProxy = proxy;
 			await deps.setEgressProxy(startedProxy);
 		};
 		await ensureEgressProxy(Object.keys(apps), Object.values(reactiveTaskMap));
@@ -415,29 +422,14 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 				}
 			};
 
-		// `allowHostsOf`: each guarded app's hosts, once its secrets are in its env.
-		const reportedKeys = new Set<string>();
+		// Each guarded app's final env, its secrets in: its `allowHostsOf`
+		// hosts, and keys of clients the guard cannot see.
 		const learnEgressHosts = (
 			name: string,
 			env: Readonly<Record<string, string>>,
 		) => {
-			if (!guard || guard.allowHostsOf.length === 0) return;
-			if (!guardsApp(guard, name)) return;
-			const proxy = deps.egressProxy?.();
-			if (!proxy) return;
-
-			const { hosts, unresolved } = allowedHostsOf(guard.allowHostsOf, {
-				...process.env,
-				...env,
-			});
-			proxy.allowHosts(hosts);
-			for (const key of unresolved) {
-				if (reportedKeys.has(`${name}|${key}`)) continue;
-				reportedKeys.add(`${name}|${key}`);
-				announceEgress(
-					`egressGuard.allowHostsOf: ${name} has no URL in ${key}, so no host is let through for it. Add ${key} to ${name}'s secrets or env.`,
-				);
-			}
+			if (!guard || !guardsApp(guard, name)) return;
+			deps.egressProxy?.()?.learnEnv(name, { ...process.env, ...env });
 		};
 
 		try {
@@ -501,6 +493,8 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 						options.onMilestone?.(name, pid, milestone);
 					},
 					onReadyWatch: (controls, watchSignal) => {
+						// Every app of the start has its env: a key none resolved is said now.
+						deps.egressProxy?.()?.settleEnvs();
 						// The supervisor's: aborted as the run starts stopping its
 						// apps, so a seed rerun never outlives them.
 						watchSignal.addEventListener("abort", () => session.abort(), {

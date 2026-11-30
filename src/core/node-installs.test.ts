@@ -1,14 +1,22 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	detectNodeVersion,
+	knownNodeVersion,
 	listNodeInstalls,
 	nodeInstallCommand,
 	parseNodeRequest,
 	parseNodeVersionOutput,
 	readNodePin,
+	rememberNodeVersion,
 	resolveProjectNode,
 	satisfiesNodeRequest,
 } from "./node-installs";
@@ -82,6 +90,32 @@ describe("detectNodeVersion", () => {
 
 	it("is undefined without a node on PATH", async () => {
 		expect(await detectNodeVersion({ PATH: tempDir("empty") })).toBeUndefined();
+	});
+});
+
+describe("knownNodeVersion", () => {
+	// A guarded app's `NODE_OPTIONS` gets a flag only a Node that takes it
+	// survives: a shim's answer at the root may not be the app's Node.
+	it("trusts a version only for Node itself, never for a script or another program's shim", async () => {
+		const script = tempDir("shim-bin");
+		writeFileSync(join(script, "node"), "#!/bin/sh\necho v22.14.0\n", {
+			mode: 0o755,
+		});
+		expect(await detectNodeVersion({ PATH: script })).toBe("22.14.0");
+		expect(knownNodeVersion({ PATH: script })).toBeUndefined();
+
+		const real = tempDir("real-bin");
+		writeFileSync(join(real, "node"), "\x7fELF", { mode: 0o755 });
+		expect(knownNodeVersion({ PATH: real })).toBeUndefined();
+		rememberNodeVersion(join(real, "node"), "22.23.5");
+		expect(knownNodeVersion({ PATH: real })).toBe("22.23.5");
+
+		// Volta and mise link `node` to their own binary.
+		const linked = tempDir("linked-bin");
+		writeFileSync(join(linked, "volta-shim"), "\x7fELF", { mode: 0o755 });
+		symlinkSync(join(linked, "volta-shim"), join(linked, "node"));
+		rememberNodeVersion(join(linked, "node"), "22.23.5");
+		expect(knownNodeVersion({ PATH: linked })).toBeUndefined();
 	});
 });
 

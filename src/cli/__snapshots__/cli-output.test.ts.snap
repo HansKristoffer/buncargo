@@ -60,7 +60,7 @@ exports[`buncargo CLI output wait --help 1`] = `
 
 Usage: buncargo wait --app=<name> | --seed [options]
 
-Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
+Block until an app of this checkout's run is healthy, reaches a step or has warmed its pages, or its seed ended
 
 Options:
   --app=<name>         The app to wait for (required)
@@ -69,6 +69,7 @@ Options:
   --seed               Wait for the run's latest seed (its own or a rerun) to end instead of an app
   --json               With --seed: one JSON document on stdout
   --step=<regex>       Wait for a step the app records (status shows them; plain text works) instead of health
+  --warmed             Wait until every path of the app's warm list was warmed, before the call included, instead of health
   --since=<when>       With --step: count steps from this long ago (30s, 5m) or this timestamp (default: now)
   --help, -h           Show this help message
 
@@ -76,14 +77,15 @@ Exit codes:
   0    healthy (and, with --hold, a signal after that); with --step, the step was reached
   1    the app failed or stopped, or bad arguments
   2    timed out waiting
-  3    --step: the app reported a failed step first (a rebuild or reload that failed)
-  4    --seed: the run runs no seed after its apps
+  3    --step: the app reported a failed step first (a rebuild or reload that failed); --warmed: a path failed to warm
+  4    --seed: the run runs no seed after its apps; --warmed: the app has no warm list
   5    --seed: no run of this checkout, or it ended before its seed did
   130  interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM
 
 Examples:
   buncargo wait --app=api && bunx playwright test           Test once this checkout's API is up
   buncargo dev --detach && buncargo wait --seed             Start the run and return once its seed.afterApps seed has succeeded
+  buncargo wait --app=admin --warmed                        Return once every page in admin's warm list has compiled, even if that was before the call
   buncargo wait --app=firebase --step="functions reloaded"  Right after editing a function: wait until the emulator reloaded the rebuilt bundle
 
 
@@ -258,6 +260,7 @@ Options:
   --detach                       Run in the background; return once the apps are up (logs: buncargo logs)
   --keep                         With --detach: never stop for idling (default: stops after 2h with no request or buncargo command)
   --json                         With --detach: print the outcome as one JSON document (DetachedResultJson)
+  --wait-seed                    With --detach: return once the seed.afterApps seed ended too (exits 1 if it failed, as wait --seed)
   --tui                          Terminal UI, the default in a terminal; warns when there is none
   --no-tui                       Prefixed lines instead of the terminal UI, even in a terminal
   --keep-containers              Keep the containers after the run exits, as long as the checkout exists
@@ -273,28 +276,29 @@ Options:
   --                             Extra args appended to the attached app command
 
 Exit codes:
-  0    success: the run ended cleanly, or (--detach) every app is up
-  1    failed, an app did not come up, or bad arguments
-  2    --detach: apps still starting at the timeout; the run keeps going
+  0    success: the run ended cleanly, or (--detach) every app is up (--wait-seed: and the seed succeeded or was not needed)
+  1    failed, an app did not come up (--wait-seed: or the seed failed), or bad arguments
+  2    --detach: apps still starting at the timeout (--wait-seed: or the seed still running); the run keeps going
   130  interrupted (Ctrl-C); 143 for SIGTERM
 
 JSON output: DetachedResultJson (--detach --json)
 
 Examples:
-  bun dev                     Start selected apps and their services
-  bun dev api platform        Run only these apps
-  bun dev --seed              Run migrations and seed the database
-  bun dev --down              Stop all containers
-  bun dev --reset             Stop containers and remove all data
-  bun dev --profile=full      Apply profiles.full (apps, env and secrets)
-  bun dev --detach --json     Start in the background; print the outcome as JSON
-  bun dev --expose            Expose all targets with expose: true
-  bun dev --expose=api,web    Expose specific targets
-  bun dev expoApp -- --clear  Pass args to the attached app
-  bun dev --runtime=apple     Run services on Apple container instead of Docker
-  bun dev --no-tui            Prefixed lines instead of the terminal UI
-  bun dev --takeover          Move apps running in another terminal into this one
-  bun dev --with-links        Start missing linked repos in the background
+  bun dev                       Start selected apps and their services
+  bun dev api platform          Run only these apps
+  bun dev --seed                Run migrations and seed the database
+  bun dev --down                Stop all containers
+  bun dev --reset               Stop containers and remove all data
+  bun dev --profile=full        Apply profiles.full (apps, env and secrets)
+  bun dev --detach --json       Start in the background; print the outcome as JSON
+  bun dev --detach --wait-seed  Start in the background and return once the seed.afterApps seed succeeded
+  bun dev --expose              Expose all targets with expose: true
+  bun dev --expose=api,web      Expose specific targets
+  bun dev expoApp -- --clear    Pass args to the attached app
+  bun dev --runtime=apple       Run services on Apple container instead of Docker
+  bun dev --no-tui              Prefixed lines instead of the terminal UI
+  bun dev --takeover            Move apps running in another terminal into this one
+  bun dev --with-links          Start missing linked repos in the background
 
 
 --- stderr
@@ -1085,7 +1089,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
+  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy, reaches a step or has warmed its pages, or its seed ended
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1163,7 +1167,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
+  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy, reaches a step or has warmed its pages, or its seed ended
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1241,7 +1245,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
+  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy, reaches a step or has warmed its pages, or its seed ended
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1319,7 +1323,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
+  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy, reaches a step or has warmed its pages, or its seed ended
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1442,11 +1446,11 @@ Every command exits 0 on success and 1 on a failure or bad arguments; a
 command that runs another passes its code on. Other codes, by command:
 
   wait             2  timed out waiting
-  wait             3  --step: the app reported a failed step first (a rebuild or reload that failed)
-  wait             4  --seed: the run runs no seed after its apps
+  wait             3  --step: the app reported a failed step first (a rebuild or reload that failed); --warmed: a path failed to warm
+  wait             4  --seed: the run runs no seed after its apps; --warmed: the app has no warm list
   wait             5  --seed: no run of this checkout, or it ended before its seed did
   wait           130  interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM
-  dev              2  --detach: apps still starting at the timeout; the run keeps going
+  dev              2  --detach: apps still starting at the timeout (--wait-seed: or the seed still running); the run keeps going
   dev            130  interrupted (Ctrl-C); 143 for SIGTERM
   prisma           4  the database applied migrations this branch lacks (a squashed chain)
   secrets check    2  no usable session on a site: run the printed infisical login
@@ -1540,7 +1544,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
+  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy, reaches a step or has warmed its pages, or its seed ended
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment

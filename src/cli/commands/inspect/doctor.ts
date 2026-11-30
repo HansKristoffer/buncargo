@@ -109,6 +109,7 @@ async function checkSetupChecks(
 	const internals = internalsOf(anyEnv);
 	const checks = allChecks(anyEnv, internals.setupChecks, {
 		egressGuardEnabled: internals.egressGuard?.enabled,
+		tasks: internals.tasks,
 		runtimeUp: () => reachable.has(env.containerRuntime),
 	});
 	const results = await runChecks(checks, buildCheckContext(anyEnv, internals));

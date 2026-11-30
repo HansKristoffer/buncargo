@@ -205,7 +205,14 @@ config and the tracker, which the app's milestones hold. What it depends on in `
   app, sibling apps, and `exportEnv` so developer `gcloud`/ADC sessions cannot leak into local
   demo emulators. It also sets `METADATA_SERVER_DETECTION=none` (what firebase-tools gives its own
   workers): with no credentials to find, Google's auth library would only probe the GCE metadata
-  server, which the egress guard blocks and logs on every start. All emulator env vars, credential isolation and setup checks are automatically
+  server, which the egress guard blocks and logs on every start. It cannot hide gcloud's
+  application default credentials: google-auth-library reads
+  `$HOME/.config/gcloud/application_default_credentials.json` whatever `CLOUDSDK_CONFIG` says, and
+  the Firebase CLI refreshes them at `oauth2.googleapis.com` on every start, a demo project
+  included. Only another `HOME` would hide the file, which would also move the emulators' download
+  cache, so the guard reports that block as a known harmless one instead (`harmlessEgress`). An
+  empty `XDG_CONFIG_HOME` was tried and does not help: the CLI's configstore held no login, only its
+  MOTD cache, whose loss made the CLI fetch the MOTD on every start. All emulator env vars, credential isolation and setup checks are automatically
   skipped when the active profile omits `"firebase"` from `activeApps`.
 - `pubsubTopics`: created idempotently in parallel (bounded concurrency) against the Pub/Sub emulator
   (`src/firebase/pubsub.ts`) in `onAppReady` as soon as `firebase` reports ready, before downstream
@@ -229,7 +236,10 @@ config and the tracker, which the app's milestones hold. What it depends on in `
   when `FUNCTIONS_CONTROL_API=true` (firebase-tools' mark on that process, in 13.x and 15.x) it
   exports every guard variable, and it always execs the `node` that was first on the app's `PATH`
   (`app.path`, which under `node: "project"` starts with the chosen Node, else buncargo's own)
-  without the shim directories, so `NODE_USE_ENV_PROXY` takes effect at Node's start. firebase-tools
+  without the shim directories, so `NODE_USE_ENV_PROXY` takes effect at Node's start. That process
+  gets none of the app's `NODE_OPTIONS`, so the shim also appends `ENV_PROXY_WARNING_OFF` to its
+  own (a shell `case` keeps it once) when the wrapped `node`'s version is known to take the flag
+  (`knownNodeVersion`). firebase-tools
   runs the function workers on `process.execPath` (`getNodeBinary` in
   `deploy/functions/runtimes/node`, 13.x to 15.x), so the CLI running on the chosen Node is what
   puts the workers on it. The mark keeps the shim out of every other `node`: a task that borrows the

@@ -86,6 +86,11 @@ export const DEV_SPEC = {
 			description:
 				"With --detach: print the outcome as one JSON document (DetachedResultJson)",
 		},
+		"wait-seed": {
+			kind: "boolean",
+			description:
+				"With --detach: return once the seed.afterApps seed ended too (exits 1 if it failed, as wait --seed)",
+		},
 		tui: {
 			kind: "boolean",
 			description:
@@ -174,6 +179,11 @@ export const DEV_SPEC = {
 			description: "Start in the background; print the outcome as JSON",
 		},
 		{
+			command: "bun dev --detach --wait-seed",
+			description:
+				"Start in the background and return once the seed.afterApps seed succeeded",
+		},
+		{
 			command: "bun dev --expose",
 			description: "Expose all targets with expose: true",
 		},
@@ -208,9 +218,9 @@ export type DevArgs = Parsed<typeof DEV_SPEC>;
 type DevValues = DevArgs["values"];
 
 export const DEV_EXITS = {
-	0: "success: the run ended cleanly, or (--detach) every app is up",
-	1: "failed, an app did not come up, or bad arguments",
-	2: "--detach: apps still starting at the timeout; the run keeps going",
+	0: "success: the run ended cleanly, or (--detach) every app is up (--wait-seed: and the seed succeeded or was not needed)",
+	1: "failed, an app did not come up (--wait-seed: or the seed failed), or bad arguments",
+	2: "--detach: apps still starting at the timeout (--wait-seed: or the seed still running); the run keeps going",
 	130: "interrupted (Ctrl-C); 143 for SIGTERM",
 } as const;
 
@@ -224,6 +234,7 @@ export const DETACH_ONLY_FLAGS: readonly string[] = [
 	"--detach",
 	"--keep",
 	"--json",
+	"--wait-seed",
 ];
 
 /** `--migrate`, `--seed` or `--up-only`, which exit before dev servers start. */
@@ -345,6 +356,11 @@ export function assertDevArgs(args: DevArgs): void {
 	if (values.json && !values.detach) {
 		errors.push(
 			"--json only applies to --detach; a run in a terminal prints its own output.",
+		);
+	}
+	if (values["wait-seed"] && !values.detach) {
+		errors.push(
+			"--wait-seed only applies to --detach; a run in a terminal shows its seed as it runs.",
 		);
 	}
 

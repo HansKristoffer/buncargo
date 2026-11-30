@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import {
 	createServer as createNetServer,
 	connect as netConnect,
 } from "node:net";
 import { join } from "node:path";
 import { createDevEnvironment, internalsOf } from "../../environment";
+import { rememberNodeVersion } from "../node-installs";
 import { startFakeInfisical } from "../secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../secrets/index";
 import { freePorts, useTempHome } from "../test-env.testing";
@@ -14,6 +15,7 @@ import {
 	type BlockedEgressEvent,
 	buildNoProxyList,
 	createBlockedEgressReporter,
+	createGuardedEnvLedger,
 	type EgressGuardProxy,
 	egressGuardEnv,
 	formatBlockedEgress,
@@ -25,7 +27,9 @@ import {
 	parseConnectAuthority,
 	resolveEgressGuard,
 	startEgressGuardProxy,
+	supportsDisableWarning,
 	supportsNodeEnvProxy,
+	withEnvProxyWarningOff,
 } from "./index";
 
 const home = useTempHome();
@@ -107,6 +111,79 @@ describe("egressGuard rules", () => {
 			hosts: ["unleash.example.com", "2001:db8::5"],
 			unresolved: ["MISSING", "BARE", "EMPTY", "PATTERN"],
 		});
+	});
+
+	// Kanpla's firebase app has no Unleash URL and needs none; Admin has it,
+	// and every start warned about firebase anyway.
+	it("warns about an allowHostsOf key only when no guarded process resolved it, once, after startup", () => {
+		const said: string[] = [];
+		const ledger = createGuardedEnvLedger(["UNLEASH", "OTHER"], (line) =>
+			said.push(line),
+		);
+
+		expect(ledger.learn("firebase", {})).toEqual([]);
+		expect(
+			ledger.learn("admin", { UNLEASH: "https://unleash.example.com/api" }),
+		).toEqual(["unleash.example.com"]);
+		ledger.learn('task "routes"', {});
+		expect(said).toEqual([]);
+
+		ledger.settle();
+		expect(said).toEqual([
+			'egressGuard.allowHostsOf: no guarded process has a URL in OTHER (firebase, admin, task "routes"), so no host is let through for it. Add OTHER to the secrets or env of the app or task that calls that host.',
+		]);
+
+		// A restart, or a task after startup: said once, and only for keys none resolved.
+		ledger.learn("firebase", {});
+		ledger.settle();
+		expect(said).toHaveLength(1);
+	});
+
+	it("warns as it comes about a key a process left unresolved after startup", () => {
+		const said: string[] = [];
+		const ledger = createGuardedEnvLedger(["UNLEASH"], (line) =>
+			said.push(line),
+		);
+		ledger.settle();
+		expect(said).toEqual([]);
+
+		ledger.learn('task "parity"', {});
+		expect(said).toHaveLength(1);
+		expect(said[0]).toContain('UNLEASH (task "parity")');
+	});
+
+	// `@elastic/transport` opens its own undici Pool: Kanpla's SuperAdmin read
+	// production data from Elastic Cloud behind the guard.
+	it("warns once about the key of a client the guard cannot see", () => {
+		const said: string[] = [];
+		const ledger = createGuardedEnvLedger([], (line) => said.push(line));
+		ledger.learn("superadmin", { ELASTIC_CLOUD_ID: "prod:abc" });
+		ledger.learn("api", { ELASTIC_CLOUD_ID: "prod:abc", ELASTIC_URL: "x" });
+		ledger.learn("admin", { ELASTIC_CLOUD_ID: "" });
+		expect(said).toEqual([
+			"egressGuard: superadmin has ELASTIC_CLOUD_ID, the key of Elastic Cloud's client (@elastic/transport, its own undici Pool). That client opens its own connections, which the guard never sees: keep the key out of guarded runs (an Infisical scope's exclude).",
+		]);
+	});
+
+	it("turns the UNDICI-EHPA warning off in NODE_OPTIONS once, keeping the rest", () => {
+		expect(withEnvProxyWarningOff(undefined)).toBe(
+			"--disable-warning=UNDICI-EHPA",
+		);
+		expect(withEnvProxyWarningOff(" --max-old-space-size=8192 ")).toBe(
+			"--max-old-space-size=8192 --disable-warning=UNDICI-EHPA",
+		);
+		const once = withEnvProxyWarningOff("--inspect");
+		expect(withEnvProxyWarningOff(once)).toBe(once);
+	});
+
+	it("knows which Node versions take --disable-warning in NODE_OPTIONS", () => {
+		expect(supportsDisableWarning("v20.11.0")).toBe(true);
+		expect(supportsDisableWarning("20.10.9")).toBe(false);
+		expect(supportsDisableWarning("v21.3.0")).toBe(true);
+		expect(supportsDisableWarning("v21.2.0")).toBe(false);
+		expect(supportsDisableWarning("v22.0.0")).toBe(true);
+		expect(supportsDisableWarning("v18.20.0")).toBe(false);
+		expect(supportsDisableWarning("garbage")).toBe(false);
 	});
 
 	it("matches loopback, private RFC1918/ULA, exact host, host:port, trailing dots, and leading wildcards", () => {
@@ -243,6 +320,8 @@ describe("egressGuard proxy", () => {
 			allow: ["allowed.example.com"],
 			mode: "block",
 			onBlocked: (event) => blocked.push(event),
+			allowHostsOf: [],
+			onEnvWarning: () => {},
 		});
 		closers.push(() => proxy.close());
 
@@ -272,6 +351,8 @@ describe("egressGuard proxy", () => {
 			allow: [],
 			mode: "block",
 			onBlocked: (event) => blocked.push(event),
+			allowHostsOf: [],
+			onEnvWarning: () => {},
 		});
 		closers.push(() => proxy.close());
 		// `.invalid` never resolves (RFC 6761): let through, the dial fails with a 502.
@@ -297,7 +378,12 @@ describe("egressGuard proxy", () => {
 	});
 
 	it("rejects missing Host headers and self-proxy loops with 400", async () => {
-		const proxy = await startEgressGuardProxy({ allow: [], mode: "block" });
+		const proxy = await startEgressGuardProxy({
+			allow: [],
+			mode: "block",
+			allowHostsOf: [],
+			onEnvWarning: () => {},
+		});
 		closers.push(() => proxy.close());
 
 		const missingHost = await sendRaw(
@@ -336,6 +422,8 @@ describe("egressGuard proxy", () => {
 		const proxy = await startEgressGuardProxy({
 			allow: [],
 			mode: "block",
+			allowHostsOf: [],
+			onEnvWarning: () => {},
 		});
 		closers.push(() => proxy.close());
 
@@ -448,6 +536,68 @@ describe("egressGuard proxy", () => {
 
 		expect(await connect("unleash.invalid")).toContain("502 Bad Gateway");
 		expect(await connect("other.invalid")).toContain("403 Forbidden");
+	});
+
+	it("turns the UNDICI-EHPA warning off for a guarded app on a Node known to take the flag, and only there", async () => {
+		const root = home();
+		// Stand-ins for Node itself (no `#!`: a script is a version manager's
+		// shim, whose version is never trusted), their versions known: the
+		// run's, and one only `old` finds first.
+		const fakeNode = (dir: string, version: string) => {
+			mkdirSync(join(root, dir), { recursive: true });
+			writeFileSync(join(root, dir, "node"), "exit 0\n", { mode: 0o755 });
+			rememberNodeVersion(join(root, dir, "node"), version);
+			return join(root, dir);
+		};
+		// A shell's `BASH_ENV` that exports its own `NODE_OPTIONS` would overwrite the app's.
+		const savedBashEnv = process.env.BASH_ENV;
+		delete process.env.BASH_ENV;
+		closers.push(async () => {
+			if (savedBashEnv !== undefined) process.env.BASH_ENV = savedBashEnv;
+		});
+		const runNode = fakeNode("run-node", "22.21.0");
+		const oldNode = fakeNode("old-node", "18.20.0");
+		const serveEnv = `${JSON.stringify(process.execPath)} -e 'Bun.serve({ port: Number(process.env.PORT), fetch: () => Response.json({ options: process.env.NODE_OPTIONS ?? null }) });'`;
+		const [currentPort, oldPort] = freePorts(2);
+		const env = createDevEnvironment(
+			{
+				projectPrefix: "egress-node-options",
+				services: {},
+				egressGuard: true,
+				env: () => ({
+					PATH: `${runNode}:${process.env.PATH}`,
+					NODE_OPTIONS: "--max-old-space-size=100",
+				}),
+				apps: {
+					current: {
+						port: currentPort,
+						devCommand: serveEnv,
+						healthEndpoint: "/",
+					},
+					old: {
+						port: oldPort,
+						devCommand: serveEnv,
+						healthEndpoint: "/",
+						staticEnv: { PATH: `${oldNode}:${process.env.PATH}` },
+					},
+				},
+			},
+			{ root },
+		);
+
+		await env.start({ watchdog: false, verbose: false });
+		closers.push(() => env.stop({ verbose: false }));
+
+		const options = async (app: "current" | "old") =>
+			(
+				(await (await fetch(env.loopbackUrls[app])).json()) as {
+					options: string | null;
+				}
+			).options;
+		expect(await options("current")).toBe(
+			"--max-old-space-size=100 --disable-warning=UNDICI-EHPA",
+		);
+		expect(await options("old")).toBe("--max-old-space-size=100");
 	});
 
 	it("gives a guarded task run outside a run a proxy of its own, with its allowHostsOf hosts", async () => {
@@ -623,7 +773,14 @@ describe("createBlockedEgressReporter", () => {
 		fresh.report.report(event("169.254.169.254"));
 		expect(fresh.said).toHaveLength(1);
 		expect(harmlessEgress("api.example.com")).toBeUndefined();
-		// An `npx` download goes there too: never hidden.
-		expect(harmlessEgress("registry.npmjs.org")).toBeUndefined();
+		// Next's version check at every `next dev` start; the line names what a download needs.
+		expect(harmlessEgress("registry.npmjs.org")).toContain(
+			'would need "registry.npmjs.org" in egressGuard.allow',
+		);
+		// The Firebase CLI refreshing gcloud's ADC on a demo project, every start.
+		expect(harmlessEgress("oauth2.googleapis.com")).toContain(
+			'would need "oauth2.googleapis.com" in egressGuard.allow',
+		);
+		expect(harmlessEgress("firestore.googleapis.com")).toBeUndefined();
 	});
 });

@@ -18,6 +18,7 @@ import { request as httpsRequest } from "node:https";
 import { connect as netConnect, type Socket } from "node:net";
 import {
 	compileAllowRules,
+	createGuardedEnvLedger,
 	harmlessEgress,
 	isLoopbackHost,
 	normalizeHost,
@@ -35,6 +36,20 @@ export interface EgressGuardProxy {
 	readonly url: string;
 	/** Let these exact hostnames through from now on (`allowHostsOf`, resolved per process). */
 	allowHosts(hosts: readonly string[]): void;
+	/**
+	 * One guarded process's final `env` (`admin`, `task "routes"`): the hosts
+	 * of its `allowHostsOf` URLs go through from now on, and a key of a
+	 * client the guard cannot see is said (see {@link createGuardedEnvLedger}).
+	 */
+	learnEnv(
+		process: string,
+		env: Readonly<Record<string, string | undefined>>,
+	): void;
+	/**
+	 * The run's processes have started: say each `allowHostsOf` key none of
+	 * them resolved, once.
+	 */
+	settleEnvs(): void;
 	close(): Promise<void>;
 }
 
@@ -44,6 +59,10 @@ interface StartEgressGuardProxyOptions {
 	readonly onBlocked?: (event: BlockedEgressEvent) => void;
 	/** Called as the proxy closes, before its sockets go. */
 	readonly onClose?: () => void;
+	/** `egressGuard.allowHostsOf`, learned per process with `learnEnv`. */
+	readonly allowHostsOf: readonly string[];
+	/** Where `learnEnv` and `settleEnvs` say what they warn about. */
+	readonly onEnvWarning: (line: string) => void;
 }
 
 function parseStrictPort(raw: string): number | undefined {
@@ -401,16 +420,25 @@ export async function startEgressGuardProxy(
 
 	boundPort = address.port;
 	let closed = false;
+	const guardedEnvs = createGuardedEnvLedger(
+		options.allowHostsOf,
+		options.onEnvWarning,
+	);
+	const allowHosts = (hosts: readonly string[]) => {
+		for (const host of hosts) {
+			const normalized = normalizeHost(host);
+			if (normalized) learned.add(normalized);
+		}
+	};
 
 	return {
 		port: boundPort,
 		url: `http://127.0.0.1:${boundPort}`,
-		allowHosts: (hosts) => {
-			for (const host of hosts) {
-				const normalized = normalizeHost(host);
-				if (normalized) learned.add(normalized);
-			}
+		allowHosts,
+		learnEnv: (process, env) => {
+			allowHosts(guardedEnvs.learn(process, env));
 		},
+		settleEnvs: () => guardedEnvs.settle(),
 		close: async () => {
 			if (closed) return;
 			closed = true;

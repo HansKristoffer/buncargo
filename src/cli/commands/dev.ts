@@ -44,6 +44,7 @@ export const devCommand = defineCommand({
 				argv: process.argv,
 				timeoutMs: DETACH_TIMEOUT_MS,
 				timing: detachedTiming(parsed.values),
+				waitSeed: parsed.values["wait-seed"],
 			});
 		}
 

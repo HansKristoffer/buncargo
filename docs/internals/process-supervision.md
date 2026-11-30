@@ -55,7 +55,8 @@ announces it on the app (its pane, its log as `[buncargo] …`, a stream-mode li
 `warmUp` (`warm-up.ts`) the loopback origin and the paths. It requests them one at a time, off
 the startup path (readiness, waves and `dev --detach` never wait), and stops silently once the
 app's `generation` moved on or the run ends. A 5xx, a timeout or a refused connection is a
-`failed` step, never the app's failure.
+`failed` step, never the app's failure. The row records the list (`warm`), which `wait --warmed`
+matches against those steps.
 `AppSupervision.retire` replaces a child for `restartOn` without its exit counting as a crash.
 
 ## One lifecycle per app
@@ -248,7 +249,13 @@ restart calls.
 
 `app-watch.ts` is the `watch` config: one recursive `fs.watch` (FSEvents) per path, debounced,
 restarting through `restartApp`, which already retires, waits and serializes. Watchers start after
-the waves, so a save mid-start cannot race readiness, and only for apps this run spawned.
+the waves, so a save mid-start cannot race readiness, and only for apps this run spawned. Paths
+resolve from the owner's directory, which differs by owner and is kept as it is for existing
+configs: an app's `cwd`, a task's `cwd` (else its app's), `functionsBuild.cwd`, each else the
+root. A path that names nothing gets one warning as the watcher starts, which nobody read in
+Kanpla (a task's `paths` repeated its `cwd`), so `watch-paths.ts` (`missingWatchPaths`, a leaf
+both `core-checks.ts` and firebase's checks import) is a fast setup check: `doctor` and every
+start name the resolved path and the base it came from.
 
 `reactive-tasks.ts` (`ReactiveTaskRunner`) drives finite one-shot tasks configured with
 `onAppReady` or `watch`: single-flight with at most one coalesced follow-up run, non-fatal on
