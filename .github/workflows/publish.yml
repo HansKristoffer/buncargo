@@ -43,7 +43,7 @@ jobs:
       - name: Validate and build candidate once
         run: |
           bun run lint
-          bun run test
+          bun test
           bun run build
           bun run verify:package
       - name: Record candidate commit and version
