@@ -163,6 +163,28 @@ describe("url with BUNCARGO_URL_HOST", () => {
 		});
 	});
 
+	it("says an app bound to loopback is out of the person's reach", () => {
+		const bound = {
+			...env,
+			apps: { api: {}, admin: {} },
+			urls: { ...env.urls, admin: "http://127.0.0.1:4000" },
+			loopbackUrls: { ...env.loopbackUrls, admin: "http://127.0.0.1:4000" },
+		};
+		const one = urlOutput(bound, { name: "admin", local: false }, urlHost);
+		expect(one.lines).toEqual(["http://127.0.0.1:4000"]);
+		expect(one.warning).toStartWith("Only this machine reaches admin:");
+		const all = urlOutput(bound, { name: undefined, local: false }, urlHost);
+		expect(all.warning).toContain("`buncargo url api --local`");
+		expect(all.warning).toContain("Only this machine reaches admin:");
+		expect(all.warning).not.toContain("reaches postgres");
+		expect(
+			urlOutput(bound, { name: "admin", local: true }, urlHost).warning,
+		).toBeUndefined();
+		expect(
+			urlOutput(bound, { name: "admin", local: false }, undefined).warning,
+		).toBeUndefined();
+	});
+
 	it("does not warn about an https named host", () => {
 		const named = {
 			...env,
