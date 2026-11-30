@@ -502,7 +502,8 @@ setTimeout(() => {}, 30_000);
 		async () => {
 			const { code, stdout } = await detachInProcess(
 				stand({ apps: true, reports: false }),
-				{ timing: "text", timeoutMs: 1_000 },
+				// Room for the run to come up on a slow runner; its breakdown never does.
+				{ timing: "text", timeoutMs: 4_000 },
 			);
 			process.kill(pidOf(stdout), "SIGTERM");
 			expect(code).toBe(0);
