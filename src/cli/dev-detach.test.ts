@@ -309,7 +309,7 @@ describe("unreportedApps", () => {
  * failure paths: their last lines are written past Bun's stderr buffer, which
  * no console patch in this process sees.
  */
-function detachInProcess(
+async function detachInProcess(
 	script: (root: string) => string,
 	options: {
 		json?: boolean;
@@ -334,7 +334,9 @@ process.exitCode = await runDetached({
 });
 `,
 		);
-		const result = Bun.spawnSync([process.execPath, join(root, "parent.ts")], {
+		// Not `spawnSync`: it blocks the whole test process while the run comes
+		// up, and other files running in it then miss their 5 s timeouts.
+		const child = Bun.spawn([process.execPath, join(root, "parent.ts")], {
 			cwd: root,
 			env: {
 				...process.env,
@@ -342,11 +344,18 @@ process.exitCode = await runDetached({
 				BUNCARGO_SYSTEMD_SCOPE: "0",
 				NO_COLOR: "1",
 			},
+			stdout: "pipe",
+			stderr: "pipe",
 		});
+		const [stdout, stderr, code] = await Promise.all([
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+			child.exited,
+		]);
 		return {
-			code: result.exitCode,
-			stdout: Bun.stripANSI(result.stdout.toString()),
-			stderr: Bun.stripANSI(result.stderr.toString())
+			code,
+			stdout: Bun.stripANSI(stdout),
+			stderr: Bun.stripANSI(stderr)
 				.trimEnd()
 				.split("\n")
 				.map((line) => line.trim()),
@@ -356,8 +365,8 @@ process.exitCode = await runDetached({
 	}
 }
 
-it("exits 1 with the run's output, and the exit last, when it left no report", () => {
-	const { code, stdout, stderr } = detachInProcess(
+it("exits 1 with the run's output, and the exit last, when it left no report", async () => {
+	const { code, stdout, stderr } = await detachInProcess(
 		() => 'console.error("boom"); process.exit(3);',
 	);
 	expect(code).toBe(1);
@@ -370,10 +379,10 @@ it("exits 1 with the run's output, and the exit last, when it left no report", (
 
 // `dev --detach` had no JSON, and learned of a named-hosts fallback by
 // grepping its run's log for one sentence; the run now reports it.
-it("prints the DetachedResultJson document, with the run's named-hosts warnings", () => {
+it("prints the DetachedResultJson document, with the run's named-hosts warnings", async () => {
 	const detach = join(import.meta.dir, "dev-detach.ts");
 	const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
-	const { code, stdout } = detachInProcess(
+	const { code, stdout } = await detachInProcess(
 		(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
 import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
 const root = ${JSON.stringify(root)};
@@ -459,8 +468,8 @@ setTimeout(() => {}, 30_000);
 
 	it(
 		"waits for the run's breakdown and prints it after the outcome",
-		() => {
-			const { code, stdout } = detachInProcess(run, { timing: "text" });
+		async () => {
+			const { code, stdout } = await detachInProcess(run, { timing: "text" });
 			process.kill(pidOf(stdout), "SIGTERM");
 			expect(code).toBe(0);
 			const lines = stdout.split("\n");
@@ -476,8 +485,8 @@ setTimeout(() => {}, 30_000);
 
 	it(
 		"waits for it from a run with no apps too",
-		() => {
-			const { code, stdout } = detachInProcess(
+		async () => {
+			const { code, stdout } = await detachInProcess(
 				stand({ apps: false, reports: true }),
 				{ timing: "text" },
 			);
@@ -490,8 +499,8 @@ setTimeout(() => {}, 30_000);
 
 	it(
 		"still exits 0 when the breakdown is not there by the deadline",
-		() => {
-			const { code, stdout } = detachInProcess(
+		async () => {
+			const { code, stdout } = await detachInProcess(
 				stand({ apps: true, reports: false }),
 				{ timing: "text", timeoutMs: 1_000 },
 			);
@@ -505,14 +514,14 @@ setTimeout(() => {}, 30_000);
 
 	it(
 		"prints the buncargo.startup line for --timing-json, and carries it in --json",
-		() => {
-			const line = detachInProcess(run, { timing: "json" });
+		async () => {
+			const line = await detachInProcess(run, { timing: "json" });
 			process.kill(pidOf(line.stdout), "SIGTERM");
 			expect(line.stdout).toContain(
 				JSON.stringify({ type: "buncargo.startup", ...startup }),
 			);
 
-			const json = detachInProcess(run, { timing: "json", json: true });
+			const json = await detachInProcess(run, { timing: "json", json: true });
 			const document = JSON.parse(json.stdout) as DetachedResultJson;
 			process.kill(document.pid, "SIGTERM");
 			expect(document.startup).toEqual(startup);
@@ -524,9 +533,9 @@ setTimeout(() => {}, 30_000);
 // `dev --detach | tail` showed "exited with code 1" first, a kilobyte-long
 // warning after it and the cause somewhere above. The block that ends the
 // output names the failed step and shows its last lines.
-it("ends a failed detached run with the run's own failure block", () => {
+it("ends a failed detached run with the run's own failure block", async () => {
 	const detach = join(import.meta.dir, "dev-detach.ts");
-	const { code, stdout, stderr } = detachInProcess(
+	const { code, stdout, stderr } = await detachInProcess(
 		(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
 console.log("⚠ Loopback URLs point at this checkout: noise");
 recordDetachedReport(${JSON.stringify(root)}, (report) => ({
@@ -556,10 +565,10 @@ process.exit(1);
 // An app that never came up is stopped before it is reported failed, so the
 // registry said `stopped` first, and the parent printed a generic failure
 // with no output before the run had written why.
-it("waits for the report of an app the registry says stopped", () => {
+it("waits for the report of an app the registry says stopped", async () => {
 	const detach = join(import.meta.dir, "dev-detach.ts");
 	const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
-	const { code, stdout, stderr } = detachInProcess(
+	const { code, stdout, stderr } = await detachInProcess(
 		(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
 import { buildRunEntry, patchRun, publishRun } from ${JSON.stringify(registry)};
 const entry = buildRunEntry({
