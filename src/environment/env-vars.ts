@@ -538,14 +538,14 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		const guard = config.egressGuard;
 		if (!guard || !guardsTask(guard, task)) return undefined;
 
-		const report = createBlockedEgressReporter();
+		const reporter = createBlockedEgressReporter((line) =>
+			console.warn(formatWarn(line)),
+		);
 		const proxy = await startEgressGuardProxy({
 			allow: guard.allow,
 			mode: guard.mode,
-			onBlocked: (event) => {
-				const line = report(event);
-				if (line !== undefined) console.warn(formatWarn(line));
-			},
+			onBlocked: reporter.report,
+			onClose: reporter.flush,
 		});
 		try {
 			if (guard.allowHostsOf.length > 0) {

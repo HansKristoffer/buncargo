@@ -532,27 +532,94 @@ describe("egressGuard proxy", () => {
 });
 
 describe("createBlockedEgressReporter", () => {
-	const event = (host: string) =>
-		({ method: "CONNECT", host, port: 443, mode: "block" }) as const;
+	const event = (host: string, port = 443) =>
+		({ method: "CONNECT", host, port, mode: "block" }) as const;
 
-	it("says a known harmless block once, naming it, and every other block each time", () => {
-		const report = createBlockedEgressReporter();
+	/** A reporter whose windows end when the test says, and what it said. */
+	function reporter() {
+		const said: string[] = [];
+		const pending: Array<{ fn: () => void; cancelled: boolean }> = [];
+		const report = createBlockedEgressReporter((line) => said.push(line), {
+			windowMs: 10_000,
+			schedule: (fn) => {
+				const timer = { fn, cancelled: false };
+				pending.push(timer);
+				return () => {
+					timer.cancelled = true;
+				};
+			},
+		});
+		/** End every window open now. */
+		const endWindows = () => {
+			for (const timer of pending.splice(0)) {
+				if (!timer.cancelled) timer.fn();
+			}
+		};
+		return { report, said, endWindows };
+	}
 
-		expect(report(event("metadata.google.internal"))).toContain(
+	it("says a known harmless block once, naming it", () => {
+		const { report, said, endWindows } = reporter();
+
+		report.report(event("metadata.google.internal"));
+		report.report(event("METADATA.google.internal."));
+		endWindows();
+
+		expect(said).toHaveLength(1);
+		expect(said[0]).toContain(
 			"GCE credentials) (harmless; further calls to metadata.google.internal are not shown)",
 		);
-		expect(report(event("METADATA.google.internal."))).toBeUndefined();
+	});
 
-		const real = formatBlockedEgress(event("secretmanager.googleapis.com"));
-		expect(report(event("secretmanager.googleapis.com"))).toBe(real);
-		expect(report(event("secretmanager.googleapis.com"))).toBe(real);
+	// Each start logged the same blocked host ten times within a second,
+	// and a new block was lost among them.
+	it("says a block at once, then sums its repeats in one line per window", () => {
+		const { report, said, endWindows } = reporter();
+		const transifex = event("api.transifex.com");
+
+		for (let i = 0; i < 10; i++) report.report(transifex);
+		report.report(event("secretmanager.googleapis.com"));
+		expect(said).toEqual([
+			formatBlockedEgress(transifex),
+			formatBlockedEgress(event("secretmanager.googleapis.com")),
+		]);
+
+		endWindows();
+		expect(said.slice(2)).toEqual([
+			"Blocked outbound CONNECT to api.transifex.com:443 again (×9 in 10s)",
+		]);
+
+		// Still repeating: summed again. Quiet for a window: said at once again.
+		report.report(transifex);
+		endWindows();
+		endWindows();
+		report.report(transifex);
+		expect(said.slice(3)).toEqual([
+			"Blocked outbound CONNECT to api.transifex.com:443 again (×1 in 10s)",
+			formatBlockedEgress(transifex),
+		]);
+	});
+
+	it("keeps ports apart, and says what is counted when the proxy closes", () => {
+		const { report, said } = reporter();
+
+		report.report(event("api.example.com", 443));
+		report.report(event("api.example.com", 80));
+		report.report(event("api.example.com", 80));
+		report.flush();
+
+		expect(said).toEqual([
+			formatBlockedEgress(event("api.example.com", 443)),
+			formatBlockedEgress(event("api.example.com", 80)),
+			"Blocked outbound CONNECT to api.example.com:80 again (×1 in 10s)",
+		]);
 	});
 
 	it("knows each reporter's history apart", () => {
-		createBlockedEgressReporter()(event("169.254.169.254"));
-		expect(
-			createBlockedEgressReporter()(event("169.254.169.254")),
-		).toBeDefined();
+		reporter().report.report(event("169.254.169.254"));
+		const fresh = reporter();
+		fresh.report.report(event("169.254.169.254"));
+		expect(fresh.said).toHaveLength(1);
 		expect(harmlessEgress("api.example.com")).toBeUndefined();
 		// An `npx` download goes there too: never hidden.
 		expect(harmlessEgress("registry.npmjs.org")).toBeUndefined();
