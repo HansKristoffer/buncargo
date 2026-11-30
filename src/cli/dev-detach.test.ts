@@ -420,6 +420,10 @@ setTimeout(() => {}, 30_000);
 // `dev --detach --timing` printed nothing: the parent returned once the apps
 // were up, and the run printed its breakdown only to its log, after a
 // `seed.afterApps` finished.
+// Each spawns the detached run with Bun and may wait out a deadline: more
+// than the default 5 s on a busy macOS runner.
+const SPAWNS_MS = 20_000;
+
 describe("dev --detach --timing", () => {
 	const detach = join(import.meta.dir, "dev-detach.ts");
 	const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
@@ -453,52 +457,68 @@ setTimeout(() => {}, 30_000);
 	const pidOf = (stdout: string) =>
 		Number(/pid (\d+)/.exec(stdout)?.[1] ?? Number.NaN);
 
-	it("waits for the run's breakdown and prints it after the outcome", () => {
-		const { code, stdout } = detachInProcess(run, { timing: "text" });
-		process.kill(pidOf(stdout), "SIGTERM");
-		expect(code).toBe(0);
-		const lines = stdout.split("\n");
-		const section = lines.findIndex((line) => line.includes("Startup"));
-		expect(section).toBeGreaterThan(
-			lines.findIndex((line) => line.includes("Running in the background")),
-		);
-		expect(stdout).toMatch(/seed\s+3008ms/);
-		expect(stdout).toMatch(/total\s+3342ms/);
-	});
+	it(
+		"waits for the run's breakdown and prints it after the outcome",
+		() => {
+			const { code, stdout } = detachInProcess(run, { timing: "text" });
+			process.kill(pidOf(stdout), "SIGTERM");
+			expect(code).toBe(0);
+			const lines = stdout.split("\n");
+			const section = lines.findIndex((line) => line.includes("Startup"));
+			expect(section).toBeGreaterThan(
+				lines.findIndex((line) => line.includes("Running in the background")),
+			);
+			expect(stdout).toMatch(/seed\s+3008ms/);
+			expect(stdout).toMatch(/total\s+3342ms/);
+		},
+		SPAWNS_MS,
+	);
 
-	it("waits for it from a run with no apps too", () => {
-		const { code, stdout } = detachInProcess(
-			stand({ apps: false, reports: true }),
-			{ timing: "text" },
-		);
-		process.kill(pidOf(stdout), "SIGTERM");
-		expect(code).toBe(0);
-		expect(stdout).toMatch(/total\s+3342ms/);
-	});
+	it(
+		"waits for it from a run with no apps too",
+		() => {
+			const { code, stdout } = detachInProcess(
+				stand({ apps: false, reports: true }),
+				{ timing: "text" },
+			);
+			process.kill(pidOf(stdout), "SIGTERM");
+			expect(code).toBe(0);
+			expect(stdout).toMatch(/total\s+3342ms/);
+		},
+		SPAWNS_MS,
+	);
 
-	it("still exits 0 when the breakdown is not there by the deadline", () => {
-		const { code, stdout } = detachInProcess(
-			stand({ apps: true, reports: false }),
-			{ timing: "text", timeoutMs: 1_000 },
-		);
-		process.kill(pidOf(stdout), "SIGTERM");
-		expect(code).toBe(0);
-		expect(stdout).toContain("Running in the background");
-		expect(stdout).not.toContain("Startup");
-	});
+	it(
+		"still exits 0 when the breakdown is not there by the deadline",
+		() => {
+			const { code, stdout } = detachInProcess(
+				stand({ apps: true, reports: false }),
+				{ timing: "text", timeoutMs: 1_000 },
+			);
+			process.kill(pidOf(stdout), "SIGTERM");
+			expect(code).toBe(0);
+			expect(stdout).toContain("Running in the background");
+			expect(stdout).not.toContain("Startup");
+		},
+		SPAWNS_MS,
+	);
 
-	it("prints the buncargo.startup line for --timing-json, and carries it in --json", () => {
-		const line = detachInProcess(run, { timing: "json" });
-		process.kill(pidOf(line.stdout), "SIGTERM");
-		expect(line.stdout).toContain(
-			JSON.stringify({ type: "buncargo.startup", ...startup }),
-		);
+	it(
+		"prints the buncargo.startup line for --timing-json, and carries it in --json",
+		() => {
+			const line = detachInProcess(run, { timing: "json" });
+			process.kill(pidOf(line.stdout), "SIGTERM");
+			expect(line.stdout).toContain(
+				JSON.stringify({ type: "buncargo.startup", ...startup }),
+			);
 
-		const json = detachInProcess(run, { timing: "json", json: true });
-		const document = JSON.parse(json.stdout) as DetachedResultJson;
-		process.kill(document.pid, "SIGTERM");
-		expect(document.startup).toEqual(startup);
-	});
+			const json = detachInProcess(run, { timing: "json", json: true });
+			const document = JSON.parse(json.stdout) as DetachedResultJson;
+			process.kill(document.pid, "SIGTERM");
+			expect(document.startup).toEqual(startup);
+		},
+		SPAWNS_MS,
+	);
 });
 
 // `dev --detach | tail` showed "exited with code 1" first, a kilobyte-long
