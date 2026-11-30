@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.7.0](https://github.com/HansKristoffer/buncargo/compare/v17.6.0...v17.7.0) (2026-11-30)
+
+
+### Features
+
+* **cli:** dev --detach --wait-seed, wait --warmed, and quieter egress guard output ([#174](https://github.com/HansKristoffer/buncargo/issues/174)) ([a09d255](https://github.com/HansKristoffer/buncargo/commit/a09d255191310f0608264733288e2158ed58e9c0))
+
 ## [17.6.0](https://github.com/HansKristoffer/buncargo/compare/v17.5.1...v17.6.0) (2026-11-30)
 
 
