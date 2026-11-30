@@ -26,10 +26,17 @@ export function gitignoreCovers(root: string, path: string): boolean {
 /**
  * Whether git ignores a path; outside a git checkout nothing is. Asks git
  * rather than reading `.gitignore`: patterns, nested ignore files and
- * negations all count, and only git knows them.
+ * negations all count, and only git knows them. A `directory` is asked about
+ * with a trailing slash: git matches a `name/` pattern against a folder that
+ * does not exist yet only then.
  */
-export function isGitIgnored(root: string, path: string): boolean {
-	const result = Bun.spawnSync(["git", "check-ignore", "-q", path], {
+export function isGitIgnored(
+	root: string,
+	path: string,
+	options: { directory?: boolean } = {},
+): boolean {
+	const asked = options.directory && !path.endsWith("/") ? `${path}/` : path;
+	const result = Bun.spawnSync(["git", "check-ignore", "-q", asked], {
 		cwd: root,
 		stdout: "ignore",
 		stderr: "ignore",

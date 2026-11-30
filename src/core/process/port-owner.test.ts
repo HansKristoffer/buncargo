@@ -128,6 +128,27 @@ describe("classifyPortOccupant", () => {
 });
 
 describe("formatPortOwner", () => {
+	it("closes the parenthesis a process name cut at 15 characters left open", () => {
+		// Linux's comm for `next-server (v16.4.5)`.
+		expect(
+			formatPortOwner(27100, {
+				kind: "process",
+				pids: [1865948],
+				command: "next-server (v1",
+				cwd: "/repo/apps/backend",
+			}),
+		).toBe(
+			"port 27100 held by process 1865948 (next-server (v1…)) in /repo/apps/backend",
+		);
+		expect(
+			formatPortOwner(5173, {
+				kind: "process",
+				pids: [7],
+				command: "node (a)",
+			}),
+		).toBe("port 5173 held by process 7 (node (a))");
+	});
+
 	it("names a container and compose project", () => {
 		expect(
 			formatPortOwner(5173, {

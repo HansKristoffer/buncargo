@@ -198,6 +198,28 @@ describe("loopback URLs check", () => {
 	});
 });
 
+describe("describeSecretsFailures", () => {
+	it("says one cause once, then every scope it refused", async () => {
+		const { describeSecretsFailures } = await import("./core-checks");
+		const refused = "Infisical refused the login (403)";
+		expect(
+			describeSecretsFailures([
+				{ scope: "p1/dev/backend", cause: refused },
+				{ scope: "p1/dev/frontend", cause: refused },
+				{ scope: "p1/dev/api", cause: "not found" },
+			]).split("\n"),
+		).toEqual([
+			refused,
+			"  for p1/dev/backend, p1/dev/frontend",
+			"not found",
+			"  for p1/dev/api",
+		]);
+		expect(describeSecretsFailures([{ scope: "p1/dev", cause: refused }])).toBe(
+			`p1/dev: ${refused}`,
+		);
+	});
+});
+
 describe("infisical setup check fix", () => {
 	it("fails fast with INFISICAL_AUTH_EXPIRED instead of spawning infisical login in CI/headless shells", async () => {
 		const { allChecks } = await import("./core-checks");

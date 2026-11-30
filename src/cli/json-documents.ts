@@ -85,8 +85,10 @@ export interface StatusJson {
 	portOffsetProvenance: PortOffsetProvenance;
 	/** Where the next `dev` moves an unclaimed block, and why; absent when it keeps it. */
 	plannedOffset?: { offset: number; reason: string };
-	composeFile: string;
-	runtime: { name: string; running: boolean };
+	/** null when the config has no services (none of its own or an integration's). */
+	composeFile: string | null;
+	/** null when the config has no services: `dev` never reaches the runtime. */
+	runtime: { name: string; running: boolean } | null;
 	checkSlots: CheckSlotStatus;
 	ports: Record<
 		string,

@@ -1212,6 +1212,19 @@ describe("firebase checks", () => {
 		expect(await gitignored?.check(context())).toBe(true);
 	});
 
+	it("sees a `dir/` pattern as ignoring a data directory that does not exist yet", async () => {
+		const gitignored = firebaseChecks({
+			project: () => readFirebaseProject(root),
+			workdir: () => root,
+			emulators: () => [],
+			dataDir: () => ".firebase-emulator-data",
+		}).find((entry) => entry.name === "Firebase emulator data is gitignored");
+		Bun.spawnSync(["git", "init", "-q", root]);
+		writeFileSync(join(root, ".gitignore"), ".firebase-emulator-data/\n");
+		expect(existsSync(join(root, ".firebase-emulator-data"))).toBe(false);
+		expect(await gitignored?.check(context())).toBe(true);
+	});
+
 	it("fails when firebase.json starts no emulator", async () => {
 		expect(
 			await check("firebase.json exists", []).check(context()),

@@ -1,4 +1,5 @@
 import { getErrorMessage, typedSwitch } from "hanzio";
+import { describeUnknownProfile } from "../../../config";
 import {
 	availableContainerRuntimes,
 	type ContainerRuntimeAdapter,
@@ -58,7 +59,9 @@ import {
 import { describeRemoval, readRemovals } from "../../../core/removal-log";
 import {
 	REGISTRY_VERSION,
+	type RunEntry,
 	readAllRuns,
+	readLiveRuns,
 	runLivenessAsync,
 } from "../../../core/run-registry";
 import { type HostsMode, hostsMode } from "../../../core/runtime-flags";
@@ -69,12 +72,14 @@ import { loadDevEnv } from "../../../loader";
 import type { AnyDevEnvironment, BuncargoVolume } from "../../../types";
 import {
 	buildCheckContext,
+	type CheckResult,
 	describeCheckFailures,
 	isWarning,
 	runChecks,
 } from "../../checks";
 import { BASE_EXITS, defineCommand } from "../../command-spec";
 import { allChecks } from "../../core-checks";
+import { CliError } from "../../errors";
 import * as log from "../../log";
 import {
 	type FileHolder,
@@ -89,7 +94,7 @@ type DevEnv = Awaited<ReturnType<typeof loadDevEnv>>;
 async function checkSetupChecks(
 	report: DoctorReport,
 	env: DevEnv,
-): Promise<void> {
+): Promise<CheckResult[]> {
 	const anyEnv = env as AnyDevEnvironment;
 	const internals = internalsOf(anyEnv);
 	const checks = allChecks(anyEnv, internals.setupChecks, {
@@ -108,6 +113,86 @@ async function checkSetupChecks(
 			report.issue(`${line} (\`buncargo setup\` offers the fix)`);
 		}
 	}
+	return results;
+}
+
+/** Same pass or failure, for the same reason. */
+function sameOutcome(a: CheckResult, b: CheckResult): boolean {
+	return a.ok === b.ok && a.detail === b.detail;
+}
+
+/**
+ * The results of a profile's checks that say something the selected
+ * environment's did not: a check only that profile has, or one whose outcome
+ * there differs (Kanpla's Node check passes vacuously until its `functions`
+ * profile adds the Functions emulator). Each is named with the profile.
+ */
+export function profileOnlyResults(
+	profile: string,
+	selected: readonly CheckResult[],
+	inProfile: readonly CheckResult[],
+): CheckResult[] {
+	const byName = new Map(selected.map((result) => [result.check.name, result]));
+	return inProfile
+		.filter((result) => {
+			const same = byName.get(result.check.name);
+			return !same || !sameOutcome(same, result);
+		})
+		.map((result) => ({
+			...result,
+			check: {
+				...result.check,
+				name: `${result.check.name} (profile ${profile})`,
+			},
+		}));
+}
+
+/**
+ * Without `--profile`: the checks of every other profile that changes the
+ * integrations, said where they differ. A failure there is a warning, never
+ * an issue: this checkout's `dev` does not start that profile, and
+ * `doctor --profile=<name>` checks it in full.
+ */
+async function checkOtherProfiles(
+	report: DoctorReport,
+	env: DevEnv,
+	selected: readonly CheckResult[],
+): Promise<void> {
+	const internals = internalsOf(env);
+	for (const [name, profile] of Object.entries(env.profiles ?? {})) {
+		if (name === "default" || name === internals.activeProfile) continue;
+		if (profile.integrations === undefined) continue;
+
+		let profileEnv: AnyDevEnvironment;
+		try {
+			profileEnv = internals.withProfile(name);
+		} catch (error) {
+			report.warn(`Profile ${name}: ${getErrorMessage(error)}`);
+			continue;
+		}
+		const profileInternals = internalsOf(profileEnv);
+		const results = await runChecks(
+			profileInternals.setupChecks ?? [],
+			buildCheckContext(profileEnv, profileInternals),
+		);
+		for (const result of profileOnlyResults(name, selected, results)) {
+			if (result.ok) {
+				report.note(result.check.name);
+				continue;
+			}
+			const [line] = describeCheckFailures([result]);
+			report.warn(`${line} (\`buncargo doctor --profile=${name}\` checks it)`);
+		}
+	}
+}
+
+/**
+ * Whether this environment starts containers: with no services, from the
+ * config or an integration's stack, `dev` never reaches the runtime, so
+ * doctor and status leave it out.
+ */
+function usesContainers(env: DevEnv | undefined): boolean {
+	return env === undefined || Object.keys(env.services).length > 0;
 }
 
 /** Above this share of the open-file table, name who holds the most. */
@@ -116,10 +201,21 @@ const FILE_TABLE_NOTE = 0.5;
 /** Above this share the table is nearly full and doctor reports an issue. */
 const FILE_TABLE_ISSUE = 0.8;
 
+/**
+ * A limit past what a number holds exactly is no limit: Linux reports
+ * `LONG_MAX` (9,223,372,036,854,775,807) for an unlimited `file-max`.
+ */
+const UNLIMITED_FILES = Number.MAX_SAFE_INTEGER;
+
 export function describeFileTable(
 	usage: FileTableUsage,
 	holders: () => FileHolder[],
 ): { level: "note" | "issue"; lines: string[] } {
+	if (usage.max >= UNLIMITED_FILES) {
+		const open = usage.open.toLocaleString("en");
+		return { level: "note", lines: [`Open files: ${open} of unlimited`] };
+	}
+
 	const share = usage.open / usage.max;
 	const lines = [
 		`Open files: ${usage.open.toLocaleString("en")} of ${usage.max.toLocaleString("en")} (${Math.round(share * 100)}%)`,
@@ -195,12 +291,34 @@ class DoctorReport {
 	}
 }
 
+/**
+ * The app of a live run of this checkout listening on `port`, as doctor says
+ * it: "admin of the active run", or of run <id> when there are several.
+ */
+export function liveAppOnPort(
+	runs: readonly Pick<RunEntry, "sessionId" | "apps">[],
+	port: number,
+): string | undefined {
+	for (const run of runs) {
+		const app = run.apps.find(
+			(candidate) => candidate.port === port && candidate.status !== "stopped",
+		);
+		if (!app) continue;
+		const which = runs.length === 1 ? "the active run" : `run ${run.sessionId}`;
+		return `${app.name} of ${which}`;
+	}
+	return undefined;
+}
+
 async function checkPortOwnership(
 	report: DoctorReport,
 	env: DevEnv,
 	runtime: ContainerRuntimeAdapter,
 	fix: boolean,
 ): Promise<void> {
+	const liveRuns = (await readLiveRuns().catch(() => [])).filter(
+		(run) => run.root === env.root,
+	);
 	// doctor is the command people run *because* something is wrong, so it pays
 	// the extra probe to spot a container the other backend is holding a port with.
 	const fallbackRuntimes = availableContainerRuntimes().filter(
@@ -223,7 +341,14 @@ async function checkPortOwnership(
 			runtime: runtime.name,
 		});
 		if (action === "kill") {
-			report.note(`Port ${port} (${name}) is held by an orphan from this repo`);
+			const holder = liveAppOnPort(liveRuns, port);
+			if (holder) {
+				report.note(`Port ${port} (${name}) is held by ${holder}`);
+			} else {
+				report.warn(
+					`Port ${port} (${name}) is held by a process of this checkout that no live run started (${formatPortOwner(port, owner)}). The next \`buncargo dev\` stops it.`,
+				);
+			}
 			continue;
 		}
 		if (action !== "fail") continue;
@@ -453,13 +578,16 @@ async function namedHostsModeReport(
 	mode: HostsMode,
 	deps: TailscaleServeDeps,
 	user: { name: string; uid: number; platform: NodeJS.Platform },
-): Promise<{ notes: string[]; issues: string[] } | undefined> {
+): Promise<
+	{ notes: string[]; warnings: string[]; issues: string[] } | undefined
+> {
 	return typedSwitch(mode, {
 		loopback: () => undefined,
 		off: () => ({
 			notes: [
 				"Named hosts are off (BUNCARGO_HOSTS=0 or CI): apps use http://localhost:port",
 			],
+			warnings: [],
 			issues: [],
 		}),
 		tailscale: async () => {
@@ -467,6 +595,7 @@ async function namedHostsModeReport(
 			const diagnosis = await diagnoseTailscaleHosts(deps, user);
 			return {
 				notes: [...sweep.removed, ...diagnosis.notes],
+				warnings: diagnosis.warnings,
 				issues: [...sweep.failures, ...diagnosis.issues],
 			};
 		},
@@ -489,6 +618,7 @@ async function checkNamedHosts(
 	});
 	if (other) {
 		for (const note of other.notes) report.note(note);
+		for (const warning of other.warnings) report.warn(warning);
 		for (const issue of other.issues) report.issue(issue);
 		return;
 	}
@@ -728,25 +858,52 @@ async function checkLinks(report: DoctorReport, env: DevEnv): Promise<void> {
 	for (const error of issues.errors) report.issue(error);
 }
 
-async function doctor(fix: boolean): Promise<number> {
+/** The environment doctor checks: the config's, or `--profile`'s. */
+async function loadDoctorEnv(profile: string | undefined): Promise<DevEnv> {
+	// Inspect-only: the checkout files check reports their state instead.
+	const env = await loadDevEnv({ syncCheckoutFiles: false });
+	if (profile === undefined) return env;
+
+	const profiles = env.profiles ?? {};
+	if (!Object.hasOwn(profiles, profile)) {
+		const { message, hint } = describeUnknownProfile(profile, profiles);
+		throw new CliError(message, [hint]);
+	}
+	const internals = internalsOf(env);
+	return internals.activeProfile === profile
+		? env
+		: (internals.withProfile(profile) as DevEnv);
+}
+
+async function doctor(
+	fix: boolean,
+	profile: string | undefined,
+): Promise<number> {
 	const report = new DoctorReport();
 
 	// The config is read first because it can point either runtime at a binary
 	// off `PATH`, which the probe below has to use or it reports a false "down".
 	let env: DevEnv | undefined;
 	try {
-		// Inspect-only: the checkout files check reports their state instead.
-		env = await loadDevEnv({ syncCheckoutFiles: false });
+		env = await loadDoctorEnv(profile);
 	} catch (error) {
+		// An unknown profile is a bad argument, not a finding.
+		if (error instanceof CliError) throw error;
 		report.issue(`Could not load dev config: ${getErrorMessage(error)}`);
 	}
+	if (profile !== undefined && env) report.note(`Profile ${profile}`);
 
 	const available = availableContainerRuntimes({
 		runtime: env?.containerRuntime,
 		binary: env?.containerRuntimeBinary,
 	});
-	for (const runtime of available) {
-		report.note(`${runtime.displayName} is reachable`);
+	// With no services the runtime is nobody's concern here: `dev` starts
+	// without it, so neither its state nor starting it belongs in the report.
+	const containers = usesContainers(env);
+	if (containers) {
+		for (const runtime of available) {
+			report.note(`${runtime.displayName} is reachable`);
+		}
 	}
 
 	// Only the runtime this project selected has to be up; another one being
@@ -754,7 +911,7 @@ async function doctor(fix: boolean): Promise<number> {
 	const selected = env
 		? containerRuntimeForEnv(env)
 		: getContainerRuntimeAdapter("docker");
-	await checkSelectedRuntime(report, selected, available, fix);
+	if (containers) await checkSelectedRuntime(report, selected, available, fix);
 
 	// Repairs run before the checks, so the report describes the machine as
 	// the fix left it: a check ahead of its own repair reported the same
@@ -778,7 +935,8 @@ async function doctor(fix: boolean): Promise<number> {
 		await checkOrphanedContainers(report, env, selected);
 		await checkNamedHosts(report, env, hostsFix);
 		await checkLinks(report, env);
-		await checkSetupChecks(report, env);
+		const results = await checkSetupChecks(report, env);
+		if (profile === undefined) await checkOtherProfiles(report, env, results);
 	}
 
 	await checkRunRegistry(report, env?.root);
@@ -801,8 +959,14 @@ export const doctorCommand = defineCommand({
 				description:
 					"Repair what it can: the named-hosts daemon, CA trust, stale routes, port owners",
 			},
+			profile: {
+				kind: "string",
+				value: "<name>",
+				description:
+					"Check that profile's apps, integrations and secrets scopes (default: the profile named default)",
+			},
 		},
 	},
-	exits: { ...BASE_EXITS, 1: "an issue was found" },
-	run: ({ values }) => doctor(values.fix),
+	exits: { ...BASE_EXITS, 1: "an issue was found, or an unknown profile" },
+	run: ({ values }) => doctor(values.fix, values.profile),
 });

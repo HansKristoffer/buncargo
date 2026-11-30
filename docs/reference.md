@@ -45,7 +45,7 @@ bunx buncargo restart api --wait  # Return once the new process is ready
 bunx buncargo logs                # Every app's output from the current or last run
 bunx buncargo logs shopify --errors -f --since=5m
 bunx buncargo expo sim            # Open the Expo app in this checkout's own simulator
-bunx buncargo status              # One line per app (and the seed) first, then ports, containers and hosts
+bunx buncargo status              # One line per app (and the seed) first, then ports, containers (with services) and hosts
 bunx buncargo status --json       # The same as one object, its live runs (app states) first
 bunx buncargo sql                 # psql (or clickhouse-client) in this checkout's container
 bunx buncargo sql -c "select count(*) from users" --json
@@ -62,6 +62,7 @@ bunx buncargo ports release --idle=7d   # Free the blocks of checkouts not start
 bunx buncargo send expoApp i      # Type into an app that has a terminal of its own
 bunx buncargo doctor
 bunx buncargo doctor --fix
+bunx buncargo doctor --profile=functions   # Check that profile's apps, integrations and secrets scopes
 bunx buncargo hosts install
 bunx buncargo hosts install --force   # Also replace a newer daemon another project installed
 bunx buncargo hosts status
@@ -2283,9 +2284,11 @@ Closing the terminal sends `SIGHUP`; cleanup is awaited and idempotent.
 | `Portless is serving :443` (or Caddy / nginx / Docker) | Another proxy owns HTTPS | Stop that process, or set `hosts: false` / `--no-hosts` |
 | `ERR_SSL_PROTOCOL_ERROR` in the browser, `hosts status` healthy | Another server shares `:443` on `[::1]`, which browsers try first for `.localhost` | `buncargo hosts status` names it; stop it (`lsof -nP -iTCP:443`) or set `hosts: false` |
 
-`doctor` also reports the machine's open-file table and, once it is half full, the processes holding the most descriptors: near the limit every tool fails with ENFILE, usually because of a process in another checkout.
+`doctor` also reports the machine's open-file table (`unlimited` where the kernel sets no limit) and, once it is half full, the processes holding the most descriptors: near the limit every tool fails with ENFILE, usually because of a process in another checkout.
 
-`bunx buncargo doctor` checks the container runtime, named port owners, overlapping port claims, orphaned labeled containers, the volumes `buncargo prune` would reclaim, the tunnel registry, and the named-hosts daemon and service install. If the runtime this project selected is down, doctor starts it the same way `dev` would (Docker Desktop, OrbStack, Colima, or `container system start`) and only reports it when that fails or when running in CI. `doctor --fix` restarts a dead daemon, re-trusts the CA, reinstalls a stale service, remints an expired cert, drops stale routes, and resyncs `/etc/hosts`. The fixes that need a password are skipped without a TTY.
+`bunx buncargo doctor` checks the container runtime, named port owners, overlapping port claims, orphaned labeled containers, the volumes `buncargo prune` would reclaim, the tunnel registry, and the named-hosts daemon and service install. If the runtime this project selected is down, doctor starts it the same way `dev` would (Docker Desktop, OrbStack, Colima, or `container system start`) and only reports it when that fails or when running in CI. A config with no services (none of its own and none from an integration's stack) never needs the runtime, so `doctor`, `setup` and `status` leave it out. A port this checkout's live run serves is named as that run's app (`held by admin of the active run`); a process of this checkout that no live run started is a warning, and the next `dev` stops it. `doctor --fix` restarts a dead daemon, re-trusts the CA, reinstalls a stale service, remints an expired cert, drops stale routes, and resyncs `/etc/hosts`. The fixes that need a password are skipped without a TTY.
+
+`doctor --profile=<name>` checks the environment that profile starts: its apps, its integrations with the profile's overrides (Kanpla's `functions` profile adds the Functions emulator, and with it the Node check), and its secrets scopes. An unknown profile exits 1 and names the profiles there are. Without `--profile`, doctor checks the default environment and also runs the integration checks of every profile that overrides `integrations`, showing each one whose outcome differs from the default's with the profile in its name (`Cloud Functions run on the Node they ask for (profile functions)`). A failure there is a warning, not an issue, since the default `dev` does not start that profile; `--profile` checks it in full and exits 1 on its issues. Infisical failures that share a cause print it once, followed by the scopes it refused.
 
 ## Programmatic API
 

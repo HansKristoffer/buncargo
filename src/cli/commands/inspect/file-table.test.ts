@@ -27,3 +27,13 @@ it("names the holders only once the table is filling up", () => {
 	expect(full.level).toBe("issue");
 	expect(full.lines[1]).toBe("  42,000 held by bun (pid 7)");
 });
+
+it("reads Linux's LONG_MAX file-max as unlimited", () => {
+	// As read from /proc/sys/fs/file-nr.
+	const max = Number("9223372036854775807");
+	expect(
+		describeFileTable({ open: 12_928, max }, () => {
+			throw new Error("not asked");
+		}),
+	).toEqual({ level: "note", lines: ["Open files: 12,928 of unlimited"] });
+});

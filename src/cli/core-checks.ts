@@ -128,6 +128,35 @@ export function strayLoopbackUrls(
 
 const NODE_VERSION_TIMEOUT_MS = 5_000;
 
+interface SecretsFailure {
+	/** `project/environment/path`. */
+	scope: string;
+	cause: string;
+}
+
+/**
+ * The Infisical check's detail: each distinct cause once, then the scopes it
+ * refused. One login refused for four folders printed the same 400-character
+ * refusal four times on one line.
+ */
+export function describeSecretsFailures(
+	failures: readonly SecretsFailure[],
+): string {
+	const scopesByCause = new Map<string, string[]>();
+	for (const { scope, cause } of failures) {
+		scopesByCause.set(cause, [...(scopesByCause.get(cause) ?? []), scope]);
+	}
+
+	const groups = [...scopesByCause];
+	const [first] = groups;
+	if (groups.length === 1 && first?.[1].length === 1) {
+		return `${first[1][0]}: ${first[0]}`;
+	}
+	return groups
+		.flatMap(([cause, scopes]) => [cause, `  for ${scopes.join(", ")}`])
+		.join("\n");
+}
+
 /** App subdirectories that manage their own `package.json` in a rootless repo. */
 function independentAppDirs(env: AnyDevEnvironment): string[] {
 	const seen = new Set<string>();
@@ -306,18 +335,23 @@ function coreChecks(
 			name: "Infisical secrets are readable",
 			fast: false,
 			check: async () => {
-				const failures: string[] = [];
+				const failures: SecretsFailure[] = [];
 				for (const scope of scopes) {
 					try {
 						await fetchScopeSecrets(scope);
 					} catch (error) {
-						failures.push(
-							`${scope.projectId}/${scope.environment}: ${describeSecretsError(error)}`,
-						);
+						const path = scope.path === "/" ? "" : scope.path;
+						failures.push({
+							scope: `${scope.projectId}/${scope.environment}${path}`,
+							cause: describeSecretsError(error),
+						});
 					}
 				}
 				return (
-					failures.length === 0 || { ok: false, detail: failures.join("; ") }
+					failures.length === 0 || {
+						ok: false,
+						detail: describeSecretsFailures(failures),
+					}
 				);
 			},
 			fix: async (ctx) => {
