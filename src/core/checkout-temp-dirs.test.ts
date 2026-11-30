@@ -5,20 +5,22 @@ import {
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { checkoutPresence } from "./checkout-presence";
 import {
 	type CheckoutTempDir,
 	cleanCheckoutTempDirs,
 	decideTempDir,
-	readCheckoutTempDirs,
-	registerCheckoutTempDir,
+	findCheckoutTempDirs,
+	markCheckoutTempDir,
 	removeCheckoutTempDir,
+	socketListening,
 	tempDirInUse,
 } from "./checkout-temp-dirs";
 import { removeTempDir, useTempHome } from "./test-env.testing";
@@ -59,7 +61,6 @@ describe("decideTempDir", () => {
 		expect(
 			decideTempDir({
 				dir: dir(),
-				exists: true,
 				checkoutPresence: deleted,
 				liveRoot: () => false,
 				inUse: undefined,
@@ -75,7 +76,6 @@ describe("decideTempDir", () => {
 		for (const presence of ["present", "unknown"] as const) {
 			const verdict = decideTempDir({
 				dir: dir({ roots: ["/work/gone", "/work/other"] }),
-				exists: true,
 				checkoutPresence: (root) =>
 					root === "/work/other" ? presence : "deleted",
 				liveRoot: () => false,
@@ -89,7 +89,6 @@ describe("decideTempDir", () => {
 		expect(
 			decideTempDir({
 				dir: dir(),
-				exists: true,
 				checkoutPresence: deleted,
 				liveRoot: () => true,
 				inUse: undefined,
@@ -98,7 +97,6 @@ describe("decideTempDir", () => {
 		expect(
 			decideTempDir({
 				dir: dir(),
-				exists: true,
 				checkoutPresence: deleted,
 				liveRoot: () => false,
 				inUse: "hub.json names live pid 1",
@@ -106,16 +104,15 @@ describe("decideTempDir", () => {
 		).toEqual({ kind: "keep", reason: "hub.json names live pid 1" });
 	});
 
-	it("only forgets a folder already gone", () => {
+	it("keeps a folder whose marker names no checkout", () => {
 		expect(
 			decideTempDir({
-				dir: dir(),
-				exists: false,
+				dir: dir({ roots: [] }),
 				checkoutPresence: deleted,
 				liveRoot: () => false,
 				inUse: undefined,
-			}).kind,
-		).toBe("forget");
+			}),
+		).toEqual({ kind: "keep", reason: "its marker names no checkout" });
 	});
 });
 
@@ -129,15 +126,20 @@ describe("tempDirInUse", () => {
 		expect(
 			await tempDirInUse(dir({ path, pidFiles: ["hub-*.json"] }), {
 				isAlive: alive,
+				listening: socketListening,
 			}),
 		).toBe("hub-demo.json names live pid 42");
 		expect(
 			await tempDirInUse(dir({ path, pidFiles: ["hub-*.json"] }), {
 				isAlive: () => false,
+				listening: socketListening,
 			}),
 		).toBeUndefined();
 		expect(
-			await tempDirInUse(dir({ path }), { isAlive: alive }),
+			await tempDirInUse(dir({ path }), {
+				isAlive: alive,
+				listening: socketListening,
+			}),
 		).toBeUndefined();
 	});
 
@@ -148,15 +150,21 @@ describe("tempDirInUse", () => {
 		servers.push(server);
 		await new Promise<void>((done) => server.listen(live, done));
 
-		expect(await tempDirInUse(dir({ path }), { isAlive: () => false })).toBe(
-			"fire_emu_live.sock is listening",
-		);
+		expect(
+			await tempDirInUse(dir({ path }), {
+				isAlive: () => false,
+				listening: socketListening,
+			}),
+		).toBe("fire_emu_live.sock is listening");
 
 		await new Promise<void>((done) => server.close(() => done()));
 		servers.pop();
 		// Closing a listener unlinks its socket; a crashed suite leaves one.
 		expect(
-			await tempDirInUse(dir({ path }), { isAlive: () => false }),
+			await tempDirInUse(dir({ path }), {
+				isAlive: () => false,
+				listening: socketListening,
+			}),
 		).toBeUndefined();
 	});
 });
@@ -187,7 +195,9 @@ describe("removeCheckoutTempDir", () => {
 		expect(() =>
 			removeCheckoutTempDir(checkout, [checkout], [join(base, "checkouts")]),
 		).toThrow(/holds/);
-		expect(() => removeCheckoutTempDir(homedir())).toThrow(/holds|refusing/);
+		expect(() =>
+			removeCheckoutTempDir(homedir(), [], [dirname(homedir())]),
+		).toThrow(/holds|refusing/);
 		writeFileSync(join(base, "bcfb-file0000"), "");
 		expect(() =>
 			removeCheckoutTempDir(join(base, "bcfb-file0000"), [], [base]),
@@ -196,12 +206,17 @@ describe("removeCheckoutTempDir", () => {
 	});
 
 	it("refuses a path that cannot be a temp folder", () => {
-		expect(() => removeCheckoutTempDir("/")).toThrow(/refusing/);
-		expect(() => removeCheckoutTempDir("/tmp")).toThrow(/refusing/);
-		expect(() => removeCheckoutTempDir("relative/bcfb-1")).toThrow(/refusing/);
+		const parents = ["/", "/tmp"];
+		expect(() => removeCheckoutTempDir("/", [], parents)).toThrow(/refusing/);
+		expect(() => removeCheckoutTempDir("/tmp", [], parents)).toThrow(
+			/refusing/,
+		);
+		expect(() => removeCheckoutTempDir("relative/bcfb-1", [], parents)).toThrow(
+			/refusing/,
+		);
 	});
 
-	// A corrupt or hand-edited record must never name a folder elsewhere.
+	// A hand-written marker must never take a folder elsewhere.
 	it("refuses a folder outside the system temp folders", () => {
 		const base = scratch();
 		const folder = join(base, "nested", "projects-old");
@@ -213,41 +228,96 @@ describe("removeCheckoutTempDir", () => {
 	});
 });
 
-describe("registry and cleanCheckoutTempDirs", () => {
-	it("registers once, adds a colliding checkout, and cleans only deleted ones", async () => {
+describe("markCheckoutTempDir and findCheckoutTempDirs", () => {
+	it("marks once, adds a colliding checkout, and finds only marked folders", () => {
+		const base = scratch();
+		const folder = join(base, "bcfb-aaaaaaaa");
+		mkdirSync(folder);
+		mkdirSync(join(base, "unmarked"));
+		// A link to a marked folder is not one: it is found by its own name.
+		symlinkSync(folder, join(base, "bcfb-link0000"), "dir");
+		const mark = (root: string) =>
+			markCheckoutTempDir({
+				path: folder,
+				root,
+				owner: "firebase",
+				pidFiles: ["hub-*.json"],
+			});
+
+		mark("/work/a");
+		const marker = join(folder, ".buncargo-owner.json");
+		const written = statSync(marker).mtimeMs;
+		mark("/work/a");
+		expect(statSync(marker).mtimeMs).toBe(written);
+		mark("/work/b");
+
+		expect(findCheckoutTempDirs([base, base])).toEqual([
+			{
+				path: folder,
+				owner: "firebase",
+				roots: ["/work/a", "/work/b"],
+				pidFiles: ["hub-*.json"],
+			},
+		]);
+	});
+
+	it("never throws when the folder cannot take a marker", () => {
+		const base = scratch();
+		expect(() =>
+			markCheckoutTempDir({
+				path: join(base, "missing", "bcfb-00000000"),
+				root: "/work/a",
+				owner: "firebase",
+				pidFiles: [],
+			}),
+		).not.toThrow();
+	});
+});
+
+describe("tempDirInUse probes", () => {
+	it("asks every socket at once", async () => {
+		const path = scratch();
+		const sockets = ["a.sock", "b.sock", "c.sock"].map((name) =>
+			join(path, name),
+		);
+		for (const socket of sockets) {
+			const server = createServer();
+			servers.push(server);
+			await new Promise<void>((done) => server.listen(socket, done));
+		}
+		let pending = 0;
+		let most = 0;
+		const listening = async () => {
+			pending += 1;
+			most = Math.max(most, pending);
+			await Promise.resolve();
+			pending -= 1;
+			return false;
+		};
+
+		expect(
+			await tempDirInUse(dir({ path }), { isAlive: () => false, listening }),
+		).toBeUndefined();
+		expect(most).toBe(3);
+	});
+});
+
+describe("cleanCheckoutTempDirs", () => {
+	it("cleans only deleted checkouts' folders, reading runs once and probing no live one", async () => {
 		const base = scratch();
 		const live = join(base, "live-checkout");
 		mkdirSync(live);
 		const gone = join(base, "gone-checkout");
-		const goneDir = join(base, "bcfb-aaaaaaaa");
+		const goneDirs = [join(base, "bcfb-aaaaaaaa"), join(base, "bcfb-cccccccc")];
 		const liveDir = join(base, "bcfb-bbbbbbbb");
-		const missingDir = join(base, "bcfb-cccccccc");
-		mkdirSync(goneDir);
-		mkdirSync(liveDir);
-
-		await registerCheckoutTempDir({
-			path: goneDir,
-			root: gone,
-			owner: "firebase",
-		});
-		await registerCheckoutTempDir({
-			path: goneDir,
-			root: gone,
-			owner: "firebase",
-		});
-		await registerCheckoutTempDir({
-			path: liveDir,
-			root: live,
-			owner: "firebase",
-		});
-		await registerCheckoutTempDir({
-			path: missingDir,
-			root: gone,
-			owner: "firebase",
-		});
-		expect(
-			readCheckoutTempDirs().find((d) => d.path === goneDir)?.roots,
-		).toEqual([gone]);
+		for (const [path, root] of [
+			[goneDirs[0], gone],
+			[goneDirs[1], gone],
+			[liveDir, live],
+		] as const) {
+			mkdirSync(path);
+			markCheckoutTempDir({ path, root, owner: "firebase", pidFiles: [] });
+		}
 
 		// A live checkout's worker socket: never connected to.
 		const server = createServer();
@@ -256,10 +326,14 @@ describe("registry and cleanCheckoutTempDirs", () => {
 			server.listen(join(liveDir, "fire_emu_1.sock"), done),
 		);
 		const probed: string[] = [];
+		let runReads = 0;
 		const options = {
 			tempParents: [base],
 			checkoutPresence,
-			liveRoot: () => false,
+			liveRoot: async () => {
+				runReads += 1;
+				return () => false;
+			},
 			probes: {
 				isAlive: () => false,
 				listening: async (path: string) => {
@@ -269,26 +343,46 @@ describe("registry and cleanCheckoutTempDirs", () => {
 			},
 		};
 		const preview = await cleanCheckoutTempDirs({ ...options, dryRun: true });
-		expect(preview).toEqual([
-			{
-				path: goneDir,
-				owner: "firebase",
-				root: gone,
-				reason: "checkout deleted",
-				removed: false,
-			},
-		]);
-		expect(existsSync(goneDir)).toBe(true);
-		expect(readCheckoutTempDirs()).toHaveLength(3);
+		expect(preview.map((item) => [item.path, item.removed]).sort()).toEqual(
+			goneDirs.map((path) => [path, false]),
+		);
+		expect(preview[0]).toMatchObject({
+			owner: "firebase",
+			root: gone,
+			reason: "checkout deleted",
+		});
+		expect(goneDirs.every((path) => existsSync(path))).toBe(true);
+		expect(runReads).toBe(1);
 
 		const done = await cleanCheckoutTempDirs({ ...options, dryRun: false });
-		expect(done.map((item) => [item.path, item.removed])).toEqual([
-			[goneDir, true],
-		]);
-		expect(existsSync(goneDir)).toBe(false);
+		expect(done.every((item) => item.removed)).toBe(true);
+		expect(goneDirs.some((path) => existsSync(path))).toBe(false);
 		expect(existsSync(liveDir)).toBe(true);
-		expect(readCheckoutTempDirs().map((d) => d.path)).toEqual([liveDir]);
 		expect(probed).toEqual([]);
+	});
+
+	it("reads no runs when no folder's checkouts are all deleted", async () => {
+		const base = scratch();
+		const folder = join(base, "bcfb-eeeeeeee");
+		mkdirSync(folder);
+		markCheckoutTempDir({
+			path: folder,
+			root: base,
+			owner: "firebase",
+			pidFiles: [],
+		});
+
+		const items = await cleanCheckoutTempDirs({
+			tempParents: [base],
+			dryRun: false,
+			checkoutPresence,
+			liveRoot: () => {
+				throw new Error("runs read");
+			},
+			probes: { isAlive: () => false, listening: socketListening },
+		});
+
+		expect(items).toEqual([]);
 	});
 
 	it("keeps a deleted checkout's folder while its run is live", async () => {
@@ -296,18 +390,19 @@ describe("registry and cleanCheckoutTempDirs", () => {
 		const folder = join(base, "bcfb-dddddddd");
 		mkdirSync(folder);
 		const gone = join(base, "gone");
-		await registerCheckoutTempDir({
+		markCheckoutTempDir({
 			path: folder,
 			root: gone,
 			owner: "firebase",
+			pidFiles: [],
 		});
 
 		const items = await cleanCheckoutTempDirs({
 			tempParents: [base],
 			dryRun: false,
 			checkoutPresence,
-			liveRoot: (root) => root === gone,
-			probes: { isAlive: () => false },
+			liveRoot: async () => (root) => root === gone,
+			probes: { isAlive: () => false, listening: socketListening },
 		});
 
 		expect(items).toEqual([]);

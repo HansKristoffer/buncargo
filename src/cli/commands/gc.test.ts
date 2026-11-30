@@ -368,28 +368,27 @@ describe("buncargo gc", () => {
 		expect(doc.claims.map((c) => c.key)).toEqual([settledGone]);
 	});
 
-	it("removes a deleted checkout's registered temp folder, keeps an existing one's, and lists it with --dry-run", async () => {
+	it("removes a deleted checkout's marked temp folder, keeps an existing one's, and lists it with --dry-run", async () => {
 		const home = setupState({});
 		const goneDir = join(base, "bcfb-gone0000");
 		const keptDir = join(base, "bcfb-kept0000");
+		const unmarkedDir = join(base, "bcfb-none0000");
 		mkdirSync(goneDir, { recursive: true });
 		mkdirSync(keptDir, { recursive: true });
+		mkdirSync(unmarkedDir, { recursive: true });
 		// The link to the checkout it stood in for: removed, never followed.
 		symlinkSync(existing, join(goneDir, "project"), "dir");
 		writeFileSync(join(existing, "keep.txt"), "data");
-		writeFileSync(
-			join(home, ".buncargo", "temp-dirs.json"),
-			JSON.stringify({
-				version: 1,
-				dirs: {
-					[goneDir]: { owner: "firebase", roots: [goneWorktree] },
-					[keptDir]: { owner: "firebase", roots: [existing] },
-				},
-			}),
-		);
+		const mark = (dir: string, root: string) =>
+			writeFileSync(
+				join(dir, ".buncargo-owner.json"),
+				JSON.stringify({ owner: "firebase", roots: [root] }),
+			);
+		mark(goneDir, goneWorktree);
+		mark(keptDir, existing);
 
-		// The folders sit in `base`, which stands in for the system temp dir.
-		const tmp = { TMPDIR: base };
+		// The folders sit in `base`, which stands in for the system temp dirs.
+		const tmp = { BUNCARGO_TEMP_PARENTS: base };
 		const preview = await runGc(home, ["--dry-run", "--json"], tmp);
 		expect(preview.exitCode).toBe(0);
 		expect((JSON.parse(preview.stdout) as GcJson).tempDirs).toEqual([
@@ -410,13 +409,7 @@ describe("buncargo gc", () => {
 		);
 		expect(existsSync(goneDir)).toBe(false);
 		expect(existsSync(keptDir)).toBe(true);
+		expect(existsSync(unmarkedDir)).toBe(true);
 		expect(readFileSync(join(existing, "keep.txt"), "utf8")).toBe("data");
-		expect(
-			Object.keys(
-				JSON.parse(
-					readFileSync(join(home, ".buncargo", "temp-dirs.json"), "utf8"),
-				).dirs,
-			),
-		).toEqual([keptDir]);
 	});
 });

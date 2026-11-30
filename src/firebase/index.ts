@@ -81,8 +81,8 @@ import {
 import { ensurePubsubTopics } from "./pubsub";
 import {
 	emulatorTmpDir,
+	markFirebaseTempDir,
 	projectLinkDirs,
-	registerFirebaseTempDir,
 	removeStaleHubLocators,
 } from "./temp-dir";
 import {
@@ -452,7 +452,7 @@ export function firebase(
 		const checkout = checkouts.of(root);
 		try {
 			ensureProjectLink(plan.link, plan.projectDir);
-			void registerFirebaseTempDir(dirname(plan.link), root);
+			void markFirebaseTempDir(dirname(plan.link), root);
 			checkout.linkProblem = undefined;
 			return join(plan.link, FIREBASE_GENERATED_CONFIG_FILE);
 		} catch (error) {
@@ -954,8 +954,7 @@ export function firebase(
 				}
 				const dir = tmpDirOf(ctx.root);
 				mkdirSync(dir, { recursive: true });
-				// Not awaited: nothing after it reads the record, and every start pays.
-				void registerFirebaseTempDir(dir, ctx.root);
+				await markFirebaseTempDir(dir, ctx.root);
 				if (shouldIsolateCredentials(ctx.root)) {
 					mkdirSync(emulatorCloudSdkDir(dir), { recursive: true });
 				}

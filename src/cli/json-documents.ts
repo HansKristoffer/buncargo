@@ -284,8 +284,8 @@ export interface GcJson {
 	}[];
 	skippedVolumes: number;
 	/**
-	 * Deleted checkouts' temp folders an integration registered (Firebase's
-	 * `bcfb-*`): disposable, so removed without confirmation. `removed` is
+	 * Deleted checkouts' temp folders an integration marked as theirs
+	 * (Firebase's `bcfb-*`): disposable, so removed without confirmation. `removed` is
 	 * false with `--dry-run`, and for one that could not be removed, which
 	 * `failed` names too.
 	 */

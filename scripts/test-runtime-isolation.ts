@@ -52,6 +52,12 @@ Bun.spawn = ((...args: Parameters<typeof Bun.spawn>) =>
 Bun.spawnSync = ((...args: Parameters<typeof Bun.spawnSync>) =>
 	realSpawnSync(...withEnv(args))) as typeof Bun.spawnSync;
 
+// A test's `gc` looks for checkouts' temp folders in an empty folder of its
+// own, never the real `/tmp`, where a deleted real checkout's would go.
+const tempParents = mkdtempSync(join(tmpdir(), "buncargo-test-temp-parents-"));
+process.env.BUNCARGO_TEMP_PARENTS = tempParents;
+afterAll(() => rmSync(tempParents, { recursive: true, force: true }));
+
 // Every watchdog a test starts, under any HOME, exits once this run has
 // ended: a temporary HOME alone does not keep a sweep off the machine's
 // container daemon.
