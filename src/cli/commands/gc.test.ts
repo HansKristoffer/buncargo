@@ -388,7 +388,9 @@ describe("buncargo gc", () => {
 			}),
 		);
 
-		const preview = await runGc(home, ["--dry-run", "--json"]);
+		// The folders sit in `base`, which stands in for the system temp dir.
+		const tmp = { TMPDIR: base };
+		const preview = await runGc(home, ["--dry-run", "--json"], tmp);
 		expect(preview.exitCode).toBe(0);
 		expect((JSON.parse(preview.stdout) as GcJson).tempDirs).toEqual([
 			{
@@ -401,7 +403,7 @@ describe("buncargo gc", () => {
 		]);
 		expect(existsSync(goneDir)).toBe(true);
 
-		const result = await runGc(home, []);
+		const result = await runGc(home, [], tmp);
 		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain(
 			"Removed 1 temp folder of deleted checkouts",

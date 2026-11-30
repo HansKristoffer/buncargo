@@ -14,8 +14,12 @@ import {
 	type VolumeReport,
 	withProjectLifecycleLock,
 } from "../../container-runtime";
+import { canonicalCheckoutPath } from "../../core/canonical-path";
 import { checkoutPresence } from "../../core/checkout-presence";
-import { cleanCheckoutTempDirs } from "../../core/checkout-temp-dirs";
+import {
+	cleanCheckoutTempDirs,
+	readCheckoutTempDirs,
+} from "../../core/checkout-temp-dirs";
 import { FileLockTimeoutError } from "../../core/file-lock";
 import { readProxyActivity } from "../../core/hosts/proxy-activity";
 import {
@@ -515,16 +519,23 @@ async function finishGc(
 	document: GcJson,
 	noRuntime?: string,
 ): Promise<number> {
-	const runs = await readAllRuns().catch(() => undefined);
+	// Nothing registered: no registry read, and no `ps` for liveness.
+	const runs =
+		readCheckoutTempDirs().length === 0
+			? undefined
+			: await readAllRuns().catch(() => undefined);
 	if (runs) {
 		const alive = await runLivenessAsync(runs);
+		// Through symlinks (macOS `/var` is `/private/var`), as runs are matched.
 		const liveRoots = new Set(
-			runs.filter((run) => alive(run)).map((run) => run.root),
+			runs
+				.filter((run) => alive(run))
+				.map((run) => canonicalCheckoutPath(run.root)),
 		);
 		const items = await cleanCheckoutTempDirs({
 			dryRun: request.dryRun,
 			checkoutPresence,
-			liveRoot: (root) => liveRoots.has(root),
+			liveRoot: (root) => liveRoots.has(canonicalCheckoutPath(root)),
 			probes: { isAlive: isProcessAlive },
 		});
 		for (const item of items) {

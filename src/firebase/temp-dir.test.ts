@@ -41,6 +41,14 @@ describe("firebase temp folder registration", () => {
 			ports: env.ports,
 		} as never);
 
+		// The start does not wait for the record: it lands just after.
+		const deadline = performance.now() + 5000;
+		while (
+			readCheckoutTempDirs().length === 0 &&
+			performance.now() < deadline
+		) {
+			await Bun.sleep(5);
+		}
 		expect(readCheckoutTempDirs()).toContainEqual({
 			path: emulatorTmpDir(checkout),
 			owner: "firebase",

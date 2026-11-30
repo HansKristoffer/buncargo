@@ -21,8 +21,3 @@ export {
 	waitForPortsReleased,
 	withBindProbe,
 } from "./port-owner";
-export {
-	descendantRows,
-	type ProcessRow,
-	readProcessTable,
-} from "./process-table";

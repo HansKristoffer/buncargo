@@ -1,8 +1,11 @@
+import { canonicalCheckoutPath } from "../core/canonical-path";
+// By its own path, not the `process` barrel: `buncargo/firebase` loads this
+// on every config load, and the barrel brings ports, Docker and terminate.
 import {
 	descendantRows,
 	type ProcessRow,
 	readProcessTable,
-} from "../core/process";
+} from "../core/process/process-table";
 import type { CheckOutcome, SetupCheck } from "../types";
 
 /**
@@ -70,7 +73,11 @@ async function liveSuitePids(root: string, appName: string): Promise<number[]> {
 	// Loaded here, as `doctor` asks: the registry stays off the config load.
 	const { readAllRuns, runLivenessAsync } =
 		await import("../core/run-registry");
-	const runs = (await readAllRuns()).filter((run) => run.root === root);
+	// Through symlinks (macOS `/var` is `/private/var`), as runs are matched.
+	const checkout = canonicalCheckoutPath(root);
+	const runs = (await readAllRuns()).filter(
+		(run) => canonicalCheckoutPath(run.root) === checkout,
+	);
 	if (runs.length === 0) return [];
 	const alive = await runLivenessAsync(runs);
 	return runs

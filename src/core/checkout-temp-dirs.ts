@@ -1,7 +1,21 @@
-import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+	lstatSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+} from "node:fs";
 import { createConnection } from "node:net";
-import { homedir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import {
+	basename,
+	dirname,
+	isAbsolute,
+	join,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 import { isRecord, isString, safeJsonParse } from "hanzio";
 import type { CheckoutPresence } from "./checkout-presence";
 import { withFileLock } from "./file-lock";
@@ -239,12 +253,14 @@ function socketListening(path: string): Promise<boolean> {
  * Remove a registered folder without following links: a link (the folder
  * itself, or anything inside, such as a `project` link to the checkout) is
  * unlinked, never entered. Refuses anything that cannot be a temp folder: a
- * short path, one holding a checkout it served, the home or state directory,
- * or something not a directory or link this user owns.
+ * short path, one outside the system's temp folders, one holding a checkout
+ * it served, the home or state directory, or something not a directory or
+ * link this user owns.
  */
 export function removeCheckoutTempDir(
 	path: string,
 	roots: readonly string[] = [],
+	tempParents: readonly string[] = systemTempParents(),
 ): void {
 	const refuse = (why: string): never => {
 		throw new Error(`refusing to remove ${path}: ${why}`);
@@ -253,6 +269,13 @@ export function removeCheckoutTempDir(
 		refuse("not a temp folder path");
 	}
 	const resolved = resolve(path);
+	// An allow-list, not only the deny-list below: a corrupt or hand-edited
+	// record must never name a folder outside the temp folders.
+	const parent = dirname(resolved);
+	const allowed = new Set(tempParents.flatMap(withRealPath));
+	if (!withRealPath(parent).some((candidate) => allowed.has(candidate))) {
+		refuse("not directly in a system temp folder");
+	}
 	if (resolved.split(sep).filter(Boolean).length < 2) {
 		refuse("not a temp folder path");
 	}
@@ -277,6 +300,21 @@ export function removeCheckoutTempDir(
 	rmSync(resolved, { recursive: true, force: true });
 }
 
+/** Where an integration's temp folders live: `tmpdir()`, else `/tmp`. */
+function systemTempParents(): string[] {
+	return [tmpdir(), "/tmp", "/private/tmp"];
+}
+
+/** A path and what it resolves to (macOS `/tmp` is `/private/tmp`). */
+function withRealPath(path: string): string[] {
+	const resolved = resolve(path);
+	try {
+		return [resolved, realpathSync(resolved)];
+	} catch {
+		return [resolved];
+	}
+}
+
 export interface TempDirItem {
 	path: string;
 	owner: string;
@@ -296,6 +334,8 @@ export async function cleanCheckoutTempDirs(input: {
 	checkoutPresence: (root: string) => CheckoutPresence;
 	liveRoot: (root: string) => boolean;
 	probes: TempDirUseProbes;
+	/** Where a removable folder may sit. Default: the system's temp folders. */
+	tempParents?: readonly string[];
 }): Promise<TempDirItem[]> {
 	const items: TempDirItem[] = [];
 	const forget: string[] = [];
@@ -330,7 +370,7 @@ export async function cleanCheckoutTempDirs(input: {
 		items.push(item);
 		if (input.dryRun) continue;
 		try {
-			removeCheckoutTempDir(dir.path, dir.roots);
+			removeCheckoutTempDir(dir.path, dir.roots, input.tempParents);
 			item.removed = true;
 			forget.push(dir.path);
 		} catch (error) {

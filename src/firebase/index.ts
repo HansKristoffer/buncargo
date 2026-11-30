@@ -955,7 +955,8 @@ export function firebase(
 				}
 				const dir = tmpDirOf(ctx.root);
 				mkdirSync(dir, { recursive: true });
-				await registerFirebaseTempDir(dir, ctx.root);
+				// Not awaited: nothing after it reads the record, and every start pays.
+				void registerFirebaseTempDir(dir, ctx.root);
 				if (shouldIsolateCredentials(ctx.root)) {
 					mkdirSync(emulatorCloudSdkDir(dir), { recursive: true });
 				}

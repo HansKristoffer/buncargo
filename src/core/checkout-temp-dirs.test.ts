@@ -171,7 +171,7 @@ describe("removeCheckoutTempDir", () => {
 		mkdirSync(join(folder, "gcloud"), { recursive: true });
 		symlinkSync(checkout, join(folder, "project"), "dir");
 
-		removeCheckoutTempDir(folder);
+		removeCheckoutTempDir(folder, [], [base]);
 
 		expect(existsSync(folder)).toBe(false);
 		expect(readFileSync(join(checkout, "keep.txt"), "utf8")).toBe("data");
@@ -182,14 +182,16 @@ describe("removeCheckoutTempDir", () => {
 		const checkout = join(base, "checkouts", "app-checkout");
 		mkdirSync(checkout, { recursive: true });
 		expect(() =>
-			removeCheckoutTempDir(join(base, "checkouts"), [checkout]),
+			removeCheckoutTempDir(join(base, "checkouts"), [checkout], [base]),
 		).toThrow(/holds/);
-		expect(() => removeCheckoutTempDir(checkout, [checkout])).toThrow(/holds/);
+		expect(() =>
+			removeCheckoutTempDir(checkout, [checkout], [join(base, "checkouts")]),
+		).toThrow(/holds/);
 		expect(() => removeCheckoutTempDir(homedir())).toThrow(/holds|refusing/);
 		writeFileSync(join(base, "bcfb-file0000"), "");
-		expect(() => removeCheckoutTempDir(join(base, "bcfb-file0000"))).toThrow(
-			/not a directory/,
-		);
+		expect(() =>
+			removeCheckoutTempDir(join(base, "bcfb-file0000"), [], [base]),
+		).toThrow(/not a directory/);
 		expect(existsSync(checkout)).toBe(true);
 	});
 
@@ -197,6 +199,17 @@ describe("removeCheckoutTempDir", () => {
 		expect(() => removeCheckoutTempDir("/")).toThrow(/refusing/);
 		expect(() => removeCheckoutTempDir("/tmp")).toThrow(/refusing/);
 		expect(() => removeCheckoutTempDir("relative/bcfb-1")).toThrow(/refusing/);
+	});
+
+	// A corrupt or hand-edited record must never name a folder elsewhere.
+	it("refuses a folder outside the system temp folders", () => {
+		const base = scratch();
+		const folder = join(base, "nested", "projects-old");
+		mkdirSync(folder, { recursive: true });
+		expect(() => removeCheckoutTempDir(folder, [], [base])).toThrow(
+			/not directly in a system temp folder/,
+		);
+		expect(existsSync(folder)).toBe(true);
 	});
 });
 
@@ -244,6 +257,7 @@ describe("registry and cleanCheckoutTempDirs", () => {
 		);
 		const probed: string[] = [];
 		const options = {
+			tempParents: [base],
 			checkoutPresence,
 			liveRoot: () => false,
 			probes: {
@@ -289,6 +303,7 @@ describe("registry and cleanCheckoutTempDirs", () => {
 		});
 
 		const items = await cleanCheckoutTempDirs({
+			tempParents: [base],
 			dryRun: false,
 			checkoutPresence,
 			liveRoot: (root) => root === gone,
