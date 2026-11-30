@@ -612,6 +612,32 @@ describe("firebase()", () => {
 		}
 	});
 
+	it("starts the CLI only after removing the checkout's hub locator, which firebase-tools 13 and 14 write without a pid", () => {
+		const env = createDevEnvironment(config, { root });
+		const command = String(env.apps.firebase?.devCommand);
+		const [prefix, rest] = command.split("; exec ");
+		expect(rest).toContain("emulators:start");
+
+		const dir = emulatorTmpDir(root);
+		mkdirSync(dir, { recursive: true });
+		const project = /--project '?([^' ]+)/.exec(command)?.[1];
+		const locator = join(dir, `hub-${project}.json`);
+		try {
+			// What 13.31.1 writes: nothing tells a dead hub's from a live one's.
+			writeFileSync(
+				locator,
+				JSON.stringify({
+					version: "13.31.1",
+					origins: ["http://127.0.0.1:4400"],
+				}),
+			);
+			Bun.spawnSync(["/bin/sh", "-c", String(prefix)]);
+			expect(existsSync(locator)).toBe(false);
+		} finally {
+			rmSync(locator, { force: true });
+		}
+	});
+
 	it("sends the suite SIGTERM again once it starts shutting down, after its export", () => {
 		const env = createDevEnvironment(config, { root });
 		const app = env.apps.firebase;

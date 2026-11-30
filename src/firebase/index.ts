@@ -1001,6 +1001,17 @@ export function firebase(
 						]
 					: []),
 			].join(" ");
+			// firebase-tools 13 and 14 write no pid into the hub locator, so a
+			// suite forced out by its second SIGTERM leaves one nothing can
+			// tell from a live hub's, and the next suite warns of "multiple
+			// instances". The temp dir is this checkout's alone and the suite
+			// is about to start on its ports, so whatever locator is there is
+			// the last suite's. Here and not in `appEnv`, which `exec` and
+			// `secrets` also call while a suite runs.
+			const startCommand =
+				process.platform === "win32"
+					? command
+					: `rm -f -- ${shellQuote(join(emulatorTmpDir(root), `hub-${projectId}.json`))}; exec ${command}`;
 
 			const apps: Record<string, AppConfig> = { ...(config.apps ?? {}) };
 			apps[FIREBASE_APP] ??= {
@@ -1011,7 +1022,7 @@ export function firebase(
 					...suitePorts(emulatorPorts(raw, selected, 0), base),
 					...(inspector !== undefined ? [inspector] : []),
 				],
-				devCommand: command,
+				devCommand: startCommand,
 				cwd: workdirOption,
 				readyWhen: /All emulators ready/,
 				healthTimeout: READY_TIMEOUT_MS,
