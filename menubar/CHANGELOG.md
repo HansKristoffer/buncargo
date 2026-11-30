@@ -1,5 +1,12 @@
 # Changelog
 
+## [15.3.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.2.0...bar-v15.3.0) (2026-11-30)
+
+
+### Features
+
+* **cli:** guard installs, free ports on stop, report restart steps ([#163](https://github.com/HansKristoffer/buncargo/issues/163)) ([8409dd7](https://github.com/HansKristoffer/buncargo/commit/8409dd7366db63f81b889f4a178a37c5bbe646e8))
+
 ## [15.2.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.1.0...bar-v15.2.0) (2026-11-29)
 
 
