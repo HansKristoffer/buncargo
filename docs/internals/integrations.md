@@ -148,9 +148,11 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` each make the JVM print `Picked up …` on stderr, and the
   Storage emulator's rules runtime reports any stderr as `Unexpected rules runtime error`. A
   `-Xmx` in one of those variables wins: the shim checks them when it runs, since the app's own
-  env may set one, and an argument would override it. The Pub/Sub emulator's launcher prefers
-  `$JAVA_HOME/bin/java`, so the heap also goes into `CLOUD_PUBSUB_EMULATOR_OPTS`, which it passes
-  as arguments (left out when the shell's option variables set `-Xmx`). Without a shim (Windows,
+  env may set one, and an argument would override it. The Pub/Sub emulator's launcher runs
+  `$JAVA_HOME/bin/java` when `JAVA_HOME` is set, so then the heap also goes into
+  `CLOUD_PUBSUB_EMULATOR_OPTS`, which it passes as arguments after `$JAVA_OPTS` (left out when the
+  shell's option variables or `JAVA_OPTS` set `-Xmx`; a `-Xmx` only the config's env sets loses to it
+  there, since `appEnv` cannot see the config's env). Without a shim (Windows,
   no `java` on `PATH`) the heap falls back to `JAVA_TOOL_OPTIONS`, echo included. When
   `process.env.JAVA_HOME` points to a missing `bin/java` executable, `appEnv` clears
   `JAVA_HOME=""` for the `firebase` app so a stale shell path never breaks emulator startup. A

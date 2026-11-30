@@ -65,11 +65,16 @@ const JVM_OPTION_VARIABLES = [
 	"_JAVA_OPTIONS",
 ] as const;
 
+/** Whether a JVM options string sets the max heap. */
+export function hasHeapFlag(options: string | undefined): boolean {
+	return XMX_PATTERN.test(options ?? "");
+}
+
 /** Whether one of the JVM's own option variables in `env` already sets `-Xmx`. */
 export function setsJavaHeap(
 	env: Readonly<Record<string, string | undefined>>,
 ): boolean {
-	return JVM_OPTION_VARIABLES.some((key) => XMX_PATTERN.test(env[key] ?? ""));
+	return JVM_OPTION_VARIABLES.some((key) => hasHeapFlag(env[key]));
 }
 
 /**

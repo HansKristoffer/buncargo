@@ -1511,10 +1511,11 @@ run ended first, `5` it (or its seed rerun) was not done within `--timeout`,
 and `6` it is ready but the seed rerun after it failed.
 
 An app gets its `stopGraceMs` (5 seconds unless set) to exit after SIGTERM
-before it is killed. Stopping a whole run waits 5 seconds plus the longest
-grace among its apps, because the run stops its apps itself. Stopping or
-restarting an app then waits up to 2 seconds more for its port and
-`extraPorts` to be free, so a `dev` or respawn straight after does not find
+before it is killed. Stopping a whole run waits 10 seconds plus the longest
+grace among its apps, because the run stops its apps itself. When a run
+stops or restarts an app, it then waits up to 2 seconds more for its port and
+`extraPorts` to be free (`buncargo stop <app>` waits for its port only, since
+`runs.json` does not record the extra ones), so a `dev` or respawn straight after does not find
 them held by a process that is still exiting. A start that finds an app's
 port held by a process outside the checkout reads the port again for up to a
 second before refusing it, so a holder that has exited by then does not stop

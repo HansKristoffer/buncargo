@@ -179,8 +179,9 @@ alike, because an app that saves data on exit (the Firebase emulators' export) l
 first path that kills it early. The paths that stop an app by its port (`killPortOwner`: the
 takeover, a leftover app that fails its health check, `stop` of a reused app) pass it as their
 timeout too. `runs.json` records the grace, so `buncargo stop <app>` waits as long, and stopping a
-whole run waits 5 s plus the longest one before killing the `dev` process, which is still stopping
-its apps.
+whole run waits the longest one plus 10 s (`runStopGraceMs`: 5 s of its own teardown, 3 s for
+`stopDescendants` survivors, 2 s for ports) before killing the `dev` process, which is still
+stopping its apps.
 
 Once an app's process is down, `AppSupervision.terminate` waits up to 2 s
 (`waitForPortsReleased`) for its port and `extraPorts` to bind: on stop, restart and retire,

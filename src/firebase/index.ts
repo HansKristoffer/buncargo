@@ -64,6 +64,7 @@ import {
 } from "./functions-env";
 import {
 	emulatorCloudSdkDir,
+	hasHeapFlag,
 	isBrokenJavaHome,
 	mergeHeapFlag,
 	resolveJavaHeap,
@@ -964,9 +965,16 @@ export function firebase(
 					heap,
 				);
 			}
-			if (heap) {
-				// The Pub/Sub emulator's launcher prefers `$JAVA_HOME/bin/java`
-				// over the `java` shim, and passes these as arguments.
+			const javaHome = process.env.JAVA_HOME?.trim();
+			if (
+				heap &&
+				javaHome &&
+				!isBrokenJavaHome(javaHome) &&
+				!hasHeapFlag(process.env.JAVA_OPTS)
+			) {
+				// The Pub/Sub emulator's launcher runs `$JAVA_HOME/bin/java`
+				// when it is set, not the `java` shim, and passes these (after
+				// `$JAVA_OPTS`) as arguments.
 				env.CLOUD_PUBSUB_EMULATOR_OPTS = mergeHeapFlag(
 					process.env.CLOUD_PUBSUB_EMULATOR_OPTS,
 					heap,

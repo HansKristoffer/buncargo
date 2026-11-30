@@ -19,6 +19,7 @@ import type { AppChild } from "./pty-app";
 import {
 	ownedProcessAlive,
 	ownedProcessGone,
+	PORT_RELEASE_WAIT_MS,
 	terminateOwnedProcess,
 } from "./terminate";
 
@@ -39,9 +40,6 @@ function events(child: OwnedChild): OwnedChildEvents {
 }
 
 const activeSessions = new Map<number, AppSupervision>();
-
-/** How long stopping an app waits for its ports to be free. */
-const PORT_RELEASE_WAIT_MS = 2000;
 
 /** What the supervisor knows of an app before it spawns. */
 export interface SupervisedApp {

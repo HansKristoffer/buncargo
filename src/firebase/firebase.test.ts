@@ -559,6 +559,8 @@ describe("firebase()", () => {
 			"JAVA_TOOL_OPTIONS",
 			"JDK_JAVA_OPTIONS",
 			"_JAVA_OPTIONS",
+			"JAVA_OPTS",
+			"JAVA_HOME",
 		] as const;
 		const savedOptions = JVM_OPTION_VARIABLES.map((key) => process.env[key]);
 		beforeEach(() => {
@@ -591,7 +593,6 @@ describe("firebase()", () => {
 				{ root },
 			);
 			const appEnv = env.buildAppEnvVars("firebase");
-			expect(appEnv).toMatchObject({ CLOUD_PUBSUB_EMULATOR_OPTS: "-Xmx1g" });
 			expect(env.buildAppEnvVars("web")).not.toHaveProperty("PATH");
 
 			const java = runJava(appEnv);
@@ -609,12 +610,36 @@ describe("firebase()", () => {
 			const appEnv = env.buildAppEnvVars("firebase");
 			const java = runJava({ ...appEnv, JDK_JAVA_OPTIONS: "-Xmx2g" });
 			expect(java.maxHeap).toBe(2 * 1024 ** 3);
+		});
 
-			// Set in the shell, it also keeps the heap out of the Pub/Sub emulator.
-			process.env.JAVA_TOOL_OPTIONS = "-Xms1g -Xmx2g";
-			expect(env.buildAppEnvVars("firebase")).not.toHaveProperty(
-				"CLOUD_PUBSUB_EMULATOR_OPTS",
+		it("gives the Pub/Sub emulator the heap only where its launcher skips the shim", () => {
+			const env = createDevEnvironment(
+				{ ...config, integrations: [firebase({ javaHeap: "1g" })] },
+				{ root },
 			);
+			const pubsubOpts = () =>
+				(env.buildAppEnvVars("firebase") as Record<string, string>)
+					.CLOUD_PUBSUB_EMULATOR_OPTS;
+			// Without `JAVA_HOME` it runs `java` from PATH: the shim.
+			expect(pubsubOpts()).toBeUndefined();
+
+			const javaHome = mkdtempSync(join(tmpdir(), "buncargo-java-home-"));
+			try {
+				mkdirSync(join(javaHome, "bin"));
+				writeFileSync(join(javaHome, "bin", "java"), "");
+				process.env.JAVA_HOME = javaHome;
+				expect(pubsubOpts()).toBe("-Xmx1g");
+
+				// A heap the user's options set wins: ours would follow
+				// `JAVA_OPTS` on its command line and override it.
+				process.env.JAVA_OPTS = "-Xmx2g";
+				expect(pubsubOpts()).toBeUndefined();
+				delete process.env.JAVA_OPTS;
+				process.env.JAVA_TOOL_OPTIONS = "-Xms1g -Xmx2g";
+				expect(pubsubOpts()).toBeUndefined();
+			} finally {
+				rmSync(javaHome, { recursive: true, force: true });
+			}
 		});
 	});
 

@@ -33,6 +33,8 @@ const SURVIVOR_GRACE_MS = 2000;
 const SURVIVOR_POLL_MS = 50;
 /** How long a SIGKILLed survivor gets to be gone. */
 const SURVIVOR_KILL_WAIT_MS = 1000;
+/** The longest {@link Descendants.stopSurvivors} takes. */
+export const SURVIVOR_STOP_MS = SURVIVOR_GRACE_MS + SURVIVOR_KILL_WAIT_MS;
 
 export class Descendants {
 	private readonly known = new Map<number, string>();

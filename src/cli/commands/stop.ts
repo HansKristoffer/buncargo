@@ -8,6 +8,7 @@ import { findMonorepoRoot } from "../../core/ports";
 import { killPortOwner, waitForPortsReleased } from "../../core/process";
 import {
 	DEFAULT_STOP_GRACE_MS,
+	PORT_RELEASE_WAIT_MS,
 	ProcessIdentityUnreadable,
 	runStopGraceMs,
 	terminateProcessGroup,
@@ -47,9 +48,6 @@ import * as log from "../log";
  * identified. BuncargoBar always passes `--force` and shows a 3's reason.
  */
 export const STOP_EXIT = { ok: 0, failed: 1, notFound: 2, refused: 3 } as const;
-
-/** How long stopping one app waits for its port to be free. */
-const PORT_RELEASE_WAIT_MS = 2000;
 
 const STOP_SPEC = {
 	name: "stop",

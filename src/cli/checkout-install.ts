@@ -8,6 +8,7 @@ import {
 	unsetConfigVariables,
 } from "../core/package-manager";
 import { INSTALLING_ENV, SKIP_INSTALL_ENV } from "../core/runtime-flags";
+import { shellQuote } from "../core/shell-quote";
 import { projectStateFilePath } from "../core/state-paths";
 import { CliError } from "./errors";
 import { lockfileStamp, writeInstallStamp } from "./install-stamp";
@@ -104,9 +105,15 @@ function refuseUnsetConfigVariables(
 	const message = `${need.reason} in ${need.dir}, but \`${manager.frozenInstallDisplay}\` would fail: ${refs} ${names.length === 1 ? "is" : "are"} not set. Not installing, so node_modules stays as it is.`;
 	const hints = [`Export ${names.join(", ")}, then run the command again.`];
 	if (!need.missing) {
+		const command = ["bunx", "buncargo", ...process.argv.slice(2)]
+			.map(shellQuote)
+			.join(" ");
 		hints.push(
-			`Or start on the current node_modules without installing: \`${SKIP_INSTALL_ENV}=1 bunx buncargo ${process.argv.slice(2).join(" ")}\` (dependencies may be stale).`,
+			`Or start on the current node_modules without installing: \`${SKIP_INSTALL_ENV}=1 ${command}\` (dependencies may be stale).`,
 		);
 	}
+	hints.push(
+		`If no dependency comes from that registry, run \`${manager.installCommand}\` in ${need.dir} yourself (it only warns about the variable).`,
+	);
 	throw new CliError(message, hints);
 }

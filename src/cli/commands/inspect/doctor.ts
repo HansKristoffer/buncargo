@@ -771,7 +771,7 @@ async function doctor(fix: boolean): Promise<number> {
 
 		// Its ports are another checkout's: their owners say nothing about it.
 		if (env.portOffsetProvenance === "unallocated") {
-			report.warn(`${unallocatedPortsMessage(env.root)}`);
+			report.warn(unallocatedPortsMessage(env.root));
 		} else {
 			await checkPortOwnership(report, env, selected, fix);
 		}
