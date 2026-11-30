@@ -17,10 +17,18 @@ export interface NextAppOptions extends Omit<
 	 * not default to it, `["--experimental-https"]`. Turbopack is yours to pick.
 	 */
 	args?: readonly string[];
+	/**
+	 * The command around `next dev`, given the command `nextApp` built:
+	 * `(dev) => \`${dev} | pnpm exec pino-pretty\`` to pipe its logs.
+	 */
+	wrap?: (command: string) => string;
 }
 
 /** {@link nextApp}'s result: the app as the config takes it. */
-export type NextApp<T extends NextAppOptions> = Omit<T, "next" | "args"> & {
+export type NextApp<T extends NextAppOptions> = Omit<
+	T,
+	"next" | "args" | "wrap"
+> & {
 	devCommand: string;
 	host: string;
 	readyWhen: RegExp;
@@ -47,13 +55,14 @@ export type NextApp<T extends NextAppOptions> = Omit<T, "next" | "args"> & {
 export function nextApp<const T extends NextAppOptions>(
 	options: T,
 ): NextApp<T> {
-	const { next = "next", args = [], ...rest } = options;
-	const devCommand = [
+	const { next = "next", args = [], wrap, ...rest } = options;
+	const nextDev = [
 		next,
 		"dev",
 		"--port=$PORT",
 		"--hostname=$HOST",
 		...args,
 	].join(" ");
+	const devCommand = wrap ? wrap(nextDev) : nextDev;
 	return { host: "127.0.0.1", readyWhen: /Ready in/, ...rest, devCommand };
 }

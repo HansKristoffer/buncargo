@@ -149,6 +149,15 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   `bin/java` executable, `appEnv` clears `JAVA_HOME=""` for the `firebase` app so a stale shell
   path never breaks emulator startup. A built-in `firebaseOom` capture detects JVM
   `OutOfMemoryError` output and logs an actionable warning pointing at `javaHeap`.
+- firebase-tools lists the functions by loading the bundle in a separate process and gives up
+  after `FUNCTIONS_DISCOVERY_TIMEOUT` seconds (10 by default; read since 13.10, older CLIs ignore
+  the variable); a large bundle on a busy machine (Kanpla's 122 functions took 12–13 s) then
+  leaves the emulators "ready" with no functions. So when `functions` is emulated the
+  integration's `env` (not `appEnv`, which sits above the config's `env`) sets it to 60 beneath the
+  config's own values, and skips it when the shell or root `.env` sets one, since the shared env
+  would otherwise override the inherited value. The `firebaseDiscoveryTimeout` capture matches
+  "Cannot determine backend specification" (both the 13.x timeout and 15.x's load errors) and
+  warns with the variable's name.
 - When `isolateCredentials` is on (default `true` for `demo-*` projects), `appEnv` sets
   `GOOGLE_APPLICATION_CREDENTIALS=""` and points `CLOUDSDK_CONFIG` at an empty `gcloud` directory
   under the checkout's emulator temp dir (created in `hooks.beforeServers`) across the `firebase`

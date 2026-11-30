@@ -103,7 +103,7 @@ async function checkSetupChecks(
 		if (result.ok) {
 			report.note(result.check.name);
 		} else if (isWarning(result)) {
-			report.note(`warning: ${line}`);
+			report.warn(`${line}`);
 		} else {
 			report.issue(`${line} (\`buncargo setup\` offers the fix)`);
 		}
@@ -153,10 +153,25 @@ function checkFileTable(report: DoctorReport): void {
 	}
 }
 
+/** The printed report: ✓ for what is fine, ⚠ for warnings, ✗ for issues. */
+export function doctorReportLines(report: {
+	notes: readonly string[];
+	warnings: readonly string[];
+	issues: readonly string[];
+}): string[] {
+	const lines = ["buncargo doctor", ""];
+	for (const note of report.notes) lines.push(`  ✓ ${note}`);
+	for (const warning of report.warnings) lines.push(`  ⚠ warning: ${warning}`);
+	for (const issue of report.issues) lines.push(`  ✗ ${issue}`);
+	if (report.issues.length === 0) lines.push("", "No issues found.");
+	return lines;
+}
+
 /** Collects the doctor report so each check stays a small pure-ish function. */
 class DoctorReport {
 	readonly issues: string[] = [];
 	readonly notes: string[] = [];
+	readonly warnings: string[] = [];
 
 	issue(message: string): void {
 		this.issues.push(message);
@@ -166,23 +181,17 @@ class DoctorReport {
 		this.notes.push(message);
 	}
 
+	/** Worth a look, but not a failure: no ✓, and no ✗ or exit code. */
+	warn(message: string): void {
+		this.warnings.push(message);
+	}
+
 	fromError(error: unknown): void {
 		this.issue(getErrorMessage(error));
 	}
 
 	print(): void {
-		log.line("buncargo doctor");
-		log.line();
-		for (const note of this.notes) {
-			log.line(`  ✓ ${note}`);
-		}
-		for (const issue of this.issues) {
-			log.line(`  ✗ ${issue}`);
-		}
-		if (this.issues.length === 0) {
-			log.line();
-			log.line("No issues found.");
-		}
+		for (const line of doctorReportLines(this)) log.line(line);
 	}
 }
 
@@ -306,8 +315,8 @@ async function checkOrphanedContainers(
 		// Not this user's to remove: another user's buncargo on a shared
 		// daemon, or state that was wiped. Said, never touched.
 		for (const stack of result.foreign) {
-			report.note(
-				`warning: ${stack.projectName} (${stack.root || "no checkout recorded"}, ${stack.runtime}) is not in this user's runs or port claims, and ${stack.reason}. It belongs to another user's buncargo or to wiped state, so it is left alone. If it is orphaned, remove it by hand: ${stack.command}`,
+			report.warn(
+				`${stack.projectName} (${stack.root || "no checkout recorded"}, ${stack.runtime}) is not in this user's runs or port claims, and ${stack.reason}. It belongs to another user's buncargo or to wiped state, so it is left alone. If it is orphaned, remove it by hand: ${stack.command}`,
 			);
 		}
 
@@ -373,7 +382,7 @@ export async function prunableVolumesNote(
 	);
 	const count = orphaned.length;
 	const noun = count === 1 ? "volume" : "volumes";
-	return `warning: ${count} ${noun} of deleted checkouts (${size}) can be reclaimed. Review them with \`buncargo prune --dry-run\`; removing them destroys their data.`;
+	return `${count} ${noun} of deleted checkouts (${size}) can be reclaimed. Review them with \`buncargo prune --dry-run\`; removing them destroys their data.`;
 }
 
 /**
@@ -428,8 +437,8 @@ async function checkPrunableVolumes(
 	runtimes: readonly ContainerRuntimeAdapter[],
 ): Promise<void> {
 	try {
-		const note = await prunableVolumesNote(runtimes);
-		if (note) report.note(note);
+		const warning = await prunableVolumesNote(runtimes);
+		if (warning) report.warn(warning);
 	} catch (error) {
 		report.issue(`Could not read volumes: ${getErrorMessage(error)}`);
 	}
@@ -622,7 +631,7 @@ async function checkRunRegistry(
 
 				const line = `${run.projectName} (${run.root}): ${service.problem.detail}`;
 				if (run.root === root) report.issue(line);
-				else report.note(`warning: ${line}`);
+				else report.warn(`${line}`);
 			}
 		}
 
@@ -709,13 +718,13 @@ async function checkLinks(report: DoctorReport, env: DevEnv): Promise<void> {
 				const missing = [...item.missingApps, ...item.missingServices].join(
 					", ",
 				);
-				report.note(
-					`warning: Link "${item.name}" (${item.link.root}) is missing ${missing}`,
+				report.warn(
+					`Link "${item.name}" (${item.link.root}) is missing ${missing}`,
 				);
 			},
 		});
 	}
-	for (const warning of issues.warnings) report.note(`warning: ${warning}`);
+	for (const warning of issues.warnings) report.warn(warning);
 	for (const error of issues.errors) report.issue(error);
 }
 
@@ -762,7 +771,7 @@ async function doctor(fix: boolean): Promise<number> {
 
 		// Its ports are another checkout's: their owners say nothing about it.
 		if (env.portOffsetProvenance === "unallocated") {
-			report.note(`warning: ${unallocatedPortsMessage(env.root)}`);
+			report.warn(`${unallocatedPortsMessage(env.root)}`);
 		} else {
 			await checkPortOwnership(report, env, selected, fix);
 		}

@@ -125,6 +125,39 @@ const DEFAULT_STOP_GRACE_MS = 60_000;
 /** The first start downloads the emulators' jars. */
 const READY_TIMEOUT_MS = 180_000;
 
+/**
+ * firebase-tools (13.10 and later) lists the functions by loading the bundle
+ * in a separate process and gives up after `FUNCTIONS_DISCOVERY_TIMEOUT`
+ * seconds, 10 by default. A large bundle on a busy machine takes longer; the
+ * emulators then report ready with no functions.
+ */
+const FUNCTIONS_DISCOVERY_TIMEOUT_ENV = "FUNCTIONS_DISCOVERY_TIMEOUT";
+
+/** The discovery timeout buncargo sets when the config and shell set none. */
+const DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S = 60;
+
+/**
+ * The discovery timeout when the Functions emulator runs, beneath the
+ * config's own `env`; nothing when the shell or root `.env` sets one.
+ */
+function functionsDiscoveryEnv(
+	selected: readonly string[],
+	inherited: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+	if (!selected.includes("functions")) return {};
+	if (inherited?.[FUNCTIONS_DISCOVERY_TIMEOUT_ENV]) return {};
+	return {
+		[FUNCTIONS_DISCOVERY_TIMEOUT_ENV]: String(
+			DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S,
+		),
+	};
+}
+
+/** What to say when firebase-tools could not list the functions. */
+function functionsDiscoveryHint(): string {
+	return `Firebase could not list the Cloud Functions ("Cannot determine backend specification"): loading the functions bundle either threw (its error is above) or took longer than ${FUNCTIONS_DISCOVERY_TIMEOUT_ENV} seconds (buncargo sets ${DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S} unless the config or shell sets it). For a slow load, raise ${FUNCTIONS_DISCOVERY_TIMEOUT_ENV} in the config's env, then \`buncargo restart firebase\`.`;
+}
+
 /** Options for rendering a Cloud Functions `.env` file before emulators start. */
 export interface FirebaseFunctionsEnvOptions {
 	/**
@@ -764,6 +797,10 @@ export function firebase(
 						pattern: /java\.lang\.OutOfMemoryError[^\r\n]*/,
 						as: "event",
 					},
+					firebaseDiscoveryTimeout: {
+						pattern: /Cannot determine backend specification[^\r\n]*/,
+						as: "event",
+					},
 				},
 			};
 
@@ -803,6 +840,7 @@ export function firebase(
 							projectId,
 							offsetOf(ports as Record<string, number>),
 						),
+						...functionsDiscoveryEnv(selected, envCtx.env),
 						...userEnv?.(ports, urls, envCtx),
 					};
 				},
@@ -1049,7 +1087,12 @@ export function firebase(
 			},
 
 			onCapture(event) {
-				if (event.app !== FIREBASE_APP || event.name !== "firebaseOom") return;
+				if (event.app !== FIREBASE_APP) return;
+				if (event.name === "firebaseDiscoveryTimeout") {
+					console.warn(formatWarn(functionsDiscoveryHint()));
+					return;
+				}
+				if (event.name !== "firebaseOom") return;
 				const hint = resolvedJavaHeap
 					? `Raise firebase({ javaHeap }) above ${resolvedJavaHeap}`
 					: 'Set firebase({ javaHeap: "auto" }) in dev.config.ts';

@@ -278,6 +278,68 @@ describe("firebase()", () => {
 		).toBe("127.0.0.1:9");
 	});
 
+	describe("the functions discovery timeout", () => {
+		const varsOf = (
+			options: Parameters<typeof firebase>[0],
+			env?: DevConfig["env"],
+		) =>
+			createDevEnvironment(
+				{
+					...config,
+					...(env ? { env } : {}),
+					integrations: [firebase(options)],
+				},
+				{ root },
+			).buildEnvVars() as Record<string, string>;
+
+		it("gives firebase-tools 60 s to list the functions when they are emulated", () => {
+			expect(varsOf({}).FUNCTIONS_DISCOVERY_TIMEOUT).toBe("60");
+			expect(
+				varsOf({ emulators: ["auth", "firestore"] })
+					.FUNCTIONS_DISCOVERY_TIMEOUT,
+			).toBeUndefined();
+		});
+
+		it("leaves the config's own value and the shell's in place", () => {
+			expect(
+				varsOf({}, () => ({ FUNCTIONS_DISCOVERY_TIMEOUT: "120" }))
+					.FUNCTIONS_DISCOVERY_TIMEOUT,
+			).toBe("120");
+
+			const saved = process.env.FUNCTIONS_DISCOVERY_TIMEOUT;
+			process.env.FUNCTIONS_DISCOVERY_TIMEOUT = "90";
+			try {
+				expect(varsOf({}).FUNCTIONS_DISCOVERY_TIMEOUT).toBeUndefined();
+			} finally {
+				if (saved === undefined) delete process.env.FUNCTIONS_DISCOVERY_TIMEOUT;
+				else process.env.FUNCTIONS_DISCOVERY_TIMEOUT = saved;
+			}
+		});
+
+		it("names the timeout when firebase-tools could not list the functions", () => {
+			const app = createDevEnvironment(config, { root }).apps.firebase;
+			const capture = app?.captures?.firebaseDiscoveryTimeout;
+			expect(
+				capture?.pattern.exec(
+					"⬢  functions: Failed to load function definition from source: FirebaseError: User code failed to load. Cannot determine backend specification",
+				)?.[0],
+			).toBe("Cannot determine backend specification");
+
+			const warnings: string[] = [];
+			const warn = console.warn;
+			console.warn = (message: string) => warnings.push(message);
+			try {
+				firebase().hooks?.onCapture?.(
+					{ app: "firebase", name: "firebaseDiscoveryTimeout", value: "" },
+					{ root } as never,
+				);
+			} finally {
+				console.warn = warn;
+			}
+			expect(warnings.join("\n")).toContain("FUNCTIONS_DISCOVERY_TIMEOUT");
+		});
+	});
+
 	it("writes the browser SDK's config for the emulated project into webConfigEnv", () => {
 		const env = createDevEnvironment(
 			{
