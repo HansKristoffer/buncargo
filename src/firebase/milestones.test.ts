@@ -23,7 +23,9 @@ function stepsOf(output: string): string[] {
 		{ root },
 	);
 	const milestones = config?.apps?.firebase?.milestones ?? [];
-	return createMilestoneScanner(milestones).push(output);
+	return createMilestoneScanner(milestones)
+		.push(output)
+		.map(({ text, failed }) => (failed ? `${text} (failed)` : text));
 }
 
 // firebase-tools 13.31.1, as `emulators:start` prints them (colored labels).
@@ -46,10 +48,12 @@ it("reports a discovery that failed, and a bundle with no functions", () => {
 	const output = [
 		"⬢  functions: Failed to load function definition from source: FirebaseError: User code failed to load. Cannot determine backend specification",
 		"✔  functions: Loaded functions definitions from source: .",
+		"⚠  functions: Failed to reload triggers: ENOENT: index.js",
 		"",
 	].join("\n");
 	expect(stepsOf(output)).toEqual([
-		"functions failed to load (see buncargo logs firebase)",
+		"functions failed to load (see buncargo logs firebase) (failed)",
 		"functions loaded: 0",
+		"functions failed to reload: ENOENT: index.js (failed)",
 	]);
 });

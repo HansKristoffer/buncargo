@@ -40,6 +40,8 @@ export type {
 	AppEnvVars,
 	AppHostOnlyEnvVarNames,
 	AppMilestone,
+	AppReadyTools,
+	AppStepReporter,
 	AppStopAgain,
 	AppWatchConfig,
 	BuiltInHealthCheck,

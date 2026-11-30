@@ -221,6 +221,37 @@ it("says an app exited on its own rather than stopped, and how", () => {
 	]);
 });
 
+// A functions rebuild left no trace an agent could read: the last step an
+// app's process reached shows under it.
+it("shows the last step an app reached, and when a failed one failed", () => {
+	const at = "2026-11-30T12:00:00.000Z";
+	const now = Date.parse(at) + 12_000;
+	const firebase = (failed: boolean) => ({
+		name: "firebase",
+		status: "ready" as const,
+		milestones: [
+			{ text: "functions loaded: 122", at: "2026-11-30T11:59:00.000Z" },
+			{
+				text: "functions rebuild failed (src/a.ts changed): exited with 2",
+				at,
+				failed,
+			},
+		],
+	});
+	expect(
+		appStatusLines([{ apps: [firebase(false)], startable: [] }], now),
+	).toEqual([
+		"apps:",
+		"  firebase  ready",
+		"    last step: functions rebuild failed (src/a.ts changed): exited with 2 (12s ago)",
+	]);
+	expect(
+		appStatusLines([{ apps: [firebase(true)], startable: [] }], now)[2],
+	).toBe(
+		"    last step: failed: functions rebuild failed (src/a.ts changed): exited with 2 (12s ago)",
+	);
+});
+
 // `status` read every app ready while the seed after them still ran, so an
 // agent started testing against an empty emulator.
 it("shows the seed while it runs and how it ended", () => {

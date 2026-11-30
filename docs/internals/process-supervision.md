@@ -45,7 +45,11 @@ printed again, which `captures` would drop as unchanged. Each goes to `onMilesto
 the process that printed it: the supervisor's once it knows the process (an adopted detached
 server included), the spawned child's before, since output can arrive before `register`. The
 run's `appRowEvents` records it on the app's row (`RunPatch.milestones`), in stream mode and the
-TUI alike, since both spawn through here.
+TUI alike, since both spawn through here. A milestone marked `failed` keeps the mark. An
+integration reports a step the output does not show through the `step` in the `AppReadyTools`
+`appReady` hands `onAppReady` (with `restart`, `autoRestartApp` for that app): `reportStep`
+announces it on the app (its pane, its log as `[buncargo] …`, a stream-mode line), adds it to
+`buncargo.log` as `<app>: <text>`, and sends it to `onMilestone` under the app's current pid.
 `AppSupervision.retire` replaces a child for `restartOn` without its exit counting as a crash.
 
 ## One lifecycle per app

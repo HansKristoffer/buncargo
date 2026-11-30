@@ -9,13 +9,16 @@ import {
 	resolve,
 	sep,
 } from "node:path";
-import { isRecord, safeJsonParse } from "hanzio";
+import { isRecord, safeJsonParse, toError } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { publicEnvCopies } from "../core/integration-cli";
 import { findMonorepoRoot } from "../core/ports";
 import { watchApp } from "../core/process/app-watch";
 import { isProcessAlive } from "../core/process/lifecycle";
-import { urlHostOverride } from "../core/runtime-flags";
+import {
+	FIREBASE_CONFIG_PATH_ENV,
+	urlHostOverride,
+} from "../core/runtime-flags";
 import {
 	fillScopeProjectId,
 	readInfisicalProjectId,
@@ -27,7 +30,7 @@ import {
 } from "../core/secrets/scope";
 import { shellQuote } from "../core/shell-quote";
 import { projectStateFilePath } from "../core/state-paths";
-import { formatDone, formatWarn } from "../core/style";
+import { formatWarn } from "../core/style";
 import { lookupOnPath } from "../core/tool-binary";
 import { workspaceId } from "../core/workspace-identity";
 import type {
@@ -37,7 +40,9 @@ import type {
 	BuncargoIntegration,
 	EnvValues,
 	ExecOptions,
+	ExecResult,
 	HookContext,
+	IntegrationAppReadyContext,
 	IntegrationConfig,
 	SecretsScopeInput,
 	ServiceConfig,
@@ -92,6 +97,12 @@ import {
 	readFirebaseProject,
 } from "./project";
 import { ensurePubsubTopics } from "./pubsub";
+import {
+	ensureProjectLink,
+	type FunctionsWatchPlan,
+	planFunctionsWatch,
+	realpathOfExisting,
+} from "./watch-path";
 
 /**
  * `buncargo/firebase`: the Firebase Emulator Suite, one per checkout.
@@ -195,6 +206,27 @@ function functionsDiscoveryEnv(
 /** What to say when firebase-tools could not list the functions. */
 function functionsDiscoveryHint(): string {
 	return `Firebase could not list the Cloud Functions ("Cannot determine backend specification"): loading the functions bundle either threw (its error is above) or took longer than ${FUNCTIONS_DISCOVERY_TIMEOUT_ENV} seconds (buncargo sets ${DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S} unless the config or shell sets it). For a slow load, raise ${FUNCTIONS_DISCOVERY_TIMEOUT_ENV} in the config's env, then \`buncargo restart firebase\`.`;
+}
+
+/**
+ * What to say at start when the Functions emulator will not see a changed
+ * bundle in this checkout (see `watch-path.ts`), and what buncargo does
+ * about it.
+ */
+function reloadWarning(
+	reason: string,
+	how: { persists: boolean; rebuilds: boolean },
+): string {
+	let instead =
+		"run `buncargo restart firebase` after a rebuild to load it (the data is kept)";
+	if (!how.persists) {
+		instead =
+			"run `buncargo restart firebase` after a rebuild to load it (persist is off, so a restart starts the emulators empty)";
+	} else if (how.rebuilds) {
+		instead =
+			"buncargo restarts the emulators after each functionsBuild.watch rebuild instead (the data is kept)";
+	}
+	return `The Functions emulator will not load rebuilt functions in this checkout: its file watcher ignores every path with a folder starting with a dot, and ${reason}. So ${instead}.`;
 }
 
 /** Options for rendering a Cloud Functions `.env` file before emulators start. */
@@ -383,7 +415,8 @@ export interface FirebaseIntegrationOptions {
  * The steps of an emulator start `restart firebase --wait` reports, from
  * firebase-tools' own lines (13.x: `emulator/controller.js`,
  * `emulator/functionsEmulator.js`). The function count is the length of the
- * "Loaded functions definitions" list, printed again after each reload.
+ * "Loaded functions definitions" list, printed again after each reload, so
+ * `wait --app=firebase --step="functions loaded"` waits for a reload.
  */
 const FIREBASE_MILESTONES: readonly AppMilestone[] = [
 	{
@@ -404,6 +437,13 @@ const FIREBASE_MILESTONES: readonly AppMilestone[] = [
 	{
 		pattern: /functions: Failed to load function definition from source/,
 		text: "functions failed to load (see buncargo logs firebase)",
+		failed: true,
+	},
+	{
+		// 15.x, when a reload after a change throws outside the discovery.
+		pattern: /functions: Failed to reload triggers: ?(.*)$/,
+		text: (match) => `functions failed to reload: ${match[1]?.trim()}`,
+		failed: true,
 	},
 ];
 
@@ -435,7 +475,7 @@ const FUNCTIONS_SOCKET_RESERVE = `/fire_emu_${"0".repeat(16)}.sock`.length;
  * room for the socket name.
  */
 export function emulatorTmpDir(root: string): string {
-	const folder = `bcfb-${workspaceId(root).slice(0, 8)}`;
+	const folder = emulatorTmpFolder(root);
 	const preferred = join(tmpdir(), folder);
 	const preferredBytes =
 		Buffer.byteLength(preferred) + FUNCTIONS_SOCKET_RESERVE;
@@ -443,6 +483,37 @@ export function emulatorTmpDir(root: string): string {
 		return preferred;
 	}
 	return join("/tmp", folder);
+}
+
+/** The name of the suite's temp dir (see {@link emulatorTmpDir}). */
+function emulatorTmpFolder(root: string): string {
+	return `bcfb-${workspaceId(root).slice(0, 8)}`;
+}
+
+/**
+ * Where the link standing in for the project directory may go, preferred
+ * first (see `planFunctionsWatch`): the suite's temp dir, then `/tmp` for a
+ * `TMPDIR` under a hidden folder.
+ */
+function projectLinkDirs(root: string): string[] {
+	const preferred = emulatorTmpDir(root);
+	const fallback = join("/tmp", emulatorTmpFolder(root));
+	return process.platform === "win32" || preferred === fallback
+		? [preferred]
+		: [preferred, fallback];
+}
+
+/** Every `functions.source` of `firebase.json` (one object or codebases). */
+function functionsSources(raw: Readonly<Record<string, unknown>>): string[] {
+	const entries = Array.isArray(raw.functions)
+		? raw.functions
+		: [raw.functions];
+	const sources = entries.flatMap((entry) =>
+		isRecord(entry) && typeof entry.source === "string" && entry.source.trim()
+			? [entry.source.trim()]
+			: [],
+	);
+	return sources.length > 0 ? sources : [resolveFunctionsSourceDir(raw)];
 }
 
 /**
@@ -513,6 +584,30 @@ function commandLabel(command: Command): string {
 	return typeof command === "string" ? command : command.join(" ");
 }
 
+/** How a rebuild failed, in one line. */
+function buildFailure(error: unknown): string {
+	if (!(error instanceof FunctionsBuildFailed)) return toError(error).message;
+	const said = error.lastLine ? `: ${error.lastLine}` : "";
+	return `exited with ${error.exitCode}${said}`;
+}
+
+/** A functions build that exited non-zero; the message ends with its output's tail. */
+class FunctionsBuildFailed extends Error {
+	readonly exitCode: number;
+	/** The last line it printed, for a one-line step. */
+	readonly lastLine: string | undefined;
+
+	constructor(command: Command, result: ExecResult) {
+		const output = `${result.stdout}\n${result.stderr}`.trim();
+		const lines = output.split("\n");
+		const tail = lines.slice(-20).join("\n");
+		const failed = `The functions build (\`${commandLabel(command)}\`) exited with ${result.exitCode}. Fix the build, or run it yourself to see all of its output.`;
+		super(tail ? `${failed}\n${tail}` : failed);
+		this.exitCode = result.exitCode;
+		this.lastLine = output ? lines.at(-1)?.trim() : undefined;
+	}
+}
+
 /**
  * The `PATH` that puts the suite's shims first (see `path-shims.ts`): `node`
  * and `npm` when the guard covers the app, `java` when `heap` is set.
@@ -575,6 +670,8 @@ interface FirebaseRootState {
 	 * `firebase` app was started with the flag and claims the port.
 	 */
 	readonly inspectorBase?: number;
+	/** How the Functions emulator's watcher sees the source; with `functions` only. */
+	readonly watchPlan: FunctionsWatchPlan | undefined;
 }
 
 export function firebase(
@@ -670,6 +767,59 @@ export function firebase(
 
 	const tmpDirOf = (root: string): string =>
 		stateByRoot.get(root)?.tmpDir ?? emulatorTmpDir(root);
+
+	// Checkouts whose link to the project could not be made, and why.
+	const linkProblemByRoot = new Map<string, string>();
+	// What a start warning says buncargo does when the emulator cannot reload.
+	const reloadFallback = {
+		persists: dataDir !== undefined,
+		rebuilds: options.functionsBuild?.watch !== undefined,
+	};
+
+	/**
+	 * `--config` for a checkout under a hidden folder: the config through the
+	 * link, made (or kept) here on every spawn; else the config itself, with
+	 * a warning. `undefined` when no link is planned.
+	 */
+	const linkedConfigPath = (root: string): string | undefined => {
+		const plan = stateOf(root)?.watchPlan;
+		if (plan?.kind !== "link") return undefined;
+		try {
+			ensureProjectLink(plan.link, plan.projectDir);
+			linkProblemByRoot.delete(root);
+			return join(plan.link, FIREBASE_GENERATED_CONFIG_FILE);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			if (!linkProblemByRoot.has(root)) {
+				const reason = `the link to the project at ${plan.link} could not be made (${message})`;
+				linkProblemByRoot.set(root, reason);
+				console.warn(formatWarn(reloadWarning(reason, reloadFallback)));
+			}
+			return join(plan.projectDir, FIREBASE_GENERATED_CONFIG_FILE);
+		}
+	};
+
+	// Checkouts already warned that no link helps; once per run, not per restart.
+	const warnedUnfixable = new Set<string>();
+
+	/** Say once, as the suite is first ready, that rebuilds will not reload. */
+	const warnUnreloadable = (root: string, watching: boolean) => {
+		const plan = stateOf(root)?.watchPlan;
+		if (plan?.kind !== "unfixable" || warnedUnfixable.has(root)) return;
+		warnedUnfixable.add(root);
+		const how = {
+			...reloadFallback,
+			rebuilds: reloadFallback.rebuilds && watching,
+		};
+		console.warn(formatWarn(reloadWarning(plan.reason, how)));
+	};
+
+	/** Why the emulator will not reload this checkout's functions, if it will not. */
+	const reloadProblem = (root: string): string | undefined => {
+		const plan = stateOf(root)?.watchPlan;
+		if (plan?.kind === "unfixable") return plan.reason;
+		return linkProblemByRoot.get(root);
+	};
 
 	const buildEmulatorEnv = (
 		raw: Record<string, unknown>,
@@ -833,22 +983,24 @@ export function firebase(
 		};
 		const result = await exec(command, execOptions);
 		if (result.exitCode === 0) return;
-
-		const output = `${result.stdout}\n${result.stderr}`.trim();
-		const tail = output.split("\n").slice(-20).join("\n");
-		const failed = `The functions build (\`${commandLabel(command)}\`) exited with ${result.exitCode}. Fix the build, or run it yourself to see all of its output.`;
-		throw new Error(tail ? `${failed}\n${tail}` : failed);
+		throw new FunctionsBuildFailed(command, result);
 	};
 
 	/**
 	 * `functionsBuild.watch`: rebuild on change for as long as this emulator
 	 * process runs (`signal`), one build at a time, a change during a build
-	 * queueing one more. Each build is followed by the `.env`.
+	 * queueing one more. Each build is followed by the `.env`. Its start and
+	 * end are steps of the `firebase` app (`app.step`); the reload after it is
+	 * firebase-tools' own "functions loaded" milestone. Where the emulator
+	 * cannot see the change (`reloadProblem`), a successful rebuild restarts
+	 * the suite when its data is kept.
 	 */
-	const watchFunctions = (root: string, signal: AbortSignal | undefined) => {
+	const watchFunctions = (app: IntegrationAppReadyContext) => {
+		const { root, signal } = app;
 		const build = options.functionsBuild;
 		const exec = buildExecByRoot.get(root);
 		if (!build?.watch || !exec || !signal) return;
+		const { step } = app;
 
 		// The build's output, `.env` included, is written into the source
 		// folder: watched, every build would start the next.
@@ -866,30 +1018,57 @@ export function firebase(
 		const watch = build.watch;
 		const command = watch.command ?? build.command;
 		let running: Promise<void> | undefined;
-		let again = false;
+		// What changed during a build, built next.
+		let queued: string | undefined;
+
+		const runBuild = async (reason: string): Promise<void> => {
+			const startedAt = Date.now();
+			step(`functions rebuild started (${reason})`);
+			try {
+				await buildFunctions(exec, command, signal);
+			} catch (error) {
+				if (signal.aborted) return;
+				step(`functions rebuild failed (${reason}): ${buildFailure(error)}`, {
+					failed: true,
+				});
+				// The output's tail, which the one-line step leaves out.
+				if (error instanceof FunctionsBuildFailed) {
+					console.warn(formatWarn(error.message));
+				}
+				return;
+			}
+			rewriteFunctionsEnv(root);
+			const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
+			step(`functions rebuilt in ${seconds}s (${reason})`);
+
+			if (reloadProblem(root) === undefined || dataDir === undefined) return;
+			try {
+				await app.restart(
+					"functions rebuilt; its watcher cannot see this checkout",
+				);
+			} catch (error) {
+				// A respawn that fails ends this app, never the run.
+				step(
+					`firebase restart after the rebuild failed: ${toError(error).message}`,
+					{
+						failed: true,
+					},
+				);
+			}
+		};
 
 		const rebuild = async (reason: string): Promise<void> => {
 			if (running) {
-				again = true;
+				queued ??= reason;
 				return;
 			}
-			running = (async () => {
-				try {
-					await buildFunctions(exec, command, signal);
-					rewriteFunctionsEnv(root);
-					console.log(formatDone(`Rebuilt the functions (${reason})`));
-				} catch (error) {
-					if (signal.aborted) return;
-					const message =
-						error instanceof Error ? error.message : String(error);
-					console.warn(formatWarn(message));
-				}
-			})();
+			running = runBuild(reason);
 			await running;
 			running = undefined;
-			if (again && !signal.aborted) {
-				again = false;
-				await rebuild("changed during the last build");
+			const next = queued;
+			queued = undefined;
+			if (next !== undefined && !signal.aborted) {
+				await rebuild(`${next} during the last build`);
 			}
 		};
 
@@ -945,6 +1124,14 @@ export function firebase(
 			const inspector = selected.includes("functions")
 				? inspectorBasePort(options.inspectFunctions)
 				: undefined;
+			const watchPlan = selected.includes("functions")
+				? planFunctionsWatch({
+						projectDir: resolve(workdirOf(root), dirname(configFile)),
+						sources: functionsSources(raw),
+						linkDirs: projectLinkDirs(root),
+						realpath: realpathOfExisting,
+					})
+				: undefined;
 			stateByRoot.set(root, {
 				project: read,
 				selected,
@@ -952,6 +1139,7 @@ export function firebase(
 				configSecrets: config.secrets,
 				tmpDir: emulatorTmpDir(root),
 				inspectorBase: inspector,
+				watchPlan,
 			});
 			const base = anchorPort(raw);
 
@@ -985,7 +1173,10 @@ export function firebase(
 				shellQuote(firebaseCli.resolve([workdirOf(root), root])),
 				"emulators:start",
 				"--config",
-				shellQuote(generatedConfigInWorkdir),
+				// Under a hidden folder, through the link `appEnv` makes.
+				watchPlan?.kind === "link"
+					? `"$${FIREBASE_CONFIG_PATH_ENV}"`
+					: shellQuote(generatedConfigInWorkdir),
 				"--project",
 				shellQuote(projectId),
 				...(selected.length > 0 ? ["--only", selected.join(",")] : []),
@@ -1136,6 +1327,9 @@ export function firebase(
 				env.JAVA_HOME = "";
 			}
 
+			const configPath = linkedConfigPath(app.root);
+			if (configPath) env[FIREBASE_CONFIG_PATH_ENV] = configPath;
+
 			Object.assign(env, isolation);
 
 			// A heap the user's JVM options set already wins.
@@ -1212,7 +1406,8 @@ export function firebase(
 		onAppReady: async (app) => {
 			if (app.name !== FIREBASE_APP) return;
 			const watching = app.watch !== false && functionsSelected(app.root);
-			if (watching) watchFunctions(app.root, app.signal);
+			warnUnreloadable(app.root, watching);
+			if (watching) watchFunctions(app);
 			const state = stateOf(app.root);
 			if (
 				!options.pubsubTopics?.length ||
@@ -1358,6 +1553,9 @@ export function firebase(
 
 			async afterServersStop(ctx) {
 				cleanupFunctionsEnv(ctx?.root);
+				// The next run of the checkout says it again.
+				if (ctx?.root) warnedUnfixable.delete(ctx.root);
+				else warnedUnfixable.clear();
 			},
 
 			onCapture(event) {

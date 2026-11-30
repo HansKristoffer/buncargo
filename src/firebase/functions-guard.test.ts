@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
@@ -82,6 +82,9 @@ function setUp(options: Parameters<typeof firebase>[0]) {
 	);
 	return { integration, env };
 }
+
+/** What the run hands `onAppReady`, for a test that reads neither. */
+const readyTools = { step: () => {}, restart: async () => false };
 
 function appContext(
 	env: ReturnType<typeof setUp>["env"],
@@ -369,6 +372,7 @@ describe("functionsBuild", () => {
 				loopbackUrls: env.loopbackUrls,
 				signal: running.signal,
 				watch: false,
+				...readyTools,
 			});
 			// No watcher: the path is free to go, and nothing follows it.
 			rmSync(join(checkout, "src"), { recursive: true, force: true });
@@ -377,6 +381,50 @@ describe("functionsBuild", () => {
 			running.abort();
 		}
 	});
+
+	/** The steps a watch reports, and a promise for the next one. */
+	function stepLog() {
+		const steps: { text: string; failed: boolean }[] = [];
+		let next = Promise.withResolvers<void>();
+		return {
+			steps,
+			texts: () => steps.map((step) => step.text),
+			step: (text: string, options?: { failed?: boolean }) => {
+				steps.push({ text, failed: options?.failed === true });
+				next.resolve();
+				next = Promise.withResolvers<void>();
+			},
+			next: () => next.promise,
+		};
+	}
+
+	/**
+	 * Edit `src/index.ts` until `reached`. macOS attaches a recursive watch
+	 * (one FSEvents stream) after `watch()` returns, and drops a write made
+	 * before it is attached: CI saw no rebuild at all within 5 s. So the edit
+	 * is made again every 200 ms until the watcher answers, rather than once.
+	 */
+	async function editUntil(
+		log: ReturnType<typeof stepLog>,
+		reached: () => boolean,
+	): Promise<void> {
+		const deadline = Date.now() + 4000;
+		for (let edit = 0; !reached(); edit++) {
+			if (Date.now() > deadline) {
+				throw new Error(`No rebuild after ${edit} edits: ${log.texts()}`);
+			}
+			writeFileSync(
+				join(checkout, "src", "index.ts"),
+				`export const edit = ${edit};`,
+			);
+			await Promise.race([log.next(), Bun.sleep(200)]);
+		}
+	}
+
+	const rebuilt = (log: ReturnType<typeof stepLog>) => () =>
+		log.steps.some(
+			(step) => step.failed || step.text.startsWith("functions rebuilt"),
+		);
 
 	it("rebuilds on change while the emulator runs, then writes the .env again", async () => {
 		const builds: string[] = [];
@@ -394,6 +442,7 @@ describe("functionsBuild", () => {
 			exec: emptyingBuild(builds),
 		} as never);
 
+		const log = stepLog();
 		const running = new AbortController();
 		try {
 			await integration.onAppReady?.({
@@ -402,19 +451,154 @@ describe("functionsBuild", () => {
 				urls: env.urls,
 				loopbackUrls: env.loopbackUrls,
 				signal: running.signal,
+				restart: readyTools.restart,
+				step: log.step,
 			});
-			writeFileSync(join(checkout, "src", "index.ts"), "export {};");
+			await editUntil(log, rebuilt(log));
 
-			const deadline = Date.now() + 5000;
-			while (builds.length < 2 && Date.now() < deadline) {
-				await Bun.sleep(10);
-			}
-			expect(builds).toEqual(["build", "rebuild"]);
-			const rewritten = Date.now() + 1000;
-			while (!existsSync(envPath) && Date.now() < rewritten) await Bun.sleep(5);
+			expect(builds[0]).toBe("build");
+			expect(builds.slice(1)).toContain("rebuild");
+			expect(log.texts()[0]).toBe(
+				"functions rebuild started (src/index.ts changed)",
+			);
+			expect(log.texts()[1]).toMatch(
+				/^functions rebuilt in \d+\.\ds \(src\/index\.ts changed\)$/,
+			);
+			// Written before the step that says the rebuild is done.
 			expect(readFileSync(envPath, "utf8")).toContain("A='1'");
 		} finally {
 			running.abort();
 		}
+	});
+
+	it("reports a failed rebuild as a failed step, with how it failed", async () => {
+		const { integration, env } = setUp({
+			functionsBuild: {
+				command: "build",
+				watch: { paths: ["src"], command: "rebuild", debounceMs: 10 },
+			},
+		});
+		const failing = async (cmd: string | readonly string[]) =>
+			cmd === "rebuild"
+				? {
+						exitCode: 2,
+						stdout: "compiling",
+						stderr: "error TS2304: Cannot find name 'x'",
+					}
+				: ok;
+		await integration.hooks?.beforeServers?.({
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			exec: failing,
+		} as never);
+
+		const log = stepLog();
+		const running = new AbortController();
+		const warn = spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await integration.onAppReady?.({
+				...appContext(env, undefined),
+				ports: env.ports,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				signal: running.signal,
+				restart: readyTools.restart,
+				step: log.step,
+			});
+			await editUntil(log, rebuilt(log));
+
+			expect(log.steps[1]).toEqual({
+				text: "functions rebuild failed (src/index.ts changed): exited with 2: error TS2304: Cannot find name 'x'",
+				failed: true,
+			});
+			// The output's tail still goes to the run's output.
+			expect(String(warn.mock.calls[0]?.[0])).toContain("compiling");
+		} finally {
+			warn.mockRestore();
+			running.abort();
+		}
+	});
+
+	/**
+	 * A checkout whose source has a hidden folder inside the project, which
+	 * no link helps, made ready with `restart` as given; resolves once the
+	 * first rebuild settled.
+	 */
+	async function unreloadable(restart: (reason: string) => Promise<boolean>) {
+		writeFileSync(
+			join(checkout, "firebase.json"),
+			JSON.stringify({
+				functions: { source: ".out/functions" },
+				emulators: { functions: { port: 5001 }, ui: { enabled: false } },
+			}),
+		);
+		const { integration, env } = setUp({
+			functionsBuild: {
+				command: "build",
+				watch: { paths: ["src"], debounceMs: 10 },
+			},
+		});
+		const warn = spyOn(console, "warn").mockImplementation(() => {});
+		const log = stepLog();
+		const running = new AbortController();
+		const settled = { returned: false };
+		try {
+			await integration.hooks?.beforeServers?.({
+				root: checkout,
+				selectedApps: ["firebase"],
+				ports: env.ports,
+				exec: async () => ok,
+			} as never);
+			await integration.onAppReady?.({
+				...appContext(env, undefined),
+				ports: env.ports,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				signal: running.signal,
+				step: log.step,
+				restart: async (reason) => {
+					const replaced = await restart(reason);
+					settled.returned = true;
+					return replaced;
+				},
+			});
+			const warned = warn.mock.calls.map((call) => String(call[0]));
+			// Done once the restart returned, or its failure was reported.
+			const reportedFailure = () =>
+				log.steps.some((step) => step.text.startsWith("firebase restart"));
+			await editUntil(log, () => settled.returned || reportedFailure());
+			return { warned, log };
+		} finally {
+			warn.mockRestore();
+			running.abort();
+		}
+	}
+
+	it("restarts the suite after a rebuild its watcher cannot see, and says so once ready", async () => {
+		const restarts: string[] = [];
+		const { warned } = await unreloadable(async (reason) => {
+			restarts.push(reason);
+			return true;
+		});
+		expect(warned[0]).toContain(
+			'functions.source ".out/functions" has a folder starting with a dot',
+		);
+		expect(warned[0]).toContain(
+			"buncargo restarts the emulators after each functionsBuild.watch rebuild",
+		);
+		expect(restarts).toEqual([
+			"functions rebuilt; its watcher cannot see this checkout",
+		]);
+	});
+
+	it("reports a restart that failed as a failed step, without ending the run", async () => {
+		const { log } = await unreloadable(async () => {
+			throw new Error("port 5001 is still held");
+		});
+		expect(log.steps.at(-1)).toEqual({
+			text: "firebase restart after the rebuild failed: port 5001 is still held",
+			failed: true,
+		});
 	});
 });

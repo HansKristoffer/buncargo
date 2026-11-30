@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { anySignal, mapValues, pick, toError, typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
-import type { ResolvedApp, TaskConfig } from "../../types";
+import type { AppReadyTools, ResolvedApp, TaskConfig } from "../../types";
 import { abortableSleep, abortError } from "../deadline";
 import { readEnvOverrides, warnShadowedSecrets } from "../env-overrides";
 import { waitForDevServers } from "../network";
@@ -31,7 +31,7 @@ import {
 import { AppSupervision, type SupervisedApp } from "./app-supervision";
 import { watchApp } from "./app-watch";
 import { createCaptureRestarts } from "./capture-restarts";
-import { createMilestoneScanner } from "./milestones";
+import { createMilestoneScanner, type ReachedMilestone } from "./milestones";
 import {
 	type CapturedValue,
 	createOutputCaptureScanner,
@@ -106,6 +106,7 @@ export interface StartDevServersOptions {
 		name: string,
 		signal: AbortSignal | undefined,
 		watch: boolean,
+		tools: AppReadyTools,
 	) => void | Promise<void>;
 	verbose?: boolean;
 	productionBuild?: boolean;
@@ -159,10 +160,15 @@ export interface StartDevServersOptions {
 		previous: AppLife,
 	) => void | Promise<void>;
 	/**
-	 * An app's process printed a line one of its `milestones` matched, with
-	 * that process's pid: a step of its start worth reporting.
+	 * An app's process printed a line one of its `milestones` matched, or an
+	 * integration reported a step of it (`step` in `onAppReady`), with that
+	 * process's pid: a step worth reporting.
 	 */
-	onMilestone?: (name: string, pid: number, text: string) => void;
+	onMilestone?: (
+		name: string,
+		pid: number,
+		milestone: ReachedMilestone,
+	) => void;
 	/**
 	 * An app printed a value one of its `captures` matched. Returns the keys
 	 * that changed (`captured.<name>`, `publicUrls.<app>`); apps whose
@@ -1073,6 +1079,28 @@ export async function startDevServers(
 		};
 	}
 
+	/**
+	 * A step of an app's process `pid` its output does not show (an
+	 * integration's rebuild): on its row with its milestones, in its log and pane, in
+	 * `buncargo.log`, and printed in stream mode.
+	 */
+	function reportStep(
+		name: string,
+		pid: number | undefined,
+		text: string,
+		failed: boolean,
+	): void {
+		const line = `${name}: ${text}`;
+		const level = failed ? "error" : undefined;
+		output.announce(name, text, {
+			raw: failed ? formatWarn(line) : formatStep(line),
+			...(level ? { level } : {}),
+		});
+		output.event("buncargo", line, level);
+		if (pid === undefined) return;
+		options.onMilestone?.(name, pid, failed ? { text, failed } : { text });
+	}
+
 	async function waitForPrinted(
 		name: string,
 		config: ResolvedApp,
@@ -1132,7 +1160,19 @@ export async function startDevServers(
 			if (kind === "health") await health({ [name]: config }, signal);
 
 			signal.throwIfAborted();
-			await options.onAppReady?.(name, signal, options.watch !== false);
+			// Bound to this process: once it is replaced or stopped, a late
+			// step or restart from its integration is dropped.
+			const pid = supervisor.life(name).pid;
+			await options.onAppReady?.(name, signal, options.watch !== false, {
+				step: (text, opts) => {
+					if (processSignal.aborted) return;
+					reportStep(name, pid, text, opts?.failed === true);
+				},
+				restart: (reason) =>
+					processSignal.aborted
+						? Promise.resolve(false)
+						: autoRestartApp(name, reason),
+			});
 			signal.throwIfAborted();
 		})();
 

@@ -128,7 +128,8 @@ const TOPICS: readonly Topic[] = [
   (the app's \`milestones\`; for Firebase the emulators starting and
   "functions loaded: <count>"), the seed rerun starting; then ready and the
   seed's end with their times. A restart does not rerun Firebase's
-  \`functionsBuild\`: the watch keeps the bundle current while the run lives.
+  \`functionsBuild\`: the watch keeps the bundle current while the run lives,
+  and the emulator reloads it, in a checkout under a hidden folder too.
 - An app the running \`dev\` left out (not in its \`--apps\` or profile) is
   started in that run by \`bunx buncargo restart <app>\` (\`r\` on it in the
   TUI), with the \`requiredApps\` it has not started; then
@@ -151,7 +152,7 @@ const TOPICS: readonly Topic[] = [
   reruns, and with \`--wait\` a \`wait\` object: \`app\` (\`ready\`, \`failed\`,
   \`stopped\`, \`run-ended\`, \`timed-out\`), \`seed\` for the rerun, and
   \`steps\` (\`step\`: \`spawned\`, \`milestone\`, \`ready\`, \`seed-started\`,
-  \`seed-ended\`; \`text\`; \`elapsedMs\` from the request). With \`--json\`
+  \`seed-ended\`; \`text\`; \`elapsedMs\` from the request; \`failed\` on a step that went wrong). With \`--json\`
   the steps print to stderr as they happen; stdout stays the one document.
 - Stopping usually takes seconds, the Firebase emulators included: they save
   their data first, then get a second SIGTERM that skips the Functions
@@ -181,7 +182,18 @@ const TOPICS: readonly Topic[] = [
 - \`bunx buncargo wait --app=<app>\` blocks until the app is healthy (exit 0),
   failed (1), timed out (2) or was interrupted before it was healthy (130,
   143). With \`--hold\`, a signal after that exits 0. Use it instead of
-  \`sleep\` or \`curl\` loops.`,
+  \`sleep\` or \`curl\` loops.
+- \`bunx buncargo wait --app=<app> --step=<regex>\` waits for a step the app
+  records from now on (\`--since=30s\` or a timestamp counts earlier ones, the
+  last reload before your edit included) instead of health: exit 0 on a match, 3 when a failed step came first, 1
+  when the app went down, 2 on \`--timeout\`. It prints each step it sees.
+  \`status\` shows each app's last step; \`status --json\` has them all in
+  \`runs[].apps[].milestones\` (\`text\`, \`at\`, \`failed\`). After editing a
+  Firebase function with \`functionsBuild.watch\`, right after the edit:
+  \`bunx buncargo wait --app=firebase --step="functions loaded"\`
+  waits through "functions rebuild started", "functions rebuilt in <s>" and
+  the emulator's reload; a failed build ("functions rebuild failed …") or
+  reload exits 3, and \`buncargo logs firebase\` has the build's output.`,
 	},
 	{
 		name: "runs",

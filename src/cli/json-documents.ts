@@ -74,6 +74,10 @@ export interface StatusJson {
 	/**
 	 * First, so `| head` keeps them: each with `degraded` while a service is
 	 * down under it, and the apps it left out and can start (`startable`).
+	 * Each app's `milestones` are the steps its current process reached
+	 * (`text`, `at`, `failed` for one that went wrong): its output's
+	 * (`AppConfig.milestones`) and an integration's (a Firebase functions
+	 * rebuild), the last 20, what `wait --step` waits for.
 	 */
 	runs: (RunEntry & {
 		health: "ok" | "degraded";
@@ -165,11 +169,13 @@ export interface RestartResultJson {
 export interface RestartStepJson {
 	/**
 	 * `spawned`: its new process (`text` names the pid). `milestone`: a step
-	 * its output showed (`AppConfig.milestones`, e.g. Firebase's "functions
+	 * it recorded (`AppConfig.milestones` or an integration's, e.g. Firebase's "functions
 	 * loaded: 122"). `ready`. `seed-started` and `seed-ended`: the seed rerun.
 	 */
 	step: "spawned" | "milestone" | "ready" | "seed-started" | "seed-ended";
 	text: string;
+	/** A `milestone` that went wrong (a reload that failed). */
+	failed?: true;
 	/** Milliseconds from the request. */
 	elapsedMs: number;
 }

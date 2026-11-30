@@ -1,17 +1,28 @@
-import { promiseTimeout } from "hanzio";
+import { promiseTimeout, toError } from "hanzio";
 import { findMonorepoRoot } from "../../core/ports";
-import { findRunsByRoot, type RunAppEntry } from "../../core/run-registry";
+import {
+	findRunsByRoot,
+	type RunAppEntry,
+	type RunAppMilestone,
+} from "../../core/run-registry";
 import { defineCommand } from "../command-spec";
 import { SIGNAL_EXIT } from "../dev-interrupts";
+import { parseSinceDuration } from "../duration";
 import { argumentsError } from "../errors";
 import * as log from "../log";
 
 /**
- * 0 healthy · 1 failed or stopped · 2 timed out waiting · 128 + the signal
- * when interrupted before the app is healthy (130 Ctrl-C, 143 SIGTERM). A
- * signal while `--hold` holds a healthy app exits 0.
+ * 0 healthy (with `--step`: the step was reached) · 1 failed or stopped · 2
+ * timed out waiting · 3 with `--step`: a failed step came first (a rebuild
+ * that failed) · 128 + the signal when interrupted before that (130 Ctrl-C,
+ * 143 SIGTERM). A signal while `--hold` holds a healthy app exits 0.
  */
-const WAIT_EXIT = { ok: 0, failed: 1, timeout: 2 } as const;
+export const WAIT_EXIT = {
+	ok: 0,
+	failed: 1,
+	timeout: 2,
+	stepFailed: 3,
+} as const;
 const WAIT_SIGNALS = ["SIGINT", "SIGTERM"] as const;
 export type WaitSignal = (typeof WAIT_SIGNALS)[number];
 
@@ -94,6 +105,43 @@ export async function pollAppReadiness(
 	}
 }
 
+/**
+ * What `wait --step` makes of the app's row: the steps it recorded at or
+ * after `sinceMs` that `seen` does not hold yet (added to it, in order), and
+ * whether one matched `pattern` (`reached`), a failed one came first
+ * (`failed`), the app went down, or there is nothing yet.
+ */
+export function stepVerdict(
+	app: RunAppEntry | undefined,
+	input: { pattern: RegExp; sinceMs: number; seen: Set<string> },
+): {
+	kind: "reached" | "failed" | "down" | "pending";
+	fresh: RunAppMilestone[];
+} {
+	const fresh: RunAppMilestone[] = [];
+	for (const milestone of app?.milestones ?? []) {
+		const at = Date.parse(milestone.at);
+		const key = `${milestone.at}\n${milestone.text}`;
+		if (Number.isNaN(at) || at < input.sinceMs || input.seen.has(key)) {
+			continue;
+		}
+		input.seen.add(key);
+		fresh.push(milestone);
+		// A failed step never counts as reached, even when its text matches.
+		if (milestone.failed) return { kind: "failed", fresh };
+		if (input.pattern.test(milestone.text)) return { kind: "reached", fresh };
+	}
+	return { kind: isDown(app) ? "down" : "pending", fresh };
+}
+
+/** `--since`: a duration back from now (`30s`, `5m`) or a timestamp. */
+export function parseStepSince(value: string, now: number): number | undefined {
+	const ago = parseSinceDuration(value);
+	if (ago !== undefined) return now - ago;
+	const at = Date.parse(value);
+	return Number.isNaN(at) ? undefined : at;
+}
+
 async function findApp(root: string, name: string) {
 	const runs = await findRunsByRoot(root).catch(() => []);
 
@@ -121,6 +169,7 @@ async function waitFor(
 	name: string,
 	timeoutSeconds: number,
 	hold: boolean,
+	step: { pattern: RegExp; sinceMs: number } | undefined,
 ): Promise<number> {
 	const root = findMonorepoRoot();
 	const deadline = waitDeadline(timeoutSeconds);
@@ -141,6 +190,14 @@ async function waitFor(
 		promiseTimeout(ms, { signal: stopped.signal }).catch(() => {});
 
 	try {
+		if (step) {
+			return await waitForStep(root, name, step, {
+				deadline,
+				timeoutSeconds,
+				interrupted: () => interrupted,
+				pause,
+			});
+		}
 		let found: Awaited<ReturnType<typeof findApp>>;
 		const verdict = await pollAppReadiness(
 			async () => {
@@ -181,11 +238,62 @@ async function waitFor(
 	}
 }
 
+/**
+ * `--step`: poll the app's row until a step it records from `sinceMs` on
+ * matches, printing each step as it is seen.
+ */
+async function waitForStep(
+	root: string,
+	name: string,
+	step: { pattern: RegExp; sinceMs: number },
+	options: {
+		deadline: number;
+		timeoutSeconds: number;
+		interrupted: () => WaitSignal | undefined;
+		pause: (ms: number) => Promise<void>;
+	},
+): Promise<number> {
+	const seen = new Set<string>();
+	let found: Awaited<ReturnType<typeof findApp>>;
+	for (;;) {
+		const signal = options.interrupted();
+		if (signal !== undefined) {
+			log.error(`Interrupted while waiting for ${name}.`);
+			return SIGNAL_EXIT[signal];
+		}
+		found = await findApp(root, name);
+		const verdict = stepVerdict(found?.app, { ...step, seen });
+		for (const milestone of verdict.fresh) {
+			log.line(`${name}: ${milestone.text}`);
+		}
+		if (verdict.kind === "reached") return WAIT_EXIT.ok;
+		if (verdict.kind === "failed") {
+			log.error(`${name} reported a failed step before ${step.pattern}.`);
+			log.hint(`Its output: buncargo logs ${name}`);
+			return WAIT_EXIT.stepFailed;
+		}
+		if (verdict.kind === "down") {
+			log.error(`${name} is ${found?.app.status}.`);
+			return WAIT_EXIT.failed;
+		}
+		if (Date.now() >= options.deadline) {
+			log.error(
+				found
+					? `${name} reported no step matching ${step.pattern} within ${options.timeoutSeconds}s.`
+					: `No buncargo run in ${root} has an app named ${name}.`,
+			);
+			return WAIT_EXIT.timeout;
+		}
+		await options.pause(POLL_MS);
+	}
+}
+
 export const waitCommand = defineCommand({
 	spec: {
 		name: "wait",
 		usage: "wait --app=<name> [options]",
-		summary: "Block until an app of this checkout's run is healthy",
+		summary:
+			"Block until an app of this checkout's run is healthy or reaches a step",
 		flags: {
 			app: {
 				kind: "string",
@@ -202,18 +310,50 @@ export const waitCommand = defineCommand({
 				kind: "boolean",
 				description: "Once healthy, stay alive until the run stops",
 			},
+			step: {
+				kind: "string",
+				value: "<regex>",
+				description:
+					"Wait for a step the app records (status shows them; plain text works) instead of health",
+				validate: (value) => {
+					try {
+						new RegExp(value);
+						return undefined;
+					} catch (error) {
+						return `--step is not a regular expression: ${toError(error).message}`;
+					}
+				},
+			},
+			since: {
+				kind: "string",
+				value: "<when>",
+				description:
+					"With --step: count steps from this long ago (30s, 5m) or this timestamp (default: now)",
+				validate: (value) =>
+					parseStepSince(value, Date.now()) === undefined
+						? `--since expects a duration like 30s or 5m, or a timestamp, got "${value}"`
+						: undefined,
+			},
 		},
 		examples: [
 			{
 				command: "buncargo wait --app=api && bunx playwright test",
 				description: "Test once this checkout's API is up",
 			},
+			{
+				command: 'buncargo wait --app=firebase --step="functions loaded"',
+				description:
+					"Right after editing a function: wait until the emulator loaded the rebuild",
+			},
 		],
 	},
 	exits: {
-		[WAIT_EXIT.ok]: "healthy (and, with --hold, a signal after that)",
+		[WAIT_EXIT.ok]:
+			"healthy (and, with --hold, a signal after that); with --step, the step was reached",
 		[WAIT_EXIT.failed]: "the app failed or stopped, or bad arguments",
 		[WAIT_EXIT.timeout]: "timed out waiting",
+		[WAIT_EXIT.stepFailed]:
+			"--step: the app reported a failed step first (a rebuild or reload that failed)",
 		130: "interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM",
 	},
 	run: ({ values }) => {
@@ -223,6 +363,33 @@ export const waitCommand = defineCommand({
 			values.app,
 			Number(values.timeout ?? DEFAULT_WAIT_SECONDS),
 			values.hold,
+			stepOption(values),
 		);
 	},
 });
+
+/** `--step` and `--since`, with the checks across flags. */
+function stepOption(values: {
+	step?: string;
+	since?: string;
+	hold: boolean;
+}): { pattern: RegExp; sinceMs: number } | undefined {
+	if (values.step === undefined) {
+		if (values.since !== undefined) {
+			throw argumentsError(["--since needs --step"], "wait");
+		}
+		return undefined;
+	}
+	if (values.hold) {
+		throw argumentsError(["--step and --hold do not go together"], "wait");
+	}
+	// Both checked by the flags' own `validate`.
+	const now = Date.now();
+	return {
+		pattern: new RegExp(values.step),
+		sinceMs:
+			values.since === undefined
+				? now
+				: (parseStepSince(values.since, now) ?? now),
+	};
+}

@@ -179,6 +179,14 @@ export function skipsCheckoutInstall(
 }
 
 /**
+ * `BUNCARGO_FIREBASE_CONFIG` - set by `buncargo/firebase` on its app, never
+ * read here: in a checkout under a hidden folder the emulators' command takes
+ * `--config` from it, the config through a link to the project directory
+ * that firebase-tools' watcher does not ignore (`firebase/watch-path.ts`).
+ */
+export const FIREBASE_CONFIG_PATH_ENV = "BUNCARGO_FIREBASE_CONFIG";
+
+/**
  * `BUNCARGO_CONTAINER_RUNTIME` - pick the backend that runs the services.
  *
  * Returns the raw string: validating it against the known names here would
