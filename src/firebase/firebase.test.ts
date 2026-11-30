@@ -556,8 +556,11 @@ describe("firebase()", () => {
 		);
 		expect(Buffer.byteLength(socket)).toBeLessThan(104);
 
-		// When TMPDIR itself is too long to leave room for the socket, fall back to /tmp.
+		// When TMPDIR itself is too long to leave room for the socket, fall back
+		// to /tmp. Without the preload's own folder for temp folders.
 		const prevTmpdir = process.env.TMPDIR;
+		const prevParents = process.env.BUNCARGO_TEMP_PARENTS;
+		delete process.env.BUNCARGO_TEMP_PARENTS;
 		process.env.TMPDIR = `/tmp/${"sandbox-".repeat(12)}`;
 		try {
 			const fallbackDir = emulatorTmpDir(root);
@@ -568,6 +571,8 @@ describe("firebase()", () => {
 		} finally {
 			if (prevTmpdir === undefined) delete process.env.TMPDIR;
 			else process.env.TMPDIR = prevTmpdir;
+			if (prevParents !== undefined)
+				process.env.BUNCARGO_TEMP_PARENTS = prevParents;
 		}
 	});
 

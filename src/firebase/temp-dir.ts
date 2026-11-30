@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isRecord, safeJsonParse } from "hanzio";
 import { isProcessAlive } from "../core/process/lifecycle";
+import { tempParentsOverride } from "../core/runtime-flags";
 import { workspaceId } from "../core/workspace-identity";
 
 /**
@@ -28,6 +29,10 @@ const FUNCTIONS_SOCKET_RESERVE = `/fire_emu_${"0".repeat(16)}.sock`.length;
  */
 export function emulatorTmpDir(root: string): string {
 	const folder = emulatorTmpFolder(root);
+	// Where `gc` looks instead of the system's folders, when that is moved
+	// (the test preload): the integration's folders go there too.
+	const parent = tempParentsOverride()?.[0];
+	if (parent) return join(parent, folder);
 	const preferred = join(tmpdir(), folder);
 	const preferredBytes =
 		Buffer.byteLength(preferred) + FUNCTIONS_SOCKET_RESERVE;
@@ -52,7 +57,8 @@ export function projectLinkDirs(root: string): string[] {
 	// reads the link's path as a POSIX `"$VAR"`, which cmd.exe never expands.
 	if (process.platform === "win32") return [];
 	const preferred = emulatorTmpDir(root);
-	const fallback = join("/tmp", emulatorTmpFolder(root));
+	const parent = tempParentsOverride()?.[1];
+	const fallback = join(parent ?? "/tmp", emulatorTmpFolder(root));
 	return preferred === fallback ? [preferred] : [preferred, fallback];
 }
 

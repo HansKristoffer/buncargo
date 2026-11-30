@@ -1,15 +1,6 @@
 /** Unit tests must not depend on or mutate the developer's container daemons or state. */
 import { afterAll } from "bun:test";
-import {
-	chmodSync,
-	existsSync,
-	lstatSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { readProcessIdentity } from "../src/core/process-identity";
@@ -62,7 +53,9 @@ Bun.spawnSync = ((...args: Parameters<typeof Bun.spawnSync>) =>
 	realSpawnSync(...withEnv(args))) as typeof Bun.spawnSync;
 
 // A test's `gc` looks for checkouts' temp folders in an empty folder of its
-// own, never the real `/tmp`, where a deleted real checkout's would go.
+// own, never the real `/tmp`, where a deleted real checkout's would go; and
+// the Firebase integration makes its `bcfb-*` folder there too, which the
+// run removes. Straight in `/tmp`, 426 had piled up on one machine.
 const tempParents = mkdtempSync(join(tmpdir(), "buncargo-test-temp-parents-"));
 process.env.BUNCARGO_TEMP_PARENTS = tempParents;
 afterAll(() => rmSync(tempParents, { recursive: true, force: true }));
@@ -125,42 +118,3 @@ if (
 	delete process.env.DOCKER_CONTEXT;
 	process.env.BUNCARGO_TAILNET_DIRECTORY = "0";
 }
-
-// A test that starts the Firebase integration made a `bcfb-*` folder straight
-// in the system temp folder, named after a checkout the test then deleted:
-// 426 had piled up on one machine, and with an owner marker they are what the
-// real `gc` acts on. At the end, remove those this run touched whose marker
-// names only checkouts that are gone. A live or real checkout keeps its root,
-// so its folder stays; a folder with no marker is left alone.
-const runStartedMs = Date.now();
-afterAll(() => {
-	for (const parent of new Set([tmpdir(), "/tmp"])) {
-		let names: string[] = [];
-		try {
-			names = readdirSync(parent);
-		} catch {
-			continue;
-		}
-		for (const name of names) {
-			if (!name.startsWith("bcfb-")) continue;
-			const folder = join(parent, name);
-			try {
-				const stats = lstatSync(folder);
-				if (!stats.isDirectory() || stats.mtimeMs < runStartedMs - 1000) {
-					continue;
-				}
-				const marker = JSON.parse(
-					readFileSync(join(folder, ".buncargo-owner.json"), "utf8"),
-				) as { roots?: unknown };
-				const roots = Array.isArray(marker.roots) ? marker.roots : [];
-				const gone =
-					roots.length > 0 &&
-					roots.every((root) => typeof root === "string" && !existsSync(root));
-				// `rm` unlinks the `project` link inside; it never follows it.
-				if (gone) rmSync(folder, { recursive: true, force: true });
-			} catch {
-				// No marker, or gone already: not this run's to remove.
-			}
-		}
-	}
-});

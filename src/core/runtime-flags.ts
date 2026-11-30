@@ -249,9 +249,10 @@ export function tailnetDirectoryEnabled(
 
 /**
  * `BUNCARGO_TEMP_PARENTS=<dir>[<delimiter><dir>…]` - the folders `gc` looks
- * in for checkouts' temp folders, instead of the system's temp folders. The
- * test preload points it at an empty folder, so a test's `gc` never removes
- * a real checkout's.
+ * in for checkouts' temp folders, instead of the system's temp folders, and
+ * where an integration makes them (the first; the second for a fallback).
+ * The test preload points it at an empty folder of the run's, so a test's
+ * `gc` never removes a real checkout's and its folders go with the run.
  */
 export function tempParentsOverride(
 	env: NodeJS.ProcessEnv = process.env,
