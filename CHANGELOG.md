@@ -1,5 +1,17 @@
 # Changelog
 
+## [17.6.0](https://github.com/HansKristoffer/buncargo/compare/v17.5.1...v17.6.0) (2026-11-30)
+
+
+### Features
+
+* **next:** warm pages once ready, Next telemetry off, and wait --seed ([#173](https://github.com/HansKristoffer/buncargo/issues/173)) ([2b5d068](https://github.com/HansKristoffer/buncargo/commit/2b5d068a47456dae5f1a83cafb4aefc96cbc33b0))
+
+
+### Bug Fixes
+
+* **seed:** rerun a seed an app restart interrupts instead of ending the run ([#171](https://github.com/HansKristoffer/buncargo/issues/171)) ([25cc03d](https://github.com/HansKristoffer/buncargo/commit/25cc03db7cc4e1305140f59df88b3d393c10d17f))
+
 ## [17.5.1](https://github.com/HansKristoffer/buncargo/compare/v17.5.0...v17.5.1) (2026-11-30)
 
 
