@@ -203,7 +203,7 @@ export function suitePorts(
 
 /**
  * The inspector port firebase-tools' `--inspect-functions` falls back to.
- * Every checkout moves it by its offset, so none takes 9229 itself.
+ * Every checkout moves it with its block, so two never share it.
  */
 export const FUNCTIONS_INSPECTOR_BASE_PORT = 9229;
 

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveApps, resolveServices } from "../../../config/resolve";
 import { ROUTES_FILENAME } from "../../../core/hosts/paths";
+import type { RunEntry } from "../../../core/run-registry-read";
 import { CI_ENV_VARS } from "../../../core/runtime-flags";
 import {
 	dockerListLine,
@@ -444,16 +445,19 @@ it("plans an unclaimed hash block from the same reading, without a probe of its 
 	}
 }, 30_000);
 
-// The Emulator UI and the Functions inspector (`firebase({ inspectFunctions })`)
-// are `describe` rows: `status` prints them under the apps.
-it("prints each live run's labelled values once", () => {
+// The Functions inspector (`firebase({ inspectFunctions })`) is a `describe`
+// row: `status` prints it under the apps. The Emulator UI is too, but the
+// `firebase` app's line shows that URL already.
+it("prints each live run's labelled values once, leaving out an app's own URL", () => {
 	const details = [
 		{ label: "Firebase Emulator UI", value: "http://localhost:4100" },
 		{ label: "Functions inspector", value: "127.0.0.1:9329" },
 	];
-	expect(runDetailLines([{ details }, { details }, {}])).toEqual([
-		"  Firebase Emulator UI: http://localhost:4100",
-		"  Functions inspector: 127.0.0.1:9329",
-	]);
+	const apps = [
+		{ name: "firebase", status: "ready", openUrl: "http://localhost:4100" },
+	] as RunEntry["apps"];
+	expect(
+		runDetailLines([{ details, apps }, { details, apps: [] }, { apps: [] }]),
+	).toEqual(["details:", "  Functions inspector: 127.0.0.1:9329"]);
 	expect(runDetailLines([])).toEqual([]);
 });

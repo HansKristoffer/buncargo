@@ -17,7 +17,9 @@ import {
 	inspectorBasePort,
 	nodeCodebaseCount,
 } from "./emulators";
-import { emulatorTmpDir, FUNCTIONS_INSPECTOR_LABEL, firebase } from "./index";
+import { emulatorTmpDir, firebase } from "./index";
+
+const FUNCTIONS_INSPECTOR_LABEL = "Functions inspector";
 
 // `firebase({ inspectFunctions })`: firebase-tools' `--inspect-functions`
 // debug mode (one shared worker, an inspector) on a port of the checkout's
@@ -211,7 +213,7 @@ describe("firebase({ inspectFunctions })", () => {
 	it("refuses a port firebase-tools refuses, and several Node.js codebases", () => {
 		expect(() =>
 			createDevEnvironment(config({ inspectFunctions: 80 }), { root }),
-		).toThrow("must be true or a base port from 1024 to 65535");
+		).toThrow("must be true or a base port from 1024 to 56535");
 
 		const twoCodebases = checkout({
 			...FIREBASE_JSON,
@@ -225,6 +227,19 @@ describe("firebase({ inspectFunctions })", () => {
 				root: twoCodebases,
 			}),
 		).toThrow("needs a single Node.js functions codebase");
+	});
+
+	// A `firebase` app of the config's own never gets the flag: an inspector
+	// row there would name a port nothing listens on.
+	it("refuses a config that defines the firebase app itself", () => {
+		const own = config({ inspectFunctions: true });
+		own.apps = {
+			...own.apps,
+			firebase: { port: 4000, devCommand: "firebase emulators:start" },
+		};
+		expect(() => createDevEnvironment(own, { root })).toThrow(
+			"this config defines apps.firebase itself",
+		);
 	});
 });
 

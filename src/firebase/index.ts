@@ -133,7 +133,7 @@ export { ensurePubsubTopics } from "./pubsub";
  * Chrome's `chrome://inspect` targets, VS Code's `attach` and
  * `node inspect` take.
  */
-export const FUNCTIONS_INSPECTOR_LABEL = "Functions inspector";
+const FUNCTIONS_INSPECTOR_LABEL = "Functions inspector";
 
 /** The app the emulator suite runs as. */
 export const FIREBASE_APP = "firebase";
@@ -161,6 +161,12 @@ const FUNCTIONS_DISCOVERY_TIMEOUT_ENV = "FUNCTIONS_DISCOVERY_TIMEOUT";
  * the flag reads it from here (`appEnv`).
  */
 const INSPECTOR_PORT_ENV = "FIREBASE_FUNCTIONS_INSPECTOR_PORT";
+
+/**
+ * The highest `inspectFunctions` base port: firebase-tools takes 1024..65535
+ * (`parseInspectionPort`), and a checkout's offset can reach 9000.
+ */
+const MAX_INSPECTOR_BASE_PORT = 65_535 - 9_000;
 
 /** The discovery timeout buncargo sets when the config and shell set none. */
 const DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S = 60;
@@ -519,6 +525,11 @@ interface FirebaseRootState {
 	readonly resolvedProjectId: string;
 	readonly configSecrets: SecretsScopeInput | false | undefined;
 	readonly tmpDir: string;
+	/**
+	 * `inspectFunctions`' base port, set when the integration's own
+	 * `firebase` app was started with the flag and claims the port.
+	 */
+	readonly inspectorBase?: number;
 }
 
 export function firebase(
@@ -718,21 +729,16 @@ export function firebase(
 			selectEmulators(projectOf(root).raw, options.emulators)
 		).includes("functions");
 
-	/** `inspectFunctions`' base port, when the run starts the Functions emulator. */
-	const inspectorBaseOf = (root: string): number | undefined =>
-		functionsSelected(root)
-			? inspectorBasePort(options.inspectFunctions)
-			: undefined;
-
 	/**
 	 * Where this checkout's shared worker inspector listens, from the
-	 * `firebase` app's allocated port; undefined when the option is off.
+	 * `firebase` app's allocated port; undefined when `config` did not start
+	 * the app with the flag.
 	 */
 	const inspectorOf = (
 		root: string,
 		appPort: number | undefined,
 	): { port: number; address: string } | undefined => {
-		const inspector = inspectorBaseOf(root);
+		const inspector = stateOf(root)?.inspectorBase;
 		if (inspector === undefined) return undefined;
 		const raw = projectOf(root).raw;
 		const anchor = anchorPort(raw);
@@ -868,12 +874,16 @@ export function firebase(
 				options.projectId ??
 				read.defaultProject ??
 				`demo-${config.projectPrefix}`;
+			const inspector = selected.includes("functions")
+				? inspectorBasePort(options.inspectFunctions)
+				: undefined;
 			stateByRoot.set(root, {
 				project: read,
 				selected,
 				resolvedProjectId: projectId,
 				configSecrets: config.secrets,
 				tmpDir: emulatorTmpDir(root),
+				inspectorBase: inspector,
 			});
 			const base = anchorPort(raw);
 
@@ -881,14 +891,19 @@ export function firebase(
 			const offsetOf = (ports: Readonly<Record<string, number>>) =>
 				(ports[FIREBASE_APP] ?? base) - base;
 
-			const inspector = inspectorBaseOf(root);
 			if (
 				inspector !== undefined &&
-				(!Number.isInteger(inspector) || inspector < 1024 || inspector > 65535)
+				(!Number.isInteger(inspector) ||
+					inspector < 1024 ||
+					inspector > MAX_INSPECTOR_BASE_PORT)
 			) {
-				// firebase-tools' own range (`parseInspectionPort`).
 				throw new Error(
-					`firebase({ inspectFunctions: ${inspector} }) must be true or a base port from 1024 to 65535.`,
+					`firebase({ inspectFunctions: ${inspector} }) must be true or a base port from 1024 to ${MAX_INSPECTOR_BASE_PORT}.`,
+				);
+			}
+			if (inspector !== undefined && config.apps?.[FIREBASE_APP]) {
+				throw new Error(
+					`firebase({ inspectFunctions }) starts the integration's own "${FIREBASE_APP}" app with --inspect-functions, and this config defines apps.${FIREBASE_APP} itself: remove one of them.`,
 				);
 			}
 			const codebases = nodeCodebaseCount(raw);

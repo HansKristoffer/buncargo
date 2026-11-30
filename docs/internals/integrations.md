@@ -233,9 +233,12 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   (the emulator's plus the functions' `.env`, so the guard's proxy variables in it), and
   discovery, a separate process with `FUNCTIONS_DISCOVERY_TIMEOUT` and the `node` shim, runs as
   before. `parseInspectionPort` takes `true` (a portfinder port from 9229, shared between
-  checkouts) or a number in 1024..65535; buncargo always passes a number from the block and
-  refuses one outside that range at config time, and refuses a `functions` array with more than
-  one Node.js codebase, which firebase-tools would refuse at start. The command is built once
+  checkouts) or a number in 1024..65535; buncargo always passes a number from the block, takes a
+  base up to 56535 (an offset reaches 9000), and refuses at config time what firebase-tools would
+  refuse at start: a port outside that range, or a `functions` array with more than one Node.js
+  codebase. It also refuses a config that defines `apps.firebase` itself: that app never gets
+  the flag, and the inspector row (read from the integration's state, set only when its own app
+  carries the flag) would name a port nothing listens on. The command is built once
   with base ports, so the flag reads `$FIREBASE_FUNCTIONS_INSPECTOR_PORT`, which `appEnv` sets on
   every spawn from the app's allocated port. The base port is in `extraPorts`: claimed with the
   block (another checkout's block that holds it is skipped), probed, cleared of a leftover

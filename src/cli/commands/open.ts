@@ -33,12 +33,16 @@ const isAnyUrl = (value: string | undefined): value is string =>
 	value !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
 
 /**
- * A URL, or a bare `host:port` (`127.0.0.1:9329`): what a debugger attaches
- * to, such as the Functions inspector's row.
+ * A browser URL, or a bare `host:port` (`127.0.0.1:9329`, `localhost:9229`):
+ * what a debugger attaches to, such as the Functions inspector's row. The
+ * host is an IP or a name with a letter, so a time (`12:30`) is no address.
  */
 const isAddress = (value: string | undefined): value is string =>
-	isAnyUrl(value) ||
-	(value !== undefined && /^(\[[0-9a-f:]+\]|[a-z0-9.-]+):\d+$/i.test(value));
+	isHttpUrl(value) ||
+	(value !== undefined &&
+		/^(\[[0-9a-f:]+\]|(\d{1,3}\.){3}\d{1,3}|[a-z][a-z0-9.-]*):\d{1,5}$/i.test(
+			value,
+		));
 
 /**
  * Name → URL, each URL once, under the first name that reaches it. `open`
