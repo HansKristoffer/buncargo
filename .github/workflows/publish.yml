@@ -46,7 +46,6 @@ jobs:
           bun run test
           bun run build
           bun run verify:package
-          bun scripts/verify-docker.ts
       - name: Record candidate commit and version
         run: |
           node -p 'JSON.stringify({ commit: process.env.GITHUB_SHA, version: require("./package.json").version })' > .buncargo/artifacts/candidate.json
@@ -56,11 +55,28 @@ jobs:
           path: .buncargo/artifacts/
           include-hidden-files: true
 
+  # Runs from source, so it overlaps the candidate instead of following it.
+  docker:
+    if: inputs.stage != 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - run: bun install --frozen-lockfile
+      - name: Verify container reuse, jobs, preparation and shutdown
+        run: bun scripts/verify-docker.ts
+
   publish:
-    needs: candidate
+    needs: [candidate, docker]
     if: >-
       !cancelled() && inputs.stage != 'candidate' &&
-      (needs.candidate.result == 'success' || needs.candidate.result == 'skipped')
+      (needs.candidate.result == 'success' || needs.candidate.result == 'skipped') &&
+      (needs.docker.result == 'success' || needs.docker.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
