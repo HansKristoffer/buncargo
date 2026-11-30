@@ -141,14 +141,21 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   under the system's (`bcfb-<checkout hash>`), not under the checkout: the Functions emulator puts
   its Unix socket there, and a worktree's path pushes it past the 103-byte limit on macOS.
 - When `javaHeap` is set (`"auto"` = `clamp(floor(totalmem / 2 GiB), 1, 8)` or an explicit size
-  such as `"6g"`), `appEnv` injects `-Xmx<size>` into `JAVA_TOOL_OPTIONS` while preserving existing
-  flags and skipping if `-Xmx` is already set. The JVM echoes the variable (`Picked up
-  JAVA_TOOL_OPTIONS: …`) on stderr, which the Firebase CLI relays as `Unexpected rules runtime
-  error`; the docs name it rather than buncargo filtering it, since the TUI's panes are terminals,
-  not lines. When `process.env.JAVA_HOME` points to a missing
-  `bin/java` executable, `appEnv` clears `JAVA_HOME=""` for the `firebase` app so a stale shell
-  path never breaks emulator startup. A built-in `firebaseOom` capture detects JVM
-  `OutOfMemoryError` output and logs an actionable warning pointing at `javaHeap`.
+  such as `"6g"`), `appEnv` writes a `java` shim into `bin/jvm/` under the suite's temp dir
+  (`path-shims.ts`) and puts it on the app's `PATH`. It execs the first other `java` on `PATH`
+  with `-Xmx<size>` before the caller's arguments; firebase-tools starts the Firestore, Database
+  and Storage emulators as `java` by name. Not an option variable: `JAVA_TOOL_OPTIONS`,
+  `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` each make the JVM print `Picked up …` on stderr, and the
+  Storage emulator's rules runtime reports any stderr as `Unexpected rules runtime error`. A
+  `-Xmx` in one of those variables wins: the shim checks them when it runs, since the app's own
+  env may set one, and an argument would override it. The Pub/Sub emulator's launcher prefers
+  `$JAVA_HOME/bin/java`, so the heap also goes into `CLOUD_PUBSUB_EMULATOR_OPTS`, which it passes
+  as arguments (left out when the shell's option variables set `-Xmx`). Without a shim (Windows,
+  no `java` on `PATH`) the heap falls back to `JAVA_TOOL_OPTIONS`, echo included. When
+  `process.env.JAVA_HOME` points to a missing `bin/java` executable, `appEnv` clears
+  `JAVA_HOME=""` for the `firebase` app so a stale shell path never breaks emulator startup. A
+  built-in `firebaseOom` capture detects JVM `OutOfMemoryError` output and logs an actionable
+  warning pointing at `javaHeap`.
 - firebase-tools lists the functions by loading the bundle in a separate process and gives up
   after `FUNCTIONS_DISCOVERY_TIMEOUT` seconds (10 by default; read since 13.10, older CLIs ignore
   the variable); a large bundle on a busy machine (Kanpla's 122 functions took 12–13 s) then
@@ -184,14 +191,23 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   `firebase`. `functionsEnv` writes the uppercase proxy variables (`ctx.egressEnv("firebase")`,
   `functionsEgressEnv`) last into the `.env`, over the config's own: firebase-tools refuses a
   `.env` with a lowercase key, so `grpc_proxy` cannot go there. And `appEnv` writes a `node` shim
-  into the suite's temp dir (`node-shim.ts`) and puts it first on the app's `PATH`, which
-  discovery keeps: when `FUNCTIONS_CONTROL_API=true` (firebase-tools' mark on that process, in
-  13.x and 15.x) it exports every guard variable, and it always execs the `node` that was first
-  on `PATH` without the shim's own directory, so `NODE_USE_ENV_PROXY` takes effect at Node's
-  start. The mark keeps the shim out of every other `node`: a task that borrows the app's env with
-  `egressGuard: false` gets the shim on its `PATH` too, and must stay unguarded. `appEnv` runs on
-  every spawn, so a respawn that finds the proxy moved rewrites both
-  (`WrittenFunctionsEnv.egressEnv`). A `.env` kept by `keepOnExit` is rewritten without them on
+  into `bin/guard/` under the suite's temp dir (`path-shims.ts`) and puts it first on the app's
+  `PATH`, which discovery keeps: when `FUNCTIONS_CONTROL_API=true` (firebase-tools' mark on that
+  process, in 13.x and 15.x) it exports every guard variable, and it always execs the `node` that
+  was first on `PATH` without the shim directories, so `NODE_USE_ENV_PROXY` takes effect at
+  Node's start. The mark keeps the shim out of every other `node`: a task that borrows the app's
+  env with `egressGuard: false` gets the shim on its `PATH` too, and must stay unguarded. `appEnv`
+  runs on every spawn, so a respawn that finds the proxy moved rewrites both
+  (`WrittenFunctionsEnv.egressEnv`). On every load of the functions firebase-tools runs
+  `npm show firebase-functions` for the newest SDK, which the guard would block and log, so
+  `bin/guard/` also holds an `npm` shim that sets `npm_config_offline=true` for that command
+  alone, and only while `HTTPS_PROXY` is still the guard's (an opted-out task has it removed).
+  Not an `npm_config_offline` variable: an offline `npx` would fail with `ENOTCACHED` where the
+  guard names the host to allow, and the app's variables reach a task that opted out of the
+  guard. The guard's shims and the `java` one have directories of their own, each on `PATH` only
+  when it applies, and nothing removes a shim: `appEnv` also runs in another process of the same
+  checkout (`buncargo run` of a task that borrows the app's env), whose settings may differ from
+  those of the run still using the shims. A `.env` kept by `keepOnExit` is rewritten without them on
   `afterServersStop`: it outlives the proxy, and a deploy would upload it.
 - `functionsBuild` runs in `beforeServers` before the `.env` is written: a build that empties its
   output folder (`nx build`) would take it. A failure throws with the build's last 20 lines.

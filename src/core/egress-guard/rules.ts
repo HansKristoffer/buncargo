@@ -233,13 +233,16 @@ export const EGRESS_GUARD_ENV_KEYS = [
 	"no_proxy",
 	"NODE_USE_ENV_PROXY",
 	"npm_config_update_notifier",
+	"NO_UPDATE_NOTIFIER",
 ] as const;
 
 /**
- * What a guarded process gets: the proxy variables, and
- * `npm_config_update_notifier=false`, because a package manager's update
- * check (`pnpm exec`, `npm run`) is a call the guard would only block and log
- * on every start.
+ * What a guarded process gets: the proxy variables, and the off switches of
+ * update checks the guard would only block and log on every start:
+ * `npm_config_update_notifier=false` for a package manager's (`npm run`,
+ * `pnpm exec`), `NO_UPDATE_NOTIFIER=1` for the `update-notifier` a CLI
+ * bundles (the Firebase CLI's). That one records only a check that got an
+ * answer, so behind the guard it asks again on every start.
  */
 export function egressGuardEnv(
 	proxyUrl: string,
@@ -255,6 +258,7 @@ export function egressGuardEnv(
 		no_proxy: noProxy,
 		NODE_USE_ENV_PROXY: "1",
 		npm_config_update_notifier: "false",
+		NO_UPDATE_NOTIFIER: "1",
 	};
 }
 
