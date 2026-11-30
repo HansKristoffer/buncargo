@@ -1548,8 +1548,10 @@ long clean shutdown short (the Firebase emulators' wait for queued function
 calls); `stopGraceMs` stays the limit. When a `stopDescendants` app's process
 exits without anyone stopping it, the run stops what it left (the rest of its
 group and a process of this checkout on its ports), and `buncargo status`
-shows the app as `exited (exit 1)` or `exited (signal SIGKILL)` rather than
-`stopped` (`exit` on its row in `status --json`). A start that finds an app's
+shows how it ended: `failed (exit 1)` or `failed (signal SIGKILL)` for a
+crash or a kill, `exited (exit 0)` or `exited (signal SIGTERM)` for a clean exit
+or a stop signal no one in the run sent, rather than `stopped` (`exit` on its row
+in `status --json`). A start that finds an app's
 port held by a process outside the checkout reads the port again for up to a
 second before refusing it, so a holder that has exited by then does not stop
 the start.

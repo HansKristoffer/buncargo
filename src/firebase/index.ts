@@ -741,6 +741,9 @@ export function firebase(
 	// The reload after a watch rebuild, told apart from those of the bundle
 	// the build was still writing (see `reload-tracker.ts`).
 	const reloadTrackers = new Map<string, FunctionsReloadTracker>();
+	// A rebuild that restarted the suite (`reloadProblem`): its new process
+	// reports the reload, from its first load.
+	const restartedAfterRebuild = new Map<string, string>();
 	const reloadTrackerOf = (root: string): FunctionsReloadTracker => {
 		let tracker = reloadTrackers.get(root);
 		if (!tracker) {
@@ -1044,6 +1047,13 @@ export function firebase(
 		const { step } = app;
 		const tracker = reloadTrackerOf(root);
 		signal.addEventListener("abort", () => tracker.cancel(), { once: true });
+		const restartedFor = restartedAfterRebuild.get(root);
+		restartedAfterRebuild.delete(root);
+		if (restartedFor !== undefined && tracker.lastCount !== undefined) {
+			step(
+				`functions reloaded: ${tracker.lastCount} (${restartedFor}; the suite restarted)`,
+			);
+		}
 
 		// The build's output, `.env` included, is written into the source
 		// folder: watched, every build would start the next.
@@ -1092,11 +1102,14 @@ export function firebase(
 				return;
 			}
 			if (dataDir === undefined) return;
+			restartedAfterRebuild.set(root, reason);
 			try {
-				await app.restart(
+				const restarted = await app.restart(
 					"functions rebuilt; its watcher cannot see this checkout",
 				);
+				if (!restarted) restartedAfterRebuild.delete(root);
 			} catch (error) {
+				restartedAfterRebuild.delete(root);
 				// A respawn that fails ends this app, never the run.
 				step(
 					`firebase restart after the rebuild failed: ${toError(error).message}`,

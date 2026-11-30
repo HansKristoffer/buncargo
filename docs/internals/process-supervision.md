@@ -225,7 +225,9 @@ only the process of this checkout it found on each, if it still holds it, leavin
 and a newer start's (a crashed CLI's JVMs are the init process's by then, so only their ports
 name them). Both get 2 s, not `stopGraceMs`: what saved data is gone. The exit's handling waits for
 it, and `retire` and `stop()` wait for that, so a restart never spawns beside them. The run's row records `exit` ("exit 1",
-"signal SIGKILL"), which `status` prints as `exited (…)`; `nextAppRow` drops it on a new pid and
+"signal SIGKILL"), which `status` prints after the row's status: `failed (…)` for what the exit's
+verdict counts as a failure (a crash, SIGKILL), `exited (…)` for a `stopped` row (exit 0, a stop
+signal from outside); `nextAppRow` drops it on a new pid and
 when the row was already `stopped`, and `stop <app>` clears it, since its signal reached the run as
 an unasked exit. What a run that died outright left behind is cleared before the next spawn
 instead: `clearExtraPorts` treats a process of this checkout on one

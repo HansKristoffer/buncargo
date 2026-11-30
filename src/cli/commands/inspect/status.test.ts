@@ -205,7 +205,8 @@ it("says an app exited on its own rather than stopped, and how", () => {
 			[
 				{
 					apps: [
-						{ name: "firebase", status: "stopped", exit: "signal SIGKILL" },
+						{ name: "firebase", status: "failed", exit: "signal SIGKILL" },
+						{ name: "seed-db", status: "stopped", exit: "signal SIGTERM" },
 						{ name: "api", status: "failed", exit: "exit 1" },
 						{ name: "web", status: "stopped" },
 					],
@@ -216,7 +217,8 @@ it("says an app exited on its own rather than stopped, and how", () => {
 		),
 	).toEqual([
 		"apps:",
-		"  firebase  exited (signal SIGKILL)",
+		"  firebase  failed (signal SIGKILL)",
+		"  seed-db   exited (signal SIGTERM)",
 		"  api       failed (exit 1)",
 		"  web       stopped",
 	]);

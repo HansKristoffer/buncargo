@@ -18,7 +18,7 @@ last 20, each `{ text, at, failed? }`, from its output or an integration's `step
 functions rebuild), for `restart --wait`, `wait --step` and the last-step line of `status`.
 `extraPorts` and `stopDescendants` are what `stop <app>` stops and
 waits for besides the app's port, without the config. `exit` says how a process exited that nothing
-asked to stop ("exit 1", "signal SIGKILL"; `status` prints `exited (…)`): a new pid drops it, a
+asked to stop ("exit 1", "signal SIGKILL"; `status` prints `failed (…)` or, on a `stopped` row, `exited (…)`): a new pid drops it, a
 row already `stopped` never takes it, and `stop <app>` clears it, since its signal reaches the run
 as an unasked exit. Several sessions in one root coexist. Updates are serialized and
 terminal states cannot regress to ready. Read-only consumers filter live entries without writing;

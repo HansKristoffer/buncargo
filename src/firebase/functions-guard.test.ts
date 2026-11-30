@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { createMilestoneScanner } from "../core/process/milestones";
 import { useTempHome } from "../core/test-env.testing";
 import { lookupOnPath } from "../core/tool-binary";
 import { createDevEnvironment } from "../environment";
@@ -553,7 +554,12 @@ describe("functionsBuild", () => {
 	 * no link helps, made ready with `restart` as given; resolves once the
 	 * first rebuild settled.
 	 */
-	async function unreloadable(restart: (reason: string) => Promise<boolean>) {
+	/** What a restart callback gets to play the new process. */
+	type Respawn = (reason: string) => Promise<void>;
+
+	async function unreloadable(
+		restart: (reason: string, respawn: Respawn) => Promise<boolean>,
+	) {
 		writeFileSync(
 			join(checkout, "firebase.json"),
 			JSON.stringify({
@@ -586,7 +592,25 @@ describe("functionsBuild", () => {
 				signal: running.signal,
 				step: log.step,
 				restart: async (reason) => {
-					const replaced = await restart(reason);
+					// The new process: its first load, then its own `onAppReady`.
+					const respawn: Respawn = async () => {
+						const scanner = createMilestoneScanner(
+							env.apps.firebase?.milestones ?? [],
+						);
+						scanner.push(
+							'i  functions: Watching "/x" for Cloud Functions...\n✔  functions: Loaded functions definitions from source: a, b.\n',
+						);
+						await integration.onAppReady?.({
+							...appContext(env, undefined),
+							ports: env.ports,
+							urls: env.urls,
+							loopbackUrls: env.loopbackUrls,
+							signal: running.signal,
+							step: log.step,
+							restart: async () => false,
+						});
+					};
+					const replaced = await restart(reason, respawn);
 					settled.returned = true;
 					return replaced;
 				},
@@ -618,6 +642,19 @@ describe("functionsBuild", () => {
 		expect(restarts).toEqual([
 			"functions rebuilt; its watcher cannot see this checkout",
 		]);
+	});
+
+	// `wait --step="functions reloaded"` timed out here: no reload step came.
+	it("reports the restarted suite's first load as the reload", async () => {
+		const { log } = await unreloadable(async (_reason, respawn) => {
+			await respawn("restarted");
+			return true;
+		});
+		expect(log.steps.map((step) => step.text)).toContainEqual(
+			expect.stringMatching(
+				/^functions reloaded: 2 \(src\/.+ changed; the suite restarted\)$/,
+			),
+		);
 	});
 
 	it("reports a restart that failed as a failed step, without ending the run", async () => {

@@ -55,6 +55,8 @@ interface PendingReload {
 
 export class FunctionsReloadTracker {
 	private loadStartedAt: number | undefined;
+	/** The function count of the last load printed, the first included. */
+	lastCount: number | undefined;
 	private loadMs: number | undefined;
 	private pending: PendingReload | undefined;
 
@@ -65,10 +67,12 @@ export class FunctionsReloadTracker {
 		this.cancel();
 		this.loadStartedAt = this.clock.now();
 		this.loadMs = undefined;
+		this.lastCount = undefined;
 	}
 
 	/** A "Loaded functions definitions" line, with its function count. */
 	loaded(count: number): void {
+		this.lastCount = count;
 		const now = this.clock.now();
 		if (this.loadMs === undefined && this.loadStartedAt !== undefined) {
 			this.loadMs = now - this.loadStartedAt;

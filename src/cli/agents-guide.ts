@@ -272,7 +272,9 @@ const TOPICS: readonly Topic[] = [
   \`health: "degraded"\` and the service's \`problem\`; \`plannedOffset\` set
   means the next \`dev\` moves the ports, so start the run before testing
   against them. An app whose process crashed or was killed, rather than
-  stopped, reads \`exited (exit 1)\` (\`exit\` on its row in \`--json\`);
+  stopped, reads \`failed (exit 1)\` or \`failed (signal SIGKILL)\`, and one
+  that exited 0 or on a stop signal no one in the run sent \`exited (…)\`
+  (\`exit\` on its row in \`--json\`);
   \`restart <app>\` starts it again. Apps a run left out are listed \`off\`
   with the command that starts each; in \`--json\`, each run's \`startable\`
   (\`apps\` it starts, \`missingServices\`, \`command\`). A seed after the
