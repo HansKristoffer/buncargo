@@ -47,8 +47,11 @@ export async function openDevOutput(
 		allApps?: Readonly<Record<string, ResolvedApp>>;
 		profile?: string;
 		info?: (output: RunOutput) => readonly string[];
-		/** Apps whose restart reruns the seed (`reseedingApps`), and its command. */
-		reseed?: { apps: readonly string[]; command: string };
+		/**
+		 * The seed's command, and whether the restart of an app that just
+		 * began reruns it (`SeedRuns.rerunsAfterRestart`).
+		 */
+		reseed?: { command: string; reruns(app: string): boolean };
 	},
 ): Promise<{
 	output: RunOutput;
@@ -138,8 +141,7 @@ export async function openDevOutput(
 
 	// Left waiting until the spawner binds `controls`, rather than read and
 	// dropped by a run still starting.
-	const reseeding = new Set(options.reseed?.apps);
-	const reseedCommand = options.reseed?.command;
+	const reseed = options.reseed;
 	const stopRestarts = watchRestartRequests(
 		env.root,
 		env.sessionId,
@@ -149,7 +151,7 @@ export async function openDevOutput(
 				app,
 				{
 					leftOut: pendingLeftOut,
-					reseed: (name) => (reseeding.has(name) ? reseedCommand : undefined),
+					reseed: (name) => (reseed?.reruns(name) ? reseed.command : undefined),
 				},
 				queued,
 			),
@@ -198,7 +200,8 @@ export async function openDevOutput(
  * app the run left out (`run.leftOut`) is started instead; asked while the
  * run is still starting (its seed, a later wave), it waits for that, says
  * so through `queued`, and starts it then. `run.reseed` is the seed command
- * a restart of the app reruns, if any.
+ * a restart of the app reruns, if any, asked once the restart replaced its
+ * process: whether it stopped a running seed is known by then.
  */
 export async function restartReply(
 	output: Pick<
@@ -243,14 +246,15 @@ export async function restartReply(
 	}
 
 	try {
+		if (!(await output.controls.restart(app))) {
+			return {
+				status: "not-ours",
+				reason:
+					"its process is not this run's (reused from another terminal), or the run is ending",
+			};
+		}
 		const reseed = run.reseed(app);
-		return (await output.controls.restart(app))
-			? { status: "began", ...(reseed ? { reseed } : {}) }
-			: {
-					status: "not-ours",
-					reason:
-						"its process is not this run's (reused from another terminal), or the run is ending",
-				};
+		return { status: "began", ...(reseed ? { reseed } : {}) };
 	} catch (error) {
 		return { status: "failed", reason: getErrorMessage(error) };
 	}

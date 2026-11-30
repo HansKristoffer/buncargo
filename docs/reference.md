@@ -942,6 +942,21 @@ A failed rerun is reported and the run goes on. The entry's `seed` then names
 the apps it followed (`rerunAfter`). Its first start never reruns it, and
 neither does a library `start()`, `--no-seed`, or an app that keeps its data.
 
+An app the seed needs (one in `seed.afterApps`, or one they start after) that
+goes down while a seed runs, a restart or `buncargo stop <app>` of it, stops
+that seed: `dev --detach` returns before a `seed.afterApps` seed, so a
+`restart` right after it lands on the run's own seed. Buncargo stops the
+seed's process group, never counts that seed as failed (whether it was the
+run's own seed or a rerun) and runs it again, forced, once those apps are all
+ready again; a stopped app once `restart` starts it. One that failed instead
+(crashed, or its restart never came up) fails the seed, as running the seed
+against it would. Until the rerun begins, `status` still shows the stopped
+seed (or the last one that ended); the rerun then names the apps that stopped
+it (`rerunAfter`). This holds for an app that keeps its data too, since a seed
+stopped halfway has to run again either way, and for a library `start()`.
+A restart before the run's own seed begins needs no rerun: that seed runs
+once the app is ready.
+
 `beforeMigrations` runs after early container readiness and job completion, before
 automatic Prisma migrations and ordered custom migrations. Hooks, generation
 checks and seed checks receive expanded `selectedApps` and `selectedServices`.
@@ -1500,7 +1515,9 @@ for ever), as it does for `buncargo wait`. A request the command stops waiting
 for stays the run's: a queued app still starts once the startup is done. A
 reactive task has no readiness, so `--wait` returns once it is triggered.
 Restarting an `ephemeralData` app in `seed.afterApps` reruns the seed (see
-[`seed.afterApps`](#selection-aware-preparation)); `restart` names the seed
+[`seed.afterApps`](#selection-aware-preparation)), and so does restarting an
+app the seed needs while a seed runs, which stops it, the run's own seed right
+after `dev --detach` included: the run goes on. `restart` names the seed
 command, and `--wait` waits for that seed too.
 On the way, `--wait` prints each step as it sees it, timed from the request:
 the new process and its pid, each step its output showed (the app's
@@ -2110,7 +2127,7 @@ Set `seed.beforeApps: false` to overlap the seed and app startup. `afterServers`
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `requiredServices` | `readonly string[]` | any selected service (optional when `afterApps` is set) | All listed services must be selected; `[]` permits app-only preparation |
-| `afterApps` | `readonly string[]` | `undefined` | Apps that must report ready before `seed.check` and `seed.command` run (for example `["firebase"]`). A selection that leaves one out skips the seed with a log line; `dev --seed` refuses it. A restart of one with `ephemeralData` reruns the seed |
+| `afterApps` | `readonly string[]` | `undefined` | Apps that must report ready before `seed.check` and `seed.command` run (for example `["firebase"]`). A selection that leaves one out skips the seed with a log line; `dev --seed` refuses it. A restart of one with `ephemeralData` reruns the seed; one of any of them while the seed runs stops it and runs it again once they are ready |
 | `command` | `string` | required | Seeder command (`buncargo dev --seed` uses this) |
 | `cwd` | `string` | repo root | Working directory |
 | `check` | `(ctx) => Promise<boolean>` | always run | Return `true` to seed. `checkTable(table)` defaults its service to `prisma.service ?? "postgres"` |

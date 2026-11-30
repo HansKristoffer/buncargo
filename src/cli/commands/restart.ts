@@ -375,7 +375,7 @@ async function restartApp(
 	const answered: RestartResultJson = typedSwitch(reply, "status", {
 		began: ({ reseed }) => {
 			const rerun = reseed
-				? ` The run reruns the seed (${reseed}) once it is ready: ${name} keeps its data only in memory.`
+				? ` The run runs the seed (${reseed}) once it is ready.`
 				: "";
 			return {
 				...result("restarted", `Restarted ${name}.${rerun}`),

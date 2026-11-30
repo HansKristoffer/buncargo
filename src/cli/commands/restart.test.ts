@@ -408,7 +408,7 @@ it("--wait follows the seed the run reruns after the restart", async () => {
 			wait: { app: "ready", seed: "succeeded" },
 		});
 		expect(document.results[0]?.message).toContain(
-			"reruns the seed (pnpm -s seed)",
+			"runs the seed (pnpm -s seed) once it is ready",
 		);
 	});
 	await withRun(rerun("failed"), async () => {

@@ -158,8 +158,10 @@ export interface RestartResultJson {
 	 */
 	queued?: boolean;
 	/**
-	 * For `restarted`: the seed command the run reruns once the app is ready
-	 * again, since it keeps its data only in memory (`ephemeralData`).
+	 * For `restarted`: the seed command the run runs once the app is ready
+	 * again: it keeps its data only in memory (`ephemeralData`), the restart
+	 * stopped a seed running against it, or the run's own seed, not yet
+	 * begun, waits for it.
 	 */
 	reseed?: string;
 	/**
