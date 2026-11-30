@@ -263,5 +263,7 @@ describe("buncargo links CLI", () => {
 				downed: [],
 			});
 		}
-	});
+		// A dozen CLI runs as child processes: about 3 s alone, past the
+		// default 5 s when the whole suite runs in parallel.
+	}, 30_000);
 });
