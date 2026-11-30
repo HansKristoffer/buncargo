@@ -166,6 +166,19 @@ export function isInstallingCheckout(
 }
 
 /**
+ * `BUNCARGO_SKIP_INSTALL=1` - start on the checkout's `node_modules` as it is
+ * when its lockfile changed since the last install, instead of the
+ * frozen-lockfile install the version guard would run first.
+ */
+export const SKIP_INSTALL_ENV = "BUNCARGO_SKIP_INSTALL";
+
+export function skipsCheckoutInstall(
+	env: NodeJS.ProcessEnv = process.env,
+): boolean {
+	return env[SKIP_INSTALL_ENV] === "1";
+}
+
+/**
  * `BUNCARGO_CONTAINER_RUNTIME` - pick the backend that runs the services.
  *
  * Returns the raw string: validating it against the known names here would

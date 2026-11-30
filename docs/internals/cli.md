@@ -32,8 +32,18 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   being newer than the lockfile, so one installed by hand is left alone. The install's stdout goes
   to stderr (a `--json` command's stdout stays one document), waits on a per-checkout lock
   (several agents in one fresh worktree install once), and runs with `BUNCARGO_INSTALLING=1`, so a
-  buncargo in a postinstall script does not start another. The guard never installs from source or
-  after a hand-over. An install that replaces the package this process runs from re-executes it,
+  buncargo in a postinstall script does not start another. Under the lock and before spawning,
+  `unsetConfigVariables` (`package-manager.ts`) reads the config files the manager reads
+  (`configFiles`: `.npmrc`, plus `.yarnrc.yml` for Yarn, in the checkout and the user's home or
+  `npm_config_userconfig`) for `${NAME}` without a fallback whose variable is unset or empty; any
+  such reference is a `CliError` and no install. A private-registry 401 fails a pnpm install after
+  it unlinked the packages it meant to relink (the project's own buncargo included), so refusing
+  keeps the stale but working `node_modules`, and a failed install's error says it may be partly
+  unlinked. `BUNCARGO_SKIP_INSTALL=1` (`skipInstall`) skips both install sites: a stale checkout
+  starts with a one-line stale warning, a missing `node_modules` is a `CliError`. It is an
+  environment variable, not a flag, because the guard reads raw `process.argv` before any command
+  parses it and the project commands (`exec`, `run`) pass their arguments on. The guard never
+  installs from source or after a hand-over. An install that replaces the package this process runs from re-executes it,
   since the rest of its modules load lazily.
 - Every command module exports one `defineCommand({ spec, exits, json?, run })` (`command-spec.ts`),
   or a `defineGroup` of them for subcommands (`files`, `ports`, `hosts`, …). The spec is the only
