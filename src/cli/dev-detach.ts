@@ -577,12 +577,14 @@ async function startAndWait(input: {
 				Date.now() - settledAt < REPORT_GRACE_MS;
 			// The breakdown comes once the run is ready, a `seed.afterApps`
 			// included: after its apps settle. Not for a run whose app failed,
-			// which never gets there.
+			// which never gets there, and not past the deadline: asking for the
+			// timing never turns an `up` into a timeout.
+			const remaining = deadline - Date.now();
 			const awaitingTiming =
 				input.timing !== undefined &&
-				expectApps === true &&
 				down.length === 0 &&
-				report?.startup === undefined;
+				report?.startup === undefined &&
+				remaining > 0;
 			const apps = (run?.apps ?? []).map((app) => ({
 				name: app.name,
 				status: app.status,
@@ -613,7 +615,6 @@ async function startAndWait(input: {
 				};
 			}
 
-			const remaining = deadline - Date.now();
 			if (remaining <= 0) {
 				return {
 					...base,

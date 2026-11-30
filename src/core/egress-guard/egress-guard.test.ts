@@ -534,6 +534,8 @@ describe("egressGuard proxy", () => {
 describe("createBlockedEgressReporter", () => {
 	const event = (host: string, port = 443) =>
 		({ method: "CONNECT", host, port, mode: "block" }) as const;
+	const allow = (host: string) =>
+		`add "${host}" to egressGuard.allow to permit`;
 
 	/** A reporter whose windows end when the test says, and what it said. */
 	function reporter() {
@@ -586,7 +588,7 @@ describe("createBlockedEgressReporter", () => {
 
 		endWindows();
 		expect(said.slice(2)).toEqual([
-			"Blocked outbound CONNECT to api.transifex.com:443 again (×9 in 10s)",
+			`Blocked outbound CONNECT to api.transifex.com:443 again (×9 within 10s; ${allow("api.transifex.com")})`,
 		]);
 
 		// Still repeating: summed again. Quiet for a window: said at once again.
@@ -595,7 +597,7 @@ describe("createBlockedEgressReporter", () => {
 		endWindows();
 		report.report(transifex);
 		expect(said.slice(3)).toEqual([
-			"Blocked outbound CONNECT to api.transifex.com:443 again (×1 in 10s)",
+			`Blocked outbound CONNECT to api.transifex.com:443 again (×1 within 10s; ${allow("api.transifex.com")})`,
 			formatBlockedEgress(transifex),
 		]);
 	});
@@ -611,7 +613,7 @@ describe("createBlockedEgressReporter", () => {
 		expect(said).toEqual([
 			formatBlockedEgress(event("api.example.com", 443)),
 			formatBlockedEgress(event("api.example.com", 80)),
-			"Blocked outbound CONNECT to api.example.com:80 again (×1 in 10s)",
+			`Blocked outbound CONNECT to api.example.com:80 again (×1 within 10s; ${allow("api.example.com")})`,
 		]);
 	});
 

@@ -4,8 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	listNodeInstalls,
+	matchesNodeVersion,
 	nodeInstallCommand,
 	parseNodeRequest,
+	parseNodeVersionOutput,
+	parsePinnedNodeVersion,
+	readPinnedNodeVersion,
 	resolveProjectNode,
 	satisfiesNodeRequest,
 } from "./node-installs";
@@ -34,6 +38,34 @@ function checkout(spec: string, file = ".nvmrc"): string {
 	writeFileSync(join(root, file), `${spec}\n`);
 	return root;
 }
+
+describe("Node version pinning", () => {
+	it("parses .nvmrc and .node-version and compares semver prefixes", () => {
+		expect(parsePinnedNodeVersion("v22.21.0\n")).toBe("22.21.0");
+		expect(parsePinnedNodeVersion("# comment\n24\n")).toBe("24");
+		expect(parsePinnedNodeVersion("lts/*\n")).toBeUndefined();
+
+		expect(matchesNodeVersion("22.21.1", "22")).toBe(true);
+		expect(matchesNodeVersion("22.21.1", "22.21")).toBe(true);
+		expect(matchesNodeVersion("22.21.1", "22.21.1")).toBe(true);
+		expect(matchesNodeVersion("24.5.0", "22")).toBe(false);
+		expect(parseNodeVersionOutput("v22.14.0\n")).toBe("22.14.0");
+
+		expect(readPinnedNodeVersion(checkout("v22"))).toEqual({
+			version: "22",
+			source: ".nvmrc",
+		});
+	});
+
+	it("falls through a non-numeric .nvmrc to a numeric .node-version", () => {
+		const root = checkout("lts/*");
+		writeFileSync(join(root, ".node-version"), "22.21\n");
+		expect(readPinnedNodeVersion(root)).toEqual({
+			version: "22.21",
+			source: ".node-version",
+		});
+	});
+});
 
 describe("parseNodeRequest", () => {
 	it("reads versions, LTS aliases and the newest", () => {
@@ -75,7 +107,11 @@ describe("resolveProjectNode", () => {
 		install(join(home, ".local/share/mise/installs/node/22/bin"));
 		install(join(home, ".asdf/installs/nodejs/20.18.0/bin"));
 
-		const resolved = resolveProjectNode(checkout("v22"), { HOME: home });
+		const resolved = resolveProjectNode(
+			checkout("v22"),
+			{ HOME: home },
+			"linux",
+		);
 
 		expect(resolved.install).toEqual({
 			version: "22.30.1",
@@ -116,7 +152,8 @@ describe("resolveProjectNode", () => {
 		});
 
 		expect(
-			resolveProjectNode(checkout("22"), { HOME: home }).install?.version,
+			resolveProjectNode(checkout("22"), { HOME: home }, "linux").install
+				?.version,
 		).toBe("22.20.0");
 	});
 
@@ -126,7 +163,11 @@ describe("resolveProjectNode", () => {
 			join(home, ".local/share/fnm/node-versions/v24.1.0/installation/bin"),
 		);
 
-		const resolved = resolveProjectNode(checkout("v22"), { HOME: home });
+		const resolved = resolveProjectNode(
+			checkout("v22"),
+			{ HOME: home },
+			"linux",
+		);
 
 		expect(resolved.install).toBeUndefined();
 		expect(resolved.problem).toContain(
@@ -138,11 +179,26 @@ describe("resolveProjectNode", () => {
 	it("says what is missing without a pin, or with one it cannot read", () => {
 		const home = tempDir("home");
 		expect(
-			resolveProjectNode(tempDir("bare"), { HOME: home }).problem,
+			resolveProjectNode(tempDir("bare"), { HOME: home }, "linux").problem,
 		).toContain("no .nvmrc or .node-version");
 		expect(
-			resolveProjectNode(checkout(">=22"), { HOME: home }).problem,
+			resolveProjectNode(checkout(">=22"), { HOME: home }, "linux").problem,
 		).toContain('asks for ">=22"');
+	});
+
+	it("looks only where the managers' variables say without a HOME", () => {
+		const cwd = process.cwd();
+		const root = tempDir("cwd");
+		install(join(root, ".nvm/versions/node/v22.1.0/bin"));
+		process.chdir(root);
+		try {
+			expect(listNodeInstalls({}, "linux")).toEqual({
+				installs: [],
+				managers: [],
+			});
+		} finally {
+			process.chdir(cwd);
+		}
 	});
 
 	it("lists installs with one readdir per manager", () => {

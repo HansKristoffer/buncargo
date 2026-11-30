@@ -25,13 +25,14 @@ import {
 	readDotenvFile,
 	type StrayLoopbackUrl,
 } from "../core/loopback-env";
-import { describeNodeInstall, resolveProjectNode } from "../core/node-installs";
 import {
-	detectPackageManager,
+	describeNodeInstall,
 	matchesNodeVersion,
 	parseNodeVersionOutput,
 	readPinnedNodeVersion,
-} from "../core/package-manager";
+	resolveProjectNode,
+} from "../core/node-installs";
+import { detectPackageManager } from "../core/package-manager";
 import { allocatedExtraPorts } from "../core/port-allocation";
 import { canBindPort } from "../core/process";
 import { isInteractive } from "../core/prompt";
@@ -172,14 +173,14 @@ function detectNodeVersion(): string | undefined {
  * Not on `dev`'s fast path: the start says the same itself.
  */
 function projectNodeCheck(projectNode: ProjectNode): SetupCheck {
-	const { install, pin, problem } = projectNode;
-	if (install) {
+	if (projectNode.install) {
 		return {
-			name: `Runs on ${describeNodeInstall(install, pin)}`,
+			name: `Runs on ${describeNodeInstall(projectNode)}`,
 			fast: false,
 			check: () => true,
 		};
 	}
+	const { pin, problem } = projectNode;
 	const asked = pin ? `Node ${pin.spec} (${pin.source})` : "The project's Node";
 	return {
 		name: `${asked} is installed`,
@@ -194,9 +195,9 @@ function projectNodeCheck(projectNode: ProjectNode): SetupCheck {
  * setting, when an install that matches is there already.
  */
 function projectNodeHint(root: string): string {
-	const resolved = resolveProjectNode(root, process.env);
+	const resolved = resolveProjectNode(root, process.env, process.platform);
 	if (!resolved.install) return "";
-	const chosen = describeNodeInstall(resolved.install, resolved.pin);
+	const chosen = describeNodeInstall(resolved);
 	return `; ${chosen} is installed: set \`node: "project"\` in dev.config.ts to run the checkout on it`;
 }
 

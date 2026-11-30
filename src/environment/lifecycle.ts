@@ -555,7 +555,7 @@ export function createLifecycleApi(
 		// `node: "project"`: which Node every process gets, or why it is PATH's.
 		const projectNode = mode === "all" ? ctx.projectNode : undefined;
 		if (projectNode?.install && verbose) {
-			const chosen = describeNodeInstall(projectNode.install, projectNode.pin);
+			const chosen = describeNodeInstall(projectNode);
 			ctx.output.log(formatDone(`Running on ${chosen}`));
 		}
 		if (projectNode?.problem) ctx.output.log(formatWarn(projectNode.problem));

@@ -7,12 +7,80 @@
  * chosen `bin` first on a child's `PATH`.
  */
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { typedSwitch } from "hanzio";
-import type { NodeInstall, NodeManager, ProjectNode } from "../types";
-import { readNodePin } from "./package-manager";
+import type { NodeInstall, NodeManager, NodePin, ProjectNode } from "../types";
 import { compareVersions } from "./version";
+
+const NODE_PIN_FILES = [".nvmrc", ".node-version"] as const;
+const NUMERIC_NODE_PIN = /^v?(\d+(?:\.\d+){0,2})$/;
+
+/** Parse a pinned numeric Node version from `.nvmrc` / `.node-version` contents. */
+export function parsePinnedNodeVersion(content: string): string | undefined {
+	for (const rawLine of content.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line || line.startsWith("#")) continue;
+		const match = NUMERIC_NODE_PIN.exec(line);
+		return match?.[1];
+	}
+	return undefined;
+}
+
+/**
+ * The first meaningful line of `<dir>/.nvmrc`, else `<dir>/.node-version`, as
+ * written (`v22`, `22.21`, `lts/*`), with the file it came from.
+ */
+function readNodePin(dir: string): NodePin | undefined {
+	for (const file of NODE_PIN_FILES) {
+		const spec = readPinLine(join(dir, file));
+		if (spec) return { spec, source: file };
+	}
+	return undefined;
+}
+
+/** The first line of `path` that is neither blank nor a comment. */
+function readPinLine(path: string): string | undefined {
+	if (!existsSync(path)) return undefined;
+	try {
+		return readFileSync(path, "utf8")
+			.split(/\r?\n/)
+			.map((line) => line.trim())
+			.find((line) => line && !line.startsWith("#"));
+	} catch {
+		// Unreadable: as if it were not there.
+		return undefined;
+	}
+}
+
+/**
+ * Read a numeric Node version pin from `<dir>/.nvmrc`, else
+ * `<dir>/.node-version`: a file with no numeric pin (`lts/*`) gives way to
+ * the next.
+ */
+export function readPinnedNodeVersion(
+	dir: string,
+): { version: string; source: string } | undefined {
+	for (const file of NODE_PIN_FILES) {
+		const spec = readPinLine(join(dir, file));
+		const version = spec && parsePinnedNodeVersion(spec);
+		if (version) return { version, source: file };
+	}
+	return undefined;
+}
+
+/** Extract `major.minor.patch` from `node --version` output (`v22.14.0`). */
+export function parseNodeVersionOutput(output: string): string | undefined {
+	const match = /v?(\d+\.\d+\.\d+)/.exec(output.trim());
+	return match?.[1];
+}
+
+/** Whether `actual` (`22.14.0`) satisfies a numeric pin (`22`, `22.14`, `22.14.0`). */
+export function matchesNodeVersion(actual: string, pinned: string): boolean {
+	const actualParts = actual.replace(/^v/, "").split(".");
+	const pinnedParts = pinned.replace(/^v/, "").split(".");
+	return pinnedParts.every((part, index) => actualParts[index] === part);
+}
 
 /** What a pin file asks for, in a form an install can be matched against. */
 export type NodeRequest =
@@ -46,7 +114,7 @@ const LTS_CODENAMES: Readonly<Record<string, number>> = {
  */
 export function parseNodeRequest(spec: string): NodeRequest | undefined {
 	const text = spec.trim().toLowerCase();
-	const numeric = /^v?(\d+(?:\.\d+){0,2})$/.exec(text);
+	const numeric = NUMERIC_NODE_PIN.exec(text);
 	if (numeric?.[1]) {
 		return { kind: "version", parts: numeric[1].split(".").map(Number) };
 	}
@@ -72,7 +140,8 @@ export function satisfiesNodeRequest(
 	return typedSwitch(request, "kind", {
 		version: ({ parts: wanted }) =>
 			wanted.every((part, index) => parts[index] === part),
-		// Even majors become LTS; which is newest is decided by what is installed.
+		// Even majors become LTS (in the October after their release, which an
+		// install's directory cannot tell); the newest installed one is taken.
 		lts: ({ major: wanted }) =>
 			wanted === undefined ? major % 2 === 0 : major === wanted,
 		latest: () => true,
@@ -88,39 +157,35 @@ function managerRoots(
 	dir: string;
 	binOf: (entry: string) => string;
 }> {
-	const home = env.HOME ?? "";
-	const dataHome = env.XDG_DATA_HOME || join(home, ".local", "share");
-	const fnmDirs = env.FNM_DIR
+	// Without a HOME, only the managers' own variables say where to look:
+	// a default joined onto "" would read the working directory.
+	const home = env.HOME || undefined;
+	const under = (...parts: string[]) =>
+		home === undefined ? undefined : join(home, ...parts);
+	const dataHome = env.XDG_DATA_HOME || under(".local", "share");
+	const fnmRoots = env.FNM_DIR
 		? [env.FNM_DIR]
 		: [
-				join(dataHome, "fnm"),
-				...(platform === "darwin"
-					? [join(home, "Library", "Application Support", "fnm")]
-					: []),
-				join(home, ".fnm"),
+				dataHome && join(dataHome, "fnm"),
+				platform === "darwin"
+					? under("Library", "Application Support", "fnm")
+					: undefined,
+				under(".fnm"),
 			];
-	const plainBin = (dir: string) => (entry: string) => join(dir, entry, "bin");
+	const nvmRoot = env.NVM_DIR || under(".nvm");
+	const voltaRoot = env.VOLTA_HOME || under(".volta");
+	const miseRoot = env.MISE_DATA_DIR || (dataHome && join(dataHome, "mise"));
+	const asdfRoot = env.ASDF_DATA_DIR || under(".asdf");
 
-	const nvmDir = join(env.NVM_DIR || join(home, ".nvm"), "versions", "node");
-	const voltaDir = join(
-		env.VOLTA_HOME || join(home, ".volta"),
-		"tools",
-		"image",
-		"node",
-	);
-	const miseDir = join(
-		env.MISE_DATA_DIR || join(dataHome, "mise"),
-		"installs",
-		"node",
-	);
-	const asdfDir = join(
-		env.ASDF_DATA_DIR || join(home, ".asdf"),
-		"installs",
-		"nodejs",
-	);
-	return [
-		{ manager: "nvm", dir: nvmDir, binOf: plainBin(nvmDir) },
-		...fnmDirs.map((root) => {
+	const plain = (manager: NodeManager, dir: string) => ({
+		manager,
+		dir,
+		binOf: (entry: string) => join(dir, entry, "bin"),
+	});
+	const roots = [
+		nvmRoot && plain("nvm", join(nvmRoot, "versions", "node")),
+		...fnmRoots.map((root) => {
+			if (!root) return undefined;
 			const dir = join(root, "node-versions");
 			return {
 				manager: "fnm" as const,
@@ -128,10 +193,11 @@ function managerRoots(
 				binOf: (entry: string) => join(dir, entry, "installation", "bin"),
 			};
 		}),
-		{ manager: "volta", dir: voltaDir, binOf: plainBin(voltaDir) },
-		{ manager: "mise", dir: miseDir, binOf: plainBin(miseDir) },
-		{ manager: "asdf", dir: asdfDir, binOf: plainBin(asdfDir) },
+		voltaRoot && plain("volta", join(voltaRoot, "tools", "image", "node")),
+		miseRoot && plain("mise", join(miseRoot, "installs", "node")),
+		asdfRoot && plain("asdf", join(asdfRoot, "installs", "nodejs")),
 	];
+	return roots.filter((root) => root !== undefined && root !== "");
 }
 
 const FULL_VERSION = /^v?(\d+\.\d+\.\d+)$/;
@@ -143,7 +209,7 @@ const FULL_VERSION = /^v?(\d+\.\d+\.\d+)$/;
  */
 export function listNodeInstalls(
 	env: NodeLookupEnv,
-	platform: NodeJS.Platform = process.platform,
+	platform: NodeJS.Platform,
 ): { installs: NodeInstall[]; managers: NodeManager[] } {
 	const installs: NodeInstall[] = [];
 	const managers: NodeManager[] = [];
@@ -185,20 +251,21 @@ export function nodeInstallCommand(
 	request: NodeRequest,
 ): string {
 	const ltsMajor = request.kind === "lts" ? request.major : undefined;
+	const ltsWanted = ltsMajor === undefined ? undefined : String(ltsMajor);
 	const wanted =
-		request.kind === "version"
-			? request.parts.join(".")
-			: ltsMajor === undefined
-				? undefined
-				: String(ltsMajor);
-	// What `wanted` is when the pin names no version: the newest LTS or release.
-	const alias = request.kind === "lts" ? "lts" : "latest";
+		request.kind === "version" ? request.parts.join(".") : ltsWanted;
+	// What a manager calls the newest LTS or release, when the pin names no version.
+	const lts = request.kind === "lts";
+	const nvmAlias = lts ? "--lts" : "node";
+	const fnmAlias = lts ? "--lts" : "--latest";
+	const alias = lts ? "lts" : "latest";
+	const asdfVersion = wanted ? `latest:${wanted}` : alias;
 	return typedSwitch(manager, {
-		nvm: () => `nvm install ${wanted ?? (alias === "lts" ? "--lts" : "node")}`,
-		fnm: () => `fnm install ${wanted ?? `--${alias}`}`,
+		nvm: () => `nvm install ${wanted ?? nvmAlias}`,
+		fnm: () => `fnm install ${wanted ?? fnmAlias}`,
 		volta: () => `volta install node@${wanted ?? alias}`,
 		mise: () => `mise install node@${wanted ?? alias}`,
-		asdf: () => `asdf install nodejs latest${wanted ? `:${wanted}` : ""}`,
+		asdf: () => `asdf install nodejs ${asdfVersion}`,
 	});
 }
 
@@ -210,7 +277,7 @@ export function nodeInstallCommand(
 export function resolveProjectNode(
 	root: string,
 	env: NodeLookupEnv,
-	platform: NodeJS.Platform = process.platform,
+	platform: NodeJS.Platform,
 ): ProjectNode {
 	const pin = readNodePin(root);
 	if (!pin) {
@@ -246,10 +313,10 @@ export function resolveProjectNode(
 }
 
 /** How a chosen install reads in output: `Node 22.23.5 (nvm, .nvmrc 22)`. */
-export function describeNodeInstall(
-	install: NodeInstall,
-	pin: { spec: string; source: string } | undefined,
-): string {
-	const asked = pin ? `, ${pin.source} ${pin.spec}` : "";
-	return `Node ${install.version} (${install.manager}${asked})`;
+export function describeNodeInstall(chosen: {
+	pin: NodePin;
+	install: NodeInstall;
+}): string {
+	const { pin, install } = chosen;
+	return `Node ${install.version} (${install.manager}, ${pin.source} ${pin.spec})`;
 }

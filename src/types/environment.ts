@@ -409,12 +409,25 @@ export interface NodeInstall {
 	readonly manager: NodeManager;
 }
 
-/** The `node: "project"` setting, resolved for one checkout. */
-export interface ProjectNode {
-	/** The pin as written, and the file it came from; absent without one. */
-	readonly pin?: { readonly spec: string; readonly source: string };
-	/** The install that satisfies it; absent when none does. */
-	readonly install?: NodeInstall;
-	/** Why there is no install, with the command that adds one. */
-	readonly problem?: string;
+/** A checkout's Node pin as written (`v22`, `lts/*`), and the file it came from. */
+export interface NodePin {
+	readonly spec: string;
+	readonly source: string;
 }
+
+/**
+ * The `node: "project"` setting, resolved for one checkout: the install that
+ * satisfies its pin, or why there is none (no pin, one buncargo cannot read,
+ * nothing installed), with the command that adds one.
+ */
+export type ProjectNode =
+	| {
+			readonly pin: NodePin;
+			readonly install: NodeInstall;
+			readonly problem?: undefined;
+	  }
+	| {
+			readonly pin?: NodePin;
+			readonly install?: undefined;
+			readonly problem: string;
+	  };

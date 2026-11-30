@@ -5,12 +5,8 @@ import { join } from "node:path";
 import {
 	detectPackageManager,
 	findLockfile,
-	matchesNodeVersion,
-	parseNodeVersionOutput,
 	parsePackageManagerField,
-	parsePinnedNodeVersion,
 	parsePnpmWorkspacePackages,
-	readPinnedNodeVersion,
 	readPnpmWorkspacePackages,
 	requiredConfigVariables,
 	unsetConfigVariables,
@@ -114,27 +110,6 @@ onlyBuiltDependencies:
 			"packages:\n  - apps/*\n  - libs/*\n",
 		);
 		expect(readPnpmWorkspacePackages(dir)).toEqual(["apps/*", "libs/*"]);
-	});
-});
-
-describe("Node version pinning", () => {
-	it("parses .nvmrc and .node-version and compares semver prefixes", () => {
-		expect(parsePinnedNodeVersion("v22.21.0\n")).toBe("22.21.0");
-		expect(parsePinnedNodeVersion("# comment\n24\n")).toBe("24");
-		expect(parsePinnedNodeVersion("lts/*\n")).toBeUndefined();
-
-		expect(matchesNodeVersion("22.21.1", "22")).toBe(true);
-		expect(matchesNodeVersion("22.21.1", "22.21")).toBe(true);
-		expect(matchesNodeVersion("22.21.1", "22.21.1")).toBe(true);
-		expect(matchesNodeVersion("24.5.0", "22")).toBe(false);
-		expect(parseNodeVersionOutput("v22.14.0\n")).toBe("22.14.0");
-
-		const dir = tempDir("nvmrc");
-		writeFileSync(join(dir, ".nvmrc"), "v22\n");
-		expect(readPinnedNodeVersion(dir)).toEqual({
-			version: "22",
-			source: ".nvmrc",
-		});
 	});
 });
 

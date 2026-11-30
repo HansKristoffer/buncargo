@@ -131,8 +131,9 @@ export function createBlockedEgressReporter(
 	const sayRepeats = (event: BlockedEgressEvent, repeats: number) => {
 		const action = event.mode === "block" ? "Blocked" : "Allowed (warn)";
 		const seconds = Math.round(windowMs / 1000);
+		const target = `${event.host}:${event.port}`;
 		say(
-			`${action} outbound ${event.method} to ${event.host}:${event.port} again (×${repeats} in ${seconds}s)`,
+			`${action} outbound ${event.method} to ${target} again (×${repeats} within ${seconds}s; add "${event.host}" to egressGuard.allow to permit)`,
 		);
 	};
 

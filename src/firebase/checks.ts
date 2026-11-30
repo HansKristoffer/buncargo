@@ -302,13 +302,14 @@ function readPackageVersion(
 export function functionsNodeFix(
 	major: number,
 	projectNodeOn: boolean,
-	env: NodeLookupEnv = process.env,
+	env: NodeLookupEnv,
+	platform: NodeJS.Platform,
 ): string {
 	if (projectNodeOn) {
 		return `Pin Node ${major} in .nvmrc, which \`node: "project"\` runs the checkout on`;
 	}
 	const request = { kind: "version", parts: [major] } as const;
-	const { installs, managers } = listNodeInstalls(env);
+	const { installs, managers } = listNodeInstalls(env, platform);
 	const install = pickNodeInstall(installs, request, (binDir) =>
 		existsSync(join(binDir, "node")),
 	);
@@ -559,7 +560,7 @@ export function firebaseChecks(state: {
 			}
 			return {
 				ok: false,
-				detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${runsOn.major}, from ${runsOn.from}. ${functionsNodeFix(requested.major, chosen !== undefined)}`,
+				detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${runsOn.major}, from ${runsOn.from}. ${functionsNodeFix(requested.major, chosen !== undefined, process.env, process.platform)}`,
 			};
 		}),
 	});

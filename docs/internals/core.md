@@ -23,7 +23,9 @@ Cross-cutting utilities in `src/core/` that most features touch.
   the newest match whose `bin/node` exists, and `resolveProjectNode` returns it or the problem,
   with the install command of the first manager found. No candidate's `node --version` is run:
   the directory name is the version, and the lookup is on every start. Pins are read through
-  `package-manager.ts`'s `readNodePin`.
+  the same module's `readNodePin`; `readPinnedNodeVersion` (doctor's pin check without the
+  setting) falls through a non-numeric `.nvmrc` to a numeric `.node-version`. `ProjectNode` is an
+  install or a problem, never both.
 - `state-paths.ts` owns both state directories: `~/.buncargo` (machine-wide: routes, runs,
   certificates, downloaded tools) and `<root>/.buncargo` (per-checkout: tunnel
   registry, `env.json` overrides, `links.json` cross-repo pins, typecheck artifacts), plus the `sudo`-aware home resolution and chown that make the

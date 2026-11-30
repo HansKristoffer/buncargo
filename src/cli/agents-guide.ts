@@ -536,7 +536,7 @@ const TOPICS: readonly Topic[] = [
   destructive actions.
 - Processes running on the wrong Node (\`doctor\` warns against \`.nvmrc\`, or the
   Functions emulator's "requested node version" warning): \`node: "project"\`
-  runs every process of the checkout on a matching install from nvm, fnm,
+  runs the apps, tasks, \`exec\` and the seed on a matching install from nvm, fnm,
   Volta, mise or asdf; ask the user before adding it. \`doctor\` names the Node
   it chose, or the install command when none matches.`,
 	},

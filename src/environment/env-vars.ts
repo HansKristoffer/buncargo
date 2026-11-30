@@ -6,7 +6,7 @@ import {
 	type SharedEnvExtras,
 	sharedEnv,
 } from "../core/checkout-view";
-import { pathWithNodeFirst } from "../core/child-env";
+import { childProcessEnv, pathWithNodeFirst } from "../core/child-env";
 import {
 	allowedHostsOf,
 	buildNoProxyList,
@@ -153,9 +153,13 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		const vars = stringifyEnvValues(
 			sharedEnv(ctx, extras(production, liveLinks)),
 		);
-		// `node: "project"`: every process the run starts finds that Node first.
+		// `node: "project"`: every process the run starts finds that Node first,
+		// ahead of any `PATH` the config's own env set.
 		const nodeBin = ctx.projectNode?.install?.binDir;
-		if (nodeBin) vars.PATH = pathWithNodeFirst(process.env.PATH, nodeBin);
+		if (nodeBin) {
+			const base = vars.PATH ?? childProcessEnv().PATH;
+			vars.PATH = pathWithNodeFirst(base, nodeBin);
+		}
 		return vars;
 	}
 

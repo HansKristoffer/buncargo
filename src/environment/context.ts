@@ -453,7 +453,7 @@ export function createDevEnvContext(
 	return {
 		get projectNode() {
 			if (config.node !== "project") return undefined;
-			projectNode ??= resolveProjectNode(root, process.env);
+			projectNode ??= resolveProjectNode(root, process.env, process.platform);
 			return projectNode;
 		},
 		ownedServerPids: {},

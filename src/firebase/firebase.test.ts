@@ -1080,13 +1080,13 @@ describe("Cloud Functions run on the Node they ask for", () => {
 		const nvm = join(home, ".nvm", "versions", "node");
 		mkdirSync(join(nvm, "v24.17.0", "bin"), { recursive: true });
 		writeFileSync(join(nvm, "v24.17.0", "bin", "node"), "");
-		expect(functionsNodeFix(22, false, { HOME: home })).toBe(
+		expect(functionsNodeFix(22, false, { HOME: home }, "linux")).toBe(
 			'Install it (`nvm install 22`), pin 22 in .nvmrc and set `node: "project"` in dev.config.ts',
 		);
 
 		mkdirSync(join(nvm, "v22.23.5", "bin"), { recursive: true });
 		writeFileSync(join(nvm, "v22.23.5", "bin", "node"), "");
-		expect(functionsNodeFix(22, false, { HOME: home })).toBe(
+		expect(functionsNodeFix(22, false, { HOME: home }, "linux")).toBe(
 			'Node 22.23.5 is installed under nvm: set `node: "project"` in dev.config.ts with 22 in .nvmrc',
 		);
 	});

@@ -400,7 +400,7 @@ export interface DevConfig<
 	 *
 	 * `"project"`: the Node the checkout asks for in `.nvmrc` (else
 	 * `.node-version`: `22`, `v22`, `22.21`, `22.21.0`, `lts/*`,
-	 * `lts/<codename>`, `node`). Buncargo picks the newest matching install
+	 * `lts/<codename>`, `node`). buncargo picks the newest matching install
 	 * under nvm, fnm, Volta, mise or asdf and puts its `bin` first on `PATH`
 	 * for the apps (the Firebase CLI and its function workers too), tasks,
 	 * `exec`, migrations and the seed. With no match it warns, names the

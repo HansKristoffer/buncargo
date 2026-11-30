@@ -311,7 +311,11 @@ describe("unreportedApps", () => {
  */
 function detachInProcess(
 	script: (root: string) => string,
-	options: { json?: boolean; timing?: "text" | "json" } = {},
+	options: {
+		json?: boolean;
+		timing?: "text" | "json";
+		timeoutMs?: number;
+	} = {},
 ) {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-detach-")));
 	try {
@@ -325,7 +329,7 @@ process.exitCode = await runDetached({
 	keep: false,
 	json: ${options.json === true},
 	argv: ["bun", ${JSON.stringify(join(root, "run.ts"))}],
-	timeoutMs: 10_000,
+	timeoutMs: ${options.timeoutMs ?? 10_000},
 	timing: ${JSON.stringify(options.timing)},
 });
 `,
@@ -424,22 +428,28 @@ describe("dev --detach --timing", () => {
 		phases: [{ name: "seed", durationMs: 3008 }],
 		counters: { subprocesses: 2 },
 	};
-	// Up first, its breakdown a moment later, as a run with a seed after its apps.
-	const run = (
-		root: string,
-	) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
+	// Up first, its breakdown a moment later (or never), as a run with a seed
+	// after its apps. Without apps, it settles once its services are ready.
+	const stand =
+		(options: { apps: boolean; reports: boolean }) => (root: string) => {
+			const apps = options.apps
+				? '[{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }]'
+				: "[]";
+			return `import { recordDetachedReport } from ${JSON.stringify(detach)};
 import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
 const root = ${JSON.stringify(root)};
-recordDetachedReport(root, (report) => ({ ...report, expectApps: true }));
+recordDetachedReport(root, (report) => ({ ...report, expectApps: ${options.apps} }));
 await publishRun({
 	...buildRunEntry({ sessionId: "timing", projectPrefix: "stub", projectName: "stub-timing", root, isWorktree: false }),
-	apps: [{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }],
+	apps: ${apps},
 });
-setTimeout(() => {
+if (${options.reports}) setTimeout(() => {
 	recordDetachedReport(root, (report) => ({ ...report, startup: ${JSON.stringify(startup)} }));
 }, 300);
 setTimeout(() => {}, 30_000);
 `;
+		};
+	const run = stand({ apps: true, reports: true });
 	const pidOf = (stdout: string) =>
 		Number(/pid (\d+)/.exec(stdout)?.[1] ?? Number.NaN);
 
@@ -454,6 +464,27 @@ setTimeout(() => {}, 30_000);
 		);
 		expect(stdout).toMatch(/seed\s+3008ms/);
 		expect(stdout).toMatch(/total\s+3342ms/);
+	});
+
+	it("waits for it from a run with no apps too", () => {
+		const { code, stdout } = detachInProcess(
+			stand({ apps: false, reports: true }),
+			{ timing: "text" },
+		);
+		process.kill(pidOf(stdout), "SIGTERM");
+		expect(code).toBe(0);
+		expect(stdout).toMatch(/total\s+3342ms/);
+	});
+
+	it("still exits 0 when the breakdown is not there by the deadline", () => {
+		const { code, stdout } = detachInProcess(
+			stand({ apps: true, reports: false }),
+			{ timing: "text", timeoutMs: 1_000 },
+		);
+		process.kill(pidOf(stdout), "SIGTERM");
+		expect(code).toBe(0);
+		expect(stdout).toContain("Running in the background");
+		expect(stdout).not.toContain("Startup");
 	});
 
 	it("prints the buncargo.startup line for --timing-json, and carries it in --json", () => {
