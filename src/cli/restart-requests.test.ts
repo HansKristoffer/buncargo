@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	awaitRestartReply,
+	awaitRestartTaken,
 	awaitSendReply,
 	type RestartReply,
 	requestRestart,
@@ -229,4 +230,25 @@ it("answers each send with whether the app took the keys", async () => {
 	const unanswered = requestSend(root, "s1", "expo", "i");
 	expect(await awaitSendReply(root, "s1", unanswered, 100)).toBeUndefined();
 	rmSync(root, { recursive: true, force: true });
+});
+
+// It polled every 4–50 ms; it now wakes when the run renames the file away.
+it("says a restart request was taken once the run takes it, and not before", async () => {
+	const root = mkdtempSync(join(tmpdir(), "buncargo-restart-taken-"));
+	try {
+		requestRestart(root, "s1", "api");
+		expect(await awaitRestartTaken(root, "s1", 50)).toBe(false);
+
+		let ready = false;
+		const stop = watchRestartRequests(root, "s1", began, () => ready);
+		try {
+			const taken = awaitRestartTaken(root, "s1", 5_000);
+			ready = true;
+			expect(await taken).toBe(true);
+		} finally {
+			stop();
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

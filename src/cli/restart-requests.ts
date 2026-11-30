@@ -10,9 +10,12 @@ import {
 	watch,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
-import { promiseTimeout } from "hanzio";
+import { basename, dirname, join } from "node:path";
 import type { StartReply } from "../core/process/run-output";
+import {
+	type RegistryWaker,
+	watchRegistryFiles,
+} from "../core/run-registry-watch";
 import { getProjectStateDir } from "../core/state-paths";
 
 /**
@@ -32,14 +35,25 @@ import { getProjectStateDir } from "../core/state-paths";
 const FALLBACK_POLL_MS = 2000;
 /** Retry cadence only while a request file arrived before `ready()` became true. */
 const UNREADY_RETRY_MS = 50;
-/** Starting backoff for client waits (`awaitRestartTaken`, `awaitReply`). */
-const CLIENT_POLL_BASE_MS = 4;
-const CLIENT_POLL_MAX_MS = 50;
+/**
+ * How often a command waiting on the run (`awaitRestartTaken`, the replies)
+ * reads anyway: it wakes when the request is taken or the reply lands, and
+ * this is for a change the watcher missed.
+ */
+const CLIENT_FALLBACK_MS = 250;
 
 type RequestKind = "restart" | "send";
 
 function requestFile(root: string, sessionId: string, kind: RequestKind) {
 	return join(getProjectStateDir(root), kind, sessionId);
+}
+
+/** Wake when one of `paths` is created, replaced or removed, or on the fallback. */
+function watchPaths(paths: readonly string[]): RegistryWaker {
+	return watchRegistryFiles(
+		paths.map((path) => ({ dir: dirname(path), name: basename(path) })),
+		{ fallbackMs: CLIENT_FALLBACK_MS },
+	);
 }
 
 function appendRequest(
@@ -164,14 +178,17 @@ export async function awaitRestartTaken(
 ): Promise<boolean> {
 	const file = requestFile(root, sessionId, "restart");
 	const deadline = Date.now() + timeoutMs;
-	let delayMs = CLIENT_POLL_BASE_MS;
-	while (existsSync(file)) {
-		const remaining = deadline - Date.now();
-		if (remaining <= 0) return false;
-		await promiseTimeout(Math.min(delayMs, remaining));
-		delayMs = Math.min(CLIENT_POLL_MAX_MS, delayMs * 2);
+	// Watching before the first look: the run renames the file away.
+	const waker = watchPaths([file]);
+	try {
+		while (existsSync(file)) {
+			if (Date.now() >= deadline) return false;
+			await waker.next(deadline);
+		}
+		return true;
+	} finally {
+		waker.close();
 	}
-	return true;
 }
 
 /**
@@ -312,32 +329,40 @@ export async function awaitRestartReply(
 
 	let deadline = Date.now() + options.answerMs;
 	let queued = false;
-	let delayMs = CLIENT_POLL_BASE_MS;
-	for (;;) {
-		const reply = read();
-		if (reply) return { reply, queued, ended: "answered" };
+	// Answered between the read and the check, or not at all.
+	const last = (ended: RestartAnswer["ended"]): RestartAnswer => {
+		const late = read();
+		return late
+			? { reply: late, queued, ended: "answered" }
+			: { reply: undefined, queued, ended };
+	};
 
-		if (!queued && existsSync(marker)) {
-			queued = true;
-			await options.onQueued();
-		}
-		// Answered between the read and the check, or not at all.
-		const last = (ended: RestartAnswer["ended"]): RestartAnswer => {
-			const late = read();
-			return late
-				? { reply: late, queued, ended: "answered" }
-				: { reply: undefined, queued, ended };
-		};
-		if (queued && Date.now() >= options.queuedUntil) return last("timed-out");
-		if (queued && Date.now() >= deadline) {
-			if (!(await options.runAlive())) return last("run-ended");
-			deadline = Date.now() + QUEUED_LIVENESS_MS;
-		}
+	const waker = watchPaths([path, marker]);
+	try {
+		for (;;) {
+			const reply = read();
+			if (reply) return { reply, queued, ended: "answered" };
 
-		const remaining = deadline - Date.now();
-		if (!queued && remaining <= 0) return last("no-answer");
-		await promiseTimeout(Math.max(0, Math.min(delayMs, remaining)));
-		delayMs = Math.min(CLIENT_POLL_MAX_MS, delayMs * 2);
+			if (!queued && existsSync(marker)) {
+				queued = true;
+				await options.onQueued();
+			}
+			if (queued && Date.now() >= options.queuedUntil) {
+				return last("timed-out");
+			}
+			if (queued && Date.now() >= deadline) {
+				if (!(await options.runAlive())) return last("run-ended");
+				deadline = Date.now() + QUEUED_LIVENESS_MS;
+			}
+			if (!queued && Date.now() >= deadline) return last("no-answer");
+
+			const wakeBy = queued
+				? Math.min(deadline, options.queuedUntil)
+				: deadline;
+			await waker.next(wakeBy);
+		}
+	} finally {
+		waker.close();
 	}
 }
 
@@ -473,18 +498,20 @@ async function awaitReply<T>(
 ): Promise<T | undefined> {
 	const path = join(repliesDir(root, sessionId, kind), id);
 	const deadline = Date.now() + timeoutMs;
-	let delayMs = CLIENT_POLL_BASE_MS;
-	for (;;) {
-		try {
-			const reply = JSON.parse(readFileSync(path, "utf8")) as T;
-			rmSync(path, { force: true });
-			return reply;
-		} catch {
-			// Not answered yet.
+	const waker = watchPaths([path]);
+	try {
+		for (;;) {
+			try {
+				const reply = JSON.parse(readFileSync(path, "utf8")) as T;
+				rmSync(path, { force: true });
+				return reply;
+			} catch {
+				// Not answered yet.
+			}
+			if (Date.now() >= deadline) return undefined;
+			await waker.next(deadline);
 		}
-		const remaining = deadline - Date.now();
-		if (remaining <= 0) return undefined;
-		await promiseTimeout(Math.min(delayMs, remaining));
-		delayMs = Math.min(CLIENT_POLL_MAX_MS, delayMs * 2);
+	} finally {
+		waker.close();
 	}
 }
