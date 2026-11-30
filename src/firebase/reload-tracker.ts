@@ -86,6 +86,15 @@ export class FunctionsReloadTracker {
 		pending.count = count;
 	}
 
+	/**
+	 * A load failed: one printed after the build exited read its output, so
+	 * no "reloaded" is reported for it (its failure is a step already).
+	 */
+	failed(): void {
+		const pending = this.pending;
+		if (pending && this.clock.now() >= pending.builtAt) this.cancel();
+	}
+
 	/** A build exited 0: `onReloaded` gets the reload that read its output. */
 	rebuilt(onReloaded: (count: number) => void): void {
 		this.cancel();

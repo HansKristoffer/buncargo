@@ -613,9 +613,19 @@ describe("firebase()", () => {
 			// A dead function worker's socket, which no suite removes.
 			const socket = join(dir, `fire_emu_${"a".repeat(16)}.sock`);
 			writeFileSync(socket, "");
-			Bun.spawnSync(["/bin/sh", "-c", String(prefix)]);
+			// Apps run under `$SHELL`; zsh aborted the line on a glob that
+			// matched nothing, so the CLI never started on a clean first start.
+			const shells = ["/bin/zsh", "/bin/bash", "/bin/sh"].filter((shell) =>
+				existsSync(shell),
+			);
+			const reaches = (shell: string) =>
+				Bun.spawnSync([shell, "-c", `${prefix}; echo reached`])
+					.stdout.toString()
+					.trim();
+			expect(reaches(shells[0] ?? "/bin/sh")).toBe("reached");
 			expect(existsSync(locator)).toBe(false);
 			expect(existsSync(socket)).toBe(false);
+			for (const shell of shells) expect(reaches(shell)).toBe("reached");
 		} finally {
 			rmSync(locator, { force: true });
 		}

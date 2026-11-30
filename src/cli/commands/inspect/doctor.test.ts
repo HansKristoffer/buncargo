@@ -190,6 +190,7 @@ describe("liveAppOnPort", () => {
 			"admin of run s2",
 		);
 		expect(liveAppOnPort([run("s1", 27100, "stopped")], 27100)).toBeUndefined();
+		expect(liveAppOnPort([run("s1", 27100, "failed")], 27100)).toBeUndefined();
 		expect(liveAppOnPort([], 27100)).toBeUndefined();
 	});
 

@@ -141,6 +141,26 @@ describe("wait --step", () => {
 		]);
 	});
 
+	// --since=30s exited 3 on a build that failed before the fix, though the
+	// reload after the fix had come since.
+	it("lets the newest step before the wait decide, and the first one after it", () => {
+		const steps = row([
+			{ text: "functions rebuild failed", at: at(2_000), failed: true },
+			{ text: "functions reloaded: 4", at: at(3_000) },
+		]);
+		const input = {
+			pattern: /functions reloaded/,
+			sinceMs: 0,
+			startedMs: 10_000,
+			seen: new Set<string>(),
+		};
+		expect(stepVerdict(steps, input).kind).toBe("reached");
+		// After the wait began, the first one decides.
+		expect(
+			stepVerdict(steps, { ...input, startedMs: 0, seen: new Set() }).kind,
+		).toBe("failed");
+	});
+
 	it("never reaches a failed step, even one whose text matches", () => {
 		const app = row([
 			{

@@ -118,4 +118,22 @@ describe("FunctionsReloadTracker", () => {
 		tracker.loaded(3);
 		expect(reloaded).toEqual(["second"]);
 	});
+
+	it("reports no reload once a load after the build failed", () => {
+		const { clock, advanceTo } = manualClock();
+		const tracker = new FunctionsReloadTracker(clock);
+		const reloaded: number[] = [];
+		tracker.firstLoadStarted();
+		advanceTo(1000);
+		tracker.loaded(3);
+		advanceTo(5000);
+		tracker.rebuilt((count) => reloaded.push(count));
+		// The stale reload of the half-written bundle, then the new one fails.
+		advanceTo(5500);
+		tracker.loaded(3);
+		advanceTo(6000);
+		tracker.failed();
+		advanceTo(60_000);
+		expect(reloaded).toEqual([]);
+	});
 });

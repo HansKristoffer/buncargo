@@ -452,13 +452,19 @@ function firebaseMilestones(
 		},
 		{
 			pattern: /functions: Failed to load function definition from source/,
-			text: "functions failed to load (see buncargo logs firebase)",
+			text: () => {
+				tracker.failed();
+				return "functions failed to load (see buncargo logs firebase)";
+			},
 			failed: true,
 		},
 		{
 			// 15.x, when a reload after a change throws outside the discovery.
 			pattern: /functions: Failed to reload triggers: ?(.*)$/,
-			text: (match) => `functions failed to reload: ${match[1]?.trim()}`,
+			text: (match) => {
+				tracker.failed();
+				return `functions failed to reload: ${match[1]?.trim()}`;
+			},
 			failed: true,
 		},
 	];
@@ -1114,6 +1120,10 @@ export function firebase(
 				return;
 			}
 			if (dataDir === undefined) return;
+			// A change during the build: its build restarts the suite, once,
+			// with the final bundle. Restarting now would end this watch
+			// (`signal`) and drop that change.
+			if (queued !== undefined) return;
 			restartedAfterRebuild.set(root, reason);
 			try {
 				const restarted = await app.restart(
@@ -1283,7 +1293,10 @@ export function firebase(
 			const startCommand =
 				process.platform === "win32"
 					? command
-					: `rm -f -- ${shellQuote(join(emulatorTmpDir(root), `hub-${projectId}.json`))} ${shellQuote(emulatorTmpDir(root))}/fire_emu_*.sock; exec ${command}`;
+					: // `find` with quoted patterns, never a shell glob: apps run under
+						// `$SHELL`, and zsh aborts the whole line on a glob that matches
+						// nothing (no sockets yet), so the CLI would never start.
+						`find ${shellQuote(emulatorTmpDir(root))} -maxdepth 1 \\( -name ${shellQuote(`hub-${projectId}.json`)} -o -name 'fire_emu_*.sock' \\) -delete 2>/dev/null; exec ${command}`;
 
 			const apps: Record<string, AppConfig> = { ...(config.apps ?? {}) };
 			apps[FIREBASE_APP] ??= {
@@ -1638,9 +1651,20 @@ export function firebase(
 
 			async afterServersStop(ctx) {
 				cleanupFunctionsEnv(ctx?.root);
-				// The next run of the checkout says it again.
-				if (ctx?.root) warnedUnfixable.delete(ctx.root);
-				else warnedUnfixable.clear();
+				// The next run of the checkout starts clean: it warns again, and
+				// no reload of this run is reported in it.
+				const roots = ctx?.root ? [ctx.root] : [...reloadTrackers.keys()];
+				for (const tracker of roots.map((root) => reloadTrackers.get(root))) {
+					tracker?.cancel();
+				}
+				for (const set of [
+					warnedUnfixable,
+					restartedAfterRebuild,
+					linkProblemByRoot,
+				]) {
+					if (ctx?.root) set.delete(ctx.root);
+					else set.clear();
+				}
 			},
 
 			onCapture(event) {

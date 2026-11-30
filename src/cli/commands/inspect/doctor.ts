@@ -305,7 +305,9 @@ export function liveAppOnPort(
 		const app = run.apps.find(
 			(candidate) =>
 				(candidate.port === port || candidate.extraPorts?.includes(port)) &&
-				candidate.status !== "stopped",
+				// One that crashed serves nothing: what holds its ports is left over.
+				candidate.status !== "stopped" &&
+				candidate.status !== "failed",
 		);
 		if (!app) continue;
 		const which = runs.length === 1 ? "the active run" : `run ${run.sessionId}`;

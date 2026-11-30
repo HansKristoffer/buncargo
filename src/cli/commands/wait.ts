@@ -108,17 +108,27 @@ export async function pollAppReadiness(
 /**
  * What `wait --step` makes of the app's row: the steps it recorded at or
  * after `sinceMs` that `seen` does not hold yet (added to it, in order), and
- * whether one matched `pattern` (`reached`), a failed one came first
- * (`failed`), the app went down, or there is nothing yet.
+ * whether one matched `pattern` (`reached`) or failed (`failed`). Of the steps
+ * recorded before the wait began (`startedMs`, earlier with `--since`) the
+ * newest decides, so a failed build from before the fix does not outrank the
+ * reload that followed it; of those since, the first, so a reload a failed
+ * build still set off never reads as reached.
  */
 export function stepVerdict(
 	app: RunAppEntry | undefined,
-	input: { pattern: RegExp; sinceMs: number; seen: Set<string> },
+	input: {
+		pattern: RegExp;
+		sinceMs: number;
+		seen: Set<string>;
+		/** When the wait began. Default: `sinceMs`. */
+		startedMs?: number;
+	},
 ): {
 	kind: "reached" | "failed" | "down" | "pending";
 	fresh: RunAppMilestone[];
 } {
 	const fresh: RunAppMilestone[] = [];
+	let decided: "reached" | "failed" | undefined;
 	for (const milestone of app?.milestones ?? []) {
 		const at = Date.parse(milestone.at);
 		const key = `${milestone.at}\n${milestone.text}`;
@@ -128,9 +138,16 @@ export function stepVerdict(
 		input.seen.add(key);
 		fresh.push(milestone);
 		// A failed step never counts as reached, even when its text matches.
-		if (milestone.failed) return { kind: "failed", fresh };
-		if (input.pattern.test(milestone.text)) return { kind: "reached", fresh };
+		const says = milestone.failed
+			? "failed"
+			: input.pattern.test(milestone.text)
+				? "reached"
+				: undefined;
+		if (!says) continue;
+		if (at < (input.startedMs ?? input.sinceMs)) decided = says;
+		else return { kind: says, fresh };
 	}
+	if (decided) return { kind: decided, fresh };
 	return { kind: isDown(app) ? "down" : "pending", fresh };
 }
 
@@ -169,7 +186,7 @@ async function waitFor(
 	name: string,
 	timeoutSeconds: number,
 	hold: boolean,
-	step: { pattern: RegExp; sinceMs: number } | undefined,
+	step: { pattern: RegExp; sinceMs: number; startedMs?: number } | undefined,
 ): Promise<number> {
 	const root = findMonorepoRoot();
 	const deadline = waitDeadline(timeoutSeconds);
@@ -245,7 +262,7 @@ async function waitFor(
 async function waitForStep(
 	root: string,
 	name: string,
-	step: { pattern: RegExp; sinceMs: number },
+	step: { pattern: RegExp; sinceMs: number; startedMs?: number },
 	options: {
 		deadline: number;
 		timeoutSeconds: number;
@@ -373,7 +390,7 @@ function stepOption(values: {
 	step?: string;
 	since?: string;
 	hold: boolean;
-}): { pattern: RegExp; sinceMs: number } | undefined {
+}): { pattern: RegExp; sinceMs: number; startedMs: number } | undefined {
 	if (values.step === undefined) {
 		if (values.since !== undefined) {
 			throw argumentsError(["--since needs --step"], "wait");
@@ -387,6 +404,7 @@ function stepOption(values: {
 	const now = Date.now();
 	return {
 		pattern: new RegExp(values.step),
+		startedMs: now,
 		sinceMs:
 			values.since === undefined
 				? now
