@@ -471,8 +471,13 @@ const TOPICS: readonly Topic[] = [
   output on stderr so \`--json\` stays clean. The same happens before
   \`dev\`, \`run\`, \`exec\` and the other project commands when
   \`node_modules\` lacks the project's buncargo, and an older \`bunx buncargo\`
-  then hands over to the version the lockfile pins. If that install fails, fix what
-  it printed and run the install command manually.
+  then hands over to the version the lockfile pins. If that install fails,
+  \`node_modules\` may be partly unlinked: fix what it printed and run the
+  install command until it succeeds. When the repo's \`.npmrc\` needs a
+  variable that is not set (a registry token), buncargo does not install and
+  names it: ask the user to export it, or prefix the command with
+  \`BUNCARGO_SKIP_INSTALL=1\` to start on the current, possibly stale,
+  \`node_modules\`.
 - \`bunx buncargo secrets check --json\` before tests or a run that needs
   secrets: exit 0 when every Infisical scope is readable, 2 when the session is
   missing or expired (the user runs the \`infisical login --domain=…\` it

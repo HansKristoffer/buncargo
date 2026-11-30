@@ -13,6 +13,8 @@ import {
 	isInstallingCheckout,
 	REEXEC_ENV,
 	reexecedFrom,
+	SKIP_INSTALL_ENV,
+	skipsCheckoutInstall,
 } from "../core/runtime-flags";
 import { buncargoPackage, findBuncargoPackage } from "../core/version";
 import { CliError } from "./errors";
@@ -299,7 +301,9 @@ export async function guardVersion(fromSource: boolean): Promise<void> {
 		? undefined
 		: decideInstall(process.cwd(), process.argv.slice(2));
 
-	if (install) {
+	if (install && skipsCheckoutInstall()) {
+		skipInstall(install);
+	} else if (install) {
 		(await import("./checkout-install")).installCheckout(install);
 
 		// The install may have replaced the very package this process runs
@@ -319,7 +323,9 @@ export async function guardVersion(fromSource: boolean): Promise<void> {
 	// package manager and hand over as below. `stop` and `status` never install.
 	const missing = decision.kind === "not-installed" ? decision : undefined;
 	const installsMissing =
-		!isInstallingCheckout() && refreshesStaleInstall(process.argv.slice(2));
+		!isInstallingCheckout() &&
+		!skipsCheckoutInstall() &&
+		refreshesStaleInstall(process.argv.slice(2));
 	if (missing?.lockfileDir && installsMissing) {
 		(await import("./checkout-install")).installCheckout(
 			{
@@ -339,6 +345,27 @@ export async function guardVersion(fromSource: boolean): Promise<void> {
 		},
 		reexec: (reexec) => handOver(reexec.entry, reexec.version, own.version),
 	});
+}
+
+/**
+ * `BUNCARGO_SKIP_INSTALL=1`: start on a stale `node_modules` with a warning.
+ * A missing one has nothing to start on.
+ */
+function skipInstall(install: InstallNeed): void {
+	const where = relative(process.cwd(), install.dir) || ".";
+	if (install.missing) {
+		const manager = detectPackageManager(install.dir);
+		throw new CliError(
+			`node_modules is missing in ${where}, so ${SKIP_INSTALL_ENV}=1 has nothing to start on.`,
+			[
+				`Run \`${manager.installCommand}\` in ${install.dir}, then run the command again.`,
+			],
+		);
+	}
+	writeSync(
+		2,
+		`buncargo: ${install.reason} in ${where}; not installing (${SKIP_INSTALL_ENV}=1), so dependencies may be stale\n`,
+	);
 }
 
 /** Become `entry` with the same arguments, pid and stdio. */
