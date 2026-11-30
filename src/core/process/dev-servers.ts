@@ -43,6 +43,7 @@ import {
 import {
 	classifyPortOccupant,
 	createPortOwnerSnapshotAsync,
+	currentPortOwner,
 	formatPortOwner,
 	getPortOwnerAsync,
 	killPortOwner,
@@ -227,6 +228,12 @@ function resolveAppEnv(
 		: (envVarsByApp[name] ?? {});
 }
 
+/**
+ * How long a start reads a port again before refusing it for a holder that is
+ * not this checkout's: the one the wave's snapshot named may be exiting.
+ */
+const HOLDER_RECHECK_MS = 1000;
+
 async function prepareAppPort(
 	name: string,
 	port: number | undefined,
@@ -327,12 +334,40 @@ async function preparePort(
 	});
 	return typedSwitch(action, {
 		reuse: () => "reuse",
-		fail: () => {
-			if (owner) {
+		fail: async (): Promise<"reuse" | "start"> => {
+			if (!owner) return "start";
+			// A container is not one exiting: asking the runtime again every
+			// 100 ms for a second would only delay the refusal.
+			if (owner.kind === "container") {
 				const held = formatPortOwner(port, owner, { runtime: runtime?.name });
 				throw new AppFailure(name, "start", held);
 			}
-			return "start";
+			const current = await currentPortOwner(
+				() => getPortOwnerAsync(port, { runtime, skipContainers }),
+				{ timeoutMs: HOLDER_RECHECK_MS },
+			);
+			const recheck = classifyPortOccupant(current, {
+				root,
+				projectName,
+				runtime: runtime?.name,
+			});
+			if (current && recheck === "fail") {
+				const held = formatPortOwner(port, current, { runtime: runtime?.name });
+				throw new AppFailure(name, "start", held);
+			}
+			// Gone, or since taken by something this run may reuse or stop.
+			const fresh = { owner: () => current, isBusy: () => current !== null };
+			return preparePort(
+				name,
+				port,
+				graceMs,
+				root,
+				projectName,
+				verbose,
+				fresh,
+				runtime,
+				skipContainers,
+			);
 		},
 		kill: async (): Promise<"start"> => {
 			const released = await killPortOwner(port, {
@@ -595,6 +630,7 @@ export async function startDevServers(
 		checked: readinessCheck(config) !== "none",
 		attached: name === attachedName,
 		port: config.port === undefined ? undefined : ports[name],
+		extraPorts: allocatedExtraPorts({ [name]: config }, ports),
 		graceMs: config.stopGraceMs,
 		stopDescendants: config.stopDescendants,
 		startAfter: config.startAfter,

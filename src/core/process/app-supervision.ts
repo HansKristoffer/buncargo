@@ -14,6 +14,7 @@ import {
 } from "./app-lifecycle";
 import { DetachedApp } from "./detached-app";
 import { findDetachedApp } from "./find-detached-app";
+import { waitForPortsReleased } from "./port-owner";
 import type { AppChild } from "./pty-app";
 import {
 	ownedProcessAlive,
@@ -39,6 +40,9 @@ function events(child: OwnedChild): OwnedChildEvents {
 
 const activeSessions = new Map<number, AppSupervision>();
 
+/** How long stopping an app waits for its ports to be free. */
+const PORT_RELEASE_WAIT_MS = 2000;
+
 /** What the supervisor knows of an app before it spawns. */
 export interface SupervisedApp {
 	/** `essential: false`: its going down never ends the run. */
@@ -49,6 +53,8 @@ export interface SupervisedApp {
 	attached: boolean;
 	/** Where a launcher that exits 0 may have left its server. Not for workers. */
 	port?: number;
+	/** Its `extraPorts`: stopping it waits for these to be free too. */
+	extraPorts?: readonly number[];
 	/** Its `stopGraceMs`. */
 	graceMs?: number;
 	/** Its `stopDescendants`: stopping it also stops what it started detached. */
@@ -180,16 +186,28 @@ export class AppSupervision {
 		return this.apps.get(name)?.spec.graceMs ?? this.options.shutdownGraceMs;
 	}
 
-	/** Stop one of `name`'s processes the way that app is stopped. */
-	private terminate(
+	/**
+	 * Stop one of `name`'s processes the way that app is stopped, then wait
+	 * a moment for its ports: a process that is exiting still holds them, and
+	 * a respawn or a `dev` straight after `stop` would find them taken.
+	 */
+	private async terminate(
 		child: OwnedChild,
 		name: string | undefined,
 	): Promise<void> {
 		const spec = name === undefined ? undefined : this.apps.get(name)?.spec;
 		const graceMs = spec?.graceMs ?? this.options.shutdownGraceMs;
-		return terminateOwnedProcess(child, graceMs, {
+		await terminateOwnedProcess(child, graceMs, {
 			descendants: spec?.stopDescendants === true,
 		});
+		const ports = [
+			...(spec?.port === undefined ? [] : [spec.port]),
+			...(spec?.extraPorts ?? []),
+		];
+		// Still held at the deadline: by something else, which the next start
+		// names, or by a process that outlived its group without
+		// `stopDescendants`, which the next start of this checkout stops.
+		await waitForPortsReleased(ports, { timeoutMs: PORT_RELEASE_WAIT_MS });
 	}
 
 	race<T>(operation: Promise<T>): Promise<T> {

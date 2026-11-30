@@ -116,6 +116,43 @@ describe("systemDriftProbe", () => {
 			await rm(root, { recursive: true, force: true });
 		}
 	});
+
+	it("does not take the app's own port, bound after the snapshot was read, for an unidentified holder", async () => {
+		const root = await mkdtemp(join(tmpdir(), "buncargo-drift-"));
+		const [assigned, extra] = freePorts(2);
+		// The Firebase emulators listen on their own ports first and the UI on
+		// the app's port last, after a slow `lsof` already read the listeners.
+		const app = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				`Bun.serve({ port: ${extra}, fetch: () => new Response("ok") }); Bun.serve({ port: ${assigned}, fetch: () => new Response("ok") }); setInterval(() => {}, 60000)`,
+			],
+			{ cwd: root, stdout: "ignore", stderr: "ignore" },
+		);
+		try {
+			const deadline = performance.now() + 10_000;
+			while (!(await isTcpPortOpen(assigned, "127.0.0.1", 200))) {
+				if (performance.now() > deadline) throw new Error("app never listened");
+				await Bun.sleep(20);
+			}
+			const system = systemDriftProbe({ root, projectName: "demo" });
+			const readBeforeTheUi: DriftProbe = {
+				...system,
+				listeners: async () => listeners({ [extra]: [app.pid] }),
+			};
+			const drift = await checkPortDrift(
+				[{ name: "firebase", pid: app.pid, port: assigned }],
+				readBeforeTheUi,
+				new AbortController().signal,
+			);
+			expect(drift).toBeUndefined();
+		} finally {
+			app.kill("SIGKILL");
+			await app.exited;
+			await rm(root, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("startDevServers port drift", () => {

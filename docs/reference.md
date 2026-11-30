@@ -1473,7 +1473,13 @@ and `6` it is ready but the seed rerun after it failed.
 
 An app gets its `stopGraceMs` (5 seconds unless set) to exit after SIGTERM
 before it is killed. Stopping a whole run waits 5 seconds plus the longest
-grace among its apps, because the run stops its apps itself.
+grace among its apps, because the run stops its apps itself. Stopping or
+restarting an app then waits up to 2 seconds more for its port and
+`extraPorts` to be free, so a `dev` or respawn straight after does not find
+them held by a process that is still exiting. A start that finds an app's
+port held by a process outside the checkout reads the port again for up to a
+second before refusing it, so a holder that has exited by then does not stop
+the start.
 
 Every stop and removal buncargo makes (`stop`, `dev --down`, `--all`, the
 watchdog, the menu bar's buttons) is recorded with the command, its pid, what
@@ -2197,7 +2203,7 @@ Closing the terminal sends `SIGHUP`; cleanup is awaited and idempotent.
 | `port 5173 held by container gey-other-platform-1 (project gey-other)` | Foreign compose project owns the port | Stop the other env (`buncargo ls` / `dev --down --all`) or let allocation shift |
 | `port … held by container bliss-main-redis-1 (project bliss-main), a stale stack of this checkout` | This checkout's stack from before its `projectPrefix` changed still runs under the old name | Run the `docker compose -p <old> down` the message names, or `dev --replace-stale`. Both keep the old stack's volumes |
 | `port … held by process …` | Another process owns the port | Stop that process; own-repo orphans are killed automatically |
-| `port … is held by an unidentified process` | A process this user cannot list (often a macOS service) holds it | Run `dev` again: allocation moves to a free block |
+| `port … is held by an unidentified process` | A process this user cannot list (often a macOS service) holds it, checked again just before it is reported | Run `dev` again: allocation moves to a free block |
 | `… listens on :8022, not its assigned :8021` | The app moved to the next port because its own was taken | Run `dev` again; set `strictPort` (Vite, Astro's `vite.server`) so it fails instead of moving |
 | `--reset removes …'s volumes … Refusing without a terminal` | `--reset` / `--down --all` from a script or agent | Pass `--yes` if that is really meant |
 | `prisma migrate reset drops the database … Refusing without a terminal` | `buncargo prisma migrate reset` or `db push --force-reset`/`--accept-data-loss` from a script or agent | Pass `--yes` if that is really meant |
