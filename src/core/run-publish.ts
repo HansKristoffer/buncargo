@@ -328,6 +328,8 @@ export interface PublishRunInput {
 	tasks?: Readonly<Record<string, { readonly description?: string }>>;
 	/** Whether apps run in production build mode. */
 	production?: boolean;
+	/** See {@link RunEntry.seedPlanned}. */
+	seedPlanned?: boolean;
 }
 
 /**
@@ -388,6 +390,7 @@ async function writeRun(
 		...detachedFields(),
 		primaryApp: env.resolvePrimaryApp(Object.keys(input.apps)),
 		hosts: env.hosts ? { active: env.hosts.active, tld: env.hosts.tld } : null,
+		...(input.seedPlanned ? { seedPlanned: true } : {}),
 		apps: appEntries(env, {
 			apps: input.apps,
 			attached: input.attached,

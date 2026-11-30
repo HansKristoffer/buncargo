@@ -114,6 +114,8 @@ describe("runs.json v2 fixture", () => {
 			durationMs: 8400,
 			rerunAfter: ["firebase"],
 		});
+		// What `wait --seed` waits on before the seed starts; the app ignores it.
+		expect(run?.seedPlanned).toBe(true);
 		// Tasks get a run button; a description is optional.
 		expect(run?.tasks).toEqual([
 			{ name: "db:seed", description: "Seed the dev database" },

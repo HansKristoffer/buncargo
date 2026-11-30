@@ -78,6 +78,14 @@ const TOPICS: readonly Topic[] = [
   running. Exit 0 also when every app was already running and is reused. Exit
   2: still starting after 10 minutes; the run goes on, so wait with
   \`bunx buncargo wait --app=<app>\`. Do not use \`nohup\`, \`&\` or \`disown\`.
+  It returns before a seed that runs after the apps (\`seed.afterApps\`):
+  \`bunx buncargo wait --seed\` waits for it (at once when it is done): exit 0
+  succeeded or not needed, 1 failed (\`buncargo logs seed\`), 2 timed out
+  (\`--timeout\`, default 120), 4 the run runs no seed after its apps, 5 no
+  run or it ended first; \`--json\` gives \`outcome\`, \`exitCode\`, \`seed\`.
+  Test against seeded data only after it. An app with \`warm\` (paths a
+  \`nextApp()\` compiles ahead) is requested in the background once ready;
+  \`wait --app=<app> --step=warmed --since=10m\` waits for its first page.
 - When it fails, the last block of its output names what failed (an app, the
   seed or a step), shows its last 20 lines and the setup checks that warned,
   and says what to run next: \`dev --detach; echo $?\` shows it with the

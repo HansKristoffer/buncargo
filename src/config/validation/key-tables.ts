@@ -83,6 +83,7 @@ export const APP_KEYS = {
 	startAfter: "shape",
 	captures: "shape",
 	milestones: "shape",
+	warm: "shape",
 	restartOn: "shape",
 	readyWhen: "shape",
 	watch: "shape",

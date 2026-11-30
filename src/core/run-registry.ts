@@ -338,6 +338,7 @@ export function mergePublishedRun(
 				suffix: _suffix,
 				profile: _profile,
 				seed,
+				seedPlanned,
 				...kept
 			} = existing;
 			// A claim reopening a finished entry (`releaseRun()`, then `start()`
@@ -349,6 +350,7 @@ export function mergePublishedRun(
 				...kept,
 				...(reopens ? { startedAt: run.startedAt } : {}),
 				...(reopens || seed === undefined ? {} : { seed }),
+				...(reopens || seedPlanned === undefined ? {} : { seedPlanned }),
 				sessionId: run.sessionId,
 				processIdentity: run.processIdentity,
 				projectPrefix: run.projectPrefix,

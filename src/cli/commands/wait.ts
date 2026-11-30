@@ -4,6 +4,7 @@ import type {
 	RunAppEntry,
 	RunAppMilestone,
 	RunEntry,
+	RunSeedEntry,
 } from "../../core/run-registry";
 import {
 	type CheckoutRunsWatch,
@@ -14,19 +15,25 @@ import { defineCommand } from "../command-spec";
 import { SIGNAL_EXIT } from "../dev-interrupts";
 import { parseSinceDuration } from "../duration";
 import { argumentsError } from "../errors";
+import type { WaitSeedJson } from "../json-documents";
 import * as log from "../log";
 
 /**
- * 0 healthy (with `--step`: the step was reached) · 1 failed or stopped · 2
- * timed out waiting · 3 with `--step`: a failed step came first (a rebuild
- * that failed) · 128 + the signal when interrupted before that (130 Ctrl-C,
- * 143 SIGTERM). A signal while `--hold` holds a healthy app exits 0.
+ * 0 healthy (with `--step`: the step was reached; with `--seed`: the seed
+ * succeeded or was not needed) · 1 failed or stopped (`--seed`: the seed
+ * failed) · 2 timed out waiting · 3 with `--step`: a failed step came first
+ * (a rebuild that failed) · 4 with `--seed`: the run runs no seed after its
+ * apps · 5 with `--seed`: no run, or it ended before its seed did · 128 +
+ * the signal when interrupted before that (130 Ctrl-C, 143 SIGTERM). A
+ * signal while `--hold` holds a healthy app exits 0.
  */
 export const WAIT_EXIT = {
 	ok: 0,
 	failed: 1,
 	timeout: 2,
 	stepFailed: 3,
+	noSeed: 4,
+	runEnded: 5,
 } as const;
 const WAIT_SIGNALS = ["SIGINT", "SIGTERM"] as const;
 export type WaitSignal = (typeof WAIT_SIGNALS)[number];
@@ -174,6 +181,129 @@ export function stepVerdict(
 	}
 	if (decided) return { kind: decided, fresh };
 	return { kind: isDown(app) ? "down" : "pending", fresh };
+}
+
+/** What `wait --seed` makes of one read of the checkout's runs. */
+export type SeedWaitVerdict =
+	"succeeded" | "not-needed" | "failed" | "no-seed" | "run-ended" | "pending";
+
+/** The checkout's newest run that has not ended. */
+export function newestLiveRun<
+	T extends Pick<RunEntry, "startedAt" | "lifecycle">,
+>(runs: readonly T[]): T | undefined {
+	return runs
+		.filter((entry) => entry.lifecycle.state === "live")
+		.toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+}
+
+/**
+ * The run's latest seed (its own or a rerun): how it ended, or `pending`
+ * while it runs or the run has yet to start it (`seedPlanned`). A run with
+ * neither never seeds after its apps.
+ */
+export function seedWaitVerdict(
+	run: Pick<RunEntry, "seed" | "seedPlanned"> | undefined,
+): SeedWaitVerdict {
+	if (!run) return "run-ended";
+	if (!run.seed) return run.seedPlanned ? "pending" : "no-seed";
+	return run.seed.status === "running" ? "pending" : run.seed.status;
+}
+
+const SEED_EXITS = {
+	succeeded: WAIT_EXIT.ok,
+	"not-needed": WAIT_EXIT.ok,
+	failed: WAIT_EXIT.failed,
+	"no-seed": WAIT_EXIT.noSeed,
+	"run-ended": WAIT_EXIT.runEnded,
+} as const;
+
+/**
+ * `--seed`: until the run's latest seed ended. Returns at once when it
+ * already has.
+ */
+async function waitForSeed(
+	timeoutSeconds: number,
+	json: boolean,
+): Promise<number> {
+	const root = findMonorepoRoot();
+	const deadline = waitDeadline(timeoutSeconds);
+	const runs = watchCheckoutRuns(root, { fallbackMs: REGISTRY_FALLBACK_MS });
+	let interrupted: WaitSignal | undefined;
+	const listeners = WAIT_SIGNALS.map((signal) => {
+		const listener = () => {
+			interrupted ??= signal;
+			runs.wake();
+		};
+		process.on(signal, listener);
+		return { signal, listener };
+	});
+	// Whether a run was there: "it ended" rather than "there was none".
+	let sawRun = false;
+
+	const finish = (
+		outcome: WaitSeedJson["outcome"],
+		exitCode: number,
+		message: string,
+		seed?: RunSeedEntry,
+	) => {
+		if (json) {
+			const document = {
+				outcome,
+				exitCode,
+				...(seed ? { seed } : {}),
+			} satisfies WaitSeedJson;
+			log.line(JSON.stringify(document, null, 2));
+		} else if (exitCode === WAIT_EXIT.ok) {
+			log.success(message);
+		} else {
+			log.error(message);
+			if (outcome === "failed") log.hint("Its output: buncargo logs seed");
+		}
+		return exitCode;
+	};
+
+	try {
+		for (;;) {
+			const run = newestLiveRun(await runs.read().catch((): RunEntry[] => []));
+			const verdict = seedWaitVerdict(run);
+			if (run) sawRun = true;
+			const seed = run?.seed;
+			const what = seed ? `The seed (${seed.command})` : "The seed";
+
+			if (interrupted !== undefined) {
+				return finish(
+					"interrupted",
+					SIGNAL_EXIT[interrupted],
+					"Interrupted while waiting for the seed.",
+					seed,
+				);
+			}
+			if (verdict !== "pending") {
+				const message = {
+					succeeded: `${what} succeeded.`,
+					"not-needed": `${what} was not needed (seed.check found data).`,
+					failed: `${what} failed.`,
+					"no-seed": `This run (pid ${run?.pid}) runs no seed after its apps; a seed before them had finished when dev --detach returned.`,
+					"run-ended": sawRun
+						? "The run ended before its seed did."
+						: `No buncargo run in ${root}.`,
+				}[verdict];
+				return finish(verdict, SEED_EXITS[verdict], message, seed);
+			}
+			if (Date.now() >= deadline) {
+				return finish(
+					"timed-out",
+					WAIT_EXIT.timeout,
+					`${what} did not end within ${timeoutSeconds}s.`,
+					seed,
+				);
+			}
+			await runs.next(deadline);
+		}
+	} finally {
+		for (const { signal, listener } of listeners) process.off(signal, listener);
+		runs.close();
+	}
 }
 
 /** `--since`: a duration back from now (`30s`, `5m`) or a timestamp. */
@@ -339,9 +469,9 @@ async function waitForStep(
 export const waitCommand = defineCommand({
 	spec: {
 		name: "wait",
-		usage: "wait --app=<name> [options]",
+		usage: "wait --app=<name> | --seed [options]",
 		summary:
-			"Block until an app of this checkout's run is healthy or reaches a step",
+			"Block until an app of this checkout's run is healthy or reaches a step, or its seed ended",
 		flags: {
 			app: {
 				kind: "string",
@@ -357,6 +487,15 @@ export const waitCommand = defineCommand({
 			hold: {
 				kind: "boolean",
 				description: "Once healthy, stay alive until the run stops",
+			},
+			seed: {
+				kind: "boolean",
+				description:
+					"Wait for the run's latest seed (its own or a rerun) to end instead of an app",
+			},
+			json: {
+				kind: "boolean",
+				description: "With --seed: one JSON document on stdout",
 			},
 			step: {
 				kind: "string",
@@ -389,6 +528,11 @@ export const waitCommand = defineCommand({
 				description: "Test once this checkout's API is up",
 			},
 			{
+				command: "buncargo dev --detach && buncargo wait --seed",
+				description:
+					"Start the run and return once its seed.afterApps seed has succeeded",
+			},
+			{
 				command: 'buncargo wait --app=firebase --step="functions reloaded"',
 				description:
 					"Right after editing a function: wait until the emulator reloaded the rebuilt bundle",
@@ -402,17 +546,29 @@ export const waitCommand = defineCommand({
 		[WAIT_EXIT.timeout]: "timed out waiting",
 		[WAIT_EXIT.stepFailed]:
 			"--step: the app reported a failed step first (a rebuild or reload that failed)",
+		[WAIT_EXIT.noSeed]: "--seed: the run runs no seed after its apps",
+		[WAIT_EXIT.runEnded]:
+			"--seed: no run of this checkout, or it ended before its seed did",
 		130: "interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM",
 	},
 	run: ({ values }) => {
+		const timeout = Number(values.timeout ?? DEFAULT_WAIT_SECONDS);
+		if (values.seed) {
+			const others = (["app", "step", "since", "hold"] as const).filter(
+				(flag) => values[flag] !== undefined && values[flag] !== false,
+			);
+			if (others.length > 0) {
+				throw argumentsError(
+					others.map((flag) => `--seed and --${flag} do not go together`),
+					"wait",
+				);
+			}
+			return waitForSeed(timeout, values.json);
+		}
+		if (values.json) throw argumentsError(["--json needs --seed"], "wait");
 		if (values.app === undefined)
-			throw argumentsError(["--app is required"], "wait");
-		return waitFor(
-			values.app,
-			Number(values.timeout ?? DEFAULT_WAIT_SECONDS),
-			values.hold,
-			stepOption(values),
-		);
+			throw argumentsError(["--app (or --seed) is required"], "wait");
+		return waitFor(values.app, timeout, values.hold, stepOption(values));
 	},
 });
 

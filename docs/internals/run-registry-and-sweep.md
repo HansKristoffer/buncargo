@@ -133,7 +133,9 @@ recorded CLI is exactly where they once did), and a script's apps get the same r
 - `recordRunSeed` (the claim's `recordSeed`) writes `RunEntry.seed`, queued with the app rows so a
   seed's end never lands before its start. An optional field, as BuncargoBar ignores it and an
   older CLI drops nothing for it; a describe and a claim keep it, and a claim reopening a finished
-  entry drops it with the old run.
+  entry drops it with the old run. `seedPlanned` (set by the pipeline's `claimApps` for an
+  `overlap` or `after-apps` seed, through `PublishRunInput`) says one is coming before `seed`
+  exists, for `wait --seed`; it is kept and dropped the same way.
 - `recordAppSpawn` stores a spawned app's process identity with its pid, because `stop` refuses to
   signal an app without one; recording the pid alone made the menu bar's Stop refuse every app.
 - `core/cli-entry.ts` records buncargo's own CLI (`src/cli/bin.ts` or `dist/cli/bin.js`, whichever

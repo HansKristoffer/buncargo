@@ -307,6 +307,12 @@ export const isRunEntry = object({
 	 * never writes it).
 	 */
 	seed: optional(isRunSeed),
+	/**
+	 * The run runs a seed beside or after its apps (`seed.afterApps`,
+	 * `beforeApps: false`), which `seed` describes once it starts: what
+	 * `buncargo wait --seed` waits on before then.
+	 */
+	seedPlanned: optional(isBoolean),
 });
 
 export type RunEntry = Guarded<typeof isRunEntry>;

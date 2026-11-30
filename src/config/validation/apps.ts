@@ -146,6 +146,14 @@ export function validateApps(
 				);
 		}
 
+		if (
+			app.warm?.length &&
+			(app.port === undefined || app.devCommand === false)
+		)
+			errors.push(
+				`apps.${name}.warm needs an app with a port and a devCommand to request`,
+			);
+
 		for (const trigger of app.restartOn ?? []) {
 			const isLocalTrigger = /^(captured|publicUrls)\.[A-Za-z0-9_-]+$/.test(
 				trigger,

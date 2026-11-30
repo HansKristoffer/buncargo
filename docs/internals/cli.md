@@ -289,6 +289,11 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   failed to reload" never satisfies `--step=reload`. Steps are stamped by the run when it saw
   them; a wait started right after an edit needs no `--since`, and one reaching back past the
   previous reload can match that.
+  `--seed` reads no app: `newestLiveRun` and `seedWaitVerdict` judge that run's `seed` (the latest,
+  its own or a rerun) on each rewrite, `pending` while it runs or while `seedPlanned` says one is
+  to come, so a wait begun before the seed starts does not read "no seed". Exits: 0 succeeded or
+  not needed, 1 failed, 2 deadline, 4 no seed after the apps, 5 no live run (`sawRun` tells "it
+  ended" from "there was none"). It takes no app flag, and `--json` (`WaitSeedJson`) only with it.
 - `commands/inspect/status.ts` lists each spawning run's left-out apps (`startableIn`), planned by
   the same `planLateStart` the run uses (`dev-late-start.ts`), from the config and the run's rows
   and services rather than a registry field: the run has nothing to publish that its rows don't
