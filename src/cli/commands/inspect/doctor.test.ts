@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -132,6 +138,32 @@ describe("buncargo doctor and profiles", () => {
 		expect(code).toBe(0);
 	}, 30_000);
 
+	// Kanpla's `functions` profile re-ran every Firebase check, the worker
+	// check's registry read and `ps` among them, to compare one.
+	it("re-runs only the checks of the integrations a profile changes", async () => {
+		writeProfileConfig();
+		const counter = join(dir, "untouched-runs");
+		writeFileSync(
+			join(dir, "dev.config.ts"),
+			readFileSync(join(dir, "dev.config.ts"), "utf8").replace(
+				"integrations: [probe()],",
+				`integrations: [probe(), {
+						name: "untouched",
+						setupChecks: [{
+							name: "Untouched is happy",
+							check: () => {
+								require("node:fs").appendFileSync(${JSON.stringify(counter)}, "x");
+								return true;
+							},
+						}],
+					}],`,
+			),
+		);
+		const { report } = await doctorRun({ BUNCARGO_HOSTS: "0" });
+		expect(report).toContain("(profile strict)");
+		expect(readFileSync(counter, "utf8")).toBe("x");
+	}, 30_000);
+
 	it("checks the named profile with --profile, and fails on its issues", async () => {
 		writeProfileConfig();
 		const { report, code } = await doctorRun({ BUNCARGO_HOSTS: "0" }, [
@@ -240,7 +272,7 @@ describe("prunableVolumesNote", () => {
 				]),
 		});
 
-		expect(await prunableVolumesNote([runtime])).toBe(
+		expect(await prunableVolumesNote([runtime], [], [])).toBe(
 			"2 volumes of deleted checkouts (1.3 GB) can be reclaimed. Review them with `buncargo prune --dry-run`; removing them destroys their data.",
 		);
 	});
@@ -258,7 +290,7 @@ describe("prunableVolumesNote", () => {
 			],
 		});
 
-		expect(await prunableVolumesNote([runtime])).toBe(
+		expect(await prunableVolumesNote([runtime], [], [])).toBe(
 			"1 volume of deleted checkouts (size unknown) can be reclaimed. Review them with `buncargo prune --dry-run`; removing them destroys their data.",
 		);
 	});
@@ -280,11 +312,13 @@ describe("doctorReportLines", () => {
 
 // Doctor asked the runtime the same question in several checks: the probe
 // again for the port owners (and with the configured binary dropped), a
-// listing of containers even with the daemon down, and the probe again
-// before the orphan sweep. It now probes once per run.
+// listing of containers even with the daemon down, the probe again before
+// the orphan sweep, and a listing apiece for the port owners, the sweep and
+// the prunable volumes. It now lists each runtime once, and that listing is
+// the probe.
 describe("buncargo doctor's docker processes", () => {
-	async function doctorDockerCalls(version: FakeDockerReply) {
-		const docker = fakeDocker({ version });
+	async function doctorDockerCalls(replies: Record<string, FakeDockerReply>) {
+		const docker = fakeDocker(replies);
 		try {
 			writeFileSync(
 				join(dir, "dev.config.ts"),
@@ -307,29 +341,28 @@ describe("buncargo doctor's docker processes", () => {
 		}
 	}
 
-	// Was 8: four `docker version`, three listings and the volume listing.
-	it("probes a running Docker once", async () => {
-		expect(await doctorDockerCalls({ stdout: "27.0.0\n" })).toEqual([
-			"version --format",
-			// The port owners, then the orphan sweep.
+	// Was 8, then 5: `docker version`, three listings and the volume listing.
+	it("lists a running Docker once", async () => {
+		expect(
+			await doctorDockerCalls({ version: { stdout: "27.0.0\n" } }),
+		).toEqual([
+			// The probe, and what the port owners, the sweep and the prunable
+			// volumes read.
 			"ps --all",
-			"ps --all",
-			// The prunable volumes, and the containers that still use them.
 			"volume ls",
-			"ps --all",
 		]);
 	}, 30_000);
 
-	// Was 7: five `docker version` and a listing of the stopped daemon.
-	it("probes a stopped Docker once and lists nothing", async () => {
-		expect(
-			await doctorDockerCalls({
-				exitCode: 1,
-				stderr:
-					"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n",
-			}),
-		).toEqual([
-			"version --format",
+	// Was 7, then 3 with `docker version` twice.
+	it("asks a stopped Docker why once", async () => {
+		const down = {
+			exitCode: 1,
+			stderr:
+				"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n",
+		};
+		expect(await doctorDockerCalls({ version: down, ps: down })).toEqual([
+			// The listing that failed is the probe.
+			"ps --all",
 			// `ensureRunning`'s own diagnosis of why it is down.
 			"version --format",
 			"context show",

@@ -56,6 +56,7 @@ import {
 	type RunEntry,
 	type RunStackEntry,
 	readAllRuns,
+	readRunsAndLiveness,
 	retireRuns,
 	runLivenessAsync,
 } from "../core/run-registry";
@@ -284,6 +285,8 @@ export interface SweepResult {
 	/** The registry as the sweep read it, and which of its sessions are live. */
 	runs: RunEntry[];
 	liveSessions: ReadonlySet<string>;
+	/** The entries of `runs` this pass retired (unless one changed since it read them). */
+	retired: RunEntry[];
 }
 
 /**
@@ -402,9 +405,9 @@ export async function sweepOrphanedContainers(
 		answered.push(listing.name);
 	}
 
-	const runs = await readAllRuns();
+	// Shared with the rest of a doctor run; read afresh anywhere else.
+	const { runs, alive } = await readRunsAndLiveness();
 	const claims = readAllOffsetClaims();
-	const alive = await runLivenessAsync(runs);
 	const now = options.now ?? Date.now();
 	const unownedIdleLimitMs =
 		options.unownedIdleLimitMs ?? DETACHED_IDLE_LIMIT_MS;
@@ -435,6 +438,7 @@ export async function sweepOrphanedContainers(
 		foreign: [],
 		runs,
 		liveSessions: new Set(runs.filter(alive).map((run) => run.sessionId)),
+		retired: [],
 	};
 	// Read on the first removal: naming the actor forks a `ps`, which a sweep
 	// that removes nothing (most `ls`) has no reason to pay for.
@@ -514,6 +518,7 @@ export async function sweepOrphanedContainers(
 
 	try {
 		await retireRuns(finished);
+		result.retired = finished;
 	} catch {
 		// A busy registry: these are still finished next pass.
 	}

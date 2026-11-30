@@ -1,8 +1,10 @@
 export { assertServiceCapabilities } from "./capabilities";
 export { readClaimStates } from "./claim-states";
 export {
+	buncargoContainersOf,
 	buncargoContainersOn,
 	isRuntimeUp,
+	portOwnersOf,
 	projectServiceStates,
 } from "./containers";
 export { ensureServicesRunning } from "./ensure-services";
@@ -39,6 +41,7 @@ export {
 export { waitForAllServices, waitForService } from "./readiness";
 export {
 	availableContainerRuntimes,
+	containerRuntimeCandidates,
 	containerRuntimeForEnv,
 	getContainerRuntimeAdapter,
 	resolveContainerRuntime,

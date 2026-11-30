@@ -23,6 +23,7 @@ function pass(extra: Partial<SweepResult> = {}): SweepResult {
 		foreign: [],
 		runs: [],
 		liveSessions: new Set(),
+		retired: [],
 		...extra,
 	};
 }
