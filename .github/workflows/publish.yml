@@ -5,7 +5,8 @@
 # tarball verification across OS/Bun cells for the PR and for the merge, so the
 # release commit (package.json + CHANGELOG.md) is not re-verified on a matrix.
 #
-# release.yml calls this twice: `stage: candidate` alongside the relay deploy,
+# release.yml calls this twice: `stage: candidate` (the tarball, the test
+# shards and the Docker contracts, side by side) alongside the relay deploy,
 # then `stage: publish` once the deploy gate passes. Both calls share one run,
 # so the publish stage downloads the candidate's artifact by name.
 name: Publish to npm
@@ -40,10 +41,9 @@ jobs:
         with:
           node-version: "22"
       - run: bun install --frozen-lockfile
-      - name: Validate and build candidate once
+      - name: Lint and build the candidate once
         run: |
           bun run lint
-          bun test
           bun run build
           bun run verify:package
       - name: Record candidate commit and version
@@ -54,6 +54,29 @@ jobs:
           name: npm-candidate-${{ github.sha }}
           path: .buncargo/artifacts/
           include-hidden-files: true
+
+  # One file after another, as on a developer's machine, split across runners
+  # so the release does not wait on a serial run of the whole suite.
+  test:
+    if: inputs.stage != 'publish'
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: bun install --frozen-lockfile
+      - name: Test shard ${{ matrix.shard }} of 3
+        run: bun test --shard=${{ matrix.shard }}/3
 
   # Runs from source, so it overlaps the candidate instead of following it.
   docker:
@@ -72,10 +95,13 @@ jobs:
         run: bun scripts/verify-docker.ts
 
   publish:
-    needs: [candidate, docker]
+    needs: [candidate, test, docker]
+    # In the publish stage the checks ran in the earlier candidate call, so
+    # here they are skipped; any failure or cancellation still stops this.
     if: >-
       !cancelled() && inputs.stage != 'candidate' &&
       (needs.candidate.result == 'success' || needs.candidate.result == 'skipped') &&
+      (needs.test.result == 'success' || needs.test.result == 'skipped') &&
       (needs.docker.result == 'success' || needs.docker.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 10
