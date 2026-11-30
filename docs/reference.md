@@ -1507,7 +1507,7 @@ the new process and its pid, each step its output showed (the app's
 [`milestones`](#milestones); `firebase()` reports the emulators starting and
 `functions loaded: <count>`), and the seed rerun starting. The verdicts that
 follow carry their times too (`firebase is ready (+48.2s).`). It reads them
-from the run registry, so they are as current as its poll, twice a second;
+from the run registry as soon as the run writes it;
 a milestone keeps the time the run saw its line. Restarting `firebase` does
 not rerun `functionsBuild`: that runs once as the run starts, and the watch
 keeps the bundle current while the run lives, so what a restart waits for is

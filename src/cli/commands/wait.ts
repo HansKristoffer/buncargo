@@ -1,10 +1,15 @@
-import { promiseTimeout, toError } from "hanzio";
+import { toError } from "hanzio";
 import { findMonorepoRoot } from "../../core/ports";
-import {
-	findRunsByRoot,
-	type RunAppEntry,
-	type RunAppMilestone,
+import type {
+	RunAppEntry,
+	RunAppMilestone,
+	RunEntry,
 } from "../../core/run-registry";
+import {
+	type CheckoutRunsWatch,
+	REGISTRY_FALLBACK_MS,
+	watchCheckoutRuns,
+} from "../../core/run-registry-watch";
 import { defineCommand } from "../command-spec";
 import { SIGNAL_EXIT } from "../dev-interrupts";
 import { parseSinceDuration } from "../duration";
@@ -25,8 +30,6 @@ export const WAIT_EXIT = {
 } as const;
 const WAIT_SIGNALS = ["SIGINT", "SIGTERM"] as const;
 export type WaitSignal = (typeof WAIT_SIGNALS)[number];
-
-const POLL_MS = 500;
 
 /** How long `--timeout` waits by default, in seconds; 0 waits forever. */
 export const DEFAULT_WAIT_SECONDS = 120;
@@ -81,17 +84,17 @@ export function waitVerdict(input: {
 export type WaitOutcome = Exclude<WaitVerdict, { kind: "poll-again" }>;
 
 /**
- * Poll `find` (the app's row in the registry, `undefined` while there is
- * none to read) until {@link waitVerdict} settles: what `wait --app` and
- * `restart --wait` both wait on.
+ * Read `find` (the app's row in the registry, `undefined` while there is
+ * none to read) each time `next` wakes (the registry changed, its fallback
+ * ticked, or the deadline came) until {@link waitVerdict} settles: what
+ * `wait --app` and `restart --wait` both wait on.
  */
 export async function pollAppReadiness(
 	find: () => Promise<RunAppEntry | undefined>,
 	options: {
 		deadline: number;
 		interrupted: () => WaitSignal | undefined;
-		pause: (ms: number) => Promise<void>;
-		pollMs: number;
+		next: (until: number) => Promise<unknown>;
 	},
 ): Promise<WaitOutcome> {
 	for (;;) {
@@ -101,7 +104,7 @@ export async function pollAppReadiness(
 			pastDeadline: Date.now() >= options.deadline,
 		});
 		if (verdict.kind !== "poll-again") return verdict;
-		await options.pause(options.pollMs);
+		await options.next(options.deadline);
 	}
 }
 
@@ -159,9 +162,11 @@ export function parseStepSince(value: string, now: number): number | undefined {
 	return Number.isNaN(at) ? undefined : at;
 }
 
-async function findApp(root: string, name: string) {
-	const runs = await findRunsByRoot(root).catch(() => []);
+async function findApp(runs: CheckoutRunsWatch, name: string) {
+	return newestApp(await runs.read().catch((): RunEntry[] => []), name);
+}
 
+function newestApp(runs: RunEntry[], name: string) {
 	// The newest run owns the app when a takeover left two entries behind.
 	const newestFirst = runs.sort((a, b) =>
 		b.startedAt.localeCompare(a.startedAt),
@@ -191,37 +196,36 @@ async function waitFor(
 	const root = findMonorepoRoot();
 	const deadline = waitDeadline(timeoutSeconds);
 
-	// The first signal; it also cuts the sleep between polls short.
+	// Woken by each rewrite of `runs.json`, and every couple of seconds
+	// for a run that died without writing.
+	const runs = watchCheckoutRuns(root, { fallbackMs: REGISTRY_FALLBACK_MS });
+
+	// The first signal; it also wakes the wait for the next change.
 	let interrupted: WaitSignal | undefined;
-	const stopped = new AbortController();
 	const listeners = WAIT_SIGNALS.map((signal) => {
 		const listener = () => {
 			interrupted ??= signal;
-			stopped.abort();
+			runs.wake();
 		};
 		process.on(signal, listener);
 		return { signal, listener };
 	});
-	// A signal aborts the sleep, which rejects: the loop then reads `interrupted`.
-	const pause = (ms: number) =>
-		promiseTimeout(ms, { signal: stopped.signal }).catch(() => {});
 
 	try {
 		if (step) {
-			return await waitForStep(root, name, step, {
+			return await waitForStep(root, runs, name, step, {
 				deadline,
 				timeoutSeconds,
 				interrupted: () => interrupted,
-				pause,
 			});
 		}
-		let found: Awaited<ReturnType<typeof findApp>>;
+		let found: ReturnType<typeof newestApp>;
 		const verdict = await pollAppReadiness(
 			async () => {
-				found = await findApp(root, name);
+				found = await findApp(runs, name);
 				return found?.app;
 			},
-			{ deadline, interrupted: () => interrupted, pause, pollMs: POLL_MS },
+			{ deadline, interrupted: () => interrupted, next: runs.next },
 		);
 		if (verdict.kind === "interrupted") {
 			log.error(`Interrupted while waiting for ${name}.`);
@@ -245,40 +249,41 @@ async function waitFor(
 		// Held until the app or its whole run goes away, or we are told to
 		// stop: the way the Shopify CLI ends the web process it runs, so 0.
 		while (interrupted === undefined) {
-			const found = await findApp(root, name);
+			const found = await findApp(runs, name);
 			if (!found || isDown(found.app)) break;
-			await pause(POLL_MS * 2);
+			await runs.next();
 		}
 		return WAIT_EXIT.ok;
 	} finally {
 		for (const { signal, listener } of listeners) process.off(signal, listener);
+		runs.close();
 	}
 }
 
 /**
- * `--step`: poll the app's row until a step it records from `sinceMs` on
- * matches, printing each step as it is seen.
+ * `--step`: read the app's row on each registry change until a step it
+ * records from `sinceMs` on matches, printing each step as it is seen.
  */
 async function waitForStep(
 	root: string,
+	runs: CheckoutRunsWatch,
 	name: string,
 	step: { pattern: RegExp; sinceMs: number; startedMs?: number },
 	options: {
 		deadline: number;
 		timeoutSeconds: number;
 		interrupted: () => WaitSignal | undefined;
-		pause: (ms: number) => Promise<void>;
 	},
 ): Promise<number> {
 	const seen = new Set<string>();
-	let found: Awaited<ReturnType<typeof findApp>>;
+	let found: ReturnType<typeof newestApp>;
 	for (;;) {
 		const signal = options.interrupted();
 		if (signal !== undefined) {
 			log.error(`Interrupted while waiting for ${name}.`);
 			return SIGNAL_EXIT[signal];
 		}
-		found = await findApp(root, name);
+		found = await findApp(runs, name);
 		const verdict = stepVerdict(found?.app, { ...step, seen });
 		for (const milestone of verdict.fresh) {
 			log.line(`${name}: ${milestone.text}`);
@@ -301,7 +306,7 @@ async function waitForStep(
 			);
 			return WAIT_EXIT.timeout;
 		}
-		await options.pause(POLL_MS);
+		await runs.next(options.deadline);
 	}
 }
 
