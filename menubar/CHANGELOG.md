@@ -1,5 +1,12 @@
 # Changelog
 
+## [15.5.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.4.0...bar-v15.5.0) (2026-11-30)
+
+
+### Features
+
+* **next:** warm pages once ready, Next telemetry off, and wait --seed ([#173](https://github.com/HansKristoffer/buncargo/issues/173)) ([2b5d068](https://github.com/HansKristoffer/buncargo/commit/2b5d068a47456dae5f1a83cafb4aefc96cbc33b0))
+
 ## [15.4.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.3.0...bar-v15.4.0) (2026-11-30)
 
 
