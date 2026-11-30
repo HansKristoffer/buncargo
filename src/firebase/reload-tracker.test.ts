@@ -57,8 +57,10 @@ describe("FunctionsReloadTracker", () => {
 		tracker.loaded(121);
 		expect(reloaded).toEqual([]);
 
-		// A debounce and a first load after the exit, every earlier one is in.
+		// Not before a debounce and a little more than a first load.
 		advanceTo(28_000 + 1000 + 12_000 + 1000);
+		expect(reloaded).toEqual([]);
+		advanceTo(28_000 + 1000 + 15_000 + 1000);
 		expect(reloaded).toEqual([121]);
 	});
 

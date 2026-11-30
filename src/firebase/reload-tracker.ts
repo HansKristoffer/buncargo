@@ -11,9 +11,9 @@
  *
  * Every reload that read the old bundle started before the build exited, and
  * a reload takes about as long as the process's first load. So once the
- * build has exited, a debounce plus one load later every load that started
- * before it has been printed: the last load seen then is the new bundle's,
- * and one that comes after that time is too.
+ * build has exited, a debounce plus a little more than one load later every
+ * load that started before it has been printed: the last load seen then is
+ * the new bundle's, and one that comes after that time is too.
  */
 export interface ReloadTrackerClock {
 	now(): number;
@@ -32,7 +32,12 @@ const systemClock: ReloadTrackerClock = {
 /** firebase-tools' debounce between a change and the reload it starts. */
 const WATCH_DEBOUNCE_MS = 1000;
 
-/** Room for a reload slower than the first load, and for the debounce timer. */
+/**
+ * A reload does the first load's work again (Kanpla: 12.3 s first, 12.1 s
+ * for the reload after a rebuild), so it can take longer than the first
+ * load: a quarter more, and a second for the debounce timer.
+ */
+const LOAD_SPREAD = 1.25;
 const SLACK_MS = 1000;
 
 /** A load's duration before the first load was timed. */
@@ -82,7 +87,9 @@ export class FunctionsReloadTracker {
 		this.cancel();
 		const builtAt = this.clock.now();
 		const waitMs =
-			WATCH_DEBOUNCE_MS + (this.loadMs ?? UNKNOWN_LOAD_MS) + SLACK_MS;
+			WATCH_DEBOUNCE_MS +
+			(this.loadMs ?? UNKNOWN_LOAD_MS) * LOAD_SPREAD +
+			SLACK_MS;
 		const pending: PendingReload = {
 			builtAt,
 			onReloaded,

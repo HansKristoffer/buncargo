@@ -306,12 +306,12 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   (1 s) burst of changes in `functions.source`, and reloads run side by side: Kanpla's Nx build
   writes `package.json` 4 s before `index.js`, so a reload of the old bundle starts mid-build and
   prints its "functions loaded" after the build exited, ahead of the new bundle's. After a watch
-  rebuild exits 0 the tracker waits a debounce, one load (the time from `Watching` to the first
-  `Loaded` line of that process, its slowest, cold load) and 1 s, then reports the load printed
+  rebuild exits 0 the tracker waits a debounce, 1.25 loads (a load timed from `Watching` to the
+  first `Loaded` line of that process; a reload repeats that work: 12.3 s, then 12.1 s) and 1 s, then reports the load printed
   last since the exit as the step `functions reloaded: N (<reason>)`, or the next one when none
   came yet. Every reload that read the old bundle began before the exit, so it is in by then.
   A new build or the end of the process cancels it. Measured in Kanpla: edit to "functions
-  reloaded" in about 21 s (8 s build, 12 s first load).
+  reloaded" in about 25 s (an 8 s build, a 12 s first load).
 - `doctor` warns when the Node on `PATH` is not the major `functions.runtime` (or the functions'
   `engines.node`) asks for: the CLI runs them on its own Node (`process.execPath`) and only warns
   in its output.
