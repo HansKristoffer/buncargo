@@ -14,6 +14,7 @@ import {
 	type SweepResult,
 	sweepOrphanedContainers,
 } from "../../../container-runtime";
+import { sameCheckoutPath } from "../../../core/canonical-path";
 import { inDiscardedCheckout } from "../../../core/checkout-presence";
 import {
 	describeLoopbackHijack,
@@ -573,7 +574,7 @@ async function checkOrphanedContainers(
 					(group) =>
 						group.projectName === env.projectName &&
 						group.root &&
-						group.root !== env.root,
+						!sameCheckoutPath(group.root, env.root),
 				)
 				.map((group) => group.root),
 		);
@@ -909,7 +910,7 @@ async function checkRunRegistry(
 				if (!service.problem) continue;
 
 				const line = `${run.projectName} (${run.root}): ${service.problem.detail}`;
-				if (run.root === root) report.issue(line);
+				if (root && sameCheckoutPath(run.root, root)) report.issue(line);
 				else report.warn(line);
 			}
 		}
@@ -918,7 +919,7 @@ async function checkRunRegistry(
 		// nobody remembers.
 		if (root) {
 			const recent = readRemovals()
-				.filter((candidate) => candidate.root === root)
+				.filter((candidate) => sameCheckoutPath(candidate.root, root))
 				.slice(-3);
 			for (const record of recent) {
 				report.note(`Recent: ${describeRemoval(record)}`);
@@ -1094,7 +1095,7 @@ async function doctor(
 			const { root } = env;
 			const liveRuns = registry.runs
 				.filter(registry.alive)
-				.filter((run) => run.root === root);
+				.filter((run) => sameCheckoutPath(run.root, root));
 			await checkPortOwnership(report, env, selected, reachable, liveRuns, fix);
 		}
 		// Also without services: these cover the machine (another project's
