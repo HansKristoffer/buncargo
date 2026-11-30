@@ -5,9 +5,10 @@ import {
 	releaseSuffixedClaimsOf,
 } from "../../core/offset-claims";
 import { findMonorepoRoot } from "../../core/ports";
-import { killPortOwner } from "../../core/process";
+import { killPortOwner, waitForPortsReleased } from "../../core/process";
 import {
 	DEFAULT_STOP_GRACE_MS,
+	PORT_RELEASE_WAIT_MS,
 	ProcessIdentityUnreadable,
 	runStopGraceMs,
 	terminateProcessGroup,
@@ -300,6 +301,10 @@ async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
 		log.hint("Run `buncargo runs` to see the current run.");
 		return STOP_EXIT.refused;
 	}
+	// Its group is gone, yet a server it started in a group of its own may
+	// still be exiting on the port: a start straight after would find it.
+	if (app.port !== undefined)
+		await waitForPortsReleased([app.port], { timeoutMs: PORT_RELEASE_WAIT_MS });
 	log.done(`Stopped ${app.name}`);
 	return STOP_EXIT.ok;
 }

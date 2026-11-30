@@ -124,6 +124,18 @@ describe("nextApp", () => {
 		expect(app).not.toHaveProperty("args");
 	});
 
+	it("wraps the command it builds, so the config need not rebuild it", () => {
+		const app = nextApp({
+			port: 1000,
+			next: "pnpm exec next",
+			wrap: (dev) => `${dev} | pnpm exec pino-pretty`,
+		});
+		expect(app.devCommand).toBe(
+			"pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty",
+		);
+		expect(app).not.toHaveProperty("wrap");
+	});
+
 	it("is an app a config takes, with its references checked", () => {
 		const config = defineDevConfig({
 			projectPrefix: "nextapp",

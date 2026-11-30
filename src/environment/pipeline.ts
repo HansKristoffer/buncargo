@@ -484,6 +484,10 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 						deps.claim.appEvents.onAppPhase?.(name, life, previous);
 						return options.onAppPhase?.(name, life, previous);
 					},
+					onMilestone: (name, pid, text) => {
+						deps.claim.appEvents.onMilestone?.(name, pid, text);
+						options.onMilestone?.(name, pid, text);
+					},
 					onReadyWatch: (controls, watchSignal) => {
 						// The supervisor's: aborted as the run starts stopping its
 						// apps, so a seed rerun never outlives them.

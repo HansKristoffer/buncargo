@@ -123,7 +123,12 @@ const TOPICS: readonly Topic[] = [
   Restarting an \`ephemeralData\` app in \`seed.afterApps\` (Firebase emulators
   with \`persist: false\`) empties it, so the run reruns the seed once it is
   ready (\`restart\` says so); \`--wait\` waits for that seed too, and exits 6
-  when the seed failed.
+  when the seed failed. On the way \`--wait\` prints each step as it sees
+  it, timed from the request: the new process, the steps its output showed
+  (the app's \`milestones\`; for Firebase the emulators starting and
+  "functions loaded: <count>"), the seed rerun starting; then ready and the
+  seed's end with their times. A restart does not rerun Firebase's
+  \`functionsBuild\`: the watch keeps the bundle current while the run lives.
 - An app the running \`dev\` left out (not in its \`--apps\` or profile) is
   started in that run by \`bunx buncargo restart <app>\` (\`r\` on it in the
   TUI), with the \`requiredApps\` it has not started; then
@@ -144,7 +149,10 @@ const TOPICS: readonly Topic[] = [
   and \`hints\`, for \`started\` the \`apps\` it starts, \`queued: true\` when it
   waited for the run's startup, \`reseed\` (the seed command) when the seed
   reruns, and with \`--wait\` a \`wait\` object: \`app\` (\`ready\`, \`failed\`,
-  \`stopped\`, \`run-ended\`, \`timed-out\`) and \`seed\` for the rerun.
+  \`stopped\`, \`run-ended\`, \`timed-out\`), \`seed\` for the rerun, and
+  \`steps\` (\`step\`: \`spawned\`, \`milestone\`, \`ready\`, \`seed-started\`,
+  \`seed-ended\`; \`text\`; \`elapsedMs\` from the request). With \`--json\`
+  the steps print to stderr as they happen; stdout stays the one document.
 - Stopping can take as long as an app's \`stopGraceMs\`: up to a minute for
   an app that saves data as it exits, such as the Firebase emulators. Let it
   finish; killing it loses that data.
@@ -345,8 +353,11 @@ const TOPICS: readonly Topic[] = [
   \`bunx buncargo dev --detach --replace-stale\`; it needs no asking. It removes
   only this checkout's stale stacks that hold the run's ports, keeps their
   volumes, and leaves any stack another checkout or a live run uses.
-- A port "held by an unidentified process" is usually a system service. Run
-  \`dev\` again: buncargo moves the checkout to a free port block.
+- A port "held by an unidentified process" is usually a system service (it is
+  checked again just before it is reported). Run \`dev\` again: buncargo moves
+  the checkout to a free port block. \`stop\` and \`restart\` wait (up to 2 s)
+  for the app's ports to be free, so \`dev\` straight after \`stop\` needs no
+  sleep.
 - \`dev\` refusing because another checkout "already uses" its Compose project:
   the two would share one database. Do not work around it; tell the user, who
   gives one of them its own \`projectPrefix\`, or, when the other checkout's
@@ -471,8 +482,13 @@ const TOPICS: readonly Topic[] = [
   output on stderr so \`--json\` stays clean. The same happens before
   \`dev\`, \`run\`, \`exec\` and the other project commands when
   \`node_modules\` lacks the project's buncargo, and an older \`bunx buncargo\`
-  then hands over to the version the lockfile pins. If that install fails, fix what
-  it printed and run the install command manually.
+  then hands over to the version the lockfile pins. If that install fails,
+  \`node_modules\` may be partly unlinked: fix what it printed and run the
+  install command until it succeeds. When the repo's \`.npmrc\` needs a
+  variable that is not set (a registry token), buncargo does not install and
+  names it: ask the user to export it, or prefix the command with
+  \`BUNCARGO_SKIP_INSTALL=1\` to start on the current, possibly stale,
+  \`node_modules\`.
 - \`bunx buncargo secrets check --json\` before tests or a run that needs
   secrets: exit 0 when every Infisical scope is readable, 2 when the session is
   missing or expired (the user runs the \`infisical login --domain=…\` it

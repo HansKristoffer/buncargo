@@ -3,12 +3,14 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { freePorts } from "../test-env.testing";
 import {
 	AppSupervision,
 	type SupervisedApp,
 	stopDevServers,
 } from "./app-supervision";
 import { isProcessAlive } from "./lifecycle";
+import { canBindPort } from "./port-owner";
 
 const workerApp: SupervisedApp = {
 	optional: false,
@@ -426,6 +428,33 @@ it("refuses stopApp() for an essential app still booting an initial startup wave
 		expect(session.life("web").phase).toBe("starting");
 		expect(await session.stopApp("web")).toBe(false);
 		expect(session.life("web").phase).toBe("starting");
+	} finally {
+		await session.stop();
+	}
+});
+
+it("returns from stop once a child still exiting has let go of the app's extra port", async () => {
+	const [port, extra] = freePorts(2);
+	// The Firebase emulator UI: started in a group of its own, it closes its
+	// port a moment after the CLI that started it is gone.
+	const ui = `require("node:net").createServer().listen(${extra}, "127.0.0.1"); const parent = process.ppid; setInterval(() => { if (process.ppid !== parent) setTimeout(() => process.exit(0), 300); }, 20);`;
+	const cli = `const ui = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(ui)}], { detached: true, stdio: "ignore" }); ui.unref(); setInterval(() => {}, 1000);`;
+	const session = new AppSupervision({
+		firebase: { ...serverOn(port), extraPorts: [extra] },
+	});
+	try {
+		await session.register(
+			"firebase",
+			spawn(process.execPath, ["-e", cli], { detached: true, stdio: "ignore" }),
+			{ probation: false },
+		);
+		const deadline = performance.now() + 10_000;
+		while (canBindPort(extra)) {
+			if (performance.now() > deadline) throw new Error("UI never listened");
+			await Bun.sleep(20);
+		}
+		await session.stop();
+		expect(canBindPort(extra)).toBe(true);
 	} finally {
 		await session.stop();
 	}

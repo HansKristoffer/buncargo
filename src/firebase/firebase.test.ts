@@ -1,4 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+} from "bun:test";
 import {
 	chmodSync,
 	existsSync,
@@ -13,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineDevConfig } from "../config";
 import { useTempHome } from "../core/test-env.testing";
+import { lookupOnPath } from "../core/tool-binary";
 import { getEnvVar } from "../core/utils";
 import { createDevEnvironment, internalsOf } from "../environment";
 import type {
@@ -36,8 +45,9 @@ import {
 import { emulatorTmpDir, firebase } from "./index";
 import {
 	emulatorCloudSdkDir,
-	mergeJavaToolOptions,
+	mergeHeapFlag,
 	resolveJavaHeap,
+	setsJavaHeap,
 } from "./jvm";
 import { readFirebaseProject } from "./project";
 
@@ -74,6 +84,7 @@ afterAll(() => {
 		if (value === undefined) delete process.env[key];
 		else process.env[key] = value;
 	}
+	rmSync(emulatorTmpDir(root), { recursive: true, force: true });
 	rmSync(root, { recursive: true, force: true });
 });
 
@@ -276,6 +287,68 @@ describe("firebase()", () => {
 			lite({ projectId: "my-app-dev", unselectedEmulators: "unreachable" })
 				.FIREBASE_FUNCTIONS_EMULATOR_HOST,
 		).toBe("127.0.0.1:9");
+	});
+
+	describe("the functions discovery timeout", () => {
+		const varsOf = (
+			options: Parameters<typeof firebase>[0],
+			env?: DevConfig["env"],
+		) =>
+			createDevEnvironment(
+				{
+					...config,
+					...(env ? { env } : {}),
+					integrations: [firebase(options)],
+				},
+				{ root },
+			).buildEnvVars() as Record<string, string>;
+
+		it("gives firebase-tools 60 s to list the functions when they are emulated", () => {
+			expect(varsOf({}).FUNCTIONS_DISCOVERY_TIMEOUT).toBe("60");
+			expect(
+				varsOf({ emulators: ["auth", "firestore"] })
+					.FUNCTIONS_DISCOVERY_TIMEOUT,
+			).toBeUndefined();
+		});
+
+		it("leaves the config's own value and the shell's in place", () => {
+			expect(
+				varsOf({}, () => ({ FUNCTIONS_DISCOVERY_TIMEOUT: "120" }))
+					.FUNCTIONS_DISCOVERY_TIMEOUT,
+			).toBe("120");
+
+			const saved = process.env.FUNCTIONS_DISCOVERY_TIMEOUT;
+			process.env.FUNCTIONS_DISCOVERY_TIMEOUT = "90";
+			try {
+				expect(varsOf({}).FUNCTIONS_DISCOVERY_TIMEOUT).toBeUndefined();
+			} finally {
+				if (saved === undefined) delete process.env.FUNCTIONS_DISCOVERY_TIMEOUT;
+				else process.env.FUNCTIONS_DISCOVERY_TIMEOUT = saved;
+			}
+		});
+
+		it("names the timeout when firebase-tools could not list the functions", () => {
+			const app = createDevEnvironment(config, { root }).apps.firebase;
+			const capture = app?.captures?.firebaseDiscoveryTimeout;
+			expect(
+				capture?.pattern.exec(
+					"⬢  functions: Failed to load function definition from source: FirebaseError: User code failed to load. Cannot determine backend specification",
+				)?.[0],
+			).toBe("Cannot determine backend specification");
+
+			const warnings: string[] = [];
+			const warn = console.warn;
+			console.warn = (message: string) => warnings.push(message);
+			try {
+				firebase().hooks?.onCapture?.(
+					{ app: "firebase", name: "firebaseDiscoveryTimeout", value: "" },
+					{ root } as never,
+				);
+			} finally {
+				console.warn = warn;
+			}
+			expect(warnings.join("\n")).toContain("FUNCTIONS_DISCOVERY_TIMEOUT");
+		});
 	});
 
 	it("writes the browser SDK's config for the emulated project into webConfigEnv", () => {
@@ -481,36 +554,93 @@ describe("firebase()", () => {
 		}
 	});
 
-	it("injects JVM heap via JAVA_TOOL_OPTIONS when javaHeap is set", () => {
-		const prev = process.env.JAVA_TOOL_OPTIONS;
-		try {
-			delete process.env.JAVA_TOOL_OPTIONS;
+	describe("javaHeap", () => {
+		const JVM_OPTION_VARIABLES = [
+			"JAVA_TOOL_OPTIONS",
+			"JDK_JAVA_OPTIONS",
+			"_JAVA_OPTIONS",
+			"JAVA_OPTS",
+			"JAVA_HOME",
+		] as const;
+		const savedOptions = JVM_OPTION_VARIABLES.map((key) => process.env[key]);
+		beforeEach(() => {
+			for (const key of JVM_OPTION_VARIABLES) delete process.env[key];
+		});
+		afterEach(() => {
+			JVM_OPTION_VARIABLES.forEach((key, index) => {
+				const value = savedOptions[index];
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			});
+		});
+
+		/** `java` as firebase-tools starts the Firestore, Database and Storage emulators. */
+		function runJava(env: Record<string, string>) {
+			const java = Bun.spawnSync(["java", "-XX:+PrintFlagsFinal", "-version"], {
+				env,
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			expect(java.exitCode).toBe(0);
+			const maxHeap = /MaxHeapSize\s+=\s+(\d+)/.exec(java.stdout.toString());
+			return { stderr: java.stderr.toString(), maxHeap: Number(maxHeap?.[1]) };
+		}
+
+		it("passes the heap as an argument, so the JVM prints nothing", () => {
+			if (!lookupOnPath("java") || process.platform === "win32") return;
 			const env = createDevEnvironment(
-				{ ...config, integrations: [firebase({ javaHeap: "6g" })] },
+				{ ...config, integrations: [firebase({ javaHeap: "1g" })] },
 				{ root },
 			);
-			expect(env.buildAppEnvVars("firebase")).toMatchObject({
-				JAVA_TOOL_OPTIONS: "-Xmx6g",
-			});
-			expect(env.buildAppEnvVars("web")).not.toHaveProperty(
-				"JAVA_TOOL_OPTIONS",
-			);
+			const appEnv = env.buildAppEnvVars("firebase");
+			expect(env.buildAppEnvVars("web")).not.toHaveProperty("PATH");
 
-			// Preserves existing JAVA_TOOL_OPTIONS flags when -Xmx is absent.
-			process.env.JAVA_TOOL_OPTIONS = "-Dfile.encoding=UTF-8";
-			expect(env.buildAppEnvVars("firebase")).toMatchObject({
-				JAVA_TOOL_OPTIONS: "-Dfile.encoding=UTF-8 -Xmx6g",
-			});
+			const java = runJava(appEnv);
+			// The Storage emulator's rules runtime reports any stderr as an error.
+			expect(java.stderr).not.toContain("Picked up");
+			expect(java.maxHeap).toBe(1024 ** 3);
+		});
 
-			// Skips injecting when -Xmx is already explicitly set by the user.
-			process.env.JAVA_TOOL_OPTIONS = "-Xms1g -Xmx10g -XX:+UseG1GC";
-			expect(env.buildAppEnvVars("firebase")).not.toHaveProperty(
-				"JAVA_TOOL_OPTIONS",
+		it("leaves the heap to a JVM option variable that sets one, the app's own env included", () => {
+			if (!lookupOnPath("java") || process.platform === "win32") return;
+			const env = createDevEnvironment(
+				{ ...config, integrations: [firebase({ javaHeap: "1g" })] },
+				{ root },
 			);
-		} finally {
-			if (prev === undefined) delete process.env.JAVA_TOOL_OPTIONS;
-			else process.env.JAVA_TOOL_OPTIONS = prev;
-		}
+			const appEnv = env.buildAppEnvVars("firebase");
+			const java = runJava({ ...appEnv, JDK_JAVA_OPTIONS: "-Xmx2g" });
+			expect(java.maxHeap).toBe(2 * 1024 ** 3);
+		});
+
+		it("gives the Pub/Sub emulator the heap only where its launcher skips the shim", () => {
+			const env = createDevEnvironment(
+				{ ...config, integrations: [firebase({ javaHeap: "1g" })] },
+				{ root },
+			);
+			const pubsubOpts = () =>
+				(env.buildAppEnvVars("firebase") as Record<string, string>)
+					.CLOUD_PUBSUB_EMULATOR_OPTS;
+			// Without `JAVA_HOME` it runs `java` from PATH: the shim.
+			expect(pubsubOpts()).toBeUndefined();
+
+			const javaHome = mkdtempSync(join(tmpdir(), "buncargo-java-home-"));
+			try {
+				mkdirSync(join(javaHome, "bin"));
+				writeFileSync(join(javaHome, "bin", "java"), "");
+				process.env.JAVA_HOME = javaHome;
+				expect(pubsubOpts()).toBe("-Xmx1g");
+
+				// A heap the user's options set wins: ours would follow
+				// `JAVA_OPTS` on its command line and override it.
+				process.env.JAVA_OPTS = "-Xmx2g";
+				expect(pubsubOpts()).toBeUndefined();
+				delete process.env.JAVA_OPTS;
+				process.env.JAVA_TOOL_OPTIONS = "-Xms1g -Xmx2g";
+				expect(pubsubOpts()).toBeUndefined();
+			} finally {
+				rmSync(javaHome, { recursive: true, force: true });
+			}
+		});
 	});
 
 	it("isolates Google credentials by default for demo-* projects across firebase, sibling apps, and exportEnv", async () => {
@@ -855,19 +985,21 @@ describe("javaHeap helpers", () => {
 		);
 	});
 
-	it("merges -Xmx into JAVA_TOOL_OPTIONS without clobbering user settings", () => {
-		expect(mergeJavaToolOptions(undefined, undefined)).toBeUndefined();
-		expect(mergeJavaToolOptions(undefined, "6g")).toBe("-Xmx6g");
-		expect(mergeJavaToolOptions("-Dfile.encoding=UTF-8", "6g")).toBe(
+	it("appends -Xmx to JVM options without clobbering the user's", () => {
+		expect(mergeHeapFlag(undefined, "6g")).toBe("-Xmx6g");
+		expect(mergeHeapFlag("-Dfile.encoding=UTF-8", "6g")).toBe(
 			"-Dfile.encoding=UTF-8 -Xmx6g",
 		);
-		expect(mergeJavaToolOptions("-XX:+UseG1GC", "-Xmx4g")).toBe(
-			"-XX:+UseG1GC -Xmx4g",
-		);
-		expect(mergeJavaToolOptions("-Xmx4g", "6g")).toBeUndefined();
-		expect(
-			mergeJavaToolOptions("-Xms1g -Xmx4096m -Dfile.encoding=UTF-8", "6g"),
-		).toBeUndefined();
+		expect(mergeHeapFlag("-XX:+UseG1GC", "-Xmx4g")).toBe("-XX:+UseG1GC -Xmx4g");
+		expect(mergeHeapFlag("-Xms1g -Xmx4096m", "6g")).toBe("-Xms1g -Xmx4096m");
+	});
+
+	it("sees a heap set in any of the JVM's option variables", () => {
+		expect(setsJavaHeap({})).toBe(false);
+		expect(setsJavaHeap({ JAVA_TOOL_OPTIONS: "-Xms1g" })).toBe(false);
+		expect(setsJavaHeap({ JAVA_TOOL_OPTIONS: "-Xmx4g" })).toBe(true);
+		expect(setsJavaHeap({ JDK_JAVA_OPTIONS: "-Dx=1 -Xmx4g" })).toBe(true);
+		expect(setsJavaHeap({ _JAVA_OPTIONS: "-Xmx4g" })).toBe(true);
 	});
 });
 

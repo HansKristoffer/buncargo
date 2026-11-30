@@ -4,6 +4,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
@@ -75,9 +76,11 @@ function checkout() {
 	});
 	if (lock.exitCode !== 0) throw new Error(lock.stderr.toString());
 
-	const run = (...args: string[]) => {
+	const run = (...args: string[]) => runWith({}, ...args);
+	const runWith = (env: Record<string, string>, ...args: string[]) => {
 		const result = Bun.spawnSync([process.execPath, cli, ...args], {
 			cwd: join(root),
+			env: { ...process.env, ...env },
 			stdin: "ignore",
 			stdout: "pipe",
 			stderr: "pipe",
@@ -88,7 +91,7 @@ function checkout() {
 			stderr: result.stderr.toString(),
 		};
 	};
-	return { root, run };
+	return { root, run, runWith };
 }
 
 const INSTALLING = "running bun install --frozen-lockfile";
@@ -180,6 +183,7 @@ describe("a checkout installs itself", () => {
 		expect(failed.exitCode).not.toBe(0);
 		expect(failed.stdout).toBe("");
 		expect(failed.stderr).toContain("bun install --frozen-lockfile failed in");
+		expect(failed.stderr).toContain("node_modules may now be partly unlinked");
 		expect(failed.stderr).toContain("run `bun install` in");
 	});
 
@@ -196,5 +200,79 @@ describe("a checkout installs itself", () => {
 		expect(stop.exitCode).toBe(0);
 		expect(stop.stderr).not.toContain(INSTALLING);
 		expect(run("exec", "--", "true").exitCode).not.toBe(0);
+	});
+});
+
+describe("an install that would fail on an unset registry token", () => {
+	const TOKEN = "CHECKOUT_INSTALL_TEST_TOKEN";
+
+	function staleWithNpmrc() {
+		const project = checkout();
+		expect(project.run("status").exitCode).toBe(0);
+		writeFileSync(
+			join(project.root, ".npmrc"),
+			`//npm.example.test/:_authToken=\${${TOKEN}}\n`,
+		);
+		writeInstallStamp(project.root, "another lockfile");
+		return project;
+	}
+
+	it("does not start, and names the variable, the file and how to start anyway", () => {
+		const { root, runWith } = staleWithNpmrc();
+
+		const refused = runWith({ [TOKEN]: "" }, "exec", "--", "true");
+
+		expect(refused.exitCode).not.toBe(0);
+		expect(refused.stderr).not.toContain(INSTALLING);
+		// The CLI runs in the checkout, so it names the canonical path
+		// (`/private/var/…` for macOS's `/var/…` temp dir).
+		expect(refused.stderr).toContain(
+			`\${${TOKEN}} in ${join(realpathSync(root), ".npmrc")}`,
+		);
+		expect(refused.stderr).toContain(`Export ${TOKEN}`);
+		expect(refused.stderr).toContain(
+			"BUNCARGO_SKIP_INSTALL=1 bunx buncargo exec -- true",
+		);
+		expect(readFileSync(installStampPath(root), "utf8")).toBe(
+			"another lockfile",
+		);
+
+		const exported = runWith({ [TOKEN]: "secret" }, "exec", "--", "true");
+		expect(exported.exitCode).toBe(0);
+		expect(exported.stderr).toContain(INSTALLING);
+	});
+
+	it("starts on the stale node_modules with BUNCARGO_SKIP_INSTALL=1, and says so", () => {
+		const { root, runWith } = staleWithNpmrc();
+
+		const skipped = runWith(
+			{ BUNCARGO_SKIP_INSTALL: "1" },
+			"exec",
+			"--",
+			"true",
+		);
+
+		expect(skipped.exitCode).toBe(0);
+		expect(skipped.stderr).not.toContain(INSTALLING);
+		expect(skipped.stderr).toContain(
+			"bun.lock changed since node_modules was installed in .; not installing (BUNCARGO_SKIP_INSTALL=1), so dependencies may be stale",
+		);
+		expect(JSON.parse(skipped.stdout)).toMatchObject({ ok: true });
+		expect(readFileSync(installStampPath(root), "utf8")).toBe(
+			"another lockfile",
+		);
+	});
+
+	it("refuses BUNCARGO_SKIP_INSTALL=1 without node_modules", () => {
+		const { root, runWith } = checkout();
+
+		const skipped = runWith({ BUNCARGO_SKIP_INSTALL: "1" }, "status");
+
+		expect(skipped.exitCode).not.toBe(0);
+		expect(skipped.stderr).not.toContain(INSTALLING);
+		expect(skipped.stderr).toContain(
+			"node_modules is missing in ., so BUNCARGO_SKIP_INSTALL=1 has nothing to start on",
+		);
+		expect(existsSync(join(root, "node_modules"))).toBe(false);
 	});
 });

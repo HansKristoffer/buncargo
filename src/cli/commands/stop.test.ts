@@ -361,7 +361,8 @@ describe("buncargo stop after the watchdog stopped the run", () => {
 
 describe("runStopGraceMs", () => {
 	it("gives a run its own teardown time on top of its slowest app", () => {
-		expect(runStopGraceMs({ apps: [] })).toBe(5000);
+		// 5 s of its own, 3 s for survivors, 2 s for ports to come free.
+		expect(runStopGraceMs({ apps: [] })).toBe(10_000);
 		expect(
 			runStopGraceMs({
 				apps: [
@@ -369,6 +370,6 @@ describe("runStopGraceMs", () => {
 					{ name: "firebase", status: "ready", stopGraceMs: 60_000 },
 				],
 			}),
-		).toBe(65_000);
+		).toBe(70_000);
 	});
 });

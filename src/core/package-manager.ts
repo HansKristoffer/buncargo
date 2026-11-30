@@ -17,6 +17,8 @@ export interface PackageManagerSpec {
 	readonly lockfile: string;
 	readonly installCommand: string;
 	readonly frozenInstallDisplay: string;
+	/** Config files it reads in the install's directory that expand `${VAR}` from the environment. */
+	readonly configFiles: readonly string[];
 	frozenInstallArgs(): string[];
 	addDevCommand(pkg: string): string;
 	runScriptArgs(script: string): string[];
@@ -59,6 +61,7 @@ function packageManagerSpec(
 		bun: () => ({
 			name: "bun" as const,
 			lockfile,
+			configFiles: [".npmrc"],
 			installCommand: "bun install",
 			frozenInstallDisplay: "bun install --frozen-lockfile",
 			frozenInstallArgs: () => [
@@ -80,6 +83,7 @@ function packageManagerSpec(
 		pnpm: () => ({
 			name: "pnpm" as const,
 			lockfile,
+			configFiles: [".npmrc"],
 			installCommand: "pnpm install",
 			frozenInstallDisplay: "pnpm install --frozen-lockfile",
 			frozenInstallArgs: () => ["pnpm", "install", "--frozen-lockfile"],
@@ -91,6 +95,7 @@ function packageManagerSpec(
 		yarn: () => ({
 			name: "yarn" as const,
 			lockfile,
+			configFiles: [".npmrc", ".yarnrc.yml"],
 			installCommand: "yarn install",
 			frozenInstallDisplay: "yarn install --frozen-lockfile",
 			frozenInstallArgs: () => ["yarn", "install", "--frozen-lockfile"],
@@ -102,6 +107,7 @@ function packageManagerSpec(
 		npm: () => ({
 			name: "npm" as const,
 			lockfile,
+			configFiles: [".npmrc"],
 			installCommand: "npm install",
 			frozenInstallDisplay: "npm ci",
 			frozenInstallArgs: () => ["npm", "ci"],
@@ -111,6 +117,61 @@ function packageManagerSpec(
 			execDisplay: (bin, args) => ["npm exec --no --", bin, ...args].join(" "),
 		}),
 	});
+}
+
+/** A config file whose `${VAR}` references name variables the environment lacks. */
+export interface UnsetConfigVariables {
+	readonly file: string;
+	readonly names: readonly string[];
+}
+
+/**
+ * `${NAME}` references without a fallback, outside comments. npm, pnpm, Yarn
+ * and Bun all accept `${NAME?}` (empty when unset) or `${NAME:-default}` /
+ * `${NAME-default}` (Yarn, pnpm) as optional, and `\${…}` as literal text.
+ */
+export function requiredConfigVariables(content: string): string[] {
+	const names = new Set<string>();
+	for (const line of content.split(/\r?\n/)) {
+		const trimmed = line.trimStart();
+		if (trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+		for (const match of line.matchAll(
+			/(\\?)\$\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}/g,
+		)) {
+			const [, escaped, name, modifier] = match;
+			if (escaped || modifier || !name) continue;
+			names.add(name);
+		}
+	}
+	return [...names];
+}
+
+/**
+ * The checkout's config files for an install in `dir` that reference unset or
+ * empty variables. A registry token that is not exported fails the install
+ * halfway, after pnpm has unlinked packages it was about to relink, so this is
+ * asked before it starts.
+ *
+ * Not the user's `~/.npmrc`: it often names tokens for registries this project
+ * never uses, and an unset one there only makes the install warn.
+ */
+export function unsetConfigVariables(
+	dir: string,
+	manager: PackageManagerSpec,
+	env: NodeJS.ProcessEnv = process.env,
+): UnsetConfigVariables[] {
+	const unset: UnsetConfigVariables[] = [];
+	for (const file of manager.configFiles.map((name) => join(dir, name))) {
+		let content: string;
+		try {
+			content = readFileSync(file, "utf8");
+		} catch {
+			continue;
+		}
+		const names = requiredConfigVariables(content).filter((name) => !env[name]);
+		if (names.length > 0) unset.push({ file, names });
+	}
+	return unset;
 }
 
 /** First known lockfile directly in `dir`, or `undefined` when none exists. */

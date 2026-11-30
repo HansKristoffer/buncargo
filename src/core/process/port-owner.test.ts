@@ -8,11 +8,13 @@ import {
 	classifyPortOccupant,
 	createPortOwnerSnapshot,
 	createPortOwnerSnapshotAsync,
+	currentPortOwner,
 	formatPortOwner,
 	killPortOwnerFoundBy,
 	type PortOwner,
 	signalProcessTree,
 	staleStackProject,
+	waitForPortsReleased,
 	withBindProbe,
 } from "./port-owner";
 
@@ -416,5 +418,75 @@ describe("bind probe", () => {
 		} finally {
 			held.stop(true);
 		}
+	});
+});
+
+/** A clock that moves only when the code under test sleeps. */
+function steppedClock() {
+	let at = 0;
+	return {
+		now: () => at,
+		sleep: async (ms: number) => {
+			at += ms;
+		},
+	};
+}
+
+describe("waitForPortsReleased", () => {
+	it("returns at once when every port binds", async () => {
+		const clock = steppedClock();
+		const held = await waitForPortsReleased([1, 2], {
+			timeoutMs: 2000,
+			canBind: () => true,
+			...clock,
+		});
+		expect(held).toEqual([]);
+		expect(clock.now()).toBe(0);
+	});
+
+	it("waits for a port its exiting holder lets go of", async () => {
+		const clock = steppedClock();
+		const held = await waitForPortsReleased([1, 2], {
+			timeoutMs: 2000,
+			canBind: (port) => port === 1 || clock.now() >= 300,
+			...clock,
+		});
+		expect(held).toEqual([]);
+		expect(clock.now()).toBeGreaterThanOrEqual(300);
+		expect(clock.now()).toBeLessThan(2000);
+	});
+
+	it("gives up at the deadline with the ports still held", async () => {
+		const clock = steppedClock();
+		const held = await waitForPortsReleased([1, 2], {
+			timeoutMs: 2000,
+			canBind: (port) => port === 1,
+			...clock,
+		});
+		expect(held).toEqual([2]);
+		expect(clock.now()).toBe(2000);
+	});
+});
+
+describe("currentPortOwner", () => {
+	const holder: PortOwner = { kind: "process", pids: [42] };
+
+	it("answers free once the holder the snapshot named has exited", async () => {
+		const clock = steppedClock();
+		const owner = await currentPortOwner(
+			async () => (clock.now() < 200 ? holder : null),
+			{ timeoutMs: 1000, ...clock },
+		);
+		expect(owner).toBeNull();
+	});
+
+	it("names a holder that stays", async () => {
+		const clock = steppedClock();
+		const owner = await currentPortOwner(async () => holder, {
+			timeoutMs: 1000,
+			...clock,
+		});
+		expect(owner).toEqual(holder);
+		expect(clock.now()).toBe(1000);
 	});
 });

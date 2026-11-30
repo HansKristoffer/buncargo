@@ -558,8 +558,13 @@ export async function recordAppSpawn(
  */
 export function appRowEvents(
 	run: RunSession,
-): Required<Pick<StartDevServersOptions, "onAppPhase">> {
+): Required<Pick<StartDevServersOptions, "onAppPhase" | "onMilestone">> {
 	return {
+		onMilestone: (name, pid, text) => {
+			void patchCurrentRun(run, {
+				milestones: [{ app: name, pid, text, at: new Date().toISOString() }],
+			});
+		},
 		onAppPhase: (name, life, previous) => {
 			// A new pid: spawned, or a server its launcher detached.
 			if (life.pid !== undefined && life.pid !== previous.pid) {

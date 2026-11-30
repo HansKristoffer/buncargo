@@ -41,9 +41,10 @@ Cross-cutting utilities in `src/core/` that most features touch.
 - `egress-guard/` implements the built-in local deny-by-default outbound HTTP/CONNECT proxy
   (`egressGuard`): `rules.ts` holds pure allowlist/loopback/RFC1918 matching and proxy env
   generation (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`, and
-  `npm_config_update_notifier=false`, since a package manager's update check is a call the guard
-  would block on every start); `proxy.ts` runs an ephemeral `127.0.0.1:0` proxy for the run's
-  lifetime, blocking or warning on non-allowlisted outbound traffic. `createBlockedEgressReporter`
+  the off switches of update checks the guard would block on every start:
+  `npm_config_update_notifier=false` for a package manager's, `NO_UPDATE_NOTIFIER=1` for a CLI's
+  bundled `update-notifier`, which records only answered checks and so asks on every start);
+  `proxy.ts` runs an ephemeral `127.0.0.1:0` proxy for the run's lifetime, blocking or warning on non-allowlisted outbound traffic. `createBlockedEgressReporter`
   decides what each block logs: a known harmless host (`harmlessEgress`: the cloud metadata server, the
   Firebase CLI's message of the day; never `registry.npmjs.org`, where an `npx` download goes too) once per reporter, naming what it
   is, and every other block each time. Hooks see the proxy as `HookContext.egressProxyUrl` and an

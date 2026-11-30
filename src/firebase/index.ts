@@ -7,6 +7,7 @@ import {
 	normalize,
 	relative,
 	resolve,
+	sep,
 } from "node:path";
 import { isRecord, safeJsonParse } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
@@ -30,6 +31,7 @@ import { lookupOnPath } from "../core/tool-binary";
 import { workspaceId } from "../core/workspace-identity";
 import type {
 	AppConfig,
+	AppMilestone,
 	BuncargoIntegration,
 	EnvValues,
 	ExecOptions,
@@ -62,11 +64,20 @@ import {
 } from "./functions-env";
 import {
 	emulatorCloudSdkDir,
+	hasHeapFlag,
 	isBrokenJavaHome,
-	mergeJavaToolOptions,
+	mergeHeapFlag,
 	resolveJavaHeap,
+	setsJavaHeap,
 } from "./jvm";
-import { nodeShimDir, renderNodeShim, writeNodeShim } from "./node-shim";
+import {
+	renderJavaShim,
+	renderNodeShim,
+	renderNpmShim,
+	shimDir,
+	shimRoot,
+	writeShim,
+} from "./path-shims";
 import {
 	FIREBASE_CONFIG_FILE,
 	FIREBASE_GENERATED_CONFIG_FILE,
@@ -124,6 +135,39 @@ const DEFAULT_STOP_GRACE_MS = 60_000;
 
 /** The first start downloads the emulators' jars. */
 const READY_TIMEOUT_MS = 180_000;
+
+/**
+ * firebase-tools (13.10 and later) lists the functions by loading the bundle
+ * in a separate process and gives up after `FUNCTIONS_DISCOVERY_TIMEOUT`
+ * seconds, 10 by default. A large bundle on a busy machine takes longer; the
+ * emulators then report ready with no functions.
+ */
+const FUNCTIONS_DISCOVERY_TIMEOUT_ENV = "FUNCTIONS_DISCOVERY_TIMEOUT";
+
+/** The discovery timeout buncargo sets when the config and shell set none. */
+const DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S = 60;
+
+/**
+ * The discovery timeout when the Functions emulator runs, beneath the
+ * config's own `env`; nothing when the shell or root `.env` sets one.
+ */
+function functionsDiscoveryEnv(
+	selected: readonly string[],
+	inherited: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+	if (!selected.includes("functions")) return {};
+	if (inherited?.[FUNCTIONS_DISCOVERY_TIMEOUT_ENV]) return {};
+	return {
+		[FUNCTIONS_DISCOVERY_TIMEOUT_ENV]: String(
+			DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S,
+		),
+	};
+}
+
+/** What to say when firebase-tools could not list the functions. */
+function functionsDiscoveryHint(): string {
+	return `Firebase could not list the Cloud Functions ("Cannot determine backend specification"): loading the functions bundle either threw (its error is above) or took longer than ${FUNCTIONS_DISCOVERY_TIMEOUT_ENV} seconds (buncargo sets ${DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S} unless the config or shell sets it). For a slow load, raise ${FUNCTIONS_DISCOVERY_TIMEOUT_ENV} in the config's env, then \`buncargo restart firebase\`.`;
+}
 
 /** Options for rendering a Cloud Functions `.env` file before emulators start. */
 export interface FirebaseFunctionsEnvOptions {
@@ -242,10 +286,11 @@ export interface FirebaseIntegrationOptions {
 	/** How long the suite gets to export its data on stop. Default: 60000 */
 	stopGraceMs?: number;
 	/**
-	 * JVM max heap injected via `JAVA_TOOL_OPTIONS` (`-Xmx<size>`) for the
-	 * `firebase` app. `"auto"` uses half of system RAM in GiB (floored, clamped
-	 * to `1g..8g`); or pass an explicit size like `"6g"`. Preserves existing
-	 * `JAVA_TOOL_OPTIONS` and skips if `-Xmx` is already set.
+	 * Max heap (`-Xmx<size>`) of the emulators' JVMs, passed as an argument by
+	 * a `java` first on the `firebase` app's `PATH`. `"auto"` uses half of
+	 * system RAM in GiB (floored, clamped to `1g..8g`); or pass an explicit size
+	 * like `"6g"`. A `-Xmx` in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or
+	 * `_JAVA_OPTIONS` wins.
 	 */
 	javaHeap?: "auto" | (string & {});
 	/**
@@ -276,6 +321,34 @@ export interface FirebaseIntegrationOptions {
 	 */
 	functionsBuild?: FirebaseFunctionsBuildOptions;
 }
+
+/**
+ * The steps of an emulator start `restart firebase --wait` reports, from
+ * firebase-tools' own lines (13.x: `emulator/controller.js`,
+ * `emulator/functionsEmulator.js`). The function count is the length of the
+ * "Loaded functions definitions" list, printed again after each reload.
+ */
+const FIREBASE_MILESTONES: readonly AppMilestone[] = [
+	{
+		pattern: /emulators: Starting emulators: (.+)$/,
+		text: (match) => `starting emulators: ${match[1]?.trim()}`,
+	},
+	{
+		pattern: /functions: Loaded functions definitions from source: ?(.*)$/,
+		text: (match) => {
+			const names = (match[1] ?? "")
+				.replace(/\.\s*$/, "")
+				.split(",")
+				.map((name) => name.trim())
+				.filter(Boolean);
+			return `functions loaded: ${names.length}`;
+		},
+	},
+	{
+		pattern: /functions: Failed to load function definition from source/,
+		text: "functions failed to load (see buncargo logs firebase)",
+	},
+];
 
 /**
  * Longest Unix domain socket the Functions emulator creates inside `TMPDIR`,
@@ -361,26 +434,54 @@ function commandLabel(command: Command): string {
 }
 
 /**
- * The `PATH` that puts the egress guard's `node` shim first (see
- * `node-shim.ts`), or `undefined` where there is no `sh` or no `node`.
+ * The `PATH` that puts the suite's shims first (see `path-shims.ts`): `node`
+ * and `npm` when the guard covers the app, `java` when `heap` is set.
+ * `undefined` when none applies or there is no `sh`; `java` tells whether
+ * that shim is in.
  */
-function guardNodeShim(
+function firebaseShimPath(
 	tmpDir: string,
-	egressEnv: Readonly<Record<string, string>>,
-): string | undefined {
+	egressEnv: Readonly<Record<string, string>> | undefined,
+	heap: string | undefined,
+): { path: string; java: boolean } | undefined {
 	if (process.platform === "win32") return undefined;
-	// Without the shim's own directory: a buncargo started from a process
-	// that has it first would find the shim and exec it forever.
-	const shimDir = nodeShimDir(tmpDir);
+	// Without the shims' own directories: a buncargo started from a process
+	// that has one first would find a shim and exec it forever.
+	const root = shimRoot(tmpDir);
 	const path = (childProcessEnv().PATH ?? "")
 		.split(delimiter)
-		.filter((dir) => dir && dir !== shimDir)
+		.filter(
+			(entry) => entry && entry !== root && !entry.startsWith(`${root}${sep}`),
+		)
 		.join(delimiter);
-	const realNode = lookupOnPath("node", { PATH: path });
-	if (!realNode) return undefined;
+	const dirs: string[] = [];
 
-	writeNodeShim(shimDir, renderNodeShim(realNode, egressEnv));
-	return [shimDir, path].filter(Boolean).join(delimiter);
+	if (egressEnv) {
+		const guardDir = shimDir(tmpDir, "guard");
+		const realNode = lookupOnPath("node", { PATH: path });
+		if (realNode)
+			writeShim(guardDir, "node", renderNodeShim(realNode, egressEnv));
+		// The URL the guard's own variables point at, as the shim compares it.
+		const proxyUrl = egressEnv.HTTPS_PROXY;
+		const realNpm = proxyUrl && lookupOnPath("npm", { PATH: path });
+		if (proxyUrl && realNpm) {
+			writeShim(guardDir, "npm", renderNpmShim(realNpm, proxyUrl));
+		}
+		if (realNode || realNpm) dirs.push(guardDir);
+	}
+
+	const realJava = heap && lookupOnPath("java", { PATH: path });
+	if (heap && realJava) {
+		const jvmDir = shimDir(tmpDir, "jvm");
+		writeShim(jvmDir, "java", renderJavaShim(realJava, heap));
+		dirs.push(jvmDir);
+	}
+
+	if (dirs.length === 0) return undefined;
+	return {
+		path: [...dirs, path].filter(Boolean).join(delimiter),
+		java: Boolean(realJava),
+	};
 }
 
 interface FirebaseRootState {
@@ -759,9 +860,14 @@ export function firebase(
 				// Its JVMs run detached; one the CLI leaves keeps its port.
 				stopDescendants: true,
 				ephemeralData: options.persist === false,
+				milestones: FIREBASE_MILESTONES,
 				captures: {
 					firebaseOom: {
 						pattern: /java\.lang\.OutOfMemoryError[^\r\n]*/,
+						as: "event",
+					},
+					firebaseDiscoveryTimeout: {
+						pattern: /Cannot determine backend specification[^\r\n]*/,
 						as: "event",
 					},
 				},
@@ -803,6 +909,7 @@ export function firebase(
 							projectId,
 							offsetOf(ports as Record<string, number>),
 						),
+						...functionsDiscoveryEnv(selected, envCtx.env),
 						...userEnv?.(ports, urls, envCtx),
 					};
 				},
@@ -813,7 +920,8 @@ export function firebase(
 		// shared temp dir, two checkouts on the same project id read each
 		// other's hub, so each gets its own. Demo projects also isolate Google
 		// credentials across `firebase` and sibling apps, optional `javaHeap`
-		// adds `-Xmx`, and a broken `JAVA_HOME` is cleared for `firebase`.
+		// sets the emulators' `-Xmx`, and a broken `JAVA_HOME` is cleared for
+		// `firebase`.
 		appEnv: (app) => {
 			if (!isActiveForProfile(app.activeApps)) return undefined;
 
@@ -838,24 +946,42 @@ export function firebase(
 				TMPDIR: tmpDir,
 			};
 
-			const javaToolOptions = mergeJavaToolOptions(
-				process.env.JAVA_TOOL_OPTIONS,
-				resolvedJavaHeap,
-			);
-			if (javaToolOptions !== undefined) {
-				env.JAVA_TOOL_OPTIONS = javaToolOptions;
-			}
-
 			if (isBrokenJavaHome(process.env.JAVA_HOME)) {
 				env.JAVA_HOME = "";
 			}
 
 			Object.assign(env, isolation);
 
+			// A heap the user's JVM options set already wins.
+			const heap = setsJavaHeap(process.env) ? undefined : resolvedJavaHeap;
 			// Built on every spawn: the place a respawn finds the proxy moved.
+			const shims = firebaseShimPath(tmpDir, app.egressEnv, heap);
+			if (shims) env.PATH = shims.path;
+			if (heap && !shims?.java) {
+				// No `java` shim (Windows, or no `java` on PATH): the JVM
+				// echoes this variable, but the heap still applies.
+				env.JAVA_TOOL_OPTIONS = mergeHeapFlag(
+					process.env.JAVA_TOOL_OPTIONS,
+					heap,
+				);
+			}
+			const javaHome = process.env.JAVA_HOME?.trim();
+			if (
+				heap &&
+				javaHome &&
+				!isBrokenJavaHome(javaHome) &&
+				!hasHeapFlag(process.env.JAVA_OPTS)
+			) {
+				// The Pub/Sub emulator's launcher runs `$JAVA_HOME/bin/java`
+				// when it is set, not the `java` shim, and passes these (after
+				// `$JAVA_OPTS`) as arguments.
+				env.CLOUD_PUBSUB_EMULATOR_OPTS = mergeHeapFlag(
+					process.env.CLOUD_PUBSUB_EMULATOR_OPTS,
+					heap,
+				);
+			}
+
 			if (app.egressEnv) {
-				const shimPath = guardNodeShim(tmpDir, app.egressEnv);
-				if (shimPath) env.PATH = shimPath;
 				const egress = functionsEgressEnv(app.egressEnv);
 				const targetPath = functionsEnvAbsPath(app.root);
 				const written = targetPath
@@ -1049,7 +1175,12 @@ export function firebase(
 			},
 
 			onCapture(event) {
-				if (event.app !== FIREBASE_APP || event.name !== "firebaseOom") return;
+				if (event.app !== FIREBASE_APP) return;
+				if (event.name === "firebaseDiscoveryTimeout") {
+					console.warn(formatWarn(functionsDiscoveryHint()));
+					return;
+				}
+				if (event.name !== "firebaseOom") return;
 				const hint = resolvedJavaHeap
 					? `Raise firebase({ javaHeap }) above ${resolvedJavaHeap}`
 					: 'Set firebase({ javaHeap: "auto" }) in dev.config.ts';

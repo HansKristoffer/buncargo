@@ -7,7 +7,7 @@ import {
 } from "../process-identity";
 import type { RunEntry } from "../run-registry";
 import { formatWarn } from "../style";
-import { Descendants } from "./descendants";
+import { Descendants, SURVIVOR_STOP_MS } from "./descendants";
 import { DetachedApp } from "./detached-app";
 import { isProcessAlive } from "./lifecycle";
 import type { AppChild } from "./pty-app";
@@ -214,6 +214,9 @@ async function signalUntilGone(
 	}
 }
 
+/** How long stopping an app waits for its ports to be free (`waitForPortsReleased`). */
+export const PORT_RELEASE_WAIT_MS = 2000;
+
 /** How long a process gets after SIGTERM before SIGKILL, unless it sets `stopGraceMs`. */
 export const DEFAULT_STOP_GRACE_MS = 5000;
 
@@ -225,8 +228,12 @@ export const DEFAULT_STOP_GRACE_MS = 5000;
  * leaves an app that is still saving data with no one to finish stopping it.
  */
 export function runStopGraceMs(run: Pick<RunEntry, "apps">): number {
+	// After its slowest app's grace, the run may still stop that app's
+	// survivors and wait for its ports before its own teardown.
 	return (
 		DEFAULT_STOP_GRACE_MS +
+		SURVIVOR_STOP_MS +
+		PORT_RELEASE_WAIT_MS +
 		Math.max(0, ...run.apps.map((app) => app.stopGraceMs ?? 0))
 	);
 }

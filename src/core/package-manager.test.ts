@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: Fixture strings exercise .npmrc interpolation.
 import { describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,6 +12,8 @@ import {
 	parsePnpmWorkspacePackages,
 	readPinnedNodeVersion,
 	readPnpmWorkspacePackages,
+	requiredConfigVariables,
+	unsetConfigVariables,
 } from "./package-manager";
 import { useTempHome } from "./test-env.testing";
 
@@ -132,5 +135,70 @@ describe("Node version pinning", () => {
 			version: "22",
 			source: ".nvmrc",
 		});
+	});
+});
+
+describe("config variables an install needs", () => {
+	it("flags `${NAME}` without a fallback, outside comments and escapes", () => {
+		const npmrc = [
+			"@kanpla:registry=https://npm.pkg.github.com",
+			"//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_AUTH_TOKEN}",
+			"//npm.fontawesome.com/:_authToken=${FONTAWESOME_NPM_AUTH_TOKEN}",
+			"# //old.example/:_authToken=${COMMENTED_OUT}",
+			"; ${ALSO_COMMENTED}",
+			"//a.example/:_authToken=${OPTIONAL_TOKEN?}",
+			"//b.example/:_authToken=${WITH_DEFAULT:-none}",
+			"//c.example/:_authToken=${WITH_DEFAULT_TOO-none}",
+			"literal=\\${NOT_A_REFERENCE}",
+			"//d.example/:_authToken=${GITHUB_PACKAGES_AUTH_TOKEN}",
+		].join("\n");
+
+		expect(requiredConfigVariables(npmrc)).toEqual([
+			"GITHUB_PACKAGES_AUTH_TOKEN",
+			"FONTAWESOME_NPM_AUTH_TOKEN",
+		]);
+	});
+
+	it("names the project's files whose variables are unset or empty, never the user's", () => {
+		const project = tempDir("npmrc-project");
+		const user = tempDir("npmrc-user");
+		writeFileSync(join(project, "pnpm-lock.yaml"), "");
+		writeFileSync(
+			join(project, ".npmrc"),
+			"a=${SET_TOKEN}\nb=${EMPTY_TOKEN}\nc=${UNSET_TOKEN}\n",
+		);
+		writeFileSync(join(user, ".npmrc"), "d=${USER_TOKEN}\n");
+		const manager = detectPackageManager(project);
+		const env = { HOME: user, SET_TOKEN: "x", EMPTY_TOKEN: "" };
+
+		expect(unsetConfigVariables(project, manager, env)).toEqual([
+			{ file: join(project, ".npmrc"), names: ["EMPTY_TOKEN", "UNSET_TOKEN"] },
+		]);
+		// An unset token for another registry in `~/.npmrc` only makes an install warn.
+		expect(
+			unsetConfigVariables(project, manager, {
+				...env,
+				EMPTY_TOKEN: "y",
+				UNSET_TOKEN: "z",
+			}),
+		).toEqual([]);
+	});
+
+	it("reads Yarn's `.yarnrc.yml` too, and nothing without config files", () => {
+		const project = tempDir("yarnrc");
+		writeFileSync(join(project, "yarn.lock"), "");
+		writeFileSync(
+			join(project, ".yarnrc.yml"),
+			'npmAuthToken: "${YARN_TOKEN}"\n',
+		);
+		const yarn = detectPackageManager(project);
+		const env = { HOME: tempDir("empty-home") };
+
+		expect(unsetConfigVariables(project, yarn, env)).toEqual([
+			{ file: join(project, ".yarnrc.yml"), names: ["YARN_TOKEN"] },
+		]);
+		expect(
+			unsetConfigVariables(tempDir("bare"), detectPackageManager(project), env),
+		).toEqual([]);
 	});
 });

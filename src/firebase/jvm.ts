@@ -56,18 +56,37 @@ export function resolveJavaHeap(
 	return trimmed.replace(/^-Xmx/, "");
 }
 
-/**
- * Append `-Xmx<heap>` to `JAVA_TOOL_OPTIONS` while preserving existing flags.
- * Returns `undefined` when `heap` is unset or `existing` already sets `-Xmx`.
- */
-export function mergeJavaToolOptions(
-	existing: string | undefined,
-	heap: string | undefined,
-): string | undefined {
-	if (!heap) return undefined;
-	const current = existing?.trim() ?? "";
-	if (/(?:^|\s)-Xmx\S*/.test(current)) return undefined;
+const XMX_PATTERN = /(?:^|\s)-Xmx\S*/;
 
+/** JVM option variables a `-Xmx` in which beats the one buncargo would pass. */
+const JVM_OPTION_VARIABLES = [
+	"JAVA_TOOL_OPTIONS",
+	"JDK_JAVA_OPTIONS",
+	"_JAVA_OPTIONS",
+] as const;
+
+/** Whether a JVM options string sets the max heap. */
+export function hasHeapFlag(options: string | undefined): boolean {
+	return XMX_PATTERN.test(options ?? "");
+}
+
+/** Whether one of the JVM's own option variables in `env` already sets `-Xmx`. */
+export function setsJavaHeap(
+	env: Readonly<Record<string, string | undefined>>,
+): boolean {
+	return JVM_OPTION_VARIABLES.some((key) => hasHeapFlag(env[key]));
+}
+
+/**
+ * Append `-Xmx<heap>` to a JVM options string while preserving its flags;
+ * `existing` unchanged when it already sets `-Xmx`.
+ */
+export function mergeHeapFlag(
+	existing: string | undefined,
+	heap: string,
+): string {
+	const current = existing?.trim() ?? "";
+	if (XMX_PATTERN.test(current)) return current;
 	const flag = heap.startsWith("-Xmx") ? heap : `-Xmx${heap}`;
 	return current ? `${current} ${flag}` : flag;
 }

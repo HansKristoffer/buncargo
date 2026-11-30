@@ -164,6 +164,7 @@ describe("egressGuard rules", () => {
 			no_proxy: noProxy,
 			NODE_USE_ENV_PROXY: "1",
 			npm_config_update_notifier: "false",
+			NO_UPDATE_NOTIFIER: "1",
 		});
 		expect(
 			guardsApp(

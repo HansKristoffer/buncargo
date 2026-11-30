@@ -87,6 +87,12 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 */
 	captures?: Readonly<Record<string, CaptureConfig>>;
 	/**
+	 * Steps of this app's start worth reporting, picked out of its output
+	 * line by line (see {@link AppMilestone}): recorded on its row in the run
+	 * registry, and printed as they happen by `buncargo restart --wait`.
+	 */
+	milestones?: readonly AppMilestone[];
+	/**
 	 * Restart this app when one of these values changes after it started:
 	 * `captured.<name>`, `publicUrls.<app>`, or `links.<alias>`.
 	 */
@@ -175,6 +181,18 @@ interface AppAction {
 	label: string;
 	/** The name of one of this app's `captures`. */
 	open: string;
+}
+
+/**
+ * One step of an app's start, recognized in its output: `{ pattern:
+ * /Compiled in (\S+)/, text: (m) => `compiled in ${m[1]}` }`. Matched
+ * against each complete line (ANSI and box-drawing stripped), on every
+ * process, every time it matches.
+ */
+export interface AppMilestone {
+	pattern: RegExp;
+	/** What to report: fixed, or built from the match. */
+	text: string | ((match: RegExpExecArray) => string);
 }
 
 /**

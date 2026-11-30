@@ -153,8 +153,16 @@ its last install (a branch switch) before a command that runs the project (`dev`
 `slot`, `prisma`, `build`, `generate`, `typecheck`, `check`, `ci`, `setup`; never `stop`, `status`,
 `logs`, `predeploy` or the menu bar's buttons): the CLI prints one line, runs that package
 manager's frozen-lockfile install (the project's postinstall scripts included, its output on stderr
-so `--json` stays clean), and then runs the command. When that install fails, it stops with the
-install's output and prints the checkout's install command. A checkout whose `node_modules` lacks
+so `--json` stays clean), and then runs the command. Before it installs, it reads the checkout's `.npmrc`
+(with Yarn also `.yarnrc.yml`; not `~/.npmrc`, whose tokens are often for registries the project
+never uses) for `${NAME}` references without a fallback (`${NAME?}` and `${NAME:-default}` are
+optional): when one names a variable that is unset or empty (a private registry's token that is not
+exported), it does not install and names the variables and the file, because an install that fails
+halfway leaves `node_modules` partly unlinked. `BUNCARGO_SKIP_INSTALL=1` starts on the existing
+`node_modules` instead, with a warning that the dependencies may be stale; without `node_modules`
+it stops with the install command. When the install fails, it stops with the install's output,
+says that `node_modules` may now be partly unlinked, and prints the checkout's install command to
+run until it succeeds. A checkout whose `node_modules` lacks
 the project's buncargo (removed, or added to the lockfile since) installs the same way before a
 command that runs the project and then hands over to it; other commands stop with the install
 command. A project without a lockfile whose `package.json` lists
@@ -302,7 +310,7 @@ export default defineDevConfig({
 });
 ```
 
-**Setup checks** (`setupChecks`) are preconditions of the checkout. `buncargo dev` runs the fast ones before it starts anything and stops with each failing check's fix, instead of failing deep inside whichever app imports the missing file first. `buncargo setup` runs all of them: core checks (Bun matches `.bun-version`, the container runtime is up, `.buncargo/` and `gitignore: true` generated files are ignored, Infisical is readable, the Prisma client matches the schema), then the config's, then the integrations' (Shopify: CLI version, login, link, `web_directories`, tomls agreeing). It offers each fix in turn, runs them all with `--yes` or in CI, and checks again. It is idempotent. `buncargo doctor` lists them too. A check returns `true`, `false` or `{ ok, detail }`; `fix` is a command or a function; `fast: false` keeps an expensive check out of `dev`; `severity: "warning"` reports without failing. A check that throws counts as failed. `exists(path)` resolves against the monorepo root, whatever directory `dev` was started from.
+**Setup checks** (`setupChecks`) are preconditions of the checkout. `buncargo dev` runs the fast ones before it starts anything and stops with each failing check's fix, instead of failing deep inside whichever app imports the missing file first. `buncargo setup` runs all of them: core checks (Bun matches `.bun-version`, the container runtime is up, `.buncargo/` and `gitignore: true` generated files are ignored, Infisical is readable, the Prisma client matches the schema), then the config's, then the integrations' (Shopify: CLI version, login, link, `web_directories`, tomls agreeing). It offers each fix in turn, runs them all with `--yes` or in CI, and checks again. It is idempotent. `buncargo doctor` lists them too. A check returns `true`, `false` or `{ ok, detail }`; `fix` is a command or a function; `fast: false` keeps an expensive check out of `dev`; `severity: "warning"` reports without failing (`doctor` marks it `⚠ warning:`, not `✓`). A check that throws counts as failed. `exists(path)` resolves against the monorepo root, whatever directory `dev` was started from.
 
 **Tasks** are the finite commands a project runs on demand or reactively during `buncargo dev`. `buncargo run shop:seed` is `exec` with that app's env, secrets and working directory, after starting `requiredServices` (and their Compose dependencies) if they are down. When `--profile` is omitted and this checkout has an active run in `~/.buncargo/runs.json`, `buncargo run` inherits the active run's profile, live ports, named URLs, and captures (pass `--profile=<name>` to override). Services a task starts are held on the same idle timer as a `dev` run's. Arguments after `--` are appended to the command without being re-parsed by the shell. `buncargo run` alone lists the tasks, `buncargo help` shows them too, and BuncargoBar puts a run button next to each one. A task runs behind the [egress guard](#egress-guard) when it sets `egressGuard: true`, or when it borrows a guarded app's env with `app` and does not set `egressGuard: false`; `buncargo run` starts a proxy of its own for it with the config's rules, since a run's proxy belongs to that run's process.
 
@@ -599,6 +607,24 @@ generatedFiles: [{
 ```
 
 `captures` read an app's stdout and stderr, with colour codes and box-drawing characters stripped and only complete lines matched. In the TUI every app runs under its own pseudo-terminal; a hyperlink is read as its target and a cursor jump as a line break, so URLs inside a full-screen app's links are captured too. A stream-mode attached app runs under `script` so it keeps its TTY while its output is read. A `publicUrl` capture becomes `publicUrls.<app>` and `<APP>_PUBLIC_URL`, exactly like a tunnel URL, normalized to its origin. A `value` capture becomes `captured.<name>` in hooks, `envVars`, generated files and `buncargo env --get captured.<name>`. An `event` capture only fires `onCapture`, which every kind also fires. A capture's `label` shows the value in `buncargo env`, `buncargo url` / `open`, the run registry and BuncargoBar, and its `env` sets that env var for every process, beneath the config's own `env`. So `stripe listen` needs no integration to put its webhook secret in `STRIPE_WEBHOOK_SECRET`. Mark a credential like that one `secret: true`: it stays in this run's environment, hooks and generated files, and never reaches the run registry, so BuncargoBar, a `label` and `buncargo env` in another terminal never show it. A value is reported when it appears and whenever it changes. When one changes, generated files re-render, and apps whose `restartOn` names it restart with fresh env.
+
+#### Milestones
+
+`milestones` name the steps of an app's start worth reporting, picked out of
+its output like `captures` (complete lines, colour codes and box-drawing
+stripped): each a `pattern` and the `text` to report, fixed or built from the
+match. Every match of every process counts, so a step the app prints again (a
+reload) is reported again. The run records them on the app's row in the run
+registry, under the process that printed them, the last 20 per process, and
+`buncargo restart <app> --wait` prints them as they come.
+
+```ts
+web: {
+	port: 3000,
+	devCommand: "next dev",
+	milestones: [{ pattern: /Compiled .* in (\S+)/, text: (m) => `compiled in ${m[1]}` }],
+},
+```
 
 A URL wider than the app's terminal is wrapped by the app itself (Ink, which Shopify CLI draws with, inserts hard newlines at the pane's width), so the scanner joins a row back onto a line that ends in a URL when the row continues it: a single token of URL characters, padding and frame aside, or the first token when the URL above cannot be complete without it. A URL counts as complete when its host is `localhost`, an IP, or a dotted name with a plausible TLD that does not stop part-way through a known tunnel domain (`https://a-b.trycloudflare` does). A `publicUrl` capture only ever takes a complete URL; a URL ending the newest line that cannot be complete waits for the next row; and a later, longer match replaces one that looked complete too early.
 
@@ -1450,14 +1476,27 @@ reactive task has no readiness, so `--wait` returns once it is triggered.
 Restarting an `ephemeralData` app in `seed.afterApps` reruns the seed (see
 [`seed.afterApps`](#selection-aware-preparation)); `restart` names the seed
 command, and `--wait` waits for that seed too.
+On the way, `--wait` prints each step as it sees it, timed from the request:
+the new process and its pid, each step its output showed (the app's
+[`milestones`](#milestones); `firebase()` reports the emulators starting and
+`functions loaded: <count>`), and the seed rerun starting. The verdicts that
+follow carry their times too (`firebase is ready (+48.2s).`). It reads them
+from the run registry, so they are as current as its poll, twice a second;
+a milestone keeps the time the run saw its line. Restarting `firebase` does
+not rerun `functionsBuild`: that runs once as the run starts, and the watch
+keeps the bundle current while the run lives, so what a restart waits for is
+the emulators booting, the Functions emulator loading the bundle and the seed.
 `--json` prints one `RestartJson` document instead of lines: `exitCode`, and per
 app asked, up to the first that did not restart, its `outcome` (`restarted`,
 `started`, `failed`, `not-found` or `refused`), `message`, `hints`, for
 `started` the `apps` it starts, `queued: true` when it waited for the run's
 startup, `reseed` (the seed command) when the seed reruns, and with `--wait`
 a `wait` object: `app` (`ready`, `failed`, `stopped`, `run-ended` or
-`timed-out`) and, when the seed reruns, `seed` (`succeeded`, `failed`,
-`run-ended` or `timed-out`).
+`timed-out`), when the seed reruns `seed` (`succeeded`, `failed`,
+`run-ended` or `timed-out`), and `steps`, what it saw in order: each a `step`
+(`spawned`, `milestone`, `ready`, `seed-started` or `seed-ended`), its `text`
+and `elapsedMs` from the request. With `--json` the step lines go to stderr as
+they happen, so stdout stays the one document.
 Exit codes are `0` the app's process was replaced or the left-out app's start
 began (with `--wait`: it is ready, and a seed rerun after it succeeded), `1`
 the replacement failed (the error says why), the run did not answer in time or
@@ -1472,8 +1511,15 @@ run ended first, `5` it (or its seed rerun) was not done within `--timeout`,
 and `6` it is ready but the seed rerun after it failed.
 
 An app gets its `stopGraceMs` (5 seconds unless set) to exit after SIGTERM
-before it is killed. Stopping a whole run waits 5 seconds plus the longest
-grace among its apps, because the run stops its apps itself.
+before it is killed. Stopping a whole run waits 10 seconds plus the longest
+grace among its apps, because the run stops its apps itself. When a run
+stops or restarts an app, it then waits up to 2 seconds more for its port and
+`extraPorts` to be free (`buncargo stop <app>` waits for its port only, since
+`runs.json` does not record the extra ones), so a `dev` or respawn straight after does not find
+them held by a process that is still exiting. A start that finds an app's
+port held by a process outside the checkout reads the port again for up to a
+second before refusing it, so a holder that has exited by then does not stop
+the start.
 
 Every stop and removal buncargo makes (`stop`, `dev --down`, `--all`, the
 watchdog, the menu bar's buttons) is recorded with the command, its pid, what
@@ -1747,7 +1793,7 @@ Defaults: `siteUrl` is `https://eu.infisical.com` (like hanzio; it was `app.infi
 
 ### Egress guard
 
-`egressGuard` runs a loopback proxy for the run and points the guarded apps at it (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`), so dev credentials cannot reach an outside API by accident. Guarded processes also get `npm_config_update_notifier=false`, so `pnpm exec` and `npm run` skip the update check the guard would only block. Loopback, `*.localhost` and private addresses always pass. Anything else needs a rule: `"block"` mode answers it with a 403 and logs it under `egress`, `"warn"` logs it and lets it through. A call known to be harmless when blocked (Google's auth library probing the cloud metadata server at `metadata.google.internal` or `169.254.169.254`, the Firebase CLI's message of the day) is logged once per run, naming what it is; every other block is logged each time, so a real one is never lost among them.
+`egressGuard` runs a loopback proxy for the run and points the guarded apps at it (`HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`), so dev credentials cannot reach an outside API by accident. Guarded processes also get `npm_config_update_notifier=false` and `NO_UPDATE_NOTIFIER=1`, so `pnpm exec`, `npm run` and CLIs that bundle `update-notifier` (the Firebase CLI) skip the update check the guard would only block. A guarded `firebase()` app runs the Firebase CLI's check for the newest `firebase-functions` (`npm show firebase-functions`, on every load of the functions) offline; every other npm call still reaches the guard. Loopback, `*.localhost` and private addresses always pass. Anything else needs a rule: `"block"` mode answers it with a 403 and logs it under `egress`, `"warn"` logs it and lets it through. A call known to be harmless when blocked (Google's auth library probing the cloud metadata server at `metadata.google.internal` or `169.254.169.254`, the Firebase CLI's message of the day) is logged once per run, naming what it is; every other block is logged each time, so a real one is never lost among them.
 
 Hooks read the run's proxy as `ctx.egressProxyUrl`, and `ctx.egressEnv(app)` returns the variables that point `app` at it (`undefined` when the guard does not cover it), for a file a tool reads instead of its environment. `firebase()` writes them into the Cloud Functions' `.env` this way.
 
@@ -1818,10 +1864,11 @@ import { nextApp } from "buncargo/next";
 apps: {
   web: nextApp({ cwd: "apps/web", port: 3000 }),
   admin: nextApp({ cwd: "apps/admin", port: 4000, next: "pnpm exec next", args: ["--turbopack"], secrets: { path: "/admin" } }),
+  api: nextApp({ cwd: "apps/api", port: 1000, wrap: (dev) => `${dev} | pnpm exec pino-pretty` }),
 },
 ```
 
-It runs `next dev --port=$PORT --hostname=$HOST`: `next dev` reads `PORT` but no `HOST`, so without the flag it listens on every interface whatever `host` says. It sets `host: "127.0.0.1"`, which the named hosts and Tailscale Serve still reach, and `readyWhen: /Ready in/`, because Next compiles a route on its first request and a health request would be slow. `next` is how to run Next from the app's `cwd` (default `next`), `args` are more `next dev` arguments (Turbopack is the caller's choice: `--turbopack` on a Next that does not default to it), and every other option is the app's own, winning over these.
+It runs `next dev --port=$PORT --hostname=$HOST`: `next dev` reads `PORT` but no `HOST`, so without the flag it listens on every interface whatever `host` says. It sets `host: "127.0.0.1"`, which the named hosts and Tailscale Serve still reach, and `readyWhen: /Ready in/`, because Next compiles a route on its first request and a health request would be slow. `next` is how to run Next from the app's `cwd` (default `next`), `args` are more `next dev` arguments (Turbopack is the caller's choice: `--turbopack` on a Next that does not default to it), `wrap` gets the built command and returns the one to run (to pipe its logs through a formatter, say), and every other option is the app's own, winning over these.
 
 Next is not a dependency of buncargo, and the wrapper imports nothing from it.
 
@@ -1851,6 +1898,7 @@ Next is not a dependency of buncargo, and the wrapper imports nothing from it.
 | `BUNCARGO_TYPECHECK_CONCURRENCY` | Max overlapping workspace typecheck processes (positive integer) |
 | `BUNCARGO_CHECK_SLOTS` | Typechecks, `slot` and `exec --slot` commands that may run at once across every checkout of this user on the machine (default `3`, `0` turns the cap off) |
 | `BUNCARGO_LINK_<PROJECT_PREFIX>` | Pins `lookupRunningApp` / `lookupRunningService` for `<projectPrefix>` (uppercased, non-alphanumeric as `_`, e.g. `BUNCARGO_LINK_KANPLA_BACKEND`) to a sibling checkout by branch name, worktree name, `projectName`, or path |
+| `BUNCARGO_SKIP_INSTALL` | `1` starts on the checkout's existing `node_modules` when its lockfile changed since the last install, instead of the frozen-lockfile install the CLI runs first; it warns that dependencies may be stale and stops when `node_modules` is missing |
 | `BUNCARGO_TIMING` | `1` prints a per-phase breakdown of `dev` startup (same as `--timing`) |
 | `CLOUDFLARED_VERSION` | GitHub release tag for the bundled download (default `2026.3.0`). Another tag installs only when its GitHub release publishes the asset's sha256 |
 | `CI` | Skips Docker auto-start; also disables named hosts. Detected from `CI=1` / `CI=true`, `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `JENKINS_URL` |
@@ -1944,6 +1992,7 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `startAfter` | `string[]` | `[]` | Spawn once these apps are healthy; also selects them |
 | `prebuild` | `string` | `undefined` | Command run to completion before `devCommand` |
 | `captures` | `Record<string, { pattern, as, label?, env?, secret? }>` | `{}` | Values picked from output: `publicUrl`, `value` or `event`, optionally shown under `label` and set as `env`. `secret` keeps one out of the run registry |
+| `milestones` | `{ pattern, text }[]` | `[]` | Steps of its start picked from output, recorded in the run registry and printed by `restart --wait`. See [milestones](#milestones) |
 | `restartOn` | `string[]` | `[]` | `captured.<name>`, `publicUrls.<app>`, or `links.<alias>` changes that restart this app |
 | `exclusive` | `string` | `undefined` | Machine-wide lease key; see [leases](#exclusive-leases) |
 | `expose` | `boolean` | `false` | Eligible for `--expose` |
@@ -2197,7 +2246,7 @@ Closing the terminal sends `SIGHUP`; cleanup is awaited and idempotent.
 | `port 5173 held by container gey-other-platform-1 (project gey-other)` | Foreign compose project owns the port | Stop the other env (`buncargo ls` / `dev --down --all`) or let allocation shift |
 | `port … held by container bliss-main-redis-1 (project bliss-main), a stale stack of this checkout` | This checkout's stack from before its `projectPrefix` changed still runs under the old name | Run the `docker compose -p <old> down` the message names, or `dev --replace-stale`. Both keep the old stack's volumes |
 | `port … held by process …` | Another process owns the port | Stop that process; own-repo orphans are killed automatically |
-| `port … is held by an unidentified process` | A process this user cannot list (often a macOS service) holds it | Run `dev` again: allocation moves to a free block |
+| `port … is held by an unidentified process` | A process this user cannot list (often a macOS service) holds it, checked again just before it is reported | Run `dev` again: allocation moves to a free block |
 | `… listens on :8022, not its assigned :8021` | The app moved to the next port because its own was taken | Run `dev` again; set `strictPort` (Vite, Astro's `vite.server`) so it fails instead of moving |
 | `--reset removes …'s volumes … Refusing without a terminal` | `--reset` / `--down --all` from a script or agent | Pass `--yes` if that is really meant |
 | `prisma migrate reset drops the database … Refusing without a terminal` | `buncargo prisma migrate reset` or `db push --force-reset`/`--accept-data-loss` from a script or agent | Pass `--yes` if that is really meant |
@@ -2205,7 +2254,8 @@ Closing the terminal sends `SIGHUP`; cleanup is awaited and idempotent.
 | `… applied N migrations this checkout no longer has` (exit 4) | The database ran migrations a squash or rewrite removed from the chain | `buncargo dev --reset --yes` recreates the database and drops its data; ask first |
 | `Dependencies are installed (no node_modules)` | Fresh worktree | Run the checkout's install command (`bun install`, `pnpm install`, …), or `buncargo setup --yes` |
 | `This project's buncargo (package.json) is not installed` | `bunx buncargo` found a different buncargo than the project lists, the project's is not installed, and the checkout has no lockfile to install it from | Run the install command it names (`bun install`, `pnpm install`, …) |
-| `<pm> install --frozen-lockfile failed in <dir>` | The checkout installed itself and its lockfile does not match `package.json`, or a postinstall script failed | Fix what the install printed, then run the checkout's install command |
+| `<pm> install --frozen-lockfile failed in <dir>` | The checkout installed itself and its lockfile does not match `package.json`, a registry refused a package, or a postinstall script failed. `node_modules` may now be partly unlinked | Fix what the install printed, then run the checkout's install command until it succeeds |
+| `` `<pm> install --frozen-lockfile` would fail: ${NAME} in <dir>/.npmrc is not set `` | The lockfile changed and the install needs a registry token that is not exported | Export the variable and run the command again, or start on the current `node_modules` with `BUNCARGO_SKIP_INSTALL=1` |
 | `Worker "…" is already running` | Library startup encountered an owned worker | Reuse it through the CLI or use `dev --takeover` |
 | `Apple container cannot verify finite job exit codes yet` | A job was selected with Apple | Use `--runtime=docker` |
 | `already listening on port … but failed health check` | Port busy, `healthEndpoint` failed, and the server runs in another terminal of this checkout or is not from this checkout | `dev --takeover` replaces another run's server; otherwise free the port. A leftover no run owns and a `--detach` run's server are replaced without asking |

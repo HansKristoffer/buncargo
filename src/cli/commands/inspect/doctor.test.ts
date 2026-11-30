@@ -9,7 +9,7 @@ import {
 import { claimOffset } from "../../../core/offset-claims";
 import { CI_ENV_VARS } from "../../../core/runtime-flags";
 import { useTempHome } from "../../../core/test-env.testing";
-import { prunableVolumesNote } from "./doctor";
+import { doctorReportLines, prunableVolumesNote } from "./doctor";
 
 const cli = resolve(import.meta.dir, "../../bin.ts");
 let dir: string;
@@ -90,7 +90,7 @@ describe("prunableVolumesNote", () => {
 		});
 
 		expect(await prunableVolumesNote([runtime])).toBe(
-			"warning: 2 volumes of deleted checkouts (1.3 GB) can be reclaimed. Review them with `buncargo prune --dry-run`; removing them destroys their data.",
+			"2 volumes of deleted checkouts (1.3 GB) can be reclaimed. Review them with `buncargo prune --dry-run`; removing them destroys their data.",
 		);
 	});
 
@@ -108,7 +108,21 @@ describe("prunableVolumesNote", () => {
 		});
 
 		expect(await prunableVolumesNote([runtime])).toBe(
-			"warning: 1 volume of deleted checkouts (size unknown) can be reclaimed. Review them with `buncargo prune --dry-run`; removing them destroys their data.",
+			"1 volume of deleted checkouts (size unknown) can be reclaimed. Review them with `buncargo prune --dry-run`; removing them destroys their data.",
 		);
+	});
+});
+
+describe("doctorReportLines", () => {
+	it("marks a warning as one, not with the ✓ of a passing check", () => {
+		const lines = doctorReportLines({
+			notes: ["Docker is reachable"],
+			warnings: ["Node 22 (.nvmrc) (running 24.21.0)"],
+			issues: [],
+		});
+		expect(lines).toContain("  ✓ Docker is reachable");
+		expect(lines).toContain("  ⚠ warning: Node 22 (.nvmrc) (running 24.21.0)");
+		expect(lines.some((line) => line.includes("✓ warning"))).toBe(false);
+		expect(lines.at(-1)).toBe("No issues found.");
 	});
 });

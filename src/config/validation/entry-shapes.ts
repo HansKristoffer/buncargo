@@ -101,6 +101,19 @@ function validateAppEntry(
 		"a RegExp",
 	);
 	check(
+		entry.milestones,
+		`${path}.milestones`,
+		Array.isArray(entry.milestones) &&
+			entry.milestones.every(
+				(milestone) =>
+					object(milestone) &&
+					milestone.pattern instanceof RegExp &&
+					(typeof milestone.text === "string" ||
+						typeof milestone.text === "function"),
+			),
+		"an array of { pattern: RegExp, text: string | (match) => string }",
+	);
+	check(
 		entry.entryPath,
 		`${path}.entryPath`,
 		typeof entry.entryPath === "string" && entry.entryPath.startsWith("/"),
