@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { removeTempDir, useTempHome } from "../core/test-env.testing";
 import { createDevEnvironment } from "../environment";
+import type { IntegrationAppContext } from "../types";
 import { emulatorTmpDir, firebase } from "./index";
 
 useTempHome("all");
@@ -37,12 +45,27 @@ function marker(dir: string): unknown {
 }
 
 describe("firebase temp folders", () => {
-	it("marks the suite's temp dir as the checkout's for `buncargo gc`", async () => {
+	it("writes nothing from appEnv, and links and marks its folders in beforeServers", async () => {
 		const integration = firebase({ projectId: "demo-tempdirs" });
 		const env = createDevEnvironment(
 			{ projectPrefix: "fbtmp", services: {}, integrations: [integration] },
 			{ root: checkout },
 		);
+		const context: IntegrationAppContext = {
+			name: "firebase",
+			config: env.apps.firebase as IntegrationAppContext["config"],
+			root: checkout,
+			workspaceId: "test",
+		};
+		const tmpDir = emulatorTmpDir(checkout);
+
+		// What `buncargo env --app=firebase` and `secrets ls` ask for.
+		const before = integration.appEnv?.(context) ?? {};
+		const configPath = before.BUNCARGO_FIREBASE_CONFIG ?? "";
+		const link = dirname(configPath);
+		expect(configPath).toEndWith("firebase.buncargo.json");
+		expect(existsSync(tmpDir)).toBe(false);
+		expect(existsSync(link)).toBe(false);
 
 		await integration.hooks?.beforeServers?.({
 			root: checkout,
@@ -50,10 +73,16 @@ describe("firebase temp folders", () => {
 			ports: env.ports,
 		} as never);
 
-		expect(marker(emulatorTmpDir(checkout))).toEqual({
-			owner: "firebase",
-			roots: [checkout],
-			pidFiles: ["hub-*.json"],
-		});
+		expect(lstatSync(link).isSymbolicLink()).toBe(true);
+		for (const dir of new Set([tmpDir, dirname(link)])) {
+			expect(marker(dir)).toEqual({
+				owner: "firebase",
+				roots: [checkout],
+				pidFiles: ["hub-*.json"],
+			});
+		}
+		expect(integration.appEnv?.(context)?.BUNCARGO_FIREBASE_CONFIG).toBe(
+			configPath,
+		);
 	});
 });

@@ -235,7 +235,9 @@ config and the tracker, which the app's milestones hold. What it depends on in `
   chosen Node is what puts the workers on it. The mark keeps the shim out of every other `node`: a task that borrows the app's
   env with `egressGuard: false` gets the shim on its `PATH` too, and must stay unguarded. `appEnv`
   runs on every spawn, so a respawn that finds the proxy moved rewrites both
-  (`WrittenFunctionsEnv.egressEnv`). On every load of the functions firebase-tools runs
+  (`WrittenFunctionsEnv.egressEnv`). That is why the shims are the one thing `appEnv` writes:
+  no hook runs on a respawn, and the proxy's port is the spawn's. A shim is rewritten only when its
+  content changed, so a read-only `buncargo env` after a run writes nothing. On every load of the functions firebase-tools runs
   `npm show firebase-functions` for the newest SDK, which the guard would block and log, so
   `bin/guard/` also holds an `npm` shim that sets `npm_config_offline=true` for that command
   alone, and only while `HTTPS_PROXY` is still the guard's (an opted-out task has it removed).
@@ -301,10 +303,13 @@ config and the tracker, which the app's milestones hold. What it depends on in `
   `config()`: `direct` when no folder on the way starts with a dot; `link` when only the project
   directory's path has one; `unfixable` when the source itself has one inside the project, or no
   place for the link is safe. For `link`, the command reads `--config "$BUNCARGO_FIREBASE_CONFIG"`
-  and `appEnv` sets it on every spawn to `<link>/firebase.buncargo.json`, making (or keeping) the
-  link `<emulator temp dir>/project` -> the project directory first; when `TMPDIR` or what it
-  resolves to has a hidden folder (macOS spells `/var/folders` as `/private/var/folders`), `/tmp`
-  instead. firebase-tools takes the project directory from the `--config` path without resolving
+  and `appEnv` sets it on every spawn to `<link>/firebase.buncargo.json`. `beforeServers` makes
+  (or keeps) the link `<emulator temp dir>/project` -> the project directory, once per run; when
+  `TMPDIR` or what it resolves to has a hidden folder (macOS spells `/var/folders` as
+  `/private/var/folders`), `/tmp` instead. `appEnv` writes no link or marker: it also serves the
+  read-only `buncargo env --app=firebase` and `secrets ls`. A link someone deletes during a run is
+  not made again by `restart firebase` (no hook runs on a respawn); the suite then cannot read its
+  config until the next `buncargo dev`, an accepted edge case. firebase-tools takes the project directory from the `--config` path without resolving
   it (`detectProjectRoot`), and `Config.path()` refuses a source outside it, so the link stands in
   for the project directory, not the source folder. Rules files, `.firebaserc` and the functions'
   `.env` resolve through it; `--import`/`--export-on-exit` resolve against the cwd, which stays
