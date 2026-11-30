@@ -57,10 +57,25 @@ jobs:
     permissions:
       contents: read
 
-  publish-npm:
-    needs: [release-please, deploy-connect]
+  # Builds and verifies the tarball while the relay deploys; only the upload
+  # waits for the deploy gate.
+  npm-candidate:
+    needs: release-please
     if: needs.release-please.outputs.publish_npm == 'true'
     uses: ./.github/workflows/publish.yml
+    with:
+      stage: candidate
+    # The skipped publish job in this call still declares id-token: write.
+    permissions:
+      contents: read
+      id-token: write
+
+  publish-npm:
+    needs: [release-please, deploy-connect, npm-candidate]
+    if: needs.release-please.outputs.publish_npm == 'true'
+    uses: ./.github/workflows/publish.yml
+    with:
+      stage: publish
     permissions:
       contents: read
       id-token: write

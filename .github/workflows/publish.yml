@@ -4,10 +4,19 @@
 # version mutation or rebuild happens afterward. CI already ran lint, tests and
 # tarball verification across OS/Bun cells for the PR and for the merge, so the
 # release commit (package.json + CHANGELOG.md) is not re-verified on a matrix.
+#
+# release.yml calls this twice: `stage: candidate` alongside the relay deploy,
+# then `stage: publish` once the deploy gate passes. Both calls share one run,
+# so the publish stage downloads the candidate's artifact by name.
 name: Publish to npm
 
 on:
   workflow_call:
+    inputs:
+      stage:
+        description: "candidate, publish, or both"
+        type: string
+        default: both
   workflow_dispatch:
 
 concurrency:
@@ -16,6 +25,8 @@ concurrency:
 
 jobs:
   candidate:
+    # A dispatch has no inputs, so an empty stage means both.
+    if: inputs.stage != 'publish'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -32,7 +43,7 @@ jobs:
       - name: Validate and build candidate once
         run: |
           bun run lint
-          bun test
+          bun run test
           bun run build
           bun run verify:package
           bun scripts/verify-docker.ts
@@ -47,6 +58,9 @@ jobs:
 
   publish:
     needs: candidate
+    if: >-
+      !cancelled() && inputs.stage != 'candidate' &&
+      (needs.candidate.result == 'success' || needs.candidate.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
