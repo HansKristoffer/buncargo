@@ -461,7 +461,7 @@ export function firebaseChecks(state: {
 				if (!dir) return true;
 
 				return (
-					isGitIgnored(root, dir) || {
+					isGitIgnored(root, dir, { directory: true }) || {
 						ok: false,
 						detail: `${dir} is not gitignored`,
 					}
@@ -516,7 +516,12 @@ export function firebaseChecks(state: {
 			if (!requested) return true;
 
 			const host = await detectNodeMajor(childProcessEnv());
-			if (host === undefined || host === requested.major) return true;
+			if (host === undefined) return true;
+			// A detail on a pass tells it from the vacuous one above, which
+			// `doctor` needs to say the check a profile makes relevant.
+			if (host === requested.major) {
+				return { ok: true, detail: `Node ${host}` };
+			}
 			return {
 				ok: false,
 				detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${host}, from PATH. Put Node ${requested.major} first on PATH before \`buncargo dev\` (\`nvm use ${requested.major}\`)`,

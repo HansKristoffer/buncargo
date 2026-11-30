@@ -307,17 +307,18 @@ export function isPermissionDenied(result: TailscaleCommandResult): boolean {
 /**
  * Whether this user may change Tailscale Serve, from `tailscale debug prefs`:
  * on Linux that takes root or the operator permission. Macs ask the app,
- * which allows the signed-in user, so there is nothing to check.
+ * which allows the signed-in user, so there is nothing to check. Prefs that
+ * cannot be read are a warning: Serve may still work.
  */
 export function describeServePermission(
 	result: TailscaleCommandResult | undefined,
 	user: { name: string; uid: number },
-): { ok: boolean; message: string } | undefined {
+): { level: "ok" | "warning" | "issue"; message: string } | undefined {
 	if (!result) return undefined;
 
 	if (user.uid === 0) {
 		return {
-			ok: true,
+			level: "ok",
 			message: "Running as root, which may change Tailscale Serve",
 		};
 	}
@@ -332,18 +333,18 @@ export function describeServePermission(
 
 	if (result.exitCode !== 0 || operator === undefined) {
 		return {
-			ok: true,
-			message: `warning: could not read Tailscale's operator (${failureLine(result)}); \`tailscale serve\` needs root or \`sudo tailscale set --operator=${user.name}\``,
+			level: "warning",
+			message: `Could not read Tailscale's operator (${failureLine(result)}); \`tailscale serve\` needs root or \`sudo tailscale set --operator=${user.name}\``,
 		};
 	}
 
 	return operator === user.name
 		? {
-				ok: true,
+				level: "ok",
 				message: `${user.name} is Tailscale's operator and may change Serve`,
 			}
 		: {
-				ok: false,
+				level: "issue",
 				message: `${user.name} may not change Tailscale Serve: run \`sudo tailscale set --operator=${user.name}\``,
 			};
 }

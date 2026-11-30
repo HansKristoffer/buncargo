@@ -9,7 +9,13 @@ import {
 import { claimOffset } from "../../../core/offset-claims";
 import { CI_ENV_VARS } from "../../../core/runtime-flags";
 import { useTempHome } from "../../../core/test-env.testing";
-import { doctorReportLines, prunableVolumesNote } from "./doctor";
+import type { CheckResult } from "../../checks";
+import {
+	doctorReportLines,
+	liveAppOnPort,
+	profileOnlyResults,
+	prunableVolumesNote,
+} from "./doctor";
 
 const cli = resolve(import.meta.dir, "../../bin.ts");
 let dir: string;
@@ -26,22 +32,60 @@ afterEach(() => {
 });
 
 /** `buncargo doctor`'s report, under the test run's isolated HOME and runtimes. */
-async function doctor(overrides: Record<string, string>): Promise<string> {
+async function doctor(
+	overrides: Record<string, string>,
+	args: string[] = [],
+): Promise<string> {
+	return (await doctorRun(overrides, args)).report;
+}
+
+async function doctorRun(
+	overrides: Record<string, string>,
+	args: string[] = [],
+): Promise<{ report: string; code: number }> {
 	// Looking like a developer's machine: CI turns every hosts mode off.
 	const env: Record<string, string | undefined> = { ...process.env };
 	for (const name of CI_ENV_VARS) delete env[name];
-	const proc = Bun.spawn([process.execPath, cli, "doctor"], {
+	const proc = Bun.spawn([process.execPath, cli, "doctor", ...args], {
 		cwd: dir,
 		env: { ...env, ...overrides },
 		stdout: "pipe",
 		stderr: "pipe",
 	});
-	const [stdout, stderr] = await Promise.all([
+	const [stdout, stderr, code] = await Promise.all([
 		new Response(proc.stdout).text(),
 		new Response(proc.stderr).text(),
 		proc.exited,
 	]);
-	return `${stdout}${stderr}`;
+	return { report: `${stdout}${stderr}`, code };
+}
+
+/**
+ * A config whose `probe` integration fails a check only with the option a
+ * profile gives it, as Kanpla's `functions` profile adds the Functions
+ * emulator and with it the Node check.
+ */
+function writeProfileConfig(): void {
+	writeFileSync(
+		join(dir, "dev.config.ts"),
+		`const probe = (options = {}) => ({
+			name: "probe",
+			withOptions: (more) => probe({ ...options, ...more }),
+			setupChecks: [
+				{
+					name: "Probe is happy",
+					check: () => options.strict ? { ok: false, detail: "strict" } : true,
+				},
+			],
+		});
+		export default {
+			projectPrefix: "doctorprofile",
+			services: {},
+			apps: { web: { port: 5173, devCommand: "true" } },
+			integrations: [probe()],
+			profiles: { strict: { integrations: { probe: { strict: true } } } },
+		};`,
+	);
 }
 
 describe("buncargo doctor", () => {
@@ -62,6 +106,92 @@ describe("buncargo doctor", () => {
 		expect(report).not.toContain("Named-hosts daemon is not running");
 		expect(report).not.toContain("Named-hosts CA is not trusted");
 	}, 30_000);
+});
+
+describe("buncargo doctor without services", () => {
+	it("leaves the container runtime out", async () => {
+		const report = await doctor({ BUNCARGO_HOSTS: "0" });
+		expect(report).not.toMatch(
+			/Docker|container runtime|doctor --fix` starts it/i,
+		);
+	}, 30_000);
+});
+
+describe("buncargo doctor and profiles", () => {
+	it("runs the checks only another profile makes relevant, named with it, as warnings", async () => {
+		writeProfileConfig();
+		const { report, code } = await doctorRun({ BUNCARGO_HOSTS: "0" });
+		expect(report).toContain("✓ Probe is happy");
+		expect(report).toContain(
+			"⚠ warning: Probe is happy (profile strict) (strict) (`buncargo doctor --profile=strict` checks it)",
+		);
+		expect(code).toBe(0);
+	}, 30_000);
+
+	it("checks the named profile with --profile, and fails on its issues", async () => {
+		writeProfileConfig();
+		const { report, code } = await doctorRun({ BUNCARGO_HOSTS: "0" }, [
+			"--profile=strict",
+		]);
+		expect(report).toContain("✓ Profile strict");
+		expect(report).toContain("✗ Probe is happy (strict)");
+		expect(report).not.toContain("(profile strict)");
+		expect(code).toBe(1);
+	}, 30_000);
+
+	it("refuses an unknown profile and names the ones there are", async () => {
+		writeProfileConfig();
+		const { report, code } = await doctorRun({ BUNCARGO_HOSTS: "0" }, [
+			"--profile=nope",
+		]);
+		expect(report).toContain("nope");
+		expect(report).toContain("strict");
+		expect(report).not.toContain("buncargo doctor\n");
+		expect(code).toBe(1);
+	}, 30_000);
+});
+
+describe("profileOnlyResults", () => {
+	const result = (name: string, ok: boolean, detail?: string): CheckResult =>
+		ok
+			? { check: { name, check: () => true }, ok, detail }
+			: { check: { name, check: () => true }, ok, detail, severity: "warning" };
+
+	it("keeps what differs from the selected environment, named with the profile", () => {
+		const selected = [result("Node", true), result("Java", true)];
+		const inProfile = [
+			result("Node", true, "Node 22"),
+			result("Java", true),
+			result("Emulator", false, "missing"),
+		];
+		expect(
+			profileOnlyResults("functions", selected, inProfile).map((item) => [
+				item.check.name,
+				item.ok,
+			]),
+		).toEqual([
+			["Node (profile functions)", true],
+			["Emulator (profile functions)", false],
+		]);
+	});
+});
+
+describe("liveAppOnPort", () => {
+	const run = (sessionId: string, port: number, status = "ready") => ({
+		sessionId,
+		apps: [{ name: "admin", port, status } as never],
+	});
+
+	it("names the app of the active run, or of which run when there are several", () => {
+		expect(liveAppOnPort([run("s1", 27100)], 27100)).toBe(
+			"admin of the active run",
+		);
+		expect(liveAppOnPort([run("s1", 1), run("s2", 27100)], 27100)).toBe(
+			"admin of run s2",
+		);
+		expect(liveAppOnPort([run("s1", 27100, "stopped")], 27100)).toBeUndefined();
+		expect(liveAppOnPort([], 27100)).toBeUndefined();
+	});
 });
 
 describe("prunableVolumesNote", () => {

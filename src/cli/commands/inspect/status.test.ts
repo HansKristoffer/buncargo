@@ -442,3 +442,46 @@ it("plans an unclaimed hash block from the same reading, without a probe of its 
 		docker.remove();
 	}
 }, 30_000);
+
+it("leaves the container runtime out when the config has no services", async () => {
+	const docker = fakeDocker({ ps: { stdout: "" } });
+	try {
+		writeFileSync(
+			join(dir, "dev.config.ts"),
+			`export default {
+				projectPrefix: "noservices",
+				docker: { runtime: "docker", binary: ${JSON.stringify(docker.binary)} },
+				services: {},
+				apps: { web: { port: 15173, devCommand: "true" } },
+			};`,
+		);
+		const env: Record<string, string | undefined> = {
+			...process.env,
+			HOME: join(dir, "home"),
+		};
+		for (const name of CI_ENV_VARS) delete env[name];
+
+		const json = JSON.parse(await spawnStatusJson(env)) as StatusJson;
+		expect(json.composeFile).toBeNull();
+		expect(json.runtime).toBeNull();
+		expect(json.containers).toEqual([]);
+
+		const plain = Bun.spawn([process.execPath, cli, "status"], {
+			cwd: dir,
+			env,
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const [stdout] = await Promise.all([
+			new Response(plain.stdout).text(),
+			plain.exited,
+		]);
+		expect(stdout).toContain("ports:");
+		expect(stdout).not.toContain("composeFile:");
+		expect(stdout).not.toContain("runtime:");
+		expect(stdout).not.toContain("containers:");
+		expect(docker.calls()).toEqual([]);
+	} finally {
+		docker.remove();
+	}
+}, 30_000);

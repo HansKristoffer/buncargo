@@ -1020,12 +1020,13 @@ Usage: buncargo doctor [options]
 Check Docker, port owners, lockfile, hosts, and orphans
 
 Options:
-  --fix       Repair what it can: the named-hosts daemon, CA trust, stale routes, port owners
-  --help, -h  Show this help message
+  --fix             Repair what it can: the named-hosts daemon, CA trust, stale routes, port owners
+  --profile=<name>  Check that profile's apps, integrations and secrets scopes (default: the profile named default)
+  --help, -h        Show this help message
 
 Exit codes:
   0  success
-  1  an issue was found
+  1  an issue was found, or an unknown profile
 
 
 --- stderr

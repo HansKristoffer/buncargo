@@ -465,8 +465,9 @@ const TOPICS: readonly Topic[] = [
 		name: "fail",
 		body: `## When something fails
 
-- \`bunx buncargo doctor\` checks Docker, ports, named hosts and leftovers.
-  \`doctor --fix\` starts Docker, force-restarts a Docker Desktop that has run
+- \`bunx buncargo doctor\` checks Docker (only with services), ports, named
+  hosts and leftovers; \`doctor --profile=<name>\` checks that profile's apps,
+  integrations and secrets. \`doctor --fix\` starts Docker, force-restarts a Docker Desktop that has run
   for minutes without answering (it stops every checkout's containers; say so
   to the user first), and stops a process of a deleted checkout holding a port.
 - A run line "postgres stopped (exit 0)" means a service container went down

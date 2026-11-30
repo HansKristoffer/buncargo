@@ -77,11 +77,15 @@ async function readStatus(): Promise<StatusJson> {
 	// checkout's run, rather than a read-only load that never activates them.
 	const env = await loadLiveEnv();
 	const runtime = containerRuntimeForEnv(env);
+	// With no services `dev` never reaches the runtime, so neither does status.
+	const usesContainers = Object.keys(env.services).length > 0;
 
 	// One listing of the runtime answers both who holds each port and which
 	// containers this checkout has, overlapped with the run registry read.
 	const [listing, allLiveRuns] = await Promise.all([
-		readContainerListing(runtime),
+		usesContainers
+			? readContainerListing(runtime)
+			: { inventory: [], portOwners: new Map<number, PortContainerOwner>() },
 		readLiveRuns().catch(() => []),
 	]);
 	// `planPortOffset` probes shifted blocks beyond `env.ports` when the offset
@@ -199,15 +203,17 @@ async function readStatus(): Promise<StatusJson> {
 		portOffset: env.portOffset,
 		portOffsetProvenance: env.portOffsetProvenance,
 		plannedOffset,
-		composeFile: env.composeFile,
+		composeFile: usesContainers ? env.composeFile : null,
 		// A runtime that listed its containers is running; an unreachable daemon
 		// error already proves it is down without spawning a second probe.
-		runtime: {
-			name: runtime.name,
-			running:
-				"inventory" in listing ||
-				(!isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime)),
-		},
+		runtime: usesContainers
+			? {
+					name: runtime.name,
+					running:
+						"inventory" in listing ||
+						(!isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime)),
+				}
+			: null,
 		checkSlots: checkSlotStatus(process.env),
 		ports,
 		urls: env.urls,
@@ -443,25 +449,31 @@ function printStatus(status: StatusJson): void {
 			`The next \`buncargo dev\` moves this checkout to offset ${status.plannedOffset.offset} (${status.plannedOffset.reason}), so the ports below change by ${status.plannedOffset.offset - status.portOffset}. Start the run before testing against them.`,
 		);
 	}
-	log.line(`composeFile: ${status.composeFile}`);
-	log.line(
-		`runtime: ${status.runtime.name} (${status.runtime.running ? "running" : "not running"})`,
-	);
+	if (status.composeFile !== null) {
+		log.line(`composeFile: ${status.composeFile}`);
+	}
+	if (status.runtime) {
+		log.line(
+			`runtime: ${status.runtime.name} (${status.runtime.running ? "running" : "not running"})`,
+		);
+	}
 	log.line();
 	log.line("ports:");
 	for (const [name, { port, owner }] of Object.entries(status.ports)) {
 		log.line(`  ${name}: ${port}  ${owner ?? "free"}`);
 	}
 
-	log.line();
-	log.line("containers:");
-	if ("error" in status.containers) {
-		log.line(`  (${status.containers.error})`);
-	} else if (status.containers.length === 0) {
-		log.line("  (none)");
-	} else {
-		for (const item of status.containers) {
-			log.line(`  ${item.service}: ${item.status}`);
+	if (status.runtime) {
+		log.line();
+		log.line("containers:");
+		if ("error" in status.containers) {
+			log.line(`  (${status.containers.error})`);
+		} else if (status.containers.length === 0) {
+			log.line("  (none)");
+		} else {
+			for (const item of status.containers) {
+				log.line(`  ${item.service}: ${item.status}`);
+			}
 		}
 	}
 
