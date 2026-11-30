@@ -23,6 +23,7 @@ import {
 } from "../../../core/process";
 import { describeRemoval, readRemovals } from "../../../core/removal-log";
 import {
+	type RunAppEntry,
 	type RunEntry,
 	type RunSeedEntry,
 	readLiveRuns,
@@ -382,7 +383,7 @@ export function appStatusLines(
 		}
 	}
 	const apps = [
-		...listed,
+		...listed.map((app) => ({ ...app, status: appStatusText(app) })),
 		...[...off.values()].map((app) => ({
 			name: app.name,
 			status: "off",
@@ -431,6 +432,17 @@ export function runDetailLines(
 	return lines.length > 0
 		? ["details:", ...lines.map((line) => `  ${line}`)]
 		: [];
+}
+
+/**
+ * An app's state as `status` prints it: one whose process exited without
+ * anyone stopping it says so, with how, rather than `stopped`.
+ */
+function appStatusText(app: Pick<RunAppEntry, "status" | "exit">): string {
+	if (app.exit === undefined) return app.status;
+	if (app.status === "stopped") return `exited (${app.exit})`;
+	if (app.status === "failed") return `failed (${app.exit})`;
+	return app.status;
 }
 
 function formatStatusLink(item: LinkInspection): string {

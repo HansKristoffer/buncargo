@@ -91,6 +91,16 @@ const isRunApp = refine(
 		exclusive: optional(isString),
 		/** `AppConfig.stopGraceMs`: how long `stop` waits for it after SIGTERM. */
 		stopGraceMs: optional(refine(isFiniteNumber, (ms) => ms > 0)),
+		/** Its allocated `extraPorts`: `stop <app>` waits for them to be free too. */
+		extraPorts: optional(arrayOf(isPort)),
+		/** `AppConfig.stopDescendants`: `stop <app>` also stops what it started detached. */
+		stopDescendants: optional(isBoolean),
+		/**
+		 * How its process exited when nothing asked it to ("exit 1", "signal
+		 * SIGKILL"): it crashed or was killed. Absent once a new process runs,
+		 * and when it was stopped.
+		 */
+		exit: optional(isString),
 		/**
 		 * The steps of this process's start its `milestones` recognized, oldest
 		 * first, the last {@link MAX_APP_MILESTONES}. A new process starts over.

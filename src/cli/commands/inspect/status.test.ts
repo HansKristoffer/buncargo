@@ -197,6 +197,30 @@ it("starts the plain status with one aligned line per app", () => {
 	]);
 });
 
+// An emulator CLI killed under a live run read `stopped`, as if asked to.
+it("says an app exited on its own rather than stopped, and how", () => {
+	expect(
+		appStatusLines(
+			[
+				{
+					apps: [
+						{ name: "firebase", status: "stopped", exit: "signal SIGKILL" },
+						{ name: "api", status: "failed", exit: "exit 1" },
+						{ name: "web", status: "stopped" },
+					],
+					startable: [],
+				},
+			],
+			0,
+		),
+	).toEqual([
+		"apps:",
+		"  firebase  exited (signal SIGKILL)",
+		"  api       failed (exit 1)",
+		"  web       stopped",
+	]);
+});
+
 // `status` read every app ready while the seed after them still ran, so an
 // agent started testing against an empty emulator.
 it("shows the seed while it runs and how it ended", () => {

@@ -33,6 +33,7 @@ import { workspaceId } from "../core/workspace-identity";
 import type {
 	AppConfig,
 	AppMilestone,
+	AppStopAgain,
 	BuncargoIntegration,
 	EnvValues,
 	ExecOptions,
@@ -325,6 +326,12 @@ export interface FirebaseIntegrationOptions {
 	/** How long the suite gets to export its data on stop. Default: 60000 */
 	stopGraceMs?: number;
 	/**
+	 * How long after `Shutting down emulators.` (the export is done by then)
+	 * the suite gets SIGTERM again, which skips the Functions emulator's wait
+	 * for queued calls (up to a minute). `false` lets it wait. Default: 2000
+	 */
+	stopAgainAfterMs?: number | false;
+	/**
 	 * Max heap (`-Xmx<size>`) of the emulators' JVMs, passed as an argument by
 	 * a `java` first on the `firebase` app's `PATH`. `"auto"` uses half of
 	 * system RAM in GiB (floored, clamped to `1g..8g`); or pass an explicit size
@@ -401,6 +408,19 @@ const FIREBASE_MILESTONES: readonly AppMilestone[] = [
 ];
 
 /**
+ * The second SIGTERM that skips the Functions emulator's wait for its work
+ * queue (`WorkQueue.flush`, up to 60 s while triggers keep coming). The line
+ * comes after the `persist` export (`controller.js`: `onExit` exports, then
+ * `cleanShutdown` logs it), so nothing is left to save by then. firebase-tools
+ * ignores a signal within 100 ms of the last one; the default profile's clean
+ * stop takes under a second, so 2 s lets it finish on its own.
+ */
+const FIREBASE_STOP_AGAIN: AppStopAgain = {
+	pattern: /emulators: Shutting down emulators\./,
+	afterMs: 2000,
+};
+
+/**
  * Longest Unix domain socket the Functions emulator creates inside `TMPDIR`,
  * and macOS's `sockaddr_un.sun_path` limit (103 bytes + NUL).
  */
@@ -441,9 +461,19 @@ export function isStaleHubLocator(
 	return known && !isAlive(pid);
 }
 
-/** Remove the checkout's stale `hub-<project id>.json` before its suite starts. */
+/**
+ * Remove the checkout's stale `hub-<project id>.json` before its suite
+ * starts: on every spawn, since a suite forced out by its second SIGTERM
+ * (`stopAgain`) leaves its own behind and `restart firebase` spawns again.
+ */
 function removeStaleHubLocators(dir: string): void {
-	for (const name of readdirSync(dir)) {
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return;
+	}
+	for (const name of names) {
 		if (!/^hub-.+\.json$/.test(name)) continue;
 		const path = join(dir, name);
 		try {
@@ -988,6 +1018,14 @@ export function firebase(
 				stopGraceMs: options.stopGraceMs ?? DEFAULT_STOP_GRACE_MS,
 				// Its JVMs run detached; one the CLI leaves keeps its port.
 				stopDescendants: true,
+				stopAgain:
+					options.stopAgainAfterMs === false
+						? undefined
+						: {
+								...FIREBASE_STOP_AGAIN,
+								afterMs:
+									options.stopAgainAfterMs ?? FIREBASE_STOP_AGAIN.afterMs,
+							},
 				ephemeralData: options.persist === false,
 				milestones: FIREBASE_MILESTONES,
 				captures: {
@@ -1072,6 +1110,9 @@ export function firebase(
 				return isolate ? isolation : undefined;
 			}
 
+			// Built for each spawn, a restart's included: the last suite may
+			// have been forced out without removing its locator.
+			removeStaleHubLocators(tmpDir);
 			const env: Record<string, string> = {
 				TMPDIR: tmpDir,
 			};

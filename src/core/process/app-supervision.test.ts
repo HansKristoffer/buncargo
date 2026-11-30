@@ -459,3 +459,69 @@ it("returns from stop once a child still exiting has let go of the app's extra p
 		await session.stop();
 	}
 });
+
+it("clears what a stopDescendants app left when its process exits on its own", async () => {
+	const [port = 0, extra = 0] = freePorts(2);
+	// A CLI that dies on its own (killed, crashed): a worker in its group and
+	// a server in a group of its own both outlive it.
+	const worker = "setInterval(() => {}, 1000)";
+	const cli = `
+const { spawn } = require("node:child_process");
+const worker = spawn(process.execPath, ["-e", ${JSON.stringify(worker)}], { stdio: "ignore" });
+console.log("worker " + worker.pid);
+setTimeout(() => process.exit(1), 300);
+`;
+	const notices: string[] = [];
+	const cleared: (readonly number[])[] = [];
+	const session = new AppSupervision(
+		{
+			firebase: {
+				...serverOn(port),
+				checked: false,
+				extraPorts: [extra],
+				stopDescendants: true,
+			},
+		},
+		{
+			keepOthersOnFailure: true,
+			onNotice: (_name, text) => notices.push(text),
+			clearLeftovers: async (_name, ports) => {
+				cleared.push(ports);
+				return [extra];
+			},
+		},
+	);
+	try {
+		const cliProcess = spawn(process.execPath, ["-e", cli], {
+			detached: true,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+		let output = "";
+		cliProcess.stdout?.on("data", (data: Buffer) => {
+			output += data.toString();
+		});
+		const exited = new Promise((resolve) => cliProcess.once("exit", resolve));
+		await session.register("firebase", cliProcess, { probation: false });
+		await exited;
+
+		const deadline = performance.now() + 10_000;
+		// The notice comes once both the ports and the group are done.
+		while (notices.length === 0) {
+			if (performance.now() > deadline) throw new Error("never cleared");
+			await Bun.sleep(20);
+		}
+		const workerPid = Number(/worker (\d+)/.exec(output)?.[1]);
+		expect(workerPid).toBeGreaterThan(0);
+		expect(isProcessAlive(workerPid)).toBe(false);
+		expect(cleared).toEqual([[port, extra]]);
+		expect(notices.join("\n")).toContain(
+			`App "firebase" exited without this run stopping it; stopped what it left on port ${extra}`,
+		);
+		expect(session.life("firebase").end).toMatchObject({
+			detail: "exit 1",
+			unasked: true,
+		});
+	} finally {
+		await session.stop();
+	}
+});

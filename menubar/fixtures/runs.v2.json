@@ -40,7 +40,9 @@
           "loopbackUrl": "http://localhost:9273",
           "hostname": "t3code-f003056f.lullu.localhost",
           "status": "ready",
-          "exclusive": "shopify-app:0123456789abcdef0123456789abcdef"
+          "exclusive": "shopify-app:0123456789abcdef0123456789abcdef",
+          "extraPorts": [9274, 9275],
+          "stopDescendants": true
         },
         {
           "name": "api",
@@ -79,7 +81,8 @@
           "kind": "worker",
           "pid": 1,
           "stopGraceMs": 60000,
-          "status": "ready"
+          "exit": "exit 1",
+          "status": "failed"
         }
       ],
       "services": [

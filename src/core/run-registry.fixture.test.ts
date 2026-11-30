@@ -52,7 +52,7 @@ describe("runs.json v2 fixture", () => {
 			"ready",
 			"starting",
 			"reused",
-			"ready",
+			"failed",
 		]);
 		expect(run?.apps.find((app) => app.name === "jobs")?.kind).toBe("worker");
 		expect(run?.apps.find((app) => app.name === "jobs")).not.toHaveProperty(
@@ -85,6 +85,11 @@ describe("runs.json v2 fixture", () => {
 		expect(run?.apps.find((app) => app.name === "jobs")?.stopGraceMs).toBe(
 			60_000,
 		);
+		// What `stop <app>` stops and waits for besides the app's port, and
+		// how a process that nothing stopped exited (`status`: "failed (exit 1)").
+		expect(run?.apps[0]?.extraPorts).toEqual([9274, 9275]);
+		expect(run?.apps[0]?.stopDescendants).toBe(true);
+		expect(run?.apps.find((app) => app.name === "jobs")?.exit).toBe("exit 1");
 		// A detached run's idle limit, and a hold taken over from a run
 		// whose containers it reused; the app ignores both.
 		expect(run?.detached).toBe(true);

@@ -188,7 +188,19 @@ Once an app's process is down, `AppSupervision.terminate` waits up to 2 s
 before a respawn and before the `dev` process exits, so `buncargo stop` (which waits for that exit)
 returns with the ports free. A free port costs one bind probe. A port still held at the deadline
 is left to the next start, which stops a holder of this checkout and names any other;
-`buncargo stop <app>`, which signals the app itself, waits on its recorded port the same way. A
+`buncargo stop <app>`, which signals the app itself, waits on its recorded port and `extraPorts`
+(on its `runs.json` row) the same way, and warns about one still held.
+
+`stopAgain` (`stop-again.ts`) is a scanner per spawn on the same output callback as `milestones`:
+the first complete line matching its pattern arms one unref'd timer, which sends the app's group
+SIGTERM again `afterMs` later if the leader still runs. It is keyed to the output, not to who sent
+the first signal, because the process that spawned the app reads that output until the pipe
+closes, in stream mode and the TUI, during a retire and a run's teardown alike: so it holds for
+`stop` (the run stops its apps), `stop <app>` (signalled from outside, read here), `restart`,
+Ctrl-C, the idle stop and `--takeover` of another run (which stops that run). It cannot reach a
+process nobody reads: an adopted detached server (`DetachedApp`), or a leftover a takeover kills
+by port whose run is gone; those wait out `stopGraceMs`. firebase-tools ignores a signal within
+100 ms of the last, so `afterMs` must stay above that. A
 start whose wave snapshot names a foreign holder reads the port again for up to a second
 (`currentPortOwner`) before refusing it: the holder may have exited since the snapshot.
 
@@ -200,8 +212,19 @@ birth identity) before the first signal and again every 250 ms while it stops, a
 is down sends what still runs as itself SIGTERM, then SIGKILL after 2 s, and waits up to 1 s for
 the killed ones to be gone, since they hold their ports until then. A pid whose identity
 changed is never signalled. It is opt-in because a build tool's daemon (Nx, Gradle) is meant to
-outlive the app. What a process that died on its own, or a run that died outright, left behind is
-cleared before the next spawn instead: `clearExtraPorts` treats a process of this checkout on one
+outlive the app. `buncargo stop <app>` records the tree the same way when its row says `stopDescendants`
+(`terminateProcessGroup(…, { descendants: true })`). An app's process that exits on its own
+(`AppEnd.unasked`: not retired, the run not ending) is cleared by `AppSupervision.clearAfterExit`
+when it sets `stopDescendants`, after the exit's verdict (a failing run never waits on it): what
+is left of its group goes, and `clearLeftovers` reads the port and `extraPorts` at once and stops
+only the process of this checkout it found on each, if it still holds it, leaving anyone else's
+and a newer start's (a crashed CLI's JVMs are the init process's by then, so only their ports
+name them). Both get 2 s, not `stopGraceMs`: what saved data is gone. The exit's handling waits for
+it, and `retire` and `stop()` wait for that, so a restart never spawns beside them. The run's row records `exit` ("exit 1",
+"signal SIGKILL"), which `status` prints as `exited (…)`; `nextAppRow` drops it on a new pid and
+when the row was already `stopped`, and `stop <app>` clears it, since its signal reached the run as
+an unasked exit. What a run that died outright left behind is cleared before the next spawn
+instead: `clearExtraPorts` treats a process of this checkout on one
 of the app's `extraPorts` like a leftover on its port, with a fresh snapshot of those ports (the
 wave's covers only the apps' own), on the first spawn (`prepareAppPort`) and in the spawner every
 restart calls.

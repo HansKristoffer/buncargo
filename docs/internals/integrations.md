@@ -289,16 +289,26 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
 - Emulator ports are the app's `extraPorts`. They are spaced like the offset step (9099, 9199,
   9299…), so moving them by the offset alone put one checkout's Auth on the next one's Storage;
   claimed and probed with the block, a block that lands on another's emulators moves on.
-- `--export-on-exit` runs on the first SIGINT/SIGTERM/SIGHUP/SIGQUIT; a second signal more than
-  100 ms later skips the export. The CLI is run directly, not through `npx`/`bunx`, which forward
-  the signal again, and the app has a long `stopGraceMs` for the single SIGTERM.
+- `--export-on-exit` runs on the first SIGINT/SIGTERM/SIGHUP/SIGQUIT (`commandUtils.js`,
+  `processKillSignal`: `controller.onExit`, the export, then `cleanShutdown`, which logs
+  `Shutting down emulators.` and stops the emulators one by one); a second signal more than 100 ms
+  later skips both. The Functions emulator stops first and waits for its work queue
+  (`WorkQueue.flush`, 60 s, still taking work), so a stop after a busy seed took a minute. The app
+  sets `stopAgain` on that line with 2 s (the default profile's clean stop takes under a second):
+  the export is done by then in 13.x, 14.x and 15.x alike, and the forced exit's leftovers are
+  `stopDescendants`' and the locator rule's below. The CLI is run directly, not through
+  `npx`/`bunx`, which forward the signal again, and `stopGraceMs` (60 s) stays the limit for a
+  slow export.
 - The JVM emulators are spawned `detached`, in their own process groups. A clean stop ends them; a
   SIGKILL after the grace runs out left them holding their ports, and leaves the hub's locator in
   the checkout's `TMPDIR`. So the app sets `stopDescendants`: its processes are recorded while it
   stops (`core/process/descendants.ts`) and whatever is left of them once it is down is stopped
   too. A JVM from a run that died with its CLI (a SIGKILLed `dev`) is the init process's by then,
   so every spawn, a restart's included, first clears a process of this checkout holding one of
-  the app's `extraPorts`, as a start does one on the port itself. The next start removes a locator whose pid no longer runs.
+  the app's `extraPorts`, as a start does one on the port itself. `appEnv`, built for every spawn
+  (a `restart firebase` included, which `beforeServers` never sees), removes a locator whose pid
+  no longer runs: a suite forced out by `stopAgain` leaves its own, and the next start printed
+  "multiple instances of the emulator suite".
 - The data directory defaults to `.firebase-emulator-data` beside `firebase.json`, not under the
   per-checkout `.buncargo/`, which is disposable state; nothing in buncargo removes it. With
   `persist: false` there is none, so the added app sets `ephemeralData`: a restart of the suite

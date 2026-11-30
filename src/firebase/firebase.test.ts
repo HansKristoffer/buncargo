@@ -590,6 +590,54 @@ describe("firebase()", () => {
 		}
 	});
 
+	it("clears a stale hub locator on each spawn, so a restart after a forced exit starts clean", () => {
+		const env = createDevEnvironment(config, { root });
+		const dir = emulatorTmpDir(root);
+		mkdirSync(dir, { recursive: true });
+		const stale = join(dir, "hub-demo.json");
+		const live = join(dir, "hub-live.json");
+		try {
+			// The suite a second SIGTERM forced out left its locator behind.
+			const dead = Bun.spawnSync(["true"]).pid;
+			writeFileSync(stale, JSON.stringify({ port: 4400, pid: dead }));
+			writeFileSync(live, JSON.stringify({ port: 4401, pid: process.pid }));
+
+			env.buildAppEnvVars("firebase");
+
+			expect(existsSync(stale)).toBe(false);
+			expect(existsSync(live)).toBe(true);
+		} finally {
+			rmSync(stale, { force: true });
+			rmSync(live, { force: true });
+		}
+	});
+
+	it("sends the suite SIGTERM again once it starts shutting down, after its export", () => {
+		const env = createDevEnvironment(config, { root });
+		const app = env.apps.firebase;
+		expect(app?.stopDescendants).toBe(true);
+		expect(app?.stopGraceMs).toBe(60_000);
+		const stopAgain = app?.stopAgain;
+		// Above firebase-tools' 100 ms window for a repeated signal.
+		expect(stopAgain?.afterMs).toBeGreaterThan(100);
+		// firebase-tools 13 to 15 log it from `cleanShutdown`, after `onExit`'s export.
+		expect(
+			stopAgain?.pattern.test("i  emulators: Shutting down emulators."),
+		).toBe(true);
+		expect(
+			stopAgain?.pattern.test(
+				"i  emulators: Received SIGTERM for the first time. Starting a clean shutdown.",
+			),
+		).toBe(false);
+		expect(stopAgain?.pattern.test("i  Export complete")).toBe(false);
+
+		const waits = createDevEnvironment(
+			{ ...config, integrations: [firebase({ stopAgainAfterMs: false })] },
+			{ root },
+		);
+		expect(waits.apps.firebase?.stopAgain).toBeUndefined();
+	});
+
 	it("claims every port the suite listens on with the checkout's block", () => {
 		const env = createDevEnvironment(config, { root });
 		// The UI is the app's own port; the rest move with it.

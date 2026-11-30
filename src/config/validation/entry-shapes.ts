@@ -114,6 +114,17 @@ function validateAppEntry(
 		"an array of { pattern: RegExp, text: string | (match) => string }",
 	);
 	check(
+		entry.stopAgain,
+		`${path}.stopAgain`,
+		object(entry.stopAgain) &&
+			entry.stopAgain.pattern instanceof RegExp &&
+			(entry.stopAgain.afterMs === undefined ||
+				(typeof entry.stopAgain.afterMs === "number" &&
+					Number.isFinite(entry.stopAgain.afterMs) &&
+					entry.stopAgain.afterMs >= 0)),
+		"{ pattern: RegExp, afterMs?: number of milliseconds }",
+	);
+	check(
 		entry.entryPath,
 		`${path}.entryPath`,
 		typeof entry.entryPath === "string" && entry.entryPath.startsWith("/"),
