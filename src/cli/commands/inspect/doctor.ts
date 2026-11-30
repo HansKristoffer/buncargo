@@ -54,9 +54,7 @@ import {
 	classifyPortOccupant,
 	createPortOwnerSnapshotAsync,
 	formatPortOwner,
-	getPortOwnerAsync,
-	killPortOwnerFoundBy,
-	type PortOwnerLookupOptions,
+	killPortOwner,
 	withBindProbe,
 } from "../../../core/process";
 import { shareReads } from "../../../core/read-scope";
@@ -494,20 +492,13 @@ async function checkPortOwnership(
 			);
 			continue;
 		}
-		// Only the process just judged: a port that changed hands since is
-		// somebody else's, and is left alone.
-		const sameHolder = async (
-			_port: number,
-			options: PortOwnerLookupOptions,
-		) => {
-			const current = await getPortOwnerAsync(port, options);
-			return current?.kind === "process" &&
-				current.pids.join() === owner.pids.join()
-				? current
-				: null;
-		};
 		try {
-			const stopped = await killPortOwnerFoundBy(sameHolder, port, { runtime });
+			// Only the process just judged: a port that changed hands since is
+			// somebody else's, and is left alone.
+			const stopped = await killPortOwner(port, {
+				runtime,
+				onlyPids: owner.pids,
+			});
 			if (stopped) {
 				report.note(
 					`Stopped process ${owner.pids.join(", ")} on port ${port}: its checkout ${owner.cwd} was deleted`,
