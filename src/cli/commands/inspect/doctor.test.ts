@@ -192,6 +192,22 @@ describe("liveAppOnPort", () => {
 		expect(liveAppOnPort([run("s1", 27100, "stopped")], 27100)).toBeUndefined();
 		expect(liveAppOnPort([], 27100)).toBeUndefined();
 	});
+
+	// The live Firebase CLI on its emulator ports read as a process no run started.
+	it("names the app whose extra ports hold it", () => {
+		const firebase = {
+			sessionId: "s1",
+			apps: [
+				{
+					name: "firebase",
+					port: 27102,
+					extraPorts: [32199, 27500],
+					status: "ready",
+				} as never,
+			],
+		};
+		expect(liveAppOnPort([firebase], 32199)).toBe("firebase of the active run");
+	});
 });
 
 describe("prunableVolumesNote", () => {

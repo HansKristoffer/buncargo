@@ -301,8 +301,11 @@ export function liveAppOnPort(
 	port: number,
 ): string | undefined {
 	for (const run of runs) {
+		// Its `extraPorts` too: the emulators the Firebase CLI serves.
 		const app = run.apps.find(
-			(candidate) => candidate.port === port && candidate.status !== "stopped",
+			(candidate) =>
+				(candidate.port === port || candidate.extraPorts?.includes(port)) &&
+				candidate.status !== "stopped",
 		);
 		if (!app) continue;
 		const which = runs.length === 1 ? "the active run" : `run ${run.sessionId}`;
