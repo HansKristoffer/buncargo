@@ -390,9 +390,8 @@ export function firebase(
 		return readFirebaseProject(workdirOf(root), configFile);
 	};
 
-	const shouldIsolateCredentials = (root?: string) => {
-		const stateRoot = root ?? checkouts.lastRoot;
-		const state = stateRoot ? checkouts.configOf(stateRoot) : undefined;
+	const shouldIsolateCredentials = (root: string) => {
+		const state = checkouts.configOf(root);
 		const activeProjectId =
 			state?.resolvedProjectId ??
 			options.projectId ??
