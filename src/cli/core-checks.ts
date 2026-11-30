@@ -138,7 +138,14 @@ const NODE_VERSION_TIMEOUT_MS = 5_000;
 interface SecretsFailure {
 	/** `project/environment/path`. */
 	scope: string;
+	/** The scope's folder (`/backend`), which a cause may name. */
+	path?: string;
 	cause: string;
+}
+
+/** A cause with its own folder taken out, so one refusal of four folders is one cause. */
+function causeKey({ cause, path }: SecretsFailure): string {
+	return path ? cause.replaceAll(`path "${path}"`, "each path below") : cause;
 }
 
 /**
@@ -149,18 +156,24 @@ interface SecretsFailure {
 export function describeSecretsFailures(
 	failures: readonly SecretsFailure[],
 ): string {
-	const scopesByCause = new Map<string, string[]>();
-	for (const { scope, cause } of failures) {
-		scopesByCause.set(cause, [...(scopesByCause.get(cause) ?? []), scope]);
+	const byCause = new Map<string, SecretsFailure[]>();
+	for (const failure of failures) {
+		const key = causeKey(failure);
+		byCause.set(key, [...(byCause.get(key) ?? []), failure]);
 	}
 
-	const groups = [...scopesByCause];
+	const groups = [...byCause];
 	const [first] = groups;
-	if (groups.length === 1 && first?.[1].length === 1) {
-		return `${first[1][0]}: ${first[0]}`;
+	const only = first?.[1][0];
+	if (groups.length === 1 && first?.[1].length === 1 && only) {
+		return `${only.scope}: ${only.cause}`;
 	}
 	return groups
-		.flatMap(([cause, scopes]) => [cause, `  for ${scopes.join(", ")}`])
+		.flatMap(([key, group]) => [
+			// One scope keeps the folder its cause names.
+			group.length === 1 ? (group[0]?.cause ?? key) : key,
+			`  for ${group.map((failure) => failure.scope).join(", ")}`,
+		])
 		.join("\n");
 }
 
@@ -387,6 +400,7 @@ function coreChecks(
 						const path = scope.path === "/" ? "" : scope.path;
 						failures.push({
 							scope: `${scope.projectId}/${scope.environment}${path}`,
+							path: scope.path,
 							cause: describeSecretsError(error),
 						});
 					}

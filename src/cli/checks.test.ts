@@ -218,6 +218,34 @@ describe("describeSecretsFailures", () => {
 			`p1/dev: ${refused}`,
 		);
 	});
+
+	// Kanpla: one refusal per folder, each naming its own path, printed four times.
+	it("groups causes that differ only in the folder they name", async () => {
+		const { describeSecretsFailures } = await import("./core-checks");
+		const refusal = (path: string) =>
+			`Infisical refused access (HTTP 403). Fix: check that this login can read environment "dev" and path "${path}" of project p1.`;
+		const failure = (path: string) => ({
+			scope: `p1/dev${path}`,
+			path,
+			cause: refusal(path),
+		});
+		expect(
+			describeSecretsFailures([
+				failure("/backend"),
+				failure("/frontend"),
+				failure("/api"),
+			]).split("\n"),
+		).toEqual([
+			'Infisical refused access (HTTP 403). Fix: check that this login can read environment "dev" and each path below of project p1.',
+			"  for p1/dev/backend, p1/dev/frontend, p1/dev/api",
+		]);
+		expect(
+			describeSecretsFailures([
+				failure("/backend"),
+				{ scope: "p1/dev/x", cause: "gone" },
+			]).split("\n")[0],
+		).toBe(refusal("/backend"));
+	});
 });
 
 describe("infisical setup check fix", () => {
