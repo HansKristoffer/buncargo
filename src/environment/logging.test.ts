@@ -101,6 +101,38 @@ describe("formatEnvironmentBanner", () => {
 		).toBe(true);
 	});
 
+	it("prints a network line only for apps that listen beyond loopback", () => {
+		const lines = visibleLines({
+			label: "Dev Environment",
+			projectPrefix: "app",
+			projectName: "app-app",
+			services: {},
+			apps: {
+				admin: { port: 4000, host: "127.0.0.1" },
+				local: { port: 4001, host: "localhost" },
+				open: { port: 4002, host: "0.0.0.0" },
+				web: { port: 4003 },
+			},
+			ports: { admin: 27100, local: 27101, open: 27102, web: 27103 },
+			urls: {
+				admin: "http://127.0.0.1:27100",
+				local: "http://localhost:27101",
+				open: "http://worker.ts.net:27102",
+				web: "http://worker.ts.net:27103",
+			},
+			localIp: "100.89.253.6",
+			portOffset: 23100,
+		});
+		const row = (name: string) =>
+			lines.find((line) => line.includes(`${name} `)) ?? "";
+
+		expect(row("admin")).toContain("http://127.0.0.1:27100");
+		expect(row("admin")).not.toContain("100.89.253.6");
+		expect(row("local")).not.toContain("100.89.253.6");
+		expect(row("open")).toContain("http://100.89.253.6:27102");
+		expect(row("web")).toContain("http://100.89.253.6:27103");
+	});
+
 	it("wraps TablePlus as a short hyperlink to the connection URL", () => {
 		const raw = formatEnvironmentBanner({
 			label: "Dev Environment",

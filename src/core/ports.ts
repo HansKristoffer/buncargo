@@ -355,6 +355,35 @@ export function appDialAuthority(host: string | undefined): string | undefined {
 }
 
 /**
+ * Whether an app bound to `host` answers on this machine only: `localhost`,
+ * an IPv4 loopback address (`127.0.0.0/8`) or `::1`. Read from the declared
+ * `host`, never probed, so it costs startup nothing.
+ */
+export function isLoopbackBind(host: string | undefined): boolean {
+	if (!host) return false;
+	const bare = host.replace(/^\[|\]$/g, "").toLowerCase();
+	return (
+		bare === "localhost" ||
+		bare === "::1" ||
+		/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare)
+	);
+}
+
+/**
+ * The authority a client on another machine dials for an app bound to
+ * `host`: `localIp` for a wildcard bind (or none), the address itself for one
+ * bound to a network address, and undefined for a loopback bind, which no
+ * other machine reaches.
+ */
+export function appNetworkAuthority(
+	host: string | undefined,
+	localIp: string,
+): string | undefined {
+	if (isLoopbackBind(host)) return undefined;
+	return appDialAuthority(host) ?? localIp;
+}
+
+/**
  * Compute the localhost/local-IP URLs for all services and apps.
  *
  * Named-host (`https://<name>.<project>.localhost`) rewriting is layered on top
@@ -382,11 +411,17 @@ export function computeUrls(
 	for (const [name, app] of Object.entries(apps)) {
 		const port = ports[name];
 		if (port === undefined || app.port === undefined) continue;
-		// An app bound to one address is reached there, whatever the URL host.
-		const bound = appDialAuthority(app.host);
+		// An app bound to one address is reached there, whatever the URL host:
+		// a loopback-bound app refuses `BUNCARGO_URL_HOST` and the LAN address.
+		const bound =
+			appDialAuthority(app.host) ??
+			(isLoopbackBind(app.host) ? host : undefined);
 		urls[name] = `http://${bound ?? appHost ?? host}:${port}`;
-		// Also add local IP version for mobile connectivity
-		urls[`${name}Local`] = `http://${localIp}:${port}`;
+		// The LAN address, for phones; loopback when nothing else answers.
+		const network = appNetworkAuthority(app.host, localIp);
+		urls[`${name}Local`] = network
+			? `http://${network}:${port}`
+			: `http://${bound ?? host}:${port}`;
 	}
 
 	return urls;

@@ -181,7 +181,10 @@ per port.
 - An app's `host` decides where buncargo dials its port: `appDialAuthority` (`ports.ts`) turns a
   specific bind (`127.0.0.1`) into the authority of its loopback URL, its localhost URL, the
   readiness and port-reuse probes and `--expose` tunnels, while a wildcard bind keeps
-  `localhost`. Validation limits `host` to `127.0.0.1` and the wildcards because the named-host
+  `localhost`. A loopback bind (`isLoopbackBind`) also overrides `BUNCARGO_URL_HOST` and the LAN
+  address: `computeUrls` gives it a loopback `<app>` and `<app>Local` URL, and the banner prints
+  no network line (`appNetworkAuthority`). It reads the declared `host` and never probes a
+  socket, so a server that ignores `HOST` and its command's flag is named by its declaration. Validation limits `host` to `127.0.0.1` and the wildcards because the named-host
   proxy (`hosts/upstream.ts`) and Tailscale Serve forward to IPv4 loopback.
 - An app's `extraPorts` (`extraPortMap`) are claimed *and* probed, keyed `<app>#<n>` so a
   selection that names the app probes them and one that does not leaves them alone. They are not in

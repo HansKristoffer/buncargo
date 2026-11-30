@@ -6,6 +6,7 @@
  */
 
 import { isRecord, recordFromKeys } from "hanzio";
+import { isLoopbackBind } from "../core/ports";
 
 /** Emulators `emulators:start --only` can name. */
 export type FirebaseEmulator =
@@ -129,16 +130,53 @@ export interface FirebaseEmulatorPorts {
 }
 
 /**
- * The address a client dials for a configured listen host. A wildcard or
- * `localhost` (which can resolve to `::1` alone) becomes `127.0.0.1`.
+ * Where the suite listens when `firebase.json` names no host: loopback, or
+ * every interface for `firebase({ reachable: true })`.
  */
-function dialHost(host: unknown): string {
-	const isDialable =
-		typeof host === "string" &&
-		host !== "" &&
-		!["0.0.0.0", "::", "localhost"].includes(host);
+export function suiteListenHost(reachable: boolean): string {
+	return reachable ? "0.0.0.0" : "127.0.0.1";
+}
 
-	return isDialable ? host : "127.0.0.1";
+/** How a client reaches the suite (see {@link emulatorPorts}). */
+export interface EmulatorDialOptions {
+	/** The listen host for an emulator `firebase.json` gives none. Default: `127.0.0.1` */
+	listenHost?: string;
+	/**
+	 * Where a client dials an emulator listening on every interface: another
+	 * machine's browser takes the URL host. Default: `127.0.0.1`
+	 */
+	wildcardHost?: string;
+}
+
+const WILDCARD_HOSTS = ["0.0.0.0", "::"];
+
+/**
+ * The address a client dials for a configured listen host. A wildcard becomes
+ * `wildcardHost`, and `localhost` (which can resolve to `::1` alone)
+ * `127.0.0.1`.
+ */
+function dialHost(host: unknown, wildcardHost = "127.0.0.1"): string {
+	if (typeof host !== "string" || host === "" || host === "localhost") {
+		return "127.0.0.1";
+	}
+	return WILDCARD_HOSTS.includes(host) ? wildcardHost : host;
+}
+
+/**
+ * The host the integration's app declares: where the Emulator UI listens (the
+ * hub with the UI off), so its URLs name an address it answers on. An app's
+ * `host` takes loopback or a wildcard, so `localhost` and `::1` read as
+ * `127.0.0.1`, and a LAN address leaves it undeclared.
+ */
+export function anchorListenHost(
+	raw: Json,
+	listenHost = "127.0.0.1",
+): string | undefined {
+	const block = emulatorsBlock(raw);
+	const own = record(block[uiEnabled(raw) ? "ui" : "hub"]).host;
+	const host = typeof own === "string" && own !== "" ? own : listenHost;
+	if (WILDCARD_HOSTS.includes(host)) return host;
+	return isLoopbackBind(host) ? "127.0.0.1" : undefined;
 }
 
 /** Every port of the selected emulators, moved by this checkout's offset. */
@@ -146,6 +184,7 @@ export function emulatorPorts(
 	raw: Json,
 	selected: readonly FirebaseEmulator[],
 	offset: number,
+	dial: EmulatorDialOptions = {},
 ): FirebaseEmulatorPorts {
 	const block = emulatorsBlock(raw);
 	const at = (key: string, fallback: number) =>
@@ -156,7 +195,7 @@ export function emulatorPorts(
 
 	return {
 		host: recordFromKeys(selected, (name) =>
-			dialHost(record(block[name]).host),
+			dialHost(record(block[name]).host ?? dial.listenHost, dial.wildcardHost),
 		),
 		port: recordFromKeys(selected, (name) =>
 			at(name, FIREBASE_DEFAULT_PORTS[name]),
@@ -279,20 +318,22 @@ function normalizeDemoStorage(storage: unknown, projectId: string): unknown {
  *
  * Every port is written out, because the CLI picks a free one for an unset
  * hub, UI, logging or Eventarc port, and nothing could then tell the apps
- * where it went. Listen hosts default to `127.0.0.1`, which the env names.
+ * where it went. Listen hosts `firebase.json` leaves out default to
+ * `listenHost` (see {@link suiteListenHost}).
  */
 export function generatedFirebaseConfig(
 	raw: Json,
 	selected: readonly FirebaseEmulator[],
 	ports: FirebaseEmulatorPorts,
 	projectId: string,
+	listenHost = "127.0.0.1",
 ): Json {
 	const block = emulatorsBlock(raw);
 	const emulators: Json = { ...block };
 	const listen = (key: string, port: number | undefined, extra: Json = {}) => {
 		if (port === undefined) return;
 		const own = record(block[key]);
-		emulators[key] = { ...own, host: own.host ?? "127.0.0.1", port, ...extra };
+		emulators[key] = { ...own, host: own.host ?? listenHost, port, ...extra };
 	};
 
 	for (const name of selected) listen(name, ports.port[name]);
@@ -419,13 +460,17 @@ export function unselectedEmulatorEnv(
 /**
  * The browser SDK's `initializeApp` config for an emulated project. The
  * emulators never check the API key, and the client uploads nothing without
- * a default bucket, even to the Storage emulator.
+ * a default bucket, even to the Storage emulator. `authDomain` is the host
+ * people open the app at: `localhost`, or the URL host for a reachable suite.
  */
-export function firebaseWebConfig(projectId: string): string {
+export function firebaseWebConfig(
+	projectId: string,
+	authDomain = "localhost",
+): string {
 	return JSON.stringify({
 		projectId,
 		apiKey: "fake-api-key",
-		authDomain: "localhost",
+		authDomain,
 		storageBucket: `${projectId}.appspot.com`,
 	});
 }

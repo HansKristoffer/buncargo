@@ -37,6 +37,7 @@ import {
 	requestedFunctionsNode,
 } from "./checks";
 import {
+	anchorListenHost,
 	anchorPort,
 	emulatorPorts,
 	generatedFirebaseConfig,
@@ -142,6 +143,44 @@ describe("generatedFirebaseConfig", () => {
 		expect(generated.emulators.tasks?.port).toBe(9599);
 		// Not started, so left as configured.
 		expect(generated.emulators.hosting).toEqual({ port: 5000 });
+	});
+
+	it("keeps firebase.json's own listen hosts, and dials a wildcard at the host given", () => {
+		const raw = {
+			emulators: {
+				auth: { port: 9099, host: "192.168.1.5" },
+				firestore: { port: 8080, host: "::" },
+				ui: { port: 4000, host: "localhost" },
+			},
+		};
+		const selected = selectEmulators(raw);
+		const browser = emulatorPorts(raw, selected, 0, {
+			listenHost: "0.0.0.0",
+			wildcardHost: "worker.ts.net",
+		});
+		const generated = generatedFirebaseConfig(
+			raw,
+			selected,
+			browser,
+			"demo-x",
+			"0.0.0.0",
+		) as { emulators: Record<string, { host?: string }> };
+
+		expect(generated.emulators.auth?.host).toBe("192.168.1.5");
+		expect(generated.emulators.firestore?.host).toBe("::");
+		expect(generated.emulators.ui?.host).toBe("localhost");
+		expect(generated.emulators.hub?.host).toBe("0.0.0.0");
+		expect(browser.host).toEqual({
+			auth: "192.168.1.5",
+			firestore: "worker.ts.net",
+		});
+		expect(emulatorPorts(raw, selected, 0).host.firestore).toBe("127.0.0.1");
+		expect(anchorListenHost(raw, "0.0.0.0")).toBe("127.0.0.1");
+		expect(anchorListenHost({}, "0.0.0.0")).toBe("0.0.0.0");
+		expect(anchorListenHost({}, "127.0.0.1")).toBe("127.0.0.1");
+		expect(
+			anchorListenHost({ emulators: { ui: { host: "192.168.1.5" } } }),
+		).toBeUndefined();
 	});
 
 	it("anchors on the hub when the UI is off", () => {
@@ -375,6 +414,115 @@ describe("firebase()", () => {
 		expect(
 			(without as Record<string, string>).NEXT_PUBLIC_FIREBASE_CONFIG,
 		).toBeUndefined();
+	});
+
+	describe("hosts other machines reach", () => {
+		const flags = ["BUNCARGO_URL_HOST", "BUNCARGO_LOCAL_IP"] as const;
+		const before = Object.fromEntries(
+			flags.map((name) => [name, process.env[name]]),
+		);
+		beforeEach(() => {
+			process.env.BUNCARGO_URL_HOST = "worker.ts.net";
+			process.env.BUNCARGO_LOCAL_IP = "100.89.253.6";
+		});
+		afterEach(() => {
+			for (const name of flags) {
+				if (before[name] === undefined) delete process.env[name];
+				else process.env[name] = before[name];
+			}
+		});
+
+		const withOptions = (options: Parameters<typeof firebase>[0]) =>
+			createDevEnvironment(
+				{
+					...config,
+					integrations: [
+						firebase({
+							publicEnvPrefix: "NEXT_PUBLIC_",
+							webConfigEnv: "NEXT_PUBLIC_FIREBASE_CONFIG",
+							...options,
+						}),
+					],
+				},
+				{ root },
+			);
+		const rendered = (env: AnyDevEnvironment) =>
+			JSON.parse(
+				env.generatedFiles
+					?.find((entry) => entry.path === "firebase.buncargo.json")
+					?.render({
+						ports: env.ports as Record<string, number>,
+					} as GeneratedFileContext) ?? "{}",
+			) as { emulators: Record<string, { host?: string }> };
+
+		it("names the Emulator UI on loopback, where it listens, whatever BUNCARGO_URL_HOST says", () => {
+			const env = withOptions({});
+			const urls = env.urls as Record<string, string>;
+			const vars = env.buildEnvVars() as Record<string, string>;
+
+			expect(env.apps.firebase?.host).toBe("127.0.0.1");
+			expect(urls.firebase).toBe("http://127.0.0.1:4100");
+			expect(urls.firebaseLocal).toBe("http://127.0.0.1:4100");
+			expect(vars.FIREBASE_URL).toBe("http://127.0.0.1:4100");
+			// An app on every interface keeps the URL host.
+			expect(urls.web).toBe("http://worker.ts.net:3100");
+			expect(rendered(env).emulators.ui?.host).toBe("127.0.0.1");
+			expect(vars.NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST).toBe("127.0.0.1:8180");
+		});
+
+		it("with reachable, listens on every interface and gives only the browser's variables the URL host", () => {
+			const env = withOptions({ reachable: true });
+			const urls = env.urls as Record<string, string>;
+			const vars = env.buildEnvVars() as Record<string, string>;
+			const hosts = Object.fromEntries(
+				Object.entries(rendered(env).emulators)
+					.filter(([, value]) => typeof value === "object" && value.host)
+					.map(([name, value]) => [name, value.host]),
+			);
+
+			expect(hosts).toEqual({
+				auth: "0.0.0.0",
+				functions: "0.0.0.0",
+				firestore: "0.0.0.0",
+				storage: "0.0.0.0",
+				hub: "0.0.0.0",
+				logging: "0.0.0.0",
+				ui: "0.0.0.0",
+				eventarc: "0.0.0.0",
+				tasks: "0.0.0.0",
+			});
+			expect(env.apps.firebase?.host).toBe("0.0.0.0");
+			expect(urls.firebase).toBe("http://worker.ts.net:4100");
+			expect(urls.firebaseLocal).toBe("http://100.89.253.6:4100");
+			expect(vars).toMatchObject({
+				FIRESTORE_EMULATOR_HOST: "127.0.0.1:8180",
+				FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9199",
+				FIREBASE_STORAGE_EMULATOR_HOST: "127.0.0.1:9299",
+				FIREBASE_FUNCTIONS_EMULATOR_HOST: "127.0.0.1:5101",
+				FIREBASE_EMULATOR_HUB: "127.0.0.1:4500",
+				NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST: "worker.ts.net:8180",
+				NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST: "worker.ts.net:9199",
+				NEXT_PUBLIC_FIREBASE_STORAGE_EMULATOR_HOST: "worker.ts.net:9299",
+				NEXT_PUBLIC_FIREBASE_FUNCTIONS_EMULATOR_HOST: "worker.ts.net:5101",
+				// Not emulated: still where nothing answers.
+				NEXT_PUBLIC_FIREBASE_DATABASE_EMULATOR_HOST: "127.0.0.1:9",
+			});
+			expect(
+				JSON.parse(vars.NEXT_PUBLIC_FIREBASE_CONFIG ?? "{}").authDomain,
+			).toBe("worker.ts.net");
+		});
+
+		it("with reachable and no BUNCARGO_URL_HOST, keeps the browser's variables on loopback", () => {
+			delete process.env.BUNCARGO_URL_HOST;
+			const vars = withOptions({ reachable: true }).buildEnvVars() as Record<
+				string,
+				string
+			>;
+			expect(vars.NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST).toBe("127.0.0.1:8180");
+			expect(
+				JSON.parse(vars.NEXT_PUBLIC_FIREBASE_CONFIG ?? "{}").authDomain,
+			).toBe("localhost");
+		});
 	});
 
 	it("writes the copy of firebase.json the CLI is started on", () => {

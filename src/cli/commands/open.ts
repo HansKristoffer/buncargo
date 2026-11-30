@@ -120,6 +120,18 @@ function insecureWarning(names: string[]): string | undefined {
 	return `${what}: ${why}. A browser on this machine wants \`${command}\`.`;
 }
 
+/** Plain HTTP on this machine's own address: what an app bound to loopback gets. */
+const LOOPBACK_ADDRESS = /^(localhost|127(\.\d+){3}|\[::1\])$/;
+
+/**
+ * The warning for apps that keep a loopback URL although `BUNCARGO_URL_HOST`
+ * says the person is elsewhere: they listen on this machine only.
+ */
+function loopbackOnlyWarning(names: string[]): string | undefined {
+	if (names.length === 0) return undefined;
+	return `Only this machine reaches ${names.join(", ")}: bound to loopback, whatever BUNCARGO_URL_HOST says. Listen on 0.0.0.0 (the app's \`host\`, \`firebase({ reachable: true })\`) to open it from another machine.`;
+}
+
 /** Exact name first, then case-insensitive, so `open "shopify admin"` works. */
 export function findTarget(
 	targets: Record<string, string>,
@@ -168,14 +180,32 @@ export function urlOutput(
 	request: { name: string | undefined; local: boolean },
 	urlHost: string | undefined,
 ): { lines: string[]; warning?: string } {
-	const targets = openTargets(env, {
-		connectionUrls: true,
-		urlHostSet: !request.local && urlHost !== undefined,
-	});
+	const urlHostSet = !request.local && urlHost !== undefined;
+	const targets = openTargets(env, { connectionUrls: true, urlHostSet });
+	const loopbackOnly = (entries: [string, string][]) =>
+		urlHostSet
+			? entries
+					.filter(([key, url]) => {
+						const parsed = URL.parse(url);
+						return (
+							key in env.apps &&
+							parsed?.protocol === "http:" &&
+							LOOPBACK_ADDRESS.test(parsed.hostname)
+						);
+					})
+					.map(([key]) => key)
+			: [];
+	const warnings = (insecure: string[], local: string[]) =>
+		[insecureWarning(insecure), loopbackOnlyWarning(local)]
+			.filter(Boolean)
+			.join("\n") || undefined;
 	if (request.name !== undefined) {
 		const url = resolveTarget(env, targets, request.name, "url");
 		const insecure = isInsecureRemoteUrl(url) ? [request.name] : [];
-		return { lines: [url], warning: insecureWarning(insecure) };
+		return {
+			lines: [url],
+			warning: warnings(insecure, loopbackOnly([[request.name, url]])),
+		};
 	}
 
 	const entries = Object.entries(targets);
@@ -189,7 +219,7 @@ export function urlOutput(
 		.map(([key]) => key);
 	return {
 		lines: entries.map(([key, url]) => `${key.padEnd(width)}  ${url}`),
-		warning: insecureWarning(insecure),
+		warning: warnings(insecure, loopbackOnly(entries)),
 	};
 }
 

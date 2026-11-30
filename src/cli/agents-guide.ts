@@ -231,7 +231,10 @@ const TOPICS: readonly Topic[] = [
 - \`bunx buncargo url <app>\` prints the URL to open, and \`url <service>\` a
   service's (its connection URL, \`postgres://…\`, when it has no HTTP one).
   When \`BUNCARGO_URL_HOST\` is set, the person is on another machine: hand
-  them that URL, not localhost. With \`BUNCARGO_HOSTS=tailscale\` it is
+  them that URL, not localhost. An app bound to \`127.0.0.1\` (\`nextApp()\`'s
+  default, the Firebase Emulator UI) keeps its loopback URL, since nothing
+  else answers: the person needs it on \`0.0.0.0\` (and
+  \`firebase({ reachable: true })\`) to open it from there. With \`BUNCARGO_HOSTS=tailscale\` it is
   \`https://<machine>.ts.net:<port>\`, served by Tailscale; a warning at
   startup says when an app fell back to its plain URL, and
   \`bunx buncargo doctor\` says why. A plain \`http://\` URL on another host is
