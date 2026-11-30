@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { defineDevConfig } from "../config";
+import { NEXT_TELEMETRY_OFF } from "./app";
 import { nextApp, readBuncargoNextOrigins, withBuncargo } from "./index";
 
 const DEV = "phase-development-server";
@@ -103,7 +104,7 @@ describe("nextApp", () => {
 			port: 3000,
 			host: "127.0.0.1",
 			readyWhen: /Ready in/,
-			devCommand: "next dev --port=$PORT --hostname=$HOST",
+			devCommand: `${NEXT_TELEMETRY_OFF} next dev --port=$PORT --hostname=$HOST`,
 		});
 	});
 
@@ -116,7 +117,7 @@ describe("nextApp", () => {
 			essential: false,
 		});
 		expect(app.devCommand).toBe(
-			"pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack",
+			`${NEXT_TELEMETRY_OFF} pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack`,
 		);
 		expect(app.host).toBe("0.0.0.0");
 		expect(app.essential).toBe(false);
@@ -131,9 +132,27 @@ describe("nextApp", () => {
 			wrap: (dev) => `${dev} | pnpm exec pino-pretty`,
 		});
 		expect(app.devCommand).toBe(
-			"pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty",
+			`${NEXT_TELEMETRY_OFF} pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty`,
 		);
 		expect(app).not.toHaveProperty("wrap");
+	});
+
+	// Behind the egress guard each start logged telemetry.nextjs.org blocked.
+	it("turns Next's telemetry off unless the app's env says otherwise", async () => {
+		// A stand-in for Next that prints what it was given.
+		const { devCommand } = nextApp({
+			port: 1,
+			next: "sh -c 'echo \"$NEXT_TELEMETRY_DISABLED\"' next",
+		});
+		const run = async (env: Record<string, string>) => {
+			const child = Bun.spawn(["/bin/sh", "-c", devCommand], {
+				env: { PATH: process.env.PATH ?? "", PORT: "1", HOST: "x", ...env },
+				stdout: "pipe",
+			});
+			return (await new Response(child.stdout).text()).trim();
+		};
+		expect(await run({})).toBe("1");
+		expect(await run({ NEXT_TELEMETRY_DISABLED: "0" })).toBe("0");
 	});
 
 	it("is an app a config takes, with its references checked", () => {

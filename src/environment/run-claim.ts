@@ -122,6 +122,8 @@ interface AppClaimOptions {
 	attached?: string;
 	/** Whether the run builds/runs apps in production mode. */
 	production?: boolean;
+	/** See `RunEntry.seedPlanned`. */
+	seedPlanned?: boolean;
 	signal?: AbortSignal;
 }
 
@@ -461,6 +463,7 @@ export function createRunClaimApi(
 				attached: options.attached,
 				tasks: ctx.config.tasks,
 				production: lastProduction,
+				seedPlanned: options.seedPlanned,
 			});
 			return claimedApps;
 		},

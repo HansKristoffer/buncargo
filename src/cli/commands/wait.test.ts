@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildRunEntry, patchRun, publishRun } from "../../core/run-registry";
 import { useTempHome } from "../../core/test-env.testing";
-import { parseStepSince, stepVerdict, WAIT_EXIT, waitVerdict } from "./wait";
+import {
+	newestLiveRun,
+	parseStepSince,
+	seedWaitVerdict,
+	stepVerdict,
+	WAIT_EXIT,
+	waitVerdict,
+} from "./wait";
 
 const cli = resolve(import.meta.dir, "../bin.ts");
 const home = useTempHome();
@@ -239,6 +246,109 @@ describe("wait --step", () => {
 		expect(await bad.exited).toBe(1);
 		expect(await new Response(bad.stderr).text()).toContain(
 			"--step is not a regular expression",
+		);
+	});
+});
+
+// `dev --detach` returns before a seed.afterApps seed, and only `--timing`
+// waited for it: scripts had no direct way to.
+describe("wait --seed", () => {
+	const seed = (status: "running" | "succeeded" | "failed" | "not-needed") => ({
+		status,
+		command: "pnpm -s seed",
+		startedAt: new Date().toISOString(),
+	});
+
+	it("reads the newest live run's latest seed", () => {
+		expect(seedWaitVerdict(undefined)).toBe("run-ended");
+		expect(seedWaitVerdict({})).toBe("no-seed");
+		expect(seedWaitVerdict({ seedPlanned: true })).toBe("pending");
+		expect(seedWaitVerdict({ seed: seed("running") })).toBe("pending");
+		expect(seedWaitVerdict({ seed: seed("succeeded") })).toBe("succeeded");
+		expect(seedWaitVerdict({ seed: seed("not-needed") })).toBe("not-needed");
+		expect(seedWaitVerdict({ seed: seed("failed") })).toBe("failed");
+
+		const live = { state: "live" as const };
+		const released = { state: "released" as const, at: "2026-11-30T10:00:00Z" };
+		expect(
+			newestLiveRun([
+				{ startedAt: "2026-11-30T09:00:00Z", lifecycle: live },
+				{ startedAt: "2026-11-30T11:00:00Z", lifecycle: released },
+				{ startedAt: "2026-11-30T10:00:00Z", lifecycle: live },
+			])?.startedAt,
+		).toBe("2026-11-30T10:00:00Z");
+	});
+
+	it("exits 4 for a run that runs no seed after its apps", async () => {
+		expect(await wait("--seed", "--timeout=5").exited).toBe(WAIT_EXIT.noSeed);
+	});
+
+	it("returns once the planned seed ends, at once when it already has", async () => {
+		await publishRun({
+			...buildRunEntry({
+				sessionId: "wait-session",
+				projectPrefix: "shop",
+				projectName: "shop",
+				root,
+				isWorktree: false,
+			}),
+			seedPlanned: true,
+			apps: [],
+		});
+		const waiting = wait("--seed", "--timeout=30");
+		await patchRun("wait-session", { seed: seed("running") });
+		await patchRun("wait-session", { seed: seed("succeeded") });
+		expect(await waiting.exited).toBe(WAIT_EXIT.ok);
+
+		const json = wait("--seed", "--json");
+		expect(await json.exited).toBe(WAIT_EXIT.ok);
+		const document = JSON.parse(await new Response(json.stdout).text());
+		expect(document).toMatchObject({
+			outcome: "succeeded",
+			exitCode: 0,
+			seed: { status: "succeeded", command: "pnpm -s seed" },
+		});
+
+		await patchRun("wait-session", { seed: seed("failed") });
+		expect(await wait("--seed").exited).toBe(WAIT_EXIT.failed);
+
+		await patchRun("wait-session", { seed: seed("running") });
+		expect(await wait("--seed", "--timeout=1").exited).toBe(WAIT_EXIT.timeout);
+	}, 15_000);
+
+	it("exits 5 when the checkout has no run", async () => {
+		const other = realpathSync(
+			mkdtempSync(join(tmpdir(), "buncargo-wait-none-")),
+		);
+		try {
+			writeFileSync(
+				join(other, "package.json"),
+				JSON.stringify({ workspaces: [] }),
+			);
+			const child = Bun.spawn(
+				[process.execPath, cli, "wait", "--seed", "--json"],
+				{
+					cwd: other,
+					env: { ...process.env, HOME: home() },
+					stdout: "pipe",
+					stderr: "pipe",
+				},
+			);
+			expect(await child.exited).toBe(WAIT_EXIT.runEnded);
+			expect(JSON.parse(await new Response(child.stdout).text()).outcome).toBe(
+				"run-ended",
+			);
+		} finally {
+			rmSync(other, { recursive: true, force: true });
+		}
+	});
+
+	it("refuses --seed with an app's flags, and --json without --seed", async () => {
+		expect(await wait("--seed", "--app=platform").exited).toBe(
+			WAIT_EXIT.failed,
+		);
+		expect(await wait("--app=platform", "--json").exited).toBe(
+			WAIT_EXIT.failed,
 		);
 	});
 });

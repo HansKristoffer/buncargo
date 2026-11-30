@@ -58,14 +58,16 @@ exports[`buncargo CLI output wait --help 1`] = `
 "exit 0
 --- stdout
 
-Usage: buncargo wait --app=<name> [options]
+Usage: buncargo wait --app=<name> | --seed [options]
 
-Block until an app of this checkout's run is healthy or reaches a step
+Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
 
 Options:
   --app=<name>         The app to wait for (required)
   --timeout=<seconds>  Give up after this long; 0 waits forever (default: 120)
   --hold               Once healthy, stay alive until the run stops
+  --seed               Wait for the run's latest seed (its own or a rerun) to end instead of an app
+  --json               With --seed: one JSON document on stdout
   --step=<regex>       Wait for a step the app records (status shows them; plain text works) instead of health
   --since=<when>       With --step: count steps from this long ago (30s, 5m) or this timestamp (default: now)
   --help, -h           Show this help message
@@ -75,10 +77,13 @@ Exit codes:
   1    the app failed or stopped, or bad arguments
   2    timed out waiting
   3    --step: the app reported a failed step first (a rebuild or reload that failed)
+  4    --seed: the run runs no seed after its apps
+  5    --seed: no run of this checkout, or it ended before its seed did
   130  interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM
 
 Examples:
   buncargo wait --app=api && bunx playwright test           Test once this checkout's API is up
+  buncargo dev --detach && buncargo wait --seed             Start the run and return once its seed.afterApps seed has succeeded
   buncargo wait --app=firebase --step="functions reloaded"  Right after editing a function: wait until the emulator reloaded the rebuilt bundle
 
 
@@ -1080,7 +1085,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> [options]               Block until an app of this checkout's run is healthy or reaches a step
+  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1158,7 +1163,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> [options]               Block until an app of this checkout's run is healthy or reaches a step
+  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1236,7 +1241,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> [options]               Block until an app of this checkout's run is healthy or reaches a step
+  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1314,7 +1319,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> [options]               Block until an app of this checkout's run is healthy or reaches a step
+  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1438,6 +1443,8 @@ command that runs another passes its code on. Other codes, by command:
 
   wait             2  timed out waiting
   wait             3  --step: the app reported a failed step first (a rebuild or reload that failed)
+  wait             4  --seed: the run runs no seed after its apps
+  wait             5  --seed: no run of this checkout, or it ended before its seed did
   wait           130  interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM
   dev              2  --detach: apps still starting at the timeout; the run keeps going
   dev            130  interrupted (Ctrl-C); 143 for SIGTERM
@@ -1533,7 +1540,7 @@ USAGE:
 COMMANDS:
   setup [options]                           Run the fix of every failing check
   run [<task>] [options] [-- <args>]        Run a task from dev.config.ts (lists them without a name)
-  wait --app=<name> [options]               Block until an app of this checkout's run is healthy or reaches a step
+  wait --app=<name> | --seed [options]      Block until an app of this checkout's run is healthy or reaches a step, or its seed ended
   generate [options]                        Render generatedFiles without starting anything
   build [<app>...] [options]                Run apps' buildCommand one at a time
   exec [options] -- <command> [args...]     Run a command with the checkout environment
@@ -1772,7 +1779,7 @@ exports[`buncargo CLI output buncargo wait 1`] = `
 --- stdout
 
 --- stderr
-  ❌ --app is required
+  ❌ --app (or --seed) is required
    Run "bunx buncargo wait --help" for options.
 "
 `;

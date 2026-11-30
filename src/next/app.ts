@@ -35,6 +35,14 @@ export type NextApp<T extends NextAppOptions> = Omit<
 };
 
 /**
+ * `next dev`'s telemetry off, for the shell that runs it: only when unset, so
+ * a value the app's env or the shell gives wins.
+ */
+export const NEXT_TELEMETRY_OFF =
+	// biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion, not a template.
+	"NEXT_TELEMETRY_DISABLED=${NEXT_TELEMETRY_DISABLED-1}";
+
+/**
  * A Next.js app, started the way `next dev` needs under buncargo:
  *
  * ```ts
@@ -48,6 +56,11 @@ export type NextApp<T extends NextAppOptions> = Omit<
  *   still reach it. Pass `host` to change it.
  * - `readyWhen: /Ready in/`: Next compiles a route on its first request, so a
  *   health request would be slow and count as the app's first visit.
+ * - `NEXT_TELEMETRY_DISABLED=1` unless the app's env (or the shell) sets it:
+ *   no telemetry from a dev run, and no blocked `telemetry.nextjs.org`
+ *   requests behind the egress guard.
+ * - `warm` (an app option every app takes) requests pages once the app is
+ *   ready, so the first visit does not pay for compiling them.
  *
  * Everything else (`secrets`, `requiredApps`, `envVars`, …) is passed on as
  * given, and given values win over these.
@@ -57,6 +70,7 @@ export function nextApp<const T extends NextAppOptions>(
 ): NextApp<T> {
 	const { next = "next", args = [], wrap, ...rest } = options;
 	const nextDev = [
+		NEXT_TELEMETRY_OFF,
 		next,
 		"dev",
 		"--port=$PORT",

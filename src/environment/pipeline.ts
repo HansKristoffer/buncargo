@@ -237,6 +237,8 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 			reused: options.reused,
 			attached: options.attached,
 			production: prepared.productionBuild,
+			seedPlanned:
+				prepared.seed.kind === "overlap" || prepared.seed.kind === "after-apps",
 			signal: options.signal,
 		});
 

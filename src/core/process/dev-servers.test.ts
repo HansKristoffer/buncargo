@@ -1611,6 +1611,63 @@ describe("startDevServers milestones", () => {
 	}
 });
 
+// Admin's first page compiled its shell for 18s inside an agent's first
+// browser step: `warm` requests it once the app is ready, and again after
+// each restart, without holding up readiness.
+describe("startDevServers warm", () => {
+	it("requests each warm path once the app is ready, and again after a restart", async () => {
+		const root = await mkdtemp(join(tmpdir(), "buncargo-warm-"));
+		const [port = 0] = freePorts(1);
+		const output = new RunOutput({ terminals: "pipe" });
+		const steps: { pid: number; text: string }[] = [];
+		let stepped = Promise.withResolvers<void>();
+		const stepsSeen = async (count: number) => {
+			while (steps.length < count) await stepped.promise;
+		};
+		const server = `Bun.serve({ hostname: "127.0.0.1", port: ${port}, fetch: (r) => new Response(new URL(r.url).pathname) }); console.log("listening");`;
+		let pids: Record<string, number> = {};
+		try {
+			pids = await startDevServers(
+				resolveApps({
+					web: {
+						port,
+						devCommand: `bun -e ${JSON.stringify(server)}`,
+						readyWhen: /listening/,
+						warm: ["/login", "/missing"],
+					},
+				}),
+				root,
+				{},
+				{ web: port },
+				{
+					verbose: false,
+					waitForExit: false,
+					output,
+					onMilestone: (_name, pid, { text }) => {
+						steps.push({ pid, text });
+						stepped.resolve();
+						stepped = Promise.withResolvers<void>();
+					},
+				},
+			);
+			await stepsSeen(2);
+			const first = pids.web as number;
+			expect(steps.map((step) => step.pid)).toEqual([first, first]);
+			expect(steps[0]?.text).toMatch(/^warmed \/login in \d+\.\ds$/);
+			expect(steps[1]?.text).toMatch(/^warmed \/missing in/);
+
+			await output.controls?.restart("web");
+			await stepsSeen(4);
+			expect(steps[2]?.pid).toBe(pids.web as number);
+			expect(steps[2]?.pid).not.toBe(first);
+		} finally {
+			await stopDevServers(pids);
+			output.dispose();
+			await rm(root, { recursive: true, force: true });
+		}
+	}, 20_000);
+});
+
 describe("clearLeftovers", () => {
 	it("stops a process of this checkout on the ports and leaves anyone else's", async () => {
 		const root = await realpath(

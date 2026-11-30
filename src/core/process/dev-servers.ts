@@ -55,6 +55,7 @@ import { ReactiveTaskRunner } from "./reactive-tasks";
 import { printStream, RunOutput } from "./run-output";
 import { planSpawnOrder } from "./start-order";
 import { watchForStopAgain } from "./stop-again";
+import { loopbackFor, warmUp } from "./warm-up";
 import { spawnOwnedWorker } from "./worker-ownership";
 
 export { stopDevServers } from "./app-supervision";
@@ -714,6 +715,7 @@ export async function startDevServers(
 		onPhase: (name, life, previous, event) => {
 			if (life.phase === "ready" && previous.phase !== "ready") {
 				overlapTask?.onAppReady(name);
+				warm(name, life);
 			}
 			reactiveTasks?.onAppPhase(name, life.phase, previous.phase);
 			showPhase(name, life, previous, event);
@@ -1068,6 +1070,26 @@ export async function startDevServers(
 			if (pid === undefined) return;
 			for (const milestone of reached) report(name, pid, milestone);
 		};
+	}
+
+	/**
+	 * `warm`: in the background, each time a process of this run's is ready,
+	 * its first start and every restart.
+	 */
+	function warm(name: string, life: AppLife): void {
+		const config = startable[name];
+		const port = ports[name];
+		const pid = life.pid;
+		if (!config?.warm?.length || port === undefined || pid === undefined) {
+			return;
+		}
+		void warmUp({
+			origin: `http://${loopbackFor(config.host)}:${port}`,
+			paths: config.warm,
+			signal: supervisor.signal,
+			current: () => supervisor.life(name).generation === life.generation,
+			report: (text, failed) => reportStep(name, pid, text, failed),
+		});
 	}
 
 	/**

@@ -21,6 +21,26 @@ import type { RunFailure } from "./run-failure";
  * its document with `satisfies` so the two cannot drift apart.
  */
 
+/** `buncargo wait --seed --json`: how the wait for the run's seed ended. */
+export interface WaitSeedJson {
+	/**
+	 * `succeeded` / `not-needed` (exit 0), `failed` (1), `timed-out` (2),
+	 * `no-seed`: the run runs none after its apps (4), `run-ended`: no run,
+	 * or it ended first (5), `interrupted` (130, 143).
+	 */
+	outcome:
+		| "succeeded"
+		| "not-needed"
+		| "failed"
+		| "timed-out"
+		| "no-seed"
+		| "run-ended"
+		| "interrupted";
+	exitCode: number;
+	/** The run's latest seed as `status --json` has it, once it started. */
+	seed?: RunEntry["seed"];
+}
+
 /** `buncargo dev --detach --json`: how the wait for the background run ended. */
 export interface DetachedResultJson {
 	version: 1;

@@ -116,6 +116,15 @@ function validateAppEntry(
 		"an array of { pattern: RegExp, text: string | (match) => string, failed?: boolean }",
 	);
 	check(
+		entry.warm,
+		`${path}.warm`,
+		Array.isArray(entry.warm) &&
+			entry.warm.every(
+				(path) => typeof path === "string" && path.startsWith("/"),
+			),
+		'an array of paths that start with "/"',
+	);
+	check(
 		entry.stopAgain,
 		`${path}.stopAgain`,
 		object(entry.stopAgain) &&

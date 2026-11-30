@@ -50,6 +50,12 @@ integration reports a step the output does not show through the `step` in the `A
 `appReady` hands `onAppReady` (with `restart`, `autoRestartApp` for that app): `reportStep`
 announces it on the app (its pane, its log as `[buncargo] …`, a stream-mode line), adds it to
 `buncargo.log` as `<app>: <text>`, and sends it to `onMilestone` under the app's current pid.
+`AppConfig.warm` reports through the same `reportStep`: each time a process of the run becomes
+`ready` (the supervisor's `onPhase`, so every restart too), `warm` in `dev-servers.ts` hands
+`warmUp` (`warm-up.ts`) the loopback origin and the paths. It requests them one at a time, off
+the startup path (readiness, waves and `dev --detach` never wait), and stops silently once the
+app's `generation` moved on or the run ends. A 5xx, a timeout or a refused connection is a
+`failed` step, never the app's failure.
 `AppSupervision.retire` replaces a child for `restartOn` without its exit counting as a crash.
 
 ## One lifecycle per app
