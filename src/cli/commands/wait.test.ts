@@ -141,6 +141,19 @@ describe("wait --step", () => {
 		]);
 	});
 
+	it("never reaches a failed step, even one whose text matches", () => {
+		const app = row([
+			{
+				text: "functions failed to reload: ENOENT",
+				at: at(2_000),
+				failed: true,
+			},
+		]);
+		expect(
+			stepVerdict(app, { pattern: /reload/, sinceMs: 0, seen: new Set() }).kind,
+		).toBe("failed");
+	});
+
 	it("ends when the app goes down", () => {
 		expect(
 			stepVerdict(

@@ -8,6 +8,7 @@ import {
 	fakeRuntime,
 	runtimeContainer,
 } from "../../container-runtime/fake-runtime.testing";
+import type { AppReadyTools } from "../../types";
 import { startFakeInfisical } from "../secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../secrets/index";
 import { freePorts, useTempHome } from "../test-env.testing";
@@ -1630,6 +1631,7 @@ describe("startDevServers integration steps", () => {
 			failed?: true;
 		}[] = [];
 		let pids: Record<string, number> = {};
+		let firstTools: AppReadyTools | undefined;
 		try {
 			pids = await startDevServers(
 				resolveApps({
@@ -1648,9 +1650,13 @@ describe("startDevServers integration steps", () => {
 					output,
 					onMilestone: (name, pid, milestone) =>
 						reached.push({ name, pid, ...milestone }),
-					onAppReady: (_name, _signal, _watch, { step }) => {
-						step("functions rebuild started (src/a.ts changed)");
-						step("functions rebuild failed: exited with 2", { failed: true });
+					onAppReady: (_name, _signal, _watch, tools) => {
+						if (firstTools) return;
+						firstTools = tools;
+						tools.step("functions rebuild started (src/a.ts changed)");
+						tools.step("functions rebuild failed: exited with 2", {
+							failed: true,
+						});
 					},
 				},
 			);
@@ -1678,6 +1684,14 @@ describe("startDevServers integration steps", () => {
 				text: "emulator: functions rebuild failed: exited with 2",
 				level: "error",
 			});
+
+			// The replaced process's tools: a late step never reaches the new row.
+			await output.controls?.restart("emulator");
+			firstTools?.step("functions rebuilt in 9.0s (late)");
+			expect(reached.map((step) => step.text)).not.toContain(
+				"functions rebuilt in 9.0s (late)",
+			);
+			expect(await firstTools?.restart("again")).toBe(false);
 		} finally {
 			await stopDevServers(pids);
 			await rm(root, { recursive: true, force: true });

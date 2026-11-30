@@ -1416,6 +1416,8 @@ describe("firebase checks", () => {
 				loopbackUrls: freshEnv.loopbackUrls,
 				root: psRoot,
 				workspaceId: freshEnv.workspaceId,
+				step: () => {},
+				restart: async () => false,
 			});
 			expect(created.sort()).toEqual([
 				"/v1/projects/demo-pubsub/topics/emails.send",

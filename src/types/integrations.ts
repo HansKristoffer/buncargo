@@ -127,7 +127,7 @@ export type AppStepReporter = (
 	options?: { failed?: boolean },
 ) => void;
 
-/** What the run hands an app's `onAppReady`, bound to that app's process. */
+/** What the run hands an app's `onAppReady`, bound to the process that became ready. */
 export interface AppReadyTools {
 	step: AppStepReporter;
 	/**
@@ -151,13 +151,12 @@ export interface IntegrationAppReadyContext extends IntegrationAppContext {
 	 */
 	watch?: boolean;
 	/**
-	 * Report a step of this app's current process (see
-	 * {@link AppStepReporter}). Buncargo always sets it; it is optional only
-	 * for direct callers.
+	 * Report a step of this app's process (see {@link AppStepReporter}).
+	 * Dropped once that process is replaced or stopped.
 	 */
-	step?: AppStepReporter;
-	/** Restart the app (see {@link AppReadyTools.restart}); set like `step`. */
-	restart?: AppReadyTools["restart"];
+	step: AppStepReporter;
+	/** Restart the app (see {@link AppReadyTools.restart}); `false` once this process is gone. */
+	restart: AppReadyTools["restart"];
 }
 
 /** The runtime an integration command gets. */

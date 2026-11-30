@@ -50,12 +50,14 @@ export function planFunctionsWatch(input: {
 	projectDir: string;
 	sources: readonly string[];
 	linkDirs: readonly string[];
-	realpath?: (path: string) => string;
+	realpath: (path: string) => string;
 }): FunctionsWatchPlan {
 	const { projectDir } = input;
-	const hiddenSource = input.sources.find((source) =>
-		isIgnoredByFirebaseWatch(relative(projectDir, resolve(projectDir, source))),
-	);
+	// One outside the project firebase-tools refuses on its own.
+	const hiddenSource = input.sources.find((source) => {
+		const inside = relative(projectDir, resolve(projectDir, source));
+		return !inside.startsWith("..") && isIgnoredByFirebaseWatch(inside);
+	});
 	if (hiddenSource !== undefined) {
 		return {
 			kind: "unfixable",
@@ -67,7 +69,7 @@ export function planFunctionsWatch(input: {
 	);
 	if (!hidden) return { kind: "direct" };
 
-	const realpath = input.realpath ?? realpathOfExisting;
+	const { realpath } = input;
 	const dir = input.linkDirs.find(
 		(candidate) =>
 			!isIgnoredByFirebaseWatch(candidate) &&
@@ -83,7 +85,7 @@ export function planFunctionsWatch(input: {
 }
 
 /** `path` resolved, through its nearest existing ancestor when it is not there yet. */
-function realpathOfExisting(path: string): string {
+export function realpathOfExisting(path: string): string {
 	try {
 		return realpathSync(path);
 	} catch {
@@ -93,10 +95,7 @@ function realpathOfExisting(path: string): string {
 	}
 }
 
-/**
- * Make `link` point at `target`, keeping one that already does. A junction
- * on Windows, which needs no privilege. Throws when it cannot.
- */
+/** Make `link` point at `target`, keeping one that already does. Throws when it cannot. */
 export function ensureProjectLink(link: string, target: string): void {
 	try {
 		if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) {
@@ -107,5 +106,5 @@ export function ensureProjectLink(link: string, target: string): void {
 		// Not there yet.
 	}
 	mkdirSync(dirname(link), { recursive: true });
-	symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+	symlinkSync(target, link, "dir");
 }

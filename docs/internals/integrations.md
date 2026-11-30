@@ -245,8 +245,11 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   the real workdir, as do the kernel's cwds of the CLI and its workers that port-owner and
   leftover checks match. chokidar 3's FSEvents backend watches the real path and maps events back
   onto the link's. A link that cannot be made falls back to the real config with a warning;
-  `unfixable` warns at start, and with `persist` on a successful watch rebuild restarts the app
-  (`IntegrationAppReadyContext.restart`). An emptying rebuild deletes the watched folder, after
+  `unfixable` warns once, as the suite is first ready (it knows then whether the run watches),
+  and with `persist` on a successful watch rebuild restarts the app
+  (`IntegrationAppReadyContext.restart`; a respawn that fails is a `failed` step, never a
+  rejection that would end the run). `step` and `restart` are bound to the process that became
+  ready: one a restart replaced drops them, so a late "rebuilt" never lands on the new row. An emptying rebuild deletes the watched folder, after
   which chokidar sees nothing more: `watch.command` should keep the output folder.
 - `FIREBASE_MILESTONES` gives the app firebase-tools' own lines as `milestones` (13.x
   `emulator/controller.js` and `functionsEmulator.js`): `Starting emulators: …`, `Loaded functions

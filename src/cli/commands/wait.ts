@@ -1,4 +1,4 @@
-import { promiseTimeout } from "hanzio";
+import { promiseTimeout, toError } from "hanzio";
 import { findMonorepoRoot } from "../../core/ports";
 import {
 	findRunsByRoot,
@@ -127,8 +127,9 @@ export function stepVerdict(
 		}
 		input.seen.add(key);
 		fresh.push(milestone);
-		if (input.pattern.test(milestone.text)) return { kind: "reached", fresh };
+		// A failed step never counts as reached, even when its text matches.
 		if (milestone.failed) return { kind: "failed", fresh };
+		if (input.pattern.test(milestone.text)) return { kind: "reached", fresh };
 	}
 	return { kind: isDown(app) ? "down" : "pending", fresh };
 }
@@ -314,12 +315,24 @@ export const waitCommand = defineCommand({
 				value: "<regex>",
 				description:
 					"Wait for a step the app records (status shows them; plain text works) instead of health",
+				validate: (value) => {
+					try {
+						new RegExp(value);
+						return undefined;
+					} catch (error) {
+						return `--step is not a regular expression: ${toError(error).message}`;
+					}
+				},
 			},
 			since: {
 				kind: "string",
 				value: "<when>",
 				description:
 					"With --step: count steps from this long ago (30s, 5m) or this timestamp (default: now)",
+				validate: (value) =>
+					parseStepSince(value, Date.now()) === undefined
+						? `--since expects a duration like 30s or 5m, or a timestamp, got "${value}"`
+						: undefined,
 			},
 		},
 		examples: [
@@ -328,10 +341,9 @@ export const waitCommand = defineCommand({
 				description: "Test once this checkout's API is up",
 			},
 			{
-				command:
-					'buncargo wait --app=firebase --step="functions loaded" --since=30s',
+				command: 'buncargo wait --app=firebase --step="functions loaded"',
 				description:
-					"After editing a function: wait until the emulator loaded the rebuild",
+					"Right after editing a function: wait until the emulator loaded the rebuild",
 			},
 		],
 	},
@@ -356,7 +368,7 @@ export const waitCommand = defineCommand({
 	},
 });
 
-/** `--step` and `--since`, checked. */
+/** `--step` and `--since`, with the checks across flags. */
 function stepOption(values: {
 	step?: string;
 	since?: string;
@@ -371,25 +383,13 @@ function stepOption(values: {
 	if (values.hold) {
 		throw argumentsError(["--step and --hold do not go together"], "wait");
 	}
-	let pattern: RegExp;
-	try {
-		pattern = new RegExp(values.step);
-	} catch (error) {
-		throw argumentsError(
-			[`--step is not a regular expression: ${(error as Error).message}`],
-			"wait",
-		);
-	}
+	// Both checked by the flags' own `validate`.
 	const now = Date.now();
-	const sinceMs =
-		values.since === undefined ? now : parseStepSince(values.since, now);
-	if (sinceMs === undefined) {
-		throw argumentsError(
-			[
-				`--since expects a duration like 30s or 5m, or a timestamp, got "${values.since}"`,
-			],
-			"wait",
-		);
-	}
-	return { pattern, sinceMs };
+	return {
+		pattern: new RegExp(values.step),
+		sinceMs:
+			values.since === undefined
+				? now
+				: (parseStepSince(values.since, now) ?? now),
+	};
 }

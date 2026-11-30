@@ -1000,11 +1000,16 @@ export async function startDevServers(
 	}
 
 	/**
-	 * A step of an app's process its output does not show (an integration's
-	 * rebuild): on its row with its milestones, in its log and pane, in
+	 * A step of an app's process `pid` its output does not show (an
+	 * integration's rebuild): on its row with its milestones, in its log and pane, in
 	 * `buncargo.log`, and printed in stream mode.
 	 */
-	function reportStep(name: string, text: string, failed: boolean): void {
+	function reportStep(
+		name: string,
+		pid: number | undefined,
+		text: string,
+		failed: boolean,
+	): void {
 		const line = `${name}: ${text}`;
 		const level = failed ? "error" : undefined;
 		output.announce(name, text, {
@@ -1012,7 +1017,6 @@ export async function startDevServers(
 			...(level ? { level } : {}),
 		});
 		output.event("buncargo", line, level);
-		const pid = supervisor.has(name) ? supervisor.life(name).pid : undefined;
 		if (pid === undefined) return;
 		options.onMilestone?.(name, pid, failed ? { text, failed } : { text });
 	}
@@ -1076,9 +1080,18 @@ export async function startDevServers(
 			if (kind === "health") await health({ [name]: config }, signal);
 
 			signal.throwIfAborted();
+			// Bound to this process: once it is replaced or stopped, a late
+			// step or restart from its integration is dropped.
+			const pid = supervisor.life(name).pid;
 			await options.onAppReady?.(name, signal, options.watch !== false, {
-				step: (text, opts) => reportStep(name, text, opts?.failed === true),
-				restart: (reason) => autoRestartApp(name, reason),
+				step: (text, opts) => {
+					if (processSignal.aborted) return;
+					reportStep(name, pid, text, opts?.failed === true);
+				},
+				restart: (reason) =>
+					processSignal.aborted
+						? Promise.resolve(false)
+						: autoRestartApp(name, reason),
 			});
 			signal.throwIfAborted();
 		})();

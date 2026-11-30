@@ -193,6 +193,7 @@ it("reloads the functions after a watch rebuild in a checkout under a hidden fol
 			urls: env.urls,
 			loopbackUrls: env.loopbackUrls,
 			signal: running.signal,
+			restart: async () => false,
 			step: (text) => {
 				steps.push(text);
 				settle();

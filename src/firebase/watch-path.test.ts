@@ -83,6 +83,17 @@ describe("planFunctionsWatch", () => {
 		});
 	});
 
+	it("leaves a source outside the project to firebase-tools, which refuses it", () => {
+		expect(
+			planFunctionsWatch({
+				projectDir: "/work/shop/app",
+				sources: ["../functions"],
+				linkDirs: ["/tmp/bcfb-1"],
+				realpath: plain,
+			}),
+		).toEqual({ kind: "direct" });
+	});
+
 	it("matches firebase-tools' rule, on either separator", () => {
 		expect(isIgnoredByFirebaseWatch("/a/.t3/b")).toBe(true);
 		expect(isIgnoredByFirebaseWatch("C:\\Users\\me\\.t3\\b")).toBe(true);

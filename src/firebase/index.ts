@@ -9,7 +9,7 @@ import {
 	resolve,
 	sep,
 } from "node:path";
-import { isRecord, safeJsonParse } from "hanzio";
+import { isRecord, safeJsonParse, toError } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { publicEnvCopies } from "../core/integration-cli";
 import { findMonorepoRoot } from "../core/ports";
@@ -27,13 +27,12 @@ import {
 } from "../core/secrets/scope";
 import { shellQuote } from "../core/shell-quote";
 import { projectStateFilePath } from "../core/state-paths";
-import { formatDone, formatWarn } from "../core/style";
+import { formatWarn } from "../core/style";
 import { lookupOnPath } from "../core/tool-binary";
 import { workspaceId } from "../core/workspace-identity";
 import type {
 	AppConfig,
 	AppMilestone,
-	AppStepReporter,
 	BuncargoIntegration,
 	EnvValues,
 	ExecOptions,
@@ -93,6 +92,7 @@ import {
 	ensureProjectLink,
 	type FunctionsWatchPlan,
 	planFunctionsWatch,
+	realpathOfExisting,
 } from "./watch-path";
 
 /**
@@ -187,11 +187,15 @@ function reloadWarning(
 	reason: string,
 	how: { persists: boolean; rebuilds: boolean },
 ): string {
-	const instead = !how.persists
-		? "run `buncargo restart firebase` after a rebuild to load it (persist is off, so a restart starts the emulators empty)"
-		: how.rebuilds
-			? "buncargo restarts the emulators after each functionsBuild.watch rebuild instead (the data is kept)"
-			: "run `buncargo restart firebase` after a rebuild to load it (the data is kept)";
+	let instead =
+		"run `buncargo restart firebase` after a rebuild to load it (the data is kept)";
+	if (!how.persists) {
+		instead =
+			"run `buncargo restart firebase` after a rebuild to load it (persist is off, so a restart starts the emulators empty)";
+	} else if (how.rebuilds) {
+		instead =
+			"buncargo restarts the emulators after each functionsBuild.watch rebuild instead (the data is kept)";
+	}
 	return `The Functions emulator will not load rebuilt functions in this checkout: its file watcher ignores every path with a folder starting with a dot, and ${reason}. So ${instead}.`;
 }
 
@@ -498,6 +502,13 @@ function commandLabel(command: Command): string {
 	return typeof command === "string" ? command : command.join(" ");
 }
 
+/** How a rebuild failed, in one line. */
+function buildFailure(error: unknown): string {
+	if (!(error instanceof FunctionsBuildFailed)) return toError(error).message;
+	const said = error.lastLine ? `: ${error.lastLine}` : "";
+	return `exited with ${error.exitCode}${said}`;
+}
+
 /** A functions build that exited non-zero; the message ends with its output's tail. */
 class FunctionsBuildFailed extends Error {
 	readonly exitCode: number;
@@ -700,6 +711,21 @@ export function firebase(
 		}
 	};
 
+	// Checkouts already warned that no link helps; once per run, not per restart.
+	const warnedUnfixable = new Set<string>();
+
+	/** Say once, as the suite is first ready, that rebuilds will not reload. */
+	const warnUnreloadable = (root: string, watching: boolean) => {
+		const plan = stateOf(root)?.watchPlan;
+		if (plan?.kind !== "unfixable" || warnedUnfixable.has(root)) return;
+		warnedUnfixable.add(root);
+		const how = {
+			...reloadFallback,
+			rebuilds: reloadFallback.rebuilds && watching,
+		};
+		console.warn(formatWarn(reloadWarning(plan.reason, how)));
+	};
+
 	/** Why the emulator will not reload this checkout's functions, if it will not. */
 	const reloadProblem = (root: string): string | undefined => {
 		const plan = stateOf(root)?.watchPlan;
@@ -847,12 +873,7 @@ export function firebase(
 		const build = options.functionsBuild;
 		const exec = buildExecByRoot.get(root);
 		if (!build?.watch || !exec || !signal) return;
-		const step: AppStepReporter =
-			app.step ??
-			((text, opts) =>
-				opts?.failed
-					? console.warn(formatWarn(text))
-					: console.log(formatDone(text)));
+		const { step } = app;
 
 		// The build's output, `.env` included, is written into the source
 		// folder: watched, every build would start the next.
@@ -880,15 +901,10 @@ export function firebase(
 				await buildFunctions(exec, command, signal);
 			} catch (error) {
 				if (signal.aborted) return;
-				const failure =
-					error instanceof FunctionsBuildFailed
-						? `exited with ${error.exitCode}${error.lastLine ? `: ${error.lastLine}` : ""}`
-						: error instanceof Error
-							? error.message
-							: String(error);
-				step(`functions rebuild failed (${reason}): ${failure}`, {
+				step(`functions rebuild failed (${reason}): ${buildFailure(error)}`, {
 					failed: true,
 				});
+				// The output's tail, which the one-line step leaves out.
 				if (error instanceof FunctionsBuildFailed) {
 					console.warn(formatWarn(error.message));
 				}
@@ -898,10 +914,18 @@ export function firebase(
 			const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
 			step(`functions rebuilt in ${seconds}s (${reason})`);
 
-			const problem = reloadProblem(root);
-			if (problem && dataDir !== undefined && app.restart) {
+			if (reloadProblem(root) === undefined || dataDir === undefined) return;
+			try {
 				await app.restart(
 					"functions rebuilt; its watcher cannot see this checkout",
+				);
+			} catch (error) {
+				// A respawn that fails ends this app, never the run.
+				step(
+					`firebase restart after the rebuild failed: ${toError(error).message}`,
+					{
+						failed: true,
+					},
 				);
 			}
 		};
@@ -975,6 +999,7 @@ export function firebase(
 						projectDir: resolve(workdirOf(root), dirname(configFile)),
 						sources: functionsSources(raw),
 						linkDirs: projectLinkDirs(root),
+						realpath: realpathOfExisting,
 					})
 				: undefined;
 			stateByRoot.set(root, {
@@ -1193,6 +1218,7 @@ export function firebase(
 		onAppReady: async (app) => {
 			if (app.name !== FIREBASE_APP) return;
 			const watching = app.watch !== false && functionsSelected(app.root);
+			warnUnreloadable(app.root, watching);
 			if (watching) watchFunctions(app);
 			const state = stateOf(app.root);
 			if (
@@ -1232,11 +1258,6 @@ export function firebase(
 				removeStaleHubLocators(dir);
 
 				if (!functionsSelected(ctx.root)) return;
-
-				const plan = stateOf(ctx.root)?.watchPlan;
-				if (plan?.kind === "unfixable") {
-					console.warn(formatWarn(reloadWarning(plan.reason, reloadFallback)));
-				}
 
 				// First: a build that empties its output folder takes the `.env`.
 				if (options.functionsBuild) {
@@ -1344,6 +1365,9 @@ export function firebase(
 
 			async afterServersStop(ctx) {
 				cleanupFunctionsEnv(ctx?.root);
+				// The next run of the checkout says it again.
+				if (ctx?.root) warnedUnfixable.delete(ctx.root);
+				else warnedUnfixable.clear();
 			},
 
 			onCapture(event) {

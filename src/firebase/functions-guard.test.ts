@@ -83,6 +83,9 @@ function setUp(options: Parameters<typeof firebase>[0]) {
 	return { integration, env };
 }
 
+/** What the run hands `onAppReady`, for a test that reads neither. */
+const readyTools = { step: () => {}, restart: async () => false };
+
 function appContext(
 	env: ReturnType<typeof setUp>["env"],
 	egressEnv: Record<string, string> | undefined,
@@ -369,6 +372,7 @@ describe("functionsBuild", () => {
 				loopbackUrls: env.loopbackUrls,
 				signal: running.signal,
 				watch: false,
+				...readyTools,
 			});
 			// No watcher: the path is free to go, and nothing follows it.
 			rmSync(join(checkout, "src"), { recursive: true, force: true });
@@ -447,6 +451,7 @@ describe("functionsBuild", () => {
 				urls: env.urls,
 				loopbackUrls: env.loopbackUrls,
 				signal: running.signal,
+				restart: readyTools.restart,
 				step: log.step,
 			});
 			await editUntil(log, rebuilt(log));
@@ -498,6 +503,7 @@ describe("functionsBuild", () => {
 				urls: env.urls,
 				loopbackUrls: env.loopbackUrls,
 				signal: running.signal,
+				restart: readyTools.restart,
 				step: log.step,
 			});
 			await editUntil(log, rebuilt(log));
@@ -514,8 +520,12 @@ describe("functionsBuild", () => {
 		}
 	});
 
-	it("restarts the suite after a rebuild its watcher cannot see, and says so at start", async () => {
-		// A source with a hidden folder inside the project: no link helps.
+	/**
+	 * A checkout whose source has a hidden folder inside the project, which
+	 * no link helps, made ready with `restart` as given; resolves once the
+	 * first rebuild settled.
+	 */
+	async function unreloadable(restart: (reason: string) => Promise<boolean>) {
 		writeFileSync(
 			join(checkout, "firebase.json"),
 			JSON.stringify({
@@ -530,9 +540,9 @@ describe("functionsBuild", () => {
 			},
 		});
 		const warn = spyOn(console, "warn").mockImplementation(() => {});
-		const restarts: string[] = [];
 		const log = stepLog();
 		const running = new AbortController();
+		const settled = { returned: false };
 		try {
 			await integration.hooks?.beforeServers?.({
 				root: checkout,
@@ -540,13 +550,6 @@ describe("functionsBuild", () => {
 				ports: env.ports,
 				exec: async () => ok,
 			} as never);
-			expect(String(warn.mock.calls[0]?.[0])).toContain(
-				'functions.source ".out/functions" has a folder starting with a dot',
-			);
-			expect(String(warn.mock.calls[0]?.[0])).toContain(
-				"buncargo restarts the emulators after each functionsBuild.watch rebuild",
-			);
-
 			await integration.onAppReady?.({
 				...appContext(env, undefined),
 				ports: env.ports,
@@ -555,17 +558,47 @@ describe("functionsBuild", () => {
 				signal: running.signal,
 				step: log.step,
 				restart: async (reason) => {
-					restarts.push(reason);
-					return true;
+					const replaced = await restart(reason);
+					settled.returned = true;
+					return replaced;
 				},
 			});
-			await editUntil(log, () => restarts.length > 0);
-			expect(restarts[0]).toBe(
-				"functions rebuilt; its watcher cannot see this checkout",
-			);
+			const warned = warn.mock.calls.map((call) => String(call[0]));
+			// Done once the restart returned, or its failure was reported.
+			const reportedFailure = () =>
+				log.steps.some((step) => step.text.startsWith("firebase restart"));
+			await editUntil(log, () => settled.returned || reportedFailure());
+			return { warned, log };
 		} finally {
 			warn.mockRestore();
 			running.abort();
 		}
+	}
+
+	it("restarts the suite after a rebuild its watcher cannot see, and says so once ready", async () => {
+		const restarts: string[] = [];
+		const { warned } = await unreloadable(async (reason) => {
+			restarts.push(reason);
+			return true;
+		});
+		expect(warned[0]).toContain(
+			'functions.source ".out/functions" has a folder starting with a dot',
+		);
+		expect(warned[0]).toContain(
+			"buncargo restarts the emulators after each functionsBuild.watch rebuild",
+		);
+		expect(restarts).toEqual([
+			"functions rebuilt; its watcher cannot see this checkout",
+		]);
+	});
+
+	it("reports a restart that failed as a failed step, without ending the run", async () => {
+		const { log } = await unreloadable(async () => {
+			throw new Error("port 5001 is still held");
+		});
+		expect(log.steps.at(-1)).toEqual({
+			text: "firebase restart after the rebuild failed: port 5001 is still held",
+			failed: true,
+		});
 	});
 });

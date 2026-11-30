@@ -400,9 +400,12 @@ export function appStatusLines(
 			const row = `  ${name}  ${status}  ${app.openUrl ?? ""}`.trimEnd();
 			const last = "milestones" in app ? app.milestones?.at(-1) : undefined;
 			if (!last) return [row];
-			const ago = formatSeconds(now - Date.parse(last.at));
+			const atMs = Date.parse(last.at);
+			const when = Number.isNaN(atMs)
+				? ""
+				: ` (${formatSeconds(now - atMs)} ago)`;
 			const failed = last.failed ? "failed: " : "";
-			return [row, `    last step: ${failed}${last.text} (${ago} ago)`];
+			return [row, `    last step: ${failed}${last.text}${when}`];
 		}),
 		...seeds,
 	];

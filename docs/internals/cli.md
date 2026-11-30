@@ -240,8 +240,11 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   `stepVerdict` walks its `milestones` at or after `--since` (`parseStepSince`: a `30s`-style
   duration or a timestamp; default the wait's start), each once (keyed by `at` and text): the
   first match exits 0, a `failed` step before it 3, an app gone down 1, the deadline 2. `--hold`
-  and `--step` exclude each other. The steps print as they are seen. `--since` covers an edit
-  made just before the wait: the rebuild's steps are stamped by the run, not the waiter.
+  and `--step` exclude each other, and the flags' `validate` checks the regex and `--since`. The
+  steps print as they are seen. A `failed` step is checked before the pattern, so "functions
+  failed to reload" never satisfies `--step=reload`. Steps are stamped by the run when it saw
+  them; a wait started right after an edit needs no `--since`, and one reaching back past the
+  previous reload can match that.
 - `commands/inspect/status.ts` lists each spawning run's left-out apps (`startableIn`), planned by
   the same `planLateStart` the run uses (`dev-late-start.ts`), from the config and the run's rows
   and services rather than a registry field: the run has nothing to publish that its rows don't

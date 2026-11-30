@@ -219,7 +219,9 @@ export function formatElapsed(ms: number): string {
  * happen: the verdict lines say them, with their time.
  */
 function formatStep(name: string, seen: RestartStepJson): string {
-	const what = seen.step === "milestone" ? `${name}: ${seen.text}` : seen.text;
+	const failed = seen.failed ? "failed: " : "";
+	const what =
+		seen.step === "milestone" ? `${name}: ${failed}${seen.text}` : seen.text;
 	return `   ${what} (${formatElapsed(seen.elapsedMs)})`;
 }
 
@@ -568,11 +570,13 @@ class RestartSteps {
 		text: string,
 		quiet = false,
 		atMs = Date.now(),
+		failed = false,
 	): void {
-		const seen = {
+		const seen: RestartStepJson = {
 			step,
 			text,
 			elapsedMs: Math.max(0, atMs - this.requestedMs),
+			...(failed ? { failed: true } : {}),
 		};
 		this.all.push(seen);
 		if (!quiet) this.options.onStep(seen);
@@ -594,6 +598,7 @@ class RestartSteps {
 				milestone.text,
 				false,
 				Number.isNaN(at) ? undefined : at,
+				milestone.failed === true,
 			);
 		}
 	}

@@ -93,7 +93,7 @@ bunx buncargo prisma migration new add_orders  # Write a migration and print its
 bunx buncargo prisma migration check  # Fail on migration timestamps out of order with the base branch
 bunx buncargo prisma --db=scratch_migcheck migrate deploy  # Against a scratch database
 bunx buncargo wait --app=api --hold   # Block until an app is healthy (and stay)
-bunx buncargo wait --app=firebase --step="functions loaded" --since=30s  # Until an app records a step
+bunx buncargo wait --app=firebase --step="functions loaded"  # Until an app records a step
 bunx buncargo generate            # Render generatedFiles without starting anything
 bunx buncargo build --discovered  # Every discovered app's build, in order
 bunx buncargo secrets ls --app=api [--profile=dev]   # Key names and their source, never values
@@ -556,7 +556,7 @@ bun run benchmark:startup --samples=10 --baseline=.buncargo/benchmarks/baseline.
 
 `buncargo wait --app=<name> [--timeout=<seconds>] [--hold]` blocks until an app of this checkout's run is healthy, then exits 0; it exits 1 when the app failed or stopped, 2 at the timeout, and 130 or 143 when interrupted before the app is healthy. With `--hold` it stays alive until the app or its run stops, and a signal after the app is healthy exits 0. That is what a script or Playwright needs ("wait for the stack, then test"), and what the Shopify integration's generated web runs.
 
-`buncargo wait --app=<name> --step=<regex> [--since=<when>]` waits for a step instead: one the app's current process records (its [`milestones`](#milestones), or an integration's, such as a Firebase functions rebuild) at or after `--since` (a duration back from now like `30s`, or a timestamp; default: when the wait starts), matched against the step's text. It prints each step it sees and exits 0 on a match, 3 when a failed step came first, 1 when the app went down and 2 at the timeout. `buncargo status` shows each app's last step, and `status --json` has them all on its row (`milestones`: `text`, `at`, `failed`).
+`buncargo wait --app=<name> --step=<regex> [--since=<when>]` waits for a step instead: one the app's current process records (its [`milestones`](#milestones), or an integration's, such as a Firebase functions rebuild) at or after `--since` (a duration back from now like `30s`, or a timestamp; default: when the wait starts), matched against the step's text. A `--since` earlier than the change you wait for can match a step from before it (the reload after the previous edit). It prints each step it sees and exits 0 on a match, 3 when a failed step came first (a failed step never matches), 1 when the app went down and 2 at the timeout. `buncargo status` shows each app's last step, and `status --json` has them all on its row (`milestones`: `text`, `at`, `failed`).
 
 ## Discovered workspaces
 
@@ -1503,7 +1503,7 @@ a `wait` object: `app` (`ready`, `failed`, `stopped`, `run-ended` or
 `timed-out`), when the seed reruns `seed` (`succeeded`, `failed`,
 `run-ended` or `timed-out`), and `steps`, what it saw in order: each a `step`
 (`spawned`, `milestone`, `ready`, `seed-started` or `seed-ended`), its `text`
-and `elapsedMs` from the request. With `--json` the step lines go to stderr as
+and `elapsedMs` from the request, and `failed: true` on a milestone that went wrong. With `--json` the step lines go to stderr as
 they happen, so stdout stays the one document.
 Exit codes are `0` the app's process was replaced or the left-out app's start
 began (with `--wait`: it is ready, and a seed rerun after it succeeded), `1`

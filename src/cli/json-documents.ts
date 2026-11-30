@@ -172,6 +172,8 @@ export interface RestartStepJson {
 	 */
 	step: "spawned" | "milestone" | "ready" | "seed-started" | "seed-ended";
 	text: string;
+	/** A `milestone` that went wrong (a reload that failed). */
+	failed?: true;
 	/** Milliseconds from the request. */
 	elapsedMs: number;
 }
