@@ -117,6 +117,13 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   `usesContainers: false`, `containers: []`, and `composeFile` and `runtime` as before, the runtime
   probed only there. A port held by a process under the checkout is named after the live run's
   app on that port (`liveAppOnPort`), or warned about when no live run serves it.
+  Doctor asks which container runtimes answer once per run (`Reachable`, from
+  `availableContainerRuntimes` with the config's runtime and binary) and every check reads that:
+  the port owners list only reachable runtimes' containers (none when none answers), the orphan
+  sweep and the core "Container runtime is running" check (`allChecks`' `runtimeUp`) skip the
+  probe, and a runtime `checkSelectedRuntime` finds or starts (`--fix`) is added, so the checks
+  after it, prunable volumes included, see it. A run against a running Docker spawns one
+  `docker version` (it spawned four), and against a stopped one no listing.
 - `preflight.ts` runs `config.preflight` (and integrations') after the fast checks, with the real
   terminal, filtered by each step's `apps`. A throw is a `CliError` with the step's name.
 - `dev-detach.ts` is `dev --detach`: the same argv without the flag, re-run with `detached: true`

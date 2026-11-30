@@ -245,7 +245,7 @@ function projectNodeHint(root: string): string {
 
 function coreChecks(
 	env: AnyDevEnvironment,
-	options: { egressGuardEnabled?: boolean } = {},
+	options: CoreCheckOptions = {},
 ): SetupCheck[] {
 	const checks: SetupCheck[] = [];
 	const pinned = pinnedBunVersion(env.root);
@@ -377,7 +377,8 @@ function coreChecks(
 		checks.push({
 			name: "Container runtime is running",
 			fast: false,
-			check: () => isRuntimeUp(containerRuntimeForEnv(env)),
+			check: () =>
+				options.runtimeUp?.() ?? isRuntimeUp(containerRuntimeForEnv(env)),
 			fix: () => containerRuntimeForEnv(env).ensureRunning(),
 			fixDescription: "start the container runtime",
 		});
@@ -572,11 +573,20 @@ function coreChecks(
 	return checks;
 }
 
+interface CoreCheckOptions {
+	egressGuardEnabled?: boolean;
+	/**
+	 * Whether the env's container runtime is up, when the caller already
+	 * asked it (`doctor` probes once per run): otherwise the check probes.
+	 */
+	runtimeUp?: () => boolean;
+}
+
 /** Core checks, then the config's `setupChecks` (its integrations' already appended there). */
 export function allChecks(
 	env: AnyDevEnvironment,
 	configured: readonly SetupCheck[] | undefined,
-	options: { egressGuardEnabled?: boolean } = {},
+	options: CoreCheckOptions = {},
 ): SetupCheck[] {
 	return [...coreChecks(env, options), ...(configured ?? [])];
 }
