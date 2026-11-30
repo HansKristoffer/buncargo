@@ -309,6 +309,10 @@ describe("unreportedApps", () => {
  * failure paths: their last lines are written past Bun's stderr buffer, which
  * no console patch in this process sees.
  */
+// Each test that spawns a detached run with Bun: 5 to 6 s on a busy macOS
+// runner, past the default 5 s.
+const SPAWNS_MS = 20_000;
+
 async function detachInProcess(
 	script: (root: string) => string,
 	options: {
@@ -365,25 +369,31 @@ process.exitCode = await runDetached({
 	}
 }
 
-it("exits 1 with the run's output, and the exit last, when it left no report", async () => {
-	const { code, stdout, stderr } = await detachInProcess(
-		() => 'console.error("boom"); process.exit(3);',
-	);
-	expect(code).toBe(1);
-	expect(stdout).toContain("boom");
-	expect(stderr.at(-2)).toBe(
-		"❌ The run exited with code 3 before its apps came up.",
-	);
-	expect(stderr.at(-1)).toStartWith("Full output: ");
-});
+it(
+	"exits 1 with the run's output, and the exit last, when it left no report",
+	async () => {
+		const { code, stdout, stderr } = await detachInProcess(
+			() => 'console.error("boom"); process.exit(3);',
+		);
+		expect(code).toBe(1);
+		expect(stdout).toContain("boom");
+		expect(stderr.at(-2)).toBe(
+			"❌ The run exited with code 3 before its apps came up.",
+		);
+		expect(stderr.at(-1)).toStartWith("Full output: ");
+	},
+	SPAWNS_MS,
+);
 
 // `dev --detach` had no JSON, and learned of a named-hosts fallback by
 // grepping its run's log for one sentence; the run now reports it.
-it("prints the DetachedResultJson document, with the run's named-hosts warnings", async () => {
-	const detach = join(import.meta.dir, "dev-detach.ts");
-	const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
-	const { code, stdout } = await detachInProcess(
-		(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
+it(
+	"prints the DetachedResultJson document, with the run's named-hosts warnings",
+	async () => {
+		const detach = join(import.meta.dir, "dev-detach.ts");
+		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
+		const { code, stdout } = await detachInProcess(
+			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
 import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
 const root = ${JSON.stringify(root)};
 recordDetachedReport(root, (report) => ({
@@ -397,42 +407,40 @@ await publishRun({
 });
 setTimeout(() => {}, 30_000);
 `,
-		{ json: true },
-	);
-	const document = JSON.parse(stdout) as DetachedResultJson;
-	// The stand-in run waits to be stopped.
-	process.kill(document.pid, "SIGTERM");
-	expect(code).toBe(0);
-	expect(Object.keys(document).sort()).toEqual([
-		"apps",
-		"exitCode",
-		"failures",
-		"hostsWarnings",
-		"idleLimitMs",
-		"linkWarnings",
-		"log",
-		"outcome",
-		"pid",
-		"version",
-	]);
-	expect(document).toMatchObject({
-		version: 1,
-		outcome: "up",
-		exitCode: 0,
-		apps: [{ name: "api", status: "ready", url: "http://localhost:3000" }],
-		hostsWarnings: ["Named URLs unavailable: the daemon is down."],
-		linkWarnings: [],
-		failures: [],
-	});
-});
+			{ json: true },
+		);
+		const document = JSON.parse(stdout) as DetachedResultJson;
+		// The stand-in run waits to be stopped.
+		process.kill(document.pid, "SIGTERM");
+		expect(code).toBe(0);
+		expect(Object.keys(document).sort()).toEqual([
+			"apps",
+			"exitCode",
+			"failures",
+			"hostsWarnings",
+			"idleLimitMs",
+			"linkWarnings",
+			"log",
+			"outcome",
+			"pid",
+			"version",
+		]);
+		expect(document).toMatchObject({
+			version: 1,
+			outcome: "up",
+			exitCode: 0,
+			apps: [{ name: "api", status: "ready", url: "http://localhost:3000" }],
+			hostsWarnings: ["Named URLs unavailable: the daemon is down."],
+			linkWarnings: [],
+			failures: [],
+		});
+	},
+	SPAWNS_MS,
+);
 
 // `dev --detach --timing` printed nothing: the parent returned once the apps
 // were up, and the run printed its breakdown only to its log, after a
 // `seed.afterApps` finished.
-// Each spawns the detached run with Bun and may wait out a deadline: more
-// than the default 5 s on a busy macOS runner.
-const SPAWNS_MS = 20_000;
-
 describe("dev --detach --timing", () => {
 	const detach = join(import.meta.dir, "dev-detach.ts");
 	const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
@@ -534,10 +542,12 @@ setTimeout(() => {}, 30_000);
 // `dev --detach | tail` showed "exited with code 1" first, a kilobyte-long
 // warning after it and the cause somewhere above. The block that ends the
 // output names the failed step and shows its last lines.
-it("ends a failed detached run with the run's own failure block", async () => {
-	const detach = join(import.meta.dir, "dev-detach.ts");
-	const { code, stdout, stderr } = await detachInProcess(
-		(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
+it(
+	"ends a failed detached run with the run's own failure block",
+	async () => {
+		const detach = join(import.meta.dir, "dev-detach.ts");
+		const { code, stdout, stderr } = await detachInProcess(
+			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
 console.log("⚠ Loopback URLs point at this checkout: noise");
 recordDetachedReport(${JSON.stringify(root)}, (report) => ({
 	...report,
@@ -551,26 +561,30 @@ recordDetachedReport(${JSON.stringify(root)}, (report) => ({
 }));
 process.exit(1);
 `,
-	);
-	expect(code).toBe(1);
-	expect(stdout).toContain("The run exited with code 1");
-	expect(stdout).not.toContain("noise");
-	expect(stderr).toEqual([
-		"❌ The seed failed with exit code 1: `bun run seed.ts`",
-		"Last lines of seed:",
-		"dataQualityDuplicatesSeeder: MISSING_SECRETS",
-		"Next: fix it, then `buncargo dev --seed` runs only the seed again",
-	]);
-});
+		);
+		expect(code).toBe(1);
+		expect(stdout).toContain("The run exited with code 1");
+		expect(stdout).not.toContain("noise");
+		expect(stderr).toEqual([
+			"❌ The seed failed with exit code 1: `bun run seed.ts`",
+			"Last lines of seed:",
+			"dataQualityDuplicatesSeeder: MISSING_SECRETS",
+			"Next: fix it, then `buncargo dev --seed` runs only the seed again",
+		]);
+	},
+	SPAWNS_MS,
+);
 
 // An app that never came up is stopped before it is reported failed, so the
 // registry said `stopped` first, and the parent printed a generic failure
 // with no output before the run had written why.
-it("waits for the report of an app the registry says stopped", async () => {
-	const detach = join(import.meta.dir, "dev-detach.ts");
-	const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
-	const { code, stdout, stderr } = await detachInProcess(
-		(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
+it(
+	"waits for the report of an app the registry says stopped",
+	async () => {
+		const detach = join(import.meta.dir, "dev-detach.ts");
+		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
+		const { code, stdout, stderr } = await detachInProcess(
+			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
 import { buildRunEntry, patchRun, publishRun } from ${JSON.stringify(registry)};
 const entry = buildRunEntry({
 	sessionId: "parked",
@@ -598,13 +612,15 @@ recordDetachedReport(${JSON.stringify(root)}, (report) => ({
 await patchRun("parked", { apps: [{ name: "api", status: "failed" }] });
 setTimeout(() => {}, 30_000);
 `,
-	);
-	// The stand-in run waits to be stopped: by the pid it printed.
-	const pid = Number(/pid (\d+) · output/.exec(stdout)?.[1]);
-	if (pid) process.kill(pid, "SIGTERM");
-	expect(code).toBe(1);
-	expect(stderr).toContain("the real cause");
-});
+		);
+		// The stand-in run waits to be stopped: by the pid it printed.
+		const pid = Number(/pid (\d+) · output/.exec(stdout)?.[1]);
+		if (pid) process.kill(pid, "SIGTERM");
+		expect(code).toBe(1);
+		expect(stderr).toContain("the real cause");
+	},
+	SPAWNS_MS,
+);
 
 // The parent built the whole environment to learn whether the selection has
 // apps, and the background run built it again: twice the config load and
