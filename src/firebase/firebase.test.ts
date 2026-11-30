@@ -645,6 +645,10 @@ describe("firebase()", () => {
 			{ root },
 		);
 		expect(waits.apps.firebase?.stopAgain).toBeUndefined();
+		// Inside firebase-tools' 100 ms window the second signal is ignored.
+		expect(() => firebase({ stopAgainAfterMs: 50 })).toThrow(
+			"must be 100 or more",
+		);
 	});
 
 	it("claims every port the suite listens on with the checkout's block", () => {

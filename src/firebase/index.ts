@@ -713,6 +713,17 @@ export function firebase(
 }> {
 	const workdirOption = options.workdir;
 	const configFile = options.configFile ?? FIREBASE_CONFIG_FILE;
+	const stopAgainAfterMs = options.stopAgainAfterMs;
+	// firebase-tools ignores a signal within 100 ms of the last one.
+	if (
+		stopAgainAfterMs !== undefined &&
+		stopAgainAfterMs !== false &&
+		!(Number.isFinite(stopAgainAfterMs) && stopAgainAfterMs >= 100)
+	) {
+		throw new Error(
+			`firebase({ stopAgainAfterMs: ${stopAgainAfterMs} }) must be 100 or more (firebase-tools ignores a signal within 100 ms of the last), or false to let the suite wait for its functions.`,
+		);
+	}
 	const resolvedJavaHeap = resolveJavaHeap(options.javaHeap, totalmem());
 	// Beside the configured file: `--config` makes its directory the project
 	// directory where `functions.source` and rules paths resolve from.

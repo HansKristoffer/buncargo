@@ -554,7 +554,7 @@ describe("functionsBuild", () => {
 	 * no link helps, made ready with `restart` as given; resolves once the
 	 * first rebuild settled.
 	 */
-	/** What a restart callback gets to play the new process. */
+	// What a restart callback gets to play the new process.
 	type Respawn = (reason: string) => Promise<void>;
 
 	async function unreloadable(

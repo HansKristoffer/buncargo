@@ -945,6 +945,9 @@ async function doctor(
 		} else {
 			await checkPortOwnership(report, env, selected, fix);
 		}
+		// Also without services: these cover the machine (another project's
+		// container on a port of ours, stacks no run owns), and say nothing
+		// when the runtime is down; only the runtime's own checks need services.
 		await checkOrphanedContainers(report, env, selected);
 		await checkNamedHosts(report, env, hostsFix);
 		await checkLinks(report, env);
