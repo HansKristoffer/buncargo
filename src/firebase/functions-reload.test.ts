@@ -176,7 +176,7 @@ it("reloads the functions after a watch rebuild in a checkout under a hidden fol
 			const { done, value } = await reader.read();
 			if (done) return;
 			for (const { text } of scanner.push(decoder.decode(value))) {
-				loads.push(text);
+				if (text.startsWith("functions loaded")) loads.push(text);
 			}
 			settle();
 		}
@@ -224,6 +224,11 @@ it("reloads the functions after a watch rebuild in a checkout under a hidden fol
 		// The emulator saw the new bundle and listed its functions again.
 		await until(() => loads.length >= 2);
 		expect(loads[1]).toMatch(/^functions loaded: [2-9]\d*$/);
+		// The step a script waits for: the reload that read the rebuilt bundle.
+		await until(() => steps.some((s) => s.startsWith("functions reloaded")));
+		expect(steps.find((s) => s.startsWith("functions reloaded"))).toMatch(
+			/^functions reloaded: [2-9]\d* \(src\/index\.js changed/,
+		);
 	} finally {
 		running.abort();
 		child.kill();

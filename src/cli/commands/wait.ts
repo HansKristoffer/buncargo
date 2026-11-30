@@ -341,9 +341,9 @@ export const waitCommand = defineCommand({
 				description: "Test once this checkout's API is up",
 			},
 			{
-				command: 'buncargo wait --app=firebase --step="functions loaded"',
+				command: 'buncargo wait --app=firebase --step="functions reloaded"',
 				description:
-					"Right after editing a function: wait until the emulator loaded the rebuild",
+					"Right after editing a function: wait until the emulator reloaded the rebuilt bundle",
 			},
 		],
 	},

@@ -192,9 +192,11 @@ const TOPICS: readonly Topic[] = [
   \`status\` shows each app's last step; \`status --json\` has them all in
   \`runs[].apps[].milestones\` (\`text\`, \`at\`, \`failed\`). After editing a
   Firebase function with \`functionsBuild.watch\`, right after the edit:
-  \`bunx buncargo wait --app=firebase --step="functions loaded"\`
+  \`bunx buncargo wait --app=firebase --step="functions reloaded"\`
   waits through "functions rebuild started", "functions rebuilt in <s>" and
-  the emulator's reload; a failed build ("functions rebuild failed …") or
+  "functions reloaded: <n>", the emulator's reload that read the new bundle
+  (not "functions loaded", which a reload of a half-written bundle also
+  prints); a failed build ("functions rebuild failed …") or
   reload exits 3, and \`buncargo logs firebase\` has the build's output.`,
 	},
 	{

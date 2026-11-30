@@ -95,7 +95,7 @@ bunx buncargo prisma migration new add_orders  # Write a migration and print its
 bunx buncargo prisma migration check  # Fail on migration timestamps out of order with the base branch
 bunx buncargo prisma --db=scratch_migcheck migrate deploy  # Against a scratch database
 bunx buncargo wait --app=api --hold   # Block until an app is healthy (and stay)
-bunx buncargo wait --app=firebase --step="functions loaded"  # Until an app records a step
+bunx buncargo wait --app=firebase --step="functions reloaded"  # Until an app records a step
 bunx buncargo generate            # Render generatedFiles without starting anything
 bunx buncargo build --discovered  # Every discovered app's build, in order
 bunx buncargo secrets ls --app=api [--profile=dev]   # Key names and their source, never values

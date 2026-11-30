@@ -295,11 +295,23 @@ held between runs. What it depends on in `firebase-tools` (checked against 15.34
   rejection that would end the run). `step` and `restart` are bound to the process that became
   ready: one a restart replaced drops them, so a late "rebuilt" never lands on the new row. An emptying rebuild deletes the watched folder, after
   which chokidar sees nothing more: `watch.command` should keep the output folder.
-- `FIREBASE_MILESTONES` gives the app firebase-tools' own lines as `milestones` (13.x
-  `emulator/controller.js` and `functionsEmulator.js`): `Starting emulators: …`, `Loaded functions
-  definitions from source: a, b, c.` counted as `functions loaded: 3`, and its `Failed to load`
-  and (15.x) `Failed to reload triggers` lines, both `failed`. That is how the integration tells `restart --wait` what the boot is doing without a hook
-  of its own: core records them per process and knows nothing of Firebase.
+- `firebaseMilestones` gives the app firebase-tools' own lines as `milestones` (13.x
+  `emulator/controller.js` and `functionsEmulator.js`): `Starting emulators: …`, `Watching "…"
+  for Cloud Functions` as `loading functions`, `Loaded functions definitions from source: a, b,
+  c.` counted as `functions loaded: 3`, and its `Failed to load` and (15.x) `Failed to reload
+  triggers` lines, both `failed`. That is how the integration tells `restart --wait` what the boot
+  is doing without a hook of its own: core records them per process and knows nothing of Firebase.
+  The two function lines also feed the checkout's `FunctionsReloadTracker` (`reload-tracker.ts`;
+  one scanner per process calls `text` once per line). The emulator reloads on each debounced
+  (1 s) burst of changes in `functions.source`, and reloads run side by side: Kanpla's Nx build
+  writes `package.json` 4 s before `index.js`, so a reload of the old bundle starts mid-build and
+  prints its "functions loaded" after the build exited, ahead of the new bundle's. After a watch
+  rebuild exits 0 the tracker waits a debounce, one load (the time from `Watching` to the first
+  `Loaded` line of that process, its slowest, cold load) and 1 s, then reports the load printed
+  last since the exit as the step `functions reloaded: N (<reason>)`, or the next one when none
+  came yet. Every reload that read the old bundle began before the exit, so it is in by then.
+  A new build or the end of the process cancels it. Measured in Kanpla: edit to "functions
+  reloaded" in about 21 s (8 s build, 12 s first load).
 - `doctor` warns when the Node on `PATH` is not the major `functions.runtime` (or the functions'
   `engines.node`) asks for: the CLI runs them on its own Node (`process.execPath`) and only warns
   in its output.

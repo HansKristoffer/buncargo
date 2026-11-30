@@ -40,6 +40,7 @@ it("reports the emulators starting and how many functions loaded", () => {
 	].join("\n");
 	expect(stepsOf(output)).toEqual([
 		"starting emulators: auth, functions, firestore",
+		"loading functions",
 		"functions loaded: 3",
 	]);
 });

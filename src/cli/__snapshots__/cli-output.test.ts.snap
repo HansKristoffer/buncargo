@@ -78,8 +78,8 @@ Exit codes:
   130  interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM
 
 Examples:
-  buncargo wait --app=api && bunx playwright test         Test once this checkout's API is up
-  buncargo wait --app=firebase --step="functions loaded"  Right after editing a function: wait until the emulator loaded the rebuild
+  buncargo wait --app=api && bunx playwright test           Test once this checkout's API is up
+  buncargo wait --app=firebase --step="functions reloaded"  Right after editing a function: wait until the emulator reloaded the rebuilt bundle
 
 
 --- stderr

@@ -97,6 +97,7 @@ import {
 	readFirebaseProject,
 } from "./project";
 import { ensurePubsubTopics } from "./pubsub";
+import { FunctionsReloadTracker } from "./reload-tracker";
 import {
 	ensureProjectLink,
 	type FunctionsWatchPlan,
@@ -415,37 +416,52 @@ export interface FirebaseIntegrationOptions {
  * The steps of an emulator start `restart firebase --wait` reports, from
  * firebase-tools' own lines (13.x: `emulator/controller.js`,
  * `emulator/functionsEmulator.js`). The function count is the length of the
- * "Loaded functions definitions" list, printed again after each reload, so
- * `wait --app=firebase --step="functions loaded"` waits for a reload.
+ * "Loaded functions definitions" list, printed again after each reload. The
+ * function lines also feed the checkout's {@link FunctionsReloadTracker}
+ * (one scanner per process calls `text` once per line), which tells the
+ * reload that read a rebuilt bundle: "functions reloaded", what
+ * `wait --app=firebase --step="functions reloaded"` waits for.
  */
-const FIREBASE_MILESTONES: readonly AppMilestone[] = [
-	{
-		pattern: /emulators: Starting emulators: (.+)$/,
-		text: (match) => `starting emulators: ${match[1]?.trim()}`,
-	},
-	{
-		pattern: /functions: Loaded functions definitions from source: ?(.*)$/,
-		text: (match) => {
-			const names = (match[1] ?? "")
-				.replace(/\.\s*$/, "")
-				.split(",")
-				.map((name) => name.trim())
-				.filter(Boolean);
-			return `functions loaded: ${names.length}`;
+function firebaseMilestones(
+	tracker: FunctionsReloadTracker,
+): readonly AppMilestone[] {
+	return [
+		{
+			pattern: /emulators: Starting emulators: (.+)$/,
+			text: (match) => `starting emulators: ${match[1]?.trim()}`,
 		},
-	},
-	{
-		pattern: /functions: Failed to load function definition from source/,
-		text: "functions failed to load (see buncargo logs firebase)",
-		failed: true,
-	},
-	{
-		// 15.x, when a reload after a change throws outside the discovery.
-		pattern: /functions: Failed to reload triggers: ?(.*)$/,
-		text: (match) => `functions failed to reload: ${match[1]?.trim()}`,
-		failed: true,
-	},
-];
+		{
+			pattern: /functions: Watching ".+" for Cloud Functions/,
+			text: () => {
+				tracker.firstLoadStarted();
+				return "loading functions";
+			},
+		},
+		{
+			pattern: /functions: Loaded functions definitions from source: ?(.*)$/,
+			text: (match) => {
+				const names = (match[1] ?? "")
+					.replace(/\.\s*$/, "")
+					.split(",")
+					.map((name) => name.trim())
+					.filter(Boolean);
+				tracker.loaded(names.length);
+				return `functions loaded: ${names.length}`;
+			},
+		},
+		{
+			pattern: /functions: Failed to load function definition from source/,
+			text: "functions failed to load (see buncargo logs firebase)",
+			failed: true,
+		},
+		{
+			// 15.x, when a reload after a change throws outside the discovery.
+			pattern: /functions: Failed to reload triggers: ?(.*)$/,
+			text: (match) => `functions failed to reload: ${match[1]?.trim()}`,
+			failed: true,
+		},
+	];
+}
 
 /**
  * The second SIGTERM that skips the Functions emulator's wait for its work
@@ -709,6 +725,17 @@ export function firebase(
 			Record<string, AppConfig>
 		>["exec"]
 	>();
+	// The reload after a watch rebuild, told apart from those of the bundle
+	// the build was still writing (see `reload-tracker.ts`).
+	const reloadTrackers = new Map<string, FunctionsReloadTracker>();
+	const reloadTrackerOf = (root: string): FunctionsReloadTracker => {
+		let tracker = reloadTrackers.get(root);
+		if (!tracker) {
+			tracker = new FunctionsReloadTracker();
+			reloadTrackers.set(root, tracker);
+		}
+		return tracker;
+	};
 	let lastRoot: string | undefined;
 
 	const projectOf = (root: string): FirebaseProject => {
@@ -991,8 +1018,8 @@ export function firebase(
 	 * `functionsBuild.watch`: rebuild on change for as long as this emulator
 	 * process runs (`signal`), one build at a time, a change during a build
 	 * queueing one more. Each build is followed by the `.env`. Its start and
-	 * end are steps of the `firebase` app (`app.step`); the reload after it is
-	 * firebase-tools' own "functions loaded" milestone. Where the emulator
+	 * end are steps of the `firebase` app (`app.step`), and so is the reload
+	 * that read its output ("functions reloaded", {@link FunctionsReloadTracker}). Where the emulator
 	 * cannot see the change (`reloadProblem`), a successful rebuild restarts
 	 * the suite when its data is kept.
 	 */
@@ -1002,6 +1029,8 @@ export function firebase(
 		const exec = buildExecByRoot.get(root);
 		if (!build?.watch || !exec || !signal) return;
 		const { step } = app;
+		const tracker = reloadTrackerOf(root);
+		signal.addEventListener("abort", () => tracker.cancel(), { once: true });
 
 		// The build's output, `.env` included, is written into the source
 		// folder: watched, every build would start the next.
@@ -1024,6 +1053,7 @@ export function firebase(
 
 		const runBuild = async (reason: string): Promise<void> => {
 			const startedAt = Date.now();
+			tracker.cancel();
 			step(`functions rebuild started (${reason})`);
 			try {
 				await buildFunctions(exec, command, signal);
@@ -1042,7 +1072,13 @@ export function firebase(
 			const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
 			step(`functions rebuilt in ${seconds}s (${reason})`);
 
-			if (reloadProblem(root) === undefined || dataDir === undefined) return;
+			if (reloadProblem(root) === undefined) {
+				tracker.rebuilt((count) => {
+					if (!signal.aborted) step(`functions reloaded: ${count} (${reason})`);
+				});
+				return;
+			}
+			if (dataDir === undefined) return;
 			try {
 				await app.restart(
 					"functions rebuilt; its watcher cannot see this checkout",
@@ -1231,7 +1267,7 @@ export function firebase(
 									options.stopAgainAfterMs ?? FIREBASE_STOP_AGAIN.afterMs,
 							},
 				ephemeralData: options.persist === false,
-				milestones: FIREBASE_MILESTONES,
+				milestones: firebaseMilestones(reloadTrackerOf(root)),
 				captures: {
 					firebaseOom: {
 						pattern: /java\.lang\.OutOfMemoryError[^\r\n]*/,
