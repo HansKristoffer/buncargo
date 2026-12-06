@@ -117,5 +117,10 @@ export function formatSpan(ms: number): string {
 		if (ms >= size && ms % size === 0) return `${ms / size}${unit}`;
 	}
 
+	return wholeSeconds(ms);
+}
+
+/** `90s`: whole seconds, rounded up. */
+export function wholeSeconds(ms: number): string {
 	return `${Math.ceil(ms / 1000)}s`;
 }
