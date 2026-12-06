@@ -137,7 +137,8 @@ export async function writeJsonDocument(
 	});
 }
 
-function isMissingFile(error: unknown): boolean {
+/** Whether a filesystem call failed because the file does not exist. */
+export function isMissingFile(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 

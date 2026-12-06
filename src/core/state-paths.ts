@@ -165,6 +165,14 @@ export function projectStateFilePath(root: string, filename: string): string {
 	return join(getProjectStateDir(root), filename);
 }
 
+/**
+ * A path inside `<root>/.buncargo`, relative to the root: what a message or a
+ * config default shows.
+ */
+export function projectStateRelPath(...segments: string[]): string {
+	return join(STATE_DIRNAME, ...segments);
+}
+
 /** Causes already reported, so a per-second daemon write logs once. */
 const reportedChownFailures = new Set<string>();
 

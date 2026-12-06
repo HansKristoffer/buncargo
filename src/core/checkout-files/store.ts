@@ -1,17 +1,21 @@
 import { createHash } from "node:crypto";
 import {
-	chmodSync,
 	mkdirSync,
 	readFileSync,
-	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
-import { dirname, join } from "node:path";
-import { isRecord, promiseTimeout, typedSwitch } from "hanzio";
+import { join } from "node:path";
+import { isRecord, typedSwitch } from "hanzio";
+import { pollUntil } from "../deadline";
 import { isProcessAlive } from "../process/lifecycle";
+import {
+	isMissingFile,
+	readJsonDocumentSync,
+	writeFileAtomicSync,
+} from "../registry-file";
 import { getStateDir } from "../state-paths";
 import { checkoutPathError } from "./spec";
 
@@ -60,8 +64,7 @@ export function readManifest(dir: string): StoreRead {
 	try {
 		text = readFileSync(join(dir, "manifest.json"), "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT")
-			return { kind: "absent" };
+		if (isMissingFile(error)) return { kind: "absent" };
 		throw error;
 	}
 
@@ -139,23 +142,8 @@ export function readStoreData(
 	}
 }
 
-/** Write through a temp file in the same directory and rename. */
-export function writeFileAtomic(
-	path: string,
-	data: string | Uint8Array,
-	{ mode = 0o600, dirMode = 0o700 } = {},
-): void {
-	mkdirSync(dirname(path), { recursive: true, mode: dirMode });
-	const temp = `${path}.tmp-${process.pid}-${crypto.randomUUID()}`;
-	try {
-		writeFileSync(temp, data, { mode });
-		chmodSync(temp, mode);
-		renameSync(temp, path);
-	} catch (error) {
-		rmSync(temp, { force: true });
-		throw error;
-	}
-}
+/** Owner-only, like the store directory: every file in it may hold secrets. */
+const STORE_FILE_MODES = { mode: 0o600, dirMode: 0o700 };
 
 export interface StoreWrite {
 	path: string;
@@ -180,7 +168,11 @@ export function writeStoreEntries(
 	for (const write of writes) {
 		// Always rewritten: an entry whose data file was lost or torn would
 		// otherwise stay unreadable forever.
-		writeFileAtomic(dataPath(dir, write.path), write.data);
+		writeFileAtomicSync(
+			dataPath(dir, write.path),
+			write.data,
+			STORE_FILE_MODES,
+		);
 		const hash = sha256(write.data);
 		const previous = files[write.path];
 		files[write.path] = {
@@ -193,9 +185,10 @@ export function writeStoreEntries(
 	}
 
 	const next: Manifest = { version: STORE_VERSION, files };
-	writeFileAtomic(
+	writeFileAtomicSync(
 		join(dir, "manifest.json"),
 		`${JSON.stringify(next, null, 2)}\n`,
+		STORE_FILE_MODES,
 	);
 	return next;
 }
@@ -232,11 +225,35 @@ export function isLockStale(
 }
 
 function readOwner(lockDir: string): unknown {
+	return readJsonDocumentSync(join(lockDir, "owner.json"), (value) => value);
+}
+
+/**
+ * One attempt at the lock: take it, or break it when it is stale (the next
+ * attempt takes it).
+ */
+function tryTakeLock(lockDir: string, host: string): boolean {
 	try {
-		return JSON.parse(readFileSync(join(lockDir, "owner.json"), "utf8"));
-	} catch {
-		return undefined;
+		mkdirSync(lockDir, { mode: 0o700 });
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 	}
+	const holder = readOwner(lockDir);
+	let mtime: number;
+	try {
+		mtime = statSync(lockDir).mtimeMs;
+	} catch {
+		return false; // released between the mkdir and the stat
+	}
+	if (isLockStale(holder, mtime, Date.now(), host, isProcessAlive)) {
+		// ponytail: two processes breaking the same stale lock can race, one
+		// removing the lock the other just took. Both hold it for milliseconds
+		// and every write is a rename, so the cost is a lost update, not a
+		// torn file.
+		rmSync(lockDir, { recursive: true, force: true });
+	}
+	return false;
 }
 
 /**
@@ -250,38 +267,21 @@ export async function withStoreLock<T>(
 ): Promise<T> {
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const lockDir = join(dir, ".lock");
-	const deadline = Date.now() + timeoutMs;
 	const host = hostname();
 
-	for (;;) {
-		try {
-			mkdirSync(lockDir, { mode: 0o700 });
-			break;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		}
+	// The first attempt is synchronous, so an uncontended body starts at once.
+	const taken =
+		tryTakeLock(lockDir, host) ||
+		(await pollUntil(() => tryTakeLock(lockDir, host), {
+			timeoutMs,
+			intervalMs: 20,
+		}));
+	if (!taken) {
 		const holder = readOwner(lockDir);
-		let mtime: number;
-		try {
-			mtime = statSync(lockDir).mtimeMs;
-		} catch {
-			continue; // released between the mkdir and the stat
-		}
-		if (isLockStale(holder, mtime, Date.now(), host, isProcessAlive)) {
-			// ponytail: two processes breaking the same stale lock can race, one
-			// removing the lock the other just took. Both hold it for milliseconds
-			// and every write is a rename, so the cost is a lost update, not a
-			// torn file.
-			rmSync(lockDir, { recursive: true, force: true });
-			continue;
-		}
-		if (Date.now() > deadline) {
-			const who: Record<string, unknown> = isRecord(holder) ? holder : {};
-			throw new Error(
-				`The file store ${dir} is locked by pid ${who.pid ?? "?"} on ${who.host ?? "?"} since ${who.createdAt ?? "?"}. If that process is gone, remove ${lockDir}.`,
-			);
-		}
-		await promiseTimeout(20);
+		const who: Record<string, unknown> = isRecord(holder) ? holder : {};
+		throw new Error(
+			`The file store ${dir} is locked by pid ${who.pid ?? "?"} on ${who.host ?? "?"} since ${who.createdAt ?? "?"}. If that process is gone, remove ${lockDir}.`,
+		);
 	}
 
 	const owner: LockOwner = {
