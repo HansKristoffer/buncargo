@@ -177,6 +177,48 @@ export async function writeFileAtomic(
 }
 
 /**
+ * Parsed JSON, refusing a newer version of a `{ version }` document: an older
+ * buncargo must not overwrite state it cannot read. Undefined when it does not
+ * parse.
+ */
+function parseVersioned(path: string, raw: string, version: number): unknown {
+	const parsed = safeJsonParse(raw);
+	if (!parsed.ok) return undefined;
+	const value = parsed.data;
+	if (
+		isRecord(value) &&
+		typeof value.version === "number" &&
+		value.version > version
+	) {
+		throw new StateFileVersionError(path, value.version, version);
+	}
+	return value;
+}
+
+/**
+ * A `{ version }` state file read strictly, for a read-modify-write: only a
+ * missing file is undefined. A newer version throws
+ * {@link StateFileVersionError}; an unreadable file, or one `validate`
+ * rejects, throws {@link StateFileUnreadableError} (with `invalid` as the
+ * reason for the latter), so the write never replaces state it could not read.
+ */
+export function readJsonDocumentStrictSync<T>(
+	path: string,
+	options: { version: number; validate: JsonValidator<T>; invalid: string },
+): T | undefined {
+	let raw: string;
+	try {
+		raw = readFileSync(path, "utf-8");
+	} catch (error) {
+		if (isMissingFile(error)) return undefined;
+		throw new StateFileUnreadableError(path, getErrorMessage(error));
+	}
+	const document = options.validate(parseVersioned(path, raw, options.version));
+	if (document !== undefined) return document;
+	throw new StateFileUnreadableError(path, options.invalid);
+}
+
+/**
  * A state file that exists but could not be turned into state.
  *
  * Worth its own type because the alternative, a missing file, means the
@@ -262,19 +304,8 @@ export function defineListRegistry<T>(options: {
 		return entries.filter(isEntry);
 	};
 
-	function parseChecked(path: string, raw: string): unknown {
-		const parsed = safeJsonParse(raw);
-		if (!parsed.ok) return undefined;
-		const value = parsed.data;
-		if (
-			isRecord(value) &&
-			typeof value.version === "number" &&
-			value.version > version
-		) {
-			throw new StateFileVersionError(path, value.version, version);
-		}
-		return value;
-	}
+	const parseChecked = (path: string, raw: string) =>
+		parseVersioned(path, raw, version);
 
 	/** The file's text, or `undefined` when it does not exist. */
 	async function readRaw(path: string): Promise<string | undefined> {

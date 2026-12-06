@@ -96,13 +96,16 @@ Cross-cutting utilities in `src/core/` that most features touch.
 
 - `registry-file.ts` reads and writes the persisted state files (`routes.json`,
   `hosts-service.json`, `offsets.json`, and the owner marker `checkout-temp-dirs.ts` writes into a
-  checkout's temp folder) through
-  typed validators. Writes go via temp file + rename: the hosts daemon re-reads `routes.json` every
-  second, and a truncating write would let it read the file empty and conclude there is no state.
-  A read is lenient by default and `strict` for a consumer that only reads: a missing file is "no
-  state yet", but an unreadable one is state we cannot see, and the daemon must fail rather than
-  serve an empty world. Writers stay lenient: they can repair the file, while throwing would strand
-  them behind one only a human could delete.
+  checkout's temp folder) through typed validators, and owns the one atomic writer
+  (`writeFileAtomicSync` / `writeFileAtomic`: a unique temp file, then a rename, with an exact
+  mode) that every other replaced-in-place file uses, the checkout-files store included. Writes go
+  via temp file + rename: the hosts daemon re-reads `routes.json` every second, and a truncating
+  write would let it read the file empty and conclude there is no state.
+  A read is lenient by default. A strict read (a list registry's `strict`,
+  `readJsonDocumentStrictSync`) treats only a missing file as "no state yet": an unreadable one is
+  state we cannot see, so the daemon fails rather than serve an empty world, and a read-modify-write
+  of `offsets.json` refuses rather than replace other checkouts' claims. A newer version always
+  throws. `isMissingFile` is the one `ENOENT` check.
 - `file-lock.ts` guards every shared read-modify-write using kernel flock on a persistent
   `.lock.v2` inode. Never unlink that inode or steal a live holder. Death releases the kernel lock;
   acquisition times out with an error and never executes unlocked. Bun FFI loads lazily on

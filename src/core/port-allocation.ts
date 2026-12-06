@@ -1,10 +1,10 @@
 import { mapValues } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime/types";
 import type { ContainerRuntimeName, PortOffsetProvenance } from "../types";
-import { checkoutDeleted } from "./checkout-presence";
 import { simpleHash } from "./hash";
 import {
 	claimOffset,
+	existingCheckoutClaims,
 	heldOffsetClaims,
 	indexOffsetClaims,
 	type OffsetClaim,
@@ -521,11 +521,7 @@ function allocateBlock(
 	const allClaims = claim
 		? readAllOffsetClaims({ strict: true })
 		: readAllOffsetClaims();
-	const existingClaims = Object.fromEntries(
-		Object.entries(allClaims).filter(
-			([key, entry]) => !checkoutDeleted(entry.root ?? key),
-		),
-	);
+	const existingClaims = existingCheckoutClaims(allClaims);
 	if (claim && (input.worktreeIsolation ?? true)) {
 		const refused = sharedProjectNameRefusal(existingClaims, {
 			root,
