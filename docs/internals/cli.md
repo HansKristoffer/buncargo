@@ -266,7 +266,7 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   command) when the run reruns the seed once the app is ready again (`restartReply` asks the
   run's `SeedRuns.rerunsAfterRestart` after the restart replaced the process): an app
   `reseedingApps` names, one whose restart stopped a running seed, or one the run's own seed,
-  not yet begun, waits on. `--wait` then reads the app's row with `wait`'s `pollAppReadiness` (one reader, not a
+  not yet begun, waits on. `--wait` then reads the app's row in `wait`'s `pollRuns` loop with its `healthVerdict` (one reader, not a
   second), woken by each rewrite of `runs.json` (`watchCheckoutRuns`, fallback
   `RestartTimeouts.fallbackMs`), through `rowAfterRequest`: only a pid newer than the one before the request, or a
   pid-less row once it was seen `starting`, because the `restarting` mark and the new pid are
@@ -283,9 +283,13 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   Each app's answer becomes one `RestartResultJson` (`restartApp`, with `queued`, `reseed` and
   `wait`), printed as lines or, with `--json`, collected into one `RestartJson`; `restartExit`
   maps it to the exit code (4 to 6 only for `--wait`).
-- `commands/wait.ts` reads the app's row (`findApp`, newest run first) each time `runs.json` is
-  rewritten (`watchCheckoutRuns`, with its 2 s fallback for a run killed without writing; `--hold`
-  too), and with `--step=<regex>`
+- `commands/wait.ts` has one loop, `pollRuns(read, settle, { deadline, interrupted, next })`:
+  every mode, `--hold` and `restart --wait` read on each rewrite of `runs.json`
+  (`watchCheckoutRuns`, with its 2 s fallback for a run killed without writing) until `settle`
+  answers, a caught SIGINT/SIGTERM (`watchingRuns`) wins over what the read found, and the
+  deadline ends it after the read had its say. The app modes differ only in an `AppWait`
+  (`healthWait`, `stepWait`, `warmedWait`: which rows, how a row settles, what a timeout says).
+  It reads the app's row (`findApp`, newest run first), and with `--step=<regex>`
   `stepVerdict` walks its `milestones` at or after `--since` (`parseStepSince`: a `30s`-style
   duration or a timestamp; default the wait's start), each once (keyed by `at` and text): the
   first match exits 0, a `failed` step before it 3, an app gone down 1, the deadline 2. `--hold`
