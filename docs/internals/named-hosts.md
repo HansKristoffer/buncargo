@@ -8,8 +8,9 @@ onboarding. Hosts reliability is a top priority: the failure mode is silent, a r
 ## Daemon and client
 
 - `daemon.ts` is the server (what `hostsd.js` bundles); `daemon-client.ts` is the CLI side (health
-  readers, `waitForDaemonRoutes`, `ensureHostsDaemonRunning`) and `daemon-pid.ts` is the pidfile
-  both share. The direction is one-way: the daemon must never import the client,
+  readers, `waitForDaemonRoutes`, `ensureHostsDaemonRunning`, and the `reloadAge` stall rule and
+  `unservedHostnames` check that `hosts status` and `doctor` share) and `daemon-pid.ts` is the
+  pidfile both share. The direction is one-way: the daemon must never import the client,
   which reaches for the service manifest and the container runtimes to name a `:443` squatter.
   That split, plus the `sleep` leaf, keeps `dist/hostsd.js` small; `src/architecture.test.ts`
   enforces it.
