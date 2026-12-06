@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { syncConfiguredCheckoutFiles } from "../core/checkout-files";
 import { findMonorepoRoot } from "../core/ports";
+import { sameEnv } from "../core/utils";
 import { createDevEnvironment } from "../environment";
 import type {
 	AnyDevConfig,
@@ -43,27 +44,14 @@ type EnvironmentVariables = Readonly<Record<string, string | undefined>>;
  */
 const builtUnder = new WeakMap<AnyDevEnvironment, EnvironmentVariables>();
 
-function sameVariables(
-	a: EnvironmentVariables | undefined,
-	b: EnvironmentVariables,
-): boolean {
-	if (!a) return false;
-	const keys = Object.keys(a);
-	return (
-		keys.length === Object.keys(b).length &&
-		keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
-	);
-}
-
 /** The cached environment for `identity`, if it was built under `variables`. */
 function cachedFor(
 	identity: string,
 	variables: EnvironmentVariables,
 ): AnyDevEnvironment | undefined {
 	const cached = getCachedDevEnv(identity);
-	return cached && sameVariables(builtUnder.get(cached), variables)
-		? cached
-		: undefined;
+	const builtWith = cached && builtUnder.get(cached);
+	return builtWith && sameEnv(builtWith, variables) ? cached : undefined;
 }
 
 interface LoadDevEnvOptions {
@@ -134,7 +122,7 @@ export async function loadDevEnv<TConfig extends DevConfigLike = AnyDevConfig>(
 		// A load of this identity already under way builds the one environment
 		// both callers get: two would each claim a session of their own.
 		const pending = inflight.get(identity);
-		if (pending && sameVariables(pending.variables, variables))
+		if (pending && sameEnv(pending.variables, variables))
 			return (await pending.loading) as DevEnvironmentFor<TConfig>;
 	}
 
