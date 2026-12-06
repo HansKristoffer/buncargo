@@ -176,7 +176,6 @@ export function createTunnelCoordinator<
 			}
 		}
 
-		// Services narrow to the selected ones, apps to the requested ones.
 		const selectedTargets = selectedServiceNames
 			? targets.filter(
 					(target) =>
@@ -190,7 +189,6 @@ export function createTunnelCoordinator<
 				)
 			: selectedTargets;
 
-		// Reused apps keep the public URL of the run serving them.
 		await inheritReusedPublicUrls(
 			scopedTargets
 				.filter(

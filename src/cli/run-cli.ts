@@ -183,7 +183,7 @@ function logSelectedAppsSummary(
 
 /**
  * Keep `running` to the apps whose processes are up, for the run's signals.
- * Whether this phase change spawned a process.
+ * Returns whether this phase change spawned a process.
  */
 function trackRunning(
 	running: Set<string>,
@@ -344,8 +344,8 @@ async function runDevCommand<
 		{ once: true },
 	);
 	// A throw or rejection nothing caught ends the run the way a failure
-	// does: its apps stopped and the teardown awaited. Unhandled, it killed
-	// this process and left every app running.
+	// does: its apps stopped and the teardown awaited. Unhandled, it would
+	// kill this process and leave every app running.
 	let crash: { error: unknown } | undefined;
 	const onCrash = (error: unknown) => {
 		crash ??= { error };
@@ -387,9 +387,9 @@ async function runDevCommand<
 			}
 		}
 
-		// Ensure explicit CLI apps (e.g. programmatic `runCli(env, { args: ["firebase"] })`)
-		// and `seed.afterApps` prerequisites for `--seed` are included in `activeApps`
-		// even when the active profile omits them.
+		// Explicitly named apps (also programmatic `runCli(env, { args: ["firebase"] })`)
+		// and `seed.afterApps` for `--seed` stay in `activeApps` even when the
+		// profile omits them.
 		const explicitApps = requestedApps(args);
 		const activeInternals = internalsOf(activeEnv);
 		const requiredActiveApps =
@@ -802,8 +802,8 @@ async function runDevFlow<
 
 	// Before the ports are allocated: a stale stack still holding them would
 	// move this checkout's block, or fail the service preflight.
-	// Removing a stack is not undone by a retry: the session first. Allocating
-	// below overlaps it, and only does what the next run would do again.
+	// Removing a stack cannot be undone by a retry, so the secrets session
+	// settles first. Allocating below overlaps it: a retry just redoes it.
 	if (args.values["replace-stale"]) {
 		await timer.measure("secrets session", () => secretsSession);
 		await timer.measure("stale stacks", () =>
@@ -1420,8 +1420,7 @@ async function runDevFlow<
 					detached?.appendDetachedReport(env.root, "failures", [reported]);
 				}
 
-				// A non-zero code is the app falling over, often the first
-				// sign its database was removed under it.
+				// A non-zero code is the app falling over.
 				const exit = life.end?.exit;
 				if (life.phase === "down" && exit !== previous.end?.exit) {
 					if (exit && exit.code !== null && exit.code !== 0) void explainLoss();

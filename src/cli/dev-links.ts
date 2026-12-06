@@ -82,10 +82,9 @@ const LINKED_CHILD_STRIP_ENV = [
 ] as const;
 
 /**
- * Child environment for starting a linked checkout: starts from
- * {@link agentAwareProcessEnv} (which already strips connect tokens and
- * `BUNCARGO_DETACHED`) and removes checkout-specific port offsets, app marks,
- * and egress proxy vars so the companion runs cleanly in its own environment.
+ * Child environment for starting a linked checkout: {@link agentAwareProcessEnv}
+ * (which already strips connect tokens and `BUNCARGO_DETACHED`) minus
+ * {@link LINKED_CHILD_STRIP_ENV}.
  */
 export function linkedStartEnv(
 	baseEnv: NodeJS.ProcessEnv = process.env,

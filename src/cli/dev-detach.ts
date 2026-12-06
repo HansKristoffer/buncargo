@@ -63,19 +63,16 @@ import {
  * `buncargo dev --detach`: the run in the background, the terminal back once
  * its apps are up.
  *
- * Agents ran `nohup buncargo dev & disown` because their harness kills a
- * foreground command after a few minutes, then polled with `sleep` and `until
- * grep`. Here the run is re-executed in its own session (so neither the
- * harness's SIGTERM nor a closed terminal reaches it) and this process waits
- * on the run registry, the same record `wait`, `stop` and BuncargoBar read,
- * until every app has settled.
+ * The run is re-executed in its own session, so neither an agent harness's
+ * SIGTERM nor a closed terminal reaches it, and this process waits on the run
+ * registry, the same record `wait`, `stop` and BuncargoBar read, until every
+ * app has settled.
  */
 
 /**
- * Where a detached run's own output goes, one log per run by its pid; app
- * output is in its run directory. A shared `detached.log` rotated aside lost
- * a live run's log: the second rotation renamed over the file the first run
- * still wrote.
+ * Where a detached run's own output goes, one log per run by its pid so no
+ * run renames over a log another run still writes; app output is in its run
+ * directory.
  */
 export function detachedLogPath(root: string, pid: number): string {
 	return join(logsRoot(root), `detached-${pid}.log`);
@@ -217,7 +214,7 @@ function validateReport(value: unknown): DetachedReport | undefined {
 		return undefined;
 	}
 
-	// A malformed entry never rejected a report; it is left out of its list.
+	// A malformed entry is left out of its list rather than rejecting the report.
 	return {
 		setupHints: value.setupHints.filter(isString),
 		failures: value.failures.filter(isRunFailure),
@@ -318,11 +315,10 @@ export function settledRun(run: RunEntry, expectApps: boolean): boolean {
 
 /**
  * How long a settled run's down apps get for their failure reports. An app
- * that crashed while it started reaches the registry as `failed` with its
- * exit, before the supervisor has parked it and reported why: settling on
- * that printed a generic failure with no output. An app that stopped on its
- * own (an `essential: false` one that exited) never gets a report, so the
- * wait ends.
+ * that crashed while it started reaches the registry as `failed` before the
+ * supervisor has reported why, which would print a generic failure with no
+ * output. An app that stopped on its own (an `essential: false` one that
+ * exited) never gets a report, so the wait is bounded.
  */
 const REPORT_GRACE_MS = 2_000;
 
@@ -378,12 +374,11 @@ const OUTCOME_EXIT = {
 } as const satisfies Record<DetachedResultJson["outcome"], number>;
 
 /**
- * Start the run in the background and wait for it. 0 when every app came up,
- * or when the run finished cleanly with nothing left to run (every selected
- * app already running elsewhere, as attached `dev` exits 0 on); 1 when the run
- * failed or an app did not come up (the others keep running); 2 when apps are
- * still starting at the timeout ({@link DETACH_EXIT}). `json` prints the
- * outcome as one {@link DetachedResultJson} instead of prose.
+ * Start the run in the background, wait for it, and return a
+ * {@link DETACH_EXIT} code. A run that finished cleanly with nothing left to
+ * run (every selected app already running elsewhere) also exits 0, as
+ * attached `dev` does. `json` prints the outcome as one
+ * {@link DetachedResultJson} instead of prose.
  */
 export async function runDetached(input: {
 	root: string;
@@ -609,11 +604,10 @@ async function startAndWait(input: {
 			const seed = run ? seedWaitVerdict(run) : undefined;
 			const awaitingSeed =
 				input.waitSeed === true && down.length === 0 && seed === "pending";
-			// The breakdown comes once the run is ready, a seed included, so
-			// only for a run with no seed left to wait for: asking for it never
-			// changes when this returns. Not for a run whose app failed, which
-			// never gets there, and not past the deadline: asking for the
-			// timing never turns an `up` into a timeout.
+			// The breakdown comes once the run is ready, seed included. Wait for
+			// it only with no seed pending, no app down and time left, so asking
+			// for timing never changes when this returns or turns `up` into a
+			// timeout.
 			const remaining = deadline - Date.now();
 			const awaitingTiming =
 				input.timing !== undefined &&
@@ -695,12 +689,10 @@ async function startAndWait(input: {
 	}
 }
 
-/** The run's seed for the outcome, when it has one. */
 function seedOf(run: RunEntry): Pick<DetachedResultJson, "seed"> {
 	return run.seed ? { seed: run.seed } : {};
 }
 
-/** The run's breakdown for the outcome, when it recorded one. */
 function startupOf(
 	report: DetachedReport | undefined,
 ): Pick<DetachedResultJson, "startup"> {

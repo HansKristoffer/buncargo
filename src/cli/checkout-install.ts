@@ -42,7 +42,6 @@ export function installCheckout(
 	withFileLockSync(
 		projectStateFilePath(need.dir, "install"),
 		() => {
-			// Another buncargo may have installed while this one waited.
 			if (!stillNeeded()) return;
 
 			const manager = detectPackageManager(need.dir);

@@ -50,11 +50,10 @@ export function leaseSkipLines(skip: SkippedLeaseApp): string[] {
  * How `buncargo dev` answers an `exclusive` lease another live run holds:
  * taken over (an app the run's takeover decision covers, or a `y` to the
  * prompt: stop the holder's app, move the lease here), or left alone. Left
- * alone, an `essential: false` app (the Shopify CLI) is skipped, and the
- * caller drops it and says so; the rest of the run is still worth having. An
- * essential one refuses the run. Either way the message names the holder's
- * checkout and the flag that takes it over: a run that quietly started
- * without the app was the thing to avoid.
+ * alone, an `essential: false` app (the Shopify CLI) is skipped and the
+ * caller says so; an essential one refuses the run. Either way the message
+ * names the holder's checkout and the flag that takes it over, so a run never
+ * quietly starts without the app.
  */
 export function cliLeasePolicy(options: {
 	/** Read at each lease: a takeover earlier in the run widens it. */
@@ -93,7 +92,6 @@ export function cliLeasePolicy(options: {
 	};
 }
 
-/** Print why each skipped app is not starting. */
 export function warnSkippedLeaseApps(
 	skipped: readonly SkippedLeaseApp[],
 ): void {

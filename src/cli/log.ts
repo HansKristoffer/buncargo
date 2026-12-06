@@ -3,11 +3,9 @@ import pc from "picocolors";
 import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
 
 /**
- * CLI status output.
- *
- * The one place for the prefixes and stream choice, so command handlers do
- * not hand-write emoji. The rich environment banner stays in
- * `src/environment/logging.ts`; this is only for CLI-level status and errors.
+ * CLI status output: the one place for prefixes and stream choice, so command
+ * handlers do not hand-write emoji. The environment banner lives in
+ * `src/environment/logging.ts`.
  */
 
 /** Plain line with no prefix, for report bodies and key/value listings. */
@@ -42,12 +40,9 @@ export function hint(message: string): void {
 }
 
 /**
- * Write to fd 2 without going through Bun's buffered stderr.
- *
- * Bun buffers stderr when it is not a TTY, and `process.exit` discards whatever
- * is still buffered. A fatal error printed with `console.error` right before
- * exiting is therefore lost in exactly the cases where it matters most: CI
- * logs, `2> file`, and the launchd/systemd service log.
+ * Write to fd 2 past Bun's stderr buffer. Bun buffers stderr when it is not a
+ * TTY and `process.exit` discards the buffer, so a `console.error` right before
+ * exiting is lost in CI logs, `2> file`, and the launchd/systemd service log.
  */
 function writeStderrSync(message: string): void {
 	try {

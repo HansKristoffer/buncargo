@@ -85,11 +85,10 @@ export async function activateNamedHosts(
 	// Named hosts still work, but something about the setup will bite later.
 	const notes: string[] = [];
 	// Every way out on `localhost:port` withdraws what this checkout has
-	// registered: this attempt's routes, and service routes an earlier run
-	// left, unless another live run of the checkout holds them. Left there,
-	// `env` and `getEnvVar` read them as this checkout's named URLs being
-	// live. A retry that fails must also not leave the first attempt's named
-	// URLs in `env.urls`, or the banner prints them beside this warning.
+	// registered (unless another live run of it holds them), or `env` and
+	// `getEnvVar` read them as live named URLs. A failed retry must also clear
+	// the first attempt's named URLs from `env.urls`, or the banner prints
+	// them beside this warning.
 	const fallBack = async (reason?: string): Promise<string[]> => {
 		try {
 			await withdrawHostRoutes({ root: env.root, pid: process.pid });
@@ -151,26 +150,20 @@ export async function activateNamedHosts(
 			.filter((hostname) => !held.has(hostname));
 		if (hostnames.length === 0) return fallBack();
 
-		// Mint again now that this run's routes are on disk.
-		//
-		// The first sync read the registry before publishing, so a run that
-		// minted in that gap produced a certificate covering itself and not us.
-		// Its mint is the one the daemon ends up serving, and our hostnames
-		// fail TLS until something else remints. This second pass runs under
-		// the same lock and sees every concurrent run's routes, so whichever
-		// run finishes last leaves a certificate covering all of them. It
-		// re-parses the certificate and mints nothing when it is already
-		// sufficient, which is the normal case.
-		// No `root` here: this pass exists to pick up what other runs published,
-		// and this project's names were already recorded above.
+		// Mint again now that this run's routes are on disk: a run that minted
+		// between the first sync and our publish produced the certificate the
+		// daemon serves, without our hostnames. This pass runs under the same
+		// lock and sees every concurrent run's routes, so the last run to
+		// finish leaves a certificate covering all of them; it mints nothing
+		// when the certificate already suffices. No `root`: this project's
+		// names were recorded above.
 		options.signal?.throwIfAborted();
 		await deps.syncCertificateForRoutes();
 		options.signal?.throwIfAborted();
 
-		// Registering a route only writes a file. Advertising the hostname before
-		// the daemon has picked it up is how a banner full of https URLs ends up
-		// pointing at our own 404 page, so the switch waits for the proxy to
-		// confirm it is serving them.
+		// Registering a route only writes a file. Advertised before the daemon
+		// picks it up, the banner's https URLs hit our own 404 page, so the
+		// switch waits for the proxy to confirm it serves them.
 		const serving = await deps.waitForDaemonRoutes(hostnames);
 		if (!serving.ok) return fallBack(serving.reason);
 
@@ -231,19 +224,6 @@ async function activateTailscaleHosts(
 	}
 }
 
-/**
- * Claim one app's route again when it restarts in a run serving named hosts.
- *
- * A run that took this app over moved its route to itself, and that run's
- * exit deleted it; restarted here, the app would serve a named URL that 404s.
- * A route another live run of this checkout holds stays that run's. Skips the
- * lock when every target route is already intact for this process; otherwise
- * one locked file write, no fork.
- *
- * Returns why the route could not be claimed, for the app's output: the
- * restart goes ahead on its named URL either way, and a silent failure here
- * is a URL that 404s with nothing saying why.
- */
 function routeOwnedByThisRun(
 	existing: HostsRoute,
 	wanted: HostsRoute,
@@ -259,6 +239,17 @@ function routeOwnedByThisRun(
 	);
 }
 
+/**
+ * Claim one app's route again when it restarts in a run serving named hosts.
+ *
+ * A run that took this app over moved its route to itself, and that run's
+ * exit deleted it; restarted here, the app would serve a named URL that 404s.
+ * A route another live run of this checkout holds stays that run's.
+ *
+ * Returns why the route could not be claimed, for the app's output: the
+ * restart goes ahead on its named URL either way, and a silent failure here
+ * is a URL that 404s with nothing saying why.
+ */
 export async function reclaimAppRoute(
 	env: { root: string; hosts: HostsRuntime | null },
 	name: string,
@@ -277,9 +268,8 @@ export async function reclaimAppRoute(
 	if (routes.length === 0) return undefined;
 
 	try {
-		// Fast path for the common case (file-watch restart with no takeover):
-		// if every target route is already registered for this exact run, skip
-		// the registry lock and full prune pass.
+		// Common case (file-watch restart, no takeover): every route is already
+		// this run's, so skip the registry lock and prune pass.
 		const current = await loadHostRoutes({ strict: true });
 		const intact = routes.every((wanted) =>
 			current.some((existing) => routeOwnedByThisRun(existing, wanted)),
