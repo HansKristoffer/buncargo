@@ -116,6 +116,19 @@ export async function askConfirm(lines: string[]): Promise<boolean> {
 	);
 }
 
+/**
+ * A yes/no question in the shape every one of buncargo's has: the question,
+ * then what `y` and a bare Enter each do. Enter means no.
+ */
+export function confirm(prompt: {
+	question: string;
+	yes: string;
+	no: string;
+}): Promise<boolean> {
+	const answers = `  y to ${prompt.yes}  ·  Enter to ${prompt.no}`;
+	return askConfirm([`  ${prompt.question}`, "", answers]);
+}
+
 export interface DeclineMarker {
 	has(): boolean;
 	persist(): void;

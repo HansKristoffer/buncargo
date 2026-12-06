@@ -54,7 +54,7 @@ async function runNamedTask(
 	profile: string | undefined,
 ): Promise<number> {
 	const env = await loadCommandEnv({ profile });
-	const tasks = internalsOf(env).tasks ?? {};
+	const tasks = internalsOf(env).config.tasks ?? {};
 
 	if (!name) {
 		if (Object.keys(tasks).length === 0) {

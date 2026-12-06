@@ -39,7 +39,7 @@ import { readInstallStamp, stampMatchesLockfile } from "./install-stamp";
 // It reads a few files and forks nothing; a matching version and an installed
 // checkout cost nothing more.
 
-export type VersionGuard =
+type VersionGuard =
 	| { kind: "run" }
 	| { kind: "reexec"; entry: string; version: string }
 	| {

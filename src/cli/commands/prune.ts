@@ -20,7 +20,7 @@ import {
 	type OffsetClaim,
 	readAllOffsetClaims,
 } from "../../core/offset-claims";
-import { askConfirm, isInteractive } from "../../core/prompt";
+import { confirm, isInteractive } from "../../core/prompt";
 import { StateFileUnreadableError } from "../../core/registry-file";
 import { removalActor } from "../../core/removal-log";
 import { readLiveRuns } from "../../core/run-registry";
@@ -252,11 +252,11 @@ export function listProposedVolumes(proposed: readonly VolumeReport[]): void {
 export function confirmVolumeRemoval(
 	proposed: readonly VolumeReport[],
 ): Promise<boolean> {
-	return askConfirm([
-		`  Remove ${plural(proposed.length, "volume")}? This cannot be undone.`,
-		"",
-		"  y to remove  ·  Enter to keep them",
-	]);
+	return confirm({
+		question: `Remove ${plural(proposed.length, "volume")}? This cannot be undone.`,
+		yes: "remove",
+		no: "keep them",
+	});
 }
 
 /**
@@ -358,11 +358,11 @@ async function pruneProject(parsed: {
 	if (!parsed.yes) {
 		const accepted =
 			isInteractive() &&
-			(await askConfirm([
-				`  Remove ${plural(plan.remove.length, "stack")}? This cannot be undone.`,
-				"",
-				"  y to remove  ·  Enter to keep them",
-			]));
+			(await confirm({
+				question: `Remove ${plural(plan.remove.length, "stack")}? This cannot be undone.`,
+				yes: "remove",
+				no: "keep them",
+			}));
 		if (!accepted) {
 			log.info("Kept. Nothing was removed.");
 			return 0;

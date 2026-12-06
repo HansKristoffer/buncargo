@@ -31,8 +31,37 @@ export function emptyListenerSnapshot(): ListenerSnapshot {
 /** Listening socket inodes per host port, from `/proc/net/tcp{,6}`. */
 export type ListeningInodesByPort = Map<number, string[]>;
 
-const PROC_TCP_FILES = ["/proc/net/tcp", "/proc/net/tcp6"] as const;
+export const PROC_TCP_FILES = ["/proc/net/tcp", "/proc/net/tcp6"] as const;
 const TCP_LISTEN_STATE = "0A";
+
+/**
+ * The socket rows of `/proc/net/tcp` or `/proc/net/tcp6`: the local port (the
+ * second column is `ADDRESS:PORT` in hex), the state (fourth column: `0A`
+ * listening, `01` established) and the socket inode. Scans by `indexOf`, not
+ * `split("\n")`: this runs on every port-owner check.
+ */
+export function* procNetTcpRows(
+	content: string,
+): Generator<{ port: number; state: string; inode: string }> {
+	let pos = content.indexOf("\n") + 1;
+	while (pos > 0 && pos < content.length) {
+		const end = content.indexOf("\n", pos);
+		const line = end === -1 ? content.slice(pos) : content.slice(pos, end);
+		pos = end === -1 ? content.length : end + 1;
+
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		const fields = trimmed.split(/\s+/);
+		const local = fields[1];
+		if (!local) continue;
+		const colon = local.lastIndexOf(":");
+		if (colon === -1) continue;
+		const port = Number.parseInt(local.slice(colon + 1), 16);
+		if (!Number.isInteger(port) || port <= 0) continue;
+
+		yield { port, state: fields[3], inode: fields[9] };
+	}
+}
 
 /**
  * Parse `/proc/net/tcp` or `/proc/net/tcp6` into `port -> socket inodes` for
@@ -44,25 +73,8 @@ export function parseProcNetTcp(
 	wantPorts?: ReadonlySet<number>,
 	target: ListeningInodesByPort = new Map(),
 ): ListeningInodesByPort {
-	let pos = content.indexOf("\n") + 1;
-	while (pos > 0 && pos < content.length) {
-		const end = content.indexOf("\n", pos);
-		const line = end === -1 ? content.slice(pos) : content.slice(pos, end);
-		pos = end === -1 ? content.length : end + 1;
-
-		const trimmed = line.trim();
-		if (!trimmed) continue;
-		const fields = trimmed.split(/\s+/);
-		if (fields[3] !== TCP_LISTEN_STATE) continue;
-
-		const local = fields[1];
-		const inode = fields[9];
-		if (!local || !inode || inode === "0") continue;
-
-		const colon = local.lastIndexOf(":");
-		if (colon === -1) continue;
-		const port = Number.parseInt(local.slice(colon + 1), 16);
-		if (!Number.isInteger(port) || port <= 0) continue;
+	for (const { port, state, inode } of procNetTcpRows(content)) {
+		if (state !== TCP_LISTEN_STATE || !inode || inode === "0") continue;
 		if (wantPorts && !wantPorts.has(port)) continue;
 
 		const existing = target.get(port);

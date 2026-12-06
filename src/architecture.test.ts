@@ -173,6 +173,23 @@ describe("architecture", () => {
 		expect(offenders).toEqual([]);
 	});
 
+	it("removes volumes only through container-runtime/prune.ts", () => {
+		// AGENTS.md: volumes are databases. `removeVolumesOf` there is what
+		// `prune`, `gc` and the sweep call once they have decided, and it
+		// records each removal (`removal-log.ts`), so `status` and `doctor`
+		// can say who removed a volume. A second caller would remove silently.
+		const allowed: Record<string, string> = {
+			"src/container-runtime/prune.ts": "the single caller",
+		};
+		const offenders = sourceFiles()
+			.filter((file) => !(file in allowed))
+			.filter((file) =>
+				readFileSync(join(ROOT, file), "utf8").includes(".removeVolumes("),
+			);
+
+		expect(offenders).toEqual([]);
+	});
+
 	it("never hides the container runtime by emptying PATH", () => {
 		// With PATH empty, Bun falls back to /usr/bin and finds the real
 		// `docker`; a watchdog or sweep run that way with an isolated HOME sees

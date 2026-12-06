@@ -5,7 +5,7 @@ import {
 	killPortOwnerFoundBy,
 } from "../core/process";
 import { stopWorker } from "../core/process/worker-ownership";
-import { askConfirm } from "../core/prompt";
+import { confirm } from "../core/prompt";
 import { joinColoredNames } from "../core/style";
 import type { ResolvedApp } from "../types";
 import * as log from "./log";
@@ -115,11 +115,11 @@ export function takeoverCandidates(
  */
 export async function promptTakeover(names: string[]): Promise<boolean> {
 	const verb = names.length === 1 ? "is" : "are";
-	return askConfirm([
-		`  ${joinColoredNames(names)} ${verb} already running from another terminal.`,
-		"",
-		"  y to stop it and run here  ·  Enter to leave it running",
-	]);
+	return confirm({
+		question: `${joinColoredNames(names)} ${verb} already running from another terminal.`,
+		yes: "stop it and run here",
+		no: "leave it running",
+	});
 }
 
 /**
@@ -132,11 +132,11 @@ export async function promptUnhealthyTakeover(
 	const one = names.length === 1;
 	const verb = one ? "is" : "are";
 	const failure = one ? "fails its" : "fail their";
-	return askConfirm([
-		`  ${joinColoredNames(names)} ${verb} running from another terminal, but ${failure} health check.`,
-		"",
-		"  y to stop it and run here  ·  Enter to cancel",
-	]);
+	return confirm({
+		question: `${joinColoredNames(names)} ${verb} running from another terminal, but ${failure} health check.`,
+		yes: "stop it and run here",
+		no: "cancel",
+	});
 }
 
 /**

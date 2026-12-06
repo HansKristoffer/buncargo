@@ -7,7 +7,7 @@ import {
 import { abortableSleep, remainingTime } from "../core/deadline";
 import { execAsync, runSync } from "../core/process/exec";
 import { isProcessAlive } from "../core/process/lifecycle";
-import { askConfirm, isInteractive } from "../core/prompt";
+import { confirm, isInteractive } from "../core/prompt";
 import { isCI } from "../core/runtime-flags";
 import { formatDone, formatStep, formatWait } from "../core/style";
 import { lookupOnPath } from "../core/tool-binary";
@@ -565,11 +565,11 @@ export async function ensureDockerRunning(
 	// Asked in a terminal; `doctor --fix` without one is the request itself.
 	const confirmed =
 		!isInteractive() ||
-		(await askConfirm([
-			`  ${warning}`,
-			"",
-			"  y to force-restart Docker Desktop  ·  Enter to leave it",
-		]));
+		(await confirm({
+			question: warning,
+			yes: "force-restart Docker Desktop",
+			no: "leave it",
+		}));
 	if (!confirmed) throw unresponsiveDockerError(stillRunning);
 
 	if (verbose) console.log(formatStep(`🐳 ${warning} Restarting it...`));

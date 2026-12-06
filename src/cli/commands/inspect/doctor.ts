@@ -108,9 +108,9 @@ async function checkSetupChecks(
 ): Promise<CheckResult[]> {
 	const anyEnv = env as AnyDevEnvironment;
 	const internals = internalsOf(anyEnv);
-	const checks = allChecks(anyEnv, internals.setupChecks, {
-		egressGuardEnabled: internals.egressGuard?.enabled,
-		tasks: internals.tasks,
+	const checks = allChecks(anyEnv, internals.config.setupChecks, {
+		egressGuardEnabled: internals.config.egressGuard?.enabled,
+		tasks: internals.config.tasks,
 		runtimeUp: () => reachable.has(env.containerRuntime),
 	});
 	const results = await runChecks(checks, buildCheckContext(anyEnv, internals));
@@ -958,7 +958,7 @@ function checkLinks(
 	env: DevEnv,
 	registry: Registry,
 ): void {
-	const linksConfig = internalsOf(env).linksConfig;
+	const linksConfig = internalsOf(env).config.links;
 	if (!linksConfig || Object.keys(linksConfig).length === 0) return;
 
 	let inspections: ReturnType<typeof resolveLinksFromRuns>["inspections"];

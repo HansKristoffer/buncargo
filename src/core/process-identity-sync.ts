@@ -184,7 +184,7 @@ export function createProcessIdentityCache(deps: {
  * {@link createProcessIdentityCache}: what the synchronous liveness readers
  * that run inside users' configs use.
  */
-export const readProcessIdentitiesCached = createProcessIdentityCache({
+const readProcessIdentitiesCached = createProcessIdentityCache({
 	read: readProcessIdentities,
 	isAlive: isProcessAlive,
 });

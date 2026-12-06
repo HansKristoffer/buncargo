@@ -1891,7 +1891,7 @@ describe("firebase checks", () => {
 			const switched = internalsOf(withOnly).withProfile("cloud");
 			expect(internalsOf(switched).activeApps?.has("firebase")).toBe(false);
 
-			const dlCheck = internalsOf(withOnly).setupChecks?.find((c) =>
+			const dlCheck = internalsOf(withOnly).config.setupChecks?.find((c) =>
 				c.name.includes("downloads"),
 			);
 			const warnResult = await dlCheck?.check({

@@ -114,7 +114,8 @@ describe("reactive tasks of a profile", () => {
 		const reactiveIn = (profile?: string) =>
 			Object.keys(
 				selectReactiveTasks(
-					internalsOf(createDevEnvironment(config, { root, profile })).tasks,
+					internalsOf(createDevEnvironment(config, { root, profile })).config
+						.tasks,
 					new Set(["api"]),
 				),
 			);

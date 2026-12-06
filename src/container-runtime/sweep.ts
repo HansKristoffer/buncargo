@@ -90,7 +90,7 @@ import {
 	getContainerRuntimeAdapter,
 } from "./resolve";
 import type { ContainerRuntimeAdapter } from "./types";
-import { decideVolume } from "./volume-decision";
+import { decideVolume, wholeSeconds } from "./volume-decision";
 
 export interface SweepInput {
 	/**
@@ -129,10 +129,6 @@ export type SweepVerdict =
 	/** Not this user's to remove; reported and left alone. */
 	| { kind: "foreign"; reason: string };
 
-function seconds(ms: number): string {
-	return `${Math.ceil(ms / 1000)}s`;
-}
-
 /**
  * Whether a stack should be removed. Pure, so the policy is tested without
  * containers or minutes of waiting.
@@ -168,7 +164,7 @@ export function decideSweep(
 		) {
 			return {
 				kind: "down",
-				reason: `no run in runs.json and idle for ${seconds(now - lastActivityAt)}`,
+				reason: `no run in runs.json and idle for ${wholeSeconds(now - lastActivityAt)}`,
 			};
 		}
 		return { kind: "keep" };
@@ -182,7 +178,7 @@ export function decideSweep(
 	if (!expiry) return { kind: "keep" };
 	const endedFor = now - expiry.endedAt;
 	if (endedFor < expiry.holdMs) return { kind: "keep" };
-	return { kind: "down", reason: expiryReason(expiry, seconds(endedFor)) };
+	return { kind: "down", reason: expiryReason(expiry, wholeSeconds(endedFor)) };
 }
 
 function expiryReason(expiry: HoldExpiry, endedFor: string): string {

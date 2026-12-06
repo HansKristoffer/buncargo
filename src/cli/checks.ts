@@ -12,7 +12,7 @@ export function buildCheckContext(
 	env: AnyDevEnvironment,
 	internals: {
 		activeApps?: ReadonlySet<string>;
-		egressGuard?: ResolvedEgressGuardConfig;
+		config: { egressGuard?: ResolvedEgressGuardConfig };
 	},
 ): CheckContext {
 	return {
@@ -21,7 +21,9 @@ export function buildCheckContext(
 		...(internals.activeApps !== undefined
 			? { activeApps: internals.activeApps }
 			: {}),
-		...(internals.egressGuard ? { egressGuard: internals.egressGuard } : {}),
+		...(internals.config.egressGuard
+			? { egressGuard: internals.config.egressGuard }
+			: {}),
 	};
 }
 

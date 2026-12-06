@@ -49,7 +49,7 @@ export function formatEnvDotValue(value: unknown): string {
 async function readEnvJson(profile?: string): Promise<EnvJson> {
 	const env = await loadLiveEnv({ profile });
 	const liveLinks = env.links as Record<string, ResolvedLink | undefined>;
-	const configuredLinkNames = Object.keys(internalsOf(env).linksConfig ?? {});
+	const configuredLinkNames = Object.keys(internalsOf(env).config.links ?? {});
 	const links = Object.fromEntries(
 		configuredLinkNames.map((name) => [name, liveLinks[name] ?? null]),
 	);

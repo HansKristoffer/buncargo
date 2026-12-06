@@ -262,6 +262,11 @@ function registerStubInternals(
 	});
 	registerInternals(env, {
 		...pipeline,
+		config: {
+			projectPrefix: env.projectPrefix,
+			services: env.services,
+			apps: env.apps,
+		},
 		prepare: async (prepareOptions = {}) => {
 			await prepare?.(prepareOptions, (message, problem) =>
 				report(message, problem),

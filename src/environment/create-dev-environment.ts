@@ -89,7 +89,8 @@ export function createDevEnvironment<
 
 interface PreparedConfig {
 	root: string;
-	projectId: string | null;
+	/** `.infisical.json`'s project id, read at most once per checkout. */
+	projectId: () => string | undefined;
 	withProjectSecrets: DevConfig<AnyServices, AnyApps>;
 	baseApplied: DevConfig<AnyServices, AnyApps>;
 }
@@ -98,32 +99,16 @@ function prepareBaseConfig(
 	config: DevConfig<AnyServices, AnyApps>,
 	root: string,
 ): PreparedConfig {
-	// Read `.infisical.json` at most once per checkout, and only when the config
-	// or its integrations actually declare secrets.
+	// Read only when the config or its integrations declare secrets.
 	let projectId: string | null | undefined;
-	const getProjectId = (): string | null => {
+	const getProjectId = (): string | undefined => {
 		if (projectId === undefined) {
 			projectId = readInfisicalProjectId(root) ?? null;
 		}
-		return projectId;
+		return projectId ?? undefined;
 	};
-	const applyProjectSecrets = (target: DevConfig<AnyServices, AnyApps>) => {
-		const hasSecrets =
-			Boolean(target.secrets) ||
-			Boolean(target.seed?.secrets) ||
-			Boolean(target.migrations?.some((m) => Boolean(m.secrets))) ||
-			Boolean(
-				target.apps &&
-				Object.values(target.apps).some((a) => Boolean(a.secrets)),
-			) ||
-			Boolean(
-				target.profiles &&
-				Object.values(target.profiles).some((p) => Boolean(p.secrets)),
-			);
-		return hasSecrets
-			? applyInfisicalProjectConfig(target, root, getProjectId())
-			: target;
-	};
+	const applyProjectSecrets = (target: DevConfig<AnyServices, AnyApps>) =>
+		applyInfisicalProjectConfig(target, root, getProjectId);
 	const withProjectSecrets = applyProjectSecrets(config);
 	const integrated = applyIntegrations(withProjectSecrets, { root });
 	const baseApplied =
@@ -133,7 +118,7 @@ function prepareBaseConfig(
 	assertValidConfig(baseApplied);
 	return {
 		root,
-		projectId: projectId ?? null,
+		projectId: getProjectId,
 		withProjectSecrets,
 		baseApplied,
 	};
@@ -162,9 +147,11 @@ function createEnvironment(
 				root,
 				profile: profileName,
 			});
-			const projectId =
-				prepared.projectId ?? readInfisicalProjectId(root) ?? null;
-			applied = applyInfisicalProjectConfig(integrated, root, projectId);
+			applied = applyInfisicalProjectConfig(
+				integrated,
+				root,
+				prepared.projectId,
+			);
 			// Every profile was validated against the base config's
 			// integrations in `prepareBaseConfig`. Held to this profile's
 			// instead (none, under `integrations: false`), the other profiles'
@@ -437,13 +424,14 @@ function createEnvironment(
 		secretsSession: lifecycle.secretsSession,
 		claimApps: appPipeline.claimApps,
 		spawn: appPipeline.spawn,
+		seedWithPrerequisites: appPipeline.seedWithPrerequisites,
 		notify: serviceWatch.report,
 		reportTo: (output) => {
 			ctx.output = output;
 		},
 		renderGeneratedFiles: renderFiles,
 		recordCapture,
-		seed: resolved.seed,
+		config: resolved,
 		activeProfile: profileName,
 		withProfile: (profile) =>
 			createEnvironment(
@@ -453,11 +441,6 @@ function createEnvironment(
 			),
 		withOnlyApps: (onlyApps) =>
 			createEnvironment(config, { ...options, onlyApps }, prepared),
-		setupChecks: resolved.setupChecks,
-		preflight: resolved.preflight,
-		tasks: resolved.tasks,
-		linksConfig: resolved.links,
-		egressGuard: resolved.egressGuard,
 		startTaskEgressGuard: envVars.startTaskEgressGuard,
 		get activeApps() {
 			return ctx.activeApps;

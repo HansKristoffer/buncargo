@@ -30,13 +30,10 @@ import {
 	type RunEntry,
 	type RunHold,
 	type RunLifecycle,
-	type RunPhase,
 	type RunSeedEntry,
 	type RunServiceEntry,
-	type RunServiceProblem,
 	type RunServiceStatus,
 	type RunStackEntry,
-	type RunTaskEntry,
 	readLiveRunsSync,
 	runPhase,
 	runsRegistry,
@@ -54,14 +51,10 @@ export {
 	type RunDetailEntry,
 	type RunEntry,
 	type RunHold,
-	type RunLifecycle,
-	type RunPhase,
 	type RunServiceEntry,
 	type RunSeedEntry,
-	type RunServiceProblem,
 	type RunServiceStatus,
 	type RunStackEntry,
-	type RunTaskEntry,
 	readLiveRunsSync,
 	runPhase,
 };
@@ -1028,37 +1021,34 @@ export async function findRunsByRoot(
 	return candidates.filter(alive);
 }
 
-/**
- * A checkout's live sessions, and its finished ones whose services may still
- * stand: released into the idle hold, or crashed. Those are what `stop` can
- * still take down, though no reader that filters live entries shows them.
- */
-export async function findCheckoutRuns(
-	root: string,
-): Promise<{ live: RunEntry[]; held: RunEntry[] }> {
-	return readCheckoutRuns((run) => sameCheckoutPath(run.root, root));
+/** {@link readRunsWithLiveness} for one checkout's entries. */
+export function findCheckoutRuns(root: string) {
+	return readRunsWithLiveness((run) => sameCheckoutPath(run.root, root));
 }
 
 /**
- * {@link findCheckoutRuns} for every entry `select` keeps, with one liveness
- * read: what a full port range asks of every claim's checkout at once.
+ * The entries `select` keeps (default: every one), with one liveness read
+ * between them. `live`: the sessions still going. `held`: the finished ones
+ * whose services may still stand, released into the idle hold or crashed:
+ * what `stop` can still take down, though no reader of live entries shows
+ * them.
  */
-export async function readCheckoutRuns(
-	select: (run: RunEntry) => boolean,
-): Promise<{ live: RunEntry[]; held: RunEntry[] }> {
-	const { runs, alive } = await readRunsWithLiveness(select);
+export async function readRunsWithLiveness(
+	select: (run: RunEntry) => boolean = () => true,
+): Promise<{
+	runs: RunEntry[];
+	alive: (run: RunEntry) => boolean;
+	live: RunEntry[];
+	held: RunEntry[];
+}> {
+	const runs = (await readAllRuns()).filter(select);
+	const alive = await runLivenessAsync(runs);
 	return {
+		runs,
+		alive,
 		live: runs.filter(alive),
 		held: runs.filter((run) => !alive(run) && run.services.length > 0),
 	};
-}
-
-/** The entries `select` keeps, with one liveness read between them. */
-async function readRunsWithLiveness(
-	select: (run: RunEntry) => boolean = () => true,
-): Promise<{ runs: RunEntry[]; alive: (run: RunEntry) => boolean }> {
-	const runs = (await readAllRuns()).filter(select);
-	return { runs, alive: await runLivenessAsync(runs) };
 }
 
 /**
@@ -1066,17 +1056,13 @@ async function readRunsWithLiveness(
  * the port owners, the sweep, the registry report and the Functions worker
  * check all ask.
  */
-export function readRunsAndLiveness(): Promise<{
-	runs: RunEntry[];
-	alive: (run: RunEntry) => boolean;
-}> {
+export function readRunsAndLiveness() {
 	return sharedRead("runs-and-liveness", () => readRunsWithLiveness());
 }
 
 /** Inspection filters stale owners in memory without mutating persisted state. */
 export async function readLiveRuns(): Promise<RunEntry[]> {
-	const { runs, alive } = await readRunsWithLiveness();
-	return runs.filter(alive);
+	return (await readRunsWithLiveness()).live;
 }
 
 /**
