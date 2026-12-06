@@ -220,7 +220,8 @@ config and the tracker, which the app's milestones hold. What it depends on in `
   `startAfter` apps or `seed.afterApps` run.
 - `functionsEnv`: rendered atomically with `0o600` permissions beside `functions.source` before
   servers start (`src/firebase/functions-env.ts`), combining optional Infisical scopes (fetched via
-  `fetchScopeSecrets` with shell `process.env` overrides layered on top so local overrides reach
+  `fetchEachScope`, the per-scope fetch-and-warn loop app secrets use too, with shell `process.env`
+  overrides layered on top so local overrides reach
   `functions/.env`, and declared via `secretScopes` so `secrets check` / `prefetch-secrets` include
   them) and explicit `values`, stripping Firebase reserved keys and credentials, and backing
   up/restoring any pre-existing `.env` on `hooks.afterServersStop`.
