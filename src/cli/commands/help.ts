@@ -8,7 +8,6 @@ import {
 import { CliError } from "../errors";
 import { loadAllCommands } from "./registry";
 
-/** One row per command, from its own spec. */
 async function commandRows(): Promise<string[]> {
 	const rows: HelpRow[] = (await loadAllCommands()).map((command) => {
 		if ("subcommands" in command) {

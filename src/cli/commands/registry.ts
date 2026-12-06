@@ -52,7 +52,6 @@ export function loadCommand(name: string): Promise<AnyCommand> | undefined {
 		: undefined;
 }
 
-/** Every top-level command, in help order. */
 export function loadAllCommands(): Promise<AnyCommand[]> {
 	return Promise.all(Object.values(COMMANDS).map((load) => load()));
 }

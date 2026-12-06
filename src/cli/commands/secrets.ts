@@ -231,7 +231,6 @@ function describeFailure(
 	};
 }
 
-/** `buncargo secrets check [--json] [--profile=<name>]`. */
 async function checkSecrets(json: boolean, profile?: string): Promise<number> {
 	const env = await loadDevEnv(profile !== undefined ? { profile } : undefined);
 	const checks = await Promise.all(

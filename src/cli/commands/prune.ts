@@ -305,7 +305,6 @@ async function pruneProject(parsed: {
 		return 0;
 	}
 
-	// Every inventory must answer, or this throws before anything is removed.
 	const inventory = async () => {
 		const checkouts = listGitCheckouts(env.root);
 		return {

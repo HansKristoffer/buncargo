@@ -66,7 +66,6 @@ const RESTART_TIMEOUTS: RestartTimeouts = {
 	fallbackMs: REGISTRY_FALLBACK_MS,
 };
 
-/** The exit code of each outcome. */
 const OUTCOME_EXIT: Record<RestartResultJson["outcome"], number> = {
 	restarted: RESTART_EXIT.ok,
 	started: RESTART_EXIT.ok,
@@ -343,7 +342,6 @@ async function restartApp(
 	const { reply, queued } = answer;
 
 	if (!reply) {
-		// Still queued: the run starts it once its startup is done.
 		if (answer.ended === "timed-out") {
 			return alone({
 				...result(

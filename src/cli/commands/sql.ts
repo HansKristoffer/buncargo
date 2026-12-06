@@ -552,7 +552,6 @@ async function resolveInput(
 	const ownInput = psql ? psqlHasOwnInput(rest) : rest.length > 0;
 	if (ownInput || deps.stdinIsTerminal()) return { clientArgs: rest };
 
-	// Only `--json` on psql reads the script, to decide whether to wrap it.
 	if (!(psql && request.json)) {
 		return { input: { kind: "script" }, clientArgs: rest };
 	}
@@ -565,9 +564,9 @@ async function resolveInput(
 }
 
 /**
- * `buncargo sql`: the database's own client, inside this checkout's container.
- * Agents used to grep the generated compose file for credentials and `docker
- * exec` into whatever Postgres they found, another worktree's included.
+ * `buncargo sql`: the database's own client, inside this checkout's container,
+ * so nobody greps the compose file for credentials or `docker exec`s into
+ * another worktree's Postgres.
  */
 export function runSql(
 	parsed: Parsed<typeof SQL_SPEC>,

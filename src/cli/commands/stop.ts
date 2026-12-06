@@ -494,7 +494,7 @@ async function stopServiceUnlocked(
  */
 async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
 	// A detached run has no terminal showing its servers: there is nobody to
-	// warn, and asking only taught agents to pass --force everywhere.
+	// warn, and asking would teach agents to pass --force everywhere.
 	if (!force && !run.detached) {
 		const accepted =
 			isInteractive() &&
@@ -505,8 +505,8 @@ async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
 			}));
 		if (!accepted) {
 			log.error(`Refusing to stop ${run.projectName} without confirmation.`);
-			// Without a terminal this is an agent's `stop` before it finishes:
-			// the run is the person's own, and a bare "--force" hint got followed.
+			// Without a terminal this is an agent's `stop`: the run is the
+			// person's own, so the hint says to leave it rather than name --force.
 			log.hint(
 				isInteractive()
 					? "Pass --force to stop it anyway."
@@ -552,11 +552,10 @@ async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
 			);
 			return STOP_EXIT.ok;
 		}
-		// Only what the entry records. A run with no container of its own (an
-		// app-only run) has none to take down: probing every runtime for its
-		// project used to `down` a stack another run had left in its idle hold.
-		// The project's finished runs whose containers all come down with these
-		// hold nothing afterwards, so they retire with it.
+		// Only what the entry records: probing every runtime for the project
+		// would `down` a stack another run left in its idle hold. The project's
+		// finished runs whose containers all come down with these hold nothing
+		// afterwards, so they retire with it.
 		const downed = recordedContainerRuntimes(run);
 		const sharing = held.filter(
 			(other) =>

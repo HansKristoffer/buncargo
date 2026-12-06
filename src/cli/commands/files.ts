@@ -440,7 +440,7 @@ async function merge(
 			return 0;
 		}
 
-		// Ask per key, outside the store's lock; the merge reads both again.
+		// Ask per key, outside the store's lock.
 		if (isInteractive()) {
 			const asked = new Map(answered?.take);
 			for (const key of result.conflicts) {
