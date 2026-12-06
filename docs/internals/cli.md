@@ -338,12 +338,14 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   named `q` instead of the row.
   `--create-scratch` always prefixes `scratch_`, so `--drop-scratch` cannot reach a database the
   project uses, and uses two `-c`s because `CREATE DATABASE` refuses the transaction one
-  multi-statement `-c` becomes. It starts the database service when it is down, through the
-  `run` task path (`withServices`: claim, start, release)
+  multi-statement `-c` becomes. It starts the database service when it is down, through
+  `withStartedDatabase` (`commands/database.ts`, which `prisma` uses too: claim, start, release,
+  with SIGINT/SIGTERM/SIGHUP cancelling the start)
   with no idle hold, as `dev --up-only` leaves its containers: the command that uses the scratch
   database runs after `sql` exits, and a three-minute hold would stop it under a test suite.
-  `exec --db` (`exec-database.ts`) checks the database exists with one Bun SQL query, and refuses
-  when nothing points at the service's database, rather than run the command against the
+  `exec --db` and `prisma --db` (`databaseOverrides` in `commands/database.ts`, beside the URL,
+  port and scratch-name rules `sql` shares) check the database exists with one Bun SQL query, and
+  refuse when nothing points at the service's database, rather than run the command against the
   checkout's own data.
 - `src/config/discover-apps.ts`: `discoverApps` marks its apps with an enumerable symbol (it
   survives spreads) for `build --discovered`.

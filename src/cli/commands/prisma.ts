@@ -15,6 +15,11 @@ import {
 } from "../command-spec";
 import { CliError } from "../errors";
 import * as log from "../log";
+import {
+	databaseOverrides,
+	SCRATCH_PREFIX,
+	withStartedDatabase,
+} from "./database";
 import { loadEnv } from "./load-env";
 
 const MIGRATION_NEW_SPEC = {
@@ -199,7 +204,7 @@ async function runPrisma({
 		interactive: isInteractive(),
 		ci: isCI(),
 		// What a scratch database holds is the caller's own throwaway.
-		scratch: values.db?.startsWith("scratch_") ?? false,
+		scratch: values.db?.startsWith(SCRATCH_PREFIX) ?? false,
 	});
 
 	const env = await loadEnv();
@@ -234,12 +239,7 @@ async function runPrisma({
 		}
 		if (values.db === undefined) return prisma.run(args);
 
-		const { databaseExists, databaseOverrides } =
-			await import("./exec-database");
-		const overrides = await databaseOverrides(env, undefined, values.db, {
-			exists: databaseExists,
-			inherited: process.env,
-		});
+		const overrides = await databaseOverrides(env, undefined, values.db);
 		return prisma.run(args, { env: overrides });
 	});
 }
@@ -344,41 +344,21 @@ function refuseDestructivePrisma(
  * a task's services: the claim comes before the container, so `ls`, `stop`
  * and BuncargoBar see the run and the sweep leaves the database up while
  * `prisma studio` uses it. Released on the way out, Ctrl-C included, into the
- * hold a `dev` run gets.
+ * hold a `dev` run gets. The terminal's Ctrl-C reaches Prisma itself; this
+ * process only has to live long enough to release.
  */
 async function withClaimedDatabase(
 	env: AnyDevEnvironment,
 	service: string,
 	use: () => Promise<number>,
 ): Promise<number> {
-	const controller = new AbortController();
-	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-
-	// The terminal's Ctrl-C reaches Prisma itself; this process only has to
-	// live long enough to release.
-	const cancel = (signal: NodeJS.Signals) =>
-		controller.abort(new CommandSignalError(signal));
-	for (const name of signals) process.on(name, cancel);
-	const { signal } = controller;
-
-	console.error(`Starting ${service} for ${env.projectName}…`);
+	const claim = { defaultIdleTimeoutMs: WATCHDOG_IDLE_TIMEOUT_MS };
 	try {
-		return await env.withServices(
-			[service],
-			// stdout is Prisma's alone.
-			{
-				claim: { defaultIdleTimeoutMs: WATCHDOG_IDLE_TIMEOUT_MS },
-				verbose: false,
-				signal,
-			},
-			use,
-		);
+		return await withStartedDatabase(env, service, claim, use);
 	} catch (error) {
 		if (error instanceof CommandSignalError) {
 			return shellExitCode(null, error.signal);
 		}
 		throw error;
-	} finally {
-		for (const name of signals) process.off(name, cancel);
 	}
 }

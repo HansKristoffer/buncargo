@@ -4,16 +4,23 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execAsync } from "../../core/process";
 import { loadDevEnv } from "../../loader";
+import { parseArgs } from "../command-spec";
 import { CliError } from "../errors";
 import {
 	extractScriptFiles,
 	psqlHasOwnInput,
-	runSql,
+	runSql as runParsedSql,
+	SQL_SPEC,
 	type SqlDeps,
 	scratchCommand,
-	scratchUrl,
 	sqlClientCommand,
 } from "./sql";
+
+function runSql(argv: string[], deps: SqlDeps): Promise<number> {
+	const parsed = parseArgs(SQL_SPEC, argv);
+	if (parsed.help) throw new Error("no --help in these tests");
+	return runParsedSql(parsed, deps);
+}
 
 const cli = resolve(import.meta.dir, "../bin.ts");
 const credentials = { user: "app", password: "secret", database: "appdb" };
@@ -174,12 +181,6 @@ describe("scratch databases", () => {
 				"Scratch database names",
 			);
 		}
-	});
-
-	it("prints a URL the host can connect to", () => {
-		expect(scratchUrl(credentials, 13432, "migcheck")).toBe(
-			"postgresql://app:secret@localhost:13432/scratch_migcheck",
-		);
 	});
 });
 
