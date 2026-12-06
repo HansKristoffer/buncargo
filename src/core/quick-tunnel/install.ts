@@ -1,11 +1,26 @@
 /**
- * Download cloudflared from GitHub releases.
+ * Where the cloudflared binary is, and downloading it from GitHub releases.
  * Derived from unjs/untun (MIT), originally forked from node-cloudflared.
  */
 import { escapeRegExp, typedSwitch } from "hanzio";
-import { cloudflaredVersion } from "../runtime-flags";
+import { cloudflaredPathOverride, cloudflaredVersion } from "../runtime-flags";
+import {
+	isInstalledTool,
+	resolveToolBinary,
+	toolCachePath,
+} from "../tool-binary";
 import { installTool } from "../tool-install";
-import { cloudflaredBinPath, RELEASE_BASE } from "./constants";
+
+const RELEASE_BASE = "https://github.com/cloudflare/cloudflared/releases/";
+
+const cloudflaredNotice = `
+🔥 Your installation of cloudflared software constitutes a symbol of your signature
+ indicating that you accept the terms of the Cloudflare License, Terms and Privacy Policy.
+
+❯ License: \`https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/license/\`
+❯ Terms: \`https://www.cloudflare.com/terms/\`
+❯ Privacy Policy: \`https://www.cloudflare.com/privacypolicy/\`
+`;
 
 const LINUX_URL: Partial<Record<NodeJS.Architecture, string>> = {
 	arm64: "cloudflared-linux-arm64",
@@ -46,11 +61,11 @@ function resolveBase(version: string): string {
 	return `${RELEASE_BASE}download/${version}/`;
 }
 
-export async function installCloudflared(
-	to: string = cloudflaredBinPath(),
-	version = cloudflaredVersion(),
-	options: { signal?: AbortSignal } = {},
+async function installCloudflared(
+	to: string,
+	signal: AbortSignal | undefined,
 ): Promise<string> {
+	const version = cloudflaredVersion();
 	const assets = typedSwitch(
 		process.platform,
 		{
@@ -67,7 +82,7 @@ export async function installCloudflared(
 	const escaped = escapeRegExp(version);
 	return installTool({
 		to,
-		signal: options.signal,
+		signal,
 		url: resolveBase(version) + file,
 		versionArgs: ["--version"],
 		expectedVersion: new RegExp(
@@ -84,4 +99,25 @@ export async function installCloudflared(
 			},
 		},
 	});
+}
+
+/**
+ * The cloudflared binary to spawn: `BUNCARGO_CLOUDFLARED_PATH`, or the pinned
+ * release in buncargo's tool cache (not untun's), downloaded after printing
+ * the license notice when it is not there yet. No `PATH` lookup: buncargo
+ * pins the release it downloads. An invalid override throws before anything
+ * is spawned.
+ */
+export async function ensureCloudflared(signal?: AbortSignal): Promise<string> {
+	const cloudflared = resolveToolBinary({
+		override: cloudflaredPathOverride(),
+		cachePath: toolCachePath(
+			`cloudflared.${cloudflaredVersion()}.${process.platform}-${process.arch}`,
+		),
+	});
+	if (cloudflared.source === "cache" && !isInstalledTool(cloudflared.path)) {
+		console.log(cloudflaredNotice);
+		await installCloudflared(cloudflared.path, signal);
+	}
+	return cloudflared.path;
 }

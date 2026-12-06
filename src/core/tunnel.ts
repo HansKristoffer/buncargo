@@ -122,7 +122,7 @@ export async function startPublicTunnels(
 				kind: target.kind,
 				name: target.name,
 				localUrl,
-				publicUrl: (await tunnel.getURL()).replace(/\/$/, ""),
+				publicUrl: tunnel.url.replace(/\/$/, ""),
 				close: tunnel.close,
 			});
 		}

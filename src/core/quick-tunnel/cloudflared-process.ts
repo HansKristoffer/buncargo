@@ -7,7 +7,6 @@ import { abortError } from "../deadline";
 import { spawnGuarded } from "../process/child-guard";
 import { terminateOwnedProcess } from "../process/terminate";
 import { quickTunnelUrlTimeoutMs } from "../runtime-flags";
-import { resolvedCloudflaredBinPath } from "./constants";
 
 /** Primary: ASCII box line from cloudflared (`|  https://…  |`). */
 const urlRegexPipe = /\|\s+(https?:\/\/\S+)/;
@@ -36,20 +35,19 @@ export function parseQuickTunnelUrlFromOutput(log: string): string | null {
 export function startCloudflaredTunnel(
 	localUrl: string,
 	lifecycle: {
+		binary: string;
 		signal?: AbortSignal;
 		timeoutMs?: number;
-		binary?: string;
 		graceMs?: number;
-	} = {},
+	},
 ): {
 	url: Promise<string>;
 	child: ChildProcess;
 	close: () => Promise<void>;
 } {
 	lifecycle.signal?.throwIfAborted();
-	const binPath = lifecycle.binary ?? resolvedCloudflaredBinPath();
 	const child = spawnGuarded(
-		binPath,
+		lifecycle.binary,
 		["tunnel", "--url", localUrl, "--no-tls-verify"],
 		{ output: "pipe", detached: true },
 	);
