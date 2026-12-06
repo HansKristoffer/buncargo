@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.7.1](https://github.com/HansKristoffer/buncargo/compare/v17.7.0...v17.7.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **cli:** simplify the codebase onto one owner per shared rule ([#177](https://github.com/HansKristoffer/buncargo/issues/177)) ([581af84](https://github.com/HansKristoffer/buncargo/commit/581af8406aeb1d01932252be35c0e48d38843c0f))
+
 ## [17.7.0](https://github.com/HansKristoffer/buncargo/compare/v17.6.0...v17.7.0) (2026-11-30)
 
 
