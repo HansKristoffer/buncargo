@@ -1,2 +1,6 @@
-export * from "./migration-chain";
-export * from "./prisma";
+export {
+	listMigrationFolders,
+	migrationChainProblems,
+	migrationFoldersAtRef,
+} from "./migration-chain";
+export { createPrismaRunner, destructivePrismaAction } from "./prisma";
