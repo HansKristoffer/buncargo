@@ -238,7 +238,7 @@ const isRunHold = oneOf(
 	}),
 );
 
-const isRunEntry = object({
+export const isRunEntry = object({
 	/**
 	 * Identifies this run; every write addresses an entry by it.
 	 */

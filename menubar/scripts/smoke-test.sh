@@ -7,6 +7,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FIXTURE="$ROOT/fixtures/runs.v2.json"
+# The schema version the fixture is written at, read as package.sh stamps it.
+# `src/core/run-registry.fixture-keys.test.ts` holds it equal to the CLI's.
+FIXTURE_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$FIXTURE" | head -1)"
 BUNDLE="${BUNDLE:-}"
 
 if [[ -n "$BUNDLE" ]]; then
@@ -61,7 +64,7 @@ HOME="$FAKE_HOME" "$BINARY" --selftest
 
 # A registry from a newer CLI must fail loudly rather than read as "nothing
 # running", and that message is the only thing telling the user to update the app.
-sed 's/"version": 2/"version": 99/' "$FIXTURE" > "$FAKE_HOME/.buncargo/runs.json"
+sed "s/\"version\": $FIXTURE_VERSION/\"version\": 99/" "$FIXTURE" > "$FAKE_HOME/.buncargo/runs.json"
 if OUTPUT="$(HOME="$FAKE_HOME" "$BINARY" --status 2>&1)"; then
   echo "Expected --status to fail on an unsupported registry version" >&2
   exit 1
@@ -72,11 +75,12 @@ if [[ "$OUTPUT" != *"buncargo now writes v99"* ]]; then
 fi
 
 # The number in Info.plist is what the CLI reads to decide the app is too old,
-# so a bundle whose plist disagrees with its decoder is worse than useless.
+# so a bundle whose plist disagrees with its decoder is worse than useless. The
+# --status check above proves the decoder reads the fixture's version.
 if [[ -n "$BUNDLE" ]]; then
   STAMPED="$(plutil -extract BuncargoRegistryVersion raw "$BUNDLE/Contents/Info.plist")"
-  if [[ "$STAMPED" != "2" ]]; then
-    echo "Info.plist claims registry v$STAMPED, the decoder supports v2" >&2
+  if [[ "$STAMPED" != "$FIXTURE_VERSION" ]]; then
+    echo "Info.plist claims registry v$STAMPED, the decoder supports v$FIXTURE_VERSION" >&2
     exit 1
   fi
 fi
