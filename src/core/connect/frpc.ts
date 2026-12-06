@@ -3,10 +3,10 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rootCertificates } from "node:tls";
-import { connectProcessEnv } from "../child-env";
 import { pollUntil } from "../deadline";
 import { isPort } from "../json-shape";
 import { startGuardedChild } from "../process/child-guard";
+import { execAsync } from "../process/exec";
 import { writeFileAtomic } from "../registry-file";
 import { installFrp } from "./binary";
 import { newCredential } from "./credentials";
@@ -82,16 +82,19 @@ export async function startFrpc(
 	await writeFile(path, JSON.stringify(content), { mode: 0o600 });
 
 	// Reject invalid configuration before handing the private directory to the child guard.
-	const verify = Bun.spawn([binary, "verify", "-c", path], {
-		stdout: "ignore",
-		stderr: "ignore",
-		env: connectProcessEnv(),
-		timeout: 10_000,
-	});
-	if ((await verify.exited) !== 0) {
+	const verify = await execAsync(
+		[binary, "verify", "-c", path],
+		directory,
+		{},
+		{
+			throwOnError: false,
+			timeoutMs: 10_000,
+		},
+	);
+	if (verify.exitCode !== 0) {
 		await rm(directory, { recursive: true, force: true });
 		throw new Error(
-			verify.signalCode
+			verify.timedOut
 				? "`frpc verify` did not finish"
 				: "Invalid frpc configuration",
 		);

@@ -7,14 +7,11 @@
 
 import { existsSync } from "node:fs";
 import { getErrorMessage, promiseTimeout } from "hanzio";
-import { connectProcessEnv } from "../child-env";
+import type { ExecResult } from "../../types";
+import { execAsync } from "../process/exec";
 import { lookupOnPath } from "../tool-binary";
 
-export interface TailscaleCommandResult {
-	exitCode: number;
-	stdout: string;
-	stderr: string;
-}
+export type TailscaleCommandResult = ExecResult;
 
 /** Runs `tailscale <args>`. Throws when there is no `tailscale` to run. */
 export type TailscaleCli = (
@@ -43,21 +40,15 @@ export const tailscaleCli: TailscaleCli = async (args) => {
 		);
 	}
 
-	const child = Bun.spawn([binary, ...args], {
-		stdin: "ignore",
-		stdout: "pipe",
-		stderr: "pipe",
-		env: connectProcessEnv(),
-		timeout: COMMAND_TIMEOUT_MS,
-	});
-
-	const [stdout, stderr, exitCode] = await Promise.all([
-		new Response(child.stdout).text(),
-		new Response(child.stderr).text(),
-		child.exited,
-	]);
-
-	return { exitCode, stdout, stderr };
+	return execAsync(
+		[binary, ...args],
+		process.cwd(),
+		{},
+		{
+			throwOnError: false,
+			timeoutMs: COMMAND_TIMEOUT_MS,
+		},
+	);
 };
 
 /** The first line `tailscale` printed about a failure. */
