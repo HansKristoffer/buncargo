@@ -21,7 +21,7 @@ import { CliError } from "./errors";
 import * as log from "./log";
 
 /** Injectable so tests can drive the expose flow without cloudflared. */
-export interface TunnelApi {
+interface TunnelApi {
 	resolveExposeTargets: typeof resolveExposeTargets;
 	startPublicTunnels: typeof startPublicTunnels;
 	stopPublicTunnels: typeof stopPublicTunnels;
@@ -53,7 +53,6 @@ export interface DevTunnelCoordinator<
 	inheritsPublicUrls(): boolean;
 	/** Stop owned tunnels and withdraw the public URLs this run set. */
 	stop(): Promise<void>;
-	readonly env: DevEnvironment<TServices, TApps>;
 }
 
 export function createTunnelCoordinator<
@@ -296,7 +295,6 @@ export function createTunnelCoordinator<
 	}
 
 	return {
-		env,
 		planExpose,
 		openOwnedTunnels,
 		hasPendingTargets: () => pendingTargets.length > 0,
