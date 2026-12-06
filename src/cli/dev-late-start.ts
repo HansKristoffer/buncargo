@@ -21,6 +21,25 @@ import { leaseTakeoverHints } from "./dev-leases";
  * running stack is a new start.
  */
 
+/**
+ * Start left-out `app` once the run has bound its starter: at once, or, while
+ * the run is still starting (its seed, a later wave), after `queued` is told
+ * so (synchronously, before this returns). `undefined` when the run ended
+ * before it bound one: nothing was started.
+ */
+export async function startWhenBound(
+	output: Pick<RunOutput, "startApp" | "whenStartAppBound">,
+	app: string,
+	queued: () => void,
+): Promise<StartReply | undefined> {
+	let start = output.startApp;
+	if (!start) {
+		queued();
+		start = await output.whenStartAppBound();
+	}
+	return start?.(app);
+}
+
 /** The apps a run left out that it can start later: every one with a dev command. */
 export function leftOutApps(
 	apps: Readonly<Record<string, ResolvedApp>>,
