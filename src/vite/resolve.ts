@@ -31,7 +31,6 @@ function parsePort(value: string | undefined): number | undefined {
 	return Number.isFinite(port) && port > 0 ? port : undefined;
 }
 
-/** Read the injected environment. */
 export function readBuncargoViteEnvironment(
 	env: NodeJS.ProcessEnv,
 	appName: string | undefined,
