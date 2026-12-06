@@ -94,6 +94,7 @@
       "services": [
         {
           "name": "postgres",
+          "protocol": "tcp",
           "preset": "postgres",
           "port": 7432,
           "url": "postgresql://postgres:postgres@localhost:7432/lullu",
@@ -101,7 +102,8 @@
           "tablePlusUrl": "postgresql://postgres:postgres@127.0.0.1:7432/lullu?env=development&name=lullu-postgres&tLSMode=0",
           "container": {
             "runtime": "docker",
-            "name": "lullu-postgres-1"
+            "name": "lullu-postgres-1",
+            "binary": "/usr/local/bin/docker"
           },
           "status": "ready"
         },
@@ -165,6 +167,7 @@
       "sessionId": "released-session",
       "projectPrefix": "lullu",
       "projectName": "lullu-t3code-released",
+      "suffix": "ci",
       "root": "/tmp/buncargo-fixture/lullu-released",
       "worktree": "t3code-released",
       "pid": 1,
@@ -198,6 +201,14 @@
             "name": "lullu-t3code-released-postgres",
             "service": "postgres"
           }
+        },
+        {
+          "name": "supabaseDb",
+          "port": 54322,
+          "url": "postgresql://postgres:postgres@localhost:54322/postgres",
+          "loopbackUrl": "postgresql://postgres:postgres@localhost:54322/postgres",
+          "stack": "supabase",
+          "status": "ready"
         }
       ],
       "stacks": [
