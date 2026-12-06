@@ -90,7 +90,7 @@ interface TaskRuntime {
 	cancelled: boolean;
 	pendingReason?: string;
 	runController?: AbortController;
-	activeChild?: ChildProcess;
+	/** Stopping the running child, which `cancel()` and `stop()` wait for. */
 	activeTermination?: Promise<unknown>;
 	activePromise?: Promise<void>;
 	/** Prevents `arm()` from double-triggering tasks already fired by wave readiness. */
@@ -373,8 +373,6 @@ export class ReactiveTaskRunner {
 				return;
 			}
 
-			entry.activeChild = child;
-
 			const pipeToScreen = (stream: NodeJS.ReadableStream | null) => {
 				if (!stream || !screen) return;
 				const decoder = new TextDecoder("utf-8");
@@ -436,11 +434,9 @@ export class ReactiveTaskRunner {
 					});
 				});
 			} finally {
+				// One run at a time per task: the termination is this child's.
 				signal.removeEventListener("abort", onAbort);
-				if (entry.activeChild === child) {
-					entry.activeChild = undefined;
-					entry.activeTermination = undefined;
-				}
+				entry.activeTermination = undefined;
 			}
 
 			if (screen) await screen.flush();

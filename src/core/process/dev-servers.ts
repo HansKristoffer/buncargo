@@ -48,6 +48,7 @@ import {
 	formatPortOwner,
 	getPortOwnerAsync,
 	killPortOwner,
+	type PortOwner,
 	type PortOwnerSnapshot,
 } from "./port-owner";
 import type { AppChild } from "./pty-app";
@@ -248,45 +249,45 @@ function resolveAppEnv(
  */
 const HOLDER_RECHECK_MS = 1000;
 
-async function prepareAppPort(
-	name: string,
-	port: number | undefined,
-	graceMs: number | undefined,
-	root: string,
-	projectName: string,
-	verbose: boolean,
-	ports: PortOwnerSnapshot,
-	runtime: ContainerRuntimeAdapter | undefined,
-	skipContainers: boolean | undefined,
-	extraPorts: readonly number[],
-): Promise<"reuse" | "start"> {
-	if (port === undefined) {
-		return "start";
-	}
+/** What preparing any app's ports reads of the run. */
+interface PortScope {
+	root: string;
+	projectName: string;
+	verbose: boolean;
+	runtime: ContainerRuntimeAdapter | undefined;
+	skipContainers: boolean | undefined;
+}
 
-	const decision = await preparePort(
-		name,
-		port,
-		graceMs,
-		root,
-		projectName,
-		verbose,
-		ports,
-		runtime,
-		skipContainers,
-	);
+/** One app's ports, and how long its holder gets to stop. */
+interface AppPorts {
+	name: string;
+	port: number | undefined;
+	extraPorts: readonly number[];
+	graceMs: number | undefined;
+}
+
+function classify(
+	scope: Pick<PortScope, "root" | "projectName" | "runtime">,
+	owner: PortOwner | null,
+) {
+	return classifyPortOccupant(owner, {
+		root: scope.root,
+		projectName: scope.projectName,
+		runtime: scope.runtime?.name,
+	});
+}
+
+async function prepareAppPort(
+	scope: PortScope,
+	app: AppPorts,
+	owners: PortOwnerSnapshot,
+): Promise<"reuse" | "start"> {
+	if (app.port === undefined) return "start";
+
+	const decision = await preparePort(scope, app, app.port, owners);
 	if (decision === "reuse") return "reuse";
 
-	await clearExtraPorts(
-		name,
-		extraPorts,
-		graceMs,
-		root,
-		projectName,
-		verbose,
-		runtime,
-		skipContainers,
-	);
+	await clearExtraPorts(scope, app);
 	return "start";
 }
 
@@ -298,34 +299,15 @@ async function prepareAppPort(
  * snapshot was taken for the apps' own ports. Free ports bind-probe clean,
  * so this costs no `lsof` when nothing was left.
  */
-async function clearExtraPorts(
-	name: string,
-	extraPorts: readonly number[],
-	graceMs: number | undefined,
-	root: string,
-	projectName: string,
-	verbose: boolean,
-	runtime: ContainerRuntimeAdapter | undefined,
-	skipContainers: boolean | undefined,
-): Promise<void> {
-	if (extraPorts.length === 0) return;
-	const extraOwners = await createPortOwnerSnapshotAsync({
-		runtime,
-		skipContainers,
-		ports: [...extraPorts],
+async function clearExtraPorts(scope: PortScope, app: AppPorts): Promise<void> {
+	if (app.extraPorts.length === 0) return;
+	const owners = await createPortOwnerSnapshotAsync({
+		runtime: scope.runtime,
+		skipContainers: scope.skipContainers,
+		ports: [...app.extraPorts],
 	});
-	for (const extra of extraPorts) {
-		await preparePort(
-			name,
-			extra,
-			graceMs,
-			root,
-			projectName,
-			verbose,
-			extraOwners,
-			runtime,
-			skipContainers,
-		);
+	for (const extra of app.extraPorts) {
+		await preparePort(scope, app, extra, owners);
 	}
 }
 
@@ -356,12 +338,8 @@ export async function clearLeftovers(
 	// One after another: a process on several of them is gone after the first.
 	for (const port of ports) {
 		const owner = owners.owner(port);
-		const action = classifyPortOccupant(owner, {
-			root: options.root,
-			projectName: options.projectName,
-			runtime: runtime?.name,
-		});
-		if (action !== "kill" || owner?.kind !== "process") continue;
+		if (classify(options, owner) !== "kill" || owner?.kind !== "process")
+			continue;
 		// Only the holder read above: a port that changed hands since (a new
 		// start of this checkout) is that start's.
 		const released = await killPortOwner(port, {
@@ -376,62 +354,40 @@ export async function clearLeftovers(
 }
 
 async function preparePort(
-	name: string,
+	scope: PortScope,
+	app: AppPorts,
 	port: number,
-	graceMs: number | undefined,
-	root: string,
-	projectName: string,
-	verbose: boolean,
-	ports: PortOwnerSnapshot,
-	runtime?: ContainerRuntimeAdapter,
-	skipContainers?: boolean,
+	owners: PortOwnerSnapshot,
 ): Promise<"reuse" | "start"> {
-	const owner = ports.owner(port);
-	const action = classifyPortOccupant(owner, {
-		root,
-		projectName,
-		runtime: runtime?.name,
-	});
-	return typedSwitch(action, {
+	const { name, graceMs } = app;
+	const { runtime, skipContainers } = scope;
+	const owner = owners.owner(port);
+	const describe = (holder: PortOwner) =>
+		formatPortOwner(port, holder, { runtime: runtime?.name });
+
+	return typedSwitch(classify(scope, owner), {
 		reuse: () => "reuse",
 		fail: async (): Promise<"reuse" | "start"> => {
 			if (!owner) return "start";
 			// A container is not one exiting: asking the runtime again every
 			// 100 ms for a second would only delay the refusal.
 			if (owner.kind === "container") {
-				const held = formatPortOwner(port, owner, { runtime: runtime?.name });
-				throw new AppFailure(name, "start", held);
+				throw new AppFailure(name, "start", describe(owner));
 			}
 			const current = await currentPortOwner(
 				() => getPortOwnerAsync(port, { runtime, skipContainers }),
 				{ timeoutMs: HOLDER_RECHECK_MS },
 			);
-			const recheck = classifyPortOccupant(current, {
-				root,
-				projectName,
-				runtime: runtime?.name,
-			});
-			if (current && recheck === "fail") {
-				const held = formatPortOwner(port, current, { runtime: runtime?.name });
-				throw new AppFailure(name, "start", held);
+			if (current && classify(scope, current) === "fail") {
+				throw new AppFailure(name, "start", describe(current));
 			}
 			// Gone, or since taken by something this run may reuse or stop.
 			const fresh = { owner: () => current, isBusy: () => current !== null };
-			return preparePort(
-				name,
-				port,
-				graceMs,
-				root,
-				projectName,
-				verbose,
-				fresh,
-				runtime,
-				skipContainers,
-			);
+			return preparePort(scope, app, port, fresh);
 		},
 		kill: async (): Promise<"start"> => {
 			const released = await killPortOwner(port, {
-				verbose,
+				verbose: scope.verbose,
 				runtime,
 				skipContainers,
 				timeout: graceMs,
@@ -441,7 +397,7 @@ async function preparePort(
 				? null
 				: await getPortOwnerAsync(port, { runtime, skipContainers });
 			if (holder) {
-				const held = formatPortOwner(port, holder, { runtime: runtime?.name });
+				const held = describe(holder);
 				const stopIt =
 					holder.kind === "process"
 						? `Stop it with \`kill ${holder.pids.join(" ")}\``
@@ -795,11 +751,20 @@ export async function startDevServers(
 		else show();
 	}
 
-	/** `name`'s `extraPorts` as this run holds them. */
-	const extraPortsOf = (name: string): number[] => {
-		const config = startable[name];
-		return config ? allocatedExtraPorts({ [name]: config }, ports) : [];
+	const portScope: PortScope = {
+		root,
+		projectName,
+		verbose,
+		runtime: options.runtime,
+		skipContainers: options.skipContainers,
 	};
+	/** `name`'s ports as this run holds them. */
+	const portsOf = (name: string, config: ResolvedApp): AppPorts => ({
+		name,
+		port: ports[name],
+		extraPorts: allocatedExtraPorts({ [name]: config }, ports),
+		graceMs: config.stopGraceMs,
+	});
 
 	const firstSpawns = new Map<string, Promise<boolean>>();
 	// A replaced app is ready again the way it was the first time: checked
@@ -897,16 +862,9 @@ export async function startDevServers(
 		const toStart: [string, ResolvedApp][] = [];
 		for (const [name, config] of Object.entries(wave)) {
 			const prepared = await prepareAppPort(
-				name,
-				ports[name],
-				config.stopGraceMs,
-				root,
-				projectName,
-				verbose,
+				portScope,
+				portsOf(name, config),
 				portOwners,
-				options.runtime,
-				options.skipContainers,
-				extraPortsOf(name),
 			);
 			supervisor.signal.throwIfAborted();
 
@@ -960,28 +918,35 @@ export async function startDevServers(
 					return known !== undefined && known !== replaced ? known : pid;
 				};
 				let spawned: AppChild | undefined;
+				const stopAgain = watchForStopAgain(
+					config.stopAgain,
+					() => spawned,
+					(afterMs) => {
+						const text = `still running ${afterMs / 1000}s after it began shutting down: sent SIGTERM again (stopAgain)`;
+						output.announce(name, text, {
+							raw: formatStep(`${name} ${text}`),
+						});
+					},
+				);
+				// Fresh per spawn: a restart waits for its lines again.
+				const listeners = [
+					onText,
+					watchForReady(name, config),
+					watchForMilestones(name, config, pidOf),
+					stopAgain,
+				].filter((listener) => listener !== undefined);
 				const child = spawnManagedApp(name, config, root, appEnv(name), {
 					attached,
 					extraArgs: attached ? extraArgs : [],
 					productionBuild,
 					waitForExit,
 					output,
-					onText: watchForStopAgain(
-						config.stopAgain,
-						() => spawned,
-						watchForMilestones(
-							name,
-							config,
-							pidOf,
-							watchForReady(name, config, onText),
-						),
-						(afterMs) => {
-							const text = `still running ${afterMs / 1000}s after it began shutting down: sent SIGTERM again (stopAgain)`;
-							output.announce(name, text, {
-								raw: formatStep(`${name} ${text}`),
-							});
-						},
-					),
+					onText:
+						listeners.length === 0
+							? undefined
+							: (text) => {
+									for (const listener of listeners) listener(text);
+								},
 					unsetEnv: options.unsetEnv,
 				});
 				spawned = child;
@@ -998,16 +963,7 @@ export async function startDevServers(
 			// A respawn first clears what the last process may have left on
 			// the app's other ports, as the first spawn did.
 			supervisor.setSpawner(name, async () => {
-				await clearExtraPorts(
-					name,
-					extraPortsOf(name),
-					config.stopGraceMs,
-					root,
-					projectName,
-					verbose,
-					options.runtime,
-					options.skipContainers,
-				);
+				await clearExtraPorts(portScope, portsOf(name, config));
 				return spawnApp();
 			});
 
@@ -1026,10 +982,9 @@ export async function startDevServers(
 	function watchForReady(
 		name: string,
 		config: ResolvedApp,
-		onText: ((text: string) => void) | undefined,
 	): ((text: string) => void) | undefined {
 		const { readiness } = config;
-		if (readiness.kind !== "output") return onText;
+		if (readiness.kind !== "output") return undefined;
 
 		const printed = Promise.withResolvers<void>();
 		printedReady.set(name, printed.promise);
@@ -1040,7 +995,6 @@ export async function startDevServers(
 		let seen = false;
 
 		return (text) => {
-			onText?.(text);
 			if (!seen && scanner.push(text).length > 0) {
 				seen = true;
 				printed.resolve();
@@ -1056,14 +1010,12 @@ export async function startDevServers(
 		name: string,
 		config: ResolvedApp,
 		pidOf: () => number | undefined,
-		onText: ((text: string) => void) | undefined,
 	): ((text: string) => void) | undefined {
 		const report = options.onMilestone;
-		if (!report || !config.milestones?.length) return onText;
+		if (!report || !config.milestones?.length) return undefined;
 
 		const scanner = createMilestoneScanner(config.milestones);
 		return (text) => {
-			onText?.(text);
 			const reached = scanner.push(text);
 			const pid = pidOf();
 			if (pid === undefined) return;

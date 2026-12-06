@@ -265,6 +265,34 @@ function lastMatch(
 	return found;
 }
 
+/**
+ * Raw output as stripped, complete lines, one chunk at a time: returns the
+ * lines each chunk completed, each ending in `\n` (`""` when none did).
+ *
+ * Only whole lines: a URL cut off mid-chunk is still a valid URL, and
+ * reporting it would render files and restart apps with it. Raw output is
+ * held back while an escape is still open at the chunk's end: stripped
+ * half-way, a hyperlink would lose the URL it carries, and a colour code
+ * would stay in the line. So is a `\r` ending the chunk, which may be half of
+ * a `\r\n`: read alone it is a line break of its own, and the blank line after
+ * it would keep a wrapped URL's rows apart.
+ */
+export function createStrippedLineFeed(): (chunk: string) => string {
+	let partial = "";
+	let held = "";
+
+	return (chunk) => {
+		const raw = `${held}${chunk}`;
+		const open = openEscapeAt(raw);
+		const cut = open === -1 && raw.endsWith("\r") ? raw.length - 1 : open;
+		held = cut === -1 ? "" : raw.slice(cut).slice(-TAIL_BYTES);
+		const text = `${partial}${stripTerminalOutput(cut === -1 ? raw : raw.slice(0, cut))}`;
+		const end = text.lastIndexOf("\n") + 1;
+		partial = text.slice(end).slice(-TAIL_BYTES);
+		return text.slice(0, end);
+	};
+}
+
 export function createOutputCaptureScanner(
 	captures: Readonly<Record<string, CaptureConfig>>,
 ): OutputCaptureScanner {
@@ -274,31 +302,15 @@ export function createOutputCaptureScanner(
 		regex: compileCaptureRegex(capture.pattern),
 	}));
 	const reported = new Map<string, string>();
+	const lines = createStrippedLineFeed();
 	let tail = "";
-	// Only whole lines are matched: a URL cut off mid-chunk is still a valid
-	// URL, and reporting it would render files and restart apps with it.
-	let partial = "";
-
-	// Raw output held back because an escape is still open at the chunk's end:
-	// stripped half-way, a hyperlink would lose the URL it carries.
-	let held = "";
 
 	return {
 		push(chunk) {
-			const raw = `${held}${chunk}`;
-			// A `\r` ending the chunk may be half of a `\r\n`: read alone it is a
-			// line break of its own, and the blank line after it would keep a
-			// wrapped URL's rows apart.
-			const open = openEscapeAt(raw);
-			const cut = open === -1 && raw.endsWith("\r") ? raw.length - 1 : open;
-			held = cut === -1 ? "" : raw.slice(cut).slice(-TAIL_BYTES);
-			const text = `${partial}${stripTerminalOutput(cut === -1 ? raw : raw.slice(0, cut))}`;
-			const end = text.lastIndexOf("\n") + 1;
-			partial = text.slice(end).slice(-TAIL_BYTES);
-			if (end === 0) return [];
 			// Only the tail's last line can wrap into `added`: every earlier line in
 			// `tail` was already joined on a previous push.
-			const added = text.slice(0, end);
+			const added = lines(chunk);
+			if (!added) return [];
 			const prevNl = tail.endsWith("\n")
 				? tail.lastIndexOf("\n", tail.length - 2)
 				: tail.lastIndexOf("\n");
