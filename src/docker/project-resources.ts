@@ -1,13 +1,11 @@
-import {
-	isContainerLive,
-	parseContainerState,
-} from "../container-runtime/container-state";
+import { isContainerLive } from "../container-runtime/container-state";
 import type {
 	ComposeProjectResource,
 	ComposeProjectResourceKind,
 	ComposeProjectResources,
 } from "../container-runtime/types";
 import { runDockerAsync } from "./binary";
+import { listDockerContainersAsync } from "./containers";
 
 /**
  * Listing and removing Compose projects' resources, for
@@ -16,63 +14,50 @@ import { runDockerAsync } from "./binary";
  * By Compose's own project label rather than buncargo's: a stack's volumes
  * carry no buncargo label (see `volumes.ts`), and a container in a project
  * that lacks one is exactly what the prune has to notice and leave alone.
+ * Containers come from the one `docker ps` listing; volumes and networks are
+ * listed by that label, anonymous volumes included.
  */
 
 const PROJECT = '{{.Label "com.docker.compose.project"}}';
 const FILTER = ["--filter", "label=com.docker.compose.project"];
 
-async function rowsAsync(args: string[], binary?: string): Promise<string[][]> {
+async function resourcesAsync(
+	command: "volume" | "network",
+	binary?: string,
+): Promise<ComposeProjectResource[]> {
+	const args = [command, "ls", ...FILTER, "--format", `{{.Name}}\t${PROJECT}`];
 	const result = await runDockerAsync(binary, args, { timeoutMs: 30_000 });
 	if (!result.ok) {
 		const reason = result.stderr.trim() || `exit ${result.exitCode}`;
-		throw new Error(`docker ${args[0]} failed: ${reason}`);
+		throw new Error(`docker ${command} failed: ${reason}`);
 	}
 
 	return result.stdout
 		.trim()
 		.split("\n")
-		.filter(Boolean)
-		.map((line) => line.split("\t"));
-}
-
-async function resourcesAsync(
-	command: "volume" | "network",
-	binary?: string,
-): Promise<ComposeProjectResource[]> {
-	return (
-		await rowsAsync(
-			[command, "ls", ...FILTER, "--format", `{{.Name}}\t${PROJECT}`],
-			binary,
-		)
-	).flatMap(([name, project]) => (name && project ? [{ name, project }] : []));
+		.flatMap((line) => {
+			const [name, project] = line.split("\t");
+			return name && project ? [{ name, project }] : [];
+		});
 }
 
 export async function listDockerComposeProjectResources(
 	binary?: string,
 ): Promise<ComposeProjectResources> {
-	const [containerRows, volumes, networks] = await Promise.all([
-		rowsAsync(
-			[
-				"ps",
-				"-a",
-				...FILTER,
-				"--format",
-				`{{.ID}}\t${PROJECT}\t{{.State}}\t{{.Label "buncargo.root"}}`,
-			],
-			binary,
-		),
+	const [containers, volumes, networks] = await Promise.all([
+		listDockerContainersAsync(binary, { timeoutMs: 30_000 }),
 		resourcesAsync("volume", binary),
 		resourcesAsync("network", binary),
 	]);
 	return {
-		containers: containerRows.flatMap(([id, project, state = "", root = ""]) =>
-			id && project
+		containers: containers.flatMap(({ id, state, labels }) =>
+			labels.composeProject
 				? [
 						{
 							id,
-							project,
-							running: isContainerLive(parseContainerState(state)),
-							root,
+							project: labels.composeProject,
+							running: isContainerLive(state),
+							root: labels.root ?? "",
 						},
 					]
 				: [],

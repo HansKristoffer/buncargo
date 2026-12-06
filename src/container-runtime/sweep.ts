@@ -72,7 +72,11 @@ import type {
 	BuncargoVolume,
 	ContainerRuntimeName,
 } from "../types";
-import { keepsUnownedStack, parseContainerState } from "./container-state";
+import {
+	isContainerLive,
+	keepsUnownedStack,
+	parseContainerState,
+} from "./container-state";
 import { listVolumesOf, readRuntimes } from "./containers";
 import {
 	type ContainerGroup,
@@ -760,10 +764,11 @@ async function stopStackByLabel(
 		);
 	}
 
-	const ids = (await compose.listComposeProjectResources()).containers
+	const ids = (await compose.containers())
 		.filter(
-			(container) =>
-				container.project === stack.composeProject && container.running,
+			({ labels, state }) =>
+				labels.composeProject === stack.composeProject &&
+				isContainerLive(state),
 		)
 		.map((container) => container.id);
 	await compose.stop(ids);
