@@ -546,12 +546,10 @@ export function sessionOrganization(token: string): string | undefined {
 	try {
 		const payload = token.split(".")[1];
 		if (!payload) return undefined;
-		const claims = JSON.parse(
-			Buffer.from(
-				payload.replace(/-/g, "+").replace(/_/g, "/"),
-				"base64",
-			).toString(),
-		) as { organizationId?: unknown; subOrganizationId?: unknown };
+		const claims = JSON.parse(Buffer.from(payload, "base64url").toString()) as {
+			organizationId?: unknown;
+			subOrganizationId?: unknown;
+		};
 		const org = claims.subOrganizationId ?? claims.organizationId;
 		return typeof org === "string" ? org : undefined;
 	} catch {

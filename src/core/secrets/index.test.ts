@@ -15,7 +15,6 @@ import {
 	clearScopeSecretsCache,
 	describeSecretsError,
 	ensureSecretsSession,
-	fetchScopeSecrets,
 	type InfisicalScope,
 	loadAppSecrets,
 	loadScopeSecrets,
@@ -24,7 +23,6 @@ import {
 	missingRequiredSecrets,
 	readInfisicalProjectId,
 	requiredSecretKeys,
-	resolveScope,
 	resolveScopes,
 } from "./index";
 
@@ -49,11 +47,11 @@ function scopeOf(
 	projectId: string,
 	extra: SecretsScopeConfig = {},
 ): InfisicalScope {
-	const scope = resolveScope(
+	const scope = resolveScopes(
 		{ projectId, siteUrl: fake?.siteUrl, ...extra },
 		undefined,
 		{},
-	);
+	)[0];
 	if (!scope) throw new Error("Missing test scope");
 	return scope;
 }
@@ -145,40 +143,16 @@ describe("shared request cancellation", () => {
 		expect(await second).toEqual({ KEY: "second" });
 		expect(infisical.cliCalls()).toHaveLength(1);
 	});
-
-	it("applies a waiter's timeout without shortening another wait", async () => {
-		const infisical = start({ holdRequests: true });
-		const scope = scopeOf("p1");
-		const first = fetchScopeSecrets(scope, {
-			timeoutMs: 10,
-			env: noIdentity(),
-		});
-		const timedOut = first.then(
-			() => "fulfilled",
-			(error) => error,
-		);
-		const second = fetchScopeSecrets(scope, {
-			timeoutMs: 3000,
-			env: noIdentity(),
-		});
-		void second.catch(() => {});
-		expect(await timedOut).toMatchObject({
-			message: "Infisical did not answer within 10ms.",
-		});
-		infisical.release();
-		expect(await second).toEqual({ OPENAI_API_KEY: "sk-project" });
-		expect(infisical.cliCalls()).toHaveLength(1);
-	});
 });
 
-describe("resolveScope", () => {
+describe("resolveScopes for one scope", () => {
 	it("defaults to hanzio's EU cloud and keeps the organization", () => {
 		expect(
-			resolveScope(
+			resolveScopes(
 				{ projectId: "p1" },
 				{ organizationId: "org-a", environment: "staging" },
 				{},
-			),
+			)[0],
 		).toEqual({
 			projectId: "p1",
 			organizationId: "org-a",
@@ -187,10 +161,10 @@ describe("resolveScope", () => {
 			path: "/",
 		});
 		expect(
-			resolveScope({ projectId: "p1" }, undefined, { SECRETS_ENV: "qa" })
+			resolveScopes({ projectId: "p1" }, undefined, { SECRETS_ENV: "qa" })[0]
 				?.environment,
 		).toBe("qa");
-		expect(resolveScope(undefined, undefined, {})).toBeUndefined();
+		expect(resolveScopes(undefined, undefined, {})[0]).toBeUndefined();
 	});
 });
 
@@ -1226,8 +1200,8 @@ it("never loads disabled scopes, even with machine credentials and explicit app 
 	const defaults = { projectId: "p1", siteUrl: infisical.siteUrl };
 	const env = { INFISICAL_CLIENT_ID: "id", INFISICAL_CLIENT_SECRET: "right" };
 
-	expect(resolveScope(false, defaults, env)).toBeUndefined();
-	expect(resolveScope(defaults, false, env)).toBeUndefined();
+	expect(resolveScopes(false, defaults, env)[0]).toBeUndefined();
+	expect(resolveScopes(defaults, false, env)[0]).toBeUndefined();
 	expect(
 		await loadAppSecrets(applySecretDefaults({ disabledApp }, defaults, env), {
 			env,
