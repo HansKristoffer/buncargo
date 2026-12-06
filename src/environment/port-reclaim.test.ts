@@ -1,6 +1,5 @@
-import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, expect, it, spyOn } from "bun:test";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
 	FULL_RANGE_BASE_PORT,
@@ -13,7 +12,7 @@ import {
 	readPortPlan,
 } from "../core/port-allocation";
 import { buildRunEntry, publishRun } from "../core/run-registry";
-import { useTempHome } from "../core/test-env.testing";
+import { useEnv, useTempDirs, useTempHome } from "../core/test-env.testing";
 import { createDevEnvironment } from "./create-dev-environment";
 import { allocateReclaiming } from "./port-reclaim";
 
@@ -21,19 +20,14 @@ import { allocateReclaiming } from "./port-reclaim";
 // answers here (the preload's stubs), so a checkout holds containers only
 // through a finished run on record.
 useTempHome();
-const savedOffset = process.env.BUNCARGO_PORT_OFFSET;
+useEnv({ BUNCARGO_PORT_OFFSET: undefined });
+const tempDir = useTempDirs();
 let dir: string;
 let newRoot: string;
 beforeEach(() => {
-	dir = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-reclaim-")));
-	delete process.env.BUNCARGO_PORT_OFFSET;
+	dir = tempDir("buncargo-reclaim-");
 	newRoot = join(dir, "new");
 	mkdirSync(newRoot);
-});
-afterEach(() => {
-	if (savedOffset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-	else process.env.BUNCARGO_PORT_OFFSET = savedOffset;
-	rmSync(dir, { recursive: true, force: true });
 });
 
 const services = { db: { port: FULL_RANGE_BASE_PORT } };

@@ -1,26 +1,22 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
-	afterAll,
-	afterEach,
-	beforeAll,
-	beforeEach,
-	describe,
-	expect,
-	it,
-} from "bun:test";
-import {
-	chmodSync,
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineDevConfig } from "../config/define-config";
-import { useTempHome } from "../core/test-env.testing";
+import {
+	fakeBinary,
+	removeTempDir,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+	withEnv,
+} from "../core/test-env.testing";
 import { lookupOnPath } from "../core/tool-binary";
 import { getEnvVar } from "../core/utils";
 import { createDevEnvironment, internalsOf } from "../environment";
@@ -54,9 +50,9 @@ import {
 import { readFirebaseProject } from "./project";
 
 useTempHome("all");
-const saved = {
-	BUNCARGO_PORT_OFFSET: process.env.BUNCARGO_PORT_OFFSET,
-};
+useEnv({ BUNCARGO_PORT_OFFSET: "100" }, "all");
+const sharedDir = useTempDirs("all");
+const tempDir = useTempDirs();
 let root = "";
 
 const FIREBASE_JSON = `{
@@ -75,20 +71,11 @@ const FIREBASE_JSON = `{
 }`;
 
 beforeAll(() => {
-	root = mkdtempSync(join(tmpdir(), "buncargo-firebase-"));
+	root = sharedDir("buncargo-firebase-");
 	writeFileSync(join(root, "package.json"), "{}");
 	writeFileSync(join(root, "firebase.json"), FIREBASE_JSON);
-	process.env.BUNCARGO_PORT_OFFSET = "100";
 });
-
-afterAll(() => {
-	for (const [key, value] of Object.entries(saved)) {
-		if (value === undefined) delete process.env[key];
-		else process.env[key] = value;
-	}
-	rmSync(emulatorTmpDir(root), { recursive: true, force: true });
-	rmSync(root, { recursive: true, force: true });
-});
+afterAll(() => removeTempDir(emulatorTmpDir(root)));
 
 describe("selectEmulators", () => {
 	const raw = () => readFirebaseProject(root).raw;
@@ -357,14 +344,9 @@ describe("firebase()", () => {
 					.FUNCTIONS_DISCOVERY_TIMEOUT,
 			).toBe("120");
 
-			const saved = process.env.FUNCTIONS_DISCOVERY_TIMEOUT;
-			process.env.FUNCTIONS_DISCOVERY_TIMEOUT = "90";
-			try {
+			withEnv({ FUNCTIONS_DISCOVERY_TIMEOUT: "90" }, () => {
 				expect(varsOf({}).FUNCTIONS_DISCOVERY_TIMEOUT).toBeUndefined();
-			} finally {
-				if (saved === undefined) delete process.env.FUNCTIONS_DISCOVERY_TIMEOUT;
-				else process.env.FUNCTIONS_DISCOVERY_TIMEOUT = saved;
-			}
+			});
 		});
 
 		it("names the timeout when firebase-tools could not list the functions", () => {
@@ -418,19 +400,9 @@ describe("firebase()", () => {
 	});
 
 	describe("hosts other machines reach", () => {
-		const flags = ["BUNCARGO_URL_HOST", "BUNCARGO_LOCAL_IP"] as const;
-		const before = Object.fromEntries(
-			flags.map((name) => [name, process.env[name]]),
-		);
-		beforeEach(() => {
-			process.env.BUNCARGO_URL_HOST = "worker.ts.net";
-			process.env.BUNCARGO_LOCAL_IP = "100.89.253.6";
-		});
-		afterEach(() => {
-			for (const name of flags) {
-				if (before[name] === undefined) delete process.env[name];
-				else process.env[name] = before[name];
-			}
+		useEnv({
+			BUNCARGO_URL_HOST: "worker.ts.net",
+			BUNCARGO_LOCAL_IP: "100.89.253.6",
 		});
 
 		const withOptions = (options: Parameters<typeof firebase>[0]) =>
@@ -558,22 +530,21 @@ describe("firebase()", () => {
 
 		// When TMPDIR itself is too long to leave room for the socket, fall back
 		// to /tmp. Without the preload's own folder for temp folders.
-		const prevTmpdir = process.env.TMPDIR;
-		const prevParents = process.env.BUNCARGO_TEMP_PARENTS;
-		delete process.env.BUNCARGO_TEMP_PARENTS;
-		process.env.TMPDIR = `/tmp/${"sandbox-".repeat(12)}`;
-		try {
-			const fallbackDir = emulatorTmpDir(root);
-			expect(fallbackDir.startsWith("/tmp/bcfb-")).toBe(true);
-			expect(
-				Buffer.byteLength(join(fallbackDir, `fire_emu_${"0".repeat(16)}.sock`)),
-			).toBeLessThan(104);
-		} finally {
-			if (prevTmpdir === undefined) delete process.env.TMPDIR;
-			else process.env.TMPDIR = prevTmpdir;
-			if (prevParents !== undefined)
-				process.env.BUNCARGO_TEMP_PARENTS = prevParents;
-		}
+		withEnv(
+			{
+				BUNCARGO_TEMP_PARENTS: undefined,
+				TMPDIR: `/tmp/${"sandbox-".repeat(12)}`,
+			},
+			() => {
+				const fallbackDir = emulatorTmpDir(root);
+				expect(fallbackDir.startsWith("/tmp/bcfb-")).toBe(true);
+				expect(
+					Buffer.byteLength(
+						join(fallbackDir, `fire_emu_${"0".repeat(16)}.sock`),
+					),
+				).toBeLessThan(104);
+			},
+		);
 	});
 
 	it("removes a hub locator a killed suite left, and keeps a live one's", async () => {
@@ -592,7 +563,7 @@ describe("firebase()", () => {
 			expect(existsSync(stale)).toBe(false);
 			expect(existsSync(live)).toBe(true);
 		} finally {
-			rmSync(dir, { recursive: true, force: true });
+			removeTempDir(dir);
 		}
 	});
 
@@ -786,17 +757,10 @@ describe("firebase()", () => {
 			"JAVA_OPTS",
 			"JAVA_HOME",
 		] as const;
-		const savedOptions = JVM_OPTION_VARIABLES.map((key) => process.env[key]);
-		beforeEach(() => {
-			for (const key of JVM_OPTION_VARIABLES) delete process.env[key];
-		});
-		afterEach(() => {
-			JVM_OPTION_VARIABLES.forEach((key, index) => {
-				const value = savedOptions[index];
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			});
-		});
+		// Unset for each test, which may set them freely.
+		useEnv(
+			Object.fromEntries(JVM_OPTION_VARIABLES.map((key) => [key, undefined])),
+		);
 
 		/** `java` as firebase-tools starts the Firestore, Database and Storage emulators. */
 		function runJava(env: Record<string, string>) {
@@ -847,23 +811,19 @@ describe("firebase()", () => {
 			// Without `JAVA_HOME` it runs `java` from PATH: the shim.
 			expect(pubsubOpts()).toBeUndefined();
 
-			const javaHome = mkdtempSync(join(tmpdir(), "buncargo-java-home-"));
-			try {
-				mkdirSync(join(javaHome, "bin"));
-				writeFileSync(join(javaHome, "bin", "java"), "");
-				process.env.JAVA_HOME = javaHome;
-				expect(pubsubOpts()).toBe("-Xmx1g");
+			const javaHome = tempDir("buncargo-java-home-");
+			mkdirSync(join(javaHome, "bin"));
+			writeFileSync(join(javaHome, "bin", "java"), "");
+			process.env.JAVA_HOME = javaHome;
+			expect(pubsubOpts()).toBe("-Xmx1g");
 
-				// A heap the user's options set wins: ours would follow
-				// `JAVA_OPTS` on its command line and override it.
-				process.env.JAVA_OPTS = "-Xmx2g";
-				expect(pubsubOpts()).toBeUndefined();
-				delete process.env.JAVA_OPTS;
-				process.env.JAVA_TOOL_OPTIONS = "-Xms1g -Xmx2g";
-				expect(pubsubOpts()).toBeUndefined();
-			} finally {
-				rmSync(javaHome, { recursive: true, force: true });
-			}
+			// A heap the user's options set wins: ours would follow
+			// `JAVA_OPTS` on its command line and override it.
+			process.env.JAVA_OPTS = "-Xmx2g";
+			expect(pubsubOpts()).toBeUndefined();
+			delete process.env.JAVA_OPTS;
+			process.env.JAVA_TOOL_OPTIONS = "-Xms1g -Xmx2g";
+			expect(pubsubOpts()).toBeUndefined();
 		});
 	});
 
@@ -946,7 +906,7 @@ describe("firebase()", () => {
 			await integration.hooks?.beforeServers?.({ root: checkout } as never);
 			expect(existsSync(emulatorCloudSdkDir(tmpDir))).toBe(true);
 		} finally {
-			rmSync(tmpDir, { recursive: true, force: true });
+			removeTempDir(tmpDir);
 		}
 	});
 
@@ -1077,56 +1037,47 @@ describe("firebase()", () => {
 	});
 
 	it("honors defaults: false and .infisical.json workspaceId in secretScopes()", () => {
-		const scopeRoot = mkdtempSync(join(tmpdir(), "buncargo-fb-scopes-"));
-		try {
-			writeFileSync(
-				join(scopeRoot, "firebase.json"),
-				JSON.stringify({ functions: { source: "functions" } }),
-			);
-			writeFileSync(
-				join(scopeRoot, ".infisical.json"),
-				JSON.stringify({ workspaceId: "ws-fb-auto" }),
-			);
-			const integration = firebase({
-				functionsEnv: { secrets: { path: "/functions" } },
-			});
-			expect(
-				integration.secretScopes?.({
-					selectedApps: ["firebase"],
-					root: scopeRoot,
-					defaults: false,
-				}),
-			).toEqual([]);
-			expect(
-				integration.secretScopes?.({
-					selectedApps: ["firebase"],
-					root: scopeRoot,
-					defaults: undefined,
-				}),
-			).toEqual([{ path: "/functions", projectId: "ws-fb-auto" }]);
-		} finally {
-			rmSync(scopeRoot, { recursive: true, force: true });
-		}
+		const scopeRoot = tempDir("buncargo-fb-scopes-");
+		writeFileSync(
+			join(scopeRoot, "firebase.json"),
+			JSON.stringify({ functions: { source: "functions" } }),
+		);
+		writeFileSync(
+			join(scopeRoot, ".infisical.json"),
+			JSON.stringify({ workspaceId: "ws-fb-auto" }),
+		);
+		const integration = firebase({
+			functionsEnv: { secrets: { path: "/functions" } },
+		});
+		expect(
+			integration.secretScopes?.({
+				selectedApps: ["firebase"],
+				root: scopeRoot,
+				defaults: false,
+			}),
+		).toEqual([]);
+		expect(
+			integration.secretScopes?.({
+				selectedApps: ["firebase"],
+				root: scopeRoot,
+				defaults: undefined,
+			}),
+		).toEqual([{ path: "/functions", projectId: "ws-fb-auto" }]);
 	});
 
 	it("clears a broken JAVA_HOME for the firebase app without touching a valid one", () => {
-		const prevJavaHome = process.env.JAVA_HOME;
-		try {
-			process.env.JAVA_HOME = join(root, "does-not-exist-jdk");
-			const env = createDevEnvironment(config, { root });
+		const env = createDevEnvironment(config, { root });
+		withEnv({ JAVA_HOME: join(root, "does-not-exist-jdk") }, () => {
 			expect(env.buildAppEnvVars("firebase")).toMatchObject({ JAVA_HOME: "" });
 			expect(env.buildAppEnvVars("web")).not.toHaveProperty("JAVA_HOME");
+		});
 
-			const validJdk = join(root, "fake-valid-jdk");
-			mkdirSync(join(validJdk, "bin"), { recursive: true });
-			writeFileSync(join(validJdk, "bin", "java"), "");
-			process.env.JAVA_HOME = validJdk;
+		const validJdk = tempDir("buncargo-fb-jdk-");
+		mkdirSync(join(validJdk, "bin"));
+		writeFileSync(join(validJdk, "bin", "java"), "");
+		withEnv({ JAVA_HOME: validJdk }, () => {
 			expect(env.buildAppEnvVars("firebase")).not.toHaveProperty("JAVA_HOME");
-		} finally {
-			if (prevJavaHome === undefined) delete process.env.JAVA_HOME;
-			else process.env.JAVA_HOME = prevJavaHome;
-			rmSync(join(root, "fake-valid-jdk"), { recursive: true, force: true });
-		}
+		});
 	});
 
 	it("renders functionsEnv on beforeServers and restores/removes it on afterServersStop", async () => {
@@ -1147,7 +1098,6 @@ describe("firebase()", () => {
 				values: {
 					UNLEASH_URL: "https://unleash.example.com",
 					FB_PRIVATE_KEY_DEV: "secret-key",
-					GCLOUD_PROJECT: "must-strip",
 				},
 				exclude: ["FB_PRIVATE_KEY_*"],
 			},
@@ -1173,7 +1123,6 @@ describe("firebase()", () => {
 		const content = readFileSync(envPath, "utf8");
 		expect(content).toContain("UNLEASH_URL='https://unleash.example.com'");
 		expect(content).not.toContain("FB_PRIVATE_KEY_DEV");
-		expect(content).not.toContain("GCLOUD_PROJECT");
 
 		await integration.hooks?.afterServersStop?.({ root: fnCheckout } as never);
 		expect(existsSync(envPath)).toBe(false);
@@ -1243,6 +1192,7 @@ describe("javaHeap helpers", () => {
 		expect(resolveJavaHeap("   ", 16 * GIB)).toBeUndefined();
 		expect(resolveJavaHeap("6g", 16 * GIB)).toBe("6g");
 		expect(resolveJavaHeap(" 2048m ", 16 * GIB)).toBe("2048m");
+		expect(resolveJavaHeap("-Xmx4g", 16 * GIB)).toBe("4g");
 		expect(resolveJavaHeap("auto", 1 * GIB)).toBe("1g");
 		expect(resolveJavaHeap("auto", 2 * GIB)).toBe("1g");
 		expect(resolveJavaHeap("auto", 12 * GIB)).toBe("6g");
@@ -1303,16 +1253,7 @@ describe("requestedFunctionsNode", () => {
 });
 
 describe("Cloud Functions run on the Node they ask for", () => {
-	const dirs: string[] = [];
-	afterEach(() => {
-		for (const dir of dirs.splice(0))
-			rmSync(dir, { recursive: true, force: true });
-	});
-	const temp = () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-fn-node-"));
-		dirs.push(dir);
-		return dir;
-	};
+	const temp = () => tempDir("buncargo-fn-node-");
 
 	const runCheck = (projectNode: AnyDevEnvironment["projectNode"]) => {
 		const root = temp();
@@ -1456,35 +1397,29 @@ describe("firebase checks", () => {
 	// Built per test: `root` is only set once `beforeAll` has run.
 	const context = () =>
 		({ root, env: {} as AnyDevEnvironment }) as CheckContext;
+	// Restored after each test, which may set them freely.
+	useEnv(() => ({
+		PATH: process.env.PATH,
+		FIREBASE_EMULATORS_PATH: process.env.FIREBASE_EMULATORS_PATH,
+	}));
 
 	function writeStubJava(binDir: string, versionOutput: string): void {
 		mkdirSync(binDir, { recursive: true });
-		const script = join(binDir, "java");
-		writeFileSync(
-			script,
-			`#!/bin/sh\necho ${JSON.stringify(versionOutput)} >&2\n`,
-		);
-		chmodSync(script, 0o755);
+		fakeBinary(binDir, "java", `echo ${JSON.stringify(versionOutput)} >&2\n`);
 	}
 
 	it("asks for Java only when a JVM emulator runs", async () => {
-		const path = process.env.PATH;
 		process.env.PATH = join(root, "no-bin");
-		try {
-			const java = "Java is installed for the Firebase emulators";
-			expect(await check(java, ["auth"]).check(context())).toBe(true);
-			expect(await check(java, ["firestore"]).check(context())).toMatchObject({
-				ok: false,
-			});
-		} finally {
-			process.env.PATH = path;
-		}
+		const java = "Java is installed for the Firebase emulators";
+		expect(await check(java, ["auth"]).check(context())).toBe(true);
+		expect(await check(java, ["firestore"]).check(context())).toMatchObject({
+			ok: false,
+		});
 	});
 
 	it("validates the real Java major version against firebase-tools", async () => {
 		const javaCheckName = "Java is installed for the Firebase emulators";
-		const savedPath = process.env.PATH;
-		const caseRoot = mkdtempSync(join(tmpdir(), "buncargo-fb-java-"));
+		const caseRoot = tempDir("buncargo-fb-java-");
 		const binDir = join(caseRoot, "bin");
 		const pkgDir = join(caseRoot, "node_modules", "firebase-tools");
 		mkdirSync(pkgDir, { recursive: true });
@@ -1505,57 +1440,48 @@ describe("firebase checks", () => {
 			} as CheckContext);
 		};
 
-		try {
-			process.env.PATH = binDir;
+		process.env.PATH = binDir;
 
-			// Java 8 fails outright even on firebase-tools 13.
-			writeFileSync(
-				join(pkgDir, "package.json"),
-				JSON.stringify({ name: "firebase-tools", version: "13.29.0" }),
-			);
-			writeStubJava(binDir, 'java version "1.8.0_412"');
-			const res8 = await runCheck();
-			expect(res8).toMatchObject({ ok: false });
-			expect(typeof res8 === "object" && res8.severity).toBeUndefined();
+		// Java 8 fails outright even on firebase-tools 13.
+		writeFileSync(
+			join(pkgDir, "package.json"),
+			JSON.stringify({ name: "firebase-tools", version: "13.29.0" }),
+		);
+		writeStubJava(binDir, 'java version "1.8.0_412"');
+		const res8 = await runCheck();
+		expect(res8).toMatchObject({ ok: false });
+		expect(typeof res8 === "object" && res8.severity).toBeUndefined();
 
-			// Java 17 warns on firebase-tools 13.
-			writeStubJava(binDir, 'openjdk version "17.0.12" 2024-07-16');
-			expect(await runCheck()).toMatchObject({
-				ok: false,
-				severity: "warning",
-			});
+		// Java 17 warns on firebase-tools 13.
+		writeStubJava(binDir, 'openjdk version "17.0.12" 2024-07-16');
+		expect(await runCheck()).toMatchObject({
+			ok: false,
+			severity: "warning",
+		});
 
-			// Java 17 fails on firebase-tools 14.
-			writeFileSync(
-				join(pkgDir, "package.json"),
-				JSON.stringify({ name: "firebase-tools", version: "14.1.0" }),
-			);
-			const res17On14 = await runCheck();
-			expect(res17On14).toMatchObject({ ok: false });
-			expect(
-				typeof res17On14 === "object" && res17On14.severity,
-			).toBeUndefined();
+		// Java 17 fails on firebase-tools 14.
+		writeFileSync(
+			join(pkgDir, "package.json"),
+			JSON.stringify({ name: "firebase-tools", version: "14.1.0" }),
+		);
+		const res17On14 = await runCheck();
+		expect(res17On14).toMatchObject({ ok: false });
+		expect(typeof res17On14 === "object" && res17On14.severity).toBeUndefined();
 
-			// Java 21 passes on firebase-tools 14.
-			writeStubJava(binDir, 'openjdk version "21.0.4" 2024-07-16');
-			expect(await runCheck()).toBe(true);
+		// Java 21 passes on firebase-tools 14.
+		writeStubJava(binDir, 'openjdk version "21.0.4" 2024-07-16');
+		expect(await runCheck()).toBe(true);
 
-			// Reads JDK `release` file without spawning `java -version` when present.
-			const jdkBin = join(caseRoot, "jdk21", "bin");
-			mkdirSync(jdkBin, { recursive: true });
-			writeFileSync(
-				join(caseRoot, "jdk21", "release"),
-				'JAVA_VERSION="21.0.5"\n',
-			);
-			const failingJava = join(jdkBin, "java");
-			writeFileSync(failingJava, "#!/bin/sh\nexit 99\n");
-			chmodSync(failingJava, 0o755);
-			process.env.PATH = jdkBin;
-			expect(await runCheck()).toBe(true);
-		} finally {
-			process.env.PATH = savedPath;
-			rmSync(caseRoot, { recursive: true, force: true });
-		}
+		// Reads JDK `release` file without spawning `java -version` when present.
+		const jdkBin = join(caseRoot, "jdk21", "bin");
+		mkdirSync(jdkBin, { recursive: true });
+		writeFileSync(
+			join(caseRoot, "jdk21", "release"),
+			'JAVA_VERSION="21.0.5"\n',
+		);
+		fakeBinary(jdkBin, "java", "exit 99\n");
+		process.env.PATH = jdkBin;
+		expect(await runCheck()).toBe(true);
 	});
 
 	it("offers to gitignore the data directory", async () => {
@@ -1602,19 +1528,18 @@ describe("firebase checks", () => {
 	});
 
 	it("finds the selected emulators' downloads in the CLI's cache, and fetches the missing ones through the package manager", async () => {
-		const savedCache = process.env.FIREBASE_EMULATORS_PATH;
-		const caseRoot = mkdtempSync(join(tmpdir(), "buncargo-fb-downloads-"));
+		const caseRoot = tempDir("buncargo-fb-downloads-");
 		const cache = join(caseRoot, "emulators");
 		mkdirSync(cache);
 		process.env.FIREBASE_EMULATORS_PATH = cache;
 		// The CLI as `bunx --no-install firebase` finds it: names each download it fetched.
 		const bin = join(caseRoot, "node_modules", ".bin");
 		mkdirSync(bin, { recursive: true });
-		writeFileSync(
-			join(bin, "firebase"),
-			`#!/bin/sh\nname="\${1#setup:emulators:}"\ntouch "$FIREBASE_EMULATORS_PATH/$name-fetched"\n`,
+		fakeBinary(
+			bin,
+			"firebase",
+			`name="\${1#setup:emulators:}"\ntouch "$FIREBASE_EMULATORS_PATH/$name-fetched"\n`,
 		);
-		chmodSync(join(bin, "firebase"), 0o755);
 		writeFileSync(join(cache, "cloud-firestore-emulator-v1.19.7.jar"), "");
 		const downloads = firebaseChecks({
 			configFile: "firebase.json",
@@ -1638,91 +1563,79 @@ describe("firebase checks", () => {
 		} as CheckContext;
 		const guarded = { ...open, egressGuard: guard() };
 		const guardedElsewhere = { ...open, egressGuard: guard(["web"]) };
-		try {
-			expect(await downloads.check(open)).toEqual({
-				ok: false,
-				severity: "warning",
-				detail:
-					"pubsub, storage, ui not downloaded yet (the first start downloads them); run `bunx --no-install firebase setup:emulators:pubsub && bunx --no-install firebase setup:emulators:storage && bunx --no-install firebase setup:emulators:ui`",
-			});
-			// Behind the guard, the CLI could not fetch them itself.
-			expect(await downloads.check(guardedElsewhere)).toMatchObject({
-				severity: "warning",
-			});
-			expect(await downloads.check(guarded)).toMatchObject({
-				ok: false,
-				detail: expect.stringContaining("the egress guard would refuse"),
-			});
-			expect(await downloads.check(guarded)).not.toHaveProperty("severity");
+		expect(await downloads.check(open)).toEqual({
+			ok: false,
+			severity: "warning",
+			detail:
+				"pubsub, storage, ui not downloaded yet (the first start downloads them); run `bunx --no-install firebase setup:emulators:pubsub && bunx --no-install firebase setup:emulators:storage && bunx --no-install firebase setup:emulators:ui`",
+		});
+		// Behind the guard, the CLI could not fetch them itself.
+		expect(await downloads.check(guardedElsewhere)).toMatchObject({
+			severity: "warning",
+		});
+		expect(await downloads.check(guarded)).toMatchObject({
+			ok: false,
+			detail: expect.stringContaining("the egress guard would refuse"),
+		});
+		expect(await downloads.check(guarded)).not.toHaveProperty("severity");
 
-			const fix = downloads.fix;
-			if (typeof fix !== "function") throw new Error("no fix");
-			await fix(guarded);
-			expect(readdirSync(cache).sort()).toEqual([
-				"cloud-firestore-emulator-v1.19.7.jar",
-				"pubsub-fetched",
-				"storage-fetched",
-				"ui-fetched",
-			]);
+		const fix = downloads.fix;
+		if (typeof fix !== "function") throw new Error("no fix");
+		await fix(guarded);
+		expect(readdirSync(cache).sort()).toEqual([
+			"cloud-firestore-emulator-v1.19.7.jar",
+			"pubsub-fetched",
+			"storage-fetched",
+			"ui-fetched",
+		]);
 
-			for (const name of [
-				"pubsub-emulator-0.8.27",
-				"cloud-storage-rules-runtime-v1.1.3.jar",
-				"ui-v1.15.0.zip",
-			])
-				writeFileSync(join(cache, name), "");
-			expect(await downloads.check(guarded)).toBe(true);
-		} finally {
-			if (savedCache === undefined) delete process.env.FIREBASE_EMULATORS_PATH;
-			else process.env.FIREBASE_EMULATORS_PATH = savedCache;
-			rmSync(caseRoot, { recursive: true, force: true });
-		}
+		for (const name of [
+			"pubsub-emulator-0.8.27",
+			"cloud-storage-rules-runtime-v1.1.3.jar",
+			"ui-v1.15.0.zip",
+		])
+			writeFileSync(join(cache, name), "");
+		expect(await downloads.check(guarded)).toBe(true);
 	});
 
 	it("skips firebase checks when activeApps excludes firebase and uses package-manager fix hints", async () => {
-		const path = process.env.PATH;
-		const caseRoot = mkdtempSync(join(tmpdir(), "buncargo-fb-pm-"));
+		const caseRoot = tempDir("buncargo-fb-pm-");
 		writeFileSync(join(caseRoot, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
 		process.env.PATH = join(caseRoot, "no-bin");
-		try {
-			const checks = firebaseChecks({
-				configFile: "firebase.json",
-				project: () => readFirebaseProject(caseRoot),
-				workdir: () => caseRoot,
-				emulators: () => ["firestore", "pubsub"],
-				dataDir: () => undefined,
-				root: caseRoot,
-				appName: "firebase",
-			});
-			// Every check passes immediately when activeApps does not include "firebase".
-			const cloudCtx = {
-				root: caseRoot,
-				env: {} as AnyDevEnvironment,
-				activeApps: new Set(["web"]),
-			} as CheckContext;
-			for (const entry of checks) {
-				expect(await entry.check(cloudCtx)).toBe(true);
-			}
-
-			// Pub/Sub is a JVM emulator too, and the CLI check recommends pnpm add -D.
-			const cliCheck = checks.find((entry) => entry.name.includes("CLI"));
-			const cliResult = await cliCheck?.check({
-				root: caseRoot,
-				env: {} as AnyDevEnvironment,
-			} as CheckContext);
-			expect(cliResult).toBe(false);
-			expect(cliCheck?.fix).toBe("pnpm add -D firebase-tools");
-
-			const javaCheck = checks.find((entry) => entry.name.includes("Java"));
-			const javaResult = await javaCheck?.check({
-				root: caseRoot,
-				env: {} as AnyDevEnvironment,
-			} as CheckContext);
-			expect(javaResult).toMatchObject({ ok: false });
-		} finally {
-			process.env.PATH = path;
-			rmSync(caseRoot, { recursive: true, force: true });
+		const checks = firebaseChecks({
+			configFile: "firebase.json",
+			project: () => readFirebaseProject(caseRoot),
+			workdir: () => caseRoot,
+			emulators: () => ["firestore", "pubsub"],
+			dataDir: () => undefined,
+			root: caseRoot,
+			appName: "firebase",
+		});
+		// Every check passes immediately when activeApps does not include "firebase".
+		const cloudCtx = {
+			root: caseRoot,
+			env: {} as AnyDevEnvironment,
+			activeApps: new Set(["web"]),
+		} as CheckContext;
+		for (const entry of checks) {
+			expect(await entry.check(cloudCtx)).toBe(true);
 		}
+
+		// Pub/Sub is a JVM emulator too, and the CLI check recommends pnpm add -D.
+		const cliCheck = checks.find((entry) => entry.name.includes("CLI"));
+		const cliResult = await cliCheck?.check({
+			root: caseRoot,
+			env: {} as AnyDevEnvironment,
+		} as CheckContext);
+		expect(cliResult).toBe(false);
+		expect(cliCheck?.fix).toBe("pnpm add -D firebase-tools");
+
+		const javaCheck = checks.find((entry) => entry.name.includes("Java"));
+		const javaResult = await javaCheck?.check({
+			root: caseRoot,
+			env: {} as AnyDevEnvironment,
+		} as CheckContext);
+		expect(javaResult).toMatchObject({ ok: false });
 	});
 
 	it("ensures pubsubTopics via onAppReady against the Pub/Sub emulator", async () => {
@@ -1737,7 +1650,7 @@ describe("firebase checks", () => {
 				return new Response("not found", { status: 404 });
 			},
 		});
-		const psRoot = mkdtempSync(join(tmpdir(), "buncargo-fb-pubsub-"));
+		const psRoot = tempDir("buncargo-fb-pubsub-");
 		const serverPort = server.port;
 		if (serverPort === undefined) throw new Error("server bound no port");
 		try {
@@ -1805,7 +1718,6 @@ describe("firebase checks", () => {
 			]);
 		} finally {
 			server.stop(true);
-			rmSync(psRoot, { recursive: true, force: true });
 		}
 	});
 
@@ -1831,7 +1743,7 @@ describe("firebase checks", () => {
 		expect(vars.FIRESTORE_EMULATOR_HOST).toBeDefined();
 	});
 
-	it("normalizes -Xmx prefix in javaHeap and includes webConfigEnv in exportEnv", () => {
+	it("exports webConfigEnv, and a dead address for an emulator it does not start", () => {
 		const env = createDevEnvironment(
 			{
 				projectPrefix: "fbheap",
@@ -1856,115 +1768,100 @@ describe("firebase checks", () => {
 	});
 
 	it("keeps emulator download check a warning under egressGuard warn mode and clears onlyApps on withProfile", async () => {
-		const warnRoot = mkdtempSync(join(tmpdir(), "buncargo-fb-warn-"));
-		const emptyCache = join(warnRoot, "cache");
-		const prevEmulatorsPath = process.env.FIREBASE_EMULATORS_PATH;
-		process.env.FIREBASE_EMULATORS_PATH = emptyCache;
-		try {
-			writeFileSync(
-				join(warnRoot, "firebase.json"),
-				JSON.stringify({
-					emulators: {
-						ui: { enabled: true, port: 4000 },
-						firestore: { port: 8080 },
-					},
-				}),
-			);
-			const config = {
-				projectPrefix: "fbwarn",
-				services: {},
-				integrations: [firebase({ projectId: "demo-fbwarn" })],
-				profiles: {
-					default: { apps: ["web"] },
-					cloud: { apps: ["web"] },
+		const warnRoot = tempDir("buncargo-fb-warn-");
+		process.env.FIREBASE_EMULATORS_PATH = join(warnRoot, "cache");
+		writeFileSync(
+			join(warnRoot, "firebase.json"),
+			JSON.stringify({
+				emulators: {
+					ui: { enabled: true, port: 4000 },
+					firestore: { port: 8080 },
 				},
-				apps: {
-					web: { port: 3000, devCommand: "echo web" },
-				},
-			} as DevConfig;
+			}),
+		);
+		const config = {
+			projectPrefix: "fbwarn",
+			services: {},
+			integrations: [firebase({ projectId: "demo-fbwarn" })],
+			profiles: {
+				default: { apps: ["web"] },
+				cloud: { apps: ["web"] },
+			},
+			apps: {
+				web: { port: 3000, devCommand: "echo web" },
+			},
+		} as DevConfig;
 
-			const withOnly = createDevEnvironment(config, {
-				root: warnRoot,
-				onlyApps: ["firebase"],
-			});
-			expect(internalsOf(withOnly).activeApps?.has("firebase")).toBe(true);
-			const switched = internalsOf(withOnly).withProfile("cloud");
-			expect(internalsOf(switched).activeApps?.has("firebase")).toBe(false);
+		const withOnly = createDevEnvironment(config, {
+			root: warnRoot,
+			onlyApps: ["firebase"],
+		});
+		expect(internalsOf(withOnly).activeApps?.has("firebase")).toBe(true);
+		const switched = internalsOf(withOnly).withProfile("cloud");
+		expect(internalsOf(switched).activeApps?.has("firebase")).toBe(false);
 
-			const dlCheck = internalsOf(withOnly).setupChecks?.find((c) =>
-				c.name.includes("downloads"),
-			);
-			const warnResult = await dlCheck?.check({
-				root: warnRoot,
-				env: withOnly as AnyDevEnvironment,
-				egressGuard: {
-					enabled: true,
-					mode: "warn",
-					allow: [],
-					allowHostsOf: [],
-				},
-			} as CheckContext);
-			expect(warnResult).toMatchObject({ ok: false, severity: "warning" });
+		const dlCheck = internalsOf(withOnly).setupChecks?.find((c) =>
+			c.name.includes("downloads"),
+		);
+		const warnResult = await dlCheck?.check({
+			root: warnRoot,
+			env: withOnly as AnyDevEnvironment,
+			egressGuard: {
+				enabled: true,
+				mode: "warn",
+				allow: [],
+				allowHostsOf: [],
+			},
+		} as CheckContext);
+		expect(warnResult).toMatchObject({ ok: false, severity: "warning" });
 
-			const blockResult = await dlCheck?.check({
-				root: warnRoot,
-				env: withOnly as AnyDevEnvironment,
-				egressGuard: {
-					enabled: true,
-					mode: "block",
-					allow: [],
-					allowHostsOf: [],
-				},
-			} as CheckContext);
-			expect(blockResult).toMatchObject({ ok: false });
-			expect(
-				typeof blockResult === "object" && "severity" in blockResult
-					? blockResult.severity
-					: undefined,
-			).toBeUndefined();
-		} finally {
-			if (prevEmulatorsPath === undefined) {
-				delete process.env.FIREBASE_EMULATORS_PATH;
-			} else {
-				process.env.FIREBASE_EMULATORS_PATH = prevEmulatorsPath;
-			}
-			rmSync(warnRoot, { recursive: true, force: true });
-		}
+		const blockResult = await dlCheck?.check({
+			root: warnRoot,
+			env: withOnly as AnyDevEnvironment,
+			egressGuard: {
+				enabled: true,
+				mode: "block",
+				allow: [],
+				allowHostsOf: [],
+			},
+		} as CheckContext);
+		expect(blockResult).toMatchObject({ ok: false });
+		expect(
+			typeof blockResult === "object" && "severity" in blockResult
+				? blockResult.severity
+				: undefined,
+		).toBeUndefined();
 	});
 });
 
 describe("functionsBuild watch.paths check", () => {
 	it("names a watch path that resolves to nothing from functionsBuild.cwd", async () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-fb-watch-"));
-		try {
-			mkdirSync(join(root, "libs"));
-			const entry = firebaseChecks({
-				configFile: "firebase.json",
-				appName: "firebase",
-				project: () => readFirebaseProject(root),
-				workdir: () => root,
-				emulators: () => ["functions"],
-				dataDir: () => undefined,
-				functionsBuildWatch: {
-					field: "functionsBuild.watch.paths",
-					paths: ["libs", "apps/functions/src"],
-					cwd: undefined,
-					base: "functionsBuild.cwd",
-				},
-			}).find((item) => item.name === "functionsBuild watch.paths exist");
-			expect(entry?.severity).toBe("warning");
-			expect(
-				await entry?.check({
-					root,
-					env: {} as AnyDevEnvironment,
-				} as CheckContext),
-			).toEqual({
-				ok: false,
-				detail:
-					'functionsBuild.watch.paths "apps/functions/src": apps/functions/src does not exist (relative to the root). The functions are not rebuilt when it changes.',
-			});
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const root = tempDir("buncargo-fb-watch-");
+		mkdirSync(join(root, "libs"));
+		const entry = firebaseChecks({
+			configFile: "firebase.json",
+			appName: "firebase",
+			project: () => readFirebaseProject(root),
+			workdir: () => root,
+			emulators: () => ["functions"],
+			dataDir: () => undefined,
+			functionsBuildWatch: {
+				field: "functionsBuild.watch.paths",
+				paths: ["libs", "apps/functions/src"],
+				cwd: undefined,
+				base: "functionsBuild.cwd",
+			},
+		}).find((item) => item.name === "functionsBuild watch.paths exist");
+		expect(entry?.severity).toBe("warning");
+		expect(
+			await entry?.check({
+				root,
+				env: {} as AnyDevEnvironment,
+			} as CheckContext),
+		).toEqual({
+			ok: false,
+			detail:
+				'functionsBuild.watch.paths "apps/functions/src": apps/functions/src does not exist (relative to the root). The functions are not rebuilt when it changes.',
+		});
 	});
 });

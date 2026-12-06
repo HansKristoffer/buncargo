@@ -18,7 +18,7 @@ import {
 	type RunEntry,
 	type RunHold,
 } from "../core/run-registry";
-import { useTempHome } from "../core/test-env.testing";
+import { until, useTempHome } from "../core/test-env.testing";
 import { libraryLeasePolicy } from "./app-leases";
 import { createDevEnvironment } from "./create-dev-environment";
 import {
@@ -197,10 +197,9 @@ describe("createRunClaimApi", () => {
 		expect(await status()).toBe("starting");
 
 		claim.servicesReady(["postgres"]);
-		const deadline = performance.now() + 5_000;
-		while ((await status()) !== "ready" && performance.now() < deadline)
-			await Bun.sleep(10);
-		expect(await status()).toBe("ready");
+		await until(async () => (await status()) === "ready", {
+			what: "the service to read ready",
+		});
 		await claim.retireRun({ containersDown: true });
 	});
 });
@@ -364,19 +363,18 @@ describe("a claim's lifecycle and its apps", () => {
 
 describe("a library start's apps", () => {
 	/** The registry is written behind the start; read it until `ready` holds. */
-	async function entryWhen(
+	function entryWhen(
 		root: string,
 		sessionId: string,
 		ready: (run: RunEntry) => boolean,
-	): Promise<RunEntry | undefined> {
-		const deadline = performance.now() + 5_000;
-		for (;;) {
-			const run = (await findRunsByRoot(root)).find(
-				(entry) => entry.sessionId === sessionId,
-			);
-			if ((run && ready(run)) || performance.now() > deadline) return run;
-			await Bun.sleep(20);
-		}
+	): Promise<RunEntry> {
+		return until(
+			async () =>
+				(await findRunsByRoot(root)).find(
+					(entry) => entry.sessionId === sessionId && ready(entry),
+				),
+			{ what: `run ${sessionId}'s entry` },
+		);
 	}
 
 	it("lists an app-only run with its apps while they run, and withdraws it on stop", async () => {

@@ -1,9 +1,11 @@
 import { expect, it } from "bun:test";
-import type { RunEntry } from "../core/run-registry";
+import { runEntry } from "../core/run-registry.testing";
 import { runsKeepingServices } from "./run-keep";
 
+// One start time, so entries built apart still compare equal.
+const startedAt = new Date(0).toISOString();
 const run = (sessionId: string, pid: number, projectName = "shop") =>
-	({ sessionId, pid, projectName }) as RunEntry;
+	runEntry({ sessionId, pid, projectName, startedAt, updatedAt: startedAt });
 
 it("keeps a project's services for every other live run of it", () => {
 	const live = [

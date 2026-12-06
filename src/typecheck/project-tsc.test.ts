@@ -1,28 +1,14 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	mkdirSync,
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "../core/test-env.testing";
 import { resolveProjectTsc } from "./project-tsc";
 
-const created: string[] = [];
-
-afterEach(() => {
-	for (const dir of created.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 /** A checkout outside this repository, so no ancestor has a TypeScript. */
 function makeCheckout(workspaces: string[]): string {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "project-tsc-test-")));
-	created.push(root);
+	const root = tempDir("project-tsc-test-");
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces }));
 	return root;
 }

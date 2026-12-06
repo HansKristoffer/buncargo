@@ -1,18 +1,24 @@
 import { expect, it } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../core/secrets/fetch";
 import { loadAppSecrets } from "../core/secrets/index";
-import { useTempHome } from "../core/test-env.testing";
+import {
+	fakeBinary,
+	until,
+	useEnv,
+	useTempHome,
+} from "../core/test-env.testing";
 import { prefetchSecrets } from "./prefetch-secrets";
 
 // The CLI lock and the session cache live under HOME: each test its own.
 const home = useTempHome();
+// Each test points it at its own fake Infisical.
+useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
 
 it("prefetches distinct app, seed and migration scopes that consumers share", async () => {
 	const fake = startFakeInfisical({ holdRequests: true });
-	const binary = process.env.BUNCARGO_INFISICAL_PATH;
 	process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
 	clearScopeSecretsCache();
 	for (const project of ["app", "seed", "migration"])
@@ -47,9 +53,10 @@ it("prefetches distinct app, seed and migration scopes that consumers share", as
 		});
 		expect(pending).toHaveLength(3);
 		const consumer = loadAppSecrets(apps, undefined);
-		const deadline = Date.now() + 3000;
-		while (listRequests().length < 3 && Date.now() < deadline)
-			await Bun.sleep(5);
+		await until(() => listRequests().length >= 3, {
+			what: "three held scope fetches",
+			timeoutMs: 3000,
+		});
 		fake.release();
 		await Promise.all(pending);
 		expect(await consumer).toEqual({
@@ -65,21 +72,19 @@ it("prefetches distinct app, seed and migration scopes that consumers share", as
 	} finally {
 		clearScopeSecretsCache();
 		fake.stop();
-		if (binary === undefined) delete process.env.BUNCARGO_INFISICAL_PATH;
-		else process.env.BUNCARGO_INFISICAL_PATH = binary;
 	}
 });
 
 it("aborts the CLI fetch and releases its machine lock", async () => {
 	const fake = startFakeInfisical();
-	const binary = process.env.BUNCARGO_INFISICAL_PATH;
 	process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
 	clearScopeSecretsCache();
 	const marker = join(fake.home, "started");
 	// Hangs once it has recorded its pid, well inside the CLI's own timeout.
-	writeFileSync(
-		fake.cliPath,
-		`#!/bin/sh\necho $$ > '${marker}'\nexec sleep 60\n`,
+	fakeBinary(
+		dirname(fake.cliPath),
+		basename(fake.cliPath),
+		`echo $$ > '${marker}'\nexec sleep 60\n`,
 	);
 	const controller = new AbortController();
 	try {
@@ -90,9 +95,7 @@ it("aborts the CLI fetch and releases its machine lock", async () => {
 			migrations: [],
 			signal: controller.signal,
 		});
-		const deadline = Date.now() + 5000;
-		while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(10);
-		expect(existsSync(marker)).toBe(true);
+		await until(() => existsSync(marker), { what: "the CLI to start" });
 		controller.abort(new Error("cancelled"));
 		const results = await Promise.allSettled(pending);
 		expect(results[0]?.status).toBe("rejected");
@@ -105,15 +108,12 @@ it("aborts the CLI fetch and releases its machine lock", async () => {
 		controller.abort();
 		clearScopeSecretsCache();
 		fake.stop();
-		if (binary === undefined) delete process.env.BUNCARGO_INFISICAL_PATH;
-		else process.env.BUNCARGO_INFISICAL_PATH = binary;
 	}
 });
 
 it("reports a failed prefetched scope only once when consumers retry", async () => {
 	// Signed in, but the project does not exist: a warning, not a stop.
 	const fake = startFakeInfisical();
-	const binary = process.env.BUNCARGO_INFISICAL_PATH;
 	const warn = console.warn;
 	const warnings: string[] = [];
 	process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
@@ -138,8 +138,6 @@ it("reports a failed prefetched scope only once when consumers retry", async () 
 		console.warn = warn;
 		clearScopeSecretsCache();
 		fake.stop();
-		if (binary === undefined) delete process.env.BUNCARGO_INFISICAL_PATH;
-		else process.env.BUNCARGO_INFISICAL_PATH = binary;
 	}
 });
 

@@ -1,12 +1,12 @@
-import { afterAll, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createMilestoneScanner } from "../core/process/milestones";
+import { useTempDirs } from "../core/test-env.testing";
 import type { IntegrationConfig } from "../types";
 import { firebase } from "./index";
 
-const root = mkdtempSync(join(tmpdir(), "buncargo-firebase-milestones-"));
+const root = useTempDirs("all")("buncargo-firebase-milestones-");
 writeFileSync(
 	join(root, "firebase.json"),
 	JSON.stringify({
@@ -14,7 +14,6 @@ writeFileSync(
 		emulators: { auth: { port: 9099 }, functions: { port: 5001 } },
 	}),
 );
-afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 /** The milestones `firebase()` gives its app, fed firebase-tools' own lines. */
 function stepsOf(output: string): string[] {

@@ -9,7 +9,7 @@ import {
 } from "../core/process/process-table";
 import { REGISTRY_VERSION } from "../core/run-registry";
 import { runEntry } from "../core/run-registry.testing";
-import { useTempHome } from "../core/test-env.testing";
+import { until, useTempHome } from "../core/test-env.testing";
 import type { CheckContext } from "../types";
 import {
 	FUNCTIONS_WORKER_WARN_AT,
@@ -83,13 +83,15 @@ describe("functions workers", () => {
 			{ stdout: "ignore" },
 		);
 		try {
-			const deadline = performance.now() + 5_000;
-			let workers = { count: 0, rssKb: 0 };
-			while (workers.count === 0 && performance.now() < deadline) {
-				workers = functionsWorkersOf(
-					(await readDescendantRows(process.pid)) ?? [],
-				);
-			}
+			const workers = await until(
+				async () => {
+					const found = functionsWorkersOf(
+						(await readDescendantRows(process.pid)) ?? [],
+					);
+					return found.count > 0 && found;
+				},
+				{ what: "the worker to be counted" },
+			);
 			expect(workers.count).toBe(1);
 			expect(workers.rssKb).toBeGreaterThan(0);
 		} finally {

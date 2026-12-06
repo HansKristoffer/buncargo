@@ -1,15 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import {
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createOutputCaptureScanner } from "../core/process/output-capture";
-import { optedIn } from "../core/test-env.testing";
+import { optedIn, useTempDirs } from "../core/test-env.testing";
 import { SHOPIFY_CAPTURES } from "./index";
 
 /**
@@ -22,25 +15,22 @@ import { SHOPIFY_CAPTURES } from "./index";
  * match. Opt-in (downloads the CLI): `BUNCARGO_TEST_SHOPIFY_CLI=1`.
  */
 const VERSIONS = ["3.93.1", "4.8.2"];
+const tempDir = useTempDirs();
 
 function bundle(version: string): string {
-	const dir = mkdtempSync(join(tmpdir(), `buncargo-shopify-cli-${version}-`));
-	try {
-		writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true }));
-		const install = Bun.spawnSync(["bun", "add", `@shopify/cli@${version}`], {
-			cwd: dir,
-			stdout: "ignore",
-			stderr: "pipe",
-		});
-		if (install.exitCode !== 0) throw new Error(install.stderr.toString());
-		const dist = join(dir, "node_modules/@shopify/cli/dist");
-		return readdirSync(dist)
-			.filter((file) => file.endsWith(".js"))
-			.map((file) => readFileSync(join(dist, file), "utf8"))
-			.join("\n");
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
+	const dir = tempDir(`buncargo-shopify-cli-${version}-`);
+	writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true }));
+	const install = Bun.spawnSync(["bun", "add", `@shopify/cli@${version}`], {
+		cwd: dir,
+		stdout: "ignore",
+		stderr: "pipe",
+	});
+	if (install.exitCode !== 0) throw new Error(install.stderr.toString());
+	const dist = join(dir, "node_modules/@shopify/cli/dist");
+	return readdirSync(dist)
+		.filter((file) => file.endsWith(".js"))
+		.map((file) => readFileSync(join(dist, file), "utf8"))
+		.join("\n");
 }
 
 /**

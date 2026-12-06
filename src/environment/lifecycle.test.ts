@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -15,12 +15,18 @@ import {
 import { waitForDevServers } from "../core/network";
 import { readRemovals } from "../core/removal-log";
 import { buildRunEntry, publishRun, retireRuns } from "../core/run-registry";
-import { CI_ENV_VARS } from "../core/runtime-flags";
 import { InfisicalLoginError } from "../core/secrets/errors";
 import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../core/secrets/fetch";
 import { loadScopeSecrets, resolveScopes } from "../core/secrets/index";
-import { useTempHome } from "../core/test-env.testing";
+import {
+	NOT_CI,
+	until,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+	withEnv,
+} from "../core/test-env.testing";
 import { planStart } from "../planning";
 import type { ResolvedApp } from "../types";
 import type { DevEnvVarsApi } from "./env-vars";
@@ -193,9 +199,17 @@ function fixture(
 	return { events, ctx, envVars, runClaim, serviceWatch, lifecycle };
 }
 
+const tempDir = useTempDirs();
+
 describe("startup modes and hooks", () => {
-	it("containers-only skips migrations, generation, seed, and server hooks", async () => {
-		const { events, lifecycle } = fixture();
+	it("containers-only skips bootstrap, migrations, generation, seed, and server hooks", async () => {
+		const { ctx, events, lifecycle } = fixture();
+		ctx.config.hooks = {
+			...ctx.config.hooks,
+			beforeMigrations: async () => {
+				events.push("bootstrap");
+			},
+		};
 		await lifecycle.start({
 			prepare: "containers",
 			startServers: false,
@@ -261,7 +275,7 @@ describe("startup modes and hooks", () => {
 	});
 
 	it('generateCheck "schema-hash" generates only when the schema changed since the last generate', async () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-generate-check-"));
+		const root = tempDir("buncargo-generate-check-");
 		const schema = join(root, "packages/prisma/prisma/schema.prisma");
 		mkdirSync(dirname(schema), { recursive: true });
 		writeFileSync(schema, "model User { id Int @id }");
@@ -277,14 +291,10 @@ describe("startup modes and hooks", () => {
 			});
 			return events.includes("generate");
 		};
-		try {
-			expect(await startIn()).toBe(true);
-			expect(await startIn()).toBe(false);
-			writeFileSync(schema, "model User { id Int @id\n name String }");
-			expect(await startIn()).toBe(true);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		expect(await startIn()).toBe(true);
+		expect(await startIn()).toBe(false);
+		writeFileSync(schema, "model User { id Int @id\n name String }");
+		expect(await startIn()).toBe(true);
 	});
 
 	it("a library start ensures the watchdog unless told not to", async () => {
@@ -571,19 +581,7 @@ describe("withServices", () => {
 });
 
 describe("production or development, in CI", () => {
-	async function withCi<T>(run: () => Promise<T>): Promise<T> {
-		const previous = process.env.CI;
-		process.env.CI = "1";
-		try {
-			return await run();
-		} finally {
-			if (previous === undefined) {
-				delete process.env.CI;
-			} else {
-				process.env.CI = previous;
-			}
-		}
-	}
+	const withCi = <T>(run: () => Promise<T>) => withEnv({ CI: "1" }, run);
 
 	/** Which env (production or not) each process of a start was given. */
 	function recordModes(fixtureValue: ReturnType<typeof fixture>): string[] {
@@ -682,21 +680,6 @@ it("bootstrap failure prevents automatic and custom migrations", async () => {
 	expect(events).not.toContain("migrate");
 });
 
-it("containers-only does not invoke bootstrap", async () => {
-	const { ctx, lifecycle } = fixture();
-	ctx.config.hooks = {
-		beforeMigrations: async () => {
-			throw new Error("bootstrap invoked");
-		},
-	};
-	await lifecycle.start({
-		prepare: "containers",
-		startServers: false,
-		wait: false,
-		verbose: false,
-	});
-});
-
 it("starts services requiring preparation after migrations and seeds using one artifact", async () => {
 	const { ctx, events, lifecycle } = fixture();
 	ctx.services.sync = resolveService("sync", {
@@ -764,10 +747,11 @@ it("onlyServices starts just those services, with no app selecting them", async 
 describe("Infisical secrets at start", () => {
 	// Sessions and secrets are cached under HOME: each test starts with none.
 	useTempHome();
+	// Each test points it at its own fake Infisical.
+	useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
 
 	it("starts selected scope fetches before container preparation and skips containers-only", async () => {
 		const fake = startFakeInfisical();
-		const binary = process.env.BUNCARGO_INFISICAL_PATH;
 		process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
 		clearScopeSecretsCache();
 		fake.projects.app = { secrets: { KEY: "app" } };
@@ -789,10 +773,9 @@ describe("Infisical secrets at start", () => {
 			});
 			expect(fake.cliCalls()).toEqual([]);
 			ctx.runtime.ensureRunning = async () => {
-				const deadline = Date.now() + 5000;
-				while (fake.requests.length < 2 && Date.now() < deadline) {
-					await Bun.sleep(10);
-				}
+				await until(() => fake.requests.length >= 2, {
+					what: "both scope fetches",
+				});
 				expect(fake.requests).toHaveLength(2);
 			};
 			await lifecycle.start({
@@ -812,32 +795,24 @@ describe("Infisical secrets at start", () => {
 			ctx.runtime.ensureRunning = runtimeStart;
 			clearScopeSecretsCache();
 			fake.stop();
-			if (binary === undefined) {
-				delete process.env.BUNCARGO_INFISICAL_PATH;
-			} else {
-				process.env.BUNCARGO_INFISICAL_PATH = binary;
-			}
 		}
 	});
 
 	it("stops on an expired Infisical session before the claim or any container", async () => {
 		const fake = startFakeInfisical({ cliLogin: "prompt" });
-		const binary = process.env.BUNCARGO_INFISICAL_PATH;
-		// A developer's machine: CI and an exported token only warn.
-		const ambient = [...CI_ENV_VARS, "INFISICAL_TOKEN"].map(
-			(name) => [name, process.env[name]] as const,
-		);
-		for (const [name] of ambient) {
-			delete process.env[name];
-		}
 		process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
 		clearScopeSecretsCache();
 		const { ctx, events, lifecycle } = fixture();
 		ctx.config.secrets = { projectId: "p1", siteUrl: fake.siteUrl };
 		try {
-			const failure = await lifecycle
-				.start({ startServers: false, verbose: false, watchdog: false })
-				.catch((error: unknown) => error);
+			// A developer's machine: CI and an exported token only warn.
+			const failure = await withEnv(
+				{ ...NOT_CI, INFISICAL_TOKEN: undefined },
+				() =>
+					lifecycle
+						.start({ startServers: false, verbose: false, watchdog: false })
+						.catch((error: unknown) => error),
+			);
 
 			expect(failure).toBeInstanceOf(InfisicalLoginError);
 			expect((failure as InfisicalLoginError).message).toContain(
@@ -846,16 +821,8 @@ describe("Infisical secrets at start", () => {
 			expect(events).not.toContain("claim");
 			expect(events).not.toContain("runtime");
 		} finally {
-			for (const [name, value] of ambient) {
-				if (value !== undefined) process.env[name] = value;
-			}
 			clearScopeSecretsCache();
 			fake.stop();
-			if (binary === undefined) {
-				delete process.env.BUNCARGO_INFISICAL_PATH;
-			} else {
-				process.env.BUNCARGO_INFISICAL_PATH = binary;
-			}
 		}
 	});
 });
@@ -937,7 +904,7 @@ it("skips a seed whose afterApps the selection leaves out, and says so", async (
 // lost fails without saying why, and only a reset gets past it.
 it("names a squashed chain when the Prisma deploy fails", async () => {
 	const { Database } = await import("bun:sqlite");
-	const root = mkdtempSync(join(tmpdir(), "buncargo-squashed-"));
+	const root = tempDir("buncargo-squashed-");
 	const migrations = join(root, "packages/prisma/prisma/migrations");
 	mkdirSync(join(migrations, "20250101000000_squashed"), { recursive: true });
 	writeFileSync(join(migrations, "20250101000000_squashed/migration.sql"), "");
@@ -971,6 +938,5 @@ it("names a squashed chain when the Prisma deploy fails", async () => {
 		);
 	} finally {
 		console.error = error;
-		rmSync(root, { recursive: true, force: true });
 	}
 });

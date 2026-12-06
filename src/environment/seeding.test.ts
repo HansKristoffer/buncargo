@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { useTempDirs } from "../core/test-env.testing";
 import type { DevEnvVarsApi } from "./env-vars";
 import {
 	resolveBunSeedSpecifier,
@@ -139,26 +140,23 @@ describe("runSeedIfNeeded", () => {
 });
 
 describe("a Bun seed script", () => {
+	const tempDir = useTempDirs();
+
 	it("exits after a module that leaves open handles", async () => {
-		const root = join(tmpdir(), `buncargo-seed-${Date.now()}`);
-		mkdirSync(root, { recursive: true });
+		const root = tempDir("buncargo-seed-");
 		const seedPath = join(root, "seed.ts");
 		writeFileSync(
 			seedPath,
 			`await Bun.write(${JSON.stringify(join(root, "ok.txt"))}, "ok")\nsetInterval(() => {}, 60_000)\n`,
 		);
 
-		try {
-			const { ctx, envVars } = stubSeedContext({
-				root,
-				command: "bun run ./seed.ts",
-			});
-			const outcome = await runSeedIfNeeded(ctx, envVars, { verbose: false });
+		const { ctx, envVars } = stubSeedContext({
+			root,
+			command: "bun run ./seed.ts",
+		});
+		const outcome = await runSeedIfNeeded(ctx, envVars, { verbose: false });
 
-			expect(outcome.status).toBe("succeeded");
-			expect(await Bun.file(join(root, "ok.txt")).text()).toBe("ok");
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		expect(outcome.status).toBe("succeeded");
+		expect(await Bun.file(join(root, "ok.txt")).text()).toBe("ok");
 	});
 });

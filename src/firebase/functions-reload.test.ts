@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import {
-	chmodSync,
 	cpSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMilestoneScanner } from "../core/process/milestones";
-import { removeTempDir, useTempHome } from "../core/test-env.testing";
+import {
+	envWith,
+	fakeBinary,
+	removeTempDir,
+	useTempDirs,
+	useTempHome,
+} from "../core/test-env.testing";
 import { createDevEnvironment } from "../environment";
 import type {
 	ExecResult,
@@ -62,23 +65,21 @@ watch(functionsDir, { recursive: true }, (_event, file) => {
 setInterval(() => {}, 60_000);
 `;
 
-let base = "";
+const tempDir = useTempDirs();
 let checkout = "";
 
 beforeEach(() => {
-	base = mkdtempSync(join(tmpdir(), "buncargo-fn-reload-"));
-	checkout = join(base, ".worktrees", "shop");
+	checkout = join(tempDir("buncargo-fn-reload-"), ".worktrees", "shop");
 	mkdirSync(join(checkout, "src"), { recursive: true });
 	mkdirSync(join(checkout, "dist", "functions"), { recursive: true });
 	mkdirSync(join(checkout, "node_modules", ".bin"), { recursive: true });
 	writeFileSync(join(checkout, "package.json"), "{}");
 	writeFileSync(join(checkout, "fake-firebase.cjs"), FAKE_CLI);
-	const bin = join(checkout, "node_modules", ".bin", "firebase");
-	writeFileSync(
-		bin,
-		`#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(checkout, "fake-firebase.cjs"))} "$@"\n`,
+	fakeBinary(
+		join(checkout, "node_modules", ".bin"),
+		"firebase",
+		`exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(checkout, "fake-firebase.cjs"))} "$@"\n`,
 	);
-	chmodSync(bin, 0o755);
 	writeFileSync(
 		join(checkout, "firebase.json"),
 		JSON.stringify({
@@ -92,10 +93,7 @@ beforeEach(() => {
 	});
 });
 
-afterEach(() => {
-	removeTempDir(emulatorTmpDir(checkout));
-	removeTempDir(base);
-});
+afterEach(() => removeTempDir(emulatorTmpDir(checkout)));
 
 /** A build that copies `src` over the bundle, keeping its folder. */
 async function copyBuild(): Promise<ExecResult> {
@@ -164,7 +162,7 @@ it("reloads the functions after a watch rebuild in a checkout under a hidden fol
 	// The command ends in `exec` of the CLI, so the kill below reaches it.
 	const child = Bun.spawn(["/bin/sh", "-c", String(app.devCommand)], {
 		cwd: checkout,
-		env: { ...process.env, ...appEnv },
+		env: envWith(appEnv),
 		stdout: "pipe",
 		stderr: "inherit",
 	});

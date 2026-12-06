@@ -11,7 +11,12 @@ import { defineDevConfig } from "../config/define-config";
 import { updateEnvOverrides } from "../core/env-overrides";
 import { updateLinkPins } from "../core/links";
 import { loadRuns } from "../core/run-registry";
-import { freePorts, useTempHome } from "../core/test-env.testing";
+import {
+	fakeBinary,
+	freePorts,
+	until,
+	useTempHome,
+} from "../core/test-env.testing";
 import { getEnvVar } from "../core/utils";
 import { firebase } from "../firebase";
 import { createDevEnvironment } from "./create-dev-environment";
@@ -29,14 +34,10 @@ function okServerCommand(portEnvVar = "PORT"): string {
 function installFakeFirebaseCli(root: string): void {
 	const binDir = join(root, "node_modules", ".bin");
 	mkdirSync(binDir, { recursive: true });
-	const script = join(binDir, "firebase");
-	writeFileSync(
-		script,
-		`#!/usr/bin/env sh
-echo "All emulators ready"
-while true; do sleep 60; done
-`,
-		{ mode: 0o755 },
+	fakeBinary(
+		binDir,
+		"firebase",
+		'echo "All emulators ready"\nwhile true; do sleep 60; done\n',
 	);
 }
 
@@ -528,22 +529,11 @@ describe("cross-repo linking (Kanpla mono <-> backend)", () => {
 			}
 		}
 
-		async function waitForValue(
-			read: () => Promise<string | undefined>,
-			expected: string,
-			timeoutMs = 8_000,
-		): Promise<void> {
-			const deadline = Date.now() + timeoutMs;
-			let last: string | undefined;
-			while (Date.now() < deadline) {
-				last = await read();
-				if (last === expected) return;
-				await Bun.sleep(50);
-			}
-			throw new Error(
-				`Expected "${expected}" within ${timeoutMs}ms, last value was "${String(last)}"`,
+		const apiAnswers = (expected: string) =>
+			until(
+				async () => (await fetchText(monoEnv.loopbackUrls.api)) === expected,
+				{ what: `api to answer "${expected}"`, timeoutMs: 8_000, everyMs: 50 },
 			);
-		}
 
 		await monoEnv.start({
 			verbose: false,
@@ -565,7 +555,7 @@ describe("cross-repo linking (Kanpla mono <-> backend)", () => {
 				productionBuild: false,
 			});
 			try {
-				await waitForValue(() => fetchText(apiUrl), backendEnv.urls.core);
+				await apiAnswers(backendEnv.urls.core);
 				expect(
 					readFileSync(join(monoRoot, ".linked-backend.txt"), "utf8"),
 				).toBe(backendEnv.urls.core);
@@ -574,7 +564,7 @@ describe("cross-repo linking (Kanpla mono <-> backend)", () => {
 			}
 
 			// Stopping backend triggers reactive restart back to unset!
-			await waitForValue(() => fetchText(apiUrl), "unset");
+			await apiAnswers("unset");
 			expect(readFileSync(join(monoRoot, ".linked-backend.txt"), "utf8")).toBe(
 				"none",
 			);

@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineDevConfig } from "../config/define-config";
 import { getProjectName } from "../core/ports";
-import { CI_ENV_VARS } from "../core/runtime-flags";
-import { freePorts } from "../core/test-env.testing";
+import {
+	fakeBinary,
+	freePorts,
+	NOT_CI,
+	useTempDirs,
+	withEnv,
+} from "../core/test-env.testing";
 import type { DevConfig, ServiceConfig } from "../types";
 import { createDevEnvironment, internalsOf } from ".";
 
@@ -24,12 +29,14 @@ function createBaseConfig(
 	};
 }
 
+const originalCwd = process.cwd();
+afterEach(() => {
+	process.chdir(originalCwd);
+});
+const tempDir = useTempDirs();
+
 function createWorktreeRoot(worktreeName: string): string {
-	const root = join(
-		tmpdir(),
-		`buncargo-env-test-${Date.now()}-${Math.random()}`,
-	);
-	mkdirSync(root, { recursive: true });
+	const root = tempDir("buncargo-env-test-");
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
 	writeFileSync(
 		join(root, ".git"),
@@ -38,51 +45,33 @@ function createWorktreeRoot(worktreeName: string): string {
 	return root;
 }
 
-const originalCwd = process.cwd();
-
-afterEach(() => {
-	process.chdir(originalCwd);
-});
-
 describe("createDevEnvironment worktree isolation", () => {
+	// Without `root`, the checkout is the one the working directory is in.
 	it("uses worktree suffix in projectName when isolation is enabled (default)", () => {
 		const root = createWorktreeRoot("Feature_A");
-		try {
-			process.chdir(root);
-			const env = createDevEnvironment(createBaseConfig());
-			expect(env.projectName).toBe(getProjectName("myapp", "feature-a", root));
-		} finally {
-			process.chdir(originalCwd);
-			rmSync(root, { recursive: true, force: true });
-		}
+		process.chdir(root);
+		const env = createDevEnvironment(createBaseConfig());
+		expect(env.projectName).toBe(getProjectName("myapp", "feature-a", root));
 	});
 
 	it("does not include worktree suffix when isolation is disabled", () => {
 		const root = createWorktreeRoot("Feature_A");
-		try {
-			process.chdir(root);
-			const env = createDevEnvironment(
-				createBaseConfig({ worktreeIsolation: false }),
-			);
-			expect(env.projectName).toBe(getProjectName("myapp", undefined, root));
-		} finally {
-			process.chdir(originalCwd);
-			rmSync(root, { recursive: true, force: true });
-		}
+		const env = createDevEnvironment(
+			createBaseConfig({ worktreeIsolation: false }),
+			{ root },
+		);
+		expect(env.projectName).toBe(getProjectName("myapp", undefined, root));
 	});
 
 	it("composes explicit suffix with worktree suffix in stable order", () => {
 		const root = createWorktreeRoot("Feature_A");
-		try {
-			process.chdir(root);
-			const env = createDevEnvironment(createBaseConfig(), { suffix: "test" });
-			expect(env.projectName).toBe(
-				getProjectName("myapp", "test-feature-a", root),
-			);
-		} finally {
-			process.chdir(originalCwd);
-			rmSync(root, { recursive: true, force: true });
-		}
+		const env = createDevEnvironment(createBaseConfig(), {
+			root,
+			suffix: "test",
+		});
+		expect(env.projectName).toBe(
+			getProjectName("myapp", "test-feature-a", root),
+		);
 	});
 });
 
@@ -111,47 +100,6 @@ it("keeps the CLI's internals off the environment a library user gets", () => {
 	expect(internal.filter((name) => name in env)).toEqual([]);
 });
 
-describe("createDevEnvironment compose generation", () => {
-	it("uses generated compose path by default", () => {
-		const root = createWorktreeRoot("Feature_Compose_Default");
-		try {
-			process.chdir(root);
-			const env = createDevEnvironment(createBaseConfig());
-			const composeFile = internalsOf(env).ensureComposeFile();
-
-			expect(env.composeFile).toBe(".buncargo/docker-compose.generated.yml");
-			expect(composeFile).toBe(".buncargo/docker-compose.generated.yml");
-			expect(
-				existsSync(join(root, ".buncargo/docker-compose.generated.yml")),
-			).toBe(true);
-		} finally {
-			process.chdir(originalCwd);
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
-
-	it("respects custom generated compose path from docker config", () => {
-		const root = createWorktreeRoot("Feature_Compose_Custom");
-		try {
-			process.chdir(root);
-			const env = createDevEnvironment({
-				...createBaseConfig(),
-				docker: {
-					generatedFile: ".buncargo/custom-compose.yml",
-				},
-			});
-			const composeFile = internalsOf(env).ensureComposeFile();
-
-			expect(env.composeFile).toBe(".buncargo/custom-compose.yml");
-			expect(composeFile).toBe(".buncargo/custom-compose.yml");
-			expect(existsSync(join(root, ".buncargo/custom-compose.yml"))).toBe(true);
-		} finally {
-			process.chdir(originalCwd);
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
-});
-
 describe("withSuffix ports: assigned", () => {
 	// Apple's `--publish` needs a host port: there the stack keeps its block.
 	for (const [runtime, published] of [
@@ -172,133 +120,111 @@ describe("withSuffix ports: assigned", () => {
 
 describe("createDevEnvironment env builders", () => {
 	it("keeps shared env separate from app-local env", () => {
-		const root = createWorktreeRoot("Feature_App_Env");
-		try {
-			process.chdir(root);
-			const env = createDevEnvironment(
-				defineDevConfig({
-					projectPrefix: "myapp",
-					services: {
-						postgres: { port: 5432 },
+		const env = createDevEnvironment(
+			defineDevConfig({
+				projectPrefix: "myapp",
+				services: {
+					postgres: { port: 5432 },
+				},
+				apps: {
+					api: {
+						port: 3000,
+						devCommand: "bun run api",
+						envVars: (_ports, urls) => ({
+							WEBHOOK_URL: urls.api,
+						}),
 					},
-					apps: {
-						api: {
-							port: 3000,
-							devCommand: "bun run api",
-							envVars: (_ports, urls) => ({
-								WEBHOOK_URL: urls.api,
-							}),
-						},
-						web: {
-							port: 5173,
-							devCommand: "bun run web",
-							envVars: (_ports, urls) => ({
-								VITE_API_URL: urls.api,
-							}),
-						},
+					web: {
+						port: 5173,
+						devCommand: "bun run web",
+						envVars: (_ports, urls) => ({
+							VITE_API_URL: urls.api,
+						}),
 					},
-				}),
-			);
+				},
+			}),
+			{ root: createWorktreeRoot("Feature_App_Env") },
+		);
 
-			expect(env.buildEnvVars().DATABASE_URL).toBe(env.urls.postgres);
-			// App-only names are not on the shared surface, so reading one needs a
-			// widened view; the compile-time rejection is asserted below.
-			const sharedEnv: Record<string, string | undefined> = env.buildEnvVars();
-			expect(sharedEnv.VITE_API_URL).toBeUndefined();
-			// @ts-expect-error - VITE_API_URL belongs to apps.web, not the shared env
-			expect(env.buildEnvVars().VITE_API_URL).toBeUndefined();
-			expect(env.buildAppEnvVars("web").VITE_API_URL).toBe(env.urls.api);
-			expect(env.buildAppEnvVars("api").WEBHOOK_URL).toBe(env.urls.api);
-		} finally {
-			process.chdir(originalCwd);
-			rmSync(root, { recursive: true, force: true });
-		}
+		expect(env.buildEnvVars().DATABASE_URL).toBe(env.urls.postgres);
+		// App-only names are not on the shared surface, so reading one needs a
+		// widened view; the compile-time rejection is asserted below.
+		const sharedEnv: Record<string, string | undefined> = env.buildEnvVars();
+		expect(sharedEnv.VITE_API_URL).toBeUndefined();
+		// @ts-expect-error - VITE_API_URL belongs to apps.web, not the shared env
+		expect(env.buildEnvVars().VITE_API_URL).toBeUndefined();
+		expect(env.buildAppEnvVars("web").VITE_API_URL).toBe(env.urls.api);
+		expect(env.buildAppEnvVars("api").WEBHOOK_URL).toBe(env.urls.api);
 	});
 
 	it("merges the top-level env overlay onto shared env for every app", () => {
-		const root = createWorktreeRoot("Feature_Shared_Env");
-		try {
-			process.chdir(root);
-			const env = createDevEnvironment(
-				defineDevConfig({
-					projectPrefix: "myapp",
-					services: {
-						postgres: { port: 5432 },
-					},
-					apps: {
-						api: { port: 3000, devCommand: "bun run api" },
-						web: { port: 5173, devCommand: "bun run web", expose: true },
-					},
-					env: (_ports, urls, { publicUrls }) => ({
-						WEB_URL: publicUrls.web ?? `${urls.web}/app`,
-						VITE_API_URL: `${urls.api}/api`,
-					}),
+		const env = createDevEnvironment(
+			defineDevConfig({
+				projectPrefix: "myapp",
+				services: {
+					postgres: { port: 5432 },
+				},
+				apps: {
+					api: { port: 3000, devCommand: "bun run api" },
+					web: { port: 5173, devCommand: "bun run web", expose: true },
+				},
+				env: (_ports, urls, { publicUrls }) => ({
+					WEB_URL: publicUrls.web ?? `${urls.web}/app`,
+					VITE_API_URL: `${urls.api}/api`,
 				}),
-			);
+			}),
+			{ root: createWorktreeRoot("Feature_Shared_Env") },
+		);
 
-			// Type-level: computed names are known, overlay keys fall to the index signature.
-			const composeProject: string = env.buildEnvVars().COMPOSE_PROJECT_NAME;
-			const apiPort: string = env.buildEnvVars().API_PORT;
-			expect(composeProject).toBe(env.projectName);
-			expect(apiPort).toBe(String(env.ports.api));
+		// Type-level: computed names are known, overlay keys fall to the index signature.
+		const composeProject: string = env.buildEnvVars().COMPOSE_PROJECT_NAME;
+		const apiPort: string = env.buildEnvVars().API_PORT;
+		expect(composeProject).toBe(env.projectName);
+		expect(apiPort).toBe(String(env.ports.api));
 
-			expect(env.buildEnvVars().VITE_API_URL).toBe(`${env.urls.api}/api`);
-			expect(env.buildEnvVars().WEB_URL).toBe(`${env.urls.web}/app`);
-			expect(env.buildAppEnvVars("web").VITE_API_URL).toBe(
-				`${env.urls.api}/api`,
-			);
-			expect(env.buildAppEnvVars("api").VITE_API_URL).toBe(
-				`${env.urls.api}/api`,
-			);
-		} finally {
-			process.chdir(originalCwd);
-			rmSync(root, { recursive: true, force: true });
-		}
+		expect(env.buildEnvVars().VITE_API_URL).toBe(`${env.urls.api}/api`);
+		expect(env.buildEnvVars().WEB_URL).toBe(`${env.urls.web}/app`);
+		expect(env.buildAppEnvVars("web").VITE_API_URL).toBe(`${env.urls.api}/api`);
+		expect(env.buildAppEnvVars("api").VITE_API_URL).toBe(`${env.urls.api}/api`);
 	});
 
-	it("gives checkouts with their own ports and names the same build fingerprint", () => {
-		const roots = [
-			createWorktreeRoot("Runner_1"),
-			createWorktreeRoot("Runner_2"),
-		];
-		const offset = process.env.BUNCARGO_PORT_OFFSET;
-		try {
-			const fingerprints = roots.map((root, index) => {
-				process.chdir(root);
-				process.env.BUNCARGO_PORT_OFFSET = String(100 + index);
-				const env = createDevEnvironment(
-					defineDevConfig({
-						projectPrefix: "myapp",
-						services: { postgres: { port: 5432 } },
-						apps: {
-							web: {
-								port: 5173,
-								devCommand: "bun run web",
-								envVars: (_ports, urls) => ({ DB: urls.postgres }),
+	// A build cache keyed on it is shared between checkouts and machines.
+	it("gives checkouts with their own ports, names and shell the same build fingerprint", () => {
+		const fingerprints = ["Runner_1", "Runner_2"].map((name, index) => {
+			const root = createWorktreeRoot(name);
+			writeFileSync(join(root, ".env"), "DECLARED=from-file\n");
+			return withEnv(
+				{
+					BUNCARGO_PORT_OFFSET: String(100 + index),
+					PWD: `/shell-${index}`,
+					SHLVL: String(index + 1),
+				},
+				() => {
+					const env = createDevEnvironment(
+						defineDevConfig({
+							projectPrefix: "myapp",
+							services: { postgres: { port: 5432 } },
+							apps: {
+								web: {
+									port: 5173,
+									devCommand: "bun run web",
+									envVars: (_ports, urls) => ({ DB: urls.postgres }),
+								},
 							},
-						},
-					}),
-				);
-				expect(env.buildAppEnvVars("web").PORT).toBe(String(5273 + index));
-				return env.buildEnvFingerprint("web");
-			});
-			expect(fingerprints[0]).toBe(fingerprints[1]);
-		} finally {
-			if (offset === undefined) {
-				delete process.env.BUNCARGO_PORT_OFFSET;
-			} else {
-				process.env.BUNCARGO_PORT_OFFSET = offset;
-			}
-			process.chdir(originalCwd);
-			for (const root of roots) {
-				rmSync(root, { recursive: true, force: true });
-			}
-		}
+							options: { envFiles: [".env"] },
+						}),
+						{ root },
+					);
+					expect(env.buildAppEnvVars("web").PORT).toBe(String(5273 + index));
+					return env.buildEnvFingerprint("web");
+				},
+			);
+		});
+		expect(fingerprints[0]).toBe(fingerprints[1]);
 	});
 
 	it("passes an app's host as HOST and dials it there", async () => {
 		const [port] = freePorts(1);
-		const root = createWorktreeRoot("Bound_Host");
 		const env = createDevEnvironment(
 			defineDevConfig({
 				projectPrefix: "bound",
@@ -312,7 +238,7 @@ describe("createDevEnvironment env builders", () => {
 					},
 				},
 			}),
-			{ root },
+			{ root: createWorktreeRoot("Bound_Host") },
 		);
 		try {
 			const loopback = `http://127.0.0.1:${env.ports.admin}`;
@@ -326,22 +252,18 @@ describe("createDevEnvironment env builders", () => {
 			);
 		} finally {
 			await env.stop({ verbose: false });
-			rmSync(root, { recursive: true, force: true });
 		}
 	});
 
 	it("puts BUNCARGO_URL_HOST in app URLs and leaves services on localhost", () => {
-		const root = createWorktreeRoot("Remote_Host");
-		const previous = process.env.BUNCARGO_URL_HOST;
-		process.env.BUNCARGO_URL_HOST = "worker.tailnet.ts.net";
-		try {
-			process.chdir(root);
+		withEnv({ BUNCARGO_URL_HOST: "worker.tailnet.ts.net" }, () => {
 			const env = createDevEnvironment(
 				defineDevConfig({
 					projectPrefix: "remote",
 					services: { postgres: { port: 5432 } },
 					apps: { web: { port: 3001, devCommand: "bun run web" } },
 				}),
+				{ root: createWorktreeRoot("Remote_Host") },
 			);
 
 			expect(env.urls.web).toBe(
@@ -354,26 +276,14 @@ describe("createDevEnvironment env builders", () => {
 			expect(vars.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS).toBe(
 				"worker.tailnet.ts.net",
 			);
-		} finally {
-			if (previous === undefined) {
-				delete process.env.BUNCARGO_URL_HOST;
-			} else {
-				process.env.BUNCARGO_URL_HOST = previous;
-			}
-			process.chdir(originalCwd);
-			rmSync(root, { recursive: true, force: true });
-		}
+		});
 	});
 
 	it("rewrites app URLs when named hosts are activated", () => {
-		const root = createWorktreeRoot("Feature_Hosts");
-		const previousHosts = process.env.BUNCARGO_HOSTS;
-		delete process.env.BUNCARGO_HOSTS;
 		// This one does not depend on the CI gate today, since the plan is built
 		// from config and activated explicitly. But clearing `CI` alone reads as
 		// if it did, which is the half-measure that broke the sibling test.
-		try {
-			process.chdir(root);
+		withEnv({ BUNCARGO_HOSTS: undefined }, () => {
 			const env = createDevEnvironment(
 				defineDevConfig({
 					projectPrefix: "serpier",
@@ -387,6 +297,7 @@ describe("createDevEnvironment env builders", () => {
 					},
 					options: { hosts: true, primaryApp: "web" },
 				}),
+				{ root: createWorktreeRoot("Feature_Hosts") },
 			);
 
 			expect(env.hosts?.plan.some((entry) => entry.name === "api")).toBe(true);
@@ -427,95 +338,71 @@ describe("createDevEnvironment env builders", () => {
 				env.buildAppEnvVars("web");
 			expect(plainEnv.BUNCARGO_APP_NAME).toBe("web");
 			expect(plainEnv.BUNCARGO_APP_HOSTNAME).toBeUndefined();
-		} finally {
-			if (previousHosts === undefined) {
-				delete process.env.BUNCARGO_HOSTS;
-			} else {
-				process.env.BUNCARGO_HOSTS = previousHosts;
-			}
-			process.chdir(originalCwd);
-			rmSync(root, { recursive: true, force: true });
-		}
+		});
 	});
 
 	it("serves app URLs through Tailscale and leaves loopback, LAN and services alone", () => {
-		const root = createWorktreeRoot("Remote_Tailscale");
 		// What a remote dev server sets; CI would turn every mode off.
-		const overrides: Record<string, string | undefined> = {
-			BUNCARGO_HOSTS: "tailscale",
-			BUNCARGO_URL_HOST: undefined,
-			BUNCARGO_LOCAL_IP: "100.64.0.7",
-			...Object.fromEntries(CI_ENV_VARS.map((name) => [name, undefined])),
-		};
-		const previous = Object.fromEntries(
-			Object.keys(overrides).map((name) => [name, process.env[name]]),
+		withEnv(
+			{
+				...NOT_CI,
+				BUNCARGO_HOSTS: "tailscale",
+				BUNCARGO_URL_HOST: undefined,
+				BUNCARGO_LOCAL_IP: "100.64.0.7",
+			},
+			() => {
+				const env = createDevEnvironment(
+					defineDevConfig({
+						projectPrefix: "remote",
+						services: {
+							postgres: { port: 5432 },
+							mailpit: { port: 8025, secondaryPort: 1025 },
+						},
+						apps: {
+							api: { port: 3000, devCommand: "bun run api" },
+							web: { port: 3001, devCommand: "bun run web" },
+						},
+						options: { hosts: true },
+					}),
+					{ root: createWorktreeRoot("Remote_Tailscale") },
+				);
+				const served = `https://box.tail1234.ts.net:${env.ports.web + 20_000}`;
+
+				expect(env.hosts?.mode).toBe("tailscale");
+				expect(env.urls.web).toBe(`http://localhost:${env.ports.web}`);
+				internalsOf(env).setNamedHostsActive(true, {
+					tailscaleUrls: { web: served },
+				});
+
+				expect(env.urls.web).toBe(served);
+				// Not served (Tailscale did not answer for it): its plain URL.
+				expect(env.urls.api).toBe(`http://localhost:${env.ports.api}`);
+				expect(env.urls.mailpit).toBe(`http://localhost:${env.ports.mailpit}`);
+				expect(env.loopbackUrls.web).toBe(`http://localhost:${env.ports.web}`);
+				expect(env.urls.webLocal).toBe(`http://100.64.0.7:${env.ports.web}`);
+				// The HTTPS port is Tailscale's, not a port of the run.
+				expect(Object.keys(env.ports).sort()).toEqual([
+					"api",
+					"mailpit",
+					"mailpitSecondary",
+					"postgres",
+					"web",
+				]);
+				const vars = env.buildEnvVars();
+				expect(vars.WEB_URL).toBe(served);
+				expect(vars.WEB_LOOPBACK_URL).toBe(`http://localhost:${env.ports.web}`);
+				expect(vars.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS).toBe(
+					"box.tail1234.ts.net",
+				);
+				// Those name the loopback daemon, which is not serving this app.
+				const webEnv: Record<string, string | undefined> =
+					env.buildAppEnvVars("web");
+				expect(webEnv.BUNCARGO_APP_HOSTNAME).toBeUndefined();
+
+				internalsOf(env).setNamedHostsActive(false);
+				expect(env.urls.web).toBe(`http://localhost:${env.ports.web}`);
+			},
 		);
-		const apply = (values: Record<string, string | undefined>) => {
-			for (const [name, value] of Object.entries(values)) {
-				if (value === undefined) {
-					delete process.env[name];
-				} else {
-					process.env[name] = value;
-				}
-			}
-		};
-		apply(overrides);
-		try {
-			process.chdir(root);
-			const env = createDevEnvironment(
-				defineDevConfig({
-					projectPrefix: "remote",
-					services: {
-						postgres: { port: 5432 },
-						mailpit: { port: 8025, secondaryPort: 1025 },
-					},
-					apps: {
-						api: { port: 3000, devCommand: "bun run api" },
-						web: { port: 3001, devCommand: "bun run web" },
-					},
-					options: { hosts: true },
-				}),
-			);
-			const served = `https://box.tail1234.ts.net:${env.ports.web + 20_000}`;
-
-			expect(env.hosts?.mode).toBe("tailscale");
-			expect(env.urls.web).toBe(`http://localhost:${env.ports.web}`);
-			internalsOf(env).setNamedHostsActive(true, {
-				tailscaleUrls: { web: served },
-			});
-
-			expect(env.urls.web).toBe(served);
-			// Not served (Tailscale did not answer for it): its plain URL.
-			expect(env.urls.api).toBe(`http://localhost:${env.ports.api}`);
-			expect(env.urls.mailpit).toBe(`http://localhost:${env.ports.mailpit}`);
-			expect(env.loopbackUrls.web).toBe(`http://localhost:${env.ports.web}`);
-			expect(env.urls.webLocal).toBe(`http://100.64.0.7:${env.ports.web}`);
-			// The HTTPS port is Tailscale's, not a port of the run.
-			expect(Object.keys(env.ports).sort()).toEqual([
-				"api",
-				"mailpit",
-				"mailpitSecondary",
-				"postgres",
-				"web",
-			]);
-			const vars = env.buildEnvVars();
-			expect(vars.WEB_URL).toBe(served);
-			expect(vars.WEB_LOOPBACK_URL).toBe(`http://localhost:${env.ports.web}`);
-			expect(vars.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS).toBe(
-				"box.tail1234.ts.net",
-			);
-			// Those name the loopback daemon, which is not serving this app.
-			const webEnv: Record<string, string | undefined> =
-				env.buildAppEnvVars("web");
-			expect(webEnv.BUNCARGO_APP_HOSTNAME).toBeUndefined();
-
-			internalsOf(env).setNamedHostsActive(false);
-			expect(env.urls.web).toBe(`http://localhost:${env.ports.web}`);
-		} finally {
-			apply(previous);
-			process.chdir(originalCwd);
-			rmSync(root, { recursive: true, force: true });
-		}
 	});
 });
 
@@ -541,35 +428,31 @@ describe("suffixed environments", () => {
 	// overwrite the compose file the checkout's own dev run reads.
 	it("gets its own compose file", () => {
 		const root = createWorktreeRoot("suffix");
-		try {
-			const env = createDevEnvironment(createBaseConfig(), { root });
-			expect(env.composeFile).toBe(".buncargo/docker-compose.generated.yml");
-			const ci = env.withSuffix("ci");
-			expect(ci.composeFile).toBe(".buncargo/docker-compose.ci.generated.yml");
-			expect(ci.projectName).toBe(
-				`${env.projectName.replace(/-suffix$/, "")}-ci-suffix`,
-			);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const env = createDevEnvironment(createBaseConfig(), { root });
+		expect(env.composeFile).toBe(".buncargo/docker-compose.generated.yml");
+		expect(internalsOf(env).ensureComposeFile()).toBe(env.composeFile);
+		expect(existsSync(join(root, env.composeFile))).toBe(true);
+		const ci = env.withSuffix("ci");
+		expect(ci.composeFile).toBe(".buncargo/docker-compose.ci.generated.yml");
+		expect(ci.projectName).toBe(
+			`${env.projectName.replace(/-suffix$/, "")}-ci-suffix`,
+		);
 	});
 
 	// Sharing a configured file, `ci` overwrote the dev stack's model with
 	// its tmpfs one, and threw with `writeStrategy: "if-missing"`.
 	it("puts its compose file beside an explicitly configured one", () => {
 		const root = createWorktreeRoot("explicit");
-		try {
-			const config = {
-				...createBaseConfig(),
-				docker: { generatedFile: "docker/compose.yml" },
-			};
-			const dev = createDevEnvironment(config, { root });
-			const ci = createDevEnvironment(config, { root, suffix: "ci" });
-			expect(dev.composeFile).toBe("docker/compose.yml");
-			expect(ci.composeFile).toBe("docker/compose.ci.yml");
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const config = {
+			...createBaseConfig(),
+			docker: { generatedFile: "docker/compose.yml" },
+		};
+		const dev = createDevEnvironment(config, { root });
+		const ci = createDevEnvironment(config, { root, suffix: "ci" });
+		expect(dev.composeFile).toBe("docker/compose.yml");
+		expect(internalsOf(dev).ensureComposeFile()).toBe("docker/compose.yml");
+		expect(existsSync(join(root, "docker/compose.yml"))).toBe(true);
+		expect(ci.composeFile).toBe("docker/compose.ci.yml");
 	});
 });
 
@@ -623,34 +506,26 @@ it("filters the run banner and only asks integrations for displayed apps", () =>
 
 describe("createDevEnvironment integrations", () => {
 	it("tells config() the checkout root, not the working directory", () => {
-		const root = join(
-			tmpdir(),
-			`buncargo-env-root-${Date.now()}-${Math.random()}`,
-		);
-		mkdirSync(root, { recursive: true });
+		const root = tempDir("buncargo-env-root-");
 		let seen: string | undefined;
-		try {
-			// The working directory is some other project's, as for a script
-			// that loads this checkout's environment from elsewhere.
-			createDevEnvironment(
-				{
-					...createBaseConfig(),
-					integrations: [
-						{
-							name: "probe",
-							config: (config, ctx) => {
-								seen = ctx?.root;
-								return config;
-							},
+		// The working directory is some other project's, as for a script
+		// that loads this checkout's environment from elsewhere.
+		createDevEnvironment(
+			{
+				...createBaseConfig(),
+				integrations: [
+					{
+						name: "probe",
+						config: (config, ctx) => {
+							seen = ctx?.root;
+							return config;
 						},
-					],
-				},
-				{ root },
-			);
-			expect(seen).toBe(root);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+					},
+				],
+			},
+			{ root },
+		);
+		expect(seen).toBe(root);
 	});
 });
 
@@ -658,8 +533,6 @@ describe("createDevEnvironment integrations", () => {
 // environment in the process.
 it("keeps each environment's own unsetEnv from the commands it runs", async () => {
 	const root = createWorktreeRoot("unset-env");
-	process.env.BUNCARGO_TEST_FIRST = "first";
-	process.env.BUNCARGO_TEST_SECOND = "second";
 	const environment = (unsetEnv: string[]) =>
 		createDevEnvironment(
 			{ projectPrefix: "unset", services: {}, apps: {}, unsetEnv },
@@ -673,17 +546,16 @@ it("keeps each environment's own unsetEnv from the commands it runs", async () =
 				{ secrets: false },
 			)
 		).stdout;
-	try {
-		const first = environment(["BUNCARGO_TEST_FIRST"]);
-		const second = environment(["BUNCARGO_TEST_SECOND"]);
+	await withEnv(
+		{ BUNCARGO_TEST_FIRST: "first", BUNCARGO_TEST_SECOND: "second" },
+		async () => {
+			const first = environment(["BUNCARGO_TEST_FIRST"]);
+			const second = environment(["BUNCARGO_TEST_SECOND"]);
 
-		expect(await seen(first)).toBe("unset second");
-		expect(await seen(second)).toBe("first unset");
-	} finally {
-		delete process.env.BUNCARGO_TEST_FIRST;
-		delete process.env.BUNCARGO_TEST_SECOND;
-		rmSync(root, { recursive: true, force: true });
-	}
+			expect(await seen(first)).toBe("unset second");
+			expect(await seen(second)).toBe("first unset");
+		},
+	);
 });
 
 it('runs exec on the Node the checkout asks for under node: "project", and keeps PATH out of the fingerprint', async () => {
@@ -691,12 +563,8 @@ it('runs exec on the Node the checkout asks for under node: "project", and keeps
 	const nvmDir = join(root, ".fake-nvm");
 	const binDir = join(nvmDir, "versions", "node", "v22.23.5", "bin");
 	mkdirSync(binDir, { recursive: true });
-	writeFileSync(join(binDir, "node"), '#!/bin/sh\necho "v22.23.5"\n', {
-		mode: 0o755,
-	});
+	fakeBinary(binDir, "node", 'echo "v22.23.5"\n');
 	writeFileSync(join(root, ".nvmrc"), "v22\n");
-	const savedNvmDir = process.env.NVM_DIR;
-	process.env.NVM_DIR = nvmDir;
 	const environment = (node: "project" | undefined) =>
 		createDevEnvironment(
 			{
@@ -707,7 +575,7 @@ it('runs exec on the Node the checkout asks for under node: "project", and keeps
 			},
 			{ root },
 		);
-	try {
+	await withEnv({ NVM_DIR: nvmDir }, async () => {
 		const chosen = environment("project");
 		expect(chosen.projectNode?.install).toMatchObject({
 			version: "22.23.5",
@@ -727,9 +595,5 @@ it('runs exec on the Node the checkout asks for under node: "project", and keeps
 		const off = environment(undefined);
 		expect(off.projectNode).toBeUndefined();
 		expect(vars(off).PATH).toBeUndefined();
-	} finally {
-		if (savedNvmDir === undefined) delete process.env.NVM_DIR;
-		else process.env.NVM_DIR = savedNvmDir;
-		rmSync(root, { recursive: true, force: true });
-	}
+	});
 });

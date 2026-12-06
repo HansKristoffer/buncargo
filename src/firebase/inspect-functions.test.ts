@@ -1,6 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claimOffset, withOffsetClaimsLock } from "../core/offset-claims";
 import {
@@ -8,7 +7,12 @@ import {
 	type PortedApp,
 	type PortPlan,
 } from "../core/port-allocation";
-import { useTempHome } from "../core/test-env.testing";
+import {
+	removeTempDir,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+} from "../core/test-env.testing";
 import { createDevEnvironment } from "../environment";
 import type { DevConfig } from "../types";
 import {
@@ -26,12 +30,14 @@ const FUNCTIONS_INSPECTOR_LABEL = "Functions inspector";
 // own block.
 
 useTempHome("all");
-const savedOffset = process.env.BUNCARGO_PORT_OFFSET;
+// Tests may unset it; it is put back for the next.
+useEnv({ BUNCARGO_PORT_OFFSET: "100" });
+const tempDir = useTempDirs("all");
 const roots: string[] = [];
 
 /** A checkout with a `firebase.json` that emulates functions. */
 function checkout(firebaseJson: object = FIREBASE_JSON): string {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-fb-inspect-"));
+	const root = tempDir("buncargo-fb-inspect-");
 	roots.push(root);
 	writeFileSync(join(root, "package.json"), "{}");
 	writeFileSync(join(root, "firebase.json"), JSON.stringify(firebaseJson));
@@ -69,20 +75,10 @@ let root = "";
 
 beforeAll(() => {
 	root = checkout();
-	process.env.BUNCARGO_PORT_OFFSET = "100";
-});
-
-afterEach(() => {
-	process.env.BUNCARGO_PORT_OFFSET = "100";
 });
 
 afterAll(() => {
-	if (savedOffset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-	else process.env.BUNCARGO_PORT_OFFSET = savedOffset;
-	for (const dir of roots) {
-		rmSync(emulatorTmpDir(dir), { recursive: true, force: true });
-		rmSync(dir, { recursive: true, force: true });
-	}
+	for (const dir of roots) removeTempDir(emulatorTmpDir(dir));
 });
 
 describe("helpers", () => {

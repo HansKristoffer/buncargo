@@ -1,11 +1,10 @@
 import { expect, it } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveApps } from "../config/resolve";
 import type { ContainerRuntimeAdapter } from "../container-runtime";
 import { RunOutput } from "../core/process/run-output";
 import type { RunSeedEntry } from "../core/run-registry";
+import { until, useTempDirs } from "../core/test-env.testing";
 import type { ResolvedApp, SeedOutcome } from "../types";
 import type { DevEnvVarsApi } from "./env-vars";
 import {
@@ -16,6 +15,8 @@ import {
 import { createServerHookRunner } from "./servers";
 
 type HookContext = Parameters<typeof createServerHookRunner>[0];
+
+const tempDir = useTempDirs();
 
 const vars = {
 	getHookContext: (signal?: AbortSignal) => ({ signal }),
@@ -97,7 +98,7 @@ it("cancels an uncooperative beforeServers hook before spawning", async () => {
 });
 
 it("cleans up spawned servers when the afterServers hook fails", async () => {
-	const root = await mkdtemp(join(tmpdir(), "buncargo-hook-failure-"));
+	const root = tempDir("buncargo-hook-failure-");
 	const marker = join(root, "pid");
 	await Bun.write(
 		join(root, "app.ts"),
@@ -110,92 +111,27 @@ it("cleans up spawned servers when the afterServers hook fails", async () => {
 		config: {
 			hooks: {
 				afterServers: async () => {
-					const deadline = performance.now() + 3000;
-					while (
-						!(await Bun.file(marker).exists()) &&
-						performance.now() < deadline
-					)
-						await Bun.sleep(20);
+					await until(() => Bun.file(marker).exists(), {
+						what: "the app's pid file",
+						timeoutMs: 3000,
+					});
 					throw new Error("after hook failed");
 				},
 			},
 		},
 	};
-	try {
-		const pipeline = pipelineFor(ctx, root);
-		const claimed = await pipeline.claimApps(prepared(apps));
-		await expect(pipeline.spawn(claimed)).rejects.toThrow("after hook failed");
-		const pid = Number(await Bun.file(marker).text());
-		expect(() => process.kill(pid, 0)).toThrow();
-	} finally {
-		await rm(root, { recursive: true, force: true });
-	}
-});
-
-// Firebase's emulators without `persist` came back empty from a restart, and
-// the run went on with no data until someone ran the seed by hand.
-it("reruns the seed once a restarted app it seeds is ready again", async () => {
-	const root = await mkdtemp(join(tmpdir(), "buncargo-reseed-"));
-	const apps = resolveApps({
-		firebase: {
-			kind: "worker",
-			devCommand: "bun -e 'setInterval(() => {}, 1000)'",
-			ephemeralData: true,
-		},
-	});
-	const seeds: boolean[] = [];
-	let seeded = Promise.withResolvers<void>();
-	const runSeed = async ({ force = false }): Promise<SeedOutcome> => {
-		seeds.push(force);
-		seeded.resolve();
-		seeded = Promise.withResolvers<void>();
-		return { status: "not-needed" };
-	};
-	const controller = new AbortController();
-	const output = new RunOutput({ terminals: "pipe" });
-	try {
-		const pipeline = pipelineFor({ config: {} }, root, {
-			runSeed,
-			seedCommand: "pnpm -s seed",
-		});
-		const claimed = await pipeline.claimApps({
-			...prepared(apps),
-			seed: {
-				kind: "after-apps",
-				apps: ["firebase"],
-				beforeOtherApps: false,
-				force: false,
-			},
-		});
-		const ready = Promise.withResolvers<void>();
-		const run = pipeline.spawn(claimed, {
-			signal: controller.signal,
-			output,
-			waitForExit: true,
-			reseedAfterRestart: ["firebase"],
-			onReady: () => ready.resolve(),
-		});
-		await ready.promise;
-		const rerun = seeded.promise;
-		expect(await output.controls?.restart("firebase")).toBe(true);
-		await rerun;
-		// Ending the run is the test's own abort, not what it checks.
-		controller.abort();
-		await run.catch(() => {});
-		// The run's own seed, then the rerun, forced past `seed.check`.
-		expect(seeds).toEqual([false, true]);
-	} finally {
-		controller.abort();
-		output.dispose();
-		await rm(root, { recursive: true, force: true });
-	}
+	const pipeline = pipelineFor(ctx, root);
+	const claimed = await pipeline.claimApps(prepared(apps));
+	await expect(pipeline.spawn(claimed)).rejects.toThrow("after hook failed");
+	const pid = Number(await Bun.file(marker).text());
+	expect(() => process.kill(pid, 0)).toThrow();
 });
 
 // Kanpla: `dev --detach` returned before its `seed.afterApps` seed, and a
 // `restart firebase` right after took the emulators down under it. The seed
 // failed, and a failed first seed ended the run.
 it("cancels a seed a restart of its app interrupts, and reruns it once the app is ready", async () => {
-	const root = await mkdtemp(join(tmpdir(), "buncargo-reseed-race-"));
+	const root = tempDir("buncargo-reseed-race-");
 	const apps = resolveApps({
 		firebase: {
 			kind: "worker",
@@ -289,6 +225,5 @@ it("cancels a seed a restart of its app interrupts, and reruns it once the app i
 	} finally {
 		controller.abort();
 		output.dispose();
-		await rm(root, { recursive: true, force: true });
 	}
 });

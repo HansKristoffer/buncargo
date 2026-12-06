@@ -1,13 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it } from "bun:test";
 import {
 	appendFileSync,
 	existsSync,
-	mkdtempSync,
 	readFileSync,
-	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateConfig } from "../config";
 import { resolveServices } from "../config/resolve";
@@ -16,33 +13,27 @@ import { projectLockPath } from "../container-runtime/project-lock";
 import { FileLockTimeoutError } from "../core/file-lock";
 import { externalStackProjectName } from "../core/ports";
 import { loadRuns } from "../core/run-registry";
-import { useTempHome } from "../core/test-env.testing";
+import { useEnv, useTempDirs, useTempHome } from "../core/test-env.testing";
 import { buildComposeModel } from "../docker-compose";
 import { service } from "../docker-compose/services";
 import type { BuncargoIntegration, DevConfig } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
 
 useTempHome("all");
-const saved = {
-	BUNCARGO_PORT_OFFSET: process.env.BUNCARGO_PORT_OFFSET,
-	DOCKER_HOST: process.env.DOCKER_HOST,
-};
+// No probing, and no daemon to reach should anything try.
+useEnv(
+	{
+		BUNCARGO_PORT_OFFSET: "100",
+		DOCKER_HOST: "unix:///nonexistent/docker.sock",
+	},
+	"all",
+);
+const tempDir = useTempDirs("all");
 let root = "";
 
 beforeAll(() => {
-	root = mkdtempSync(join(tmpdir(), "buncargo-stacks-"));
+	root = tempDir("buncargo-stacks-");
 	writeFileSync(join(root, "package.json"), "{}");
-	// No probing, and no daemon to reach should anything try.
-	process.env.BUNCARGO_PORT_OFFSET = "100";
-	process.env.DOCKER_HOST = "unix:///nonexistent/docker.sock";
-});
-
-afterAll(() => {
-	for (const [key, value] of Object.entries(saved)) {
-		if (value === undefined) delete process.env[key];
-		else process.env[key] = value;
-	}
-	rmSync(root, { recursive: true, force: true });
 });
 
 function fakeStack(log: string): BuncargoIntegration {

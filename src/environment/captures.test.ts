@@ -1,12 +1,5 @@
-import { afterEach, describe, expect, it, onTestFinished } from "bun:test";
-import {
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it, onTestFinished } from "bun:test";
+import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	adoptLiveCaptures,
@@ -15,21 +8,16 @@ import {
 	recordRunCapture,
 } from "../core/run-publish";
 import { getRunsPath, loadRuns } from "../core/run-registry";
+import { useTempDirs, withEnv } from "../core/test-env.testing";
 import type { CaptureEvent, IntegrationConfig } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
 import { writeIfChanged } from "./generated-files";
 import { internalsOf } from "./internals";
 
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 function fixture(extra: Partial<IntegrationConfig> = {}) {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-captures-"));
-	roots.push(root);
+	const root = tempDir("buncargo-captures-");
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
 	const events: CaptureEvent[] = [];
 	const env = createDevEnvironment(
@@ -58,9 +46,7 @@ function fixture(extra: Partial<IntegrationConfig> = {}) {
 
 describe("writeIfChanged", () => {
 	it("writes new content and leaves identical content untouched", () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-write-"));
-		roots.push(root);
-		const path = join(root, "nested/out.txt");
+		const path = join(tempDir("buncargo-write-"), "nested/out.txt");
 		expect(writeIfChanged(path, "a")).toBe(true);
 		const before = statSync(path).mtimeMs;
 		expect(writeIfChanged(path, "a")).toBe(false);
@@ -118,15 +104,12 @@ describe("recordCapture", () => {
 
 	it("reads a value CI hands in when nothing was captured", () => {
 		const { env, file } = fixture();
-		process.env.BASE_URL = "https://prod.example";
-		try {
-			internalsOf(env).renderGeneratedFiles();
-			expect(readFileSync(file, "utf8")).toBe(
-				'export const URL = "https://prod.example"\n',
-			);
-		} finally {
-			delete process.env.BASE_URL;
-		}
+		withEnv({ BASE_URL: "https://prod.example" }, () =>
+			internalsOf(env).renderGeneratedFiles(),
+		);
+		expect(readFileSync(file, "utf8")).toBe(
+			'export const URL = "https://prod.example"\n',
+		);
 	});
 });
 
