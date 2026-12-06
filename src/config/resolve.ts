@@ -300,19 +300,26 @@ export function describeUnknownProfile(
 	};
 }
 
+/** The profile a run uses: the one asked for, else `default` when the config has one. */
+export function activeProfileName(
+	profiles: Readonly<Record<string, unknown>> | undefined,
+	requested: string | undefined,
+): string | undefined {
+	return requested ?? (profiles?.default ? "default" : undefined);
+}
+
 function selectActiveProfile(
 	profiles: Readonly<Record<string, AnyProfileConfig>> | undefined,
 	requested: string | undefined,
 ): AnyProfileConfig | undefined {
-	if (requested !== undefined) {
-		const matched = profiles?.[requested];
-		if (!matched) {
-			const { message, hint } = describeUnknownProfile(requested, profiles);
-			throw new Error(`${message} ${hint}`);
-		}
-		return matched;
+	const name = activeProfileName(profiles, requested);
+	if (name === undefined) return undefined;
+	const matched = profiles?.[name];
+	if (!matched) {
+		const { message, hint } = describeUnknownProfile(name, profiles);
+		throw new Error(`${message} ${hint}`);
 	}
-	return profiles?.default;
+	return matched;
 }
 
 /**

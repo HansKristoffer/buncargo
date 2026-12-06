@@ -3,7 +3,7 @@ import {
 	applyIntegrations,
 	applyProfileIntegrations,
 } from "../config/integrations";
-import { resolveConfig } from "../config/resolve";
+import { activeProfileName, resolveConfig } from "../config/resolve";
 import { validateProfileAppRefs } from "../config/validation/references";
 import { labelledCaptures } from "../core/captured-values";
 import { waitForDevServers, waitForServer } from "../core/network";
@@ -147,8 +147,7 @@ function createEnvironment(
 ): DevEnvironment<AnyServices, AnyApps> {
 	const root = preparedBase?.root ?? options.root ?? findMonorepoRoot();
 	const prepared = preparedBase ?? prepareBaseConfig(config, root);
-	const profileName =
-		options.profile ?? (config.profiles?.default ? "default" : undefined);
+	const profileName = activeProfileName(config.profiles, options.profile);
 
 	let resolved: ResolvedDevConfig;
 	if (preResolved && preResolved.profile === profileName) {
@@ -158,7 +157,7 @@ function createEnvironment(
 			? config.profiles?.[profileName]
 			: undefined;
 		let applied = prepared.baseApplied;
-		if (profileOverride?.integrations !== undefined && profileName) {
+		if (profileName && profileOverride?.integrations !== undefined) {
 			const integrated = applyProfileIntegrations(prepared.withProjectSecrets, {
 				root,
 				profile: profileName,
