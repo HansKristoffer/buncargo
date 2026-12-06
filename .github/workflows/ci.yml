@@ -58,8 +58,16 @@ jobs:
           node-version: "22"
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      # The hosted macOS runners stall for seconds at a time, which fails
+      # whichever process-spawning test or cleanup hook is running against the
+      # 5 s default (main's own commit failed this way). The longer default
+      # applies to tests and hooks without a timeout of their own. An env
+      # value, not an expression in `run`, so `bun run ci:local` still runs
+      # the step (with the default).
       - name: Test
-        run: bun run test
+        env:
+          TEST_TIMEOUT_ARGS: ${{ matrix.os == 'macos-15' && '--timeout 20000' || '' }}
+        run: bun run test $TEST_TIMEOUT_ARGS
       - name: Build
         run: bun run build
       - name: Verify the packed consumer artifact
