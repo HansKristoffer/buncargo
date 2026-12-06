@@ -5,9 +5,11 @@ import { promiseTimeout, typedSwitch } from "hanzio";
 import { containerPortOwners } from "../../container-runtime/containers";
 import { containerRuntimeDisplayName } from "../../container-runtime/names";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
-import { dockerRuntimeAdapter } from "../../docker/adapter";
 import { manualComposeDownCommand } from "../../docker/binary";
-import { dockerContainerPortOwners } from "../../docker/port-lookup";
+import {
+	dockerContainerPortOwners,
+	dockerContainerPortOwnersAsync,
+} from "../../docker/port-lookup";
 import { CONFIG_FILES } from "../../loader/find-config-file";
 import type { ContainerRuntimeName, PortContainerOwner } from "../../types";
 import { externalStackProjectName, getProjectName } from "../ports";
@@ -256,7 +258,9 @@ function runtimesToAsk(options: PortOwnerLookupOptions): {
 		{
 			name: selectedName,
 			owners: (signal) =>
-				containerPortOwners(selected ?? dockerRuntimeAdapter(), signal),
+				selected
+					? containerPortOwners(selected, signal)
+					: dockerContainerPortOwnersAsync(signal),
 		},
 		...fallbacks,
 	];

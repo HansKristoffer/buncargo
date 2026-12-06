@@ -1,6 +1,9 @@
-import { portOwnersOf } from "../container-runtime/containers";
+import {
+	containerPortOwners,
+	portOwnersOf,
+} from "../container-runtime/containers";
 import type { PortContainerOwner } from "../types";
-import { listDockerContainers } from "./containers";
+import { listDockerContainers, listDockerContainersAsync } from "./containers";
 
 /**
  * Which Docker container is publishing each host port, from one blocking
@@ -16,4 +19,16 @@ export function dockerContainerPortOwners(
 	} catch {
 		return new Map();
 	}
+}
+
+/** The same from the async listing, for a lookup that names no runtime. */
+export function dockerContainerPortOwnersAsync(
+	signal?: AbortSignal,
+): Promise<Map<number, PortContainerOwner>> {
+	const docker = {
+		name: "docker" as const,
+		containers: (listing?: AbortSignal) =>
+			listDockerContainersAsync(undefined, { signal: listing }),
+	};
+	return containerPortOwners(docker, signal);
 }

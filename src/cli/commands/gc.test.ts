@@ -65,6 +65,10 @@ case "$1 $2" in
   "volume rm")
     shift 2
     for vol in "$@"; do
+      if grep -qx "$vol" "${base}/state/refuse-volumes" 2>/dev/null; then
+        echo "volume is in use" >&2
+        exit 1
+      fi
       echo "$vol" >> "${base}/state/removed-volumes"
     done ;;
 esac
@@ -265,6 +269,24 @@ describe("buncargo gc", () => {
 			"utf8",
 		).trim();
 		expect(removedVols).toBe("gc-gone_pg");
+	});
+
+	it("reports a volume Docker refuses as failed and not removed, and keeps its claim", async () => {
+		const home = fixture();
+		writeFileSync(join(base, "state", "refuse-volumes"), "gc-gone_pg\n");
+
+		const result = await runGc(home, ["--yes", "--json"]);
+
+		expect(result.exitCode).toBe(1);
+		const doc = JSON.parse(result.stdout) as GcJson;
+		expect(doc.volumes).toMatchObject([{ name: "gc-gone_pg", removed: false }]);
+		expect(doc.failed).toEqual([
+			{
+				target: "volume gc-gone_pg",
+				error: expect.stringContaining("volume is in use"),
+			},
+		]);
+		expect(doc.claims.map((c) => c.key)).toEqual([goneNoVolumes]);
 	});
 
 	it("keeps deleted-checkout volumes and their claims when run non-interactively without --yes", async () => {

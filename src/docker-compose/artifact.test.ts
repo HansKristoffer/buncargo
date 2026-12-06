@@ -7,11 +7,11 @@ import { resolveServices } from "../config/resolve";
 import type { ComposeDocument } from "../types";
 import { writeGeneratedComposeFile } from "./generated-file";
 import {
+	BUNCARGO_LABELS,
 	canProveServiceInputs,
 	canProveServiceUnchanged,
 	configHashFor,
 	normalizeComposeLabels,
-	SERVICE_HASH_LABEL,
 	serviceFingerprint,
 } from "./interpolate";
 import { buildComposeModel } from "./model";
@@ -57,7 +57,7 @@ describe("resolved container artifact", () => {
 			configHashFor({
 				image: "redis",
 				labels: {
-					[SERVICE_HASH_LABEL]: "one",
+					[BUNCARGO_LABELS.serviceHash]: "one",
 					team: "a",
 				},
 			}),
@@ -65,7 +65,7 @@ describe("resolved container artifact", () => {
 			configHashFor({
 				image: "redis",
 				labels: {
-					[SERVICE_HASH_LABEL]: "two",
+					[BUNCARGO_LABELS.serviceHash]: "two",
 					team: "a",
 				},
 			}),

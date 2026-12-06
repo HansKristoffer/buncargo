@@ -30,8 +30,6 @@ export const BUNCARGO_LABELS = {
 	serviceHash: "buncargo.service-hash",
 } as const;
 
-export const SERVICE_HASH_LABEL = BUNCARGO_LABELS.serviceHash;
-
 /**
  * One match per `$` form: `$$`, `${VAR}` with an optional `:-`, `-`, `:?` or `?`
  * operator and argument, and a bare `$VAR`.
@@ -159,14 +157,14 @@ function withoutHashLabels(
 		return {
 			...rest,
 			labels: labels.filter(
-				(entry) => String(entry).split("=")[0] !== SERVICE_HASH_LABEL,
+				(entry) => String(entry).split("=")[0] !== BUNCARGO_LABELS.serviceHash,
 			),
 		};
 	}
 
 	const userLabels = Object.fromEntries(
 		Object.entries(normalizeComposeLabels(labels)).filter(
-			([key]) => key !== SERVICE_HASH_LABEL,
+			([key]) => key !== BUNCARGO_LABELS.serviceHash,
 		),
 	);
 

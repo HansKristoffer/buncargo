@@ -9,10 +9,10 @@ import type { ComposeDocument } from "../docker-compose";
 // itself and this backend has to reproduce it, so a second copy here is a
 // second thing to keep in step.
 import {
+	BUNCARGO_LABELS,
 	findUninterpolable,
 	interpolateNode,
 	normalizeComposeLabels,
-	SERVICE_HASH_LABEL,
 	serviceFingerprint,
 } from "../docker-compose/interpolate";
 import type { DockerComposeNode, DockerComposeServiceRaw } from "../types";
@@ -349,7 +349,7 @@ function buildServicePlan(
 	// Computed here rather than read off the label so a caller that did not
 	// interpolate it gets the same value, not a second hash that disagrees and
 	// recreates the container on the next run.
-	const labels = { ...userLabels, [SERVICE_HASH_LABEL]: configHash };
+	const labels = { ...userLabels, [BUNCARGO_LABELS.serviceHash]: configHash };
 	const namedVolumes: string[] = [];
 	// `--progress none` keeps the pull and boot progress lines out of the
 	// stderr that ends up in an error message.

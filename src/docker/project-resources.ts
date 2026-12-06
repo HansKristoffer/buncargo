@@ -1,3 +1,4 @@
+import { getErrorMessage } from "hanzio";
 import { isContainerLive } from "../container-runtime/container-state";
 import type {
 	ComposeProjectResource,
@@ -45,7 +46,9 @@ export async function listDockerComposeProjectResources(
 	binary?: string,
 ): Promise<ComposeProjectResources> {
 	const [containers, volumes, networks] = await Promise.all([
-		listDockerContainersAsync(binary, { timeoutMs: 30_000 }),
+		listDockerContainersAsync(binary, { timeoutMs: 30_000 }).catch((error) => {
+			throw new Error(`docker ps failed: ${getErrorMessage(error)}`);
+		}),
 		resourcesAsync("volume", binary),
 		resourcesAsync("network", binary),
 	]);
