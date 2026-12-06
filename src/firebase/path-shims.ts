@@ -31,19 +31,14 @@
  * as `java` by name.
  */
 
-import {
-	chmodSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	writeFileSync,
-} from "node:fs";
+import { readFileSync } from "node:fs";
 import { delimiter, join, sep } from "node:path";
 import {
 	ENV_PROXY_WARNING_OFF,
 	supportsDisableWarning,
 } from "../core/egress-guard/rules";
 import { knownNodeVersion } from "../core/node-installs";
+import { writeFileAtomicSync } from "../core/registry-file";
 import { shellQuote } from "../core/shell-quote";
 import { lookupOnPath } from "../core/tool-binary";
 
@@ -150,12 +145,7 @@ function writeShim(dir: string, name: string, content: string): void {
 		// None yet.
 	}
 	if (current === content) return;
-
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const temp = `${path}.${process.pid}.tmp`;
-	writeFileSync(temp, content, { mode: 0o700 });
-	chmodSync(temp, 0o700);
-	renameSync(temp, path);
+	writeFileAtomicSync(path, content, { mode: 0o700, dirMode: 0o700 });
 }
 
 /**

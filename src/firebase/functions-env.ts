@@ -9,18 +9,10 @@
  * rewrites, and its removal or restore when the run ends.
  */
 
-import { createHash, randomBytes } from "node:crypto";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { writeFileAtomicSync } from "../core/registry-file";
 import { readInfisicalProjectId } from "../core/secrets/project-config";
 import {
 	matchesSecretPattern,
@@ -194,23 +186,6 @@ export interface FunctionsEnvHandle {
 	restore(): void;
 }
 
-function writeAtomicFile(
-	path: string,
-	content: string | Buffer,
-	mode: number,
-): void {
-	mkdirSync(dirname(path), { recursive: true });
-	const tempPath = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-	try {
-		writeFileSync(tempPath, content, { mode, flag: "wx" });
-		chmodSync(tempPath, mode);
-		renameSync(tempPath, path);
-	} catch (error) {
-		rmSync(tempPath, { force: true });
-		throw error;
-	}
-}
-
 function backupPaths(
 	backupDir: string,
 	targetPath: string,
@@ -226,10 +201,9 @@ function backupPaths(
 }
 
 function readDiskBackup(
-	backupDir: string | undefined,
+	backupDir: string,
 	targetPath: string,
 ): { content: Buffer; mode: number } | undefined {
-	if (!backupDir) return undefined;
 	const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
 	if (!existsSync(dataPath)) return undefined;
 	try {
@@ -247,15 +221,14 @@ function readDiskBackup(
 
 /**
  * Write `content` to `targetPath` atomically with `0o600` permissions, backing
- * up any pre-existing user-authored file (on disk inside `backupDir` when
- * given, so a crash or SIGKILL cannot lose the original `.env`).
+ * up any pre-existing user-authored file on disk inside `backupDir`, so a
+ * crash or SIGKILL cannot lose the original `.env`.
  */
 export function writeFunctionsEnvFile(
 	targetPath: string,
 	content: string,
-	options: { backupDir?: string } = {},
+	backupDir: string,
 ): FunctionsEnvHandle {
-	const { backupDir } = options;
 	let backup: { content: Buffer; mode: number } | undefined;
 
 	if (existsSync(targetPath)) {
@@ -264,11 +237,9 @@ export function writeFunctionsEnvFile(
 		if (!text.startsWith(BUNCARGO_FUNCTIONS_ENV_HEADER)) {
 			const mode = statSync(targetPath).mode & 0o777;
 			backup = { content: existing, mode };
-			if (backupDir) {
-				const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
-				writeAtomicFile(dataPath, existing, 0o600);
-				writeAtomicFile(metaPath, mode.toString(8), 0o600);
-			}
+			const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
+			writeFileAtomicSync(dataPath, existing, { mode: 0o600 });
+			writeFileAtomicSync(metaPath, mode.toString(8), { mode: 0o600 });
 		} else {
 			// A prior crashed run left our generated file on disk; recover its
 			// persisted user backup so the next clean exit restores it.
@@ -278,7 +249,7 @@ export function writeFunctionsEnvFile(
 		backup = readDiskBackup(backupDir, targetPath);
 	}
 
-	writeAtomicFile(targetPath, content, 0o600);
+	writeFileAtomicSync(targetPath, content, { mode: 0o600 });
 
 	let restored = false;
 	return {
@@ -290,7 +261,9 @@ export function writeFunctionsEnvFile(
 			const current = existsSync(targetPath)
 				? readFileSync(targetPath, "utf8")
 				: undefined;
-			if (current !== next) writeAtomicFile(targetPath, next, 0o600);
+			if (current !== next) {
+				writeFileAtomicSync(targetPath, next, { mode: 0o600 });
+			}
 		},
 		restore: () => {
 			if (restored) return;
@@ -298,12 +271,12 @@ export function writeFunctionsEnvFile(
 			try {
 				const toRestore = backup ?? readDiskBackup(backupDir, targetPath);
 				if (toRestore) {
-					writeAtomicFile(targetPath, toRestore.content, toRestore.mode);
-					if (backupDir) {
-						const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
-						rmSync(dataPath, { force: true });
-						rmSync(metaPath, { force: true });
-					}
+					writeFileAtomicSync(targetPath, toRestore.content, {
+						mode: toRestore.mode,
+					});
+					const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
+					rmSync(dataPath, { force: true });
+					rmSync(metaPath, { force: true });
 					return;
 				}
 				if (existsSync(targetPath)) {
@@ -470,9 +443,7 @@ export function writeRunFunctionsEnv(
 		isolateCredentials: render.isolateCredentials,
 		egressEnv,
 	}).content;
-	const handle = writeFunctionsEnvFile(targetPath, content, {
-		backupDir: render.backupDir,
-	});
+	const handle = writeFunctionsEnvFile(targetPath, content, render.backupDir);
 	return {
 		handle,
 		values,

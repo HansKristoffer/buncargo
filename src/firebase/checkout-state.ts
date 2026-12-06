@@ -103,25 +103,23 @@ export class FirebaseCheckouts {
 	}
 
 	/**
-	 * End the run of the checkout at `root`, or of every checkout without
-	 * one: `endFunctionsEnv` gets the `.env` it wrote, its reload tracker
-	 * is cancelled, and its next run warns again and reports none of this
-	 * run's reloads. What `config()` settled stays.
+	 * End the run of the checkout at `root`: `endFunctionsEnv` gets the
+	 * `.env` it wrote, its reload tracker is cancelled, and its next run
+	 * warns again and reports none of this run's reloads. What `config()`
+	 * settled stays.
 	 */
 	endRun(
-		root: string | undefined,
+		root: string,
 		endFunctionsEnv: (written: WrittenFunctionsEnv) => void,
 	): void {
-		const one = root === undefined ? undefined : this.#byRoot.get(root);
-		const checkouts = root === undefined ? [...this.all()] : one ? [one] : [];
-		for (const checkout of checkouts) {
-			checkout.buildExec = undefined;
-			if (checkout.functionsEnv) endFunctionsEnv(checkout.functionsEnv);
-			checkout.functionsEnv = undefined;
-			checkout.reloadTracker.cancel();
-			checkout.restartedAfterRebuild = undefined;
-			checkout.linkProblem = undefined;
-			checkout.warnedUnfixable = false;
-		}
+		const checkout = this.#byRoot.get(root);
+		if (!checkout) return;
+		checkout.buildExec = undefined;
+		if (checkout.functionsEnv) endFunctionsEnv(checkout.functionsEnv);
+		checkout.functionsEnv = undefined;
+		checkout.reloadTracker.cancel();
+		checkout.restartedAfterRebuild = undefined;
+		checkout.linkProblem = undefined;
+		checkout.warnedUnfixable = false;
 	}
 }
