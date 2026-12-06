@@ -52,19 +52,30 @@ export function supersededBundles(keep: string): string[] {
 		.filter((path) => path !== keep);
 }
 
+/**
+ * A self-contained bundle `bun run build` puts in this package's `dist/`;
+ * throws `missing(path)` when it is not there.
+ */
+export function readBuiltBundle(
+	name: string,
+	missing: (path: string) => string,
+): string {
+	const source = join(requireBuncargoPackage().dir, "dist", name);
+	if (!existsSync(source)) throw new Error(missing(source));
+	return readFileSync(source, "utf-8");
+}
+
 /** The built bundle to install, or a message naming what to do about it. */
 export function readDaemonBundleSource(): {
 	contents: string;
 	version: string;
 } {
-	const { dir, version } = requireBuncargoPackage();
-	const source = join(dir, "dist", "hostsd.js");
-	if (!existsSync(source)) {
-		throw new Error(
+	const contents = readBuiltBundle(
+		"hostsd.js",
+		(source) =>
 			`Named-hosts daemon bundle is missing at ${source}. Run \`bun run build\` and try again.`,
-		);
-	}
-	return { contents: readFileSync(source, "utf-8"), version };
+	);
+	return { contents, version: requireBuncargoPackage().version };
 }
 
 /** Identity of a bundle's contents, short enough to sit in a file name. */

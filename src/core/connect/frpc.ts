@@ -1,12 +1,13 @@
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rootCertificates } from "node:tls";
 import { connectProcessEnv } from "../child-env";
-import { abortableSleep } from "../deadline";
+import { pollUntil } from "../deadline";
 import { isPort } from "../json-shape";
 import { startGuardedChild } from "../process/child-guard";
+import { writeFileAtomic } from "../registry-file";
 import { installFrp } from "./binary";
 import { newCredential } from "./credentials";
 import { listenLoopback } from "./endpoint";
@@ -31,7 +32,6 @@ export interface FrpcConfig {
 /** frpc owns the transport. Its authenticated administration endpoint stays on loopback. */
 export async function startFrpc(
 	config: FrpcConfig,
-	signal?: AbortSignal,
 	trustedCA = rootCertificates.join("\n"),
 ) {
 	if (
@@ -42,7 +42,7 @@ export async function startFrpc(
 		throw new Error("Invalid relay configuration");
 	}
 
-	const binary = await installFrp("frpc", signal);
+	const binary = await installFrp("frpc");
 	const directory = await mkdtemp(join(tmpdir(), "bc-frp-"));
 	const port = await freePort();
 	const password = newCredential("admin");
@@ -117,29 +117,29 @@ export async function startFrpc(
 
 	// Reload only proxy definitions: keeping the login/multiplexer alive preserves other recipients' streams.
 	const reload = async (proxies: Record<string, unknown>[]) => {
-		await writeFile(`${path}.next`, JSON.stringify({ ...content, proxies }), {
+		await writeFileAtomic(path, JSON.stringify({ ...content, proxies }), {
 			mode: 0o600,
 		});
-		await rename(`${path}.next`, path);
 		await (await admin("reload?strictConfig=true")).text();
 	};
 
-	// Wait up to ten seconds (100 polls, 100 ms apart) for frpc's administration listener.
+	// Wait up to ten seconds for frpc's administration listener.
 	try {
-		for (let i = 0; i < 100; i++) {
-			signal?.throwIfAborted();
-			if (!child.alive) {
-				throw new Error("frpc exited; check relay TLS and credentials");
-			}
-			try {
-				await status();
-				return { close, status, reload, alive: () => child.alive };
-			} catch {
-				// The administration listener is not up yet; poll again.
-			}
-			await abortableSleep(100, signal);
-		}
-		throw new Error("frpc administration listener did not start");
+		const up = await pollUntil(
+			async () => {
+				if (!child.alive) {
+					throw new Error("frpc exited; check relay TLS and credentials");
+				}
+				// A refusal is a listener not up yet.
+				return status().then(
+					() => true,
+					() => false,
+				);
+			},
+			{ timeoutMs: 10_000, intervalMs: 100 },
+		);
+		if (!up) throw new Error("frpc administration listener did not start");
+		return { close, status, reload, alive: () => child.alive };
 	} catch (e) {
 		await close();
 		throw e;

@@ -199,7 +199,6 @@ integration.each([false, true])(
 						},
 					],
 				},
-				undefined,
 				ca,
 			);
 			clients.push(publisher);
@@ -274,7 +273,6 @@ integration.each([false, true])(
 						},
 					],
 				},
-				undefined,
 				ca,
 			);
 			clients.push(visitor);
@@ -315,7 +313,6 @@ integration.each([false, true])(
 						},
 					],
 				},
-				undefined,
 				ca,
 			);
 			clients.push(unauthorized);

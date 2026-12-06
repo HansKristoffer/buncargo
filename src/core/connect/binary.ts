@@ -15,10 +15,7 @@ const checksums: Record<string, string> = {
 		"45be02b186860d375ed49a8941ae9569628a54bf14e67fc36b29c98c99dabcc6",
 };
 
-export async function installFrp(
-	name: "frpc" | "frps" = "frpc",
-	signal?: AbortSignal,
-) {
+export async function installFrp(name: "frpc" | "frps") {
 	const arch = process.arch === "x64" ? "amd64" : process.arch;
 	const platform = `${process.platform}_${arch}`;
 	const sha256 = checksums[platform];
@@ -36,6 +33,5 @@ export async function installFrp(
 		sha256,
 		versionArgs: ["--version"],
 		expectedVersion: /^0\.71\.0\s*$/,
-		signal,
 	});
 }
