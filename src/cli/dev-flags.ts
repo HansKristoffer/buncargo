@@ -5,8 +5,6 @@ import {
 	commaList,
 	enumValidator,
 	type Parsed,
-	type ParseResult,
-	parseArgs,
 	positiveIntegerValidator,
 } from "./command-spec";
 import { argumentsError } from "./errors";
