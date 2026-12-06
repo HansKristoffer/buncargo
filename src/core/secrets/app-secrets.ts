@@ -50,33 +50,29 @@ export async function loadAppSecrets(
 		env,
 	);
 
-	const fetchedByScope = new Map<string, Record<string, string>>();
 	const elapsed = startTimer();
+	let layers: Record<string, string>[];
 	try {
-		await Promise.all(
-			scopes.map(async ({ scope, usedBy }) => {
-				let fetched: Record<string, string> = {};
-				try {
-					fetched = withoutExported(
-						await fetchScopeSecrets(scope, { signal: options.signal, env }),
-						env,
-					);
-					reportInjected(scope, usedBy, Object.keys(fetched), env);
-				} catch (error) {
-					options.signal?.throwIfAborted();
-					// Every app's own loader would wait on the same login.
-					if (stopsTheRun(error, env)) throw error;
-					warnSecretsOnce(
-						scope,
-						`Could not load Infisical secrets for ${usedBy.join(", ")}: ${describeSecretsError(error)} Each app will fetch its own.`,
-					);
-				}
-				fetchedByScope.set(scopeKey(scope), fetched);
-			}),
+		layers = await fetchEachScope(
+			scopes.map(({ scope }) => scope),
+			{
+				signal: options.signal,
+				env,
+				onFetched: (scope, fetched, index) => {
+					const kept = withoutExported(fetched, env);
+					reportInjected(scope, scopes[index].usedBy, Object.keys(kept), env);
+					return kept;
+				},
+				warning: (error, index) =>
+					`Could not load Infisical secrets for ${scopes[index].usedBy.join(", ")}: ${describeSecretsError(error)} Each app will fetch its own.`,
+			},
 		);
 	} finally {
 		options.onWait?.(elapsed());
 	}
+	const fetchedByScope = new Map(
+		scopes.map(({ scope }, index) => [scopeKey(scope), layers[index]]),
+	);
 
 	const values: Record<string, Record<string, string>> = {};
 	for (const [name, resolved] of appScopes) {
@@ -87,6 +83,40 @@ export async function loadAppSecrets(
 		values[name] = merged;
 	}
 	return values;
+}
+
+/**
+ * Fetch each scope in parallel, keeping what `onFetched` returns. A failed
+ * scope warns once (`warning`) and yields nothing; an abort, or a missing or
+ * expired session every scope would wait on, throws.
+ */
+export async function fetchEachScope(
+	scopes: readonly InfisicalScope[],
+	options: {
+		signal?: AbortSignal;
+		env?: NodeJS.ProcessEnv;
+		onFetched?: (
+			scope: InfisicalScope,
+			fetched: Record<string, string>,
+			index: number,
+		) => Record<string, string>;
+		warning: (error: unknown, index: number) => string;
+	},
+): Promise<Record<string, string>[]> {
+	const { signal, env } = options;
+	return Promise.all(
+		scopes.map(async (scope, index) => {
+			try {
+				const fetched = await fetchScopeSecrets(scope, { signal, env });
+				return options.onFetched?.(scope, fetched, index) ?? fetched;
+			} catch (error) {
+				signal?.throwIfAborted();
+				if (stopsTheRun(error, env)) throw error;
+				warnSecretsOnce(scope, options.warning(error, index));
+				return {};
+			}
+		}),
+	);
 }
 
 /**

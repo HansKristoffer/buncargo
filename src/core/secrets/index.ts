@@ -1,4 +1,8 @@
-export { loadAppSecrets, loadScopeSecrets } from "./app-secrets";
+export {
+	fetchEachScope,
+	loadAppSecrets,
+	loadScopeSecrets,
+} from "./app-secrets";
 export { ensureSecretsSession, stopsTheRun } from "./auth";
 export {
 	clearScopeSecretsCache,

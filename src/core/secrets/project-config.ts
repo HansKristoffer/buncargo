@@ -57,7 +57,9 @@ function hasAnySecretsField(config: {
  * Fill omitted `projectId` fields from `<root>/.infisical.json`'s `workspaceId`
  * on declared `secrets` scopes without opting in configs or apps that never
  * declared `secrets`. When top-level `secrets` is `false`, profiles that
- * explicitly re-enable `secrets` still inherit `workspaceId`.
+ * explicitly re-enable `secrets` still inherit `workspaceId`. The file is read
+ * (through `readProjectId`, which may memoize it) only for a config that
+ * declares `secrets` somewhere.
  */
 export function applyInfisicalProjectConfig<
 	T extends {
@@ -67,12 +69,13 @@ export function applyInfisicalProjectConfig<
 		migrations?: { secrets?: SecretsScopeInput | false }[];
 		profiles?: Record<string, { secrets?: SecretsScopeInput | false }>;
 	},
->(config: T, root: string, preloadedProjectId?: string | null): T {
+>(
+	config: T,
+	root: string,
+	readProjectId: () => string | undefined = () => readInfisicalProjectId(root),
+): T {
 	if (!hasAnySecretsField(config)) return config;
-	const projectId =
-		preloadedProjectId !== undefined
-			? (preloadedProjectId ?? undefined)
-			: readInfisicalProjectId(root);
+	const projectId = readProjectId();
 	if (!projectId) return config;
 
 	const topDisabled = config.secrets === false;

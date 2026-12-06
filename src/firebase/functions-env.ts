@@ -361,27 +361,13 @@ export async function loadFunctionsEnvValues(
 			? requiredSecretKeys(fnEnv.secrets)
 			: [];
 	if (fnEnv.secrets && secretDefaults !== false) {
-		const {
-			describeSecretsError,
-			fetchScopeSecrets,
-			stopsTheRun,
-			warnSecretsOnce,
-		} = await import("../core/secrets/index");
-		const scopes = resolveScopes(fnEnv.secrets, secretDefaults);
-		const layers = await Promise.all(
-			scopes.map(async (scope) => {
-				try {
-					// Use `fetchScopeSecrets` instead of `loadScopeSecrets` so keys
-					// overridden in the developer's shell are kept in `functions/.env`
-					// with the shell's value rather than dropped.
-					return await fetchScopeSecrets(scope, { signal: ctx.signal });
-				} catch (error) {
-					ctx.signal?.throwIfAborted();
-					if (stopsTheRun(error)) throw error;
-					warnSecretsOnce(scope, describeSecretsError(error));
-					return {};
-				}
-			}),
+		const { describeSecretsError, fetchEachScope } =
+			await import("../core/secrets/index");
+		// Fetched, not `loadScopeSecrets`: a key overridden in the developer's
+		// shell is kept in `functions/.env` with the shell's value, not dropped.
+		const layers = await fetchEachScope(
+			resolveScopes(fnEnv.secrets, secretDefaults),
+			{ signal: ctx.signal, warning: describeSecretsError },
 		);
 		const fetchedSecrets: Record<string, string> = {};
 		for (const layer of layers) Object.assign(fetchedSecrets, layer);
