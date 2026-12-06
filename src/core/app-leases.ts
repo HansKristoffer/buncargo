@@ -1,10 +1,10 @@
 import { basename } from "node:path";
+import { readGitBranch } from "./git-branch";
 import {
 	describeLeaseHolder,
 	type LeaseEntry,
 	type LeaseRequest,
 } from "./leases";
-import { readGitBranch } from "./run-publish";
 
 /**
  * Exclusive leases as a run sees them: which apps take one, and how a run

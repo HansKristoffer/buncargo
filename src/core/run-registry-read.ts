@@ -15,7 +15,7 @@ import {
 } from "./json-shape";
 import { ownersAliveSync } from "./process-identity-sync";
 import { defineListRegistry } from "./registry-file";
-import { stateFilePath } from "./state-paths";
+import { chownToInvokingUser, stateFilePath } from "./state-paths";
 
 /**
  * Synchronous, read-only schema and liveness reader for `~/.buncargo/runs.json`.
@@ -32,7 +32,7 @@ import { stateFilePath } from "./state-paths";
  * installed bundle's `BuncargoRegistryVersion` and updates the app.
  */
 export const REGISTRY_VERSION = 2;
-const RUNS_FILENAME = "runs.json";
+export const RUNS_FILENAME = "runs.json";
 
 const isProtocol = isOneOf(["http", "tcp"]);
 
@@ -238,7 +238,7 @@ const isRunHold = oneOf(
 	}),
 );
 
-export const isRunEntry = object({
+const isRunEntry = object({
 	/**
 	 * Identifies this run; every write addresses an entry by it.
 	 */
@@ -356,10 +356,12 @@ export function runPhase(
 	return alive ? "live" : "lost";
 }
 
-const runsRegistry = defineListRegistry<RunEntry>({
+/** `runs.json` as a list registry, for the writers in `run-registry.ts` too. */
+export const runsRegistry = defineListRegistry<RunEntry>({
 	version: REGISTRY_VERSION,
 	key: "runs",
 	isEntry: isRunEntry,
+	afterWrite: chownToInvokingUser,
 });
 
 export function getRunsPath(): string {
@@ -415,19 +417,4 @@ export function readLiveRunsSync(): RunEntry[] {
 	);
 	const alive = ownersAliveSync(runs);
 	return runs.filter((run) => runPhase(run, alive(run)) === "live");
-}
-
-/**
- * What `root`'s live runs captured, the newest run winning, read the way
- * `getEnvVar` inside a user's config can: synchronously and leniently, an
- * unreadable registry reading as no captures.
- */
-export function readLiveCapturesSync(root: string): Record<string, string> {
-	return Object.assign(
-		{},
-		...readLiveRunsSync()
-			.filter((run) => run.root === root)
-			.sort((a, b) => a.startedAt.localeCompare(b.startedAt))
-			.map((run) => run.captures ?? {}),
-	);
 }

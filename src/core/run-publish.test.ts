@@ -15,6 +15,7 @@ import { stopCommand, stopService } from "../cli/commands/stop";
 const handleStop = (args: string[]) => runCommand(stopCommand, args);
 
 import { resolveApps, resolveServices } from "../config/resolve";
+import { readGitBranch } from "./git-branch";
 import * as identities from "./process-identity";
 import { readProcessIdentity } from "./process-identity";
 import {
@@ -23,7 +24,6 @@ import {
 	patchCurrentRun,
 	publishCurrentRun,
 	type RunSource,
-	readGitBranch,
 	recordAppSpawn,
 	recordAppUrls,
 } from "./run-publish";

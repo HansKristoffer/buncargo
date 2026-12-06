@@ -7,7 +7,7 @@ import type {
 	ResolvedService,
 } from "../types";
 import { environmentOpenUrl, preferredAppUrl } from "./app-url";
-import { canonicalCheckoutPath } from "./canonical-path";
+import { sameCheckoutPath } from "./canonical-path";
 import { readGitBranch } from "./git-branch";
 import { allocatedExtraPorts } from "./port-allocation";
 import type { StartDevServersOptions } from "./process/dev-servers";
@@ -95,8 +95,6 @@ function reportFailure(action: string, error: unknown): void {
 	const message = getErrorMessage(error);
 	console.warn(formatWarn(`Could not ${action} the run registry: ${message}`));
 }
-
-export { readGitBranch } from "./git-branch";
 
 /** The run's labelled values, as registry rows; best-effort like the rest. */
 function runDetails(env: Pick<RunSource, "details">): {
@@ -313,7 +311,7 @@ function serviceEntries(
 		});
 }
 
-export interface PublishRunInput {
+interface PublishRunInput {
 	serviceNames?: readonly string[];
 	/** Apps this run is responsible for, spawned or reused. */
 	apps: Readonly<Record<string, ResolvedApp>>;
@@ -424,7 +422,7 @@ async function writeRun(
 }
 
 /** The part of an environment a patch needs: which session to write to. */
-export interface RunSession {
+interface RunSession {
 	readonly sessionId: string;
 }
 
@@ -697,14 +695,11 @@ export async function adoptLiveCaptures(
 	preloadedRuns?: readonly RunEntry[],
 ): Promise<Record<string, string>> {
 	try {
-		const target = canonicalCheckoutPath(env.root);
-		const source = preloadedRuns ?? (await findRunsByRoot(env.root));
+		const source =
+			preloadedRuns?.filter((run) => sameCheckoutPath(run.root, env.root)) ??
+			(await findRunsByRoot(env.root));
 		const runs = source
-			.filter(
-				(run) =>
-					run.suffix === undefined &&
-					canonicalCheckoutPath(run.root) === target,
-			)
+			.filter((run) => run.suffix === undefined)
 			.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
 		const captures: Record<string, string> = Object.assign(
 			{},

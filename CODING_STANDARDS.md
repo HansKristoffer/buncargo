@@ -38,7 +38,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Local deny-by-default outbound HTTP/CONNECT egress proxy (`egressGuard`) | `src/core/egress-guard/index.ts` |
 | Exclusive leases as a run takes and explains them | `src/core/app-leases.ts` |
 | A run's entry and app rows in `runs.json` | `src/core/run-publish.ts` |
-| Reading `runs.json` | `loadRuns` in `src/core/run-registry.ts`; `readLiveRunsSync` / `readLiveCapturesSync` there are the synchronous readers, for `getEnvVar` and cross-repo links |
+| Reading `runs.json` | `loadRuns` in `src/core/run-registry.ts`; `readLiveRunsSync` there is the synchronous reader, for `getEnvVar` and cross-repo links |
 | Waiting for `runs.json` (or a file beside it) to change, with a fallback tick and memoized liveness | `src/core/run-registry-watch.ts` |
 | Whether a checkout's named URLs are live | `liveNamedHosts` in `src/core/hosts/registry.ts` |
 | A container's state (running, paused, …) and whether it is live or serving | `src/container-runtime/container-state.ts` |

@@ -1,7 +1,8 @@
 import { existsSync, type FSWatcher, mkdirSync, watch } from "node:fs";
-import { debounce } from "hanzio";
+import { debounce, getErrorMessage } from "hanzio";
 import type { ResolvedLinkConfig } from "../types";
 import { linkReadyFingerprint, resolveLiveLinksSync } from "./links";
+import { RUNS_FILENAME } from "./run-registry-read";
 import { getProjectStateDir, getStateDir } from "./state-paths";
 import { formatWarn } from "./style";
 
@@ -14,7 +15,6 @@ import { formatWarn } from "./style";
  * inode on every update.
  */
 
-const RUNS_FILENAME = "runs.json";
 const LINKS_FILENAME = "links.json";
 const DEFAULT_DEBOUNCE_MS = 150;
 
@@ -89,7 +89,7 @@ export function watchLinks(options: WatchLinksOptions): void {
 			});
 			watchers.push(watcher);
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
+			const message = getErrorMessage(error);
 			console.warn(
 				formatWarn(`Could not watch ${dir} for link changes: ${message}`),
 			);
