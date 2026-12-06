@@ -642,7 +642,7 @@ async function runDevFlow<
 	await confirmDestructiveMode(env, args);
 
 	if (args.values.down && args.values.all) {
-		const { stopAllBuncargoEnvironments } = await import("./commands/inspect");
+		const { stopAllBuncargoEnvironments } = await import("./stop-all");
 		await stopAllBuncargoEnvironments();
 		return 0;
 	}

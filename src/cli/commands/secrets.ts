@@ -21,7 +21,7 @@ import { configSecretScopes } from "../secrets-scopes";
  * `secrets check`'s exit codes, one meaning each. 1 is any failure to run the
  * command itself (arguments, dev.config.ts).
  */
-export const SECRETS_CHECK_EXIT = {
+const SECRETS_CHECK_EXIT = {
 	ok: 0,
 	/** No usable session on a site: run the printed `infisical login`. */
 	login: 2,

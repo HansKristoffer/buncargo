@@ -15,7 +15,7 @@ import type { CommandStep, DeferredTests, InlineStep, Step } from "./plan";
 const OUTPUT_TAIL_LINES = 80;
 
 /** A step that failed: what the verdict at the end of `check` names. */
-export interface StepFailure {
+interface StepFailure {
 	/** What `--only` calls the step, and the verdict's last line. */
 	name: string;
 	/** The step line's text, which also counts a chunk's files. */
@@ -184,7 +184,7 @@ async function attempt(
 }
 
 /** The passes a run may reuse, and how it reads the tree they stand for. */
-export interface StepReuse {
+interface StepReuse {
 	passes: RecordedPasses;
 	/** The working tree now ({@link treeFingerprint}); a step may have written. */
 	tree: () => string | undefined;

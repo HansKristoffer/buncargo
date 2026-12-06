@@ -6,19 +6,11 @@ import {
 	isKnownStack,
 	listBuncargoContainers,
 	manualDownCommand,
-} from "../../../container-runtime";
-import { readAllOffsetClaims } from "../../../core/offset-claims";
-import {
-	recordEvents,
-	removalActor,
-	removalOwner,
-} from "../../../core/removal-log";
-import {
-	getRunsPath,
-	type RunEntry,
-	readAllRuns,
-} from "../../../core/run-registry";
-import * as log from "../../log";
+} from "../container-runtime";
+import { readAllOffsetClaims } from "../core/offset-claims";
+import { recordEvents, removalActor, removalOwner } from "../core/removal-log";
+import { getRunsPath, type RunEntry, readAllRuns } from "../core/run-registry";
+import * as log from "./log";
 
 /**
  * Remove every buncargo container stack this user's buncargo started.

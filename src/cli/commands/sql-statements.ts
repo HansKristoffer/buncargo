@@ -149,7 +149,7 @@ const UNWRAPPABLE_WORDS = new Set([
 	"copy",
 ]);
 
-export type JsonQueryPlan =
+type JsonQueryPlan =
 	{ wrap: true; statement: string } | { wrap: false; reason: string };
 
 /** The alias the rows are aggregated under; `alias.*` is always the whole row. */

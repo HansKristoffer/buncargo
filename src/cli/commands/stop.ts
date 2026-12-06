@@ -433,26 +433,18 @@ async function stopServiceUnlocked(
 		getContainerRuntimeAdapter,
 		stopBuncargoContainers,
 	} = await import("../../container-runtime");
-	const runtimes = [
-		getContainerRuntimeAdapter(service.container.runtime, {
-			binary: service.container.binary,
-		}),
-	];
+	const runtime = getContainerRuntimeAdapter(service.container.runtime, {
+		binary: service.container.binary,
+	});
 	const serviceName = service.container.service;
 	try {
-		const containers = (
-			await Promise.all(
-				runtimes.map((runtime) => buncargoContainersOn(runtime)),
-			)
-		)
-			.flat()
-			.filter(
-				(container) =>
-					container.project === run.projectName &&
-					container.service === serviceName,
-			);
+		const containers = (await buncargoContainersOn(runtime)).filter(
+			(container) =>
+				container.project === run.projectName &&
+				container.service === serviceName,
+		);
 		if (containers.length > 0) {
-			await stopBuncargoContainers(containers, runtimes);
+			await stopBuncargoContainers(containers, [runtime]);
 			// So the run that notices its service stopped can say who did it.
 			await recordEvents([
 				{

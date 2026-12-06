@@ -74,7 +74,7 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
 - `log.ts` is the CLI status and error facade (`info`/`success`/`done`/`warn`/`error`/`hint`/`fail`);
   `src/environment/logging.ts` stays responsible for the rich environment banner.
 - `commands/` contains command-specific behavior; `commands/inspect/` holds `ls`, `status` and
-  `doctor`. `stop-all.ts` sits alongside them but is not a command: it backs `dev --down --all`.
+  `doctor`. `stop-all.ts` (beside `run-cli.ts`) is not a command: it backs `dev --down --all`.
 
 ## The dev flow
 
