@@ -8,7 +8,7 @@
 - [Migrating between major versions](./migration.md)
 - [Remote environments](./frp.md)
 - [Container and run maintenance](./runtime-maintenance.md)
-- [BuncargoBar](../menubar/README.md) and [its updates](./bar-updates.md)
+- [BuncargoBar](../menubar/README.md)
 
 ## Working on buncargo
 

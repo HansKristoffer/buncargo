@@ -4,7 +4,6 @@
 		"target": "ESNext",
 		"module": "ESNext",
 		"moduleDetection": "force",
-		"jsx": "react-jsx",
 		"allowJs": false,
 
 		"moduleResolution": "bundler",
@@ -15,14 +14,10 @@
 		"strict": true,
 		"skipLibCheck": true,
 		"noFallthroughCasesInSwitch": true,
-
-		"noUnusedLocals": false,
-		"noUnusedParameters": false,
-		"noPropertyAccessFromIndexSignature": false,
 		"types": ["bun"]
 	},
 	// `example/playground/apps/*` are sample apps with their own package.json
-	// and their own dependencies (vite, react), installed by a separate
+	// and their own dependencies (vite), installed by a separate
 	// `bun install` inside the playground. They are not part of this package's
 	// type surface, and including them made `bun run typecheck` pass or fail
 	// depending on whether someone had run that second install — which is

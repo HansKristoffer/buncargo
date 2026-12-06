@@ -84,4 +84,4 @@ bun run dev -- --expose=api   # tunnel only api
 
 On first use, `cloudflared` is downloaded unless it is already cached. Naming an app (`--expose=api`) limits tunneling to that app.
 
-See `example/AGENTS.md` for conventions.
+See [`example/README.md`](../README.md) for conventions.

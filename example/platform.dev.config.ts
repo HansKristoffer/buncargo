@@ -1,9 +1,12 @@
 // In this repository we import local source for accurate in-progress types.
 // In external projects, use: import { defineDevConfig, service } from "buncargo";
 import { defineDevConfig, service } from "../src";
+import { expo } from "../src/expo";
 
 export default defineDevConfig({
 	projectPrefix: "gey",
+	// Gives each worktree's Metro its own port instead of 8081.
+	integrations: [expo()],
 
 	services: {
 		postgres: service.postgres({ database: "geysier" }),

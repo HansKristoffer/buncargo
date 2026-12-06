@@ -307,7 +307,6 @@ rabbitmq: service.custom({
 	env: { RABBITMQ_URL: "url" },
 	docker: {
 		image: "rabbitmq:3-management-alpine",
-		ports: ["${RABBITMQ_PORT:-5672}:5672"],
 	},
 }),
 ```

@@ -523,7 +523,8 @@ It is not shipped in the npm package and not built by `bun run build`; it releas
   environment. Without that the smoke test is silently handed the developer's real registry.
 - `src/core/menubar.ts` is the app from the CLI side: detection, GitHub release download with
   checksum verification, install, update, uninstall. The CLI is the only updater
-  ([bar updates](../bar-updates.md)); the app has no checker, so two updaters never race on one
+  (`dev` checks in the background, cached in the state directory; `bar update` on request); the
+  app has no checker, so two updaters never race on one
   bundle. `fetchLatestBarRelease` filters the releases list by the `bar-v` tag prefix rather than
   using `releases/latest`, which would return whichever tag was published most recently, usually a
   CLI one.
