@@ -8,7 +8,7 @@ started back into the run entry; tunnels open only when the caller asks (`openPu
 The CLI (`src/cli/run-cli.ts`) drives the same environment and adds the terminal: prompts, the
 banner, the TUI or stream output, takeover and detach. The machine-wide watchdog and the
 `ls`/`doctor` commands sweep stacks whose run has ended. BuncargoBar reads the run registry and
-acts by spawning the CLI (`stop … --force`, `expo sim`, `run <task>`, `connect … --json`) and
+acts by spawning the run's CLI (`stop … --force`, `expo sim`, `run <task>`), the local CLI (`connect … --json`) and
 `tailscale status --json`; the exact contract is in
 [run registry and sweep](./run-registry-and-sweep.md).
 

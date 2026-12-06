@@ -157,8 +157,10 @@ refused.
   (a held lease skips rather than throws). It refuses an app that needs a service the run did not
   start (adding containers is a new start) and one whose `preflight` fails without a terminal (a
   login cannot be asked for over the TUI).
-- Late apps' ports are classified first, like startup's: `prepareAppPort` kills a holder under the
-  checkout, so without it a late start kills the same app running in another run of the checkout.
+- Late apps' ports are classified first, like startup's (`servedElsewhere`): `prepareAppPort` kills
+  a holder under the checkout, so without it a late start kills the same app running in another run
+  of the checkout. The app itself answering elsewhere is refused; a required app answering
+  elsewhere is used there; a port held by something else refuses the start.
 - Reactive tasks are selected at startup and the link watcher is armed at startup only: a late
   app's reactive links restart it only when a startup app already armed them.
 

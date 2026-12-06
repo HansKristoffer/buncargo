@@ -48,7 +48,7 @@ Terms whose meaning matters across buncargo. Use them this way in code, comments
 | Reclaim | A claiming start that finds every block taken marks the idle port claim started least recently `reclaimedAt` and takes its block. The claim keeps the project name; containers and volumes are untouched. A throwaway run's teardown gives up its block the same way. Not the same as releasing a run. |
 | Named host        | An `https://<name>.localhost` URL served by the root hosts daemon's proxy, backed by a route in `~/.buncargo/routes.json`.     |
 | Process identity  | A pid plus its birth time (`v2:` prefixed). Liveness reads an unreadable identity as alive; signalling requires a strict match. |
-| BuncargoBar       | The macOS menu bar app. It reads the run registry and acts only through the CLI a run records (`stop`, `expo sim`, `run`, `connect`). |
+| BuncargoBar       | The macOS menu bar app. It reads the run registry and acts on a run only through the CLI it records (`stop`, `expo sim`, `run`); `connect` uses the locally installed CLI. |
 
 ## Checkout files
 

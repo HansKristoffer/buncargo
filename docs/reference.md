@@ -1687,9 +1687,10 @@ databases, a simulator button for Expo apps, and a stop button. **Stop run**
 stops everything.
 
 It is a reader: it never signals a process, talks to Docker or drives `simctl`.
-Every action runs the CLI that started the run (`stop … --force`, `expo sim`,
-`run <task>`, and `connect … --json` for shared targets), so a worktree on a
-different buncargo version acts with its own build. See
+Every action on a run uses the CLI that started it (`stop … --force`,
+`expo sim`, `run <task>`), so a worktree on a different buncargo version acts
+with its own build; shared targets go through the locally installed CLI
+(`connect … --json`). See
 [`menubar/README.md`](https://github.com/HansKristoffer/buncargo/blob/main/menubar/README.md).
 
 ```bash

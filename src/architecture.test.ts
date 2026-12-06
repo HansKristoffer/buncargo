@@ -370,10 +370,16 @@ describe("guardrails", () => {
 		// `pkill -f` and `killall` reach every matching process of the user,
 		// including the developer's own dev stacks beside this checkout. Stop
 		// the pids a run captured, or go through `buncargo stop`.
-		const bulkKill = /\bkillall\b|\bpkill["'`,\s]+-f\b/;
+		// `pkill` with `-f` among its flags (`-9 -f`, `-fx`) or `--full`.
+		const bulkKill =
+			/\bkillall\b|\bpkill(?:["'`,\s]+-\w+)*["'`,\s]+(?:-\w*f\w*|--full)\b/;
 		const offenders = allTypeScriptFiles()
 			.filter((file) => file !== "src/architecture.test.ts")
-			.filter((file) => bulkKill.test(readFileSync(join(ROOT, file), "utf8")));
+			.filter((file) => {
+				// Without comments, so one that warns against `pkill -f` passes.
+				const source = readFileSync(join(ROOT, file), "utf8");
+				return bulkKill.test(transpiler.transformSync(source));
+			});
 
 		expect(offenders).toEqual([]);
 	});
@@ -381,8 +387,9 @@ describe("guardrails", () => {
 	it("starts a library environment in a test with watchdog: false", () => {
 		// Otherwise each start() spawns the machine-wide watchdog, a process the
 		// test never stops (CODING_STANDARDS.md, "Tests pin behaviour").
+		// `env.start(`, `second.env.start(`, `env.withSuffix(name).start(`.
 		const call =
-			/(?:^|[=(,;?:]|\bawait|\breturn)\s*(?:\w+\.)?(?:env|environment|session)\.start(?=\()/gm;
+			/(?:^|[=(,;?:]|\bawait|\breturn)\s*(?:\w+\.)?(?:env|environment|session)(?:\s*\.\w+\([^()]*\))*\s*\.start(?=\()/gm;
 		const offenders = testFiles().flatMap((file) => {
 			// Without comments, so one that names `env.start()` is not a call.
 			const source = transpiler.transformSync(

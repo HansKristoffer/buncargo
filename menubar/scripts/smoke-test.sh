@@ -10,6 +10,10 @@ FIXTURE="$ROOT/fixtures/runs.v2.json"
 # The schema version the fixture is written at, read as package.sh stamps it.
 # `src/core/run-registry.fixture-keys.test.ts` holds it equal to the CLI's.
 FIXTURE_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$FIXTURE" | head -1)"
+if [[ -z "$FIXTURE_VERSION" ]]; then
+  echo "Could not read the registry version from $FIXTURE" >&2
+  exit 1
+fi
 BUNDLE="${BUNDLE:-}"
 
 if [[ -n "$BUNDLE" ]]; then

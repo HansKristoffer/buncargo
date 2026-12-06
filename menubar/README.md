@@ -15,8 +15,9 @@ launches stay quiet.
 It reads `~/.buncargo/runs.json`, which `buncargo dev` writes and keeps current.
 No Docker call, no config load, no git. The app only reads; every action that
 changes something runs the CLI that started the run (`stop … --force`,
-`expo sim`, `run <task>`, `connect … --json`), so a worktree on another
-buncargo version acts with its own build. The exact contract is in
+`expo sim`, `run <task>`), so a worktree on another buncargo version acts with
+its own build. Remote sharing runs `connect … --json` through the locally
+installed CLI that `bar install` recorded, never one remote metadata names. The exact contract is in
 [`docs/internals/run-registry-and-sweep.md`](../docs/internals/run-registry-and-sweep.md).
 
 ## Install and update

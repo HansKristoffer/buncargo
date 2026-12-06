@@ -58,7 +58,7 @@ it("refuses to start a second checkout under a project name another one claims, 
 	await expect(
 		second.env
 			.withSuffix(CI_PROJECT_SUFFIX)
-			.start({ onlyApps: ["web"], startServers: false }),
+			.start({ onlyApps: ["web"], startServers: false, watchdog: false }),
 	).rejects.toThrow(
 		`would run under Compose project lullu-app-ci, which ${first.root} (ci) already uses`,
 	);

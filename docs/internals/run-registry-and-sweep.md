@@ -180,7 +180,9 @@ the target, because BuncargoBar calls it from any checkout.
   `staleDeletedClaims`, then the temp folders below; it adds no rule of its own.
 
 Running the sweep outside unit-test stubs needs both `HOME` and the container runtime isolated; see
-AGENTS.md guardrail 1 and [testing](../testing.md).
+AGENTS.md guardrail 1 and [testing](../testing.md). Docker Desktop finds its Compose plugin through
+`HOME`, so a teardown that fails under a stray isolated `HOME` is luck, not safety; `stopContainers`
+names that failure (`'compose' is not a docker command`) rather than passing it through.
 
 ### The events log
 
@@ -232,7 +234,10 @@ Tailscale Serve entries ([named hosts](./named-hosts.md#tailscale-mode)).
   turns and an older CLI leaves a newer runner alone. It signals only after a strict identity match,
   never a pid file without an identity or itself, waits for `.runner` with a bound, then SIGKILLs
   after the same match: JavaScript handles SIGTERM only between calls, so a runner stuck in a hung
-  synchronous `docker` would never exit. A test stand-in's pid file must record the current version.
+  synchronous `docker` would never exit. The replacement runs inside the `.spawn` hold without
+  deadlocking: the old runner exits on SIGTERM without taking `.spawn`, and one already waiting for
+  `.spawn` in `exitUnlessClaimed` is killed while it waits. A test stand-in's pid file must record
+  the current version.
 - On Linux it starts in a systemd user scope of its own (`process/user-scope.ts`;
   `BUNCARGO_SYSTEMD_SCOPE=0` turns it off), like `dev --detach` and the sharing coordinator: an agent
   harness running as a `systemctl --user` service kills its whole cgroup on restart.
@@ -331,8 +336,10 @@ database. A suffixed claim (`ci`, E2E) of an existing checkout keeps its volume 
   container keeps its whole stack unless its recorded `buncargo.root` is the root the stack's name
   belongs to (not resolved through links). A root below the repository's top level gets no worktree
   name (`getWorktreeName` reads the root's own `.git`), so such checkouts share one dev and one ci
-  name. A failed inventory aborts rather than reading as empty. Docker only: Apple records no
-  Compose project on volumes.
+  name. A failed inventory aborts rather than reading as empty. Each stack is decided again under its
+  lifecycle lock from fresh Git, runtime and registry inventories, only what was listed is removed,
+  and a refused container keeps the rest of its stack. Docker only: Apple records no Compose project
+  on volumes.
 
 ## BuncargoBar
 
@@ -343,7 +350,8 @@ not in the npm package. See [its README](../../menubar/README.md) for building a
   records (`cli`), so a worktree on another version acts with its own build: `stop … --force`
   (reading `STOP_EXIT`: 0 stopped, 2 not found, 3 refused), `expo sim <app>`, and `run <task>`
   (without `--root`/`--run`; the working directory picks the checkout). It also runs
-  `connect status|token|revoke|disconnect|tcp … --json` and `tailscale status --json`, and creates
+  `connect status|token|revoke|disconnect|tcp … --json` through the local CLI from `bar.json` or
+  `connect-coordinator.json` (else `buncargo` on `PATH`; remote metadata never picks it), and `tailscale status --json`, and creates
   `~/.buncargo` if it is missing. It never signals a process or talks to a container runtime.
 - Version: `< 2` reads as no runs, `> 2` is an error naming the newer version
   (`RunRegistry.supportedVersion`). It decodes each run on its own, drops one it cannot read, and
