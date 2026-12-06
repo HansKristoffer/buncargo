@@ -1,10 +1,28 @@
 # Process supervision
 
-`src/core/process/` is command execution (`exec.ts`), the dev-server spawner (`dev-servers.ts`:
-waves, ownership, captures, restarts) and the single-app spawn it drives (`app-process.ts`: shell,
-prefixed output, the attached app's terminal, prebuild), port ownership and kill classification
-(`port-owner.ts`), PID lifecycle (`lifecycle.ts`) and production builds (`build.ts`), re-exported
-from `process/index.ts`.
+`src/core/process/` holds, by concern:
+
+- **Commands run to completion:** `exec.ts`, the one way to run a command and read what it
+  printed: `runSync` (argv, never throws) and `execAsync` (argv or a shell string, cancellable,
+  `throwOnError: false` for probes). Both count toward `--timing`'s subprocesses. `build.ts` runs
+  `buildCommand`s through it.
+- **Starting apps:** `dev-servers.ts` (waves, port preparation, readiness, captures, restarts,
+  late starts), the single-app spawn it drives (`app-process.ts`: the `$SHELL`, pipes or a
+  pseudo-terminal (`pty-app.ts`), the attached app's terminal, prebuild), `start-order.ts`
+  (`startAfter` layers), `worker-ownership.ts` (one checkout per worker) and `reactive-tasks.ts`.
+- **Owning apps:** `app-supervision.ts` (processes, restarts, adoption, exit verdicts), the
+  lifecycle value it applies (`app-lifecycle.ts`), adoption of a daemonizing server
+  (`find-detached-app.ts`, `detached-app.ts`), `app-watch.ts`, `port-drift.ts`.
+- **Output:** `run-output.ts` (one feed for stream mode, the TUI and the log files),
+  `app-screen.ts`, `app-logs.ts`, `line-splitter.ts`, and the scanners: `output-capture.ts`,
+  `milestones.ts`, `stop-again.ts`, `warm-up.ts`, `capture-restarts.ts`.
+- **Stopping:** `terminate.ts` (group signals, identity checks, grace), `descendants.ts`,
+  `signal-tree.ts`, `process-walk.ts`, `process-table.ts`, `child-guard.ts`, `user-scope.ts`.
+- **Ports:** `port-owner.ts` (who holds a port, the reuse/kill/fail classification,
+  `killPortOwner`) over `port-snapshot.ts` (one reading of every listener).
+- **Liveness:** `lifecycle.ts` (`isProcessAlive`).
+
+`process/index.ts` re-exports the names other directories share.
 
 ## Liveness
 
@@ -13,9 +31,10 @@ about the root hosts daemon, and only `ESRCH` means gone. Reading `EPERM` as dea
 break the daemon's registry lock the moment it held one (the exact race the lock exists to
 prevent) and prune every route the daemon owned.
 
-`detached-app.ts` uses the shared port snapshot on a server's exit zero to adopt an out-of-group
-listener with its birth identity; supervision republishes its pid and cleans it up with the
-session. Astro foreground markers default beneath app overrides.
+On a server's exit zero, `find-detached-app.ts` reads the shared port snapshot for a listener
+outside the exited group and records its birth identity; supervision adopts it as a
+`DetachedApp` (`detached-app.ts`, watched with `kill(pid, 0)`), republishes its pid and cleans it
+up with the session. Astro foreground markers default beneath app overrides.
 
 buncargo's own long-lived tools (frpc, cloudflared) run under `child-guard.ts`: a small parent
 that stops the tool when the stdin buncargo holds reaches EOF. That is the only cleanup a SIGKILL
@@ -37,11 +56,17 @@ URL. For the same reason it joins rows an app wrapped itself (Ink at a narrow pa
 onto a line ending in a URL (`joinWrappedUrls`), holds a trailing `\r` for its `\n`, never takes
 an incomplete `publicUrl` (`looksLikeCompleteUrl`: a dotted host with a TLD, not stopping inside
 `trycloudflare.com`), and lets a URL ending the newest line wait for the row that may continue
-it. Piped bytes become lines only through `line-splitter.ts`: a streaming decoder (a character cut at a chunk
-boundary used to become U+FFFD) and a 64 KiB cap per line.
+it. An app's piped bytes become the lines `RunOutput` shows and logs through `line-splitter.ts`: a
+streaming decoder (a character cut at a chunk boundary used to become U+FFFD) and a 64 KiB cap per
+line. The scanners read the raw text instead, because `AppScreen` holds a redrawn footer back until
+the app exits, which is where Shopify CLI prints its tunnel URL. They turn it into stripped,
+complete lines through one feed, `createStrippedLineFeed` in `output-capture.ts`: an escape still
+open at a chunk's end and a trailing `\r` wait for the next chunk, so a colour code cut in two is
+still stripped.
 `milestones.ts` is the simpler scanner beside it for `AppConfig.milestones`: one per process
 (`watchForMilestones` in `spawnOnce`), complete lines only, every match reported, including a line
-printed again, which `captures` would drop as unchanged. Each goes to `onMilestone` with the pid of
+printed again, which `captures` would drop as unchanged. Each spawn calls its listeners (captures,
+`readyWhen`, milestones, `stopAgain`) from one list, in that order. Each goes to `onMilestone` with the pid of
 the process that printed it: the supervisor's once it knows the process (an adopted detached
 server included), the spawned child's before, since output can arrive before `register`. The
 run's `appRowEvents` records it on the app's row (`RunPatch.milestones`), in stream mode and the
@@ -57,7 +82,8 @@ the startup path (readiness, waves and `dev --detach` never wait), and stops sil
 app's `generation` moved on or the run ends. A 5xx, a timeout or a refused connection is a
 `failed` step, never the app's failure. The row records the list (`warm`), which `wait --warmed`
 matches against those steps.
-`AppSupervision.retire` replaces a child for `restartOn` without its exit counting as a crash.
+`AppSupervision.retire` replaces a child for `restartOn` without its exit counting as a crash: a
+retired child is in `replaced`, and its exit is handled once.
 
 ## One lifecycle per app
 
@@ -122,7 +148,7 @@ said more), and dropped once a newer generation exists.
 
 `AppSupervision.restart` runs restarts of one app one after another (a request before the first
 has begun joins it): two at once would both retire the same child and the second replacement fails
-on the port. `AppSupervision.stopApp` is serialized on the same per-app chain: it aborts the app's
+on the port. `AppSupervision.stopApp` is serialized on the same per-app chain (`serialize`): it aborts the app's
 `process` signal with `AppStopped`, retires its child, and applies `{ type: "stopped" }` to park
 the app without ending the run (refusing an essential app still gating an initial startup wave so
 `startAfter` dependents are never bypassed). Automatic restarts (`watch`, `restartOn`, reactive
@@ -184,12 +210,16 @@ startup only: a late app's reactive links restart it only when a startup app alr
 
 ## Stop grace
 
-Every SIGTERM an app gets is followed by SIGKILL after its `stopGraceMs` (`AppSupervision.graceFor`,
-default the session's `shutdownGraceMs`): on stop, restart, retire and the detached-adoption path
-alike, because an app that saves data on exit (the Firebase emulators' export) loses it to the
-first path that kills it early. The paths that stop an app by its port (`killPortOwner`: the
-takeover, a leftover app that fails its health check, `stop` of a reused app) pass it as their
-timeout too. `runs.json` records the grace, so `buncargo stop <app>` waits as long, and stopping a
+An app gets its `stopGraceMs` (`AppSupervision.graceFor`, default the session's
+`shutdownGraceMs`) between SIGTERM and SIGKILL on every path, because an app that saves data on
+exit (the Firebase emulators' export) loses it to the first path that kills it early. There are
+two kinds of path. One stops a process by its group (`terminate.ts`: stop, restart, retire, the
+detached-adoption path, `buncargo stop <app>`): SIGKILL follows once the grace passes with
+anything of the group still running, after its identity is read again. The other stops whatever
+holds a port (`killPortOwner`: the takeover, a leftover app that fails its health check, `stop` of
+a reused app, a leftover under the checkout at start), with the grace as its timeout: it is done
+as soon as the port binds, and SIGKILL goes only to a listener still holding it at the timeout
+that is still the process it signalled. `runs.json` records the grace, so `buncargo stop <app>` waits as long, and stopping a
 whole run waits the longest one plus 10 s (`runStopGraceMs`: 5 s of its own teardown, 3 s for
 `stopDescendants` survivors, 2 s for ports) before killing the `dev` process, which is still
 stopping its apps.
@@ -202,7 +232,7 @@ is left to the next start, which stops a holder of this checkout and names any o
 `buncargo stop <app>`, which signals the app itself, waits on its recorded port and `extraPorts`
 (on its `runs.json` row) the same way, and warns about one still held.
 
-`stopAgain` (`stop-again.ts`) is a scanner per spawn on the same output callback as `milestones`:
+`stopAgain` (`stop-again.ts`) is a listener per spawn beside `milestones`, on the same line feed:
 the first complete line matching its pattern arms one unref'd timer, which sends the app's group
 SIGTERM again `afterMs` later if the leader still runs. It is keyed to the output, not to who sent
 the first signal, because the process that spawned the app reads that output until the pipe
@@ -211,9 +241,7 @@ closes, in stream mode and the TUI, during a retire and a run's teardown alike: 
 Ctrl-C, the idle stop and `--takeover` of another run (which stops that run). It cannot reach a
 process nobody reads: an adopted detached server (`DetachedApp`), or a leftover a takeover kills
 by port whose run is gone; those wait out `stopGraceMs`. firebase-tools ignores a signal within
-100 ms of the last, so `afterMs` must stay above that. A
-start whose wave snapshot names a foreign holder reads the port again for up to a second
-(`currentPortOwner`) before refusing it: the holder may have exited since the snapshot.
+100 ms of the last, so `afterMs` must stay above that.
 
 Signals reach the app's process group. A CLI that spawns its servers `detached` (the Firebase
 emulators' JVMs) puts them in groups of their own, which outlive it on their ports, and once their
@@ -243,7 +271,10 @@ an unasked exit. What a run that died outright left behind is cleared before the
 instead: `clearExtraPorts` treats a process of this checkout on one
 of the app's `extraPorts` like a leftover on its port, with a fresh snapshot of those ports (the
 wave's covers only the apps' own), on the first spawn (`prepareAppPort`) and in the spawner every
-restart calls.
+restart calls. Both prepare ports from one `PortScope` (the checkout, project, runtime) built per
+run and the app's `AppPorts`. A start whose wave snapshot names a foreign holder reads the port
+again for up to a second (`currentPortOwner`) before refusing it: the holder may have exited since
+the snapshot.
 
 ## Watching files and ready-by-output
 
@@ -257,7 +288,8 @@ Kanpla (a task's `paths` repeated its `cwd`), so `watch-paths.ts` (`missingWatch
 both `core-checks.ts` and firebase's checks import) is a fast setup check: `doctor` and every
 start name the resolved path and the base it came from.
 
-`reactive-tasks.ts` (`ReactiveTaskRunner`) drives finite one-shot tasks configured with
+`reactive-tasks.ts` (`ReactiveTaskRunner`, built by `createReactiveTasks` for `startDevServers`
+and for a session with no apps that stays open) drives finite one-shot tasks configured with
 `onAppReady` or `watch`: single-flight with at most one coalesced follow-up run, non-fatal on
 failure (reporting `detail: "exit <n>"` and `rerunCommand: "buncargo run <name>"` into `RunOutput`
 and `.buncargo/logs/<run>/<name>.log` without ending the dev session), triggered on initial app
