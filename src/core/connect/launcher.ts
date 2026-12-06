@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { connectProcessEnv } from "../child-env";
-import { abortableSleep } from "../deadline";
+import { pollUntil } from "../deadline";
 import { withFileLock } from "../file-lock";
 import { inOwnUserScope } from "../process/user-scope";
 import { matchesProcessIdentity } from "../process-identity";
@@ -102,17 +102,19 @@ async function launchCoordinator(
 			child.unref();
 
 			// Hold the launch lock until the child has published its birth identity. Concurrent worktrees adopt it.
-			for (let i = 0; i < 100; i++) {
-				const state = await readCoordinatorState(false);
-				if (state && state.pid === child.pid) {
-					return { owner: state, adopted: false };
-				}
-				if (child.exitCode !== null) {
-					throw new Error("Connection coordinator exited during startup");
-				}
-				await abortableSleep(50, signal);
-			}
-			throw new Error("Connection coordinator did not start");
+			const owner = await pollUntil(
+				async () => {
+					const state = await readCoordinatorState(false);
+					if (state && state.pid === child.pid) return state;
+					if (child.exitCode !== null) {
+						throw new Error("Connection coordinator exited during startup");
+					}
+					return undefined;
+				},
+				{ timeoutMs: 5000, intervalMs: 50, signal },
+			);
+			if (!owner) throw new Error("Connection coordinator did not start");
+			return { owner, adopted: false };
 		},
 		{ timeoutMs: 5000 },
 	);
@@ -135,31 +137,34 @@ export async function awaitCoordinator(
 	adopted: boolean,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const deadline =
-		Date.now() + (adopted ? WEDGED_GRACE_MS : STARTUP_TIMEOUT_MS);
-
-	while (Date.now() < deadline) {
-		signal?.throwIfAborted();
-		const state = await readCoordinatorState(false);
-		const named = state?.pid === owner.pid && state.identity === owner.identity;
-		if (named) {
-			if (isCoordinatorReady(state)) {
-				return;
-			}
-			if (!matchesProcessIdentity(state.pid, state.identity)) {
-				throw new Error("Connection coordinator stopped during startup");
-			}
-			if (adopted && !state.ready) {
+	const ready = await pollUntil(
+		async () => {
+			const state = await readCoordinatorState(false);
+			const named =
+				state?.pid === owner.pid && state.identity === owner.identity;
+			if (named) {
+				if (isCoordinatorReady(state)) return true;
+				if (!matchesProcessIdentity(state.pid, state.identity)) {
+					throw new Error("Connection coordinator stopped during startup");
+				}
+				if (adopted && !state.ready) {
+					throw new CoordinatorUnavailableError();
+				}
+			} else if (
+				state !== undefined ||
+				!matchesProcessIdentity(owner.pid, owner.identity)
+			) {
 				throw new CoordinatorUnavailableError();
 			}
-		} else if (
-			state !== undefined ||
-			!matchesProcessIdentity(owner.pid, owner.identity)
-		) {
-			throw new CoordinatorUnavailableError();
-		}
-		await abortableSleep(250, signal);
-	}
+			return false;
+		},
+		{
+			timeoutMs: adopted ? WEDGED_GRACE_MS : STARTUP_TIMEOUT_MS,
+			intervalMs: 250,
+			signal,
+		},
+	);
+	if (ready) return;
 
 	if (!adopted)
 		throw new Error(

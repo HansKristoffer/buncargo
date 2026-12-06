@@ -20,6 +20,7 @@ import { readProcessIdentitiesCached } from "../process-identity";
 import { defineListRegistry } from "../registry-file";
 import type { HostsMode } from "../runtime-flags";
 import { chownToInvokingUser } from "../state-paths";
+import { plural } from "../style";
 import { getTailscaleServePath } from "./paths";
 import {
 	describeServePermission,
@@ -881,8 +882,9 @@ export async function diagnoseTailscaleHosts(
 
 	const entries = await loadTailscaleServeEntries();
 	const live = entries.filter(deps.ownersAlive(entries));
-	const count = live.length === 1 ? "1 entry" : `${live.length} entries`;
-	notes.push(`Tailscale Serve: ${count} recorded by buncargo`);
+	notes.push(
+		`Tailscale Serve: ${plural(live.length, "entry", "entries")} recorded by buncargo`,
+	);
 
 	for (const entry of live) {
 		const url = tailscaleServeUrl(entry);

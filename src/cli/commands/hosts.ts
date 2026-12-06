@@ -30,6 +30,7 @@ import {
 	tailscaleServeDeps,
 } from "../../core/hosts/tailscale-serve";
 import { hostsMode } from "../../core/runtime-flags";
+import { plural } from "../../core/style";
 import {
 	type AnyCommand,
 	BASE_EXITS,
@@ -96,9 +97,7 @@ export const hostsCommand = defineGroup({
 			async () => {
 				const routes = await pruneHostRoutes();
 				syncHostsFile(routes.map((route) => route.hostname));
-				log.done(
-					`Synced ${routes.length} hostname${routes.length === 1 ? "" : "s"} to /etc/hosts`,
-				);
+				log.done(`Synced ${plural(routes.length, "hostname")} to /etc/hosts`);
 			},
 		),
 		prune: hostsStep(
@@ -112,7 +111,7 @@ export const hostsCommand = defineGroup({
 					owners: identityRouteOwners,
 				});
 				const removed = before - after.length;
-				log.done(`Pruned ${removed} stale route${removed === 1 ? "" : "s"}`);
+				log.done(`Pruned ${plural(removed, "stale route")}`);
 				const serve = await sweepTailscaleServe(tailscaleServeDeps());
 				for (const line of serve.removed) log.done(line);
 				for (const line of serve.failures) log.warn(line);
