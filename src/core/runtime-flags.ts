@@ -238,6 +238,16 @@ export function urlHostOverride(
 }
 
 /**
+ * `BUNCARGO_APP_NAME` - the app key in `dev.config.ts` buncargo started this
+ * process as.
+ */
+export function appNameFromEnv(
+	env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+	return env.BUNCARGO_APP_NAME;
+}
+
+/**
  * `BUNCARGO_TAILNET_DIRECTORY=0` - do not list this machine's runs to
  * BuncargoBar on other machines of its tailnet.
  */
