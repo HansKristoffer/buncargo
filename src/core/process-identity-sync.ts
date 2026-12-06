@@ -184,3 +184,40 @@ export const readProcessIdentitiesCached = createProcessIdentityCache({
 	read: readProcessIdentities,
 	isAlive: isProcessAlive,
 });
+
+/** A run, route or Serve entry's owner as liveness judges it. */
+export interface RecordedOwner {
+	pid: number;
+	processIdentity?: string;
+}
+
+/**
+ * Whether each owner is still running, read synchronously: its pid is alive
+ * and, when it recorded an identity, that identity still holds or cannot be
+ * read. Only a mismatch ends an owner: this guards tearing down what it
+ * holds, where "cannot tell" has to mean "leave it" (signalling uses the
+ * strict checks instead).
+ *
+ * One identity read for the owners it is built from, none for a pid this
+ * process has read before ({@link readProcessIdentitiesCached}): `getEnvVar`
+ * asks this inside users' configs on every load and reload.
+ */
+export function ownersAliveSync(
+	owners: readonly RecordedOwner[],
+): (owner: RecordedOwner) => boolean {
+	const identities = readProcessIdentitiesCached(
+		owners.flatMap((owner) =>
+			owner.processIdentity === undefined ? [] : [owner.pid],
+		),
+	);
+
+	return ({ pid, processIdentity }) => {
+		if (!isProcessAlive(pid)) return false;
+		const actual = identities.get(pid);
+		return (
+			processIdentity === undefined ||
+			actual === undefined ||
+			actual === processIdentity
+		);
+	};
+}

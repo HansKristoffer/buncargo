@@ -13,8 +13,7 @@ import {
 	recordOf,
 	refine,
 } from "./json-shape";
-import { isProcessAlive } from "./process/lifecycle";
-import { readProcessIdentitiesCached } from "./process-identity-sync";
+import { ownersAliveSync } from "./process-identity-sync";
 import { defineListRegistry } from "./registry-file";
 import { stateFilePath } from "./state-paths";
 
@@ -412,19 +411,10 @@ function readParsedRunsCached(path: string): RunEntry[] {
  */
 export function readLiveRunsSync(): RunEntry[] {
 	const runs = readParsedRunsCached(getRunsPath()).filter(
-		(run) => runPhase(run, isProcessAlive(run.pid)) === "live",
+		(run) => run.lifecycle.state !== "released",
 	);
-	const identities = readProcessIdentitiesCached(
-		runs.flatMap((run) => (run.processIdentity ? [run.pid] : [])),
-	);
-	return runs.filter((run) => {
-		const actual = identities.get(run.pid);
-		return (
-			run.processIdentity === undefined ||
-			actual === undefined ||
-			actual === run.processIdentity
-		);
-	});
+	const alive = ownersAliveSync(runs);
+	return runs.filter((run) => runPhase(run, alive(run)) === "live");
 }
 
 /**

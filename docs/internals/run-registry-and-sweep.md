@@ -92,7 +92,9 @@ sweep, which compares identities, finds it gone; the prune never drops an entry 
 
 Liveness is forgiving where signalling is strict. `processIdentityMatcherAsync`/`runLivenessAsync` read a
 process whose identity cannot be read as *alive*, because reading a live run as dead lets the sweep
-tear its containers down. `matchesProcessIdentity` (used by `stop` before it signals, and by worker
+tear its containers down. `ownersAliveSync` (`process-identity-sync.ts`) is the same rule for the
+synchronous readers (`readLiveRunsSync`, named-host routes and Tailscale Serve entries inside
+`getEnvVar`). `matchesProcessIdentity` (used by `stop` before it signals, and by worker
 ownership) reads the same as *not a match*.
 
 The batch asks `ps` only about pids that exist and reads its output whatever the exit status: one
