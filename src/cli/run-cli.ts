@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { getErrorMessage, startTimer, typedSwitch } from "hanzio";
 import { describeUnknownProfile, profileAppLimit } from "../config";
 import {
@@ -16,7 +17,6 @@ import { releaseLeases } from "../core/leases";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import type { AppLife } from "../core/process/app-lifecycle";
 import { startableApps, stopDevServers } from "../core/process/dev-servers";
-import { runSync } from "../core/process/exec";
 import { stripTerminalOutput } from "../core/process/output-capture";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import type { RunOutput } from "../core/process/run-output";
@@ -152,11 +152,10 @@ import {
 type DevFlowExit = number | undefined;
 
 function restoreTerminal(): void {
-	if (!process.stdin.isTTY && !process.stdout.isTTY) {
-		return;
-	}
-	// Never throws: a missing stty or no real terminal leaves it as it is.
-	runSync(["stty", "sane"]);
+	if (!process.stdin.isTTY) return;
+	// stty acts on its stdin, so it gets the terminal. A missing stty leaves
+	// the terminal as it is.
+	spawnSync("stty", ["sane"], { stdio: ["inherit", "ignore", "ignore"] });
 }
 
 function logSelectedAppsSummary(
