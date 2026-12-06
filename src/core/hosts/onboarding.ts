@@ -132,12 +132,11 @@ export interface StaleServiceRepairDeps {
 /**
  * Repair a service that answers on :443 but runs the wrong code.
  *
- * A stale service is not a failure, since it is serving, so this cannot abort
- * the run. But it also cannot be silent: reinstalling needs `sudo`, so the daemon
- * has no way to update itself, and left as a passive warning it just fills
- * `/var/log/buncargo-hosts.log` with reload failures for whatever the old bundle
- * cannot handle. Every edge is injected so the branching is testable without a
- * password prompt.
+ * A stale service is still serving, so this cannot abort the run. Nor can it
+ * be silent: reinstalling needs `sudo`, so the daemon cannot update itself, and
+ * left alone it fills `/var/log/buncargo-hosts.log` with reload failures for
+ * whatever the old bundle cannot handle. Every edge is injected so the
+ * branching is testable without a password prompt.
  */
 export async function repairStaleService(
 	staleService: string,
@@ -171,10 +170,10 @@ export interface HostsInstallOptions {
 	/**
 	 * Rewrite and reload the service even when one is already installed.
 	 *
-	 * Set by the explicit `buncargo hosts install` command. Without it a
-	 * service that is installed but broken (wrong code, a wedged daemon)
-	 * looks fine to `isHostsServiceInstalled()`, so the command that is meant
-	 * to repair it would skip the only step that could.
+	 * Set by `buncargo hosts install`. Without it a service that is installed
+	 * but broken (wrong code, a wedged daemon) looks fine to
+	 * `isHostsServiceInstalled()`, and the repair would skip the only step
+	 * that could fix it.
 	 */
 	reinstallService?: boolean;
 	/** Install over a newer service too (`hosts install --force`). */
@@ -203,8 +202,8 @@ export async function installHosts(
 	deps.clearDecline();
 	const mkcertPath = await deps.ensureMkcert();
 	// Unconditionally: `hosts uninstall` removes the trust and keeps the CA
-	// files, so "the CA exists" skipped this on the reinstall that needed it.
-	// `mkcert -install` asks for nothing when the CA is already trusted.
+	// files, so an existing CA is not a trusted one. `mkcert -install` asks for
+	// nothing when the CA is already trusted.
 	deps.installTrust(mkcertPath);
 
 	// Mint before the service starts. The daemon cannot bind :443 without a
@@ -261,9 +260,9 @@ export interface HostsUninstallDeps {
  * Take named hosts off this machine, returning what it could not do.
  *
  * Cleaning `/etc/hosts` needs `sudo` once the root daemon that wrote the block
- * is gone, and with no terminal to ask for a password it fails. Thrown, that
- * stopped here with the trust already removed and the routes and the decline
- * never written, so the next `buncargo dev` set everything up again.
+ * is gone, and with no terminal to ask for a password it fails. That failure is
+ * a warning, not a throw, so the routes are still cleared and the decline
+ * written; otherwise the next `buncargo dev` would set everything up again.
  */
 export async function uninstallHosts(
 	deps: HostsUninstallDeps,
@@ -312,7 +311,7 @@ export function runHostsUninstall(): Promise<string[]> {
  *
  * A machine buncargo never installed the service on is the one case: it is a
  * password prompt nobody agreed to. A CA that exists says nothing about that,
- * since mkcert is used by other tools, and counting it skipped the question.
+ * since mkcert is used by other tools.
  * Repairing a half-installed or stale setup does not ask, because the
  * developer already agreed and is now looking at named URLs that do not work.
  */
@@ -457,8 +456,8 @@ export async function ensureHostsReady(input: {
  * What `doctor --fix` does about the named-hosts service.
  *
  * Installing needs a password, so without a terminal the fix is not made and
- * the reason is an issue, never a note: printed as done, it read as both fixed
- * and broken in one report.
+ * the reason is an issue, never a note, so one report never reads as both
+ * fixed and broken.
  */
 export function hostsServiceFix(input: {
 	installed: boolean;
@@ -535,10 +534,8 @@ export async function doctorFixHosts(
 
 		const stale = describeStaleHostsService();
 		const installed = isHostsServiceInstalled();
-		// An installed service that is not answering is exactly the case doctor
-		// exists to repair, so reload it rather than reporting it as fine. So is
-		// one that answers with a route map it has stopped refreshing: it looks
-		// healthy from the outside while every named URL 404s.
+		// An installed service that does not answer, or answers from a route map
+		// it stopped refreshing, is reloaded rather than reported as fine.
 		const wedged = installed && !stale && (await isHostsDaemonWedged());
 		const fix = hostsServiceFix({ installed, stale, wedged, interactive });
 

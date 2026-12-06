@@ -135,15 +135,14 @@ function olderRegistryOnDisk(): boolean {
 /**
  * Whether each entry's run is still going, answered with one `ps`.
  *
- * The sweep asks this of every entry several times a tick. Asked one entry
- * at a time, each answer was a fork on macOS. Live means {@link runPhase}
+ * The sweep asks this of every entry several times a tick, and asking one
+ * entry at a time forks once per entry on macOS. Live means {@link runPhase}
  * says so: a released entry never reads as live, whatever its pid.
  */
 export async function runLivenessAsync(
 	runs: readonly RunEntry[],
 	signal?: AbortSignal,
 ): Promise<(run: RunEntry) => boolean> {
-	// Released entries are never live, so skip kill(0) and ps lookups for them.
 	const checkable = runs.filter((run) => run.lifecycle.state !== "released");
 	if (checkable.length === 0) return () => false;
 	const matches = await processIdentityMatcherAsync(checkable, signal);
@@ -180,7 +179,7 @@ function prunedForPublish(runs: readonly RunEntry[]): RunEntry[] {
  * The one place an entry is constructed. The library claims with it before
  * the first container exists, and the CLI publishes the same shape enriched
  * with apps and hosts, so the two cannot drift on identity or on how the
- * menu bar calls back into buncargo, which is where they once did.
+ * menu bar calls back into buncargo.
  */
 export function buildRunEntry(input: {
 	sessionId: string;
@@ -232,10 +231,10 @@ export async function buildRunEntryAsync(
 /**
  * Liveness of the registry's entries, read before its lock is taken: it forks
  * `ps`, and every run on the machine writes under that one lock, so a fork
- * inside it queued four starting runs for a second. An entry that is new since
- * this read, or now names another process, reads as alive, like a process
- * whose identity cannot be read. Only the entries `relevant` keeps are read,
- * and none forks nothing.
+ * inside it stalls every starting run. An entry that is new since this read,
+ * or now names another process, reads as alive, like a process whose identity
+ * cannot be read. Only the entries `relevant` keeps are read; with none,
+ * nothing forks.
  */
 async function livenessBeforeLock(
 	path: string,
@@ -471,7 +470,7 @@ async function publish(run: RunEntry, kind: RunPublishKind): Promise<void> {
  * Mark a session finished, keeping its containers for the hold.
  *
  * The first release wins. Teardown, the signal handler and `stop()` can all
- * reach this, and stamping it again each time pushed the hold later by
+ * reach this, and stamping it again each time would push the hold later by
  * however long teardown took. A session with no services is removed instead:
  * there is nothing for the sweep to hold, and a dead row would show to
  * anything that forgot to filter.
@@ -504,8 +503,8 @@ export async function releaseRun(sessionId: string): Promise<void> {
  *
  * What "newest" means wherever one session has to speak for a stack (the
  * sweep's owner, {@link holdToInherit}). Not `updatedAt`, which every patch
- * moves: a dead session's service watch writing a `problem`, or an app
- * reporting ready, made it the stack's owner and its hold the stack's.
+ * moves: a dead session's service watch writing a `problem` would make it the
+ * stack's owner and its hold the stack's.
  */
 function runLifecycleAt(
 	run: Pick<RunEntry, "lifecycle" | "startedAt">,
@@ -641,9 +640,8 @@ export async function retireProjectRuns(target: {
 }): Promise<void> {
 	const ofProject = (entry: RunEntry) =>
 		entry.projectName === target.projectName && entry.root === target.root;
-	// Only a finished entry held on the downed runtimes is retired with it:
-	// liveness is read for those alone, and a teardown that downed nothing
-	// forks no `ps`.
+	// Liveness is read only for these, so a teardown that downed nothing forks
+	// no `ps`.
 	const retirable = (entry: RunEntry) =>
 		ofProject(entry) &&
 		entry.sessionId !== target.sessionId &&
@@ -705,9 +703,9 @@ export function ownerChange(
  *
  * Only ever stamps an entry that is still `live` on disk, so the grace keeps
  * counting from the first time it was noticed however many sweeps see it. A
- * stamp goes as soon as the owner reads as itself again: one wrong "gone" (a
- * `ps` that timed out) otherwise stayed for good, and `holdToInherit`
- * counted the live run as finished.
+ * stamp goes as soon as the owner reads as itself again, so one wrong "gone"
+ * (a `ps` that timed out) does not make `holdToInherit` count a live run as
+ * finished.
  */
 export async function markOwnersLost(input: {
 	lost: readonly Pick<RunEntry, "sessionId" | "lifecycle">[];
@@ -744,10 +742,10 @@ type RunAppUpdate = Partial<RunAppEntry> & { name: string };
 export interface RunPatch {
 	/**
 	 * Apps whose restart the run began: back to `starting` whatever their
-	 * rows said, before the run replaces them. No status update can say it: a new
-	 * pid on a running app is that app adopting its detached server, so a
-	 * restarted app kept reading `ready`, and `restart && wait` returned on
-	 * the process it had just replaced.
+	 * rows said, before the run replaces them. No status update can say it: a
+	 * new pid on a running app is that app adopting its detached server, so a
+	 * restarted app would keep reading `ready` and `restart && wait` would
+	 * return on the process it just replaced.
 	 */
 	restarting?: string[];
 	apps?: RunAppUpdate[];
@@ -756,9 +754,8 @@ export interface RunPatch {
 	primaryApp?: string;
 	/**
 	 * Steps apps' processes reached (`AppConfig.milestones`, and steps
-	 * integrations report), appended to
-	 * each app's row while it still shows that `pid`: a step a replaced
-	 * process printed late is never the new one's.
+	 * integrations report), appended to each app's row while it still shows
+	 * that `pid`: a step a replaced process printed late is never the new one's.
 	 */
 	milestones?: Array<RunAppMilestone & { app: string; pid: number }>;
 	/** Merged into the existing captures. */

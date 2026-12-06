@@ -24,8 +24,8 @@ import {
  * Lowest precedence: keys the developer already exported are dropped here, and
  * the caller layers the computed env on top. Each scope prints one line naming
  * the keys it injects, never a value. A failed scope warns once and yields
- * nothing, leaving that app's own loader to do what it does today; a missing
- * or expired session throws instead.
+ * nothing, leaving the fetch to that app's own loader; a missing or expired
+ * session throws instead.
  */
 export async function loadAppSecrets(
 	apps: Record<string, SecretsHolder>,

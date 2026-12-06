@@ -17,8 +17,7 @@ export function createMilestoneScanner(milestones: readonly AppMilestone[]): {
 	push(chunk: string): ReachedMilestone[];
 } {
 	const lines = createStrippedLineFeed({ endLineAtCarriageReturn: true });
-	// Without `g` and `y`, which keep `lastIndex` from one line to the next;
-	// compiled once per process rather than once per line.
+	// Without `g` and `y`, which keep `lastIndex` from one line to the next.
 	const patterns = milestones.map(
 		(milestone) => new RegExp(milestone.pattern.source, flagsOf(milestone)),
 	);

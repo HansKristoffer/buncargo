@@ -6,11 +6,10 @@
  *
  * A container cannot be relabelled once it exists, and once removed there is
  * nothing left to label, so the trace has to be on our side. Without it a
- * run whose database vanished saw `ECONNREFUSED`, then "No resource found to
- * remove" from its own teardown, and the one line that explained both sat in
- * whichever watchdog's log happened to do it. A run's entry does not outlive
- * it either: without a record, "where did my detached run go?" had no answer
- * but the watchdog's log.
+ * run whose database vanishes sees only `ECONNREFUSED` and "No resource found
+ * to remove" from its own teardown, while the explanation sits in whichever
+ * watchdog's log did it. A run's entry does not outlive it either, so only
+ * this record answers "where did my detached run go?".
  *
  * Per user, like the rest of `~/.buncargo`: another user's watchdog records
  * in its own home, which is why an unexplained loss points at those logs.
@@ -401,7 +400,7 @@ export function recentRunStops(
 	return [...newest.values()];
 }
 
-/** "The watchdog stopped demo's detached run at …: idle for 2h 0m (…)." */
+/** "buncargo's watchdog stopped demo's detached run (pid 4242) at …: idle for 2h 0m (…)." */
 export function describeRunStop(record: RunStopRecord): string {
 	return `buncargo's watchdog stopped ${record.projectName}'s detached run (pid ${record.pid}) at ${record.at}: ${record.detail}.`;
 }

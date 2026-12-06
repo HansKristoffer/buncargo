@@ -344,8 +344,8 @@ export async function installTool(
 				options.signal?.throwIfAborted();
 
 				if (existsSync(to)) {
-					// Only the copy being replaced now is kept to look at: one per
-					// replacement piled up beside the tool forever.
+					// Only the copy being replaced now is kept to look at, so
+					// replacements do not pile up beside the tool.
 					await removeQuarantines(to);
 					const quarantine = `${to}${QUARANTINE_INFIX}${Date.now()}-${process.pid}`;
 					await copyFile(to, quarantine, constants.COPYFILE_EXCL);

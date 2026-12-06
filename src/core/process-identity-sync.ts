@@ -5,15 +5,15 @@ import { isProcessAlive } from "./process/lifecycle";
 import { recordStartupMetric } from "./startup-metrics";
 
 /**
- * Marks an identity written in the current, environment-independent format.
+ * Marks an identity written in the environment-independent format.
  *
  * Identities are recorded by one process and checked by another: a dev run
  * and the watchdog, a run and the menu bar's `stop`, a worker's owner and the
  * next run in the checkout. On macOS the birth time comes from `ps`, whose
- * output follows the caller's locale and time zone, so two processes read the
- * same pid differently: a run started from a Danish-locale terminal and a
- * watchdog started from a `C.UTF-8` agent shell disagreed, and the watchdog
- * read the live run as dead. `ps` is always asked in the C locale and UTC.
+ * output follows the caller's locale and time zone, so processes started from
+ * differently configured shells would read the same pid differently and a
+ * watchdog would read a live run as dead. `ps` is always asked in the C
+ * locale and UTC.
  */
 const IDENTITY_PREFIX = "v2:";
 let bootId: string | undefined;
@@ -43,12 +43,6 @@ function linuxBirth(pid: number): string | undefined {
 	}
 }
 
-/**
- * Birth on macOS: `ps -o lstart` for many pids in one fork.
- *
- * Reads stdout whatever the exit status: `ps` exits non-zero when a requested
- * pid is missing, yet still prints the ones it found.
- */
 export function parsePsBirths(stdout: string): Map<number, string> {
 	const births = new Map<number, string>();
 	for (const raw of stdout.split("\n")) {
@@ -62,6 +56,12 @@ export function parsePsBirths(stdout: string): Map<number, string> {
 	return births;
 }
 
+/**
+ * Birth on macOS: `ps -o lstart` for many pids in one fork.
+ *
+ * Reads stdout whatever the exit status: `ps` exits non-zero when a requested
+ * pid is missing, yet still prints the ones it found.
+ */
 function psBirths(pids: readonly number[]): Map<number, string> {
 	try {
 		recordStartupMetric("subprocesses");
@@ -203,8 +203,7 @@ export interface RecordedOwner {
  * strict checks instead).
  *
  * One identity read for the owners it is built from, none for a pid this
- * process has read before ({@link readProcessIdentitiesCached}): `getEnvVar`
- * asks this inside users' configs on every load and reload.
+ * process has read before ({@link readProcessIdentitiesCached}).
  */
 export function ownersAliveSync(
 	owners: readonly RecordedOwner[],

@@ -4,10 +4,9 @@ import { formatSection } from "./style";
 /**
  * Where a `buncargo dev` spent its time through app readiness.
  *
- * Off unless asked for. The point is that startup cost is paid on every run, in
- * every worktree, many times a day, so a regression in it has to be visible
- * without reaching for a profiler, and reportable by whoever (or whatever) is
- * running the command.
+ * Off unless asked for. Startup cost is paid on every run in every worktree, so
+ * a regression has to be visible without a profiler, and reportable by whoever
+ * (or whatever) runs the command.
  */
 
 /** A finished startup breakdown, as `--timing-json` prints it (without its `type`). */

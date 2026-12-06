@@ -250,7 +250,6 @@ export function afterExit(
 
 	if (after.end?.verdict === "failed") return "fails";
 
-	// Quitting the app that owns the terminal ends the run.
 	if (before.attached) return "interrupts";
 	return "continues";
 }

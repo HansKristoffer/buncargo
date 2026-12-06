@@ -10,9 +10,8 @@ import { formatWarn } from "./style";
  * Watch `~/.buncargo/runs.json` (and `<root>/.buncargo/links.json` when
  * present) for settled changes to this checkout's linked repos.
  *
- * Watches parent directories rather than individual files because buncargo
- * writes both registries atomically via temp-file + rename, which replaces the
- * inode on every update.
+ * Watches parent directories, not the files: both registries are written via
+ * temp-file + rename, which replaces the inode on every update.
  */
 
 const LINKS_FILENAME = "links.json";

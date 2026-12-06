@@ -159,9 +159,6 @@ export function isWorktree(root?: string): boolean {
 	return getWorktreeName(root) !== null;
 }
 
-/**
- * Sanitize a string for use as a Docker Compose project suffix.
- */
 function sanitizeProjectSuffix(value: string): string {
 	return value
 		.toLowerCase()

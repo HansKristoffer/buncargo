@@ -3,15 +3,6 @@ import { readProcessIdentitiesAsync } from "../process-identity";
 import { isProcessAlive } from "./lifecycle";
 import { collectProcessTree } from "./signal-tree";
 
-/**
- * The processes an app started, wherever they went: an app's own process
- * group is what stopping it signals, and a CLI that spawns its workers
- * `detached` (the Firebase emulators' JVMs) puts them in groups of their own,
- * which outlive it holding their ports. Once their parent is gone they are
- * the init process's, and nothing links them to the app any more, so they
- * are recorded while it still runs, by pid and birth identity, and whatever
- * of them is left once the app is down is stopped too.
- */
 export interface DescendantDeps {
 	tree(pid: number): number[];
 	identities(pids: readonly number[]): Promise<Map<number, string>>;
@@ -38,6 +29,15 @@ const SURVIVOR_KILL_WAIT_MS = 1000;
 /** The longest {@link Descendants.stopSurvivors} takes. */
 export const SURVIVOR_STOP_MS = SURVIVOR_GRACE_MS + SURVIVOR_KILL_WAIT_MS;
 
+/**
+ * The processes an app started, wherever they went: an app's own process
+ * group is what stopping it signals, and a CLI that spawns its workers
+ * `detached` (the Firebase emulators' JVMs) puts them in groups of their own,
+ * which outlive it holding their ports. Once their parent is gone they are
+ * the init process's, and nothing links them to the app any more, so they
+ * are recorded while it still runs, by pid and birth identity, and whatever
+ * of them is left once the app is down is stopped too.
+ */
 export class Descendants {
 	private readonly known = new Map<number, string>();
 
@@ -69,8 +69,8 @@ export class Descendants {
 		this.signal(survivors, "SIGTERM");
 		if (await this.waitGone(survivors, SURVIVOR_GRACE_MS)) return survivors;
 
-		// Awaited too: a killed process holds its ports until it is gone, and
-		// a `dev` started straight after `stop` found the emulator UI's.
+		// Awaited too: a killed process holds its ports until it is gone, so
+		// a `dev` started straight after `stop` would find them taken.
 		const left = await this.survivors();
 		this.signal(left, "SIGKILL");
 		await this.waitGone(left, SURVIVOR_KILL_WAIT_MS);

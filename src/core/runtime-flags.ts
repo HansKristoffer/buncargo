@@ -22,7 +22,7 @@ export function devWorkspaceId(
 	return readTrimmed(env, "BUNCARGO_WORKSPACE_ID");
 }
 
-/** Read a non-negative integer, falling back to `fallback` when unset or unusable. */
+/** Read an integer of at least `min`, falling back to `fallback` when unset or unusable. */
 function readInt(
 	env: NodeJS.ProcessEnv,
 	name: string,
@@ -51,9 +51,8 @@ function readBinaryOverride(
  * Every environment variable that can mean "this is CI".
  *
  * Exported so a test that needs to look like a developer's machine can clear
- * all of them. Clearing `CI` alone is not enough: GitHub Actions also sets
- * `GITHUB_ACTIONS`, so a test that only deleted `CI` passed locally and failed
- * on the very provider it was running on.
+ * all of them: clearing `CI` alone is not enough, since GitHub Actions also
+ * sets `GITHUB_ACTIONS`.
  */
 export const CI_ENV_VARS = [
 	"CI",
@@ -219,7 +218,7 @@ export function containerBinaryOverride(
  *   resolves to the viewer's own computer.
  * - `off` (`0`, and always in CI): `http://localhost:port`.
  *
- * Any other value is the default, as it was before the modes existed.
+ * Any other value means `loopback`.
  */
 export type HostsMode = "loopback" | "tailscale" | "off";
 

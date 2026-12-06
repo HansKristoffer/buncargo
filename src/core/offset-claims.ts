@@ -16,11 +16,10 @@ import { stateFilePath } from "./state-paths";
  * Which checkout owns which port offset, machine-wide (`~/.buncargo/offsets.json`).
  *
  * Offsets are a hash of the project and worktree into 90 slots, and a machine
- * with 25 worktrees of one project has collisions by arithmetic. The allocator
- * only saw a collision while the other checkout was running, so which checkout
- * got which ports depended on which started first, and URLs moved between
- * days. A claim makes the first assignment stick: the allocator skips an
- * offset another checkout holds, running or not.
+ * with 25 worktrees of one project has collisions by arithmetic. Seen only
+ * while the other checkout runs, a collision would make a checkout's ports
+ * depend on which started first. A claim makes the first assignment stick:
+ * the allocator skips an offset another checkout holds, running or not.
  *
  * A developer's dev claim lives as long as its checkout directory: allocation
  * ignores one whose directory is gone, which is the only signal that separates
@@ -37,14 +36,14 @@ import { stateFilePath } from "./state-paths";
  *
  * A throwaway environment's claim (suffixed, or any in CI) gives up its block
  * when its stack is torn down: CI runners keep their directories between
- * jobs, and their claims filled every block of the machine. The sweep retires
+ * jobs, so their claims would fill every block of the machine. The sweep retires
  * such a claim once nothing of its project is left, no container and no
  * volume.
  *
  * A suffixed environment (`withSuffix`, `buncargo ci`, an E2E stack) hashes to
  * its own offset and claims it under its own key, so it never replaces its
- * checkout's dev claim. Parallel suffixed runs that hash alike probed together,
- * before any of them had bound a port, and all took the same block.
+ * checkout's dev claim. Without claims, parallel suffixed runs that hash alike
+ * probe before any has bound a port, and all take the same block.
  *
  * A claim's project name is the other half: no two existing checkouts may
  * claim one name (see {@link projectNameClaimant}).
@@ -182,9 +181,9 @@ function validateClaim(value: unknown): OffsetClaim | undefined {
  * throws {@link StateFileUnreadableError} ({@link StateFileVersionError} for a
  * newer version), and only a missing file is no claims. Every
  * read-modify-write reads strictly. Several buncargo versions share this
- * file, and a write that took an unreadable one for empty dropped every other
- * checkout's claim: its block, its project name, and `prune`'s record that
- * its volumes are a database.
+ * file, and a write that took an unreadable one for empty would drop every
+ * other checkout's claim: its block, its project name, and `prune`'s record
+ * that its volumes are a database.
  */
 export function readAllOffsetClaims(
 	options: { strict?: boolean } = {},
@@ -449,7 +448,7 @@ export function indexOffsetClaims(
 				}
 			}
 			if (found.size === 0) return [];
-			// Preserve original claims entry order for deterministic messages.
+			// In `claims` order, so messages are deterministic.
 			const ordered: { key: string; reason: string }[] = [];
 			for (const entry of entries) {
 				const reason = found.get(entry.key);
@@ -497,7 +496,7 @@ export function claimOffset(input: {
 	suffix?: string;
 	/** See {@link OffsetClaim.throwaway}. */
 	throwaway?: boolean;
-	/** Already-read strict claims map when caller already read under lock. */
+	/** The strict claims the caller already read under the lock. */
 	existingClaims?: Record<string, OffsetClaim>;
 }): void {
 	const { root, offset, projectName, suffix } = input;
@@ -516,7 +515,7 @@ export function claimOffset(input: {
 	// Written on every claiming run, even when nothing else changed: a reclaim
 	// that read this claim as idle compares it before marking it
 	// (`markOffsetClaimsReclaimed`), so a run that started in between keeps
-	// its block. One file write, under the lock the caller already holds.
+	// its block.
 	claims[key] = unchanged
 		? { ...current, usedAt: now }
 		: {

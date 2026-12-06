@@ -38,7 +38,6 @@ export function readNodePin(dir: string): NodePin | undefined {
 	return undefined;
 }
 
-/** The first line of `path` that is neither blank nor a comment. */
 function readPinLine(path: string): string | undefined {
 	if (!existsSync(path)) return undefined;
 	try {
@@ -47,7 +46,6 @@ function readPinLine(path: string): string | undefined {
 			.map((line) => line.trim())
 			.find((line) => line && !line.startsWith("#"));
 	} catch {
-		// Unreadable: as if it were not there.
 		return undefined;
 	}
 }
@@ -102,7 +100,6 @@ export function knownNodeVersion(env: NodeJS.ProcessEnv): string | undefined {
 
 const nodeItself = new Map<string, boolean>();
 
-/** Whether the file at `path` starts with `#!`. */
 function isScript(path: string): boolean {
 	const head = Buffer.alloc(2);
 	const fd = openSync(path, "r");

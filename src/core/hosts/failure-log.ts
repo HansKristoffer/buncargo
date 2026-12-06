@@ -11,13 +11,11 @@ export interface ThrottledFailureLog {
 /**
  * Bound how fast a persistent failure can fill `/var/log/buncargo-hosts.log`.
  *
- * Suppressing repeats of an identical message is not enough on its own: a
- * certificate gap names the hostnames it is missing, so every app that registers
- * or expires produces a fresh message and every one of them gets through. A
- * stale service can hold that state for hours. Throttling by time instead caps
- * the file at one line a minute and carries the suppressed count, so an ongoing
- * failure stays visible, including whether it is still changing, without the
- * log growing without bound.
+ * Suppressing identical repeats is not enough: a certificate gap names the
+ * hostnames it is missing, so every app that registers or expires produces a
+ * fresh message, and a stale service can hold that state for hours. Throttling
+ * by time caps the file at one line a minute and carries the suppressed count,
+ * so an ongoing failure stays visible.
  */
 export function createThrottledFailureLog(deps: {
 	log: (message: string) => void;

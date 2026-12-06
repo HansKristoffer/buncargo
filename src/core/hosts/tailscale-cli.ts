@@ -288,7 +288,7 @@ export async function runServeChange(
 	return result;
 }
 
-/** Tailscale refused the change: on Linux, Serve takes root or the operator permission. */
+/** Tailscale refused the change for lack of root or the operator permission. */
 export function isPermissionDenied(result: TailscaleCommandResult): boolean {
 	return /access denied|permission|operator/i.test(
 		`${result.stderr}\n${result.stdout}`,

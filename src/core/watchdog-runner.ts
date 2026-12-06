@@ -4,9 +4,8 @@
  *
  * It holds no per-project state. Every tick lists the buncargo containers on
  * each runtime, compares them with the run registry, and tears down what the
- * sweep condemns. The loop itself lives in `watchdog-loop.ts`, where a pass
- * that fails for any reason is logged and retried rather than ending the
- * runner; this file is only the process around it.
+ * sweep condemns. The loop itself lives in `watchdog-loop.ts`; this file is
+ * only the process around it.
  */
 
 import { randomUUID } from "node:crypto";

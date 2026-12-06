@@ -118,10 +118,9 @@ export interface StartDevServersOptions {
 	/**
 	 * Hold `needsPublicUrls` apps back for wave 2. Default: true.
 	 *
-	 * The whole point of wave 2 is to spawn after `onAfterWave1` has published
-	 * tunnel URLs, so when no tunnel is opening there is nothing to wait for and
-	 * deferring only costs those apps their health check. Pass the expose flag
-	 * here and a single static config behaves correctly with and without it.
+	 * Wave 2 spawns after `onAfterWave1` has published tunnel URLs; with no
+	 * tunnel opening, deferring only delays those apps' health checks. Pass the
+	 * expose flag here so one static config works with and without it.
 	 */
 	deferPublicUrlApps?: boolean;
 	/** Supervise children until they exit. Default: false */
@@ -569,11 +568,9 @@ export async function startDevServers(
 
 	const startable = startableApps(apps, productionBuild);
 
-	// Here rather than in the environment layer because this is the one function
-	// every spawner goes through: the environment's `spawn()`, which `start()`
-	// and the CLI both use, lands here, and another caller cannot miss it.
-	// Lowest precedence: the app's computed env is layered on top, and
-	// `loadAppSecrets` drops keys the developer already exported.
+	// Here rather than in the environment layer: every spawner (the
+	// environment's `spawn()`, used by `start()` and the CLI) goes through this
+	// function, so no caller can miss it.
 	const secrets = await loadStartSecrets(
 		startable,
 		(name) => resolveAppEnv(envVarsByApp, name),
@@ -827,8 +824,7 @@ export async function startDevServers(
 		preloadedOwners?: PortOwnerSnapshot,
 	): Promise<void> {
 		// Per wave, not per run: a later wave spawns after tunnels have opened
-		// and earlier servers have bound their ports, so a snapshot taken before
-		// the first wave would be describing a machine that has since changed.
+		// and earlier servers have bound their ports.
 		supervisor.signal.throwIfAborted();
 
 		const suppliedOwners = preloadedOwners ?? pendingWave1Owners;
@@ -1031,8 +1027,8 @@ export async function startDevServers(
 
 	/**
 	 * A step of an app's process `pid` its output does not show (an
-	 * integration's rebuild): on its row with its milestones, in its log and pane, in
-	 * `buncargo.log`, and printed in stream mode.
+	 * integration's rebuild): on its row with its milestones, in its log and
+	 * pane, in `buncargo.log`, and printed in stream mode.
 	 */
 	function reportStep(
 		name: string,
@@ -1454,8 +1450,6 @@ export async function startDevServers(
 	try {
 		overlapTask?.startIfReady();
 
-		// Prerequisite apps for a blocking `afterAppsTask` (e.g. `seed.afterApps`)
-		// come up first, then the barrier task runs before the remaining apps spawn.
 		for (const layer of order.beforeBarrier) await startWave(layer);
 		if (afterAppsTask?.beforeOtherApps) {
 			await supervisor.race(afterAppsTask.run(supervisor.signal));

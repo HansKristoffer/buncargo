@@ -4,9 +4,8 @@
  *
  * A detached run sits in its own session and, on Linux, its own systemd
  * scope, so nothing that started it can end it: the agent's harness cannot,
- * and a closed terminal does not. On one machine 13 of them were found 1 to
- * 16 days old, several serving worktrees that no longer existed, because the
- * sweep keeps a live owner's stack before it looks at the checkout.
+ * and a closed terminal does not. The sweep cannot either: it keeps a live
+ * owner's stack before it looks at the checkout.
  *
  * Only an entry marked `detached` is a candidate: a run in a terminal is
  * someone's, and is never stopped here. Stopping is what `stop --all` does to
@@ -346,7 +345,6 @@ export function createRunLimiter(
 		// Without a detached run, nothing to fork `ps` for.
 		if (runs.length === 0) return { stopped: [], failures: [] };
 
-		// The detached runs, and the terminal runs in their checkouts.
 		const roots = new Set(runs.map((run) => run.root));
 		const terminalRuns = all.filter(
 			(run) => !run.detached && roots.has(run.root),

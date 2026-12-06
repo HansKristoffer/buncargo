@@ -2,12 +2,11 @@
  * What the CLI and the root daemon agree on.
  *
  * The daemon is one machine-wide process, and every project on the machine
- * talks to it from whatever buncargo version it pins. Comparing versions made
- * each of two projects on different releases see the other's install as stale:
- * every interactive run asked for a password, and accepting downgraded the
- * daemon under the other project, dropping every proxied websocket on the
- * machine. A protocol number moves only when the CLI starts to rely on
- * something an older daemon cannot do.
+ * talks to it from whatever buncargo version it pins. Comparing versions would
+ * make two projects on different releases each see the other's install as
+ * stale, and reinstalling would downgrade the daemon under the other project,
+ * dropping every proxied websocket on the machine. A protocol number moves only
+ * when the CLI starts to rely on something an older daemon cannot do.
  */
 
 /**

@@ -87,8 +87,7 @@ export interface TailscaleServeEntry {
 	pid: number;
 	/**
 	 * Birth identity of `pid`. `--bg` entries survive a reboot and pids are
-	 * reused, so a pid alone kept an ended run's entry live: the sweep left
-	 * it, and readers advertised its URL.
+	 * reused, so a pid alone would keep an ended run's entry live.
 	 */
 	processIdentity?: string;
 	httpsPort: number;
@@ -569,8 +568,7 @@ export interface TailscaleActivation {
  * Every Tailscale problem (no `tailscale`, not logged in, no permission, no
  * HTTPS certificates) is a fallback, never a throw: the app keeps its current
  * URL. Changes run one at a time under the record's lock, with the Serve
- * config read under it too; `tailscale status` runs beside the lock wait, and
- * the probes run together after it.
+ * config read under it too; the probes run together after it.
  */
 export async function activateTailscaleServe(
 	input: {

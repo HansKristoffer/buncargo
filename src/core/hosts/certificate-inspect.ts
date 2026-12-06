@@ -19,11 +19,11 @@ const RENEW_BEFORE_MS = 1000 * 60 * 60 * 24 * 30;
 /**
  * Always on the leaf, so the proxy can bind before any route exists.
  *
- * Not merely a placeholder for the empty case. The daemon asks for coverage of
- * whatever is registered, which becomes exactly this the moment the last
- * project stops. A leaf minted for project hostnames alone is then reported as
- * a gap on every poll, and the backoff widens to 30s, so the next project waits
- * that long for the rebind that picks up its certificate.
+ * Not only for the empty case: the daemon asks for coverage of whatever is
+ * registered, which becomes exactly this when the last project stops. A leaf
+ * minted for project hostnames alone would then read as a gap on every poll,
+ * widening the backoff to 30s, and the next project would wait that long for
+ * the rebind that picks up its certificate.
  */
 const ALWAYS_COVERED = ["localhost"];
 

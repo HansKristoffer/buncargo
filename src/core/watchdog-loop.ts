@@ -48,7 +48,7 @@ export interface WatchdogLoopDeps {
  * stopped, and quietly become the watchdog nobody asked for.
  *
  * Here rather than in `watchdog.ts`, a public subpath, because the runner
- * needs it too. It sits next to the pid file, as the runner's lock does.
+ * needs it too.
  */
 export function getWatchdogSpawnLockFile(): string {
 	return stateFilePath("watchdog.pid.spawn");
@@ -85,11 +85,11 @@ export function claimedSincePass(
  *
  * A run claims and then calls `ensureWatchdog`, which spawns nothing while it
  * sees this runner's pid file or lock. Exiting on the pass's registry read
- * left a run that claimed after that read with no watchdog: it found this
- * one still up, and this one then left. Here the pid file goes first and the
- * registry is read again after it, so a claim either shows in that read or
- * comes from a caller that will find no pid file, wait for this lock, and
- * spawn once this process is gone.
+ * would leave a run that claimed after that read with no watchdog: it finds
+ * this one still up, and this one then leaves. Here the pid file goes first
+ * and the registry is read again after it, so a claim either shows in that
+ * read or comes from a caller that will find no pid file, wait for this lock,
+ * and spawn once this process is gone.
  *
  * The runner never takes this lock at start, only here, so it cannot
  * deadlock with a spawner: one that holds it only try-acquires the runner's
@@ -175,7 +175,7 @@ export function watchesNothing(result: SweepResult): boolean {
  * A pass that throws is logged and retried, never fatal. The usual causes (a
  * registry caught mid-write, a lock another process holds a moment too long,
  * a daemon restarting) clear up by themselves, and a watchdog that exited on
- * them left nothing sweeping until the next buncargo command.
+ * them would leave nothing sweeping until the next buncargo command.
  *
  * A failure is logged when it first appears and again only if it changes, so
  * one stack that cannot come down does not write the same line every pass for

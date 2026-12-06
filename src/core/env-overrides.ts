@@ -4,8 +4,8 @@
  * `env --export` of this checkout.
  *
  * For a value a shared file gets wrong for one checkout (a `.env.local`
- * synced from another worktree that points at its ports). Prefixing every
- * `buncargo dev` with the variable worked until the one restart without it.
+ * synced from another worktree that points at its ports), which prefixing
+ * every `buncargo dev` with the variable fixes only until a restart without it.
  * Above `options.envFiles` and buncargo's own values, below the shell: a
  * variable set on the command line still wins for that command.
  */

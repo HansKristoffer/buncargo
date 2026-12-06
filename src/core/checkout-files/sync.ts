@@ -190,9 +190,9 @@ function readBaseCopy(
 }
 
 /**
- * The bytes to write as `view`'s base copy when it is missing or stale (synced
- * before base copies existed, or a crash between the copy and the state) and
- * either side still holds the base, so a later `files merge` is three-way.
+ * The bytes to write as `view`'s base copy when it is missing or stale (a sync
+ * that wrote none, or a crash between the copy and the state) and either side
+ * still holds the base, so a later `files merge` is three-way.
  */
 function baseCopyRepair(root: string, view: View): Buffer | undefined {
 	if (!view.base || readBaseCopy(root, view.spec.path, view.base))
@@ -364,8 +364,7 @@ function readOpened(
 	const views = specs.map((spec): View => {
 		const local = readLocal(root, spec.path, realRoot);
 		const entry = manifest?.files[spec.path];
-		// When the checkout file already matches the manifest's sha256, it is
-		// in sync: skip reading the store blob and template file from disk.
+		// Already in sync: skip reading the store blob and the template.
 		const inSyncData =
 			local.data !== undefined && entry?.sha256 === local.hash
 				? local.data
@@ -552,8 +551,6 @@ export async function syncCheckoutFiles(
 	const needsBaseCopy = (view: View) =>
 		baseCopyRepair(root, view) !== undefined;
 
-	// The common, in-step load takes no lock; it reads again under the lock
-	// only because another process may have written since the unlocked read.
 	let refusals = new Map<string, string>();
 	if (opened.views.some(needsWrite) || opened.views.some(needsBaseCopy))
 		await withStoreLock(opened.dir, () => {

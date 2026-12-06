@@ -27,8 +27,8 @@ export interface AppHostsRoute extends HostsRouteTarget {
 	pid: number;
 	/**
 	 * Birth identity of `pid` (`process-identity.ts`). A pid alone outlives a
-	 * reboot: reused by another process, it kept a dead run's route live and
-	 * held its hostname against the next run of that checkout.
+	 * reboot: reused by another process, it would keep a dead run's route live
+	 * and hold its hostname against the next run of that checkout.
 	 */
 	processIdentity?: string;
 }
@@ -130,13 +130,11 @@ export function loadHostRoutesSync(): HostsRoute[] {
  *
  * The one answer `buncargo env`, `status`, `open` and `getEnvVar` give. A run
  * that falls back to `localhost:port` withdraws what it registered, so a live
- * registration is a run that confirmed the daemon serves it. Planning alone
- * used to hand a `vite.config.ts` https URLs while the run was on
- * `localhost:port`, or with no run at all.
+ * registration is a run that confirmed the daemon serves it; the plan alone
+ * would hand out https URLs with the run on `localhost:port`, or no run at all.
  *
  * Per entry, not all or nothing: a takeover that ends removes the one app's
- * route it took, and every other app of the run, still on its named URL,
- * read `localhost:port` from `getEnvVar`.
+ * route it took, and every other app of the run is still on its named URL.
  */
 export function liveNamedHosts(input: {
 	root: string;
@@ -180,8 +178,8 @@ export function isRouteLive(
  * Read the registry to rewrite it, refusing one that cannot be read.
  *
  * Every project's routes are in this one file. Read leniently, a corrupt file
- * came back empty and the writer replaced it with only its own routes, so
- * every other project's named URLs went with no error at all.
+ * comes back empty, and the writer would replace it with only its own routes,
+ * silently dropping every other project's named URLs.
  */
 async function readForRewrite(path: string): Promise<HostsRoute[]> {
 	try {
@@ -247,19 +245,14 @@ export type RouteClaim = "take" | "keep" | "conflict";
  *
  * A different root is always a conflict: two projects cannot share a hostname.
  * Within one root the question is whether this is the same run registering
- * again, or a second `buncargo dev` in the same checkout, the common case
- * when a developer (or an agent) opens a second terminal, where the second run
- * reuses the servers the first one started rather than spawning its own.
+ * again, or a second `buncargo dev` in the same checkout (a second terminal),
+ * which reuses the servers the first one started rather than spawning its own.
  *
  * That second run pointing at the same port is not a competitor, so it is
- * answered with `keep` rather than a throw: the route is already correct, and
+ * answered with `keep` rather than a refusal: the route is already correct, and
  * the live owner must stay the owner. `releaseNamedHosts` drops only routes
- * carrying its own pid, so leaving the first run as owner is what makes the
- * route survive the second run exiting and disappear when the first one does,
- * which is also when the servers it points at go away.
- *
- * Refusing here instead is what left a second run printing `localhost:port`
- * URLs while the named ones were working the whole time.
+ * carrying its own pid, so the route survives the second run exiting and goes
+ * when the first one does, which is also when the servers it points at go away.
  *
  * A takeover is the exception. It has stopped the first run's server and
  * serves the port itself, but the first `buncargo dev` is still alive, so
@@ -284,7 +277,7 @@ export function classifyRouteClaim(
 /**
  * Register routes, and return the ones a live owner keeps
  * ({@link classifyRouteClaim}). Those are skipped, not fatal: one name another
- * checkout holds used to drop the whole plan to `localhost:port`.
+ * checkout holds must not drop the whole plan to `localhost:port`.
  *
  * One read under the lock, and no write when nothing changed: an attach that
  * registers what is already there leaves the file alone.
@@ -414,7 +407,7 @@ export async function clearHostRoutes(): Promise<void> {
 /**
  * What `dev --down` takes out of the registry: this checkout's service
  * routes, whose containers it stops. Not app routes: another live run of the
- * checkout still serves those, and removing them 404'd its named URLs.
+ * checkout may still serve those.
  */
 export function routesDownRemoves(
 	root: string,

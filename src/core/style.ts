@@ -42,8 +42,7 @@ export function formatUrl(url: string): string {
 /**
  * Whether OSC 8 hyperlinks reach someone who can click them.
  *
- * A log file, a pipe or an agent's shell gets the escapes as noise, and the
- * agents reading those logs spent turns stripping them out.
+ * A log file, a pipe or an agent's shell gets the escapes as noise.
  */
 export function supportsHyperlinks(
 	stream: { isTTY?: boolean } = process.stdout,

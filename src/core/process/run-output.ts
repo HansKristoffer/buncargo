@@ -356,7 +356,6 @@ export class RunOutput {
 		return screen;
 	}
 
-	/** Split a piped stream into lines. */
 	pipe(
 		app: string,
 		stream: NodeJS.ReadableStream | null,
@@ -414,8 +413,8 @@ export class RunOutput {
 }
 
 /**
- * Stream mode: each app's lines, prefixed with its name, on stdout. What every
- * run printed before the TUI, and what CI, agents and piped output still get.
+ * Stream mode: each app's lines, prefixed with its name, on stdout. What CI,
+ * agents and piped output get.
  */
 export function printStream(
 	output: RunOutput,

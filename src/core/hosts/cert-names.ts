@@ -8,11 +8,10 @@ import { chownToInvokingUser, getStateDir } from "../state-paths";
 /**
  * The certificate names each project wants, remembered across runs.
  *
- * One leaf serves every project on the machine, and it used to be minted from
- * whatever was in the route registry at that moment. So a project stopping
- * dropped its names, and starting it again reminted, which rebinds the daemon
- * and drops every proxied websocket, including other projects' HMR sockets.
- * Two projects alternating could remint on every single run.
+ * One leaf serves every project on the machine. Minted from the route registry
+ * alone, it would lose a project's names when the project stops, and starting
+ * it again would remint, which rebinds the daemon and drops every proxied
+ * websocket, including other projects' HMR sockets.
  *
  * Keyed by repo root, which is also how an entry is retired: a worktree that
  * has been deleted is gone from disk, and its names go with it. That is the

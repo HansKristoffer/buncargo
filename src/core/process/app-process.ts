@@ -110,9 +110,8 @@ export function spawnManagedApp(
 	// The TUI: every app gets a terminal of its own, sized to its pane, and
 	// keeps its screen (and scrollback) across restarts. The same for an
 	// interactive app with no terminal to attach to (an agent's shell, a
-	// detached run): Expo refuses to start its dev server without one, and
-	// agents piped `tail -f /dev/null | script …` into it to fake it. Its keys
-	// then come from `buncargo send`.
+	// detached run): Expo refuses to start its dev server without one. Its
+	// keys then come from `buncargo send`.
 	if (
 		output.terminals === "pty" ||
 		(options.attached && !process.stdin.isTTY)
@@ -153,8 +152,7 @@ export function spawnManagedApp(
  * own whose output passes through to ours unchanged, with our keys and size
  * passed to it, so TUIs like Shopify CLI see a TTY. Its lines feed the log and
  * captures, marked as already on the terminal. It leads its own session, so
- * stopping its process group reaches all it spawned (under `script` it reached
- * only `script`).
+ * stopping its process group reaches all it spawned.
  */
 function attachToTerminal(
 	name: string,

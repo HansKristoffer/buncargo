@@ -50,8 +50,7 @@ const EPHEMERAL_PORT_FLOOR = 32768;
 /**
  * The highest offset a search for a free block tries: as far as the config's
  * highest port can go and stay below {@link EPHEMERAL_PORT_FLOOR}, and never
- * below the hashed range. A machine with dozens of worktrees filled the 90
- * blocks up to 9000 while a config whose ports end near 8000 has room for 240.
+ * below the hashed range.
  */
 export function maxPortOffset(ports: readonly number[]): number {
 	const highest = Math.max(0, ...ports);
@@ -92,8 +91,8 @@ export function computeBaseOffset(options: {
 
 /**
  * Every block an allocation tries, in order: the hashed one, up to `max`,
- * then around from the first. Climbing from the hash alone never reached the
- * blocks below it, which left a checkout that hashed high a few dozen.
+ * then around from the first, so a checkout that hashes high still reaches
+ * the blocks below it.
  */
 function candidateOffsets(hashed: number, max: number): number[] {
 	const count = (max - PORT_OFFSET_MIN) / PORT_OFFSET_STEP + 1;
@@ -275,13 +274,10 @@ export interface AllocatePortBlockInput extends PortPlanInput {
 	throwaway?: boolean;
 	/**
 	 * Backend the caller resolved, so this project's own containers are not
-	 * mistaken for foreign occupants.
-	 *
-	 * Without it every lookup asks Docker, and under Apple the port looks like
-	 * it is held by the `container` forwarder process rather than by a container
-	 * of ours. That reads as a conflict, shifts the offset by
-	 * {@link PORT_OFFSET_STEP}, and changes the generated model, which changes
-	 * the config hash and recreates the container on every single run.
+	 * mistaken for foreign occupants. Without it every lookup asks Docker, and
+	 * under Apple the port looks held by the `container` forwarder process: that
+	 * reads as a conflict, shifts the offset by {@link PORT_OFFSET_STEP}, changes
+	 * the config hash and recreates the container on every run.
 	 */
 	runtime?: ContainerRuntimeAdapter;
 	getOwner?: (port: number) => PortOwner | null;
@@ -393,7 +389,6 @@ function portLayout(input: PortPlanInput) {
 		claimKey: offsetClaimKey(input.root, input.suffix),
 		provenance: (offset: number): "hash" | "shifted" =>
 			offset === hashed ? "hash" : "shifted",
-		/** The hashed block, then up to `maxOffset`, then around from the first. */
 		*search(): Generator<BlockCandidate> {
 			for (const offset of candidateOffsets(hashed, maxOffset))
 				yield candidate(offset);
@@ -500,11 +495,11 @@ function claimPlan(layout: PortLayout, offset: number): PortPlan {
  */
 export function allocatePortBlock(input: AllocatePortBlockInput): PortPlan {
 	const layout = portLayout(input);
-	// One reading of the machine for every port this allocator may look at,
-	// including the shifted blocks it can fall through to. Probing per port cost
-	// an `lsof` and a `docker ps` each, and the allocator is the first thing a
-	// dev run does. It is taken before the claims lock: a slow runtime would
-	// otherwise hold every other checkout's allocation past the lock's timeout.
+	// One reading of the machine for every port this allocator may look at:
+	// probing per port costs an `lsof` and a `docker ps` each, on the first
+	// thing a dev run does. It is taken before the claims lock: a slow runtime
+	// would otherwise hold every other checkout's allocation past the lock's
+	// timeout.
 	const getOwner =
 		portOffsetOverride() !== undefined
 			? () => null
@@ -706,9 +701,9 @@ export type PinResult =
  * `buncargo ports pin`: move `root` to the block at `offset` and keep it there.
  *
  * Every port is probed first, outside the claims lock: binding each one takes
- * a while, and every other checkout's allocation waits on that lock. The claims
- * are read again under the lock before the claim is written,
- * so a checkout that claimed the block in the meantime keeps it.
+ * a while, and every other checkout's allocation waits on that lock. The
+ * claims are read again under the lock before the claim is written, so a
+ * checkout that claimed the block in the meantime keeps it.
  */
 export function pinOffset(
 	input: PortPlanInput & {

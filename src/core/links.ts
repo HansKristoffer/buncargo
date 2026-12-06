@@ -536,8 +536,8 @@ function sortedRecord<T>(
 /**
  * Stable fingerprint of a linked checkout's settled state, or `undefined`
  * while the linked checkout is mid-startup (`"starting"` or claimed with no
- * apps/services yet). Ignoring in-transition snapshots prevents dependent apps
- * from restarting prematurely before the linked repo finishes booting.
+ * apps/services yet), so dependent apps do not restart before the linked repo
+ * finishes booting.
  */
 export function linkReadyFingerprint(
 	link: ResolvedLink | undefined,
