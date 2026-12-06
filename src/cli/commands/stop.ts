@@ -13,7 +13,7 @@ import {
 	runStopGraceMs,
 	terminateProcessGroup,
 } from "../../core/process/terminate";
-import { askConfirm, isInteractive } from "../../core/prompt";
+import { confirm, isInteractive } from "../../core/prompt";
 import {
 	describeRunStop,
 	readRunStops,
@@ -269,11 +269,11 @@ async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
 	if (app.attached && !force) {
 		const accepted =
 			isInteractive() &&
-			(await askConfirm([
-				`  ${app.name} holds the terminal. Stopping it stops the whole run.`,
-				"",
-				"  y to stop the run  ·  Enter to leave it running",
-			]));
+			(await confirm({
+				question: `${app.name} holds the terminal. Stopping it stops the whole run.`,
+				yes: "stop the run",
+				no: "leave it running",
+			}));
 		if (!accepted) {
 			log.error(
 				`${app.name} is the attached app; stopping it stops the whole run.`,
@@ -361,11 +361,11 @@ async function stopReusedApp(
 	if (!force) {
 		const accepted =
 			isInteractive() &&
-			(await askConfirm([
-				`  ${app.name} on port ${app.port} was started by another terminal.`,
-				"",
-				"  y to stop it anyway  ·  Enter to leave it running",
-			]));
+			(await confirm({
+				question: `${app.name} on port ${app.port} was started by another terminal.`,
+				yes: "stop it anyway",
+				no: "leave it running",
+			}));
 		if (!accepted) {
 			log.error(`${app.name} is served by a process this run did not start.`);
 			log.hint("Pass --force to stop whatever is holding the port.");
@@ -498,11 +498,11 @@ async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
 	if (!force && !run.detached) {
 		const accepted =
 			isInteractive() &&
-			(await askConfirm([
-				`  Stop ${run.projectName}? This kills dev servers in another terminal.`,
-				"",
-				"  y to stop it  ·  Enter to leave it running",
-			]));
+			(await confirm({
+				question: `Stop ${run.projectName}? This kills dev servers in another terminal.`,
+				yes: "stop it",
+				no: "leave it running",
+			}));
 		if (!accepted) {
 			log.error(`Refusing to stop ${run.projectName} without confirmation.`);
 			// Without a terminal this is an agent's `stop` before it finishes:

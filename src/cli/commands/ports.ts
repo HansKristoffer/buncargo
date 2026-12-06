@@ -26,7 +26,7 @@ import {
 	createPortOwnerSnapshotAsync,
 	withBindProbe,
 } from "../../core/process";
-import { askConfirm, isInteractive } from "../../core/prompt";
+import { confirm, isInteractive } from "../../core/prompt";
 import { findCheckoutRuns, findRunsByRoot } from "../../core/run-registry";
 import { hostsMode } from "../../core/runtime-flags";
 import { plural } from "../../core/style";
@@ -226,11 +226,11 @@ async function releaseClaims(root: string, yes: boolean): Promise<number> {
 			);
 		}
 
-		const accepted = await askConfirm([
-			`  Release ${plural(keys.length, "claim")} of ${root}?`,
-			"",
-			"  y to release  ·  Enter to keep them",
-		]);
+		const accepted = await confirm({
+			question: `Release ${plural(keys.length, "claim")} of ${root}?`,
+			yes: "release",
+			no: "keep them",
+		});
 		if (!accepted) {
 			log.info("Kept. Nothing was released.");
 			return 0;
@@ -297,11 +297,11 @@ async function releaseIdleClaims(
 			]);
 		}
 
-		const accepted = await askConfirm([
-			`  Release ${count} idle for longer than ${label}?`,
-			"",
-			"  y to release  ·  Enter to keep them",
-		]);
+		const accepted = await confirm({
+			question: `Release ${count} idle for longer than ${label}?`,
+			yes: "release",
+			no: "keep them",
+		});
 		if (!accepted) {
 			log.info("Kept. Nothing was released.");
 			return 0;
