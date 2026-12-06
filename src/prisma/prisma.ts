@@ -1,25 +1,6 @@
 /**
- * Prisma integration for buncargo.
- *
- * When `prisma` is configured in defineDevConfig, `dev.prisma` becomes available
- * with methods to run prisma commands against the Docker development database.
- *
- * @example
- * ```typescript
- * // In dev.config.ts
- * const config = defineDevConfig({
- *   projectPrefix: 'myapp',
- *   services: { postgres: { port: 5432, healthCheck: 'pg_isready' } },
- *   prisma: { cwd: 'packages/prisma' }  // Enable prisma integration
- * })
- *
- * // Usage
- * await dev.prisma.run(['migrate', 'dev'])
- * await dev.prisma.ensureDatabase()
- * const url = dev.prisma.getDatabaseUrl()
- * ```
- *
- * @internal This module is used internally by createDevEnvironment.
+ * `dev.prisma`, present when the config sets `prisma`: Prisma commands
+ * against the checkout's development database.
  */
 
 import { spawn } from "node:child_process";
@@ -111,9 +92,7 @@ export function destructivePrismaAction(
 	return undefined;
 }
 
-/**
- * Create a Prisma runner from config (used internally by createDevEnvironment).
- */
+/** The `dev.prisma` runner `createDevEnvironment` attaches. */
 export function createPrismaRunner<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -158,8 +137,6 @@ export function createPrismaRunner<
 	}
 
 	function getDatabaseUrl(): string {
-		// `urlEnvVar` defaults to a name the config need not declare, so the lookup
-		// is by dynamic name and the closed env record has to be widened for it.
 		return resolveDatabaseUrl(env.buildEnvVars());
 	}
 

@@ -54,7 +54,6 @@ export async function appliedMigrationCount(
 	if (input.service.preset !== "postgres" || !input.url) return;
 
 	try {
-		// Only a local Postgres URL gets the shortcut.
 		const url = new URL(input.url);
 		const isLocalPostgres =
 			isLoopbackHostname(url.hostname) &&
