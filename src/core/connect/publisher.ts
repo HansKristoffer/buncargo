@@ -4,6 +4,7 @@ import { matchesProcessIdentity } from "../process-identity";
 import type { RunEntry } from "../run-registry";
 import { isTcpPortOpen } from "../tcp-probe";
 import { request } from "./client";
+import type { SharingIntent } from "./coordinator-state";
 import { type Frpc, runningProxies, startFrpc } from "./frpc";
 import { createGate } from "./gate";
 import { isForgotten } from "./json";
@@ -15,14 +16,6 @@ import {
 	ready,
 } from "./protocol";
 import { runTargets } from "./targets";
-
-export interface SharingIntent {
-	sessionId: string;
-	tokens: string[];
-	name: string;
-	origin: string;
-	credential: string;
-}
 
 /** One publisher per run isolates identity and teardown across worktrees sharing a home. */
 export function createPublisher(intent: SharingIntent) {
