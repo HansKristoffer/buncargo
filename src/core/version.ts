@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { once } from "hanzio";
+import { readPackageJson } from "./package-manager";
 
 /**
  * Compare two dotted release versions.
@@ -60,15 +60,10 @@ export function findBuncargoPackage(
 ): BuncargoPackage | undefined {
 	let dir = fromDir;
 	while (true) {
-		try {
-			const pkg = JSON.parse(
-				readFileSync(join(dir, "package.json"), "utf8"),
-			) as { name?: unknown; version?: unknown };
-			if (pkg.name === "buncargo" && typeof pkg.version === "string") {
-				return { dir, version: pkg.version };
-			}
-		} catch {
-			// No package.json at this level: keep walking.
+		// No package.json at this level, or another package's: keep walking.
+		const pkg = readPackageJson(dir);
+		if (pkg?.name === "buncargo" && typeof pkg.version === "string") {
+			return { dir, version: pkg.version };
 		}
 
 		const parent = dirname(dir);

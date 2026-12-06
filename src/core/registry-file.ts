@@ -17,6 +17,7 @@ import {
 } from "node:fs/promises";
 import { dirname } from "node:path";
 import { getErrorMessage, isRecord, safeJsonParse } from "hanzio";
+import type { Guard } from "./json-shape";
 
 /**
  * Reading and writing buncargo's persisted state files (`routes.json`,
@@ -46,31 +47,55 @@ function serialize(document: unknown): string {
 /** Narrow parsed JSON to `T`, or return `undefined` to treat the file as absent. */
 export type JsonValidator<T> = (value: unknown) => T | undefined;
 
-function parse<T>(raw: string, validate: JsonValidator<T>): T | undefined {
+/** A {@link JsonValidator}, or a guard whose value is the document as it is. */
+type JsonCheck<T> = Guard<T> | JsonValidator<T>;
+
+function parse<T>(raw: string, check: JsonCheck<T>): T | undefined {
 	try {
-		return validate(JSON.parse(raw));
+		const value: unknown = JSON.parse(raw);
+		const result = check(value);
+		if (typeof result !== "boolean") return result;
+		return result ? (value as T) : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
+/** The file through `check`, or undefined when it is missing or does not pass. */
 export function readJsonDocumentSync<T>(
 	path: string,
-	validate: JsonValidator<T>,
+	check: Guard<T>,
+): T | undefined;
+export function readJsonDocumentSync<T>(
+	path: string,
+	check: JsonValidator<T>,
+): T | undefined;
+export function readJsonDocumentSync<T>(
+	path: string,
+	check: JsonCheck<T>,
 ): T | undefined {
 	try {
-		return parse(readFileSync(path, "utf-8"), validate);
+		return parse(readFileSync(path, "utf-8"), check);
 	} catch {
 		return undefined;
 	}
 }
 
+/** {@link readJsonDocumentSync}, reading asynchronously. */
 export async function readJsonDocument<T>(
 	path: string,
-	validate: JsonValidator<T>,
+	check: Guard<T>,
+): Promise<T | undefined>;
+export async function readJsonDocument<T>(
+	path: string,
+	check: JsonValidator<T>,
+): Promise<T | undefined>;
+export async function readJsonDocument<T>(
+	path: string,
+	check: JsonCheck<T>,
 ): Promise<T | undefined> {
 	try {
-		return parse(await readFile(path, "utf-8"), validate);
+		return parse(await readFile(path, "utf-8"), check);
 	} catch {
 		return undefined;
 	}

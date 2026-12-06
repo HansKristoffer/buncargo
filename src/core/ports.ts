@@ -9,6 +9,7 @@ import type {
 	ResolvedService,
 	ServiceConfig,
 } from "../types";
+import { readPackageJson } from "./package-manager";
 
 /** Every port an app holds: its own, then its `extraPorts` (an emulator suite's). */
 export function appPorts(app: {
@@ -97,18 +98,7 @@ export function findMonorepoRoot(startDir?: string): string {
 	let configDir: string | undefined;
 	let pnpmDir: string | undefined;
 	for (;;) {
-		try {
-			const pkgPath = resolve(dir, "package.json");
-			if (existsSync(pkgPath)) {
-				const content = readFileSync(pkgPath, "utf-8");
-				const pkg = JSON.parse(content);
-				if (pkg.workspaces) {
-					return dir;
-				}
-			}
-		} catch {
-			// Continue searching
-		}
+		if (readPackageJson(dir)?.workspaces) return dir;
 		if (
 			configDir === undefined &&
 			(existsSync(resolve(dir, "dev.config.ts")) ||

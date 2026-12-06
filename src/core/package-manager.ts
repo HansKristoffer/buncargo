@@ -26,9 +26,7 @@ export interface PackageJson {
 
 /** `dir/package.json` as an object, or undefined when missing or unreadable. */
 export function readPackageJson(dir: string): PackageJson | undefined {
-	return readJsonDocumentSync(join(dir, "package.json"), (value) =>
-		isRecord(value) ? value : undefined,
-	);
+	return readJsonDocumentSync(join(dir, "package.json"), isRecord);
 }
 
 export type PackageManagerName = "bun" | "pnpm" | "yarn" | "npm";
@@ -222,21 +220,6 @@ export function parsePackageManagerField(
 	return undefined;
 }
 
-function readPackageManagerFromManifest(
-	dir: string,
-): PackageManagerName | undefined {
-	const pkgPath = join(dir, "package.json");
-	if (!existsSync(pkgPath)) return undefined;
-	try {
-		const parsed = JSON.parse(readFileSync(pkgPath, "utf8"));
-		return isRecord(parsed)
-			? parsePackageManagerField(parsed.packageManager)
-			: undefined;
-	} catch {
-		return undefined;
-	}
-}
-
 /**
  * Detect the package manager for `dir`: lockfile first, then
  * `pnpm-workspace.yaml`, then `package.json` `packageManager`, else Bun.
@@ -249,7 +232,9 @@ export function detectPackageManager(dir: string): PackageManagerSpec {
 		return packageManagerSpec("pnpm");
 	}
 
-	const fromManifest = readPackageManagerFromManifest(dir);
+	const fromManifest = parsePackageManagerField(
+		readPackageJson(dir)?.packageManager,
+	);
 	if (fromManifest) return packageManagerSpec(fromManifest);
 
 	return packageManagerSpec("bun");

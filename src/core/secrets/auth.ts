@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { anySignal, timeoutSignal } from "hanzio";
 import { connectProcessEnv } from "../child-env";
 import { withFileLock } from "../file-lock";
+import { isMissingFile } from "../registry-file";
 import {
 	infisicalExportedToken,
 	infisicalMachineCredentials,
@@ -75,7 +76,7 @@ function identityFile(
 	try {
 		identity = JSON.parse(readFileSync(file, "utf8"));
 	} catch (error) {
-		if ((error as { code?: string }).code === "ENOENT") return undefined;
+		if (isMissingFile(error)) return undefined;
 		// Never echo the file: it holds a client secret.
 		throw new SecretsError(
 			`The Infisical identity file ${file} is not valid JSON.`,

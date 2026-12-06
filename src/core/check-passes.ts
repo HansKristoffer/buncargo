@@ -138,7 +138,7 @@ export function passKey(command: readonly string[], cwd = "."): string {
 export async function readPasses(root: string): Promise<RecordedPasses> {
 	const file = await readJsonDocument(
 		projectStateFilePath(root, PASSES_FILE),
-		(value) => (isPassesFile(value) ? value : undefined),
+		isPassesFile,
 	);
 	return file?.passes ?? {};
 }

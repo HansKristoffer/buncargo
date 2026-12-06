@@ -41,9 +41,7 @@ function getLinkPinsPath(root: string): string {
 
 /** Per-checkout link pins stored in `<root>/.buncargo/links.json`. */
 export function readLinkPins(root: string): Record<string, string> {
-	const doc = readJsonDocumentSync(getLinkPinsPath(root), (value) =>
-		isLinksDocument(value) ? value : undefined,
-	);
+	const doc = readJsonDocumentSync(getLinkPinsPath(root), isLinksDocument);
 	return doc ? { ...doc.pins } : {};
 }
 

@@ -1,11 +1,7 @@
-import {
-	accessSync,
-	constants,
-	existsSync,
-	readFileSync,
-	statSync,
-} from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { isRecord } from "hanzio";
+import { readJsonDocumentSync } from "./registry-file";
 import { stateFilePath } from "./state-paths";
 
 /**
@@ -107,11 +103,11 @@ export function toolBinaryFingerprint(path: string): string {
 
 export function isInstalledTool(path: string, identity?: string): boolean {
 	try {
-		const receipt = JSON.parse(readFileSync(`${path}.installed.json`, "utf8"));
+		const receipt = readJsonDocumentSync(`${path}.installed.json`, isRecord);
 		const actual = toolBinaryFingerprint(path);
 		return (
 			actual !== "invalid" &&
-			receipt.version === 1 &&
+			receipt?.version === 1 &&
 			(!identity || receipt.identity === identity) &&
 			receipt.fingerprint === actual
 		);

@@ -131,15 +131,12 @@ export async function loadRuns(
 }
 
 function olderRegistryOnDisk(): boolean {
-	return (
-		readJsonDocumentSync(getRunsPath(), (value) =>
-			isRecord(value) &&
-			typeof value.version === "number" &&
-			value.version < REGISTRY_VERSION
-				? true
-				: undefined,
-		) ?? false
+	const version = readJsonDocumentSync(getRunsPath(), (value) =>
+		isRecord(value) && typeof value.version === "number"
+			? value.version
+			: undefined,
 	);
+	return version !== undefined && version < REGISTRY_VERSION;
 }
 
 /**

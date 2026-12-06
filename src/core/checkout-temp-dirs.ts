@@ -71,9 +71,7 @@ function readMarker(dir: string): OwnerMarker | undefined {
 	const isMarkerFile = (stats: Stats) =>
 		stats.isFile() && stats.size <= MAX_MARKER_BYTES;
 	if (!isOwnedBy(path, isMarkerFile)) return undefined;
-	return readJsonDocumentSync(path, (value) =>
-		isOwnerMarker(value) ? value : undefined,
-	);
+	return readJsonDocumentSync(path, isOwnerMarker);
 }
 
 /** Whether `path` itself (not what a link names) passes `kind` and is this user's. */

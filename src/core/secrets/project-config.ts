@@ -3,26 +3,21 @@
  * `scope.ts` so `buncargo` config helpers stay free of `node:fs` I/O.
  */
 
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord, mapValues } from "hanzio";
 import type { SecretsScopeInput } from "../../types";
+import { readJsonDocumentSync } from "../registry-file";
 import { isScopeList, primaryScope } from "./scope";
 
 /** Read `workspaceId` from `<root>/.infisical.json`, or `undefined` if absent/invalid. */
 export function readInfisicalProjectId(root: string): string | undefined {
-	const configPath = join(root, ".infisical.json");
-	if (!existsSync(configPath)) return undefined;
-	try {
-		const parsed = JSON.parse(readFileSync(configPath, "utf8"));
-		if (!isRecord(parsed)) return undefined;
-		const workspaceId = parsed.workspaceId;
-		return typeof workspaceId === "string" && workspaceId.trim() !== ""
-			? workspaceId.trim()
-			: undefined;
-	} catch {
-		return undefined;
-	}
+	const workspaceId = readJsonDocumentSync(
+		join(root, ".infisical.json"),
+		isRecord,
+	)?.workspaceId;
+	return typeof workspaceId === "string" && workspaceId.trim() !== ""
+		? workspaceId.trim()
+		: undefined;
 }
 
 export function fillScopeProjectId(
