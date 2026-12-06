@@ -16,12 +16,7 @@ import {
 } from "../../container-runtime";
 import { FileLockTimeoutError } from "../../core/file-lock";
 import { listGitCheckouts } from "../../core/git-checkouts";
-import {
-	type OffsetClaim,
-	readAllOffsetClaims,
-} from "../../core/offset-claims";
 import { confirm, isInteractive } from "../../core/prompt";
-import { StateFileUnreadableError } from "../../core/registry-file";
 import { removalActor } from "../../core/removal-log";
 import { readLiveRuns } from "../../core/run-registry";
 import { plural } from "../../core/style";
@@ -29,6 +24,11 @@ import { describeSwept } from "../../core/watchdog-loop";
 import { loadDevEnv } from "../../loader";
 import { defineCommand } from "../command-spec";
 import * as log from "../log";
+import {
+	confirmVolumeRemoval,
+	listProposedVolumes,
+	readClaimsOrSay,
+} from "../volume-removal";
 
 /** `7d`, `12h`, `30m` in milliseconds, or undefined when it is none of them. */
 export function parseAge(value: string): number | undefined {
@@ -222,41 +222,6 @@ async function prune(parsed: PruneRequest): Promise<number> {
 	log.done(`Removed ${plural(removed, "volume")}`);
 
 	return 0;
-}
-
-/** Every port claim, or undefined (said) when `offsets.json` cannot be read. */
-export function readClaimsOrSay(): Record<string, OffsetClaim> | undefined {
-	try {
-		return readAllOffsetClaims({ strict: true });
-	} catch (error) {
-		if (!(error instanceof StateFileUnreadableError)) throw error;
-		log.error(`${error.message}. Nothing was removed.`);
-		return undefined;
-	}
-}
-
-/** The deleted checkouts' volumes a removal would destroy, said before asking. */
-export function listProposedVolumes(proposed: readonly VolumeReport[]): void {
-	log.line();
-	log.info(
-		`${plural(proposed.length, "volume")} of deleted checkouts, with no containers and no run:`,
-	);
-	for (const { volume, verdict } of proposed) {
-		log.line(`  ${volume.name}  (${volume.project}: ${verdict.reason})`);
-	}
-	log.line();
-	log.warn("Removing these destroys their data, databases included.");
-}
-
-/** Ask once for every listed volume; Enter keeps them. */
-export function confirmVolumeRemoval(
-	proposed: readonly VolumeReport[],
-): Promise<boolean> {
-	return confirm({
-		question: `Remove ${plural(proposed.length, "volume")}? This cannot be undone.`,
-		yes: "remove",
-		no: "keep them",
-	});
 }
 
 /**

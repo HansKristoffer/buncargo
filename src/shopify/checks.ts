@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeFileAtomicSync } from "../core/registry-file";
 import type { SetupCheck } from "../types";
 import {
 	listShopifyAppConfigs,
@@ -182,10 +181,8 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 			},
 			fix: ({ root }) => {
 				const path = read(root).path;
-				writeFileAtomicSync(
-					path,
-					patchWebDirectories(readFileSync(path, "utf8")),
-				);
+				// In place, so a symlinked toml and its mode stay as they are.
+				writeFileSync(path, patchWebDirectories(readFileSync(path, "utf8")));
 			},
 			fixDescription: `set web_directories = ["${SHOPIFY_WEB_DIR}"] in the toml`,
 		},

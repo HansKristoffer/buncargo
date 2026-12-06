@@ -46,7 +46,7 @@ import {
 	confirmVolumeRemoval,
 	listProposedVolumes,
 	readClaimsOrSay,
-} from "./prune";
+} from "../volume-removal";
 
 export const gcCommand = defineCommand({
 	spec: {
