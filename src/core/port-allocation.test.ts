@@ -1050,6 +1050,7 @@ describe("pinOffset", () => {
 		try {
 			expect(
 				pinOffset({
+					projectPrefix: "lullu",
 					root,
 					projectName: "lullu-a",
 					services,
@@ -1071,6 +1072,7 @@ describe("pinOffset", () => {
 		const other = mkdtempSync(join(tmpdir(), "buncargo-pin-other-"));
 		const pin = (worktreeIsolation?: boolean) =>
 			pinOffset({
+				projectPrefix: "lullu",
 				root,
 				projectName: "lullu-a",
 				services,
@@ -1115,6 +1117,7 @@ describe("pinOffset", () => {
 		const other = mkdtempSync(join(tmpdir(), "buncargo-pin-other-"));
 		try {
 			const result = pinOffset({
+				projectPrefix: "lullu",
 				root,
 				projectName: "lullu-a",
 				services,
