@@ -2,6 +2,7 @@ import { getErrorMessage } from "hanzio";
 import { findMonorepoRoot } from "../../core/ports";
 import { askChoice, isInteractive } from "../../core/prompt";
 import { isCI } from "../../core/runtime-flags";
+import { plural } from "../../core/style";
 import { internalsOf } from "../../environment/internals";
 import type { AnyDevEnvironment, CheckContext, SetupCheck } from "../../types";
 import type { CheckResult } from "../checks";
@@ -128,13 +129,13 @@ async function setup(values: {
 	if (errors.length === 0) {
 		const summary =
 			warnings.length > 0
-				? `Ready, with ${warnings.length} warning${warnings.length === 1 ? "" : "s"}.`
+				? `Ready, with ${plural(warnings.length, "warning")}.`
 				: `All ${checks.length} checks pass.`;
 		log.success(summary);
 		return 0;
 	}
 
-	const headline = `${errors.length} check${errors.length === 1 ? "" : "s"} still failing:`;
+	const headline = `${plural(errors.length, "check")} still failing:`;
 	const nextStep =
 		skipped > 0 && !canAsk
 			? ["Run `bunx buncargo setup --yes` to apply the fixes."]

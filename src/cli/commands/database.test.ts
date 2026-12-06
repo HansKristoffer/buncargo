@@ -3,8 +3,11 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadDevEnv } from "../../loader";
-import { databaseTarget, pointEnvAtDatabase } from "./database-url";
-import { databaseOverrides } from "./exec-database";
+import {
+	databaseOverrides,
+	databaseTarget,
+	pointEnvAtDatabase,
+} from "./database";
 
 describe("pointEnvAtDatabase", () => {
 	const target = databaseTarget(

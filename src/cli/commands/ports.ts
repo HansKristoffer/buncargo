@@ -29,13 +29,12 @@ import {
 import { askConfirm, isInteractive } from "../../core/prompt";
 import { findCheckoutRuns, findRunsByRoot } from "../../core/run-registry";
 import { hostsMode } from "../../core/runtime-flags";
+import { plural } from "../../core/style";
 import { loadDevEnv } from "../../loader";
 import { BASE_EXITS, defineCommand, defineGroup } from "../command-spec";
 import { parseIdleDuration } from "../duration";
 import { argumentsError, CliError } from "../errors";
 import * as log from "../log";
-
-export { parseIdleDuration };
 
 /** A whole number of steps, so pinned blocks line up with allocated ones. */
 export function parsePinnedOffset(value: string | undefined): number {
@@ -227,7 +226,7 @@ async function releaseClaims(root: string, yes: boolean): Promise<number> {
 		}
 
 		const accepted = await askConfirm([
-			`  Release ${keys.length} claim${keys.length === 1 ? "" : "s"} of ${root}?`,
+			`  Release ${plural(keys.length, "claim")} of ${root}?`,
 			"",
 			"  y to release  ·  Enter to keep them",
 		]);
@@ -240,9 +239,7 @@ async function releaseClaims(root: string, yes: boolean): Promise<number> {
 	// Only what was listed and checked: a run that started since the check
 	// rewrote its claim, and keeps it.
 	const released = await retireOffsetClaimsIfUnchanged(claims);
-	log.success(
-		`Released ${released.length} claim${released.length === 1 ? "" : "s"} of ${root}.`,
-	);
+	log.success(`Released ${plural(released.length, "claim")} of ${root}.`);
 
 	const kept = keys.length - released.length;
 	if (kept === 0) return 0;
@@ -291,7 +288,7 @@ async function releaseIdleClaims(
 		"Other checkouts can then take these ports. Each claim stays without its block, so its checkout keeps its project name and its database; its next run claims a block again, on new ports if this one was taken. No container or volume is touched.",
 	);
 
-	const count = `${keys.length} claim${keys.length === 1 ? "" : "s"}`;
+	const count = plural(keys.length, "claim");
 	if (!yes) {
 		if (!isInteractive()) {
 			throw new CliError(`Refusing to release ${count} without a terminal.`, [
@@ -314,9 +311,7 @@ async function releaseIdleClaims(
 		stale,
 		new Date(now).toISOString(),
 	);
-	log.success(
-		`Freed the blocks of ${released.length} claim${released.length === 1 ? "" : "s"}.`,
-	);
+	log.success(`Freed the blocks of ${plural(released.length, "claim")}.`);
 
 	const kept = keys.length - released.length;
 	if (kept > 0) {

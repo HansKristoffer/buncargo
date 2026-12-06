@@ -2,15 +2,21 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { buildRunEntry, patchRun, publishRun } from "../../core/run-registry";
+import {
+	buildRunEntry,
+	patchRun,
+	publishRun,
+	type RunAppEntry,
+} from "../../core/run-registry";
 import { useTempHome } from "../../core/test-env.testing";
 import {
+	healthVerdict,
 	newestLiveRun,
 	parseStepSince,
+	pollRuns,
 	seedWaitVerdict,
 	stepVerdict,
 	WAIT_EXIT,
-	waitVerdict,
 	warmVerdict,
 } from "./wait";
 
@@ -77,23 +83,34 @@ it("holds until the app stops", async () => {
 	expect(await child.exited).toBe(0);
 }, 10_000);
 
-// A signal that arrived while a poll read the registry was answered from
-// that poll: "healthy" (exit 0) when the app came up in it.
-it("reports an interrupted wait as interrupted, whatever its last poll read", () => {
+// A signal wins over what the poll read, even an app that came up in it:
+// the wait reports it interrupted (128 + the signal), never healthy.
+it("reports an interrupted wait as interrupted, whatever its last poll read", async () => {
 	const ready = { name: "platform", status: "ready" } as const;
-	expect(
-		waitVerdict({ app: ready, interrupted: "SIGTERM", pastDeadline: false }),
-	).toEqual({ kind: "interrupted", code: 143 });
-	expect(
-		waitVerdict({
-			app: { name: "platform", status: "starting" },
-			interrupted: "SIGINT",
-			pastDeadline: true,
-		}),
-	).toEqual({ kind: "interrupted", code: 130 });
-	expect(
-		waitVerdict({ app: ready, interrupted: undefined, pastDeadline: false }),
-	).toEqual({ kind: "healthy" });
+	const poll = (
+		app: RunAppEntry,
+		interrupted: "SIGINT" | "SIGTERM" | undefined,
+		deadline: number,
+	) =>
+		pollRuns(async () => app, healthVerdict, {
+			deadline,
+			interrupted: () => interrupted,
+			next: async () => {},
+		});
+	expect(await poll(ready, "SIGTERM", Infinity)).toEqual({
+		last: ready,
+		kind: "interrupted",
+		code: 143,
+	});
+	const starting = { name: "platform", status: "starting" } as const;
+	expect(await poll(starting, "SIGINT", 0)).toMatchObject({ code: 130 });
+	expect(await poll(ready, undefined, 0)).toMatchObject({
+		kind: "settled",
+		value: "ready",
+	});
+	expect(await poll(starting, undefined, 0)).toMatchObject({
+		kind: "timed-out",
+	});
 });
 
 it("times out, naming a missing app", async () => {

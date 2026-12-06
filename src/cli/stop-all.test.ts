@@ -4,14 +4,14 @@ import { join } from "node:path";
 import {
 	fakeRuntime,
 	listedAs,
-} from "../../../container-runtime/fake-runtime.testing";
-import type { ContainerDownRequest } from "../../../container-runtime/types";
-import { claimOffset } from "../../../core/offset-claims";
-import { readRemovals } from "../../../core/removal-log";
-import { publishRun } from "../../../core/run-registry";
-import { runEntry } from "../../../core/run-registry.testing";
-import { useTempHome } from "../../../core/test-env.testing";
-import type { BuncargoContainer } from "../../../types";
+} from "../container-runtime/fake-runtime.testing";
+import type { ContainerDownRequest } from "../container-runtime/types";
+import { claimOffset } from "../core/offset-claims";
+import { readRemovals } from "../core/removal-log";
+import { publishRun } from "../core/run-registry";
+import { runEntry } from "../core/run-registry.testing";
+import { useTempHome } from "../core/test-env.testing";
+import type { BuncargoContainer } from "../types";
 import { stopAllBuncargoEnvironments } from "./stop-all";
 
 // The registry and claims decide which stacks are this user's, so they come

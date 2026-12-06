@@ -29,7 +29,9 @@ import {
 } from "../restart-requests";
 import {
 	DEFAULT_WAIT_SECONDS,
-	pollAppReadiness,
+	healthVerdict,
+	milestoneKey,
+	pollRuns,
 	validateTimeoutSeconds,
 	waitDeadline,
 } from "./wait";
@@ -45,7 +47,7 @@ export const RESTART_EXIT = {
 	seedFailed: 6,
 } as const;
 
-export interface RestartTimeouts {
+interface RestartTimeouts {
 	/** How long the run has to take the request (watched via `fs.watch`). */
 	takenMs: number;
 	/** How long it then has to answer, on top of the app's stop grace. */
@@ -58,7 +60,7 @@ export interface RestartTimeouts {
 	fallbackMs: number;
 }
 
-export const RESTART_TIMEOUTS: RestartTimeouts = {
+const RESTART_TIMEOUTS: RestartTimeouts = {
 	takenMs: 5_000,
 	answerMs: 10_000,
 	fallbackMs: REGISTRY_FALLBACK_MS,
@@ -449,11 +451,20 @@ export function seedRerunVerdict(
 	since: string,
 	app: string,
 ): "pending" | "succeeded" | "failed" {
-	if (!seed || seed.startedAt < since || seed.status === "running") {
+	if (!followsRestart(seed, since, app) || seed.status === "running") {
 		return "pending";
 	}
-	if (seed.rerunAfter && !seed.rerunAfter.includes(app)) return "pending";
 	return seed.status === "failed" ? "failed" : "succeeded";
+}
+
+/** Whether `seed` is the one that follows `app`'s restart asked for at `since`. */
+function followsRestart(
+	seed: RunSeedEntry | undefined,
+	since: string,
+	app: string,
+): seed is RunSeedEntry {
+	if (!seed || seed.startedAt < since) return false;
+	return !seed.rerunAfter || seed.rerunAfter.includes(app);
 }
 
 /**
@@ -495,80 +506,48 @@ async function waitForApp(
 ): Promise<WaitResult | undefined> {
 	const runs = watchCheckoutRuns(run.root, { fallbackMs: options.fallbackMs });
 	try {
-		return await waitOnRegistry(run, name, runs, options);
+		const first = await readRun(run, runs);
+		const isTask = first && !first.apps.some((app) => app.name === name);
+		if (isTask) return undefined;
+
+		const steps = new RestartSteps(name, options);
+		const finish = (wait: Omit<WaitResult, "steps">): WaitResult =>
+			steps.all.length > 0 ? { ...wait, steps: steps.all } : wait;
+		const read = () => readRun(run, runs);
+		const until = { deadline: options.deadline, next: runs.next };
+
+		const seen = { before: options.before, comingUp: false };
+		const polledApp = await pollRuns(
+			read,
+			(entry): WaitResult["app"] | undefined => {
+				if (!entry) return "run-ended";
+				const row = rowAfterRequest(
+					entry.apps.find((app) => app.name === name),
+					seen,
+				);
+				if (row) steps.sawRow(row);
+				return healthVerdict(row);
+			},
+			until,
+		);
+		const app = polledApp.kind === "settled" ? polledApp.value : "timed-out";
+		if (app === "ready") steps.add("ready", `${name} is ready`, true);
+		if (app !== "ready" || !options.reseed) return finish({ app });
+
+		const polledSeed = await pollRuns(
+			read,
+			(entry) => {
+				if (!entry) return "run-ended";
+				const seed = seedRerunVerdict(entry.seed, options.requestedAt, name);
+				steps.sawSeed(entry.seed, seed);
+				return seed === "pending" ? undefined : seed;
+			},
+			until,
+		);
+		const seed = polledSeed.kind === "settled" ? polledSeed.value : "timed-out";
+		return finish({ app, seed });
 	} finally {
 		runs.close();
-	}
-}
-
-async function waitOnRegistry(
-	run: RunEntry,
-	name: string,
-	runs: CheckoutRunsWatch,
-	options: {
-		before: number | undefined;
-		reseed: string | undefined;
-		requestedAt: string;
-		deadline: number;
-		onStep: (step: RestartStepJson) => void;
-	},
-): Promise<WaitResult | undefined> {
-	const first = await readRun(run, runs);
-	const isTask = first && !first.apps.some((app) => app.name === name);
-	if (isTask) return undefined;
-
-	const steps = new RestartSteps(name, options);
-	let ended = false;
-	let last: RunAppEntry | undefined;
-	const seen = { before: options.before, comingUp: false };
-	const finish = (wait: Omit<WaitResult, "steps">): WaitResult =>
-		steps.all.length > 0 ? { ...wait, steps: steps.all } : wait;
-
-	const verdict = await pollAppReadiness(
-		async () => {
-			const entry = await readRun(run, runs);
-			if (!entry) {
-				ended = true;
-				return { name, status: "stopped" };
-			}
-			const row = rowAfterRequest(
-				entry.apps.find((app) => app.name === name),
-				seen,
-			);
-			if (row) {
-				last = row;
-				steps.sawRow(row);
-			}
-			return row;
-		},
-		{
-			deadline: options.deadline,
-			interrupted: () => undefined,
-			next: runs.next,
-		},
-	);
-
-	const app: WaitResult["app"] = ended
-		? "run-ended"
-		: typedSwitch(verdict.kind, {
-				healthy: () => "ready" as const,
-				down: () => (last?.status === "stopped" ? "stopped" : "failed"),
-				"timed-out": () => "timed-out" as const,
-				interrupted: () => "timed-out" as const,
-			});
-	if (app === "ready") steps.add("ready", `${name} is ready`, true);
-	if (app !== "ready" || !options.reseed) return finish({ app });
-
-	for (;;) {
-		const entry = await readRun(run, runs);
-		if (!entry) return finish({ app, seed: "run-ended" });
-
-		const seed = seedRerunVerdict(entry.seed, options.requestedAt, name);
-		steps.sawSeed(entry.seed, seed);
-		if (seed !== "pending") return finish({ app, seed });
-		if (Date.now() >= options.deadline)
-			return finish({ app, seed: "timed-out" });
-		await runs.next(options.deadline);
 	}
 }
 
@@ -618,7 +597,7 @@ class RestartSteps {
 			this.add("spawned", `${this.name} started (pid ${row.pid})`);
 		}
 		for (const milestone of row.milestones ?? []) {
-			const key = `${milestone.at}\n${milestone.text}`;
+			const key = milestoneKey(milestone);
 			if (this.milestones.has(key)) continue;
 			this.milestones.add(key);
 			// Timed when the run saw the line, not when this poll saw the row.
@@ -638,11 +617,7 @@ class RestartSteps {
 		verdict: ReturnType<typeof seedRerunVerdict>,
 	): void {
 		const reseed = this.options.reseed ?? "the seed";
-		const ours =
-			seed !== undefined &&
-			seed.startedAt >= this.options.requestedAt &&
-			(!seed.rerunAfter || seed.rerunAfter.includes(this.name));
-		if (!ours) return;
+		if (!followsRestart(seed, this.options.requestedAt, this.name)) return;
 
 		const startedMs = Date.parse(seed.startedAt);
 		if (!this.seedStarted) {

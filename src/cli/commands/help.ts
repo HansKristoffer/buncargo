@@ -61,7 +61,7 @@ async function configSections(): Promise<string> {
 	return text;
 }
 
-export async function showHelp(): Promise<void> {
+async function showHelp(): Promise<void> {
 	const [rows, sections] = await Promise.all([commandRows(), configSections()]);
 	console.log(`
 buncargo - Development environment CLI

@@ -1,10 +1,9 @@
-import { toError } from "hanzio";
+import { toError, typedSwitch } from "hanzio";
 import { findMonorepoRoot } from "../../core/ports";
 import type {
 	RunAppEntry,
 	RunAppMilestone,
 	RunEntry,
-	RunSeedEntry,
 } from "../../core/run-registry";
 import {
 	type CheckoutRunsWatch,
@@ -38,7 +37,7 @@ export const WAIT_EXIT = {
 	runEnded: 5,
 } as const;
 const WAIT_SIGNALS = ["SIGINT", "SIGTERM"] as const;
-export type WaitSignal = (typeof WAIT_SIGNALS)[number];
+type WaitSignal = (typeof WAIT_SIGNALS)[number];
 
 /** How long `--timeout` waits by default, in seconds; 0 waits forever. */
 export const DEFAULT_WAIT_SECONDS = 120;
@@ -55,88 +54,91 @@ export function waitDeadline(seconds: number): number {
 	return seconds === 0 ? Number.POSITIVE_INFINITY : Date.now() + seconds * 1000;
 }
 
-function isUp(app: RunAppEntry | undefined): boolean {
-	return app?.status === "ready" || app?.status === "reused";
-}
-
 function isDown(app: RunAppEntry | undefined): boolean {
 	return app?.status === "failed" || app?.status === "stopped";
 }
 
-export type WaitVerdict =
-	| { kind: "healthy" }
-	| { kind: "down" }
+/**
+ * Whether the app's row settles a health wait: `ready` once it serves (or a
+ * run reuses it), `failed` or `stopped` once it is down.
+ */
+export function healthVerdict(
+	app: RunAppEntry | undefined,
+): "ready" | "failed" | "stopped" | undefined {
+	if (app?.status === "ready" || app?.status === "reused") return "ready";
+	if (app?.status === "failed" || app?.status === "stopped") return app.status;
+	return undefined;
+}
+
+/** How a {@link pollRuns} wait ended, with what its last read returned. */
+type Polled<R, T> = { last: R } & (
+	| { kind: "settled"; value: T }
 	| { kind: "interrupted"; code: number }
 	| { kind: "timed-out" }
-	| { kind: "poll-again" };
+);
 
 /**
- * What one poll of the registry means. A signal wins over what the poll
- * read: one that arrived while it read was answered "healthy" when the app
- * came up in that same poll, and "failed" otherwise.
+ * Call `read` each time `next` wakes (the registry changed, its fallback
+ * ticked, a signal, the deadline) until `settle` answers: the one loop every
+ * `wait` mode and `restart --wait` wait in. A signal wins over what the read
+ * found, so one that arrived while it read is never answered from it; past
+ * the deadline, the read still has its say first.
  */
-export function waitVerdict(input: {
-	app: RunAppEntry | undefined;
-	interrupted: WaitSignal | undefined;
-	pastDeadline: boolean;
-}): WaitVerdict {
-	if (input.interrupted !== undefined) {
-		return { kind: "interrupted", code: SIGNAL_EXIT[input.interrupted] };
-	}
-	if (isUp(input.app)) return { kind: "healthy" };
-	if (isDown(input.app)) return { kind: "down" };
-	if (input.pastDeadline) return { kind: "timed-out" };
-	return { kind: "poll-again" };
-}
-
-/** A wait's end: every {@link WaitVerdict} but polling again. */
-export type WaitOutcome = Exclude<WaitVerdict, { kind: "poll-again" }>;
-
-/** What a poll read, for a {@link pollApp} judge. */
-interface PollState {
-	interrupted: WaitSignal | undefined;
-	pastDeadline: boolean;
-}
-
-/**
- * Read `find` (the app's row in the registry, `undefined` while there is
- * none to read) each time `next` wakes (the registry changed, its fallback
- * ticked, or the deadline came) until `judge` settles: the one loop
- * `wait --app`, `wait --step` and `restart --wait` wait in.
- */
-async function pollApp<T>(
-	find: () => Promise<RunAppEntry | undefined>,
-	judge: (app: RunAppEntry | undefined, state: PollState) => T | undefined,
+export async function pollRuns<R, T>(
+	read: () => Promise<R>,
+	settle: (read: R) => T | undefined,
 	options: {
 		deadline: number;
-		interrupted: () => WaitSignal | undefined;
+		interrupted?: () => WaitSignal | undefined;
 		next: (until: number) => Promise<unknown>;
 	},
-): Promise<T> {
+): Promise<Polled<R, T>> {
 	for (;;) {
-		const app = await find();
-		const settled = judge(app, {
-			interrupted: options.interrupted(),
-			pastDeadline: Date.now() >= options.deadline,
-		});
-		if (settled !== undefined) return settled;
+		const last = await read();
+		const signal = options.interrupted?.();
+		if (signal !== undefined) {
+			return { last, kind: "interrupted", code: SIGNAL_EXIT[signal] };
+		}
+		const value = settle(last);
+		if (value !== undefined) return { last, kind: "settled", value };
+		if (Date.now() >= options.deadline) return { last, kind: "timed-out" };
 		await options.next(options.deadline);
 	}
 }
 
-/** {@link pollApp} until {@link waitVerdict} settles: healthy, down, interrupted or timed out. */
-export function pollAppReadiness(
-	find: () => Promise<RunAppEntry | undefined>,
-	options: Parameters<typeof pollApp>[2],
-): Promise<WaitOutcome> {
-	return pollApp(
-		find,
-		(app, state) => {
-			const verdict = waitVerdict({ app, ...state });
-			return verdict.kind === "poll-again" ? undefined : verdict;
-		},
-		options,
-	);
+/**
+ * Watch this checkout's runs for `use`, woken by each rewrite of `runs.json`
+ * and every couple of seconds for a run that died without writing. SIGINT and
+ * SIGTERM are caught for as long: the first is `interrupted()`, and wakes it.
+ */
+async function watchingRuns<T>(
+	root: string,
+	use: (
+		runs: CheckoutRunsWatch,
+		interrupted: () => WaitSignal | undefined,
+	) => Promise<T>,
+): Promise<T> {
+	const runs = watchCheckoutRuns(root, { fallbackMs: REGISTRY_FALLBACK_MS });
+	let interrupted: WaitSignal | undefined;
+	const listeners = WAIT_SIGNALS.map((signal) => {
+		const listener = () => {
+			interrupted ??= signal;
+			runs.wake();
+		};
+		process.on(signal, listener);
+		return { signal, listener };
+	});
+	try {
+		return await use(runs, () => interrupted);
+	} finally {
+		for (const { signal, listener } of listeners) process.off(signal, listener);
+		runs.close();
+	}
+}
+
+/** A recorded step's identity, so each is reported once. */
+export function milestoneKey(milestone: RunAppMilestone): string {
+	return `${milestone.at}\n${milestone.text}`;
 }
 
 /**
@@ -165,7 +167,7 @@ export function stepVerdict(
 	let decided: "reached" | "failed" | undefined;
 	for (const milestone of app?.milestones ?? []) {
 		const at = Date.parse(milestone.at);
-		const key = `${milestone.at}\n${milestone.text}`;
+		const key = milestoneKey(milestone);
 		if (Number.isNaN(at) || at < input.sinceMs || input.seen.has(key)) {
 			continue;
 		}
@@ -204,10 +206,8 @@ export function warmVerdict(
 	const steps = (app?.milestones ?? []).filter((milestone) =>
 		paths.some((path) => warmStepPath(milestone, path)),
 	);
-	const fresh = steps.filter(
-		(milestone) => !seen.has(`${milestone.at}\n${milestone.text}`),
-	);
-	for (const milestone of fresh) seen.add(`${milestone.at}\n${milestone.text}`);
+	const fresh = steps.filter((milestone) => !seen.has(milestoneKey(milestone)));
+	for (const milestone of fresh) seen.add(milestoneKey(milestone));
 
 	if (!app) return { kind: "pending", fresh, failed: [] };
 	if (isDown(app)) return { kind: "down", fresh, failed: [] };
@@ -227,10 +227,6 @@ function warmStepPath(milestone: RunAppMilestone, path: string): boolean {
 		: milestone.text.startsWith(`warmed ${path} in `);
 }
 
-/** What `wait --seed` makes of one read of the checkout's runs. */
-export type SeedWaitVerdict =
-	"succeeded" | "not-needed" | "failed" | "no-seed" | "run-ended" | "pending";
-
 /** The checkout's newest run that has not ended. */
 export function newestLiveRun<
 	T extends Pick<RunEntry, "startedAt" | "lifecycle">,
@@ -247,7 +243,7 @@ export function newestLiveRun<
  */
 export function seedWaitVerdict(
 	run: Pick<RunEntry, "seed" | "seedPlanned"> | undefined,
-): SeedWaitVerdict {
+): "succeeded" | "not-needed" | "failed" | "no-seed" | "run-ended" | "pending" {
 	if (!run) return "run-ended";
 	if (!run.seed) return run.seedPlanned ? "pending" : "no-seed";
 	return run.seed.status === "running" ? "pending" : run.seed.status;
@@ -270,25 +266,27 @@ async function waitForSeed(
 	json: boolean,
 ): Promise<number> {
 	const root = findMonorepoRoot();
-	const deadline = waitDeadline(timeoutSeconds);
-	const runs = watchCheckoutRuns(root, { fallbackMs: REGISTRY_FALLBACK_MS });
-	let interrupted: WaitSignal | undefined;
-	const listeners = WAIT_SIGNALS.map((signal) => {
-		const listener = () => {
-			interrupted ??= signal;
-			runs.wake();
-		};
-		process.on(signal, listener);
-		return { signal, listener };
-	});
 	// Whether a run was there: "it ended" rather than "there was none".
 	let sawRun = false;
+	const polled = await watchingRuns(root, (runs, interrupted) =>
+		pollRuns(
+			async () => newestLiveRun(await runs.read().catch((): RunEntry[] => [])),
+			(run) => {
+				if (run) sawRun = true;
+				const verdict = seedWaitVerdict(run);
+				return verdict === "pending" ? undefined : verdict;
+			},
+			{ deadline: waitDeadline(timeoutSeconds), interrupted, next: runs.next },
+		),
+	);
 
+	const run = polled.last;
+	const seed = run?.seed;
+	const what = seed ? `The seed (${seed.command})` : "The seed";
 	const finish = (
 		outcome: WaitSeedJson["outcome"],
 		exitCode: number,
 		message: string,
-		seed?: RunSeedEntry,
 	) => {
 		if (json) {
 			const document = {
@@ -306,52 +304,35 @@ async function waitForSeed(
 		return exitCode;
 	};
 
-	try {
-		for (;;) {
-			const run = newestLiveRun(await runs.read().catch((): RunEntry[] => []));
-			const verdict = seedWaitVerdict(run);
-			if (run) sawRun = true;
-			const seed = run?.seed;
-			const what = seed ? `The seed (${seed.command})` : "The seed";
-
-			if (interrupted !== undefined) {
-				return finish(
-					"interrupted",
-					SIGNAL_EXIT[interrupted],
-					"Interrupted while waiting for the seed.",
-					seed,
-				);
-			}
-			if (verdict !== "pending") {
-				const took =
-					seed?.durationMs === undefined
-						? ""
-						: ` ${verdict === "failed" ? "after" : "in"} ${formatSeconds(seed.durationMs)}`;
-				const message = {
-					succeeded: `${what} succeeded${took}.`,
-					"not-needed": `${what} was not needed (seed.check found data).`,
-					failed: `${what} failed${took}.`,
-					"no-seed": `This run (pid ${run?.pid}) runs no seed after its apps; a seed before them had finished when dev --detach returned.`,
-					"run-ended": sawRun
-						? "The run ended before its seed did."
-						: `No buncargo run in ${root}.`,
-				}[verdict];
-				return finish(verdict, SEED_EXITS[verdict], message, seed);
-			}
-			if (Date.now() >= deadline) {
-				return finish(
-					"timed-out",
-					WAIT_EXIT.timeout,
-					`${what} did not end within ${timeoutSeconds}s.`,
-					seed,
-				);
-			}
-			await runs.next(deadline);
-		}
-	} finally {
-		for (const { signal, listener } of listeners) process.off(signal, listener);
-		runs.close();
+	if (polled.kind === "interrupted") {
+		return finish(
+			"interrupted",
+			polled.code,
+			"Interrupted while waiting for the seed.",
+		);
 	}
+	if (polled.kind === "timed-out") {
+		return finish(
+			"timed-out",
+			WAIT_EXIT.timeout,
+			`${what} did not end within ${timeoutSeconds}s.`,
+		);
+	}
+	const verdict = polled.value;
+	const took =
+		seed?.durationMs === undefined
+			? ""
+			: ` ${verdict === "failed" ? "after" : "in"} ${formatSeconds(seed.durationMs)}`;
+	const message = {
+		succeeded: `${what} succeeded${took}.`,
+		"not-needed": `${what} was not needed (seed.check found data).`,
+		failed: `${what} failed${took}.`,
+		"no-seed": `This run (pid ${run?.pid}) runs no seed after its apps; a seed before them had finished when dev --detach returned.`,
+		"run-ended": sawRun
+			? "The run ended before its seed did."
+			: `No buncargo run in ${root}.`,
+	}[verdict];
+	return finish(verdict, SEED_EXITS[verdict], message);
 }
 
 /** `--since`: a duration back from now (`30s`, `5m`) or a timestamp. */
@@ -362,43 +343,139 @@ export function parseStepSince(value: string, now: number): number | undefined {
 	return Number.isNaN(at) ? undefined : at;
 }
 
-async function findApp(
-	runs: CheckoutRunsWatch,
-	name: string,
-	options: { owner?: boolean } = {},
-) {
-	return newestApp(
-		await runs.read().catch((): RunEntry[] => []),
-		name,
-		options,
-	);
-}
-
 /**
  * The newest run's row for app `name`. `owner`: only a row of the run that
  * spawned it, which records its steps; a run reusing it records none.
  */
-function newestApp(
-	runs: RunEntry[],
+async function findApp(
+	runs: CheckoutRunsWatch,
 	name: string,
-	options: { owner?: boolean } = {},
-) {
+	owner: boolean,
+): Promise<RunAppEntry | undefined> {
+	const entries = await runs.read().catch((): RunEntry[] => []);
 	// The newest run owns the app when a takeover left two entries behind.
-	const newestFirst = runs.sort((a, b) =>
+	const newestFirst = entries.sort((a, b) =>
 		b.startedAt.localeCompare(a.startedAt),
 	);
 	for (const run of newestFirst) {
 		const app = run.apps.find(
-			(entry) =>
-				entry.name === name && !(options.owner && entry.status === "reused"),
+			(entry) => entry.name === name && !(owner && entry.status === "reused"),
 		);
-		if (app) return { run, app };
+		if (app) return app;
 	}
 	return undefined;
 }
 
+/** What one way of waiting for an app makes of its row. */
+interface AppWait {
+	/** Read only rows of the run that spawned the app. */
+	owner: boolean;
+	/** What an interrupted wait was waiting for. */
+	waitingFor: string;
+	/** The exit code once the row settles the wait, said; else `undefined`. */
+	settle: (app: RunAppEntry | undefined) => number | undefined;
+	/** What a wait that timed out with the row there says. */
+	timedOut: (app: RunAppEntry) => string;
+}
+
+/** `--app` alone: until the app is healthy. */
+function healthWait(name: string, timeoutSeconds: number): AppWait {
+	return {
+		owner: false,
+		waitingFor: name,
+		settle: (app) => {
+			const verdict = healthVerdict(app);
+			if (verdict === undefined) return undefined;
+			if (verdict === "ready") return WAIT_EXIT.ok;
+			log.error(`${name} is ${verdict}.`);
+			return WAIT_EXIT.failed;
+		},
+		timedOut: () => `${name} did not become healthy within ${timeoutSeconds}s.`,
+	};
+}
+
 /**
- * Block until an app of this checkout's run is healthy.
+ * `--step`: until a step the app records from `sinceMs` on matches, printing
+ * each step as it is seen.
+ */
+function stepWait(
+	name: string,
+	timeoutSeconds: number,
+	step: { pattern: RegExp; sinceMs: number; startedMs: number },
+): AppWait {
+	const seen = new Set<string>();
+	return {
+		owner: false,
+		waitingFor: name,
+		settle: (app) => {
+			const verdict = stepVerdict(app, { ...step, seen });
+			for (const milestone of verdict.fresh) {
+				log.line(`${name}: ${milestone.text}`);
+			}
+			return typedSwitch(verdict.kind, {
+				reached: () => WAIT_EXIT.ok,
+				failed: () => {
+					log.error(`${name} reported a failed step before ${step.pattern}.`);
+					log.hint(`Its output: buncargo logs ${name}`);
+					return WAIT_EXIT.stepFailed;
+				},
+				down: () => {
+					log.error(`${name} is ${app?.status}.`);
+					return WAIT_EXIT.failed;
+				},
+				pending: () => undefined,
+			});
+		},
+		timedOut: () =>
+			`${name} reported no step matching ${step.pattern} within ${timeoutSeconds}s.`,
+	};
+}
+
+/**
+ * `--warmed`: until every path of the app's `warm` list was warmed, those
+ * warmed before the call included, printing each answer as it is seen.
+ */
+function warmedWait(name: string, timeoutSeconds: number): AppWait {
+	const seen = new Set<string>();
+	return {
+		owner: true,
+		waitingFor: `${name} to warm`,
+		settle: (app) => {
+			const verdict = warmVerdict(app, seen);
+			for (const milestone of verdict.fresh) {
+				log.line(`${name}: ${milestone.text}`);
+			}
+			return typedSwitch(verdict.kind, {
+				warmed: () => {
+					log.success(`${name} warmed ${app?.warm?.join(", ")}.`);
+					return WAIT_EXIT.ok;
+				},
+				failed: () => {
+					const steps = verdict.failed.map((step) => step.text).join("; ");
+					log.error(`${name} did not warm: ${steps}.`);
+					log.hint(`Its output: buncargo logs ${name}`);
+					return WAIT_EXIT.stepFailed;
+				},
+				"no-warm": () => {
+					log.error(
+						`${name} has no warm list: nothing to wait for. Set \`warm\` on the app in dev.config.ts.`,
+					);
+					return WAIT_EXIT.noSeed;
+				},
+				down: () => {
+					log.error(`${name} is ${app?.status}.`);
+					return WAIT_EXIT.failed;
+				},
+				pending: () => undefined,
+			});
+		},
+		timedOut: (app) =>
+			`${name} did not finish warming ${app.warm?.join(", ")} within ${timeoutSeconds}s.`,
+	};
+}
+
+/**
+ * Block until an app of this checkout's run settles `mode`.
  *
  * Reads the run registry, which is `dev`'s own record of readiness, rather
  * than probing: it is the same answer BuncargoBar shows, and it covers apps
@@ -406,204 +483,43 @@ function newestApp(
  * must stay alive as long as the app does, which is what Shopify CLI's
  * generated web process needs: it treats its web command exiting as a crash.
  */
-async function waitFor(
+function waitFor(
 	name: string,
 	timeoutSeconds: number,
+	mode: AppWait,
 	hold: boolean,
-	step: { pattern: RegExp; sinceMs: number; startedMs?: number } | undefined,
-	warmed = false,
 ): Promise<number> {
 	const root = findMonorepoRoot();
-	const deadline = waitDeadline(timeoutSeconds);
-
-	// Woken by each rewrite of `runs.json`, and every couple of seconds
-	// for a run that died without writing.
-	const runs = watchCheckoutRuns(root, { fallbackMs: REGISTRY_FALLBACK_MS });
-
-	// The first signal; it also wakes the wait for the next change.
-	let interrupted: WaitSignal | undefined;
-	const listeners = WAIT_SIGNALS.map((signal) => {
-		const listener = () => {
-			interrupted ??= signal;
-			runs.wake();
-		};
-		process.on(signal, listener);
-		return { signal, listener };
-	});
-
-	try {
-		if (step) {
-			return await waitForStep(root, runs, name, step, {
-				deadline,
-				timeoutSeconds,
-				interrupted: () => interrupted,
-			});
+	return watchingRuns(root, async (runs, interrupted) => {
+		const read = () => findApp(runs, name, mode.owner);
+		const polled = await pollRuns(read, mode.settle, {
+			deadline: waitDeadline(timeoutSeconds),
+			interrupted,
+			next: runs.next,
+		});
+		if (polled.kind === "interrupted") {
+			log.error(`Interrupted while waiting for ${mode.waitingFor}.`);
+			return polled.code;
 		}
-		if (warmed) {
-			return await waitForWarmed(root, runs, name, {
-				deadline,
-				timeoutSeconds,
-				interrupted: () => interrupted,
-			});
-		}
-		let found: ReturnType<typeof newestApp>;
-		const verdict = await pollAppReadiness(
-			async () => {
-				found = await findApp(runs, name);
-				return found?.app;
-			},
-			{ deadline, interrupted: () => interrupted, next: runs.next },
-		);
-		if (verdict.kind === "interrupted") {
-			log.error(`Interrupted while waiting for ${name}.`);
-			return verdict.code;
-		}
-		if (verdict.kind === "down") {
-			log.error(`${name} is ${found?.app.status}.`);
-			return WAIT_EXIT.failed;
-		}
-		if (verdict.kind === "timed-out") {
+		if (polled.kind === "timed-out") {
 			log.error(
-				found
-					? `${name} did not become healthy within ${timeoutSeconds}s.`
+				polled.last
+					? mode.timedOut(polled.last)
 					: `No buncargo run in ${root} has an app named ${name}.`,
 			);
 			return WAIT_EXIT.timeout;
 		}
-
-		if (!hold) return WAIT_EXIT.ok;
+		if (polled.value !== WAIT_EXIT.ok || !hold) return polled.value;
 
 		// Held until the app or its whole run goes away, or we are told to
 		// stop: the way the Shopify CLI ends the web process it runs, so 0.
-		while (interrupted === undefined) {
-			const found = await findApp(runs, name);
-			if (!found || isDown(found.app)) break;
-			await runs.next();
-		}
+		await pollRuns(read, (app) => (!app || isDown(app) ? true : undefined), {
+			deadline: Number.POSITIVE_INFINITY,
+			interrupted,
+			next: runs.next,
+		});
 		return WAIT_EXIT.ok;
-	} finally {
-		for (const { signal, listener } of listeners) process.off(signal, listener);
-		runs.close();
-	}
-}
-
-/**
- * `--step`: read the app's row on each registry change until a step it
- * records from `sinceMs` on matches, printing each step as it is seen.
- */
-async function waitForStep(
-	root: string,
-	runs: CheckoutRunsWatch,
-	name: string,
-	step: { pattern: RegExp; sinceMs: number; startedMs?: number },
-	options: {
-		deadline: number;
-		timeoutSeconds: number;
-		interrupted: () => WaitSignal | undefined;
-	},
-): Promise<number> {
-	const seen = new Set<string>();
-	let found: ReturnType<typeof newestApp>;
-	const find = async () => {
-		found = await findApp(runs, name);
-		return found?.app;
-	};
-	return pollApp(
-		find,
-		(app, { interrupted, pastDeadline }) => {
-			if (interrupted !== undefined) {
-				log.error(`Interrupted while waiting for ${name}.`);
-				return SIGNAL_EXIT[interrupted];
-			}
-			const verdict = stepVerdict(app, { ...step, seen });
-			for (const milestone of verdict.fresh) {
-				log.line(`${name}: ${milestone.text}`);
-			}
-			if (verdict.kind === "reached") return WAIT_EXIT.ok;
-			if (verdict.kind === "failed") {
-				log.error(`${name} reported a failed step before ${step.pattern}.`);
-				log.hint(`Its output: buncargo logs ${name}`);
-				return WAIT_EXIT.stepFailed;
-			}
-			if (verdict.kind === "down") {
-				log.error(`${name} is ${app?.status}.`);
-				return WAIT_EXIT.failed;
-			}
-			if (!pastDeadline) return undefined;
-			log.error(
-				found
-					? `${name} reported no step matching ${step.pattern} within ${options.timeoutSeconds}s.`
-					: `No buncargo run in ${root} has an app named ${name}.`,
-			);
-			return WAIT_EXIT.timeout;
-		},
-		{ ...options, next: (until) => runs.next(until) },
-	);
-}
-
-/**
- * `--warmed`: read the app's row on each registry change until every path of
- * its `warm` list was warmed, those warmed before the call included, printing
- * each answer as it is seen.
- */
-async function waitForWarmed(
-	root: string,
-	runs: CheckoutRunsWatch,
-	name: string,
-	options: {
-		deadline: number;
-		timeoutSeconds: number;
-		interrupted: () => WaitSignal | undefined;
-	},
-): Promise<number> {
-	const seen = new Set<string>();
-	let found: ReturnType<typeof newestApp>;
-	const find = async () => {
-		found = await findApp(runs, name, { owner: true });
-		return found?.app;
-	};
-	return pollApp(
-		find,
-		(app, { interrupted, pastDeadline }) => {
-			if (interrupted !== undefined) {
-				log.error(`Interrupted while waiting for ${name} to warm.`);
-				return SIGNAL_EXIT[interrupted];
-			}
-			const verdict = warmVerdict(app, seen);
-			for (const milestone of verdict.fresh) {
-				log.line(`${name}: ${milestone.text}`);
-			}
-			switch (verdict.kind) {
-				case "warmed":
-					log.success(`${name} warmed ${app?.warm?.join(", ")}.`);
-					return WAIT_EXIT.ok;
-				case "failed":
-					log.error(
-						`${name} did not warm: ${verdict.failed.map((step) => step.text).join("; ")}.`,
-					);
-					log.hint(`Its output: buncargo logs ${name}`);
-					return WAIT_EXIT.stepFailed;
-				case "no-warm":
-					log.error(
-						`${name} has no warm list: nothing to wait for. Set \`warm\` on the app in dev.config.ts.`,
-					);
-					return WAIT_EXIT.noSeed;
-				case "down":
-					log.error(`${name} is ${app?.status}.`);
-					return WAIT_EXIT.failed;
-				case "pending":
-					break;
-			}
-			if (!pastDeadline) return undefined;
-			log.error(
-				found
-					? `${name} did not finish warming ${app?.warm?.join(", ")} within ${options.timeoutSeconds}s.`
-					: `No buncargo run in ${root} has an app named ${name}.`,
-			);
-			return WAIT_EXIT.timeout;
-		},
-		{ ...options, next: (until) => runs.next(until) },
-	);
+	});
 }
 
 export const waitCommand = defineCommand({
@@ -729,9 +645,18 @@ export const waitCommand = defineCommand({
 					"wait",
 				);
 			}
-			return waitFor(values.app, timeout, false, undefined, true);
+			return waitFor(
+				values.app,
+				timeout,
+				warmedWait(values.app, timeout),
+				false,
+			);
 		}
-		return waitFor(values.app, timeout, values.hold, stepOption(values));
+		const step = stepOption(values);
+		const mode = step
+			? stepWait(values.app, timeout, step)
+			: healthWait(values.app, timeout);
+		return waitFor(values.app, timeout, mode, values.hold);
 	},
 });
 

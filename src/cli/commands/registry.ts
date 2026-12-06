@@ -44,7 +44,7 @@ const COMMANDS = {
 	version: async () => (await import("./version")).versionCommand,
 } satisfies Record<string, () => Promise<AnyCommand>>;
 
-export type CliCommandName = keyof typeof COMMANDS;
+type CliCommandName = keyof typeof COMMANDS;
 
 export function loadCommand(name: string): Promise<AnyCommand> | undefined {
 	return Object.hasOwn(COMMANDS, name)

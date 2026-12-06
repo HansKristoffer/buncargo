@@ -1,7 +1,6 @@
 import { resolve } from "node:path";
-import { typedSwitch } from "hanzio";
+import { getErrorMessage, typedSwitch } from "hanzio";
 import { containerRuntimeForEnv } from "../../container-runtime";
-import { CommandSignalError } from "../../core/process";
 import { isInteractive } from "../../core/prompt";
 import {
 	type Credentials,
@@ -18,15 +17,19 @@ import {
 	BASE_EXITS,
 	type CommandSpec,
 	defineCommand,
-	formatCommandHelp,
 	type Parsed,
-	parseArgs,
 } from "../command-spec";
 import { argumentsError, CliError } from "../errors";
-import { assertDatabaseName, databaseUrl } from "./database-url";
+import {
+	assertDatabaseName,
+	databaseUrl,
+	SCRATCH_PREFIX,
+	servicePort,
+	withStartedDatabase,
+} from "./database";
 import { planJsonQuery, unwrapJsonErrors } from "./sql-statements";
 
-const SQL_SPEC = {
+export const SQL_SPEC = {
 	name: "sql",
 	summary: "Open the database's own client in this checkout's container",
 	flags: {
@@ -126,7 +129,7 @@ export function scratchCommand(
 		);
 	}
 
-	const database = `scratch_${name}`;
+	const database = `${SCRATCH_PREFIX}${name}`;
 	return [
 		"env",
 		`PGPASSWORD=${credentials.password}`,
@@ -147,15 +150,6 @@ export function scratchCommand(
 	];
 }
 
-/** The host-side URL of a scratch database, for the caller's own tools. */
-export function scratchUrl(
-	credentials: Credentials,
-	port: number,
-	name: string,
-): string {
-	return databaseUrl(credentials, port, `scratch_${name}`);
-}
-
 /** Presets picked when no service is named: the SQL databases. */
 const DEFAULT_PRESETS: readonly DockerPresetName[] = ["postgres", "clickhouse"];
 const PRESET_LABELS: Partial<Record<DockerPresetName, string>> = {
@@ -169,11 +163,11 @@ const PRESET_LABELS: Partial<Record<DockerPresetName, string>> = {
  * the caller's own stdin, unread. `text` is there only when `--json` had to
  * read the script to decide whether to wrap it.
  */
-export type SqlInput =
+type SqlInput =
 	| { kind: "query"; text: string }
 	| { kind: "script"; bytes?: Uint8Array; text?: string };
 
-export interface SqlClientInvocation {
+interface SqlClientInvocation {
 	/** Argv inside the service's container. */
 	command: string[];
 	/** Bytes for the client's stdin; inherited when undefined. */
@@ -214,11 +208,8 @@ export function sqlClientCommand(
 		preset,
 		{
 			postgres: () => {
-				const { user, password, database } = credentials ?? {
-					user: "postgres",
-					password: "postgres",
-					database: "postgres",
-				};
+				const { user, password, database } =
+					credentials ?? postgresCredentials(undefined);
 				const psql = [
 					"env",
 					`PGPASSWORD=${password}`,
@@ -400,7 +391,7 @@ function pickService(
  * already returns once the containers are up and leaves them running, so it
  * needs no `--detach`, which it refuses.
  */
-export function notRunningError(
+function notRunningError(
 	service: string,
 	projectName: string,
 	preset: DockerPresetName,
@@ -512,8 +503,7 @@ async function readScriptFile(
 	try {
 		return await deps.readFile(path);
 	} catch (error) {
-		const reason = error instanceof Error ? error.message : String(error);
-		throw new CliError(`Could not read ${path}: ${reason}`, [
+		throw new CliError(`Could not read ${path}: ${getErrorMessage(error)}`, [
 			"-f reads a file on this machine, relative to the current directory.",
 		]);
 	}
@@ -579,15 +569,10 @@ async function resolveInput(
  * Agents used to grep the generated compose file for credentials and `docker
  * exec` into whatever Postgres they found, another worktree's included.
  */
-export async function runSql(
-	rawArgs: string[],
+export function runSql(
+	parsed: Parsed<typeof SQL_SPEC>,
 	deps: SqlDeps,
 ): Promise<number> {
-	const parsed = parseArgs(SQL_SPEC, rawArgs);
-	if (parsed.help) {
-		deps.print(formatCommandHelp(sqlCommand));
-		return 0;
-	}
 	return sql(sqlRequest(parsed), deps);
 }
 
@@ -610,17 +595,9 @@ async function sql(request: SqlRequest, deps: SqlDeps): Promise<number> {
 		);
 	}
 
-	const portOf = (current: AnyDevEnvironment) =>
-		(current.ports as Record<string, number | undefined>)[target.name];
-
 	if (request.url && createScratch === undefined) {
 		const credentials = postgresCredentials(target.service);
-		const port = portOf(env);
-		if (port === undefined) {
-			throw new CliError(`${target.name} has no port in ${env.projectName}.`, [
-				"Give the service a port in dev.config.ts, as service.postgres() does.",
-			]);
-		}
+		const port = servicePort(env, target.name);
 		deps.print(databaseUrl(credentials, port, db ?? credentials.database));
 		return 0;
 	}
@@ -679,44 +656,14 @@ async function sql(request: SqlRequest, deps: SqlDeps): Promise<number> {
 			: undefined,
 	});
 
-	const port = portOf(env);
+	const port = (env.ports as Record<string, number | undefined>)[target.name];
 	if (code === 0 && createScratch !== undefined && port !== undefined) {
+		const credentials = postgresCredentials(target.service);
 		deps.print(
-			scratchUrl(postgresCredentials(target.service), port, createScratch),
+			databaseUrl(credentials, port, `${SCRATCH_PREFIX}${createScratch}`),
 		);
 	}
 	return code;
-}
-
-/**
- * Start one service outside `dev`, with the claim `dev --up-only` makes: the
- * block is allocated first, the run is claimed before the container exists,
- * and released with no idle hold, so the service stays up for the command
- * that uses it. Ctrl-C cancels the start and still releases the claim, so
- * the sweep never reads a half-started service as a crash.
- */
-async function startOneService(
-	env: AnyDevEnvironment,
-	serviceName: string,
-): Promise<void> {
-	const controller = new AbortController();
-	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-	const cancel = (signal: NodeJS.Signals) =>
-		controller.abort(new CommandSignalError(signal));
-	for (const signal of signals) process.on(signal, cancel);
-	const { signal } = controller;
-
-	console.error(`Starting ${serviceName} for ${env.projectName}…`);
-	try {
-		await env.withServices(
-			[serviceName],
-			// stdout carries the URL alone.
-			{ claim: { idleTimeoutMs: false }, verbose: false, signal },
-			async () => {},
-		);
-	} finally {
-		for (const name of signals) process.off(name, cancel);
-	}
 }
 
 const PRODUCTION_SQL_DEPS: SqlDeps = {
@@ -727,7 +674,14 @@ const PRODUCTION_SQL_DEPS: SqlDeps = {
 			root: env.root,
 			...request,
 		}),
-	startService: startOneService,
+	// No idle hold: the service stays up for the command that uses it.
+	startService: (env, serviceName) =>
+		withStartedDatabase(
+			env,
+			serviceName,
+			{ idleTimeoutMs: false },
+			async () => {},
+		),
 	stdinIsTerminal: () => Boolean(process.stdin.isTTY),
 	readStdin: async () => new Uint8Array(await Bun.stdin.arrayBuffer()),
 	readFile: async (path) => new Uint8Array(await Bun.file(path).arrayBuffer()),
@@ -754,5 +708,5 @@ export const sqlCommand = defineCommand({
 		...BASE_EXITS,
 		1: "bad arguments, or nothing to connect to; otherwise the client's own code",
 	},
-	run: (parsed) => sql(sqlRequest(parsed), PRODUCTION_SQL_DEPS),
+	run: (parsed) => runSql(parsed, PRODUCTION_SQL_DEPS),
 });

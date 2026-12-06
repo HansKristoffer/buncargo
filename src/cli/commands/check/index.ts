@@ -8,6 +8,7 @@ import {
 	treeFingerprint,
 } from "../../../core/check-passes";
 import { buncargoCli } from "../../../core/cli-entry";
+import { git } from "../../../core/git";
 import { findMonorepoRoot } from "../../../core/ports";
 import { isCI, isGitHubActions } from "../../../core/runtime-flags";
 import { loadCheckConfig } from "../../../loader/config-settings";
@@ -44,15 +45,18 @@ import { formatVerdict, stepRerun, stepRunner, verdictFails } from "./runner";
 const BIOME_CONFIGS = ["biome.json", "biome.jsonc"];
 
 function stagedFiles(root: string): string[] {
-	const result = Bun.spawnSync(
-		["git", "diff", "--cached", "--name-only", "--relative", "--diff-filter=d"],
-		{ cwd: root, stdout: "pipe", stderr: "pipe" },
-	);
-	if (result.exitCode !== 0) {
+	const result = git(root, [
+		"diff",
+		"--cached",
+		"--name-only",
+		"--relative",
+		"--diff-filter=d",
+	]);
+	if (!result.ok) {
 		throw new CliError("check --staged: git could not list staged files.");
 	}
 
-	return result.stdout.toString().split("\n").filter(Boolean);
+	return result.stdout.split("\n").filter(Boolean);
 }
 
 /** A comma-separated `--only`/`--skip` value; names are checked against the plan later. */

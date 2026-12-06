@@ -6,19 +6,12 @@ import {
 	isKnownStack,
 	listBuncargoContainers,
 	manualDownCommand,
-} from "../../../container-runtime";
-import { readAllOffsetClaims } from "../../../core/offset-claims";
-import {
-	recordEvents,
-	removalActor,
-	removalOwner,
-} from "../../../core/removal-log";
-import {
-	getRunsPath,
-	type RunEntry,
-	readAllRuns,
-} from "../../../core/run-registry";
-import * as log from "../../log";
+} from "../container-runtime";
+import { readAllOffsetClaims } from "../core/offset-claims";
+import { recordEvents, removalActor, removalOwner } from "../core/removal-log";
+import { getRunsPath, type RunEntry, readAllRuns } from "../core/run-registry";
+import { plural } from "../core/style";
+import * as log from "./log";
 
 /**
  * Remove every buncargo container stack this user's buncargo started.
@@ -66,9 +59,7 @@ export async function stopAllBuncargoEnvironments(
 	const others = groups.filter((group) => !ours.includes(group));
 
 	if (ours.length > 0) {
-		log.info(
-			`Removing ${ours.length} container stack${ours.length === 1 ? "" : "s"}...`,
-		);
+		log.info(`Removing ${plural(ours.length, "container stack")}...`);
 	}
 
 	const by = removalActor();
@@ -102,7 +93,7 @@ export async function stopAllBuncargoEnvironments(
 
 	if (others.length > 0) {
 		log.warn(
-			`Left ${others.length} stack${others.length === 1 ? "" : "s"} this user's buncargo did not start (another user's, or from state that was wiped). Remove one by hand only if it is really orphaned; its volumes stay:`,
+			`Left ${plural(others.length, "stack")} this user's buncargo did not start (another user's, or from state that was wiped). Remove one by hand only if it is really orphaned; its volumes stay:`,
 		);
 		for (const group of others) {
 			log.line(

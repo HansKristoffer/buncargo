@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { platform } from "node:os";
+import { runSync } from "../../../core/process/exec";
 
 /**
  * How full the machine's open-file table is, and who fills it.
@@ -28,11 +28,12 @@ export interface FileHolder {
 export function readFileTableUsage(): FileTableUsage | undefined {
 	try {
 		if (platform() === "darwin") {
-			const result = spawnSync(
+			const result = runSync([
 				"sysctl",
-				["-n", "kern.num_files", "kern.maxfiles"],
-				{ encoding: "utf8" },
-			);
+				"-n",
+				"kern.num_files",
+				"kern.maxfiles",
+			]);
 			const [open, max] = result.stdout.trim().split("\n").map(Number);
 			return open && max ? { open, max } : undefined;
 		}
@@ -83,10 +84,9 @@ export function parseFileHolders(output: string): FileHolder[] {
  * seconds on a crowded machine: only worth it once the table is filling up.
  */
 export function readTopFileHolders(): FileHolder[] {
-	const result = spawnSync("lsof", ["-n", "-P", "-F", "pcf"], {
-		encoding: "utf8",
-		maxBuffer: 512 * 1024 * 1024,
+	const result = runSync(["lsof", "-n", "-P", "-F", "pcf"], {
+		maxBufferBytes: 512 * 1024 * 1024,
 	});
 
-	return parseFileHolders(result.stdout ?? "");
+	return parseFileHolders(result.stdout);
 }
