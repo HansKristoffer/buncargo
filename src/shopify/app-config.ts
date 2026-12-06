@@ -17,7 +17,7 @@ export interface ShopifyWebhookSubscription {
 }
 
 export interface ShopifyAppConfig {
-	/** The config name: `aroxb2b-print` for `shopify.app.aroxb2b-print.toml`, else `shopify.app.toml`. */
+	/** The config name: `staging` for `shopify.app.staging.toml`, else `shopify.app.toml`. */
 	name: string;
 	/** Absolute path of the toml. */
 	path: string;
@@ -39,7 +39,7 @@ export interface ShopifyAppConfig {
 
 /**
  * The file a config name refers to. Accepts `shopify.app.toml`, a bare name
- * (`aroxb2b-print`), or `shopify.app.<name>.toml`, as Shopify CLI's
+ * (`staging`), or `shopify.app.<name>.toml`, as Shopify CLI's
  * `--config` does.
  */
 export function shopifyConfigFile(name = "shopify.app.toml"): string {
@@ -127,7 +127,7 @@ export function parseShopifyAppConfig(
  * Read a Shopify app config by name (`shopify.app.toml` by default).
  *
  * ```ts
- * const { clientId, scopes, appProxy } = readShopifyAppConfig("aroxb2b-print");
+ * const { clientId, scopes, appProxy } = readShopifyAppConfig("staging");
  * ```
  */
 export function readShopifyAppConfig(

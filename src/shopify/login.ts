@@ -31,8 +31,6 @@ export function ensureShopifyLogin(input: {
 
 	const session = readShopifySession(input.sessionFile);
 
-	// Trusted only with an expiry that is known and ahead; any other session
-	// is asked about below.
 	if (session && isShopifySessionCurrent(session)) return;
 
 	const appInfoAnswers =
