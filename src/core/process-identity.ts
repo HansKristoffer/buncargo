@@ -6,20 +6,13 @@ import {
 	createProcessIdentityCache,
 	encodeBirths,
 	isLivePid,
-	type ProcessIdentityReader,
 	parsePsBirths,
 	readProcessIdentities,
-	readProcessIdentitiesCached,
 	wantedPids,
 } from "./process-identity-sync";
 import { recordStartupMetric } from "./startup-metrics";
 
-export {
-	createProcessIdentityCache,
-	type ProcessIdentityReader,
-	readProcessIdentities,
-	readProcessIdentitiesCached,
-};
+export { createProcessIdentityCache, readProcessIdentities };
 
 async function linuxBirthAsync(
 	pid: number,
