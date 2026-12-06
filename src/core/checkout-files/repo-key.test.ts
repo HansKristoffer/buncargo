@@ -1,9 +1,9 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import * as childProcess from "node:child_process";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "../test-env.testing";
 import cases from "./fixtures/repo-keys.json";
 import {
 	localRepoKey,
@@ -11,6 +11,8 @@ import {
 	repoKeyFromRemote,
 	resolveRepoKey,
 } from "./repo-key";
+
+const tempDir = useTempDirs();
 
 describe("repoKeyFromRemote", () => {
 	for (const { remote, key } of cases)
@@ -54,87 +56,62 @@ describe("parseOrigin", () => {
 
 describe("resolveRepoKey", () => {
 	function repo(): string {
-		const dir = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-repo-key-")));
+		const dir = tempDir("buncargo-repo-key-");
 		spawnSync("git", ["init", "-q"], { cwd: dir });
 		return dir;
 	}
 
 	it("uses origin", () => {
 		const dir = repo();
-		try {
-			spawnSync(
-				"git",
-				["remote", "add", "origin", "git@github.com:Acme/App.git"],
-				{ cwd: dir },
-			);
-			expect(resolveRepoKey(dir)).toBe("github.com/acme/app");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		spawnSync(
+			"git",
+			["remote", "add", "origin", "git@github.com:Acme/App.git"],
+			{ cwd: dir },
+		);
+		expect(resolveRepoKey(dir)).toBe("github.com/acme/app");
 	});
 
 	it("falls back to the git common dir without origin", () => {
 		const dir = repo();
-		try {
-			const key = resolveRepoKey(dir);
-			expect(key).toBe(localRepoKey(join(dir, ".git")));
-			expect(key).toMatch(/^local\/[0-9a-f]{16}$/);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const key = resolveRepoKey(dir);
+		expect(key).toBe(localRepoKey(join(dir, ".git")));
+		expect(key).toMatch(/^local\/[0-9a-f]{16}$/);
 	});
 
 	it("reads origin from a worktree's main config without forking git", () => {
 		const dir = repo();
-		const worktree = `${dir}-worktree`;
+		const worktree = join(tempDir("buncargo-repo-key-wt-"), "worktree");
+		const run = (cwd: string, ...args: string[]) =>
+			spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+				cwd,
+			});
+		run(dir, "remote", "add", "origin", "https://github.com/Acme/App.git");
+		run(dir, "commit", "-q", "--allow-empty", "-m", "init");
+		run(dir, "worktree", "add", "-q", worktree);
+		const spawns = spyOn(childProcess, "spawnSync");
 		try {
-			const run = (cwd: string, ...args: string[]) =>
-				spawnSync(
-					"git",
-					["-c", "user.name=t", "-c", "user.email=t@t", ...args],
-					{
-						cwd,
-					},
-				);
-			run(dir, "remote", "add", "origin", "https://github.com/Acme/App.git");
-			run(dir, "commit", "-q", "--allow-empty", "-m", "init");
-			run(dir, "worktree", "add", "-q", worktree);
-			const spawns = spyOn(childProcess, "spawnSync");
-			try {
-				expect(resolveRepoKey(worktree)).toBe("github.com/acme/app");
-				expect(resolveRepoKey(dir)).toBe("github.com/acme/app");
-				expect(spawns).not.toHaveBeenCalled();
-			} finally {
-				spawns.mockRestore();
-			}
+			expect(resolveRepoKey(worktree)).toBe("github.com/acme/app");
+			expect(resolveRepoKey(dir)).toBe("github.com/acme/app");
+			expect(spawns).not.toHaveBeenCalled();
 		} finally {
-			rmSync(dir, { recursive: true, force: true });
-			rmSync(worktree, { recursive: true, force: true });
+			spawns.mockRestore();
 		}
 	});
 
 	it("asks git when the config rewrites URLs", () => {
 		const dir = repo();
-		try {
-			spawnSync("git", ["remote", "add", "origin", "gh:Acme/App.git"], {
-				cwd: dir,
-			});
-			appendFileSync(
-				join(dir, ".git", "config"),
-				'[url "git@github.com:"]\n\tinsteadOf = gh:\n',
-			);
-			expect(resolveRepoKey(dir)).toBe("github.com/acme/app");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		spawnSync("git", ["remote", "add", "origin", "gh:Acme/App.git"], {
+			cwd: dir,
+		});
+		appendFileSync(
+			join(dir, ".git", "config"),
+			'[url "git@github.com:"]\n\tinsteadOf = gh:\n',
+		);
+		expect(resolveRepoKey(dir)).toBe("github.com/acme/app");
 	});
 
 	it("is undefined outside git", () => {
-		const dir = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-no-git-")));
-		try {
-			expect(resolveRepoKey(dir)).toBeUndefined();
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = tempDir("buncargo-no-git-");
+		expect(resolveRepoKey(dir)).toBeUndefined();
 	});
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { RunEntry } from "../../../core/run-registry";
+import { runEntry } from "../../../core/run-registry.testing";
 import { WATCHDOG_OWNER_DEAD_GRACE_MS } from "../../../core/watchdog-constants";
 import { describeFinishedRun } from "./ls";
 
@@ -10,7 +11,7 @@ function finished(
 	lifecycle: RunEntry["lifecycle"],
 	hold: RunEntry["hold"],
 ): RunEntry {
-	return { lifecycle, hold } as RunEntry;
+	return runEntry({ lifecycle, hold });
 }
 
 describe("describeFinishedRun", () => {

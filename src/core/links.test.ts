@@ -1,9 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { ResolvedLinkConfig } from "../types";
+import type { ResolvedLink, ResolvedLinkConfig } from "../types";
+import { applyProfileLinkOverrides } from "./link-config";
 import {
-	applyProfileLinkOverrides,
+	appsToRestartForLinks,
 	linkedPortsOf,
 	linkReadyFingerprint,
 	linkStartupIssues,
@@ -13,38 +14,39 @@ import {
 	updateLinkPins,
 } from "./links";
 import { findStrayLoopbackUrls } from "./loopback-env";
-import { CHECKOUT_HOLD, LIVE, type RunEntry } from "./run-registry";
+import { runApp, siblingRun } from "./run-registry.testing";
 import { useTempHome } from "./test-env.testing";
 
 const home = useTempHome();
 const canonicalize = (path: string) => resolve(path);
 
-function makeRun(overrides: Partial<RunEntry> & { root: string }): RunEntry {
+/** The backend checkout as a link resolves it, with no endpoints. */
+function resolvedLink(extra: Partial<ResolvedLink> = {}): ResolvedLink {
 	return {
-		sessionId: crypto.randomUUID(),
-		projectPrefix: "kanpla-backend",
+		project: "kanpla-backend",
 		projectName: "kanpla-backend-main",
+		root: "/code/backend",
 		worktree: null,
-		pid: process.pid,
-		startedAt: "2026-11-26T10:00:00.000Z",
-		updatedAt: "2026-11-26T10:00:00.000Z",
-		lifecycle: LIVE,
-		hold: CHECKOUT_HOLD,
-		hosts: null,
-		cli: { program: process.execPath },
-		apps: [
-			{
-				name: "core",
-				port: 8180,
-				url: "http://localhost:8180",
-				loopbackUrl: "http://localhost:8180",
-				status: "ready",
-			},
-		],
-		services: [],
-		...overrides,
+		ports: {},
+		urls: {},
+		loopbackUrls: {},
+		publicUrls: {},
+		captured: {},
+		env: {},
+		appStatuses: {},
+		serviceStatuses: {},
+		...extra,
 	};
 }
+
+/** The backend link with its `core` app on 8180 in `status`. */
+const coreLink = (status: string) =>
+	resolvedLink({
+		ports: { core: 8180 },
+		urls: { core: "http://localhost:8180" },
+		loopbackUrls: { core: "http://localhost:8180" },
+		appStatuses: { core: status },
+	});
 
 describe("applyProfileLinkOverrides", () => {
 	const base: Record<string, ResolvedLinkConfig> = {
@@ -74,12 +76,12 @@ describe("applyProfileLinkOverrides", () => {
 
 describe("resolveLinks", () => {
 	it("auto-discovers a single live checkout matching projectPrefix and excludes self", () => {
-		const selfRun = makeRun({
+		const selfRun = siblingRun({
 			root: "/code/kanpla",
 			projectPrefix: "kanpla",
 			projectName: "kanpla-main",
 		});
-		const backendRun = makeRun({
+		const backendRun = siblingRun({
 			root: "/code/backend",
 			branch: "main",
 			exports: { BACKEND_MODE: "local" },
@@ -113,26 +115,18 @@ describe("resolveLinks", () => {
 	});
 
 	it("merges multiple live sessions of the same checkout root, newest winning", () => {
-		const older = makeRun({
+		const older = siblingRun({
 			root: "/code/kanpla",
 			projectPrefix: "kanpla",
 			projectName: "kanpla-main",
 			startedAt: "2026-11-26T09:00:00.000Z",
-			apps: [
-				{
-					name: "firebase",
-					port: 4002,
-					url: "http://localhost:4002",
-					loopbackUrl: "http://localhost:4002",
-					status: "ready",
-				},
-			],
+			apps: [runApp("firebase", 4002)],
 			exports: {
 				FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080",
 				GCLOUD_PROJECT: "demo-kanpla",
 			},
 		});
-		const newer = makeRun({
+		const newer = siblingRun({
 			root: "/code/kanpla",
 			projectPrefix: "kanpla",
 			projectName: "kanpla-main",
@@ -172,12 +166,12 @@ describe("resolveLinks", () => {
 	});
 
 	it("reports ambiguous when multiple checkouts of the project run and none is pinned", () => {
-		const main = makeRun({
+		const main = siblingRun({
 			root: "/code/backend",
 			branch: "main",
 			worktree: null,
 		});
-		const worktree = makeRun({
+		const worktree = siblingRun({
 			root: "/worktrees/backend/feat-drs",
 			projectName: "kanpla-backend-feat-drs",
 			branch: "feat/drs",
@@ -205,21 +199,13 @@ describe("resolveLinks", () => {
 	});
 
 	it("honors an explicit pin across multiple running worktrees and never falls back when stopped", () => {
-		const main = makeRun({ root: "/code/backend", branch: "main" });
-		const worktree = makeRun({
+		const main = siblingRun({ root: "/code/backend", branch: "main" });
+		const worktree = siblingRun({
 			root: "/worktrees/backend/feat-drs",
 			projectName: "kanpla-backend-feat-drs",
 			branch: "feat/drs",
 			worktree: "feat-drs",
-			apps: [
-				{
-					name: "core",
-					port: 8280,
-					url: "http://localhost:8280",
-					loopbackUrl: "http://localhost:8280",
-					status: "ready",
-				},
-			],
+			apps: [runApp("core", 8280)],
 		});
 
 		const pinnedRunning = resolveLinks({
@@ -251,17 +237,9 @@ describe("resolveLinks", () => {
 	});
 
 	it("detects missing or unhealthy declared apps and services", () => {
-		const run = makeRun({
+		const run = siblingRun({
 			root: "/code/backend",
-			apps: [
-				{
-					name: "core",
-					port: 8180,
-					url: "http://localhost:8180",
-					loopbackUrl: "http://localhost:8180",
-					status: "failed",
-				},
-			],
+			apps: [runApp("core", 8180, { status: "failed" })],
 			services: [
 				{
 					name: "postgres",
@@ -310,19 +288,11 @@ describe("resolveLinks", () => {
 	});
 
 	it("treats starting apps and services as not yet ready with a wait hint", () => {
-		const startingRun = makeRun({
+		const startingRun = siblingRun({
 			root: "/code/kanpla",
 			projectPrefix: "kanpla",
 			projectName: "kanpla-main",
-			apps: [
-				{
-					name: "firebase",
-					port: 4002,
-					url: "http://localhost:4002",
-					loopbackUrl: "http://localhost:4002",
-					status: "starting",
-				},
-			],
+			apps: [runApp("firebase", 4002, { status: "starting" })],
 			services: [
 				{
 					name: "postgres",
@@ -359,25 +329,17 @@ describe("resolveLinks", () => {
 	});
 
 	it("ignores suffixed throwaway runs (buncargo ci / withSuffix)", () => {
-		const realRun = makeRun({
+		const realRun = siblingRun({
 			root: "/code/backend",
 			startedAt: "2026-11-26T09:00:00.000Z",
 			exports: { MODE: "dev" },
 		});
-		const ciRun = makeRun({
+		const ciRun = siblingRun({
 			root: "/code/backend",
 			projectName: "kanpla-backend-ci-abc",
 			suffix: "ci-abc",
 			startedAt: "2026-11-26T09:10:00.000Z",
-			apps: [
-				{
-					name: "core",
-					port: 49123,
-					url: "http://localhost:49123",
-					loopbackUrl: "http://localhost:49123",
-					status: "ready",
-				},
-			],
+			apps: [runApp("core", 49123)],
 			exports: { MODE: "ci" },
 		});
 
@@ -396,7 +358,7 @@ describe("resolveLinks", () => {
 	});
 
 	it("rejects pins pointing to a different project or self and handles unknown presence safely", () => {
-		const otherRun = makeRun({
+		const otherRun = siblingRun({
 			root: "/code/other",
 			projectPrefix: "other-project",
 			projectName: "other-project-main",
@@ -420,7 +382,7 @@ describe("resolveLinks", () => {
 		);
 
 		// Self pin is ignored even if edited manually in links.json.
-		const selfRun = makeRun({
+		const selfRun = siblingRun({
 			root: "/code/kanpla",
 			projectPrefix: "kanpla-backend",
 			projectName: "kanpla-backend-self",
@@ -449,7 +411,7 @@ describe("resolveLinks", () => {
 	});
 
 	it("respects profile-disabled links even while a matching repo is running", () => {
-		const run = makeRun({ root: "/code/backend" });
+		const run = siblingRun({ root: "/code/backend" });
 		const result = resolveLinks({
 			root: "/code/kanpla",
 			links: {
@@ -470,14 +432,60 @@ describe("resolveLinks", () => {
 	});
 });
 
+describe("linkReadyFingerprint and appsToRestartForLinks", () => {
+	const spec: ResolvedLinkConfig = {
+		project: "kanpla-backend",
+		apps: ["core"],
+	};
+
+	it("returns undefined while expected or any apps are starting", () => {
+		expect(linkReadyFingerprint(undefined, spec)).toBe("down");
+		expect(linkReadyFingerprint(undefined, { ...spec, disabled: true })).toBe(
+			"disabled",
+		);
+		expect(linkReadyFingerprint(resolvedLink(), spec)).toBeUndefined();
+		expect(linkReadyFingerprint(coreLink("starting"), spec)).toBeUndefined();
+		expect(linkReadyFingerprint(coreLink("ready"), spec)).toContain(
+			"http://localhost:8180",
+		);
+
+		// A run whose services are still starting is in transition (undefined), not settled.
+		expect(
+			linkReadyFingerprint(
+				resolvedLink({ serviceStatuses: { postgres: "starting" } }),
+				{ project: "kanpla-backend", services: ["postgres"] },
+			),
+		).toBeUndefined();
+	});
+
+	it("selects apps by restartOn and link-wide onChange: restart", () => {
+		const apps = {
+			api: { restartOn: ["links.backend"] },
+			frontend: { restartOn: ["links.backend", "links.auth"] },
+			worker: { restartOn: undefined },
+		};
+		const links: Record<string, ResolvedLinkConfig> = {
+			backend: { project: "kanpla-backend", onChange: "ignore" },
+			auth: { project: "kanpla-auth", onChange: "restart" },
+		};
+
+		expect(appsToRestartForLinks(apps, links, ["backend"])).toEqual([
+			{ app: "api", links: ["backend"] },
+			{ app: "frontend", links: ["backend"] },
+		]);
+
+		expect(appsToRestartForLinks(apps, links, ["auth"])).toEqual([
+			{ app: "api", links: ["auth"] },
+			{ app: "frontend", links: ["auth"] },
+			{ app: "worker", links: ["auth"] },
+		]);
+	});
+});
+
 describe("linkedPortsOf and stray loopback exemption", () => {
 	it("collects linked app/service ports and exported emulator ports so strayLoopbackUrls ignores them", () => {
 		const ports = linkedPortsOf({
-			backend: {
-				project: "kanpla-backend",
-				projectName: "kanpla-backend-main",
-				root: "/code/backend",
-				worktree: null,
+			backend: resolvedLink({
 				ports: { core: 8180, emails: 3100 },
 				urls: {
 					core: "http://localhost:8180",
@@ -487,15 +495,12 @@ describe("linkedPortsOf and stray loopback exemption", () => {
 					core: "http://localhost:8180",
 					emails: "http://localhost:3100",
 				},
-				publicUrls: {},
-				captured: {},
 				env: {
 					FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080",
 					STORAGE_EMULATOR_HOST: "http://127.0.0.1:8100",
 				},
 				appStatuses: { core: "ready", emails: "ready" },
-				serviceStatuses: {},
-			},
+			}),
 		});
 
 		expect([...ports].sort((a, b) => a - b)).toEqual([3100, 8080, 8100, 8180]);
@@ -534,7 +539,7 @@ describe("pickExportedEnv and pin persistence", () => {
 	});
 
 	it("persists and clears per-checkout pins in .buncargo/links.json", async () => {
-		const root = realpathSync(mkdtempSync(join(home(), "links-pins-")));
+		const root = mkdtempSync(join(home(), "links-pins-"));
 		expect(readLinkPins(root)).toEqual({});
 
 		await updateLinkPins(root, { set: { backend: "/code/backend" } });

@@ -5,9 +5,9 @@ import {
 	type RuntimeAvailability,
 } from "../container-runtime/types";
 import { abortableSleep, remainingTime } from "../core/deadline";
-import { execAsync } from "../core/process/exec";
+import { execAsync, runSync } from "../core/process/exec";
 import { isProcessAlive } from "../core/process/lifecycle";
-import { askConfirm, isInteractive } from "../core/prompt";
+import { confirm, isInteractive } from "../core/prompt";
 import { isCI } from "../core/runtime-flags";
 import { formatDone, formatStep, formatWait } from "../core/style";
 import { lookupOnPath } from "../core/tool-binary";
@@ -84,7 +84,7 @@ export function installedDockerRuntime(
  *
  * The context names the daemon the CLI uses, so it wins over which apps are
  * installed: a Mac with OrbStack installed but `desktop-linux` selected runs
- * Docker Desktop, and guessing OrbStack opened the wrong app and skipped
+ * Docker Desktop, and guessing OrbStack would open the wrong app and skip
  * Desktop's hang detection. Installed apps only guess for a context that
  * names nothing (`default`, or one that could not be read). On Linux that
  * context is Docker's own engine whatever else is on PATH: a CI image with
@@ -207,6 +207,15 @@ function dockerBinaryMissingError(
 	);
 }
 
+/**
+ * Ensure Docker is running before attempting compose operations, or throw
+ * naming the runtime behind `docker` and what to do about it.
+ */
+export function assertDockerRunning(binary?: string): void {
+	const daemon = dockerDaemonState(binary);
+	if (daemon.state !== "up") throw dockerUnavailableError(daemon, binary);
+}
+
 /** Why Docker cannot be used and what to do, for a caller that does not wait for it. */
 export function dockerUnavailableError(
 	daemon: Exclude<DockerDaemonState, { state: "up" }>,
@@ -289,20 +298,10 @@ export function parseDockerDesktopPids(
 	return pids;
 }
 
-/**
- * `ps` with these arguments, or undefined when it fails or cannot be spawned
- * (spawning throws when it is not on `PATH`): only failure paths ask.
- */
+/** `ps` with these arguments, or undefined when it fails: only failure paths ask. */
 function readPs(args: string[]): string | undefined {
-	try {
-		const result = Bun.spawnSync(["ps", ...args], {
-			stdout: "pipe",
-			stderr: "ignore",
-		});
-		return result.success ? result.stdout.toString() : undefined;
-	} catch {
-		return undefined;
-	}
+	const result = runSync(["ps", ...args]);
+	return result.exitCode === 0 ? result.stdout : undefined;
 }
 
 /** Docker Desktop processes of this user still running; only asked once the daemon failed. */
@@ -351,7 +350,7 @@ function youngestUptimeMs(pids: readonly number[]): number | undefined {
 	return ages.length > 0 ? Math.min(...ages) : undefined;
 }
 
-/** A cold Docker Desktop start took about 65 s on a loaded machine; this is well past it. */
+/** A cold Docker Desktop start takes about 65 s on a loaded machine; this is well past it. */
 export const DESKTOP_COLD_START_MS = 150_000;
 
 /**
@@ -566,11 +565,11 @@ export async function ensureDockerRunning(
 	// Asked in a terminal; `doctor --fix` without one is the request itself.
 	const confirmed =
 		!isInteractive() ||
-		(await askConfirm([
-			`  ${warning}`,
-			"",
-			"  y to force-restart Docker Desktop  ·  Enter to leave it",
-		]));
+		(await confirm({
+			question: warning,
+			yes: "force-restart Docker Desktop",
+			no: "leave it",
+		}));
 	if (!confirmed) throw unresponsiveDockerError(stillRunning);
 
 	if (verbose) console.log(formatStep(`🐳 ${warning} Restarting it...`));

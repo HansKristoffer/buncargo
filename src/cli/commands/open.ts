@@ -15,7 +15,7 @@ import { loadLiveEnv } from "./load-env";
  * `open` takes only what a browser can open.
  */
 
-export interface OpenSource {
+interface OpenSource {
 	apps: Readonly<Record<string, unknown>>;
 	services: Readonly<Record<string, unknown>>;
 	urls: Readonly<Record<string, string | undefined>>;

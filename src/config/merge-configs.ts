@@ -16,20 +16,35 @@ type SharedEnvBuilder = EnvVarsBuilder<
 >;
 
 /**
- * Compose two shared env builders into one: both run, and the override's keys
- * win. Replacing instead of composing would silently drop the base config's
- * whole shared env surface.
+ * Compose a shared env builder with an override: both run, and the
+ * override's keys win. An object override is a builder that returns it.
+ * Replacing instead of composing would silently drop the base config's whole
+ * shared env surface.
  */
-function mergeEnvBuilders(
-	base: SharedEnvBuilder | undefined,
-	override: SharedEnvBuilder | undefined,
+export function composeEnv(
+	base: ((...args: never[]) => EnvValues) | undefined,
+	override: EnvValues | ((...args: never[]) => EnvValues) | undefined,
 ): SharedEnvBuilder | undefined {
-	if (!base) return override;
-	if (!override) return base;
+	const baseFn = base as SharedEnvBuilder | undefined;
+	if (override === undefined) return baseFn;
+	const overrideFn: SharedEnvBuilder =
+		typeof override === "function"
+			? (override as SharedEnvBuilder)
+			: () => override;
+	if (!baseFn) return overrideFn;
 	return (ports, urls, ctx) => ({
-		...base(ports, urls, ctx),
-		...override(ports, urls, ctx),
+		...baseFn(ports, urls, ctx),
+		...overrideFn(ports, urls, ctx),
 	});
+}
+
+/** Both lists without repeats, staying `undefined` when neither side sets one. */
+function mergeList(
+	base: readonly string[] | undefined,
+	override: readonly string[] | undefined,
+): string[] | undefined {
+	if (!base && !override) return undefined;
+	return [...new Set([...(base ?? []), ...(override ?? [])])];
 }
 
 /** Merge two optional groups, staying `undefined` when neither side sets one. */
@@ -89,19 +104,8 @@ export function mergeConfigs(
 		services: { ...base.services, ...overrides.services },
 		apps: mergeGroup(base.apps, overrides.apps),
 		links: mergeGroup(base.links, overrides.links),
-		exportEnv:
-			base.exportEnv || overrides.exportEnv
-				? [
-						...new Set([
-							...(base.exportEnv ?? []),
-							...(overrides.exportEnv ?? []),
-						]),
-					]
-				: undefined,
-		env: mergeEnvBuilders(
-			base.env as SharedEnvBuilder | undefined,
-			overrides.env as SharedEnvBuilder | undefined,
-		),
+		exportEnv: mergeList(base.exportEnv, overrides.exportEnv),
+		env: composeEnv(base.env, overrides.env),
 		hooks: mergeGroup(base.hooks, overrides.hooks),
 		migrations: overrides.migrations ?? base.migrations,
 		seed: overrides.seed ?? base.seed,
@@ -109,15 +113,7 @@ export function mergeConfigs(
 		docker: mergeGroup(base.docker, overrides.docker),
 		secrets: mergeSecretsConfig(base.secrets, overrides.secrets),
 		tasks: mergeGroup(base.tasks, overrides.tasks),
-		unsetEnv:
-			base.unsetEnv || overrides.unsetEnv
-				? [
-						...new Set([
-							...(base.unsetEnv ?? []),
-							...(overrides.unsetEnv ?? []),
-						]),
-					]
-				: undefined,
+		unsetEnv: mergeList(base.unsetEnv, overrides.unsetEnv),
 		node: overrides.node ?? base.node,
 		profiles: mergeGroup(base.profiles, overrides.profiles),
 	};

@@ -1,9 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { trimTrailingSlash } from "hanzio";
+import { git } from "../git";
+import { findGitDir } from "../git-branch";
 
 /**
  * Which file store a checkout uses: one per repository, the same on every
@@ -40,11 +41,6 @@ export function localRepoKey(realGitCommonDir: string): string {
 	return `local/${digest.slice(0, 16)}`;
 }
 
-function git(root: string, args: string[]): string | undefined {
-	const result = spawnSync("git", args, { cwd: root, encoding: "utf-8" });
-	return result.status === 0 ? result.stdout.trim() : undefined;
-}
-
 /** What the git config files say about origin, when they say it plainly. */
 type OriginInConfig = { url: string } | "none";
 
@@ -57,34 +53,16 @@ function readText(path: string): string | undefined {
 }
 
 /**
- * The repository's git directory and common directory, found the way git
- * finds them from `root`: the nearest `.git` above it, a worktree's `.git`
- * file pointing at its own git directory, whose `commondir` names the main
- * one.
+ * The repository's git directory and common directory: a worktree's own git
+ * directory names the main one in `commondir`.
  */
 function findGitDirs(
 	root: string,
 ): { gitDir: string; commonDir: string } | undefined {
-	for (let dir = resolve(root); ; dir = dirname(dir)) {
-		const dotGit = join(dir, ".git");
-		if (existsSync(dotGit)) {
-			const gitDir = statSync(dotGit).isFile()
-				? gitDirFromFile(dotGit)
-				: dotGit;
-			if (gitDir === undefined) return undefined;
-			const common = readText(join(gitDir, "commondir"))?.trim();
-			return {
-				gitDir,
-				commonDir: common ? resolve(gitDir, common) : gitDir,
-			};
-		}
-		if (dirname(dir) === dir) return undefined;
-	}
-}
-
-function gitDirFromFile(dotGit: string): string | undefined {
-	const match = /^gitdir:\s*(.+?)\s*$/m.exec(readText(dotGit) ?? "");
-	return match?.[1] ? resolve(dirname(dotGit), match[1]) : undefined;
+	const gitDir = findGitDir(root);
+	if (gitDir === undefined) return undefined;
+	const common = readText(join(gitDir, "commondir"))?.trim();
+	return { gitDir, commonDir: common ? resolve(gitDir, common) : gitDir };
 }
 
 /**
@@ -170,9 +148,11 @@ export function resolveRepoKey(root: string): string | undefined {
 /** {@link resolveRepoKey} by asking git: one fork when origin makes a key. */
 function resolveRepoKeyWithGit(root: string): string | undefined {
 	const remote = git(root, ["remote", "get-url", "origin"]);
-	const fromRemote = remote ? repoKeyFromRemote(remote) : undefined;
+	const fromRemote = remote.ok
+		? repoKeyFromRemote(remote.stdout.trim())
+		: undefined;
 	if (fromRemote) return fromRemote;
 	const commonDir = git(root, ["rev-parse", "--git-common-dir"]);
-	if (!commonDir) return undefined;
-	return localRepoKey(realpathSync(resolve(root, commonDir)));
+	if (!commonDir.ok || !commonDir.stdout.trim()) return undefined;
+	return localRepoKey(realpathSync(resolve(root, commonDir.stdout.trim())));
 }

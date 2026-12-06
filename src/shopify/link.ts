@@ -1,12 +1,8 @@
-import {
-	existsSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { git } from "../core/git";
+import { writeFileAtomicSync } from "../core/registry-file";
 import { shopifyConfigFile } from "./app-config";
 import { shopifyCli } from "./cli";
 
@@ -172,9 +168,7 @@ export function linkShopifyApp(
 		});
 
 		// Atomically: a half-written toml is worse than the old one.
-		const temporary = `${path}.${process.pid}.tmp`;
-		writeFileSync(temporary, after);
-		renameSync(temporary, path);
+		writeFileAtomicSync(path, after);
 
 		return { path, before, after };
 	} finally {
@@ -192,14 +186,17 @@ export function describeChange(
 	const old = join(tmpdir(), `buncargo-link-${process.pid}.toml`);
 	writeFileSync(old, before);
 	try {
-		const result = Bun.spawnSync(
-			["git", "diff", "--no-index", "--color=always", old, path],
-			{ stdout: "pipe", stderr: "ignore" },
-		);
-		const diff = result.stdout.toString().trim();
-		return diff || `${path} is unchanged`;
-	} catch {
-		return `Wrote ${path}`;
+		// Exits 1 when the files differ, with the diff on stdout.
+		const result = git(dirname(path), [
+			"diff",
+			"--no-index",
+			"--color=always",
+			old,
+			path,
+		]);
+		const diff = result.stdout.trim();
+		if (diff) return diff;
+		return result.ok ? `${path} is unchanged` : `Wrote ${path}`;
 	} finally {
 		rmSync(old, { force: true });
 	}

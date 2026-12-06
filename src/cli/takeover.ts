@@ -1,20 +1,87 @@
+import { typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime/types";
 import {
 	createPortOwnerSnapshotAsync,
 	killPortOwnerFoundBy,
 } from "../core/process";
 import { stopWorker } from "../core/process/worker-ownership";
-import { askConfirm } from "../core/prompt";
+import { confirm } from "../core/prompt";
 import { joinColoredNames } from "../core/style";
 import type { ResolvedApp } from "../types";
 import * as log from "./log";
 
-// Taking over apps another `buncargo dev` is already serving.
-//
-// Without this a second run in a new terminal reports "already running,
-// nothing to start" and exits, leaving the developer to find the other window
-// and Ctrl-C it. Reuse stays the default: taking over stops somebody's running
-// servers, so it happens only on an explicit `y` or `--takeover`.
+// Taking over apps another `buncargo dev` is already serving, so a second run
+// in a new terminal need not send the developer hunting for the first one.
+// Reuse stays the default: taking over stops somebody's running servers, so it
+// happens only on an explicit `y` or `--takeover`.
+
+/**
+ * What a `dev` run decided about apps another run serves: nothing, every one
+ * (`--takeover`), or the apps a prompt or the unhealthy-app rule accepted.
+ *
+ * One value read at every point that acts on it: the explicit takeover, the
+ * unhealthy-app takeover, the "already running" prompt and the exclusive
+ * leases. Reading `--takeover` alone at each would ask again at the lease
+ * about an app a `y` already took over, or refuse there with no terminal after
+ * the other run's server was stopped.
+ */
+export type TakeoverDecision =
+	| { kind: "none" }
+	| { kind: "all" }
+	| { kind: "apps"; names: ReadonlySet<string> };
+
+export function initialTakeover(flag: boolean): TakeoverDecision {
+	return flag ? { kind: "all" } : { kind: "none" };
+}
+
+/** Whether `app` is to be moved here from the run that has it. */
+export function takesOver(decision: TakeoverDecision, app: string): boolean {
+	return typedSwitch(decision, "kind", {
+		none: () => false,
+		all: () => true,
+		apps: ({ names }) => names.has(app),
+	});
+}
+
+/** `decision` with `names` accepted too. */
+export function acceptTakeover(
+	decision: TakeoverDecision,
+	names: readonly string[],
+): TakeoverDecision {
+	return typedSwitch(decision, "kind", {
+		none: (): TakeoverDecision => ({ kind: "apps", names: new Set(names) }),
+		all: (): TakeoverDecision => decision,
+		apps: ({ names: accepted }): TakeoverDecision => ({
+			kind: "apps",
+			names: new Set([...accepted, ...names]),
+		}),
+	});
+}
+
+/**
+ * Whether to ask about taking over the selected apps when every one already
+ * runs elsewhere. Not when `--takeover` already did, when the run has
+ * something of its own to keep open (tunnels to open, frp sharing), or when
+ * it inherited public URLs from the run it would stop: those tunnels end with
+ * that run, and this one would advertise their dead URLs.
+ */
+export function shouldOfferTakeover(input: {
+	decision: TakeoverDecision;
+	nothingToSpawn: boolean;
+	candidates: number;
+	pendingTunnels: boolean;
+	inheritsPublicUrls: boolean;
+	sharing: boolean;
+}): boolean {
+	const ownWork = input.pendingTunnels || input.sharing;
+	return (
+		input.decision.kind !== "all" &&
+		input.nothingToSpawn &&
+		input.candidates > 0 &&
+		!ownWork &&
+		!input.inheritsPublicUrls
+	);
+}
 
 export interface TakeoverCandidates {
 	apps: Record<string, ResolvedApp>;
@@ -46,11 +113,11 @@ export function takeoverCandidates(
  */
 export async function promptTakeover(names: string[]): Promise<boolean> {
 	const verb = names.length === 1 ? "is" : "are";
-	return askConfirm([
-		`  ${joinColoredNames(names)} ${verb} already running from another terminal.`,
-		"",
-		"  y to stop it and run here  ·  Enter to leave it running",
-	]);
+	return confirm({
+		question: `${joinColoredNames(names)} ${verb} already running from another terminal.`,
+		yes: "stop it and run here",
+		no: "leave it running",
+	});
 }
 
 /**
@@ -63,11 +130,11 @@ export async function promptUnhealthyTakeover(
 	const one = names.length === 1;
 	const verb = one ? "is" : "are";
 	const failure = one ? "fails its" : "fail their";
-	return askConfirm([
-		`  ${joinColoredNames(names)} ${verb} running from another terminal, but ${failure} health check.`,
-		"",
-		"  y to stop it and run here  ·  Enter to cancel",
-	]);
+	return confirm({
+		question: `${joinColoredNames(names)} ${verb} running from another terminal, but ${failure} health check.`,
+		yes: "stop it and run here",
+		no: "cancel",
+	});
 }
 
 /**
@@ -82,20 +149,20 @@ export async function stopRunningApps(
 	names: string[],
 	ports: Record<string, number>,
 	options: {
-		runtime?: ContainerRuntimeAdapter;
-		skipContainers?: boolean;
-		root?: string;
-		apps?: Record<string, ResolvedApp>;
-	} = {},
+		runtime: ContainerRuntimeAdapter | undefined;
+		skipContainers: boolean;
+		root: string;
+		apps: Record<string, ResolvedApp>;
+	},
 ): Promise<string[]> {
 	const workerNames: string[] = [];
 	const portTargets: { name: string; port: number; stopGraceMs?: number }[] =
 		[];
 
 	for (const name of names) {
-		const app = options.apps?.[name];
+		const app = options.apps[name];
 		// A worker has no port: it is stopped through the worker registry, not by its port.
-		if (app && app.port === undefined && options.root) {
+		if (app && app.port === undefined) {
 			workerNames.push(name);
 			continue;
 		}
@@ -126,11 +193,10 @@ export async function stopRunningApps(
 		}
 	}
 
-	const root = options.root;
 	const [workerResults, portResults] = await Promise.all([
 		Promise.all(
 			workerNames.map(async (name) =>
-				root && (await stopWorker(root, name)) ? name : undefined,
+				(await stopWorker(options.root, name)) ? name : undefined,
 			),
 		),
 		Promise.all(

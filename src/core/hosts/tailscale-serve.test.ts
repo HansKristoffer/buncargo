@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { readCurrentProcessIdentity } from "../process-identity";
+import { ownersAliveSync } from "../process-identity-sync";
 import { useTempHome } from "../test-env.testing";
 import { getTailscaleServePath } from "./paths";
 import type { ServeConfig, TailscaleCommandResult } from "./tailscale-cli";
@@ -10,11 +11,10 @@ import {
 	diagnoseTailscaleHosts,
 	loadTailscaleServeEntries,
 	planServeChanges,
-	readServedTailscaleUrls,
+	readServedTailscaleUrlsSync,
 	releaseTailscaleServe,
 	type ServeOwner,
 	servedTailscaleUrls,
-	serveOwnersAlive,
 	sweepTailscaleServe,
 	type TailscaleServeDeps,
 	type TailscaleServeEntry,
@@ -191,9 +191,9 @@ describe("tailscaleBlockPorts", () => {
 	});
 });
 
-describe("serveOwnersAlive", () => {
+describe("Serve entry owners (ownersAliveSync)", () => {
 	const isServeOwnerAlive = (owner: ServeOwner) =>
-		serveOwnersAlive([owner])(owner);
+		ownersAliveSync([owner])(owner);
 
 	// `--bg` entries survive a reboot and the pid goes to another process:
 	// the sweep kept the entry and readers advertised its URL.
@@ -406,9 +406,9 @@ describe("activateTailscaleServe", () => {
 		});
 		expect(Object.keys(result.urls)).toEqual(["web"]);
 		expect(result.fallbacks).toEqual([expect.stringContaining("ECONNREFUSED")]);
-		expect(
-			await readServedTailscaleUrls(ROOT, { web: 5173, api: 3010 }),
-		).toEqual({ web: `https://${HOST}:25173` });
+		expect(readServedTailscaleUrlsSync(ROOT, { web: 5173, api: 3010 })).toEqual(
+			{ web: `https://${HOST}:25173` },
+		);
 	});
 
 	it("falls back with one reason when Tailscale cannot serve HTTPS, changing nothing", async () => {
@@ -474,9 +474,9 @@ describe("activateTailscaleServe", () => {
 			["api", expect.any(String)],
 		]);
 		// Released with its run, and never advertised meanwhile.
-		expect(
-			await readServedTailscaleUrls(ROOT, { web: 5173, api: 3010 }),
-		).toEqual({ api: `https://${HOST}:23010` });
+		expect(readServedTailscaleUrlsSync(ROOT, { web: 5173, api: 3010 })).toEqual(
+			{ api: `https://${HOST}:23010` },
+		);
 	});
 
 	it("does not stamp another live run's entry for the same app as answered", async () => {

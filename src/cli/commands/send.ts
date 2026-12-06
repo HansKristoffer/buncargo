@@ -5,7 +5,7 @@ import { argumentsError, CliError } from "../errors";
 import * as log from "../log";
 import { awaitSendReply, requestSend } from "../restart-requests";
 
-/** `stop`'s codes: 0 typed · 2 no run started the app · 3 it cannot take keys. */
+/** Exit codes, numbered as `stop`'s: 0 typed · 2 no run started the app · 3 it cannot take keys. */
 export const SEND_EXIT = { ok: 0, notFound: 2, refused: 3 } as const;
 
 /** The run watches for requests via `fs.watch`; a live run answers well within this. */

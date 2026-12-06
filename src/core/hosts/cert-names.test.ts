@@ -1,22 +1,9 @@
-import {
-	afterAll,
-	afterEach,
-	beforeEach,
-	describe,
-	expect,
-	it,
-} from "bun:test";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unreadableCheckout } from "../checkout-presence.testing";
-import { useTempHome } from "../test-env.testing";
+import { useTempDirs, useTempHome } from "../test-env.testing";
 import {
 	type CertNameEntry,
 	getCertNamesPath,
@@ -34,12 +21,9 @@ function checkout(name: string): string {
 	return root;
 }
 
+const tempDir = useTempDirs();
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "buncargo-cert-names-"));
-});
-
-afterEach(() => {
-	rmSync(dir, { recursive: true, force: true });
+	dir = tempDir("buncargo-cert-names-");
 });
 
 const unreadable = unreadableCheckout();

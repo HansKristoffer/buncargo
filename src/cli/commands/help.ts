@@ -8,7 +8,6 @@ import {
 import { CliError } from "../errors";
 import { loadAllCommands } from "./registry";
 
-/** One row per command, from its own spec. */
 async function commandRows(): Promise<string[]> {
 	const rows: HelpRow[] = (await loadAllCommands()).map((command) => {
 		if ("subcommands" in command) {
@@ -33,16 +32,18 @@ async function commandRows(): Promise<string[]> {
 
 /** The config's tasks and integration commands, which only it knows. */
 async function configSections(): Promise<string> {
-	const [{ integrationCommandRows, readAppliedConfig }, { applyProfileTasks }] =
-		await Promise.all([
-			import("../integration-commands"),
-			import("../../config"),
-		]);
+	const [
+		{ integrationCommandRows, readAppliedConfig },
+		{ applyProfileTasks, selectActiveProfile },
+	] = await Promise.all([
+		import("../integration-commands"),
+		import("../../config"),
+	]);
 	const config = await readAppliedConfig();
 	// Help reads the config, not a run: these are the `default` profile's
 	// tasks, which `buncargo run` lists too when no run is active.
-	const tasks =
-		applyProfileTasks(config?.tasks, config?.profiles?.default?.tasks) ?? {};
+	const profile = selectActiveProfile(config?.profiles, undefined);
+	const tasks = applyProfileTasks(config?.tasks, profile?.tasks) ?? {};
 	const rows = (config?.integrations ?? []).flatMap(integrationCommandRows);
 	const width = Math.max(0, ...rows.map((row) => row.command.length));
 
@@ -61,7 +62,7 @@ async function configSections(): Promise<string> {
 	return text;
 }
 
-export async function showHelp(): Promise<void> {
+async function showHelp(): Promise<void> {
 	const [rows, sections] = await Promise.all([commandRows(), configSections()]);
 	console.log(`
 buncargo - Development environment CLI

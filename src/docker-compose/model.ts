@@ -12,8 +12,8 @@ import type {
 	SuffixedEnvironmentOptions,
 } from "../types";
 import {
+	BUNCARGO_LABELS,
 	normalizeComposeLabels,
-	SERVICE_HASH_LABEL,
 	serviceHashEnv,
 } from "./interpolate";
 import { presetDefinition } from "./services";
@@ -96,8 +96,10 @@ export interface AssignedPortTarget {
 	containerPort: number;
 }
 
-function presetOf(config: ResolvedComposeService) {
-	return config.docker.kind === "preset" ? config.docker.preset : undefined;
+function containerPortsOf(config: ResolvedComposeService) {
+	return config.docker.kind === "preset"
+		? presetDefinition(config.docker.preset).containerPorts
+		: undefined;
 }
 
 /** The service with each generated port binding on a runtime-assigned host port. */
@@ -106,7 +108,7 @@ function withAssignedPorts(
 	name: string,
 	config: ResolvedComposeService,
 ): DockerComposeServiceRaw {
-	const bindings = portBindings(name, config, presetOf(config));
+	const bindings = portBindings(name, config, containerPortsOf(config));
 	if (!service.ports || bindings.length === 0) return service;
 
 	const assigned = new Map(bindings.map((b) => [b.claimed, b.assigned]));
@@ -130,7 +132,11 @@ export function assignedPortTargets(
 		if (config.kind === "external") continue;
 
 		const published = model.services[config.serviceName]?.ports ?? [];
-		for (const binding of portBindings(name, config, presetOf(config))) {
+		for (const binding of portBindings(
+			name,
+			config,
+			containerPortsOf(config),
+		)) {
 			if (!published.includes(binding.assigned)) continue;
 
 			targets[binding.portKey] = {
@@ -236,12 +242,12 @@ export function buildComposeModel(
 
 		if (identity) {
 			const identityLabels = {
-				"buncargo.project": identity.projectName,
-				"buncargo.root": identity.root,
-				"buncargo.worktree": identity.worktree ?? "",
-				"buncargo.service": serviceName,
+				[BUNCARGO_LABELS.project]: identity.projectName,
+				[BUNCARGO_LABELS.root]: identity.root,
+				[BUNCARGO_LABELS.worktree]: identity.worktree ?? "",
+				[BUNCARGO_LABELS.service]: serviceName,
 				// Stable across selected subsets; the backend receives the interpolated hash.
-				[SERVICE_HASH_LABEL]: `\${${serviceHashEnv(serviceName)}:-}`,
+				[BUNCARGO_LABELS.serviceHash]: `\${${serviceHashEnv(serviceName)}:-}`,
 			};
 			// Preserve list syntax: Compose interpolates list-form label keys, but
 			// deliberately does not interpolate keys in mapping syntax.

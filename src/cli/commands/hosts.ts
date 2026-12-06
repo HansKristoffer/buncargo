@@ -4,12 +4,13 @@ import {
 	loadHostRoutes,
 	OUTDATED_DAEMON_MESSAGE,
 	pruneHostRoutes,
-	RELOAD_STALL_MS,
 	readHostsDaemonHealth,
+	reloadAge,
 	runHostsDaemon,
 	runHostsInstall,
 	runHostsUninstall,
 	syncHostsFile,
+	unservedHostnames,
 } from "../../core/hosts";
 import {
 	getCaPath,
@@ -29,6 +30,7 @@ import {
 	tailscaleServeDeps,
 } from "../../core/hosts/tailscale-serve";
 import { hostsMode } from "../../core/runtime-flags";
+import { plural } from "../../core/style";
 import {
 	type AnyCommand,
 	BASE_EXITS,
@@ -95,9 +97,7 @@ export const hostsCommand = defineGroup({
 			async () => {
 				const routes = await pruneHostRoutes();
 				syncHostsFile(routes.map((route) => route.hostname));
-				log.done(
-					`Synced ${routes.length} hostname${routes.length === 1 ? "" : "s"} to /etc/hosts`,
-				);
+				log.done(`Synced ${plural(routes.length, "hostname")} to /etc/hosts`);
 			},
 		),
 		prune: hostsStep(
@@ -111,7 +111,7 @@ export const hostsCommand = defineGroup({
 					owners: identityRouteOwners,
 				});
 				const removed = before - after.length;
-				log.done(`Pruned ${removed} stale route${removed === 1 ? "" : "s"}`);
+				log.done(`Pruned ${plural(removed, "stale route")}`);
 				const serve = await sweepTailscaleServe(tailscaleServeDeps());
 				for (const line of serve.removed) log.done(line);
 				for (const line of serve.failures) log.warn(line);
@@ -167,9 +167,9 @@ async function printHostsStatus(): Promise<void> {
 		log.line(`  ${OUTDATED_DAEMON_MESSAGE}`);
 	} else if (health) {
 		log.line(`  protocol: ${health.protocol}`);
-		const ageMs = Date.now() - health.lastReloadAt;
-		const stale = ageMs > RELOAD_STALL_MS ? "  (stale)" : "";
-		log.line(`  refreshed: ${Math.round(ageMs / 1000)}s ago${stale}`);
+		const age = reloadAge(health);
+		const stale = age.stalled ? "  (stale)" : "";
+		log.line(`  refreshed: ${age.seconds}s ago${stale}`);
 		// Routes the previous leaf misses show below as not served; this is why.
 		if (health.bindError) {
 			log.line(`  certificate: cannot load the new one (${health.bindError})`);
@@ -215,17 +215,20 @@ async function printHostsStatus(): Promise<void> {
 	// Marked per route rather than summarized: the registry and the daemon
 	// disagreeing is invisible from either side alone, and it is the difference
 	// between a working named URL and a 404 from our own proxy.
-	const served =
-		health && !health.outdated ? new Set(health.hostnames) : undefined;
+	const unserved = new Set(
+		unservedHostnames(
+			health,
+			routes.map((route) => route.hostname),
+		),
+	);
 	for (const route of routes) {
 		const owner = route.kind === "app" ? `pid ${route.pid}` : "static";
-		const unserved =
-			served && !served.has(route.hostname)
-				? "  ← not served by the daemon"
-				: "";
+		const mark = unserved.has(route.hostname)
+			? "  ← not served by the daemon"
+			: "";
 
 		log.line(
-			`  ${route.hostname} → :${route.port}  (${route.kind}:${route.name}, ${owner})${unserved}`,
+			`  ${route.hostname} → :${route.port}  (${route.kind}:${route.name}, ${owner})${mark}`,
 		);
 	}
 }

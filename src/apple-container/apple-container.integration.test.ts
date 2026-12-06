@@ -5,6 +5,7 @@ import {
 	probeContainerPort,
 	projectServiceStates,
 } from "../container-runtime/containers";
+import { optedIn, until } from "../core/test-env.testing";
 import { buildComposeModel } from "../docker-compose";
 import { appleContainerRuntimeAdapter } from "./adapter";
 import { createAppleContainerCli } from "./cli";
@@ -18,10 +19,11 @@ import { isAppleContainerSupported } from "./preflight";
  * `BUNCARGO_TEST_APPLE_CONTAINER=1` (see `bun run test:integration-apple`).
  */
 const ENABLED =
-	process.env.BUNCARGO_TEST_APPLE_CONTAINER === "1" &&
-	isAppleContainerSupported();
+	optedIn("BUNCARGO_TEST_APPLE_CONTAINER") && isAppleContainerSupported();
 
 const PROJECT = "buncargo-itest";
+/** A real container takes seconds to come up. */
+const SLOW = { timeoutMs: 30_000, everyMs: 250 };
 const MODEL = buildComposeModel(
 	resolveServices({ redis: { port: 6399, healthCheck: "tcp" } }),
 	undefined,
@@ -98,12 +100,14 @@ describe.skipIf(!ENABLED)("apple container runtime", () => {
 				timeoutMs: 5000,
 			});
 		const ready = () =>
-			until(() =>
-				adapter.exec({
-					projectName: PROJECT,
-					serviceName: "postgres",
-					command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
-				}),
+			until(
+				() =>
+					adapter.exec({
+						projectName: PROJECT,
+						serviceName: "postgres",
+						command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+					}),
+				{ what: "postgres to accept connections", ...SLOW },
 			);
 		const up = (password: string) =>
 			adapter.up({
@@ -171,7 +175,7 @@ describe.skipIf(!ENABLED)("apple container runtime", () => {
 				verbose: false,
 			});
 			expect(await probe()).toBe(false);
-			await until(probe);
+			await until(probe, { what: "the late service's port", ...SLOW });
 		} finally {
 			await adapter.down({
 				root: process.cwd(),
@@ -181,16 +185,3 @@ describe.skipIf(!ENABLED)("apple container runtime", () => {
 		}
 	}, 60_000);
 });
-
-/** Poll until `check` passes, failing after `timeoutMs`. */
-async function until(
-	check: () => Promise<boolean>,
-	timeoutMs = 30_000,
-): Promise<void> {
-	const deadline = performance.now() + timeoutMs;
-	while (performance.now() < deadline) {
-		if (await check()) return;
-		await Bun.sleep(250);
-	}
-	throw new Error(`condition not met within ${timeoutMs}ms`);
-}

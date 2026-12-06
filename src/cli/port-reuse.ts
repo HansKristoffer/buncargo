@@ -22,8 +22,6 @@ const REUSE_PROBE_MS = 3000;
 export interface ClassifiedCliApps {
 	startApps: Record<string, ResolvedApp>;
 	reusedApps: Record<string, ResolvedApp>;
-	startNames: string[];
-	reusedNames: string[];
 	inferredReuseNames: string[];
 	/**
 	 * Reused apps whose server, from a sibling run of this checkout, failed its
@@ -38,7 +36,7 @@ export interface ClassifiedCliApps {
 	portOwners?: PortOwnerSnapshot;
 }
 
-export interface UnhealthyApp {
+interface UnhealthyApp {
 	name: string;
 	port: number;
 	url: string;
@@ -57,7 +55,7 @@ interface AppDecision {
 	unhealthy?: UnhealthyApp;
 }
 
-export interface ClassifyCliAppsOptions {
+interface ClassifyCliAppsOptions {
 	signal?: AbortSignal;
 	skipContainers?: boolean;
 	runtime?: ContainerRuntimeAdapter;
@@ -139,8 +137,6 @@ async function inspectUnhealthyHolder(
 	});
 	if (action !== "kill") return undefined;
 
-	// A registry that cannot be read leaves us unable to tell a leftover from a
-	// sibling run's server, so nothing is killed.
 	const runs = await findRunsByRoot(context.root).catch(() => undefined);
 	if (!runs) return undefined;
 
@@ -175,11 +171,10 @@ async function inspectUnhealthyHolder(
  *   anything else fails.
  *
  * Ordering makes them consistent for processes: whatever the CLI marks
- * `start` had a free port at classification time. The one case where they
- * disagreed was a *foreign container* publishing an app port: the spawner
- * fails on it while the health probe would happily reuse it, so that check
- * moves up here via {@link classifyPortOccupant}. Plain processes stay with the
- * health probe, since a sibling `buncargo dev` is a legitimate reuse and its
+ * `start` had a free port at classification time. A *foreign container*
+ * publishing an app port would pass the health probe yet fail the spawner, so
+ * that check runs here via {@link classifyPortOccupant}. Plain processes stay
+ * with the health probe: a sibling `buncargo dev` is a legitimate reuse and its
  * reported cwd is not a reliable owner signal. Only when the probe fails does
  * the cwd count, and only together with the run registry: see
  * {@link inspectUnhealthyHolder}.
@@ -193,10 +188,9 @@ export async function classifyCliApps(
 	const needsSnapshot =
 		!options.isPortBusy ||
 		(options.context !== undefined && !options.describePortConflict);
-	// One reading answers both questions asked of every app port (is it busy,
-	// and is a foreign container holding it), instead of an `lsof` and a
-	// container listing per app, twice over. Skip it when injected predicates
-	// answer both so tests and custom callers do not shell out to lsof/docker.
+	// One reading answers both questions for every app port (busy, and held by
+	// a foreign container) instead of an `lsof` and a container listing per
+	// app. Skipped when injected predicates answer both.
 	const snapshot = needsSnapshot
 		? await createPortOwnerSnapshotAsync({
 				signal: options.signal,
@@ -220,8 +214,6 @@ export async function classifyCliApps(
 
 	const startApps: Record<string, ResolvedApp> = {};
 	const reusedApps: Record<string, ResolvedApp> = {};
-	const startNames: string[] = [];
-	const reusedNames: string[] = [];
 	const inferredReuseNames: string[] = [];
 	const unhealthy: UnhealthyApp[] = [];
 	let stoppedLeftover = false;
@@ -294,19 +286,15 @@ export async function classifyCliApps(
 		if (sick) unhealthy.push(sick);
 		if (reuse) {
 			reusedApps[name] = config;
-			reusedNames.push(name);
 			if (inferred) inferredReuseNames.push(name);
 		} else {
 			startApps[name] = config;
-			startNames.push(name);
 		}
 	}
 
 	return {
 		startApps,
 		reusedApps,
-		startNames,
-		reusedNames,
 		inferredReuseNames,
 		unhealthy,
 		portOwners: !options.isPortBusy && !stoppedLeftover ? snapshot : undefined,

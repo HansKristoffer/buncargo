@@ -1,10 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withDeadline } from "../deadline";
+import { useTempDirs } from "../test-env.testing";
 import { execAsync, shellExitCode } from "./exec";
+
+const tempDir = useTempDirs();
 
 describe("shellExitCode", () => {
 	it("reads a child killed by a signal as a failure, not as success", async () => {
@@ -99,26 +100,22 @@ describe("execAsync", () => {
 });
 
 it("deadline cancellation waits for command cleanup before rejecting", async () => {
-	const root = await mkdtemp(join(tmpdir(), "buncargo-deadline-exec-"));
+	const root = tempDir("buncargo-deadline-exec-");
 	const marker = join(root, "pid");
-	try {
-		await expect(
-			withDeadline(
-				(signal) =>
-					execAsync(
-						// A shell, not Bun: it records its pid within the deadline even
-						// on a loaded machine. `exec` keeps the pid and the ignored TERM.
-						["sh", "-c", `trap '' TERM; echo $$ > '${marker}'; exec sleep 60`],
-						root,
-						{},
-						{ signal, killGraceMs: 100 },
-					),
-				150,
-			),
-		).rejects.toThrow("timed out");
-		const pid = Number(await Bun.file(marker).text());
-		expect(() => process.kill(pid, 0)).toThrow();
-	} finally {
-		await rm(root, { recursive: true, force: true });
-	}
+	await expect(
+		withDeadline(
+			(signal) =>
+				execAsync(
+					// A shell, not Bun: it records its pid within the deadline even
+					// on a loaded machine. `exec` keeps the pid and the ignored TERM.
+					["sh", "-c", `trap '' TERM; echo $$ > '${marker}'; exec sleep 60`],
+					root,
+					{},
+					{ signal, killGraceMs: 100 },
+				),
+			150,
+		),
+	).rejects.toThrow("timed out");
+	const pid = Number(await Bun.file(marker).text());
+	expect(() => process.kill(pid, 0)).toThrow();
 });

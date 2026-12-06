@@ -1,13 +1,5 @@
-import {
-	afterEach,
-	beforeEach,
-	expect,
-	it,
-	setSystemTime,
-	spyOn,
-} from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, expect, it, setSystemTime, spyOn } from "bun:test";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
 	claimOffset,
@@ -18,8 +10,13 @@ import {
 } from "../core/offset-claims";
 import { CI_PROJECT_SUFFIX } from "../core/ports";
 import * as runRegistry from "../core/run-registry";
-import { CI_ENV_VARS } from "../core/runtime-flags";
-import { useTempHome } from "../core/test-env.testing";
+import {
+	fakeBinary,
+	NOT_CI,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+} from "../core/test-env.testing";
 import { createDevEnvironment } from "./create-dev-environment";
 
 // A CI runner's directory persists between jobs, and a claim lives as long as
@@ -29,35 +26,20 @@ import { createDevEnvironment } from "./create-dev-environment";
 // keeps its block while it is stopped.
 
 useTempHome();
-const saved = Object.fromEntries(
-	["BUNCARGO_PORT_OFFSET", ...CI_ENV_VARS].map((name) => [
-		name,
-		process.env[name],
-	]),
-);
+useEnv({ ...NOT_CI, BUNCARGO_PORT_OFFSET: undefined });
+const tempDir = useTempDirs();
 let scratch: string;
 beforeEach(() => {
-	scratch = mkdtempSync(join(tmpdir(), "buncargo-throwaway-claims-"));
-	delete process.env.BUNCARGO_PORT_OFFSET;
-	for (const name of CI_ENV_VARS) delete process.env[name];
-});
-afterEach(() => {
-	for (const [name, value] of Object.entries(saved)) {
-		if (value === undefined) delete process.env[name];
-		else process.env[name] = value;
-	}
-	rmSync(scratch, { recursive: true, force: true });
+	scratch = tempDir("buncargo-throwaway-claims-");
 });
 
 /** A `docker` with no containers, on which every command succeeds. */
 function fakeDocker(): string {
-	const docker = join(scratch, "docker");
-	writeFileSync(
-		docker,
-		`#!/bin/sh\ncase "$1" in\n  version) echo 27.0.0 ;;\n  *) true ;;\nesac\n`,
-		{ mode: 0o700 },
+	return fakeBinary(
+		scratch,
+		"docker",
+		'case "$1" in\n  version) echo 27.0.0 ;;\n  *) true ;;\nesac\n',
 	);
-	return docker;
 }
 
 /** The claim under `key`: whether it is there, and holds its block. */

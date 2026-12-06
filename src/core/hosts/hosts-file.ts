@@ -27,8 +27,8 @@ export function buildHostsBlock(hostnames: string[]): string {
  * closest before it.
  *
  * A start whose end was lost (a hand edit, a torn write) is not part of any
- * block. Pairing the first start with the first end instead reached from that
- * orphan to the end of the block appended after it, and deleted every line
+ * block. Pairing the first start with the first end instead would reach from
+ * that orphan to the end of the block appended after it, deleting every line
  * the user had between the two.
  */
 function findManagedBlock(
@@ -152,8 +152,8 @@ function isPermissionError(error: unknown): boolean {
  * Remove the managed block, through `sudo` when this user cannot write it.
  *
  * The root daemon wrote the block, and `hosts uninstall` has stopped it by
- * the time it gets here, so a plain user write fails with EACCES. Swallowed,
- * that left every hostname pointing at a proxy that no longer exists.
+ * the time it gets here, so a plain user write fails with EACCES. Swallowing
+ * that would leave every hostname pointing at a proxy that no longer exists.
  */
 export function cleanHostsFileAsRoot(
 	runner: Pick<PrivilegedRunner, "writeFile">,
@@ -166,7 +166,6 @@ export function cleanHostsFileAsRoot(
 		if (!isPermissionError(error)) throw error;
 	}
 
-	// Only the privileged write is left: this user cannot write the file.
 	const current = readFileSync(filePath, "utf-8");
 	const next = applyHostsBlock(current, []);
 	if (next !== current) runner.writeFile(filePath, next);

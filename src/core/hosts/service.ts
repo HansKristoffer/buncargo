@@ -33,8 +33,6 @@ import {
  * skip setup and silently fall back to `localhost:port`.
  */
 
-export { SYSTEMD_UNIT } from "./service-files";
-
 /**
  * The manifest's format. A later format keeps every field below and reads as
  * this one, so a project on an older buncargo still sees what is installed
@@ -165,9 +163,9 @@ export function missingServiceTargets(
  * A human-readable reason the installed service cannot work for this CLI, if
  * any: broken, or below {@link MIN_HOSTS_PROTOCOL}.
  *
- * A different version is not a reason. Two projects on two releases share the
- * one daemon, and calling "different" stale had each reinstall over the
- * other. A newer daemon serves an older CLI.
+ * A different version is not a reason: two projects on two releases share the
+ * one daemon and would each reinstall over the other. A newer daemon serves
+ * an older CLI.
  *
  * Split from `describeStaleHostsService` so the wording and the staleness rules
  * can be tested without a real unit file on the machine running the tests.
@@ -180,8 +178,8 @@ export function describeStaleService(input: {
 	const { installed, manifest, fileExists } = input;
 
 	// Installed once and the unit is gone (removed by hand, or a failed
-	// reinstall that had nothing to put back): not a machine that never had
-	// it, which is what saying nothing here made it look like.
+	// reinstall that had nothing to put back), unlike a machine that never
+	// had it.
 	if (!installed && manifest) {
 		return "Named-hosts service was installed, but its unit file is gone. Run `buncargo hosts install` to repair it.";
 	}
@@ -215,8 +213,8 @@ export function describeStaleHostsService(): string | undefined {
 /**
  * Why installing `bundleVersion` would downgrade the service, if it would: the
  * installed daemon speaks a newer protocol, or the same one from a later
- * release. Accepting that from an older project took the newer project's
- * daemon away and dropped every proxied websocket on the machine.
+ * release. Accepting that from an older project would take the newer
+ * project's daemon away and drop every proxied websocket on the machine.
  */
 function describeNewerService(
 	manifest: HostsServiceManifest | undefined,
@@ -282,8 +280,7 @@ function activateService(runner: PrivilegedRunner): void {
 	runner.run("systemctl", ["daemon-reload"], { stdio: "ignore" });
 	runner.run("systemctl", ["enable", SYSTEMD_UNIT], { stdio: "ignore" });
 	// Restart, not `start` or `enable --now`: both are no-ops on an active
-	// unit, so a reinstall left the old code running while the manifest
-	// said the new code was.
+	// unit, which would leave the old code running under the new manifest.
 	runner.run("systemctl", ["restart", SYSTEMD_UNIT], { stdio: "ignore" });
 }
 
@@ -297,7 +294,7 @@ interface ReplacedFile {
  * Put back what an install replaced, and remove what it added.
  *
  * On a same-version reinstall the bundle path is the one the old service ran,
- * so deleting what the install wrote deleted the old service's code too.
+ * so deleting what the install wrote would delete the old service's code too.
  */
 function restoreReplaced(
 	runner: PrivilegedRunner,
@@ -412,8 +409,8 @@ export function installHostsService(install: HostsServiceInstall): {
 		// Roll back, or isHostsServiceInstalled() would report a service that
 		// never loaded and every later run would skip setup. A unit that was
 		// there before is put back and loaded again: on macOS activation has
-		// already booted it out, and leaving it down left no service at all.
-		// Its manifest was never rewritten, so it still describes it.
+		// already booted it out. Its manifest was never rewritten, so it still
+		// describes it.
 		restoreReplaced(runner, replaced);
 		if (unit.previous !== undefined) {
 			try {

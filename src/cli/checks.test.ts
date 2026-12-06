@@ -1,8 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { removeTempDir } from "../core/test-env.testing";
+import { NOT_CI, useTempDirs, withEnv } from "../core/test-env.testing";
 import type { AnyDevEnvironment, CheckContext } from "../types";
 import {
 	checkFailureError,
@@ -10,6 +9,8 @@ import {
 	isWarning,
 	runChecks,
 } from "./checks";
+
+const tempDir = useTempDirs();
 
 const ctx: CheckContext = {
 	root: "/repo",
@@ -20,7 +21,8 @@ describe("runChecks", () => {
 	it("reports every result, with a detail when a check gives one", async () => {
 		const results = await runChecks(
 			[
-				{ name: "ok", check: () => true },
+				// Handed the root and environment it was run with.
+				{ name: "ok", check: (given) => given === ctx },
 				{ name: "types", check: async () => false, fix: "bun run codegen" },
 				{
 					name: "bun",
@@ -75,23 +77,6 @@ describe("runChecks", () => {
 		);
 		expect(result).toMatchObject({ ok: false, detail: "boom" });
 	});
-
-	it("hands each check the root and environment", async () => {
-		let seen: CheckContext | undefined;
-		await runChecks(
-			[
-				{
-					name: "root",
-					check: (checkCtx) => {
-						seen = checkCtx;
-						return true;
-					},
-				},
-			],
-			ctx,
-		);
-		expect(seen).toBe(ctx);
-	});
 });
 
 describe("checkFailureError", () => {
@@ -132,31 +117,24 @@ describe("checkFailureError", () => {
 
 describe("dependencies check", () => {
 	it("fails a checkout that declares dependencies but never installed them", async () => {
-		const { mkdtemp, mkdir, rm, writeFile } = await import("node:fs/promises");
-		const { tmpdir } = await import("node:os");
-		const { join } = await import("node:path");
 		const { allChecks } = await import("./core-checks");
-		const root = await mkdtemp(join(tmpdir(), "buncargo-deps-"));
-		try {
-			await writeFile(
-				join(root, "package.json"),
-				JSON.stringify({ devDependencies: { typescript: "5" } }),
-			);
-			const env = { root, services: {}, apps: {} } as AnyDevEnvironment;
-			const deps = allChecks(env, undefined).filter(
-				(check) => check.name === "Dependencies are installed",
-			);
-			expect(deps).toHaveLength(1);
-			const context = { root, env };
-			expect((await runChecks(deps, context))[0]).toMatchObject({
-				ok: false,
-				detail: "no node_modules",
-			});
-			await mkdir(join(root, "node_modules"));
-			expect((await runChecks(deps, context))[0]?.ok).toBe(true);
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
+		const root = tempDir("buncargo-deps-");
+		writeFileSync(
+			join(root, "package.json"),
+			JSON.stringify({ devDependencies: { typescript: "5" } }),
+		);
+		const env = { root, services: {}, apps: {} } as AnyDevEnvironment;
+		const deps = allChecks(env, undefined).filter(
+			(check) => check.name === "Dependencies are installed",
+		);
+		expect(deps).toHaveLength(1);
+		const context = { root, env };
+		expect((await runChecks(deps, context))[0]).toMatchObject({
+			ok: false,
+			detail: "no node_modules",
+		});
+		mkdirSync(join(root, "node_modules"));
+		expect((await runChecks(deps, context))[0]?.ok).toBe(true);
 	});
 });
 
@@ -273,33 +251,27 @@ describe("infisical setup check fix", () => {
 		expect(check).toBeDefined();
 		expect(typeof check?.fix).toBe("function");
 
-		const savedCi = process.env.CI;
-		process.env.CI = "true";
-		try {
-			const failure = await Promise.resolve()
+		const failure = await withEnv({ CI: "true" }, () =>
+			Promise.resolve()
 				.then(() =>
 					typeof check?.fix === "function"
 						? check.fix({ root: "/repo", env })
 						: undefined,
 				)
-				.catch((error: unknown) => error);
-			expect(failure).toBeInstanceOf(InfisicalLoginError);
-			expect((failure as { message: string }).message).toContain(
-				"INFISICAL_AUTH_EXPIRED:",
-			);
-			expect((failure as { message: string }).message).toContain(
-				"configure a Machine Identity",
-			);
-			expect(execCalls).toEqual([]);
-		} finally {
-			if (savedCi === undefined) delete process.env.CI;
-			else process.env.CI = savedCi;
-		}
+				.catch((error: unknown) => error),
+		);
+		expect(failure).toBeInstanceOf(InfisicalLoginError);
+		expect((failure as { message: string }).message).toContain(
+			"INFISICAL_AUTH_EXPIRED:",
+		);
+		expect((failure as { message: string }).message).toContain(
+			"configure a Machine Identity",
+		);
+		expect(execCalls).toEqual([]);
 	});
 
 	it("passes secrets: false when running infisical login interactively so exec does not fail prefetching", async () => {
 		const { allChecks } = await import("./core-checks");
-		const { CI_ENV_VARS } = await import("../core/runtime-flags");
 		const execCalls: Array<{ cmd: string; opts: unknown }> = [];
 		const env = {
 			root: "/repo",
@@ -314,8 +286,6 @@ describe("infisical setup check fix", () => {
 		const check = allChecks(env, undefined).find(
 			(item) => item.name === "Infisical secrets are readable",
 		);
-		const savedCi = CI_ENV_VARS.map((k) => [k, process.env[k]] as const);
-		for (const k of CI_ENV_VARS) delete process.env[k];
 		const stdinDesc = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
 		const stdoutDesc = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
 		Object.defineProperty(process.stdin, "isTTY", {
@@ -328,7 +298,8 @@ describe("infisical setup check fix", () => {
 		});
 		try {
 			if (typeof check?.fix === "function") {
-				await check.fix({ root: "/repo", env });
+				const { fix } = check;
+				await withEnv(NOT_CI, () => fix({ root: "/repo", env }));
 			}
 			expect(execCalls).toEqual([
 				{
@@ -337,10 +308,6 @@ describe("infisical setup check fix", () => {
 				},
 			]);
 		} finally {
-			for (const [k, v] of savedCi) {
-				if (v === undefined) delete process.env[k];
-				else process.env[k] = v;
-			}
 			if (stdinDesc) Object.defineProperty(process.stdin, "isTTY", stdinDesc);
 			else delete (process.stdin as { isTTY?: boolean }).isTTY;
 			if (stdoutDesc)
@@ -382,20 +349,16 @@ describe('node: "project" in doctor', () => {
 	// Doctor's own pin reader took numeric pins only, so `lts/*` went unchecked.
 	it("checks an lts/* pin with the setting off", async () => {
 		const { allChecks } = await import("./core-checks");
-		const root = mkdtempSync(join(tmpdir(), "buncargo-lts-pin-"));
-		try {
-			writeFileSync(join(root, ".nvmrc"), "lts/*\n");
-			const env = {
-				root,
-				services: {},
-				apps: {},
-			} as unknown as AnyDevEnvironment;
-			expect(allChecks(env, undefined).map((check) => check.name)).toContain(
-				"Node lts/* (.nvmrc)",
-			);
-		} finally {
-			removeTempDir(root);
-		}
+		const root = tempDir("buncargo-lts-pin-");
+		writeFileSync(join(root, ".nvmrc"), "lts/*\n");
+		const env = {
+			root,
+			services: {},
+			apps: {},
+		} as unknown as AnyDevEnvironment;
+		expect(allChecks(env, undefined).map((check) => check.name)).toContain(
+			"Node lts/* (.nvmrc)",
+		);
 	});
 
 	it("warns with the lookup's reason when no install matches", async () => {
@@ -426,31 +389,27 @@ describe('node: "project" in doctor', () => {
 describe("watch.paths check", () => {
 	it("warns about an app's or a task's watch path that names nothing, with its base", async () => {
 		const { allChecks } = await import("./core-checks");
-		const root = mkdtempSync(join(tmpdir(), "buncargo-watch-check-"));
-		try {
-			const env = {
-				root,
-				services: {},
-				apps: { admin: { cwd: "apps/backend", watch: { paths: ["src"] } } },
-			} as unknown as AnyDevEnvironment;
-			const check = allChecks(env, undefined, {
-				tasks: {
-					routes: { app: "admin", watch: { paths: ["pages-tanstack"] } },
-					own: { cwd: "tools", watch: { paths: ["."] } },
-				},
-			}).find((item) => item.name === "watch.paths exist");
-			expect(check?.severity).toBe("warning");
+		const root = tempDir("buncargo-watch-check-");
+		const env = {
+			root,
+			services: {},
+			apps: { admin: { cwd: "apps/backend", watch: { paths: ["src"] } } },
+		} as unknown as AnyDevEnvironment;
+		const check = allChecks(env, undefined, {
+			tasks: {
+				routes: { app: "admin", watch: { paths: ["pages-tanstack"] } },
+				own: { cwd: "tools", watch: { paths: ["."] } },
+			},
+		}).find((item) => item.name === "watch.paths exist");
+		expect(check?.severity).toBe("warning");
 
-			const [result] = await runChecks(check ? [check] : [], { root, env });
-			expect(result?.ok).toBe(false);
-			expect(result?.detail).toBe(
-				'apps.admin.watch.paths "src": apps/backend/src does not exist (relative to the app\'s cwd apps/backend); ' +
-					'tasks.routes.watch.paths "pages-tanstack": apps/backend/pages-tanstack does not exist (relative to app admin\'s cwd apps/backend); ' +
-					'tasks.own.watch.paths ".": tools does not exist (relative to the task\'s cwd tools). Changes there are never seen.',
-			);
-		} finally {
-			removeTempDir(root);
-		}
+		const [result] = await runChecks(check ? [check] : [], { root, env });
+		expect(result?.ok).toBe(false);
+		expect(result?.detail).toBe(
+			'apps.admin.watch.paths "src": apps/backend/src does not exist (relative to the app\'s cwd apps/backend); ' +
+				'tasks.routes.watch.paths "pages-tanstack": apps/backend/pages-tanstack does not exist (relative to app admin\'s cwd apps/backend); ' +
+				'tasks.own.watch.paths ".": tools does not exist (relative to the task\'s cwd tools). Changes there are never seen.',
+		);
 	});
 
 	it("adds no check when nothing is watched", async () => {

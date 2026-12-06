@@ -156,9 +156,6 @@ describe("architecture", () => {
 		// is captured at import time.
 		const allowed: Record<string, string> = {
 			"src/core/runtime-flags.ts": "the single reader",
-			"src/vite/index.ts":
-				"loaded by users' vite.config.ts; its import graph is pinned below",
-			"src/vite/resolve.ts": "the same plugin's environment reading",
 		};
 		const read = /\benv(?:\.|\[["'])(BUNCARGO_\w+|CI)\b(?!["']?\]?\s*=[^=])/g;
 		// A name held in a constant escapes `read`: `env[NAME]` is a read too.
@@ -172,6 +169,23 @@ describe("architecture", () => {
 					(match) => `${file}: ${match[1]}`,
 				);
 			});
+
+		expect(offenders).toEqual([]);
+	});
+
+	it("removes volumes only through container-runtime/prune.ts", () => {
+		// AGENTS.md: volumes are databases. `removeVolumesOf` there is what
+		// `prune`, `gc` and the sweep call once they have decided, and it
+		// records each removal (`removal-log.ts`), so `status` and `doctor`
+		// can say who removed a volume. A second caller would remove silently.
+		const allowed: Record<string, string> = {
+			"src/container-runtime/prune.ts": "the single caller",
+		};
+		const offenders = sourceFiles()
+			.filter((file) => !(file in allowed))
+			.filter((file) =>
+				readFileSync(join(ROOT, file), "utf8").includes(".removeVolumes("),
+			);
 
 		expect(offenders).toEqual([]);
 	});
@@ -314,12 +328,16 @@ describe("architecture", () => {
 				"src/vite/index.ts",
 				"src/vite/resolve.ts",
 				"src/core/tailscale.ts",
+				"src/core/runtime-flags.ts",
+				"src/core/connect/origin.ts",
 			],
 			"src/next/index.ts": [
 				"src/next/index.ts",
 				"src/next/app.ts",
 				"src/vite/resolve.ts",
 				"src/core/tailscale.ts",
+				"src/core/runtime-flags.ts",
+				"src/core/connect/origin.ts",
 			],
 			"src/client/index.ts": ["src/client/index.ts"],
 			"src/runtime/index.ts": [
@@ -349,5 +367,60 @@ describe("architecture", () => {
 				file === "src/core/run-registry.ts",
 		);
 		expect(forbidden).toEqual([]);
+	});
+});
+
+/** The text between the parenthesis at `open` and the one that closes it. */
+function parenthesized(source: string, open: number): string {
+	let depth = 0;
+	for (let index = open; index < source.length; index++) {
+		if (source[index] === "(") depth++;
+		if (source[index] === ")") depth--;
+		if (depth === 0) return source.slice(open + 1, index);
+	}
+	return source.slice(open + 1);
+}
+
+/** AGENTS.md's guardrails for live machine state, where a grep can hold them. */
+describe("guardrails", () => {
+	it("never kills processes by pattern or by name across the machine", () => {
+		// `pkill -f` and `killall` reach every matching process of the user,
+		// including the developer's own dev stacks beside this checkout. Stop
+		// the pids a run captured, or go through `buncargo stop`.
+		// `pkill` with `-f` among its flags (`-9 -f`, `-fx`) or `--full`.
+		const bulkKill =
+			/\bkillall\b|\bpkill(?:["'`,\s]+-\w+)*["'`,\s]+(?:-\w*f\w*|--full)\b/;
+		const offenders = allTypeScriptFiles()
+			.filter((file) => file !== "src/architecture.test.ts")
+			.filter((file) => {
+				// Without comments, so one that warns against `pkill -f` passes.
+				const source = readFileSync(join(ROOT, file), "utf8");
+				return bulkKill.test(transpiler.transformSync(source));
+			});
+
+		expect(offenders).toEqual([]);
+	});
+
+	it("starts a library environment in a test with watchdog: false", () => {
+		// Otherwise each start() spawns the machine-wide watchdog, a process the
+		// test never stops (CODING_STANDARDS.md, "Tests pin behaviour").
+		// `env.start(`, `second.env.start(`, `env.withSuffix(name).start(`.
+		const call =
+			/(?:^|[=(,;?:]|\bawait|\breturn)\s*(?:\w+\.)?(?:env|environment|session)(?:\s*\.\w+\([^()]*\))*\s*\.start(?=\()/gm;
+		const offenders = testFiles().flatMap((file) => {
+			// Without comments, so one that names `env.start()` is not a call.
+			const source = transpiler.transformSync(
+				readFileSync(join(ROOT, file), "utf8"),
+			);
+			return [...source.matchAll(call)]
+				.map((match) => {
+					const open = (match.index ?? 0) + match[0].length;
+					return parenthesized(source, open);
+				})
+				.filter((args) => !/\bwatchdog:\s*false\b/.test(args))
+				.map((args) => `${file}: start(${args.replace(/\s+/g, " ")})`);
+		});
+
+		expect(offenders).toEqual([]);
 	});
 });

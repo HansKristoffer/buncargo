@@ -13,10 +13,9 @@ import {
 	recordOf,
 	refine,
 } from "./json-shape";
-import { isProcessAlive } from "./process/lifecycle";
-import { readProcessIdentitiesCached } from "./process-identity-sync";
+import { ownersAliveSync } from "./process-identity-sync";
 import { defineListRegistry } from "./registry-file";
-import { stateFilePath } from "./state-paths";
+import { chownToInvokingUser, stateFilePath } from "./state-paths";
 
 /**
  * Synchronous, read-only schema and liveness reader for `~/.buncargo/runs.json`.
@@ -24,7 +23,7 @@ import { stateFilePath } from "./state-paths";
  * Kept separate from `run-registry.ts`'s writers, locks, and async `ps` runner
  * so config-authoring imports (`buncargo` / `lookupRunningApp`) never pull
  * process execution, termination, file locking, or styling into `dev.config.ts`.
- * `run-registry.ts` re-exports everything here as the single public owner.
+ * `run-registry.ts` re-exports the schema types and readers as their owner.
  */
 
 /**
@@ -33,7 +32,7 @@ import { stateFilePath } from "./state-paths";
  * installed bundle's `BuncargoRegistryVersion` and updates the app.
  */
 export const REGISTRY_VERSION = 2;
-const RUNS_FILENAME = "runs.json";
+export const RUNS_FILENAME = "runs.json";
 
 const isProtocol = isOneOf(["http", "tcp"]);
 
@@ -208,7 +207,7 @@ const isRunSeed = object({
  * - `released`: the owner exited on purpose, so its containers wait out the
  *   hold for the next run. A deliberate Ctrl-C has to be distinguishable from
  *   a crash: the crash grace is seconds, the hold minutes, and without the
- *   distinction every restart paid for a container recreate.
+ *   distinction every restart would recreate the containers.
  * - `lost`: the sweep found the owner gone without releasing. The crash grace
  *   counts from `at`, stamped once by the sweep, so no live run pays for an
  *   accurate clock; `updatedAt` would not do, because a quiet run may not
@@ -227,8 +226,8 @@ const isRunLifecycle = oneOf(
  * - `timed`: `ms` after release; after a crash the grace applies instead.
  *   `inherited` is the hold of an earlier run whose held containers this run,
  *   which asked for none, reused: it applies from when this run ends,
- *   released or lost. Without it the newest entry said "keep forever" and a
- *   one-second script pinned a CLI run's stack for days.
+ *   released or lost. Otherwise the newest entry would say "keep forever",
+ *   and a one-second script would pin a CLI run's stack indefinitely.
  */
 const isRunHold = oneOf(
 	object({ kind: isOneOf(["checkout"]) }),
@@ -240,9 +239,7 @@ const isRunHold = oneOf(
 );
 
 export const isRunEntry = object({
-	/**
-	 * Identifies this run; every write addresses an entry by it.
-	 */
+	/** Identifies this run; every write addresses an entry by it. */
 	sessionId: isString,
 	processIdentity: optional(isString),
 	projectPrefix: isString,
@@ -327,9 +324,7 @@ export type RunAppStatus = RunAppEntry["status"];
 export type RunAppMilestone = Guarded<typeof isRunAppMilestone>;
 export type RunServiceEntry = Guarded<typeof isRunService>;
 export type RunServiceStatus = RunServiceEntry["status"];
-export type RunServiceProblem = Guarded<typeof isRunServiceProblem>;
 export type RunStackEntry = Guarded<typeof isRunStack>;
-export type RunTaskEntry = Guarded<typeof isRunTask>;
 export type RunDetailEntry = Guarded<typeof isRunDetail>;
 export type RunSeedEntry = Guarded<typeof isRunSeed>;
 export type RunLifecycle = Guarded<typeof isRunLifecycle>;
@@ -357,10 +352,12 @@ export function runPhase(
 	return alive ? "live" : "lost";
 }
 
-const runsRegistry = defineListRegistry<RunEntry>({
+/** `runs.json` as a list registry, for the writers in `run-registry.ts` too. */
+export const runsRegistry = defineListRegistry<RunEntry>({
 	version: REGISTRY_VERSION,
 	key: "runs",
 	isEntry: isRunEntry,
+	afterWrite: chownToInvokingUser,
 });
 
 export function getRunsPath(): string {
@@ -405,6 +402,27 @@ function readParsedRunsCached(path: string): RunEntry[] {
 }
 
 /**
+ * Runs grouped by canonical checkout root, each group oldest first, so a
+ * merge over it lets the newest win. Suffixed runs (`buncargo ci`,
+ * `withSuffix()`) are throwaway and left out: their ports never stand for a
+ * checkout's dev run.
+ */
+export function groupRunsByCheckout(
+	runs: readonly RunEntry[],
+	canonicalize: (path: string) => string,
+): Map<string, RunEntry[]> {
+	const byRoot = new Map<string, RunEntry[]>();
+	for (const run of runs) {
+		if (run.suffix !== undefined) continue;
+		const root = canonicalize(run.root);
+		byRoot.set(root, [...(byRoot.get(root) ?? []), run]);
+	}
+	for (const group of byRoot.values())
+		group.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+	return byRoot;
+}
+
+/**
  * Every live run on this machine, read synchronously and leniently (an
  * unreadable registry reads as none), for `getEnvVar`, cross-repo link
  * resolution, and `lookupRunningApp` / `lookupRunningService`. Process identity
@@ -412,32 +430,8 @@ function readParsedRunsCached(path: string): RunEntry[] {
  */
 export function readLiveRunsSync(): RunEntry[] {
 	const runs = readParsedRunsCached(getRunsPath()).filter(
-		(run) => runPhase(run, isProcessAlive(run.pid)) === "live",
+		(run) => run.lifecycle.state !== "released",
 	);
-	const identities = readProcessIdentitiesCached(
-		runs.flatMap((run) => (run.processIdentity ? [run.pid] : [])),
-	);
-	return runs.filter((run) => {
-		const actual = identities.get(run.pid);
-		return (
-			run.processIdentity === undefined ||
-			actual === undefined ||
-			actual === run.processIdentity
-		);
-	});
-}
-
-/**
- * What `root`'s live runs captured, the newest run winning, read the way
- * `getEnvVar` inside a user's config can: synchronously and leniently, an
- * unreadable registry reading as no captures.
- */
-export function readLiveCapturesSync(root: string): Record<string, string> {
-	return Object.assign(
-		{},
-		...readLiveRunsSync()
-			.filter((run) => run.root === root)
-			.sort((a, b) => a.startedAt.localeCompare(b.startedAt))
-			.map((run) => run.captures ?? {}),
-	);
+	const alive = ownersAliveSync(runs);
+	return runs.filter((run) => runPhase(run, alive(run)) === "live");
 }

@@ -47,7 +47,6 @@ export function countTypeScriptFiles(dir: string): number {
 	try {
 		entries = readdirSync(dir, { withFileTypes: true });
 	} catch {
-		// A directory that cannot be read has no files to count.
 		return 0;
 	}
 

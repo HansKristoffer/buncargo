@@ -1,7 +1,9 @@
+/** Each unit a duration flag takes; each flag's pattern says which. */
 const DURATION_UNIT_MS: Record<string, number> = {
 	d: 86_400_000,
 	h: 3_600_000,
 	m: 60_000,
+	s: 1000,
 };
 
 /**
@@ -12,10 +14,7 @@ export function parseSinceDuration(value: string): number | undefined {
 	const match = /^(\d+)(s|m|h)$/.exec(value.trim());
 	if (!match) return undefined;
 
-	const unit = { s: 1000, m: 60_000, h: 3_600_000 }[
-		match[2] as "s" | "m" | "h"
-	];
-	const ms = Number(match[1]) * unit;
+	const ms = Number(match[1]) * DURATION_UNIT_MS[match[2]];
 	return ms > 0 ? ms : undefined;
 }
 

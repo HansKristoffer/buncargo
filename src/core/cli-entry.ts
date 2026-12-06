@@ -6,10 +6,9 @@ import { fileURLToPath } from "node:url";
  * How another process calls back into this buncargo.
  *
  * The menu bar runs every mutation as `<program> <script> stop …`, so this
- * has to name buncargo's own CLI. It used to be `process.argv[1]`, which is
- * only that when buncargo *is* the process: under a script that calls
- * `dev.start()` or wraps `runCli`, `argv[1]` is the user's script, and Stop
- * ran it again, starting a second environment instead of stopping one.
+ * has to name buncargo's own CLI, not `process.argv[1]`: under a script that
+ * calls `dev.start()` or wraps `runCli`, `argv[1]` is the user's script, and
+ * Stop would run it again, starting a second environment.
  */
 export interface CliInvocation {
 	program: string;

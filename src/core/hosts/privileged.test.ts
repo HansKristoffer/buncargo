@@ -1,22 +1,11 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "../test-env.testing";
 import { createPrivilegedRunner } from "./privileged";
 
 describe("createPrivilegedRunner", () => {
-	const dirs: string[] = [];
-	afterEach(() => {
-		for (const dir of dirs.splice(0)) {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+	const tempDir = useTempDirs();
 
 	const sibling = `/etc/.hosts.buncargo-${process.pid}.tmp`;
 
@@ -58,8 +47,7 @@ describe("createPrivilegedRunner", () => {
 	});
 
 	it("writes as root through a rename too, leaving no sibling behind", () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-privileged-"));
-		dirs.push(dir);
+		const dir = tempDir("buncargo-privileged-");
 		const path = join(dir, "hosts");
 		writeFileSync(path, "old\n");
 		const runner = createPrivilegedRunner({

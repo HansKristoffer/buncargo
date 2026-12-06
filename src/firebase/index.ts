@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
+import { getErrorMessage } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { publicEnvCopies } from "../core/integration-cli";
 import { findMonorepoRoot } from "../core/ports";
@@ -200,6 +201,18 @@ function functionsDiscoveryHint(): string {
 }
 
 /**
+ * How far this checkout moved the suite: every emulator port moves by what
+ * the `firebase` app's own port did.
+ */
+function suiteOffset(
+	raw: Record<string, unknown>,
+	appPort: number | undefined,
+): number {
+	const base = anchorPort(raw);
+	return (appPort ?? base) - base;
+}
+
+/**
  * What to say at start when the Functions emulator will not see a changed
  * bundle in this checkout (see `watch-path.ts`), and what buncargo does
  * about it.
@@ -362,7 +375,6 @@ export function firebase(
 	const workdirOption = options.workdir;
 	const configFile = options.configFile ?? FIREBASE_CONFIG_FILE;
 	const stopAgainAfterMs = options.stopAgainAfterMs;
-	// firebase-tools ignores a signal within 100 ms of the last one.
 	if (
 		stopAgainAfterMs !== undefined &&
 		stopAgainAfterMs !== false &&
@@ -393,6 +405,11 @@ export function firebase(
 		return readFirebaseProject(workdirOf(root), configFile);
 	};
 
+	/** What `config()` selected for the checkout, else what it would select. */
+	const selectedOf = (root: string): readonly FirebaseEmulator[] =>
+		checkouts.configOf(root)?.selected ??
+		selectEmulators(projectOf(root).raw, options.emulators);
+
 	const shouldIsolateCredentials = (root: string) => {
 		const state = checkouts.configOf(root);
 		const activeProjectId =
@@ -409,34 +426,41 @@ export function firebase(
 	const isActiveForProfile = (activeApps: ReadonlySet<string> | undefined) =>
 		activeApps === undefined || activeApps.has(FIREBASE_APP);
 
-	const functionsEnvTargetRel = (root: string): string | undefined => {
+	/**
+	 * The `functionsEnv` file, relative to the root (`doctor`'s gitignore
+	 * check) and absolute (the write); undefined without `functionsEnv`.
+	 */
+	const functionsEnvPaths = (root: string) => {
 		const fnEnv = options.functionsEnv;
 		if (!fnEnv) return undefined;
-		const currentProject = projectOf(root);
-		return (
+		const target =
 			fnEnv.path ??
 			join(
 				dirname(configFile),
-				resolveFunctionsSourceDir(currentProject.raw),
+				resolveFunctionsSourceDir(projectOf(root).raw),
 				".env",
-			)
-		);
-	};
-
-	const functionsEnvRelPath = (root: string): string | undefined => {
-		const targetRel = functionsEnvTargetRel(root);
-		return targetRel
-			? normalize(join(workdirOption ?? ".", targetRel))
-			: undefined;
-	};
-
-	const functionsEnvAbsPath = (root: string): string | undefined => {
-		const targetRel = functionsEnvTargetRel(root);
-		return targetRel ? resolve(workdirOf(root), targetRel) : undefined;
+			);
+		if (!target) return undefined;
+		return {
+			rel: normalize(join(workdirOption ?? ".", target)),
+			abs: resolve(workdirOf(root), target),
+		};
 	};
 
 	const tmpDirOf = (root: string): string =>
 		checkouts.get(root)?.config?.tmpDir ?? emulatorTmpDir(root);
+
+	/**
+	 * What keeps a developer's Google credentials out of a demo project's
+	 * apps and its exported env; undefined when the project is not isolated.
+	 */
+	const credentialIsolation = (root: string) =>
+		shouldIsolateCredentials(root)
+			? {
+					GOOGLE_APPLICATION_CREDENTIALS: "",
+					CLOUDSDK_CONFIG: emulatorCloudSdkDir(tmpDirOf(root)),
+				}
+			: undefined;
 
 	// What a start warning says buncargo does when the emulator cannot reload.
 	const reloadFallback = {
@@ -457,8 +481,7 @@ export function firebase(
 			ensureProjectLink(plan.link, plan.projectDir);
 			checkout.linkProblem = undefined;
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			const reason = `the link to the project at ${plan.link} could not be made (${message})`;
+			const reason = `the link to the project at ${plan.link} could not be made (${getErrorMessage(error)})`;
 			checkout.linkProblem = reason;
 			console.warn(formatWarn(reloadWarning(reason, reloadFallback)));
 			return;
@@ -572,10 +595,7 @@ export function firebase(
 	};
 
 	const functionsSelected = (root: string) =>
-		(
-			checkouts.configOf(root)?.selected ??
-			selectEmulators(projectOf(root).raw, options.emulators)
-		).includes("functions");
+		selectedOf(root).includes("functions");
 
 	/**
 	 * Where this checkout's shared worker inspector listens, from the
@@ -589,8 +609,7 @@ export function firebase(
 		const inspector = checkouts.configOf(root)?.inspectorBase;
 		if (inspector === undefined) return undefined;
 		const raw = projectOf(root).raw;
-		const anchor = anchorPort(raw);
-		const port = inspector + (appPort ?? anchor) - anchor;
+		const port = inspector + suiteOffset(raw, appPort);
 		return { port, address: inspectorAddress(raw, port) };
 	};
 
@@ -661,10 +680,6 @@ export function firebase(
 				watchPlan,
 			};
 			const base = anchorPort(raw);
-
-			// Every port moves by the offset the app's own port did.
-			const offsetOf = (ports: Readonly<Record<string, number>>) =>
-				(ports[FIREBASE_APP] ?? base) - base;
 
 			if (
 				inspector !== undefined &&
@@ -787,7 +802,11 @@ export function firebase(
 								generatedFirebaseConfig(
 									raw,
 									selected,
-									emulatorPorts(raw, selected, offsetOf(renderCtx.ports)),
+									emulatorPorts(
+										raw,
+										selected,
+										suiteOffset(raw, renderCtx.ports[FIREBASE_APP]),
+									),
 									projectId,
 									listenHost,
 								),
@@ -805,7 +824,7 @@ export function firebase(
 							raw,
 							selected,
 							projectId,
-							offsetOf(ports as Record<string, number>),
+							suiteOffset(raw, (ports as Record<string, number>)[FIREBASE_APP]),
 						),
 						...functionsDiscoveryEnv(selected, envCtx.env),
 						...userEnv?.(ports, urls, envCtx),
@@ -816,29 +835,20 @@ export function firebase(
 
 		// The hub announces itself in `$TMPDIR/hub-<project id>.json`. With one
 		// shared temp dir, two checkouts on the same project id read each
-		// other's hub, so each gets its own. Demo projects also isolate Google
-		// credentials across `firebase` and sibling apps, optional `javaHeap`
-		// sets the emulators' `-Xmx`, and a broken `JAVA_HOME` is cleared for
-		// `firebase`.
+		// other's hub, so each gets its own.
 		appEnv: (app) => {
 			if (!isActiveForProfile(app.activeApps)) return undefined;
 
 			const tmpDir = tmpDirOf(app.root);
-			const isolate = shouldIsolateCredentials(app.root);
-
+			const credentials = credentialIsolation(app.root);
 			// No credentials to find: Google's auth library would only probe
 			// the GCE metadata server, which the egress guard blocks and logs.
-			const isolation: Record<string, string> = isolate
-				? {
-						GOOGLE_APPLICATION_CREDENTIALS: "",
-						CLOUDSDK_CONFIG: emulatorCloudSdkDir(tmpDir),
-						METADATA_SERVER_DETECTION: "none",
-					}
-				: {};
+			const isolation = credentials && {
+				...credentials,
+				METADATA_SERVER_DETECTION: "none",
+			};
 
-			if (app.name !== FIREBASE_APP) {
-				return isolate ? isolation : undefined;
-			}
+			if (app.name !== FIREBASE_APP) return isolation;
 
 			const env: Record<string, string> = {
 				TMPDIR: tmpDir,
@@ -856,15 +866,13 @@ export function firebase(
 
 			Object.assign(env, isolation);
 
-			// A heap the user's JVM options set already wins.
 			const heap = setsJavaHeap(process.env) ? undefined : resolvedJavaHeap;
-			// Built on every spawn: the place a respawn finds the proxy moved,
-			// as no hook runs then. The one write left here: a shim is
-			// rewritten only when its content changed, so `buncargo env`
-			// after a run writes nothing.
-			// The app's own `PATH` beneath the shims: under `node: "project"`
-			// the `node` shim wraps the chosen Node, and the CLI and its
-			// function workers (`process.execPath`) run on it.
+			// Built on every spawn: no hook runs when a respawn finds the proxy
+			// moved. A shim is rewritten only when its content changed, so
+			// `buncargo env` after a run writes nothing. The app's own `PATH`
+			// goes beneath the shims: under `node: "project"` the `node` shim
+			// wraps the chosen Node, which the CLI and its function workers
+			// (`process.execPath`) run on.
 			const shims = firebaseShimPath(
 				tmpDir,
 				app.egressEnv,
@@ -917,15 +925,9 @@ export function firebase(
 				return [];
 			}
 			const effectiveRoot = root ?? checkouts.lastRoot;
-			const selected = effectiveRoot
-				? (checkouts.configOf(effectiveRoot)?.selected ??
-					selectEmulators(projectOf(effectiveRoot).raw, options.emulators))
-				: [];
-			if (!selected.includes("functions")) return [];
+			if (!effectiveRoot || !functionsSelected(effectiveRoot)) return [];
 
-			const fromFile = effectiveRoot
-				? readInfisicalProjectId(effectiveRoot)
-				: undefined;
+			const fromFile = readInfisicalProjectId(effectiveRoot);
 			const scope =
 				fromFile && defaults === undefined
 					? (fillScopeProjectId(
@@ -950,8 +952,7 @@ export function firebase(
 				return;
 			}
 
-			const base = anchorPort(state.project.raw);
-			const offset = (app.ports[FIREBASE_APP] ?? base) - base;
+			const offset = suiteOffset(state.project.raw, app.ports[FIREBASE_APP]);
 			const ports = emulatorPorts(state.project.raw, state.selected, offset);
 			const pubsubPort = ports.port.pubsub;
 			const pubsubHost = ports.host.pubsub ?? "127.0.0.1";
@@ -997,7 +998,7 @@ export function firebase(
 				const fnEnv = options.functionsEnv;
 				if (!fnEnv) return;
 
-				const targetPath = functionsEnvAbsPath(ctx.root);
+				const targetPath = functionsEnvPaths(ctx.root)?.abs;
 				if (!targetPath) return;
 
 				const secretDefaults = functionsSecretDefaults(
@@ -1034,7 +1035,7 @@ export function firebase(
 			},
 
 			async afterServersStop(ctx) {
-				checkouts.endRun(ctx?.root, (written) =>
+				checkouts.endRun(ctx.root, (written) =>
 					endRunFunctionsEnv(written, options.functionsEnv),
 				);
 			},
@@ -1079,13 +1080,14 @@ export function firebase(
 				...firebaseChecks({
 					project: projectOf,
 					workdir: workdirOf,
-					emulators: (root) =>
-						checkouts.get(root)?.config?.selected ??
-						selectEmulators(projectOf(root).raw, options.emulators),
+					emulators: selectedOf,
 					dataDir: () =>
 						dataDir && normalize(join(workdirOption ?? ".", dataDir)),
 					...(options.functionsEnv
-						? { functionsEnvPath: (root: string) => functionsEnvRelPath(root) }
+						? {
+								functionsEnvPath: (root: string) =>
+									functionsEnvPaths(root)?.rel,
+							}
 						: {}),
 					configFile,
 					root: checkouts.lastRoot,
@@ -1119,25 +1121,17 @@ export function firebase(
 			return rows;
 		},
 
-		// Only publish emulator hosts to linked checkouts when this run actually
-		// starts or reuses the `firebase` app; a run without it leaves no dead
-		// emulator endpoints in `runs.json`.
+		// A run without the `firebase` app publishes no emulator hosts, so
+		// `runs.json` holds no dead endpoints for linked checkouts.
 		exportEnv: (ctx) => {
 			const state = checkouts.configOf(ctx.root);
 			if (!state) return undefined;
 			if (!ctx.selectedApps?.includes(FIREBASE_APP)) return undefined;
 
-			const base = anchorPort(state.project.raw);
-			const ports = ctx.ports as Record<string, number>;
-			const offset = (ports[FIREBASE_APP] ?? base) - base;
-			const isolation: Record<string, string> = shouldIsolateCredentials(
-				ctx.root,
-			)
-				? {
-						GOOGLE_APPLICATION_CREDENTIALS: "",
-						CLOUDSDK_CONFIG: emulatorCloudSdkDir(tmpDirOf(ctx.root)),
-					}
-				: {};
+			const offset = suiteOffset(
+				state.project.raw,
+				(ctx.ports as Record<string, number>)[FIREBASE_APP],
+			);
 			return {
 				...buildEmulatorEnv(
 					state.project.raw,
@@ -1145,7 +1139,8 @@ export function firebase(
 					state.resolvedProjectId,
 					offset,
 				),
-				...isolation,
+				// Unlike `appEnv`, without `METADATA_SERVER_DETECTION`.
+				...credentialIsolation(ctx.root),
 			};
 		},
 	};

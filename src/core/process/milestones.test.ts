@@ -19,6 +19,22 @@ it("reports a milestone once its line is complete, across chunks and escapes", (
 	]);
 });
 
+it("strips a colour code a chunk boundary cut in two", () => {
+	const scanner = createMilestoneScanner([
+		{ pattern: /^ready/, text: "ready" },
+	]);
+	expect(texts(scanner, "\u001b[3")).toEqual([]);
+	expect(texts(scanner, "2mready\u001b[0m\n")).toEqual(["ready"]);
+});
+
+it("reports a line ending in a bare carriage return at once: the app may print nothing after it", () => {
+	const scanner = createMilestoneScanner([
+		{ pattern: /^Shutting down/, text: "stopping" },
+	]);
+	expect(texts(scanner, "Shutting down\r")).toEqual(["stopping"]);
+	expect(texts(scanner, "\n")).toEqual([]);
+});
+
 it("reports a step printed twice twice, and every milestone a line matches", () => {
 	const scanner = createMilestoneScanner([
 		{ pattern: /reloaded/g, text: "reloaded" },

@@ -1,7 +1,8 @@
 import { remainingTime, withDeadline } from "../core/deadline";
-import { isTcpPortOpen } from "../core/network";
+import { isTcpPortOpen } from "../core/tcp-probe";
 import type {
 	BuncargoContainer,
+	BuncargoVolume,
 	ContainerRuntimeName,
 	PortContainerOwner,
 } from "../types";
@@ -85,7 +86,7 @@ export function portOwnersOf(
 			name: container.name,
 			composeProject: container.labels.composeProject,
 			root: container.labels.root,
-			...(runtime ? { runtime } : {}),
+			runtime,
 		};
 
 		for (const port of container.ports) {
@@ -122,7 +123,6 @@ export function buncargoContainersOf(
 	});
 }
 
-/** `availability()` said up: the daemon answers. */
 export function isRuntimeUp(
 	runtime: Pick<ContainerRuntimeAdapter, "availability">,
 ): boolean {
@@ -154,6 +154,69 @@ export async function buncargoContainersOn(
 	return buncargoContainersOf(await runtime.containers(signal), runtime.name);
 }
 
+/** What a machine-wide reader got from every runtime it asked. */
+export interface RuntimeReading {
+	/** The runtimes whose listings all answered. */
+	answered: ContainerRuntimeAdapter[];
+	/** The runtimes a listing failed on, and why: never read as holding nothing. */
+	failed: { runtime: ContainerRuntimeAdapter; error: unknown }[];
+	/** The buncargo containers of every runtime that answered. */
+	containers: BuncargoContainer[];
+	/** Their volumes, when asked for. */
+	volumes: BuncargoVolume[];
+}
+
+/**
+ * List every runtime at once: its buncargo containers, and its volumes with
+ * `volumes`. Each caller says what a runtime in `failed` means to it (the
+ * sweep skips it, a removal refuses), so silence is never an empty listing.
+ */
+export async function readRuntimes(
+	runtimes: readonly ContainerRuntimeAdapter[],
+	options: { volumes?: boolean } = {},
+): Promise<RuntimeReading> {
+	const reading: RuntimeReading = {
+		answered: [],
+		failed: [],
+		containers: [],
+		volumes: [],
+	};
+	const listings = await Promise.all(
+		runtimes.map(async (runtime) => {
+			try {
+				const [containers, volumes] = await Promise.all([
+					buncargoContainersOn(runtime),
+					options.volumes ? runtime.listVolumes() : [],
+				]);
+				return { runtime, containers, volumes };
+			} catch (error) {
+				return { runtime, error };
+			}
+		}),
+	);
+
+	for (const listing of listings) {
+		if ("error" in listing) {
+			reading.failed.push({ runtime: listing.runtime, error: listing.error });
+			continue;
+		}
+		reading.answered.push(listing.runtime);
+		reading.containers.push(...listing.containers);
+		reading.volumes.push(...listing.volumes);
+	}
+	return reading;
+}
+
+/** Every volume of every runtime. Throws when one cannot answer: it may hold any. */
+export async function listVolumesOf(
+	runtimes: readonly Pick<ContainerRuntimeAdapter, "listVolumes">[],
+): Promise<BuncargoVolume[]> {
+	const listings = await Promise.all(
+		runtimes.map((runtime) => runtime.listVolumes()),
+	);
+	return listings.flat();
+}
+
 /**
  * Which container publishes each host port. A runtime that cannot answer
  * names no container; the port's process owner still does.
@@ -170,7 +233,8 @@ export async function containerPortOwners(
 	}
 }
 
-const DEFAULT_LOG_TAIL = 20;
+/** Lines of container output a diagnosis collects. */
+const LOG_TAIL = 20;
 
 /**
  * State and recent output for one service, or undefined when the runtime has
@@ -205,7 +269,7 @@ export async function diagnoseService(
 
 		const logTail = await runtime.logs({
 			id: container.id,
-			tail: request.tail ?? DEFAULT_LOG_TAIL,
+			tail: LOG_TAIL,
 			root: request.root,
 			signal: request.signal,
 			timeoutMs: remainingTime(deadline),

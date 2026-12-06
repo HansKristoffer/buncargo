@@ -1,8 +1,7 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -24,7 +23,7 @@ import {
 	readOffsetClaims,
 } from "../core/offset-claims";
 import { readProcessIdentity } from "../core/process-identity";
-import { readRemovals } from "../core/removal-log";
+import { readRemovals, removalActor } from "../core/removal-log";
 import {
 	holdToInherit,
 	LIVE,
@@ -35,13 +34,20 @@ import {
 	releaseRun,
 } from "../core/run-registry";
 import { runEntry } from "../core/run-registry.testing";
-import { useTempHome } from "../core/test-env.testing";
+import {
+	fakeBinary,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+	withEnv,
+} from "../core/test-env.testing";
 import { DELETED_CHECKOUT_SETTLE_MS } from "../core/watchdog-constants";
 import type { BuncargoContainer, BuncargoVolume } from "../types";
 import {
 	fakeAppleRuntime,
 	fakeRuntime,
 	listedAs,
+	runtimeContainer,
 } from "./fake-runtime.testing";
 import { withProjectLifecycleLock } from "./project-lock";
 import {
@@ -50,21 +56,20 @@ import {
 	settleDeletedCheckouts,
 	sweepOrphanedContainers,
 } from "./sweep";
-import type { ComposeProjectResources, ContainerDownRequest } from "./types";
+import type { ContainerDownRequest, RuntimeContainer } from "./types";
 
 // Each test's runs, claims and routes start empty.
 const home = useTempHome();
 let checkout = "";
 const unreadable = unreadableCheckout();
+const scopeDir = useTempDirs("all");
+const tempDir = useTempDirs();
 
 beforeAll(() => {
-	checkout = mkdtempSync(join(tmpdir(), "buncargo-checkout-"));
+	checkout = scopeDir("buncargo-checkout-");
 });
 
-afterAll(() => {
-	rmSync(checkout, { recursive: true, force: true });
-	unreadable?.cleanup();
-});
+afterAll(() => unreadable?.cleanup());
 
 /** Give `root` a port claim for `projectName`, as a run of this user's does. */
 function claim(projectName: string, root: string) {
@@ -1232,10 +1237,10 @@ describe("sweepOrphanedContainers, for a deleted checkout's integration stack", 
 		});
 
 	/** Docker as far as the label fallback needs it, recording what it is asked. */
-	function dockerWithStack(resources: ComposeProjectResources) {
+	function dockerWithStack(containers: RuntimeContainer[]) {
 		const asked = { stopped: [] as string[], volumes: [] as string[] };
 		const runtime = fakeRuntime({
-			listComposeProjectResources: async () => resources,
+			containers: async () => containers,
 			stop: async (ids: string[]) => {
 				asked.stopped.push(...ids);
 			},
@@ -1248,36 +1253,30 @@ describe("sweepOrphanedContainers, for a deleted checkout's integration stack", 
 	}
 
 	it("runs the stack's CLI from PATH when the checkout's copy is gone", async () => {
-		const bin = mkdtempSync(join(tmpdir(), "buncargo-path-"));
+		const bin = tempDir("buncargo-path-");
 		const marker = join(bin, "called");
-		writeFileSync(
-			join(bin, "buncargo-test-cli"),
-			`#!/bin/sh\necho "$*" > '${marker}'\n`,
-			{ mode: 0o755 },
-		);
-		const path = process.env.PATH;
-		process.env.PATH = `${bin}:${path}`;
-		try {
+		fakeBinary(bin, "buncargo-test-cli", `echo "$*" > '${marker}'\n`);
+		await withEnv({ PATH: `${bin}:${process.env.PATH}` }, async () => {
 			await publishRun(deletedRun({ down: [missingCli, "stop"] }));
 			await sweepOrphanedContainers({ runtimes: [stubRuntime([]).runtime] });
-			expect(readFileSync(marker, "utf8")).toBe("stop\n");
-			expect(await loadRuns()).toEqual([]);
-		} finally {
-			process.env.PATH = path;
-			rmSync(bin, { recursive: true, force: true });
-		}
+		});
+		expect(readFileSync(marker, "utf8")).toBe("stop\n");
+		expect(await loadRuns()).toEqual([]);
 	});
 
 	it("stops its containers by Compose project when no CLI is left, keeping volumes", async () => {
-		const { runtime, asked } = dockerWithStack({
-			containers: [
-				{ id: "api", project: "demo-stack", running: true, root: "" },
-				{ id: "exited", project: "demo-stack", running: false, root: "" },
-				{ id: "neighbour", project: "other", running: true, root: "" },
-			],
-			volumes: [{ name: "demo-stack_db", project: "demo-stack" }],
-			networks: [],
-		});
+		const { runtime, asked } = dockerWithStack([
+			runtimeContainer({ id: "api", labels: { composeProject: "demo-stack" } }),
+			runtimeContainer({
+				id: "exited",
+				state: "exited",
+				labels: { composeProject: "demo-stack" },
+			}),
+			runtimeContainer({
+				id: "neighbour",
+				labels: { composeProject: "other" },
+			}),
+		]);
 		await publishRun(
 			deletedRun({ down: [missingCli, "stop"], composeProject: "demo-stack" }),
 		);
@@ -1290,11 +1289,7 @@ describe("sweepOrphanedContainers, for a deleted checkout's integration stack", 
 	});
 
 	it("keeps the entry, and reports it, when nothing records the containers' project", async () => {
-		const { runtime, asked } = dockerWithStack({
-			containers: [],
-			volumes: [],
-			networks: [],
-		});
+		const { runtime, asked } = dockerWithStack([]);
 		await publishRun(deletedRun({ down: [missingCli, "stop"] }));
 		const result = await sweepOrphanedContainers({ runtimes: [runtime] });
 		expect(asked.stopped).toEqual([]);
@@ -1335,28 +1330,16 @@ describe("sweepOrphanedContainers and named hosts", () => {
 
 describe("settleDeletedCheckouts", () => {
 	const gone = join(tmpdir(), "buncargo-never-existed");
-	const optIn = process.env.BUNCARGO_PRUNE_DELETED_CHECKOUTS;
 	/** A pass long enough after the first to confirm the deletion. */
 	const LATER = NOW + DELETED_CHECKOUT_SETTLE_MS;
-
-	afterEach(() => {
-		if (optIn === undefined) {
-			delete process.env.BUNCARGO_PRUNE_DELETED_CHECKOUTS;
-		} else {
-			process.env.BUNCARGO_PRUNE_DELETED_CHECKOUTS = optIn;
-		}
-	});
+	useEnv({ BUNCARGO_PRUNE_DELETED_CHECKOUTS: undefined });
 
 	function setup(options: {
 		enabled: boolean;
 		claims: Record<string, string>;
 		left?: BuncargoContainer[];
 	}) {
-		if (options.enabled) {
-			process.env.BUNCARGO_PRUNE_DELETED_CHECKOUTS = "1";
-		} else {
-			delete process.env.BUNCARGO_PRUNE_DELETED_CHECKOUTS;
-		}
+		if (options.enabled) process.env.BUNCARGO_PRUNE_DELETED_CHECKOUTS = "1";
 
 		for (const [root, projectName] of Object.entries(options.claims)) {
 			claimOffset({ root, offset: 100, ports: [5532], projectName });
@@ -1393,9 +1376,10 @@ describe("settleDeletedCheckouts", () => {
 				runtimes: [runtime],
 				runs: [],
 				stacks: [],
+				containers: options.left ?? [],
 				result,
 				now,
-				swept: async (stack) => void result.swept.push(stack),
+				actor: () => removalActor("buncargo test"),
 				...extra,
 			});
 		return { removed, result, settle };

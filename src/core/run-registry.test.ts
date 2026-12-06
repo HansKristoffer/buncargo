@@ -728,10 +728,18 @@ describe("runs.json schema", () => {
 		writeFileSync(path, JSON.stringify({ version, runs }));
 	}
 
-	it("drops an entry whose worktree, branch, primary app or hosts do not read", async () => {
+	it("drops an entry whose session id, pid, ports, worktree, branch, primary app, hosts or hold do not read", async () => {
 		const valid = makeRun({ sessionId: "valid" });
+		const { sessionId: _dropped, ...unnamed } = valid;
 		writeRuns(2, [
 			valid,
+			unnamed,
+			{ ...valid, sessionId: "pid", pid: -1 },
+			{
+				...valid,
+				sessionId: "port",
+				apps: [{ ...valid.apps[0], port: 70000 }],
+			},
 			{ ...valid, sessionId: "worktree", worktree: 7 },
 			{ ...valid, sessionId: "branch", branch: ["main"] },
 			{ ...valid, sessionId: "primary", primaryApp: 1 },
@@ -789,30 +797,6 @@ describe("groupRunsByProject", () => {
 describe("the persisted boundary", () => {
 	it("reads a missing file as no runs", async () => {
 		expect(await loadRuns()).toEqual([]);
-	});
-
-	it("rejects invalid target pids and ports", async () => {
-		const run = makeRun();
-		writeFileSync(
-			path,
-			JSON.stringify({
-				version: 2,
-				runs: [
-					{ ...run, pid: -1 },
-					{ ...run, apps: [{ ...run.apps[0], port: 70000 }] },
-				],
-			}),
-		);
-		expect(await loadRuns()).toEqual([]);
-	});
-
-	it("drops an entry with no session id", async () => {
-		const { sessionId: _dropped, ...unnamed } = makeRun();
-		writeFileSync(
-			path,
-			JSON.stringify({ version: 2, runs: [unnamed, makeRun()] }),
-		);
-		expect(await sessions()).toEqual(["s1"]);
 	});
 
 	it("updates and clears exports and suffix across claim, describe, reopen and patchRun", async () => {

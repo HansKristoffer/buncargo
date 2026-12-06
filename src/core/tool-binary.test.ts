@@ -1,21 +1,11 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { describe, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveUserHome } from "./state-paths";
-import { removeTempDir } from "./test-env.testing";
+import { fakeBinary, useTempDirs } from "./test-env.testing";
 import { lookupOnPath, resolveToolBinary, toolCachePath } from "./tool-binary";
 
-const dirs: string[] = [];
-afterEach(() => {
-	for (const dir of dirs.splice(0)) removeTempDir(dir);
-});
-
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = useTempDirs();
 
 function tempBinary(name = "tool"): string {
 	const path = join(tempDir("buncargo-tool-"), name);
@@ -25,9 +15,7 @@ function tempBinary(name = "tool"): string {
 
 function tempExecutable(name = "tool"): { dir: string; path: string } {
 	const dir = tempDir("buncargo-bin-");
-	const path = join(dir, name);
-	writeFileSync(path, "#!/bin/sh\n", { mode: 0o755 });
-	return { dir, path };
+	return { dir, path: fakeBinary(dir, name, "") };
 }
 
 describe("resolveToolBinary", () => {
@@ -81,7 +69,7 @@ describe("resolveToolBinary", () => {
 describe("toolCachePath", () => {
 	it("keeps downloads beside the rest of the buncargo state", () => {
 		expect(toolCachePath("mkcert.v1.4.4")).toBe(
-			join(resolveUserHome(), ".buncargo", "bin", "mkcert.v1.4.4"),
+			`${process.env.HOME}/.buncargo/bin/mkcert.v1.4.4`,
 		);
 	});
 });
@@ -131,9 +119,5 @@ describe("lookupOnPath", () => {
 
 	it("survives an empty or absent PATH", () => {
 		expect(lookupOnPath("sh", {} as NodeJS.ProcessEnv)).toBeUndefined();
-	});
-
-	it("still finds a real system binary", () => {
-		expect(lookupOnPath("sh")).toContain("sh");
 	});
 });

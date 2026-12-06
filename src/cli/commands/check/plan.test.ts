@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { useTempDirs } from "../../../core/test-env.testing";
 import {
 	type CheckFiles,
 	type CheckRepo,
@@ -13,16 +13,10 @@ import {
 	touches,
 } from "./plan";
 
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 function tree(files: string[]) {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-check-"));
-	roots.push(root);
+	const root = tempDir("buncargo-check-");
 	for (const file of files) {
 		mkdirSync(dirname(join(root, file)), { recursive: true });
 		writeFileSync(join(root, file), "");

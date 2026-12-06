@@ -1,39 +1,22 @@
 /**
- * Prisma integration for buncargo.
- *
- * When `prisma` is configured in defineDevConfig, `dev.prisma` becomes available
- * with methods to run prisma commands against the Docker development database.
- *
- * @example
- * ```typescript
- * // In dev.config.ts
- * const config = defineDevConfig({
- *   projectPrefix: 'myapp',
- *   services: { postgres: { port: 5432, healthCheck: 'pg_isready' } },
- *   prisma: { cwd: 'packages/prisma' }  // Enable prisma integration
- * })
- *
- * // Usage
- * await dev.prisma.run(['migrate', 'dev'])
- * await dev.prisma.ensureDatabase()
- * const url = dev.prisma.getDatabaseUrl()
- * ```
- *
- * @internal This module is used internally by createDevEnvironment.
+ * `dev.prisma`, present when the config sets `prisma`: Prisma commands
+ * against the checkout's development database.
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	containerRuntimeForEnv,
 	ensureServicesRunning,
 } from "../container-runtime";
 import { agentAwareProcessEnv } from "../core/child-env";
+import { readPackageJson } from "../core/package-manager";
 import { toPortMap } from "../core/ports";
 import { shellExitCode } from "../core/process/exec";
+import { plural } from "../core/style";
 import { getComposeServiceName } from "../planning";
 import type {
 	AppConfig,
@@ -65,7 +48,7 @@ export function installedPrismaMajor(dir: string): number | undefined {
 		const manifest = createRequire(join(dir, "package.json")).resolve(
 			"prisma/package.json",
 		);
-		const { version } = JSON.parse(readFileSync(manifest, "utf8"));
+		const version = readPackageJson(dirname(manifest))?.version;
 		const major = Number.parseInt(String(version), 10);
 		return Number.isFinite(major) ? major : undefined;
 	} catch {
@@ -109,10 +92,7 @@ export function destructivePrismaAction(
 	return undefined;
 }
 
-/**
- * Create a Prisma runner from config (used internally by createDevEnvironment).
- * @internal
- */
+/** The `dev.prisma` runner `createDevEnvironment` attaches. */
 export function createPrismaRunner<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -157,8 +137,6 @@ export function createPrismaRunner<
 	}
 
 	function getDatabaseUrl(): string {
-		// `urlEnvVar` defaults to a name the config need not declare, so the lookup
-		// is by dynamic name and the closed env record has to be widened for it.
 		return resolveDatabaseUrl(env.buildEnvVars());
 	}
 
@@ -309,9 +287,9 @@ export function createPrismaRunner<
 		);
 		if (!missing?.length) return false;
 
-		const plural = missing.length === 1 ? "" : "s";
+		const count = plural(missing.length, "migration");
 		console.error(
-			`❌ ${describeDatabaseUrl(url)} applied ${missing.length} migration${plural} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten.`,
+			`❌ ${describeDatabaseUrl(url)} applied ${count} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten.`,
 		);
 		console.error(
 			"   Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes. Ask before running it.",

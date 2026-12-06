@@ -15,11 +15,11 @@ import { connect } from "node:tls";
 import { getErrorMessage, isNumber, isString, promiseTimeout } from "hanzio";
 import { withFileLock } from "../file-lock";
 import { type Guard, object, optional } from "../json-shape";
-import { isProcessAlive } from "../process/lifecycle";
-import { readProcessIdentitiesCached } from "../process-identity";
-import { defineListRegistry, readJsonDocumentSync } from "../registry-file";
+import { ownersAliveSync } from "../process-identity-sync";
+import { defineListRegistry } from "../registry-file";
 import type { HostsMode } from "../runtime-flags";
 import { chownToInvokingUser } from "../state-paths";
+import { plural } from "../style";
 import { getTailscaleServePath } from "./paths";
 import {
 	describeServePermission,
@@ -87,8 +87,7 @@ export interface TailscaleServeEntry {
 	pid: number;
 	/**
 	 * Birth identity of `pid`. `--bg` entries survive a reboot and pids are
-	 * reused, so a pid alone kept an ended run's entry live: the sweep left
-	 * it, and readers advertised its URL.
+	 * reused, so a pid alone would keep an ended run's entry live.
 	 */
 	processIdentity?: string;
 	httpsPort: number;
@@ -114,36 +113,8 @@ const isServeEntry: Guard<TailscaleServeEntry> = object({
 /** The run an entry belongs to, as liveness judges it. */
 export type ServeOwner = Pick<TailscaleServeEntry, "pid" | "processIdentity">;
 
-/**
- * Whether the run that added each entry is still running: its pid is alive
- * and is still the process it recorded. Identity that cannot be read keeps
- * the entry, as liveness does everywhere: only a mismatch ends it.
- *
- * For the owners it is built from, with one identity read between them, and
- * none for a pid this process has read before: `getEnvVar` asks this inside
- * users' configs on every load and reload, the watchdog on every pass.
- */
-export function serveOwnersAlive(
-	owners: readonly ServeOwner[],
-): (owner: ServeOwner) => boolean {
-	const recorded = owners.flatMap((owner) =>
-		owner.processIdentity === undefined ? [] : [owner.pid],
-	);
-	const identities = readProcessIdentitiesCached(recorded);
-
-	return (owner) => {
-		if (!isProcessAlive(owner.pid)) return false;
-		if (owner.processIdentity === undefined) return true;
-
-		const actual = identities.get(owner.pid);
-		return actual === undefined || actual === owner.processIdentity;
-	};
-}
-
-const REGISTRY_VERSION = 1;
-
 const registry = defineListRegistry<TailscaleServeEntry>({
-	version: REGISTRY_VERSION,
+	version: 1,
 	key: "entries",
 	isEntry: isServeEntry,
 	afterWrite: chownToInvokingUser,
@@ -230,35 +201,19 @@ export function servedTailscaleUrls(
 	return urls;
 }
 
-export async function readServedTailscaleUrls(
-	root: string,
-	ports: Readonly<Record<string, number>>,
-): Promise<Record<string, string>> {
-	const entries = await loadTailscaleServeEntries();
-	return servedTailscaleUrls(entries, {
-		root,
-		ports,
-		isAlive: serveOwnersAlive(entries),
-	});
-}
-
-/** {@link readServedTailscaleUrls} for `getEnvVar`, which is synchronous. */
+/**
+ * The served URLs of `root`'s live run (see {@link servedTailscaleUrls}),
+ * read synchronously for `getEnvVar`.
+ */
 export function readServedTailscaleUrlsSync(
 	root: string,
 	ports: Readonly<Record<string, number>>,
 ): Record<string, string> {
-	const entries =
-		readJsonDocumentSync(getTailscaleServePath(), (value) => {
-			const file = value as { version?: unknown; entries?: unknown };
-			return file?.version === REGISTRY_VERSION && Array.isArray(file.entries)
-				? file.entries.filter(isServeEntry)
-				: undefined;
-		}) ?? [];
-
+	const entries = registry.readSync(getTailscaleServePath());
 	return servedTailscaleUrls(entries, {
 		root,
 		ports,
-		isAlive: serveOwnersAlive(entries),
+		isAlive: ownersAliveSync(entries),
 	});
 }
 
@@ -448,7 +403,7 @@ export interface TailscaleServeDeps {
 	 * certificate, so the handshake proves Tailscale is listening there.
 	 */
 	probe: (target: ServeProbeTarget) => Promise<string | undefined>;
-	/** Liveness of the owners it is given ({@link serveOwnersAlive}). */
+	/** Liveness of the owners it is given ({@link ownersAliveSync}). */
 	ownersAlive: (
 		owners: readonly ServeOwner[],
 	) => (owner: ServeOwner) => boolean;
@@ -509,7 +464,7 @@ export function tailscaleServeDeps(): TailscaleServeDeps {
 	return {
 		cli: tailscaleCli,
 		probe: probeTls,
-		ownersAlive: serveOwnersAlive,
+		ownersAlive: ownersAliveSync,
 	};
 }
 
@@ -613,8 +568,7 @@ export interface TailscaleActivation {
  * Every Tailscale problem (no `tailscale`, not logged in, no permission, no
  * HTTPS certificates) is a fallback, never a throw: the app keeps its current
  * URL. Changes run one at a time under the record's lock, with the Serve
- * config read under it too; `tailscale status` runs beside the lock wait, and
- * the probes run together after it.
+ * config read under it too; the probes run together after it.
  */
 export async function activateTailscaleServe(
 	input: {
@@ -899,8 +853,9 @@ export async function diagnoseTailscaleHosts(
 
 	const entries = await loadTailscaleServeEntries();
 	const live = entries.filter(deps.ownersAlive(entries));
-	const count = live.length === 1 ? "1 entry" : `${live.length} entries`;
-	notes.push(`Tailscale Serve: ${count} recorded by buncargo`);
+	notes.push(
+		`Tailscale Serve: ${plural(live.length, "entry", "entries")} recorded by buncargo`,
+	);
 
 	for (const entry of live) {
 		const url = tailscaleServeUrl(entry);

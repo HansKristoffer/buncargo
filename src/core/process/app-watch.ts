@@ -8,9 +8,8 @@ import { formatWarn } from "../style";
  * Restarting an app when its files change, with one recursive watcher per
  * path, so the app's own command needs no `--watch`.
  *
- * `bun --watch` keeps about 3,000 descriptors per reload on macOS; a few
- * watched APIs across checkouts filled the machine's file table and failed
- * typecheckers, simulators and browsers with ENFILE. Here every reload is a
+ * `bun --watch` keeps about 3,000 descriptors per reload on macOS, which across
+ * checkouts exhausts the machine's file table (ENFILE). Here every reload is a
  * fresh process (the supervisor's restart: SIGTERM, wait for the exit, spawn),
  * so nothing accumulates, and the watcher is one FSEvents stream per path.
  */
@@ -18,8 +17,11 @@ import { formatWarn } from "../style";
 const DEFAULT_IGNORE = ["**/node_modules/**", "**/.git/**", "**/.buncargo/**"];
 const DEFAULT_DEBOUNCE_MS = 50;
 
-/** Compile ignore globs once so each fs event matches without allocating. */
-function compileIgnoreMatcher(
+/**
+ * Whether a changed path, relative to the app's directory, is ignored. Compiled
+ * once so each fs event matches without allocating.
+ */
+export function compileIgnoreMatcher(
 	ignore: readonly string[] = [],
 ): (path: string) => boolean {
 	const globs: Bun.Glob[] = [];
@@ -49,15 +51,6 @@ let cachedDefaultIgnoreMatcher: ((path: string) => boolean) | undefined;
 function getDefaultIgnoreMatcher(): (path: string) => boolean {
 	cachedDefaultIgnoreMatcher ??= compileIgnoreMatcher();
 	return cachedDefaultIgnoreMatcher;
-}
-
-/** Whether a changed path, relative to the app's directory, is ignored. */
-export function isIgnoredChange(
-	path: string,
-	ignore: readonly string[] = [],
-): boolean {
-	if (ignore.length === 0) return getDefaultIgnoreMatcher()(path);
-	return compileIgnoreMatcher(ignore)(path);
 }
 
 /**

@@ -5,16 +5,17 @@ import {
 	newLivenessMemo,
 	type RunEntry,
 } from "./run-registry";
+import { RUNS_FILENAME } from "./run-registry-read";
 import { getStateDir } from "./state-paths";
 
 /**
  * Waiting on `runs.json`: wake when it is replaced, or after a fallback.
  *
- * `wait`, `restart --wait` and `dev --detach` polled the registry every
- * 250–500 ms, and `wait`'s readers asked `ps` for every live entry each time
- * (a fork per poll on macOS). The run rewrites `runs.json` by renaming a temp
- * file over it, which `fs.watch` on the state directory reports, so a reader
- * that sleeps until then sees a milestone within milliseconds of it landing.
+ * Used by `wait`, `restart --wait` and `dev --detach` instead of polling, which
+ * would ask `ps` for every live entry each time (a fork per poll on macOS).
+ * The run rewrites `runs.json` by renaming a temp file over it, which
+ * `fs.watch` on the state directory reports, so a reader that sleeps until
+ * then sees a milestone within milliseconds of it landing.
  * The fallback tick is what notices what writes nothing: a run that died by
  * SIGKILL without patching its entry, and filesystems `fs.watch` cannot see.
  */
@@ -77,7 +78,7 @@ const SYSTEM_REGISTRY_WATCH_DEPS: RegistryWatchDeps = {
 
 /** `runs.json` in the state directory. */
 export function runsFile(): WatchedFile {
-	return { dir: getStateDir(), name: "runs.json" };
+	return { dir: getStateDir(), name: RUNS_FILENAME };
 }
 
 /** Wake on changes to `files` (one watcher per directory), or the fallback. */

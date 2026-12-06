@@ -1,20 +1,15 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import {
-	chmodSync,
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isProcessAlive } from "../process/lifecycle";
+import { until, useTempDirs, withEnv } from "../test-env.testing";
 import {
 	parseQuickTunnelUrlFromOutput,
 	startCloudflaredTunnel,
 } from "./cloudflared-process";
+
+const tempDir = useTempDirs();
 
 describe("parseQuickTunnelUrlFromOutput", () => {
 	it("parses URL from ASCII box pipe line", () => {
@@ -40,17 +35,13 @@ describe("parseQuickTunnelUrlFromOutput", () => {
 const LOCAL_URL = "http://localhost:3000";
 
 describe("cloudflared process ownership", () => {
-	const dirs: string[] = [];
 	const tunnels: ReturnType<typeof startCloudflaredTunnel>[] = [];
 	afterEach(async () => {
 		await Promise.allSettled(tunnels.splice(0).map((tunnel) => tunnel.close()));
-		for (const dir of dirs.splice(0))
-			rmSync(dir, { recursive: true, force: true });
 	});
 	/** A stand-in cloudflared that ignores SIGTERM and records its pid. */
 	function fixture(output = "") {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-tunnel-child-"));
-		dirs.push(dir);
+		const dir = tempDir("buncargo-tunnel-child-");
 		const path = join(dir, "cloudflared");
 		const pidfile = join(dir, "pid");
 		writeFileSync(
@@ -65,13 +56,6 @@ describe("cloudflared process ownership", () => {
 		return existsSync(pidfile)
 			? Number(readFileSync(pidfile, "utf8"))
 			: undefined;
-	}
-	async function until(condition: () => boolean, timeoutMs = 5000) {
-		const deadline = Date.now() + timeoutMs;
-		while (!condition()) {
-			if (Date.now() > deadline) throw new Error("condition not met in time");
-			await Bun.sleep(20);
-		}
 	}
 	it("terminates a child ignoring TERM before reporting URL timeout", async () => {
 		const tunnel = startCloudflaredTunnel(LOCAL_URL, {
@@ -132,32 +116,31 @@ setInterval(() => {}, 1000);`,
 		);
 		let pid: number | undefined;
 		try {
-			await until(() => stubPid(binary) !== undefined);
-			pid = stubPid(binary);
-			expect(pid && isProcessAlive(pid)).toBe(true);
+			pid = await until(() => stubPid(binary), {
+				what: "the stand-in cloudflared to start",
+			});
+			expect(isProcessAlive(pid)).toBe(true);
 			parent.kill("SIGKILL");
 			await exited;
-			await until(() => !(pid && isProcessAlive(pid)));
+			const started = pid;
+			await until(() => !isProcessAlive(started), {
+				what: "cloudflared to exit with its parent",
+			});
 		} finally {
 			parent.kill("SIGKILL");
 			if (pid && isProcessAlive(pid)) process.kill(pid, "SIGKILL");
 		}
 	}, 10_000);
 	it("keeps the connect tokens out of cloudflared's environment", async () => {
-		const saved = process.env.BUNCARGO_CONNECT_TOKENS;
-		process.env.BUNCARGO_CONNECT_TOKENS = "bc_share_secret";
-		try {
-			const tunnel = startCloudflaredTunnel(LOCAL_URL, {
+		const tunnel = withEnv({ BUNCARGO_CONNECT_TOKENS: "bc_share_secret" }, () =>
+			startCloudflaredTunnel(LOCAL_URL, {
 				binary: fixture(
 					'console.log("https://" + (process.env.BUNCARGO_CONNECT_TOKENS ? "leaked" : "clean") + ".trycloudflare.com");',
 				),
 				graceMs: 60,
-			});
-			tunnels.push(tunnel);
-			expect(await tunnel.url).toBe("https://clean.trycloudflare.com");
-		} finally {
-			if (saved === undefined) delete process.env.BUNCARGO_CONNECT_TOKENS;
-			else process.env.BUNCARGO_CONNECT_TOKENS = saved;
-		}
+			}),
+		);
+		tunnels.push(tunnel);
+		expect(await tunnel.url).toBe("https://clean.trycloudflare.com");
 	});
 });

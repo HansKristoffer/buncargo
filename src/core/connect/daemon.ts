@@ -1,4 +1,4 @@
-import { readdir, readFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { getErrorMessage } from "hanzio";
 import { abortableSleep } from "../deadline";
 import { withFileLock } from "../file-lock";
@@ -7,10 +7,10 @@ import { readLiveRuns } from "../run-registry";
 import { connectOrigin } from "../runtime-flags";
 import { stateFilePath } from "../state-paths";
 import { emptyDirectory, readDirectory, requireReceiver } from "./client";
-import { intentsPath, writeCoordinatorState } from "./coordinator-state";
+import { readIntents, writeCoordinatorState } from "./coordinator-state";
 import { newCredential } from "./credentials";
 import { HEARTBEAT_MS, record } from "./protocol";
-import { createPublisher, type SharingIntent } from "./publisher";
+import { createPublisher } from "./publisher";
 import { createVisitors } from "./visitors";
 
 /** How long the coordinator shares nothing before it considers leaving. */
@@ -19,19 +19,11 @@ const IDLE_TIMEOUT_MS = 60_000;
 /** Whether a live run on this origin has written an intent the coordinator has not read yet. */
 async function hasWantedIntent(origin: string): Promise<boolean> {
 	const runs = await readLiveRuns();
-	const files = await readdir(intentsPath()).catch(() => []);
-	for (const file of files.filter((file) => file.endsWith(".json"))) {
-		const intent = await readFile(`${intentsPath()}/${file}`, "utf8")
-			.then((text) => JSON.parse(text) as SharingIntent)
-			.catch(() => undefined);
-		if (
-			intent?.origin === origin &&
-			runs.some((run) => run.sessionId === intent.sessionId)
-		) {
-			return true;
-		}
-	}
-	return false;
+	return (await readIntents()).some(
+		({ intent }) =>
+			intent.origin === origin &&
+			runs.some((run) => run.sessionId === intent.sessionId),
+	);
 }
 
 /**
@@ -73,46 +65,36 @@ function createPublications(origin: string) {
 		async refresh(): Promise<string | undefined> {
 			const runs = await readLiveRuns();
 			const wanted = new Set<string>();
-			const files = await readdir(intentsPath()).catch(() => []);
 			let notice: string | undefined;
 
 			// Renew worktrees together so one failed request cannot consume every run's lease.
 			await Promise.all(
-				files
-					.filter((file) => file.endsWith(".json"))
-					.map(async (file) => {
-						const path = `${intentsPath()}/${file}`;
-
-						try {
-							const intent = JSON.parse(
-								await readFile(path, "utf8"),
-							) as SharingIntent;
-							const run = runs.find(
-								(run) => run.sessionId === intent.sessionId,
-							);
-							if (!run) {
-								await rm(path, { force: true });
-								return;
-							}
-							if (intent.origin !== origin) {
-								return;
-							}
-
-							wanted.add(intent.sessionId);
-							let publisher = publishers.get(intent.sessionId);
-							if (!publisher) {
-								publisher = createPublisher(intent);
-								publishers.set(intent.sessionId, publisher);
-							}
-
-							const result = await publisher.refresh(run);
-							if (result.rejectedRecipients) {
-								notice = `${result.rejectedRecipients} recipient token(s) rejected; update the sandbox secrets.`;
-							}
-						} catch (error) {
-							notice = getErrorMessage(error, "Publication failed");
+				(await readIntents()).map(async ({ path, intent }) => {
+					try {
+						const run = runs.find((run) => run.sessionId === intent.sessionId);
+						if (!run) {
+							await rm(path, { force: true });
+							return;
 						}
-					}),
+						if (intent.origin !== origin) {
+							return;
+						}
+
+						wanted.add(intent.sessionId);
+						let publisher = publishers.get(intent.sessionId);
+						if (!publisher) {
+							publisher = createPublisher(intent);
+							publishers.set(intent.sessionId, publisher);
+						}
+
+						const result = await publisher.refresh(run);
+						if (result.rejectedRecipients) {
+							notice = `${result.rejectedRecipients} recipient token(s) rejected; update the sandbox secrets.`;
+						}
+					} catch (error) {
+						notice = getErrorMessage(error, "Publication failed");
+					}
+				}),
 			);
 
 			for (const [id, publisher] of publishers) {

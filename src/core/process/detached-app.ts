@@ -2,11 +2,10 @@ import { EventEmitter } from "node:events";
 import { isProcessAlive } from "./lifecycle";
 
 /**
- * A daemonized server has no ChildProcess handle, but is still owned by this
- * run. Watched with `kill(pid, 0)`, which forks nothing; its identity is read
- * only before it is signalled (`terminate.ts`), since a recycled pid must
- * never be signalled, while a recycled pid that merely looks alive is only
- * noticed late.
+ * A daemonized server: no ChildProcess handle, but still owned by this run.
+ * Watched with `kill(pid, 0)`, which forks nothing; its identity is checked
+ * only before it is signalled (`terminate.ts`): a recycled pid must never be
+ * signalled, while one that merely looks alive is only noticed late.
  */
 export class DetachedApp extends EventEmitter {
 	exitCode: number | null = null;

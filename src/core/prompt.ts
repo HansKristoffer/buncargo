@@ -13,9 +13,9 @@ import { chownToInvokingUser, getStateDir, stateFilePath } from "./state-paths";
  * A fourth rule cannot be written per prompt at all: **at most one first-run
  * prompt per run**. A fresh machine can hit both the named hosts setup and the
  * menu bar offer in the same `buncargo dev`, and two setup questions in front
- * of someone who typed `bun dev` is the onboarding this avoids everywhere else. {@link claimFirstRunPrompt} is the
- * token they compete for; whoever asks first wins and the other waits for the
- * next run.
+ * of someone who typed `bun dev` is too many. {@link claimFirstRunPrompt} is
+ * the token they compete for; whoever asks first wins and the other waits for
+ * the next run.
  */
 
 export function isInteractive(): boolean {
@@ -66,10 +66,10 @@ export class PromptInterruptedError extends Error {
  *
  * Ctrl-C and Ctrl-D never pick the fallback: for the hosts offer that is the
  * setup, which asks for a password. Both reject with
- * {@link PromptInterruptedError} and raise SIGINT on the process. readline
- * holds the terminal in raw mode, so the keypress never became a signal: a
- * command with no SIGINT listener now dies of it as it would at any other
- * moment, and `dev`'s listener starts its teardown.
+ * {@link PromptInterruptedError} and raise SIGINT on the process: readline
+ * holds the terminal in raw mode, so the keypress never becomes a signal by
+ * itself. A command with no SIGINT listener dies of it as it would at any
+ * other moment, and `dev`'s listener starts its teardown.
  */
 export async function askChoice<T>(
 	lines: string[],
@@ -114,6 +114,19 @@ export async function askConfirm(lines: string[]): Promise<boolean> {
 		],
 		false,
 	);
+}
+
+/**
+ * A yes/no question in the shape every one of buncargo's has: the question,
+ * then what `y` and a bare Enter each do. Enter means no.
+ */
+export function confirm(prompt: {
+	question: string;
+	yes: string;
+	no: string;
+}): Promise<boolean> {
+	const answers = `  y to ${prompt.yes}  ·  Enter to ${prompt.no}`;
+	return askConfirm([`  ${prompt.question}`, "", answers]);
 }
 
 export interface DeclineMarker {

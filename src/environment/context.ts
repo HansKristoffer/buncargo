@@ -57,6 +57,7 @@ import { planStart, type StartPlan } from "../planning";
 import type {
 	AppConfig,
 	DevEnvironmentTunnelLog,
+	EnvironmentLogSelection,
 	HostsRuntime,
 	LinkInspection,
 	NamedHostsActivation,
@@ -67,11 +68,8 @@ import type {
 	ResolvedLink,
 	ResolvedService,
 	ServiceConfig,
-} from "../types";
-import type {
-	EnvironmentLogSelection,
 	SuffixedEnvironmentOptions,
-} from "../types/environment";
+} from "../types";
 import { logEnvironmentInfo } from "./logging";
 import { allocateReclaiming } from "./port-reclaim";
 import { type StatusOutput, TERMINAL_OUTPUT } from "./status-output";
@@ -93,8 +91,8 @@ export interface StartSelection {
  * Everything a dev environment derives from its config once, up front: identity,
  * ports, URLs and the mutable url/public-url state the CLI flips at runtime.
  *
- * The sibling modules (`env-vars`, `lifecycle`, `servers`, `watchdog`) take this
- * as their only shared state, so `createDevEnvironment` stays a composer.
+ * The sibling modules (`env-vars`, `lifecycle`, `servers`, `run-claim`) take
+ * this as their only shared state, so `createDevEnvironment` stays a composer.
  */
 export interface DevEnvContext {
 	getStartPlan(
@@ -223,7 +221,7 @@ export interface DevEnvContext {
 
 /**
  * A suffixed environment's compose file beside the configured one: the
- * suffix before the extension. Sharing the file let `ci` overwrite the dev
+ * suffix before the extension. A shared file would let `ci` overwrite the dev
  * stack's model, and fail where it is written only when missing.
  */
 function suffixedComposeFile(

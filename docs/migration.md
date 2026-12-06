@@ -133,7 +133,7 @@ Each section lists what a consumer of `buncargo` has to change when crossing one
 - **Custom container runtime adapters** must implement `containerPortOwnersAsync`, and an injected Apple CLI must implement `runAsync`.
 - **Older on-disk state is not read.** Process identities without the `v2:` prefix no longer match (an older run reads as gone), the old `.lock` file protocol is ignored, and `mkcert` / `cloudflared` cached under `tmpdir()` are downloaded again into `~/.buncargo/bin`.
 - **BuncargoBar installs need the release's checksum**, which every release publishes.
-- **Removed config errors:** a top-level `envVars` or an app-level `env` is no longer explained by a dedicated error; use the top-level `env` overlay and `apps.<name>.staticEnv` / `envVars`.
+- **Old config keys fail validation.** A top-level `envVars` or an app-level `env` is rejected with an error that names its replacement: the top-level `env` overlay and `apps.<name>.staticEnv` / `envVars`.
 
 ## 10.0 → 11.0
 

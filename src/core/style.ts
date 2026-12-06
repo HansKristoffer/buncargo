@@ -42,8 +42,7 @@ export function formatUrl(url: string): string {
 /**
  * Whether OSC 8 hyperlinks reach someone who can click them.
  *
- * A log file, a pipe or an agent's shell gets the escapes as noise, and the
- * agents reading those logs spent turns stripping them out.
+ * A log file, a pipe or an agent's shell gets the escapes as noise.
  */
 export function supportsHyperlinks(
 	stream: { isTTY?: boolean } = process.stdout,
@@ -140,4 +139,13 @@ export function formatPidLine(
 ): string {
 	const pad = " ".repeat(Math.max(0, width - name.length));
 	return `     ${colorizeName(name)}${pad}  ${pc.dim(`PID: ${pid}`)}`;
+}
+
+/** `1 app`, `2 apps`: an English count with its noun. */
+export function plural(
+	count: number,
+	noun: string,
+	pluralNoun = `${noun}s`,
+): string {
+	return `${count} ${count === 1 ? noun : pluralNoun}`;
 }

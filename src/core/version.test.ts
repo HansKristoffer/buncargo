@@ -1,13 +1,15 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "./test-env.testing";
 import {
 	compareVersions,
 	findBuncargoPackage,
 	isVersionInRange,
 	parseVersion,
 } from "./version";
+
+const tempDir = useTempDirs();
 
 describe("compareVersions", () => {
 	it("compares numerically, not as strings", () => {
@@ -36,6 +38,7 @@ describe("isVersionInRange", () => {
 describe("parseVersion", () => {
 	it("finds the version in a tool's output", () => {
 		expect(parseVersion("2.40.7\n")).toBe("2.40.7");
+		expect(parseVersion("v22.14.0\n")).toBe("22.14.0");
 		expect(parseVersion("Current Shopify CLI version: 3.93.1")).toBe("3.93.1");
 		expect(parseVersion("unknown")).toBeUndefined();
 	});
@@ -50,15 +53,11 @@ describe("findBuncargoPackage", () => {
 	});
 
 	it("ignores another package's version", () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-version-"));
-		try {
-			writeFileSync(
-				join(dir, "package.json"),
-				JSON.stringify({ name: "someone-else", version: "9.9.9" }),
-			);
-			expect(findBuncargoPackage(dir)).toBeUndefined();
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = tempDir("buncargo-version-");
+		writeFileSync(
+			join(dir, "package.json"),
+			JSON.stringify({ name: "someone-else", version: "9.9.9" }),
+		);
+		expect(findBuncargoPackage(dir)).toBeUndefined();
 	});
 });

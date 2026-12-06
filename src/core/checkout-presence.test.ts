@@ -1,17 +1,14 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkoutPresence, inDiscardedCheckout } from "./checkout-presence";
 import { unreadableCheckout } from "./checkout-presence.testing";
+import { useTempDirs } from "./test-env.testing";
 
-const dir = mkdtempSync(join(tmpdir(), "buncargo-presence-"));
+const dir = useTempDirs("all")("buncargo-presence-");
 const unreadable = unreadableCheckout();
 
-afterAll(() => {
-	rmSync(dir, { recursive: true, force: true });
-	unreadable?.cleanup();
-});
+afterAll(() => unreadable?.cleanup());
 
 describe("checkoutPresence", () => {
 	it("tells a directory that is there from one that is gone", () => {

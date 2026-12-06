@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.4"
+          bun-version-file: package.json
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -39,6 +39,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
+        # Every other job reads package.json's packageManager. This axis stays
+        # only because branch protection requires the checks by name
+        # ("test (ubuntu-latest, 1.4.4)"); the step below fails when it and
+        # packageManager disagree.
         bun: ["1.4.4"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -47,13 +51,23 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ matrix.bun }}
+      - name: Bun matches packageManager
+        run: bun -e 'const want = require("./package.json").packageManager; if (want !== `bun@${Bun.version}`) { console.error(`packageManager is ${want}, the test matrix runs bun@${Bun.version}`); process.exit(1); }'
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      # The hosted macOS runners stall for seconds at a time, which fails
+      # whichever process-spawning test or cleanup hook is running against the
+      # 5 s default (main's own commit failed this way). The longer default
+      # applies to tests and hooks without a timeout of their own. An env
+      # value, not an expression in `run`, so `bun run ci:local` still runs
+      # the step (with the default).
       - name: Test
-        run: bun run test
+        env:
+          TEST_TIMEOUT_ARGS: ${{ matrix.os == 'macos-15' && '--timeout 20000' || '' }}
+        run: bun run test $TEST_TIMEOUT_ARGS
       - name: Build
         run: bun run build
       - name: Verify the packed consumer artifact
@@ -70,7 +84,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.4"
+          bun-version-file: package.json
       - run: bun install --frozen-lockfile
       - run: bun run build:js
       - name: Check startup contracts and report timings
@@ -91,7 +105,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.4"
+          bun-version-file: package.json
       - run: bun install --frozen-lockfile
       - name: Show runtime versions
         run: |
@@ -107,7 +121,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.4"
+          bun-version-file: package.json
       - run: bun install --frozen-lockfile
       - name: Verify frp TLS, HTTP streaming, WebSockets and private TCP
         run: bun run test:integration-frp

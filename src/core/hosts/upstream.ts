@@ -2,15 +2,14 @@
  * Which loopback family a proxied dev server is actually listening on.
  *
  * Dialing `127.0.0.1` unconditionally 502s against a server bound to IPv6
- * loopback only, and Vite's default `localhost` bind does exactly that, so a
- * named URL pointing at a Vite app never resolved while a Bun app on `*:port`
- * worked. The family is probed once per port and remembered, because the
- * alternative, retrying the forward itself, cannot replay a consumed body.
+ * loopback only, which Vite's default `localhost` bind can be. The family is
+ * probed once per port and remembered, because the alternative, retrying the
+ * forward itself, cannot replay a consumed body.
  */
 
 import { isTcpPortOpen } from "../tcp-probe";
 
-export interface UpstreamFamily {
+interface UpstreamFamily {
 	/** Host to hand a socket API. */
 	host: string;
 	/** Authority for a URL, bracketed when IPv6. */
@@ -18,7 +17,7 @@ export interface UpstreamFamily {
 }
 
 /** Preference order: IPv4 first, since most dev servers bind it. */
-export const UPSTREAM_FAMILIES: readonly UpstreamFamily[] = [
+const UPSTREAM_FAMILIES: readonly UpstreamFamily[] = [
 	{ host: "127.0.0.1", authority: "127.0.0.1" },
 	{ host: "::1", authority: "[::1]" },
 ];

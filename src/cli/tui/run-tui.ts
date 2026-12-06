@@ -21,6 +21,7 @@ import {
 } from "../../core/process/run-output";
 import { splitCommandLine } from "../../core/shell-quote";
 import { colorizeName } from "../../core/style";
+import { startWhenBound } from "../dev-late-start";
 import { copyToClipboard } from "./clipboard";
 import {
 	fit,
@@ -103,6 +104,38 @@ const OVERVIEW_TRIM_SLACK = 500;
 const ESC = "\u001b";
 const LEAVE = "\u001d";
 const ESC_WAIT_MS = 30;
+
+type Motion = "up" | "down" | "pgup" | "pgdn" | "home" | "end";
+
+/**
+ * Keys that move in every list and pane, before an app's own actions: the
+ * arrows, `k`/`j`, and the escape sequences each terminal sends for them.
+ */
+const MOTION_KEYS = new Map<string, Motion>([
+	["\u001b[A", "up"],
+	["k", "up"],
+	["\u001b[B", "down"],
+	["j", "down"],
+	["\u001b[5~", "pgup"],
+	["\u001b[6~", "pgdn"],
+	["\u001b[H", "home"],
+	["\u001bOH", "home"],
+	["\u001b[1~", "home"],
+	["\u001b[F", "end"],
+	["\u001bOF", "end"],
+	["\u001b[4~", "end"],
+]);
+
+/**
+ * The info overlay's further motions. A pane scrolls half a page on Ctrl-U
+ * and Ctrl-D too, but reads `g`/`G` only after the app's own actions.
+ */
+const INFO_MOTION_KEYS = new Map<string, Motion>([
+	["\u0015", "pgup"],
+	["\u0004", "pgdn"],
+	["g", "home"],
+	["G", "end"],
+]);
 
 /**
  * Mouse reporting (SGR encoding, with drags): the wheel scrolls the pane, a
@@ -337,19 +370,14 @@ export class RunTui {
 
 	private startLeftOut(app: string): void {
 		const { output } = this.options;
-		const bound = output.startApp;
 		// Still starting (its seed, a later wave): started once that is done.
 		this.flash(
-			bound
+			output.startApp
 				? `Starting ${app}…`
 				: `${app} starts once the run's startup is done…`,
 		);
-
-		const started = (
-			bound ? Promise.resolve(bound) : output.whenStartAppBound()
-		)
-			// The run ended first: nothing to start, nothing to say.
-			.then((start) => start?.(app));
+		// The run ended first: nothing to start, nothing to say.
+		const started = startWhenBound(output, app, () => {});
 		void started.then(
 			(reply) => {
 				if (!this.active || !reply) return;
@@ -413,8 +441,8 @@ export class RunTui {
 
 		this.unsubscribe = output.subscribe({
 			line: (line) => {
-				// Overview renders `line.text`, never `line.raw`; dropping `raw` cuts
-				// retained string memory roughly in half across 10k buffered lines.
+				// Overview renders `line.text`, never `line.raw`: dropping `raw`
+				// roughly halves the memory the buffered lines hold.
 				const stored = line.raw ? { ...line, raw: "" } : line;
 				const isErrorOrWarn = this.classifyOverviewError(stored);
 				if (isErrorOrWarn) this.errorMatched.add(stored);
@@ -798,13 +826,14 @@ export class RunTui {
 			interact: () => true,
 			picker: ({ index, intent }) => {
 				const targets = this.urlTargets();
-				if (key === "\u001b[A" || key === "k") {
+				const motion = MOTION_KEYS.get(key);
+				if (motion === "up") {
 					this.mode = {
 						kind: "picker",
 						index: Math.max(0, index - 1),
 						intent,
 					};
-				} else if (key === "\u001b[B" || key === "j") {
+				} else if (motion === "down") {
 					this.mode = {
 						kind: "picker",
 						index: Math.min(targets.length - 1, index + 1),
@@ -843,38 +872,22 @@ export class RunTui {
 				const paneRows = Math.max(1, this.renderPaneSize().rows);
 				const maxScroll = Math.max(0, this.infoLines().length - paneRows);
 				const half = Math.max(1, Math.floor(paneRows / 2));
+				// A page is half the pane here; `g`/`G` go to either end.
+				const motion = MOTION_KEYS.get(key) ?? INFO_MOTION_KEYS.get(key);
 				if (key === ESC || key === "i" || key === "?" || key === "q") {
 					this.closeInfo();
 				} else if (key === "\u0003") {
 					this.options.quit();
-				} else if (key === "\u001b[A" || key === "k") {
-					this.mode = { kind: "info", scroll: Math.max(0, scroll - 1) };
-				} else if (key === "\u001b[B" || key === "j") {
-					this.mode = {
-						kind: "info",
-						scroll: Math.min(maxScroll, scroll + 1),
-					};
-				} else if (key === "\u001b[5~" || key === "\u0015") {
-					this.mode = { kind: "info", scroll: Math.max(0, scroll - half) };
-				} else if (key === "\u001b[6~" || key === "\u0004") {
-					this.mode = {
-						kind: "info",
-						scroll: Math.min(maxScroll, scroll + half),
-					};
-				} else if (
-					key === "\u001b[H" ||
-					key === "\u001bOH" ||
-					key === "\u001b[1~" ||
-					key === "g"
-				) {
-					this.mode = { kind: "info", scroll: 0 };
-				} else if (
-					key === "\u001b[F" ||
-					key === "\u001bOF" ||
-					key === "\u001b[4~" ||
-					key === "G"
-				) {
-					this.mode = { kind: "info", scroll: maxScroll };
+				} else if (motion) {
+					const to = typedSwitch(motion, {
+						up: () => scroll - 1,
+						down: () => scroll + 1,
+						pgup: () => scroll - half,
+						pgdn: () => scroll + half,
+						home: () => 0,
+						end: () => maxScroll,
+					});
+					this.mode = { kind: "info", scroll: clamp(to, 0, maxScroll) };
 				}
 				return true;
 			},
@@ -884,16 +897,23 @@ export class RunTui {
 
 		const visibleRows = Math.max(1, this.renderPaneSize().rows);
 		const halfPage = Math.max(1, Math.floor(visibleRows / 2));
+		const page = Math.max(1, visibleRows - 1);
+
+		// End: back to the live bottom. Home: the oldest line kept.
+		const motion = MOTION_KEYS.get(key);
+		if (motion) {
+			typedSwitch(motion, {
+				up: () => this.select((this.selected - 1 + count) % count),
+				down: () => this.select((this.selected + 1) % count),
+				pgup: () => this.scrollBy(page),
+				pgdn: () => this.scrollBy(-page),
+				home: () => this.scrollBy(Number.MAX_SAFE_INTEGER),
+				end: () => this.scrollTo(app ?? "", 0),
+			});
+			return;
+		}
 
 		switch (key) {
-			case "\u001b[A":
-			case "k":
-				this.select((this.selected - 1 + count) % count);
-				return;
-			case "\u001b[B":
-			case "j":
-				this.select((this.selected + 1) % count);
-				return;
 			case "\u001b":
 				if (this.searchQuery) {
 					this.clearSearch();
@@ -909,28 +929,11 @@ export class RunTui {
 				if (canInteract) this.mode = { kind: "interact" };
 				return;
 			}
-			case "\u001b[5~":
-				this.scrollBy(Math.max(1, visibleRows - 1));
-				return;
-			case "\u001b[6~":
-				this.scrollBy(-Math.max(1, visibleRows - 1));
-				return;
 			case "\u0015": // Ctrl-U: half-page up
 				this.scrollBy(halfPage);
 				return;
 			case "\u0004": // Ctrl-D: half-page down
 				this.scrollBy(-halfPage);
-				return;
-			// End: back to the live bottom. Home: the oldest line kept.
-			case "\u001b[F":
-			case "\u001bOF":
-			case "\u001b[4~":
-				this.scrollTo(app ?? "", 0);
-				return;
-			case "\u001b[H":
-			case "\u001bOH":
-			case "\u001b[1~":
-				this.scrollBy(Number.MAX_SAFE_INTEGER);
 				return;
 			case "/":
 				this.mode = {
@@ -1099,19 +1102,21 @@ export class RunTui {
 		);
 	}
 
+	/** A task not running, or an app stopped or failed: `s` starts it. */
+	private isStopped(app: string): boolean {
+		const state = this.options.output.states.get(app);
+		if (this.taskSet.has(app)) return state?.detail !== "running";
+		return state?.state === "stopped" || state?.state === "failed";
+	}
+
 	private toggleStopStart(app: string): void {
 		if (this.notStarted(app)) {
 			this.startLeftOut(app);
 			return;
 		}
 
-		const state = this.options.output.states.get(app);
 		const isTask = this.taskSet.has(app);
-		const isStopped = isTask
-			? state?.detail !== "running"
-			: state?.state === "stopped" || state?.state === "failed";
-
-		if (isStopped) {
+		if (this.isStopped(app)) {
 			this.triggerRestart(app, isTask ? "Running" : "Starting");
 			return;
 		}
@@ -1825,7 +1830,6 @@ export class RunTui {
 				? [this.header(app, side, cols)]
 				: [this.header(app, side, cols), ...body, this.footer(app, cols)];
 
-		// Only the rows that changed since the last frame are written.
 		let out = "";
 		next.forEach((row, index) => {
 			if (this.frame[index] !== row) out += `\u001b[${index + 1};1H${row}`;
@@ -2110,10 +2114,7 @@ export class RunTui {
 		}
 
 		const isTask = this.taskSet.has(app);
-		const state = this.options.output.states.get(app);
-		const isStopped = isTask
-			? state?.detail !== "running"
-			: state?.state === "stopped" || state?.state === "failed";
+		const isStopped = this.isStopped(app);
 		const stopHint = isTask
 			? isStopped
 				? []

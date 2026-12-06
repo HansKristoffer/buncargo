@@ -6,14 +6,10 @@ import type {
 import { isHttpService } from "./hosts/plan";
 
 /**
- * What a service *is*, for every consumer that has to treat one specially.
- *
- * The startup banner decided a service was Postgres with
- * `name.toLowerCase().includes("postgres")`, so a service keyed `db` got no
- * TablePlus link even though the compose side already knew its preset from
- * `service.postgres()`. The named-hosts planner asked a third question
- * (`isHttpService`) somewhere else again. The run registry and the menu bar
- * need all of it at once, so it is answered once here.
+ * What a service *is*, for every consumer that has to treat one specially
+ * (startup banner, named hosts, run registry, menu bar). Decided from the
+ * preset, never the service's key: a Postgres service keyed `db` is still a
+ * database.
  */
 
 export interface ServiceIdentity {

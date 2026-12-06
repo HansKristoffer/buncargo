@@ -1,12 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	detectNodeVersion,
@@ -14,41 +7,30 @@ import {
 	listNodeInstalls,
 	nodeInstallCommand,
 	parseNodeRequest,
-	parseNodeVersionOutput,
 	readNodePin,
 	rememberNodeVersion,
 	resolveProjectNode,
 	satisfiesNodeRequest,
 } from "./node-installs";
-import { removeTempDir } from "./test-env.testing";
+import { fakeBinary, useTempDirs } from "./test-env.testing";
 
-const dirs: string[] = [];
-afterEach(() => {
-	for (const dir of dirs.splice(0)) removeTempDir(dir);
-});
-
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), `buncargo-${prefix}-`));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = useTempDirs();
 
 /** A fake install: `<binDir>/node`, which the lookup only checks exists. */
 function install(binDir: string): void {
 	mkdirSync(binDir, { recursive: true });
-	writeFileSync(join(binDir, "node"), "#!/bin/sh\n", { mode: 0o755 });
+	fakeBinary(binDir, "node", "");
 }
 
 /** A checkout whose pin file holds `spec`. */
 function checkout(spec: string, file = ".nvmrc"): string {
-	const root = tempDir("checkout");
+	const root = tempDir("buncargo-checkout-");
 	writeFileSync(join(root, file), `${spec}\n`);
 	return root;
 }
 
 describe("Node version pinning", () => {
 	it("reads the first pin as written, .nvmrc before .node-version", () => {
-		expect(parseNodeVersionOutput("v22.14.0\n")).toBe("22.14.0");
 		expect(readNodePin(checkout("# comment\nv22"))).toEqual({
 			spec: "v22",
 			source: ".nvmrc",
@@ -70,13 +52,9 @@ describe("Node version pinning", () => {
 
 describe("detectNodeVersion", () => {
 	it("asks each node binary once per process", async () => {
-		const bin = tempDir("node-bin");
+		const bin = tempDir("buncargo-node-bin-");
 		const counter = join(bin, "asked");
-		writeFileSync(
-			join(bin, "node"),
-			`#!/bin/sh\necho x >> ${counter}\necho v22.14.0\n`,
-			{ mode: 0o755 },
-		);
+		fakeBinary(bin, "node", `echo x >> ${counter}\necho v22.14.0\n`);
 		const env = { PATH: bin };
 		const [first, second] = await Promise.all([
 			detectNodeVersion(env),
@@ -89,7 +67,9 @@ describe("detectNodeVersion", () => {
 	});
 
 	it("is undefined without a node on PATH", async () => {
-		expect(await detectNodeVersion({ PATH: tempDir("empty") })).toBeUndefined();
+		expect(
+			await detectNodeVersion({ PATH: tempDir("buncargo-empty-") }),
+		).toBeUndefined();
 	});
 });
 
@@ -97,21 +77,19 @@ describe("knownNodeVersion", () => {
 	// A guarded app's `NODE_OPTIONS` gets a flag only a Node that takes it
 	// survives: a shim's answer at the root may not be the app's Node.
 	it("trusts a version only for Node itself, never for a script or another program's shim", async () => {
-		const script = tempDir("shim-bin");
-		writeFileSync(join(script, "node"), "#!/bin/sh\necho v22.14.0\n", {
-			mode: 0o755,
-		});
+		const script = tempDir("buncargo-shim-bin-");
+		fakeBinary(script, "node", "echo v22.14.0\n");
 		expect(await detectNodeVersion({ PATH: script })).toBe("22.14.0");
 		expect(knownNodeVersion({ PATH: script })).toBeUndefined();
 
-		const real = tempDir("real-bin");
+		const real = tempDir("buncargo-real-bin-");
 		writeFileSync(join(real, "node"), "\x7fELF", { mode: 0o755 });
 		expect(knownNodeVersion({ PATH: real })).toBeUndefined();
 		rememberNodeVersion(join(real, "node"), "22.23.5");
 		expect(knownNodeVersion({ PATH: real })).toBe("22.23.5");
 
 		// Volta and mise link `node` to their own binary.
-		const linked = tempDir("linked-bin");
+		const linked = tempDir("buncargo-linked-bin-");
 		writeFileSync(join(linked, "volta-shim"), "\x7fELF", { mode: 0o755 });
 		symlinkSync(join(linked, "volta-shim"), join(linked, "node"));
 		rememberNodeVersion(join(linked, "node"), "22.23.5");
@@ -148,7 +126,7 @@ describe("parseNodeRequest", () => {
 
 describe("resolveProjectNode", () => {
 	it("picks the newest matching install across the managers", () => {
-		const home = tempDir("home");
+		const home = tempDir("buncargo-home-");
 		install(join(home, ".nvm/versions/node/v22.23.5/bin"));
 		install(join(home, ".nvm/versions/node/v24.17.0/bin"));
 		install(
@@ -175,8 +153,8 @@ describe("resolveProjectNode", () => {
 	});
 
 	it("reads each manager's directory override, and fnm's macOS home", () => {
-		const home = tempDir("home");
-		const nvmDir = tempDir("nvm");
+		const home = tempDir("buncargo-home-");
+		const nvmDir = tempDir("buncargo-nvm-");
 		install(join(nvmDir, "versions/node/v22.1.0/bin"));
 		install(
 			join(
@@ -197,7 +175,7 @@ describe("resolveProjectNode", () => {
 	});
 
 	it("skips a directory an interrupted install left without node", () => {
-		const home = tempDir("home");
+		const home = tempDir("buncargo-home-");
 		install(join(home, ".nvm/versions/node/v22.20.0/bin"));
 		mkdirSync(join(home, ".nvm/versions/node/v22.99.0/bin"), {
 			recursive: true,
@@ -210,7 +188,7 @@ describe("resolveProjectNode", () => {
 	});
 
 	it("names the install command of the manager it found when none matches", () => {
-		const home = tempDir("home");
+		const home = tempDir("buncargo-home-");
 		install(
 			join(home, ".local/share/fnm/node-versions/v24.1.0/installation/bin"),
 		);
@@ -229,9 +207,10 @@ describe("resolveProjectNode", () => {
 	});
 
 	it("says what is missing without a pin, or with one it cannot read", () => {
-		const home = tempDir("home");
+		const home = tempDir("buncargo-home-");
 		expect(
-			resolveProjectNode(tempDir("bare"), { HOME: home }, "linux").problem,
+			resolveProjectNode(tempDir("buncargo-bare-"), { HOME: home }, "linux")
+				.problem,
 		).toContain("no .nvmrc or .node-version");
 		expect(
 			resolveProjectNode(checkout(">=22"), { HOME: home }, "linux").problem,
@@ -240,7 +219,7 @@ describe("resolveProjectNode", () => {
 
 	it("looks only where the managers' variables say without a HOME", () => {
 		const cwd = process.cwd();
-		const root = tempDir("cwd");
+		const root = tempDir("buncargo-cwd-");
 		install(join(root, ".nvm/versions/node/v22.1.0/bin"));
 		process.chdir(root);
 		try {
@@ -254,7 +233,7 @@ describe("resolveProjectNode", () => {
 	});
 
 	it("lists installs with one readdir per manager", () => {
-		const home = tempDir("home");
+		const home = tempDir("buncargo-home-");
 		install(join(home, ".asdf/installs/nodejs/22.1.0/bin"));
 		mkdirSync(join(home, ".nvm/versions/node"), { recursive: true });
 

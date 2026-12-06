@@ -101,7 +101,7 @@ export function recordTeardown(
  *
  * The error itself is usually a refused connection, which says nothing about
  * the cause. The explanation is printed rather than folded into the error, so
- * a caller that matches on the error sees the one it always did.
+ * a caller that matches on the error still sees the original.
  */
 export async function withLossNotice<T>(
 	explain: () => Promise<string | undefined>,

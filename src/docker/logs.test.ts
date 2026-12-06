@@ -1,12 +1,9 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { diagnoseService } from "../container-runtime/containers";
 import { dockerRuntimeAdapter } from "./adapter";
-import { dockerListLine, fakeDocker } from "./fake-docker.testing";
+import { dockerListLine, useFakeDocker } from "./fake-docker.testing";
 
-const fakes: ReturnType<typeof fakeDocker>[] = [];
-afterEach(() => {
-	for (const fake of fakes.splice(0)) fake.remove();
-});
+const fakeDocker = useFakeDocker();
 
 describe("diagnosing a Docker service", () => {
 	it("reports an exited job from the listing and its logs, without Compose", async () => {
@@ -22,7 +19,6 @@ describe("diagnosing a Docker service", () => {
 			},
 			logs: { stdout: "starting\n", stderr: "FATAL: boom\n" },
 		});
-		fakes.push(fake);
 
 		const diagnosis = await diagnoseService(
 			dockerRuntimeAdapter({ binary: fake.binary }),
@@ -51,7 +47,6 @@ describe("diagnosing a Docker service", () => {
 				stdout: `${dockerListLine({ id: "x", project: "other", service: "migrate" })}\n`,
 			},
 		});
-		fakes.push(fake);
 		expect(
 			await diagnoseService(dockerRuntimeAdapter({ binary: fake.binary }), {
 				root: fake.root,

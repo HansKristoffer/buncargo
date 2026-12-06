@@ -14,8 +14,7 @@ import { compareVersions } from "./version";
  * `buncargo dev` anything.
  *
  * The CLI is the only updater (see `core/menubar.ts`), so this is where "is the
- * app behind?" gets answered. Two tiers, because they are genuinely different
- * problems:
+ * app behind?" gets answered, in two tiers:
  *
  * - **Required.** The app cannot decode the `runs.json` this CLI writes, so its
  *   menu is empty and the user has no way to know why. Updated without asking:
@@ -55,7 +54,7 @@ function parseBarCheckCache(value: unknown): BarCheckCache | undefined {
 	if (!isRecord(value)) return undefined;
 	if (value.version !== CACHE_VERSION) return undefined;
 	if (typeof value.checkedAt !== "string") return undefined;
-	// The two optional fields never rejected a cache; one that is malformed is left out.
+	// A malformed optional field is dropped; it does not reject the cache.
 	return {
 		version: value.version,
 		checkedAt: value.checkedAt,
@@ -101,12 +100,7 @@ export interface BarUpdateInput {
 	hintedVersion?: string;
 }
 
-/**
- * The whole policy, as a pure function.
- *
- * Kept separate from the fetching and the printing so every row of the table
- * in `docs/bar-updates.md` is one assertion in a unit test.
- */
+/** The whole policy, as a pure function, apart from fetching and printing. */
 export function decideBarUpdate(input: BarUpdateInput): BarUpdateDecision {
 	const { installed, cliRegistryVersion, latestVersion, hintedVersion } = input;
 

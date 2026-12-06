@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
+import { until } from "./test-env.testing";
 import {
 	type PublicTunnel,
 	resolveExposeTargets,
@@ -140,13 +141,10 @@ describe("public tunnel lifecycle", () => {
 			[{ kind: "app", name: "web", port: 3000 }],
 			{ signal: controller.signal },
 		);
-		const deadline = Date.now() + 5000;
-		while (!live.started(3000) && Date.now() < deadline) await Bun.sleep(10);
+		await until(() => live.started(3000), { what: "cloudflared to start" });
 		controller.abort(new Error("cancelled"));
 		await expect(pending).rejects.toThrow("cancelled");
-		const stopped = Date.now() + 5000;
-		while (live.running(3000) && Date.now() < stopped) await Bun.sleep(10);
-		expect(live.running(3000)).toBe(false);
+		await until(() => !live.running(3000), { what: "cloudflared to stop" });
 	});
 });
 

@@ -1,3 +1,4 @@
+import { getErrorMessage } from "hanzio";
 import {
 	type CheckoutStacks,
 	type PortContainerOwner,
@@ -175,7 +176,7 @@ export async function replaceStaleStacks(
 				removeUnderLock,
 				{ signal },
 			).catch((error: unknown): StaleStackDecision => {
-				const message = error instanceof Error ? error.message : String(error);
+				const message = getErrorMessage(error);
 				return {
 					remove: false,
 					reason: `it could not be checked or removed: ${message}`,

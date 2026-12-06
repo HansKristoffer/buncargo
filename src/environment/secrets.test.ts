@@ -1,16 +1,18 @@
 import { afterEach, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
-import { clearScopeSecretsCache } from "../core/secrets/index";
-import { useTempHome } from "../core/test-env.testing";
+import { clearScopeSecretsCache } from "../core/secrets/fetch";
+import { useEnv, useTempDirs, useTempHome } from "../core/test-env.testing";
 import type { AnyDevEnvironment } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
 import { runMigrationsSequentially } from "./migrations";
 
 // Sessions and caches go under HOME: each test's own.
 useTempHome();
+// Each test points it at its own fake Infisical.
+useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
+const tempDir = useTempDirs();
 const cleanups: (() => void)[] = [];
 afterEach(() => {
 	clearScopeSecretsCache();
@@ -27,16 +29,10 @@ it("gives exec the app's scope, else the config's, beneath the computed env", as
 		secrets: { SHARED: "config-scope", DATABASE_URL: "wrong" },
 	};
 	infisical.projects.api = { secrets: { API_ONLY: "api-scope" } };
-	const savedPath = process.env.BUNCARGO_INFISICAL_PATH;
 	process.env.BUNCARGO_INFISICAL_PATH = infisical.cliPath;
-	const root = mkdtempSync(join(tmpdir(), "buncargo-exec-secrets-"));
+	const root = tempDir("buncargo-exec-secrets-");
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
-	cleanups.push(() => {
-		infisical.stop();
-		rmSync(root, { recursive: true, force: true });
-		if (savedPath === undefined) delete process.env.BUNCARGO_INFISICAL_PATH;
-		else process.env.BUNCARGO_INFISICAL_PATH = savedPath;
-	});
+	cleanups.push(() => infisical.stop());
 
 	const env = createDevEnvironment(
 		{
@@ -77,15 +73,9 @@ it("gives exec the app's scope, else the config's, beneath the computed env", as
 
 it("runs app startup, seed, migrations and exec offline without fetching disabled scopes", async () => {
 	const infisical = startFakeInfisical({ cliFails: true });
-	const savedPath = process.env.BUNCARGO_INFISICAL_PATH;
 	process.env.BUNCARGO_INFISICAL_PATH = infisical.cliPath;
-	const root = mkdtempSync(join(tmpdir(), "buncargo-offline-secrets-"));
-	cleanups.push(() => {
-		infisical.stop();
-		rmSync(root, { recursive: true, force: true });
-		if (savedPath === undefined) delete process.env.BUNCARGO_INFISICAL_PATH;
-		else process.env.BUNCARGO_INFISICAL_PATH = savedPath;
-	});
+	const root = tempDir("buncargo-offline-secrets-");
+	cleanups.push(() => infisical.stop());
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
 	writeFileSync(
 		join(root, "read.ts"),
@@ -153,16 +143,10 @@ it("layers multiple Infisical scopes in order for apps, exec, seed, and profile 
 			PROD_ADMIN: "never-injected",
 		},
 	};
-	const savedPath = process.env.BUNCARGO_INFISICAL_PATH;
 	process.env.BUNCARGO_INFISICAL_PATH = infisical.cliPath;
-	const root = mkdtempSync(join(tmpdir(), "buncargo-layered-profiles-"));
+	const root = tempDir("buncargo-layered-profiles-");
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
-	cleanups.push(() => {
-		infisical.stop();
-		rmSync(root, { recursive: true, force: true });
-		if (savedPath === undefined) delete process.env.BUNCARGO_INFISICAL_PATH;
-		else process.env.BUNCARGO_INFISICAL_PATH = savedPath;
-	});
+	cleanups.push(() => infisical.stop());
 
 	const config = {
 		projectPrefix: "kanpla",

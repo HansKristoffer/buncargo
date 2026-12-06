@@ -1,6 +1,5 @@
 import {
 	existsSync,
-	readFileSync,
 	realpathSync,
 	type Stats,
 	statSync,
@@ -8,7 +7,12 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { isRecord, typedSwitch } from "hanzio";
-import { detectPackageManager, findLockfile } from "../core/package-manager";
+import {
+	detectPackageManager,
+	findLockfile,
+	type PackageJson,
+	readPackageJson,
+} from "../core/package-manager";
 import {
 	isInstallingCheckout,
 	REEXEC_ENV,
@@ -23,19 +27,17 @@ import { readInstallStamp, stampMatchesLockfile } from "./install-stamp";
 // Run the project's own buncargo, never whichever one is on `PATH`.
 //
 // `bunx buncargo` in a checkout without `node_modules/.bin` falls through to a
-// global install. An old one fails on new commands ("Unknown command: files")
-// or, worse, runs `dev` and silently skips what the project's version does.
-// So the CLI looks for the project's install first, the way module resolution
-// would, and hands over to it when the versions differ.
+// global install, which may fail on new commands or silently skip what the
+// project's version does in `dev`. So the CLI looks for the project's install
+// first, the way module resolution would, and hands over to it when the
+// versions differ.
 //
 // Before that, a checkout whose `node_modules` is missing or older than its
-// `bun.lock` installs itself (`checkout-install.ts`): a fresh worktree or a
-// branch switch used to stop every command on "Run `bun install`".
+// lockfile installs itself (`checkout-install.ts`).
 //
-// It reads a few files and forks nothing; a matching version and an installed
-// checkout cost nothing more.
+// It reads a few files and forks nothing.
 
-export type VersionGuard =
+type VersionGuard =
 	| { kind: "run" }
 	| { kind: "reexec"; entry: string; version: string }
 	| {
@@ -45,23 +47,6 @@ export type VersionGuard =
 			/** The workspace root that installs it: the nearest directory with a lockfile. */
 			lockfileDir?: string;
 	  };
-
-interface PackageJson {
-	name?: unknown;
-	version?: unknown;
-	bin?: unknown;
-	dependencies?: unknown;
-	devDependencies?: unknown;
-	optionalDependencies?: unknown;
-}
-
-function readPackageJson(path: string): PackageJson | undefined {
-	try {
-		return JSON.parse(readFileSync(path, "utf8")) as PackageJson;
-	} catch {
-		return undefined;
-	}
-}
 
 function listsBuncargo(pkg: PackageJson): boolean {
 	return [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
@@ -77,9 +62,9 @@ function binEntry(pkg: PackageJson): string | undefined {
 	return undefined;
 }
 
-/** A checkout whose dependencies `bun install` has to bring up to date first. */
+/** A checkout whose dependencies an install has to bring up to date first. */
 export interface InstallNeed {
-	/** The directory holding `bun.lock`: the workspace root. */
+	/** The directory holding the lockfile: the workspace root. */
 	dir: string;
 	/** No `node_modules` at all, rather than one installed from another lockfile. */
 	missing: boolean;
@@ -139,7 +124,7 @@ export function installNeed(
  * them phantom errors. Everything else (`stop`, `status`, `logs`, BuncargoBar's
  * buttons) never reinstalls under a running run, and never fails on an
  * install it did not need. Not `predeploy`: a deploy image's install layer
- * comes from a cache older than its `bun.lock`, and a deploy installs nothing.
+ * comes from a cache older than its lockfile, and a deploy installs nothing.
  */
 const PROJECT_COMMANDS = new Set([
 	"dev",
@@ -165,7 +150,7 @@ export function refreshesStaleInstall(args: readonly string[]): boolean {
 
 /**
  * The install a buncargo project needs before `args` runs: from `cwd` up to
- * the repository root, the first directory with a `bun.lock`, when a
+ * the repository root, the first directory with a lockfile, when a
  * `package.json` on the way lists buncargo. Anything else is not buncargo's to
  * install. Missing dependencies install for every command, since no command
  * of the project's buncargo runs without them; stale ones only for
@@ -179,7 +164,7 @@ export function decideInstall(
 	const checkStale = refreshesStaleInstall(args);
 
 	for (let dir = cwd; ; dir = dirname(dir)) {
-		const project = readPackageJson(join(dir, "package.json"));
+		const project = readPackageJson(dir);
 
 		// buncargo's own repository lists itself; that is not a project using it.
 		if (project && project.name !== "buncargo" && listsBuncargo(project)) {
@@ -209,7 +194,7 @@ export function decideVersionGuard(
 
 	for (let dir = cwd; ; dir = dirname(dir)) {
 		const installed = join(dir, "node_modules", "buncargo");
-		const pkg = readPackageJson(join(installed, "package.json"));
+		const pkg = readPackageJson(installed);
 
 		if (pkg) {
 			const isRunningCopy =
@@ -232,7 +217,7 @@ export function decideVersionGuard(
 		}
 
 		const projectPackage = join(dir, "package.json");
-		const project = readPackageJson(projectPackage);
+		const project = readPackageJson(dir);
 		if (project && project.name !== "buncargo" && listsBuncargo(project)) {
 			declared ??= projectPackage;
 		}

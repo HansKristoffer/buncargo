@@ -1,24 +1,28 @@
 import { describe, expect, it } from "bun:test";
+import { parseArgs } from "./command-spec";
 import {
+	assertDevArgs,
+	DEV_SPEC,
 	type DevArgs,
 	destructiveModeGate,
 	exposeRequested,
 	ignoredFlagWarnings,
-	parseDevArgs,
 	requestedApps,
 	tuiMode,
 } from "./dev-flags";
 import { ArgumentsError } from "./errors";
 
+/** `dev`'s argv as `buncargo dev` and `runCli` read it. */
 function dev(argv: string[]): DevArgs {
-	const parsed = parseDevArgs(argv);
+	const parsed = parseArgs(DEV_SPEC, argv);
 	if (parsed.help) throw new Error("help");
+	assertDevArgs(parsed);
 	return parsed;
 }
 
 function devErrors(argv: string[]): string[] {
 	try {
-		parseDevArgs(argv);
+		dev(argv);
 	} catch (error) {
 		if (!(error instanceof ArgumentsError)) throw error;
 		return [error.message, ...error.hints.slice(0, -1)];
@@ -26,7 +30,7 @@ function devErrors(argv: string[]): string[] {
 	return [];
 }
 
-describe("parseDevArgs", () => {
+describe("dev's argv", () => {
 	// `buncargo dev api` started every app.
 	it("selects the apps named as arguments, as --apps does", () => {
 		expect(requestedApps(dev(["api", "web", "--", "--clear"]))).toEqual([

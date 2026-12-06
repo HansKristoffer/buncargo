@@ -1,15 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import {
-	chmodSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { useTempHome } from "../core/test-env.testing";
+import {
+	fakeBinary,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+	withEnv,
+} from "../core/test-env.testing";
 import { createDevEnvironment } from "../environment";
 import type { AnyDevEnvironment, CheckContext, DevConfig } from "../types";
 import { supabaseChecks } from "./checks";
@@ -19,14 +17,14 @@ import { supabaseKeys } from "./keys";
 import { readSupabaseProject } from "./project";
 
 useTempHome("all");
-const saved = {
-	BUNCARGO_PORT_OFFSET: process.env.BUNCARGO_PORT_OFFSET,
-};
+useEnv({ BUNCARGO_PORT_OFFSET: "100" }, "all");
+const sharedDir = useTempDirs("all");
+const tempDir = useTempDirs();
 const cwd = process.cwd();
 let root = "";
 
 beforeAll(() => {
-	root = mkdtempSync(join(tmpdir(), "buncargo-supabase-"));
+	root = sharedDir("buncargo-supabase-");
 	writeFileSync(join(root, "package.json"), "{}");
 	mkdirSync(join(root, "supabase"));
 	writeFileSync(
@@ -52,18 +50,10 @@ site_url = "http://127.0.0.1:3000"
 additional_redirect_urls = ["myapp://callback"]
 `,
 	);
-	process.env.BUNCARGO_PORT_OFFSET = "100";
 	process.chdir(root);
 });
 
-afterAll(() => {
-	process.chdir(cwd);
-	for (const [key, value] of Object.entries(saved)) {
-		if (value === undefined) delete process.env[key];
-		else process.env[key] = value;
-	}
-	rmSync(root, { recursive: true, force: true });
-});
+afterAll(() => process.chdir(cwd));
 
 describe("supabaseKeys", () => {
 	it("derives the keys the CLI hands a default local stack", () => {
@@ -188,99 +178,81 @@ describe("supabase checks", () => {
 	});
 
 	it("passes once `supabase init` wrote the toml the config was loaded without", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-supabase-init-"));
-		try {
-			const integration = supabase();
-			integration.config?.(
-				{ projectPrefix: "myapp", services: {} },
-				{ root: dir },
-			);
-			const tomlCheck = integration.setupChecks?.find(
-				(entry) => entry.name === "supabase/config.toml exists",
-			);
-			const ctx = { root: dir } as CheckContext;
-			expect(await tomlCheck?.check(ctx)).toMatchObject({ ok: false });
+		const dir = tempDir("buncargo-supabase-init-");
+		const integration = supabase();
+		integration.config?.(
+			{ projectPrefix: "myapp", services: {} },
+			{ root: dir },
+		);
+		const tomlCheck = integration.setupChecks?.find(
+			(entry) => entry.name === "supabase/config.toml exists",
+		);
+		const ctx = { root: dir } as CheckContext;
+		expect(await tomlCheck?.check(ctx)).toMatchObject({ ok: false });
 
-			mkdirSync(join(dir, "supabase"));
-			writeFileSync(join(dir, "supabase", "config.toml"), "");
+		mkdirSync(join(dir, "supabase"));
+		writeFileSync(join(dir, "supabase", "config.toml"), "");
 
-			expect(await tomlCheck?.check(ctx)).toBe(true);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		expect(await tomlCheck?.check(ctx)).toBe(true);
 	});
 });
 
 describe("generated types", () => {
 	it("regenerates over a stamp it cannot read", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-supabase-types-"));
-		try {
-			const stamp = join(dir, ".buncargo", "supabase-types.json");
-			mkdirSync(join(dir, ".buncargo"));
-			writeFileSync(stamp, "{ half-written");
-			writeFileSync(join(dir, "types.ts"), "old");
-			const hook = supabase({ types: { output: "types.ts" } }).hooks
-				?.afterContainersReady;
+		const dir = tempDir("buncargo-supabase-types-");
+		const stamp = join(dir, ".buncargo", "supabase-types.json");
+		mkdirSync(join(dir, ".buncargo"));
+		writeFileSync(stamp, "{ half-written");
+		writeFileSync(join(dir, "types.ts"), "old");
+		const hook = supabase({ types: { output: "types.ts" } }).hooks
+			?.afterContainersReady;
 
-			await hook?.({
-				root: dir,
-				selectedServices: ["supabaseDb"],
-				exec: async () => ({ exitCode: 0, stdout: "new", stderr: "" }),
-			} as never);
+		await hook?.({
+			root: dir,
+			selectedServices: ["supabaseDb"],
+			exec: async () => ({ exitCode: 0, stdout: "new", stderr: "" }),
+		} as never);
 
-			expect(readFileSync(join(dir, "types.ts"), "utf8")).toBe("new");
-			expect(JSON.parse(readFileSync(stamp, "utf8")).inputs).toBeString();
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		expect(readFileSync(join(dir, "types.ts"), "utf8")).toBe("new");
+		expect(JSON.parse(readFileSync(stamp, "utf8")).inputs).toBeString();
 	});
 
 	it("regenerates an output edited by hand, and skips one left as written", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-supabase-types-"));
-		try {
-			const output = join(dir, "types.ts");
-			let generations = 0;
-			const ctx = {
-				root: dir,
-				selectedServices: ["supabaseDb"],
-				exec: async () => {
-					generations++;
-					return { exitCode: 0, stdout: "generated", stderr: "" };
-				},
-			} as never;
-			const hook = supabase({ types: { output: "types.ts" } }).hooks
-				?.afterContainersReady;
+		const dir = tempDir("buncargo-supabase-types-");
+		const output = join(dir, "types.ts");
+		let generations = 0;
+		const ctx = {
+			root: dir,
+			selectedServices: ["supabaseDb"],
+			exec: async () => {
+				generations++;
+				return { exitCode: 0, stdout: "generated", stderr: "" };
+			},
+		} as never;
+		const hook = supabase({ types: { output: "types.ts" } }).hooks
+			?.afterContainersReady;
 
-			await hook?.(ctx);
-			await hook?.(ctx);
-			expect(generations).toBe(1);
+		await hook?.(ctx);
+		await hook?.(ctx);
+		expect(generations).toBe(1);
 
-			writeFileSync(output, "hand edit");
-			await hook?.(ctx);
-			expect(generations).toBe(2);
-			expect(readFileSync(output, "utf8")).toBe("generated");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		writeFileSync(output, "hand edit");
+		await hook?.(ctx);
+		expect(generations).toBe(2);
+		expect(readFileSync(output, "utf8")).toBe("generated");
 	});
 });
 
 describe("supabase CLI runs", () => {
 	it("never hands `supabase` the connect tokens", () => {
-		const bin = join(root, "fake-supabase");
 		// Answers only when it cannot see the tokens.
-		writeFileSync(
-			bin,
-			`#!/bin/sh\n[ -z "\${BUNCARGO_CONNECT_TOKENS+x}" ] && echo 2.1.0\n`,
+		const bin = fakeBinary(
+			root,
+			"fake-supabase",
+			`[ -z "\${BUNCARGO_CONNECT_TOKENS+x}" ] && echo 2.1.0\n`,
 		);
-		chmodSync(bin, 0o755);
-		const saved = process.env.BUNCARGO_CONNECT_TOKENS;
-		process.env.BUNCARGO_CONNECT_TOKENS = "secret";
-		try {
+		withEnv({ BUNCARGO_CONNECT_TOKENS: "secret" }, () => {
 			expect(supabaseCli.version(bin, root)).toBe("2.1.0");
-		} finally {
-			if (saved === undefined) delete process.env.BUNCARGO_CONNECT_TOKENS;
-			else process.env.BUNCARGO_CONNECT_TOKENS = saved;
-		}
+		});
 	});
 });

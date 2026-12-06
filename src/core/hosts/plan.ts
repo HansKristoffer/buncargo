@@ -209,12 +209,10 @@ export function applyHostPlanToUrls(
  * The names a certificate should carry to serve `plan` and every sibling
  * worktree of the same project.
  *
- * A worktree adds a label in front (`fix-ui.api.myapp.localhost`), so each new
- * checkout produced a hostname no existing certificate covered, forcing a
- * remint. That is the expensive event: minting rebinds the daemon's listener,
- * which drops every proxied websocket on the machine, including HMR sockets
- * belonging to projects that had nothing to do with the new worktree. With
- * agents creating worktrees routinely, that was happening several times a day.
+ * A worktree adds a label in front (`fix-ui.api.myapp.localhost`), so without
+ * wildcards each new checkout would force a remint. That is the expensive
+ * event: minting rebinds the daemon's listener, which drops every proxied
+ * websocket on the machine, including other projects' HMR sockets.
  *
  * A wildcard covers exactly one label, so both directions are needed: `*.<h>`
  * for a worktree of this hostname, and one per ancestor for a worktree of a
@@ -227,17 +225,12 @@ export function certificateHostnames(plan: NamedHost[], tld: string): string[] {
 	const names = new Set<string>();
 
 	for (const entry of plan) {
-		// Everything here comes from the *base* name, never the worktree's own
-		// hostname, so every checkout of a project asks for exactly the same
-		// set. Asking for `t3code-a.api.myapp.localhost` and its wildcards
-		// would put a name on the request that no leaf has yet, and a missing
-		// name is a remint, which is the churn this exists to remove. The
-		// worktree's hostname needs no entry of its own: `*.<base>` covers it.
+		// From the *base* name, never the worktree's own hostname, so every
+		// checkout of a project asks for exactly the same set and none forces a
+		// remint. The worktree's hostname needs no entry: `*.<base>` covers it.
 		const base = entry.baseHostname || entry.hostname;
 		names.add(base);
 
-		// `*.<base>` covers a worktree of this name; each ancestor down to one
-		// label above the TLD covers a worktree of a sibling.
 		const labels = base.split(".");
 		for (let start = 0; labels.length - start >= tldLabels + 1; start++) {
 			names.add(`*.${labels.slice(start).join(".")}`);

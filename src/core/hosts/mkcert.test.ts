@@ -1,18 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import {
-	chmodSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { withFileLock } from "../file-lock";
-import { useTempHome } from "../test-env.testing";
+import { fakeBinary, useTempDirs, useTempHome } from "../test-env.testing";
+import { certificateShortfall } from "./certificate-inspect";
 import {
-	certificateShortfall,
 	linuxTrustAnchorPath,
 	mintCert,
 	verifyCertFailureTrust,
@@ -114,32 +107,28 @@ describe("verifyCertFailureTrust", () => {
 
 describe("mintCert", () => {
 	useTempHome();
+	const tempDir = useTempDirs();
 
 	it("kills an mkcert that never exits and releases the certificate lock", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-mint-"));
-		try {
-			const pidFile = join(dir, "pid");
-			const mkcertPath = join(dir, "mkcert");
-			writeFileSync(
-				mkcertPath,
-				`#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 600\n`,
-			);
-			chmodSync(mkcertPath, 0o755);
-			const certPath = getCertPath();
+		const dir = tempDir("buncargo-mint-");
+		const pidFile = join(dir, "pid");
+		const mkcertPath = fakeBinary(
+			dir,
+			"mkcert",
+			`echo $$ > '${pidFile}'\nexec sleep 600\n`,
+		);
+		const certPath = getCertPath();
 
-			await expect(
-				withFileLock(certPath, async () =>
-					mintCert(["app.localhost"], { mkcertPath, timeoutMs: 100 }),
-				),
-			).rejects.toThrow("ETIMEDOUT");
+		await expect(
+			withFileLock(certPath, async () =>
+				mintCert(["app.localhost"], { mkcertPath, timeoutMs: 100 }),
+			),
+		).rejects.toThrow("ETIMEDOUT");
 
-			const pid = Number(readFileSync(pidFile, "utf8"));
-			expect(() => process.kill(pid, 0)).toThrow();
-			expect(
-				await withFileLock(certPath, async () => "acquired", { timeoutMs: 0 }),
-			).toBe("acquired");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const pid = Number(readFileSync(pidFile, "utf8"));
+		expect(() => process.kill(pid, 0)).toThrow();
+		expect(
+			await withFileLock(certPath, async () => "acquired", { timeoutMs: 0 }),
+		).toBe("acquired");
 	});
 });

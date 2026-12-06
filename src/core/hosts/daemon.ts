@@ -46,18 +46,17 @@ export const SERVICE_CHECKOUT_RECHECK_MS = 10_000;
  * How often the certificate is checked again while nothing changes.
  *
  * Coverage only changes with a route or a remint, both of which trigger a
- * check, but expiry arrives on its own: without this a daemon up for months
- * never said its leaf was running out.
+ * check, but expiry arrives on its own: without this a long-running daemon
+ * never reports a leaf running out.
  */
 export const CERTIFICATE_RECHECK_MS = 60 * 60_000;
 /**
  * Ceiling on the retry interval after repeated reload failures.
  *
  * Deliberately short: a reload is a file read, and the failure log is
- * throttled separately. A CLI waiting on its routes asks for its own reload
- * (`?refresh`), but a browser hitting a route nobody refreshed for still waits
- * on the loop, so one project's problem delayed every other project's routes
- * by up to this long.
+ * throttled separately. A CLI asks for its own reload (`?refresh`), but a
+ * browser hitting a route nobody refreshed for waits on the loop, so one
+ * project's failures delay every other project's routes by up to this long.
  */
 const MAX_RELOAD_BACKOFF_MS = 5_000;
 
@@ -77,7 +76,7 @@ export const RELOAD_STALL_MS = 45_000;
  * exits, so a buffered `console.error` would sit in memory forever and the log
  * would stay empty exactly when it is needed.
  */
-function logDaemonError(message: string): void {
+export function logDaemonError(message: string): void {
 	try {
 		writeSync(2, `${message}\n`);
 	} catch {
@@ -148,11 +147,9 @@ const MAX_SERVICE_LOG_BYTES = 5_000_000;
 /**
  * Keep the service log from growing without bound.
  *
- * It is append-only and the daemon runs for weeks; a version that crash-looped
- * left 800KB of one repeated line on this machine, which is both useless and
- * the first thing anyone opens when named hosts break. Truncating at startup
- * bounds it without a rotation scheme, and the interesting lines are the ones
- * after the most recent start anyway.
+ * It is append-only and the daemon runs for weeks, and a crash loop fills it
+ * with one repeated line. Truncating at startup bounds it without a rotation
+ * scheme; the interesting lines are the ones after the most recent start.
  */
 export function truncateOversizedLog(
 	path: string,
@@ -187,8 +184,6 @@ export type HostsReloadReason =
 	"startup" | "poll" | "refresh" | "recovery" | "manual";
 
 export interface HostsReloaderDeps {
-	/** Optional diagnostics; never printed on the ordinary reload path. */
-	onReload?: (event: { reason: HostsReloadReason; count: number }) => void;
 	/**
 	 * Read and prune the route table. Returning the same array reference as the
 	 * previous call signals the route list is unchanged (callers must return a
@@ -239,8 +234,6 @@ export interface HostsReloader {
 	 */
 	refresh: () => Promise<void>;
 	stop: () => void;
-	/** Whether a listener is currently bound. */
-	isBound: () => boolean;
 	/**
 	 * What the proxy reports: the hostnames the bound listener answers for, the
 	 * last refresh time, and why a rebind is failing.
@@ -260,7 +253,6 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 	let inFlight: Promise<void> | undefined;
 	let queuedRefresh: Promise<void> | undefined;
 	let stopped = false;
-	let reloadCount = 0;
 	let lastHostKey = "";
 	let lastSyncedHostKey: string | undefined;
 	let lastHostsSyncAt = Number.NEGATIVE_INFINITY;
@@ -291,8 +283,6 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		return route?.port;
 	};
 
-	// `hostnames` is a getter: every proxied request reads this view, and only
-	// health and a 404 read the list.
 	const routes = (): ProxyRoutesView => {
 		const now = deps.now();
 		return {
@@ -361,8 +351,6 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 
 	async function performReload(reason: HostsReloadReason): Promise<void> {
 		if (stopped) return;
-		reloadCount += 1;
-		deps.onReload?.({ reason, count: reloadCount });
 		// Load before clearing, so a registry that could not be read leaves the
 		// previous map serving. An unreadable file is not a file with no routes,
 		// and clearing first would 404 every named URL on the machine.
@@ -402,10 +390,8 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 			idleSince = undefined;
 		}
 
-		// Only read/rewrite `/etc/hosts` when the hostname set changed, a
-		// refresh was asked, the previous write failed, or the periodic recheck
-		// window elapsed: reading `/etc/hosts` every second while idle wastes
-		// 86,400 reads/day.
+		// Not on every tick: the poll runs once a second, and the recheck
+		// window still catches an external edit.
 		const hostsSyncDue =
 			hostKey !== lastSyncedHostKey ||
 			lastHostsFileFailure !== undefined ||
@@ -436,8 +422,7 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		// Minting belongs to the CLI, which runs as the user and can find
 		// mkcert. A hostname the leaf does not cover fails TLS for that
 		// hostname alone, so report it and serve the rest: failing the whole
-		// reload put the daemon into a widening backoff, which delayed picking
-		// up every *other* project's routes because one worktree was uncovered.
+		// reload would back off and delay every other project's routes.
 		reportCertificateGap(deps.describeCertificateGap(hostnames));
 		lastGapCheckAt = deps.now();
 
@@ -466,9 +451,8 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		// Bind the replacement *before* dropping the old listener. Both hold
 		// the port at once under SO_REUSEPORT and the kernel hands new
 		// connections to the new one, so there is no instant where nothing
-		// answers on :443. Stopping first left exactly that window, and a CLI
-		// health probe landing in it, which the remint for a new worktree's
-		// hostnames makes likely, reported the daemon as down.
+		// answers on :443. A CLI health probe landing in that window (likely
+		// right after a remint) would report the daemon as down.
 		//
 		// A throw here therefore leaves the previous listener serving, and
 		// `lastCertKey` unadvanced so the next reload retries.
@@ -524,9 +508,9 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		// The poll, a CLI's refresh and in-request recovery share this
 		// operation. Every reload that finishes advances `lastReloadAt`,
 		// failed or not: it says the loop is running. Advanced on success
-		// alone, a registry the daemon could not read (corrupt, or written by
-		// a newer CLI) read as a stalled loop, and stall recovery exited a
-		// daemon that a restart could not help.
+		// alone, an unreadable registry (corrupt, or written by a newer CLI)
+		// would look like a stalled loop, and stall recovery would exit a
+		// daemon that a restart cannot help.
 		inFlight ??= performReload(reason).finally(() => {
 			lastReloadAt = deps.now();
 			inFlight = undefined;
@@ -555,12 +539,11 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 			proxy?.stop();
 			proxy = undefined;
 		},
-		isBound: () => proxy !== undefined,
 		routes,
 	};
 }
 
-/** File fingerprint for `routes.json`, or `"missing"` when absent. */
+/** `"missing"` when absent; `undefined` when it cannot be stat'd. */
 function routesFileStamp(path: string): string | undefined {
 	try {
 		const stat = statSync(path);

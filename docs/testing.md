@@ -12,6 +12,25 @@ across files are `*.testing.ts` and excluded from the package. The preload also 
 or starts an app on from `freePorts` (`src/core/test-env.testing.ts`); the architecture test rejects
 a literal or `+ 1` port.
 
+## Shared helpers
+
+One way for each recurring piece of a test, so a fix to it lands everywhere:
+
+- `src/core/test-env.testing.ts`: `useTempDirs()` (temporary directories, realpath'd and removed
+  after each test through `removeTempDir`, which also clears unreadable fixtures), `useTempHome()`,
+  `withEnv`/`useEnv` (override `process.env` and put it back; `undefined` unsets), `envWith` (a
+  spawned child's environment), `NOT_CI` (unsets every CI variable `isCI` reads, to look like a
+  developer's machine), `until` (poll a condition against a deadline; throws naming what it waited
+  for), `fakeBinary` (a `#!/bin/sh` stand-in for a binary on `PATH`), `freePorts` and `optedIn`.
+- `src/cli/cli.testing.ts`: `runCli` and `spawnCli` run the CLI from source with the preload's
+  isolation; `spawnCli` does not block, for a test whose own process serves the child.
+- `src/core/run-registry.testing.ts` builds `runs.json` entries; `src/docker/fake-docker.testing.ts`
+  and `src/container-runtime/fake-runtime.testing.ts` stand in for container runtimes.
+
+`bun run lint` also runs `knip --production` with `knip.production.jsonc`, which leaves tests and
+`*.testing.ts` out: production code that only a test reaches fails it. A test reaches a module through
+the seams it already takes; the two test seams it allows are listed there with their reasons.
+
 ## What CI runs
 
 `bun run ci:local` runs the jobs of `.github/workflows/ci.yml` on this machine, reading their
@@ -20,12 +39,16 @@ commands from the workflow, with `CI=true` and `GITHUB_ACTIONS=true` set and the
 a job that reaches outside the checkout runs only when named: `--job=docker` creates real
 containers and writes port claims to `~/.buncargo`, `--job=frp` downloads frp and needs Go.
 `--job=lint,test` runs a subset and `--list` prints the commands. The last line is `PASS` or
-`FAIL: <jobs>`. It cannot run the macOS legs of a matrix, and says which jobs have one.
+`FAIL: <jobs>`. It cannot run the macOS legs of a matrix, and says which jobs have one. CI's macOS
+test leg runs with `--timeout 20000`: hosted macOS runners stall for seconds at a time, so a 5 s
+default fails whichever test is spawning or stopping processes then.
 
 ## Opt-in suites
 
 These touch the network, real binaries or real runtimes, or wait out a real timer, so the default
-run skips them.
+run skips them. Each gates on `describe.skipIf(!optedIn("BUNCARGO_TEST_…"))`, and a flag counts only
+as `=1`. A new flag joins `REAL_MACHINE_SUITES` beside `optedIn`, where the preload reads it to keep
+the real `HOME`.
 
 | Script                                   | Variable                                   | What it proves                                                                                                       |
 | ---------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
@@ -48,6 +71,24 @@ what makes it a regression test rather than one that always passes.
 
 `.github/workflows/integration-cloudflared.yml` runs both cloudflared suites on manual dispatch
 only.
+
+## Startup benchmarks
+
+Run `bun run benchmark:startup` for the regression matrix: cold and warm service starts, four concurrent runs, app-only selections, port allocation, workers, preparation, shared-checkout reuse, and cancellation. Results, violations and warnings are saved to `.buncargo/benchmarks/startup.json`, including failed runs. Each scenario in `scripts/startup-budgets.ts` has a contract and a timing budget. The contract fails the run: the phases every sample reports, and a per-platform ceiling on the subprocesses one run forks. Timings over budget only warn, since they move with the load on the machine; the budgets are the numbers in that file. CI takes five samples per worker and applies `--budget-scale=1.5` to the timing budgets. Counters include process identity subprocesses. These measure orchestration overhead with simulated containers; they do not include image pulls or external network providers. The fixture owns its watchdog sentinel and isolates both container binaries.
+
+For smaller regressions, compare with a saved successful run on the same platform and Bun version using `--baseline=path/to/startup.json`. A timing past the default allowance of 25% or 50ms, whichever is larger, warns; `--max-regression-percent` changes the percentage. Explicit `--max-p95` and `--max-cold-p95` override the timing budgets, and `--max-subprocesses` the subprocess ceiling. Capture a baseline on the same machine under similar load.
+
+```sh
+bun scripts/benchmark-startup.ts --scenario=allocation --parallel=4 --apps=2
+bun scripts/benchmark-startup.ts --scenario=reuse --same-checkout --parallel=4
+bun run benchmark:startup --samples=10 --baseline=.buncargo/benchmarks/baseline.json
+```
+
+For reproducible overhead measurements, run `bun run build` followed by `bun scripts/benchmark-startup.ts --samples=10 --parallel=1`. Use `--parallel=5` or `--parallel=20` for contention. The fixture uses real CLI/app processes and a fake runtime; it excludes image pulls, real database readiness, migrations, HTTPS, and external tunnel latency. Reports are generated locally and uploaded as CI artifacts; they are not checked into Git.
+
+## Library session stress
+
+Run `bun run test:stress-sessions` to exercise 200 sessions across four projects in one process. It checks live HTTP apps, workers, startup and ready-session cancellation, process and signal-listener cleanup, file descriptors, worker locks, registry claims, and bounded memory growth after warmup. `--sessions=1000 --concurrency=8` increases the workload; `--max-heap-growth-mib` and `--max-rss-growth-mib` set memory ceilings. The harness isolates its home directory and container binaries, and CI runs it on macOS and Linux.
 
 ## Never
 

@@ -1,3 +1,7 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { isString } from "hanzio";
+import { arrayOf, type Guarded, object } from "../json-shape";
 import { matchesProcessIdentity } from "../process-identity";
 import { readJsonDocument, writeJsonDocument } from "../registry-file";
 import { stateFilePath } from "../state-paths";
@@ -20,6 +24,37 @@ export const coordinatorStatePath = () =>
 	stateFilePath("connect-coordinator.json");
 
 export const intentsPath = () => stateFilePath("connect-intents");
+
+const isSharingIntent = object({
+	sessionId: isString,
+	tokens: arrayOf(isString),
+	name: isString,
+	origin: isString,
+	credential: isString,
+});
+
+/** What a run that shares asks the coordinator to publish (`dev-connect.ts` writes it). */
+export type SharingIntent = Guarded<typeof isSharingIntent>;
+
+/** Every registered intent with its file; a file that is not one is skipped. */
+export async function readIntents(): Promise<
+	{ path: string; intent: SharingIntent }[]
+> {
+	const directory = intentsPath();
+	const files = await readdir(directory).catch(() => []);
+	const read = await Promise.all(
+		files
+			.filter((file) => file.endsWith(".json"))
+			.map(async (file) => {
+				const path = join(directory, file);
+				const intent = await readJsonDocument(path, (value) =>
+					isSharingIntent(value) ? value : undefined,
+				);
+				return intent && { path, intent };
+			}),
+	);
+	return read.filter((entry) => entry !== undefined);
+}
 
 export async function readCoordinatorState(
 	liveOnly = true,

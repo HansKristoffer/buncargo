@@ -20,8 +20,8 @@ const HEALTH_REFRESH_PARAM = "refresh";
  * What the proxy can say about the routes it is serving.
  *
  * `lastReloadAt` is what separates "no project has registered a hostname" from
- * "the owner stopped refreshing and we are serving a frozen map". Both look
- * identical from a 404, which is how a stalled daemon went unnoticed for days.
+ * "the owner stopped refreshing and we are serving a frozen map", which look
+ * identical from a 404.
  */
 export interface ProxyRoutesView {
 	/**
@@ -142,11 +142,8 @@ export function createProxyFetch(input: {
 	const now = input.now ?? Date.now;
 
 	/**
-	 * Notice a frozen route map from the request path.
-	 *
-	 * Deliberately not a timer: the failure this exists to catch is an owner
-	 * whose scheduling stopped, and a watchdog on the same timers would stop
-	 * with it. Serving a request is the one thing still known to work.
+	 * Notice a frozen route map from the request path, not a timer: the owner's
+	 * stopped scheduling would stop a timer too.
 	 */
 	function reloadAgeMs(view: ProxyRoutesView): number {
 		const age = now() - view.lastReloadAt;
@@ -179,8 +176,6 @@ export function createProxyFetch(input: {
 			});
 		}
 
-		// Every request reads the view for its age; only health and a 404 read
-		// its hostnames.
 		const view = routes();
 		const ageMs = reloadAgeMs(view);
 		const hostname = hostnameFromHostHeader(request.headers.get("host"));
@@ -253,8 +248,8 @@ export function createProxyFetch(input: {
 			// Bun's fetch decodes gzip/br/deflate and leaves Content-Encoding
 			// on the Response (oven-sh/bun#5668). Returning that from Bun.serve
 			// sends plaintext labeled gzip, which browsers reject as
-			// ERR_CONTENT_DECODING_FAILED — Mailpit is the usual case. Leave
-			// the compressed bytes and header paired.
+			// ERR_CONTENT_DECODING_FAILED. Leave the compressed bytes and header
+			// paired.
 			return await fetch(target, {
 				method: request.method,
 				headers,
@@ -413,7 +408,7 @@ export interface LocalProxy {
 	/**
 	 * Why the http redirect listener is not bound, when one was asked for.
 	 * https serves without it: a redirect is a convenience, and failing the
-	 * bind over it put every run on the machine on `localhost:port`.
+	 * bind over it would put every run on the machine on `localhost:port`.
 	 */
 	redirectError?: string;
 }
@@ -466,8 +461,8 @@ export async function startLocalProxy(options: {
 	routes: () => ProxyRoutesView;
 	refresh?: () => Promise<void>;
 	/**
-	 * The pair to serve with. An empty one is refused: it used to bind plain
-	 * HTTP on :443 while every client spoke HTTPS to it.
+	 * The pair to serve with. An empty one is refused: it would bind plain
+	 * HTTP on :443 while every client speaks HTTPS to it.
 	 */
 	tls: { cert: string; key: string };
 	httpsPort: number;
@@ -537,9 +532,7 @@ export async function startLocalProxy(options: {
 				port: options.httpPort,
 				// Redirect-only listener: never carries long-lived SSE or WebSockets.
 				idleTimeout: 10,
-				// So a reload can bind the replacement before stopping this one.
-				// Without it the daemon has to drop the listener first, and every
-				// certificate remint opens a window where :443 refuses connections.
+				// As on https: a reload binds the replacement before stopping this.
 				reusePort: true,
 				fetch: redirectToHttps,
 			});
@@ -600,7 +593,6 @@ export type ProxyHealth =
 	| {
 			outdated?: false;
 			protocol: number;
-			routeCount: number;
 			hostnames: string[];
 			lastReloadAt: number;
 			bindError?: string;
@@ -612,7 +604,6 @@ function parseProxyHealth(value: unknown): ProxyHealth | undefined {
 
 	const body = value as {
 		protocol?: unknown;
-		routes?: unknown;
 		hostnames?: unknown;
 		lastReloadAt?: unknown;
 		bindError?: unknown;
@@ -631,7 +622,6 @@ function parseProxyHealth(value: unknown): ProxyHealth | undefined {
 
 	return {
 		protocol: body.protocol,
-		routeCount: typeof body.routes === "number" ? body.routes : 0,
 		hostnames: body.hostnames,
 		lastReloadAt: body.lastReloadAt,
 		...(typeof body.bindError === "string"

@@ -4,11 +4,10 @@ import { globPaths } from "./glob";
 import { workspacePatterns } from "./workspaces";
 
 /**
- * Prefer the project's own `tsc`. `bunx tsc` with no local TypeScript downloads
- * whatever is latest on npm (today, 7.x) and that compiler rejects `process`
- * unless `types` names `node`, which is how a perfectly valid `dev.config.ts`
- * failed the first time this check ran in a monorepo that only installs
- * TypeScript inside workspaces.
+ * Prefer the project's own `tsc`, from the root or else a workspace: `bunx tsc`
+ * with no local TypeScript downloads the latest from npm, which can reject a
+ * valid `dev.config.ts` (it rejects `process` unless `types` names `node`).
+ * Monorepos often install TypeScript only inside workspaces.
  */
 export async function resolveProjectTsc(root: string): Promise<string> {
 	let current = root;

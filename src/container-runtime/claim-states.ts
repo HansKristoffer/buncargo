@@ -1,7 +1,7 @@
 import type { OffsetClaim } from "../core/offset-claims";
 import { type ClaimState, claimStates } from "../core/port-exhaustion";
-import { readCheckoutRuns } from "../core/run-registry";
-import { buncargoContainersOn } from "./containers";
+import { readRunsWithLiveness } from "../core/run-registry";
+import { readRuntimes } from "./containers";
 import { isContainerUp } from "./inventory";
 import { containerRuntimesNotDown } from "./resolve";
 
@@ -19,16 +19,13 @@ import { containerRuntimesNotDown } from "./resolve";
 export async function readClaimStates(
 	claims: Record<string, OffsetClaim>,
 ): Promise<Record<string, ClaimState>> {
-	const { live, held } = await readCheckoutRuns(() => true);
+	const { live, held } = await readRunsWithLiveness();
 
-	const listings = await Promise.all(
-		containerRuntimesNotDown().map((runtime) => buncargoContainersOn(runtime)),
-	);
+	const { containers, failed } = await readRuntimes(containerRuntimesNotDown());
+	const [failure] = failed;
+	if (failure) throw failure.error;
 	const runningProjects = new Set(
-		listings
-			.flat()
-			.filter(isContainerUp)
-			.map((container) => container.project),
+		containers.filter(isContainerUp).map((container) => container.project),
 	);
 
 	return claimStates(claims, {

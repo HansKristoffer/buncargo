@@ -180,7 +180,7 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 	}
 
 	const { inspections: linkInspections, links: resolvedLinks } =
-		resolveLinksFromRuns(env.root, internalsOf(env).linksConfig, allLiveRuns);
+		resolveLinksFromRuns(env.root, internalsOf(env).config.links, allLiveRuns);
 
 	return {
 		// First: what an agent reads `status` for, and `| head` keeps the top.
@@ -583,7 +583,7 @@ function printStatus(status: StatusJson): void {
 
 		const health = run.health === "degraded" ? " (degraded)" : "";
 		const profile = run.profile ? ` [profile: ${run.profile}]` : "";
-		// Its apps are at the top.
+		// Only the count: its apps are listed at the top.
 		log.line(
 			`run ${run.sessionId}${profile}${health}: ${run.apps.length} apps`,
 		);

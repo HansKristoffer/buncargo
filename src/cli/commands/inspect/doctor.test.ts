@@ -1,25 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import {
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { beforeEach, describe, expect, it } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	fakeAppleRuntime,
 	fakeRuntime,
 } from "../../../container-runtime/fake-runtime.testing";
 import { claimOffset } from "../../../core/offset-claims";
-import { CI_ENV_VARS } from "../../../core/runtime-flags";
-import { useTempHome } from "../../../core/test-env.testing";
+import {
+	NOT_CI,
+	useTempDirs,
+	useTempHome,
+} from "../../../core/test-env.testing";
 import {
 	type FakeDockerReply,
 	fakeDocker,
 } from "../../../docker/fake-docker.testing";
 import type { CheckResult } from "../../checks";
+import { spawnCli } from "../../cli.testing";
 import {
 	doctorReportLines,
 	liveAppOnPort,
@@ -27,20 +24,16 @@ import {
 	prunableVolumesNote,
 } from "./doctor";
 
-const cli = resolve(import.meta.dir, "../../bin.ts");
+const tempDir = useTempDirs();
 let dir: string;
 
 beforeEach(() => {
-	dir = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-doctor-")));
+	dir = tempDir("buncargo-doctor-");
 	writeFileSync(
 		join(dir, "dev.config.ts"),
 		`export default { projectPrefix: "doctorhosts", services: {}, apps: { web: { port: 5173, devCommand: "true" } }, options: { hosts: true } };`,
 	);
 });
-afterEach(() => {
-	rmSync(dir, { recursive: true, force: true });
-});
-
 /** `buncargo doctor`'s report, under the test run's isolated HOME and runtimes. */
 async function doctor(
 	overrides: Record<string, string>,
@@ -54,20 +47,14 @@ async function doctorRun(
 	args: string[] = [],
 ): Promise<{ report: string; code: number }> {
 	// Looking like a developer's machine: CI turns every hosts mode off.
-	const env: Record<string, string | undefined> = { ...process.env };
-	for (const name of CI_ENV_VARS) delete env[name];
-	const proc = Bun.spawn([process.execPath, cli, "doctor", ...args], {
-		cwd: dir,
-		env: { ...env, ...overrides },
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	const [stdout, stderr, code] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
-	return { report: `${stdout}${stderr}`, code };
+	const { stdout, stderr, exitCode } = await spawnCli(
+		dir,
+		["doctor", ...args],
+		{
+			env: { ...NOT_CI, ...overrides },
+		},
+	);
+	return { report: `${stdout}${stderr}`, code: exitCode };
 }
 
 /**

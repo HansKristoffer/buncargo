@@ -27,6 +27,7 @@ function groupAlive(pid: number): boolean {
  */
 const emptiedGroups = new WeakSet<AppChild | DetachedApp>();
 const groupWatches = new WeakMap<AppChild | DetachedApp, Promise<void>>();
+const GONE_POLL_MS = 250;
 
 /** Whether anything of `child` (its leader, or what is left of its group) still runs. */
 export function ownedProcessAlive(child: AppChild | DetachedApp): boolean {
@@ -53,10 +54,7 @@ export function ownedProcessAlive(child: AppChild | DetachedApp): boolean {
  * {@link ownedProcessAlive} then never mistakes for ours. One unref'd poll
  * per child, however many callers wait on it.
  */
-export function ownedProcessGone(
-	child: AppChild | DetachedApp,
-	pollMs = 250,
-): Promise<void> {
+export function ownedProcessGone(child: AppChild | DetachedApp): Promise<void> {
 	let watch = groupWatches.get(child);
 
 	if (!watch) {
@@ -67,7 +65,7 @@ export function ownedProcessGone(
 				if (ownedProcessAlive(child)) return;
 				clearInterval(timer);
 				resolve();
-			}, pollMs);
+			}, GONE_POLL_MS);
 			timer.unref();
 		});
 		groupWatches.set(child, watch);
@@ -146,11 +144,9 @@ function signalGroup(
 }
 
 /**
- * Waits until nothing of `child` runs, or `ms` has passed.
- *
- * Wakes immediately when a direct child emits `exit` instead of sleeping a
- * full poll tick first, then uses a short progressive poll if other members of
- * its process group outlive the leader (or for an adopted `DetachedApp`).
+ * Waits until nothing of `child` runs, or `ms` has passed. Wakes on a direct
+ * child's `exit` rather than a full poll tick, then polls progressively while
+ * other group members outlive the leader (or for an adopted `DetachedApp`).
  */
 async function waitUntilGone(
 	child: AppChild | DetachedApp,

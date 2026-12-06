@@ -3,26 +3,21 @@
  * `scope.ts` so `buncargo` config helpers stay free of `node:fs` I/O.
  */
 
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord, mapValues } from "hanzio";
 import type { SecretsScopeInput } from "../../types";
+import { readJsonDocumentSync } from "../registry-file";
 import { isScopeList, primaryScope } from "./scope";
 
 /** Read `workspaceId` from `<root>/.infisical.json`, or `undefined` if absent/invalid. */
 export function readInfisicalProjectId(root: string): string | undefined {
-	const configPath = join(root, ".infisical.json");
-	if (!existsSync(configPath)) return undefined;
-	try {
-		const parsed = JSON.parse(readFileSync(configPath, "utf8"));
-		if (!isRecord(parsed)) return undefined;
-		const workspaceId = parsed.workspaceId;
-		return typeof workspaceId === "string" && workspaceId.trim() !== ""
-			? workspaceId.trim()
-			: undefined;
-	} catch {
-		return undefined;
-	}
+	const workspaceId = readJsonDocumentSync(
+		join(root, ".infisical.json"),
+		isRecord,
+	)?.workspaceId;
+	return typeof workspaceId === "string" && workspaceId.trim() !== ""
+		? workspaceId.trim()
+		: undefined;
 }
 
 export function fillScopeProjectId(
@@ -62,7 +57,9 @@ function hasAnySecretsField(config: {
  * Fill omitted `projectId` fields from `<root>/.infisical.json`'s `workspaceId`
  * on declared `secrets` scopes without opting in configs or apps that never
  * declared `secrets`. When top-level `secrets` is `false`, profiles that
- * explicitly re-enable `secrets` still inherit `workspaceId`.
+ * explicitly re-enable `secrets` still inherit `workspaceId`. The file is read
+ * (through `readProjectId`, which may memoize it) only for a config that
+ * declares `secrets` somewhere.
  */
 export function applyInfisicalProjectConfig<
 	T extends {
@@ -72,12 +69,9 @@ export function applyInfisicalProjectConfig<
 		migrations?: { secrets?: SecretsScopeInput | false }[];
 		profiles?: Record<string, { secrets?: SecretsScopeInput | false }>;
 	},
->(config: T, root: string, preloadedProjectId?: string | null): T {
+>(config: T, readProjectId: () => string | undefined): T {
 	if (!hasAnySecretsField(config)) return config;
-	const projectId =
-		preloadedProjectId !== undefined
-			? (preloadedProjectId ?? undefined)
-			: readInfisicalProjectId(root);
+	const projectId = readProjectId();
 	if (!projectId) return config;
 
 	const topDisabled = config.secrets === false;

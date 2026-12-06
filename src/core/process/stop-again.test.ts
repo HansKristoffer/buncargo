@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readProcessIdentityAsync } from "../process-identity";
-import { freePorts } from "../test-env.testing";
+import { freePorts, until } from "../test-env.testing";
 import { AppSupervision, type SupervisedApp } from "./app-supervision";
 import { isProcessAlive } from "./lifecycle";
 import { canBindPort } from "./port-owner";
@@ -30,30 +30,26 @@ function fakeDeps() {
 const running: StopAgainTarget = { pid: 42, exitCode: null, signalCode: null };
 
 describe("watchForStopAgain", () => {
-	it("passes output through untouched when the app sets no stopAgain", () => {
-		const onText = (_text: string) => {};
+	it("reads no output when the app sets no stopAgain", () => {
 		expect(
 			watchForStopAgain(
 				undefined,
 				() => running,
-				onText,
 				() => {},
 			),
-		).toBe(onText);
+		).toBeUndefined();
 	});
 
 	it("signals the group again only once the line is complete, after afterMs", () => {
 		const { kills, timers, deps } = fakeDeps();
-		const seen: string[] = [];
 		const sent: number[] = [];
 		const onText = watchForStopAgain(
 			{ pattern: PATTERN, afterMs: 2500 },
 			() => running,
-			(text) => seen.push(text),
 			(ms) => sent.push(ms),
 			deps,
 		);
-		if (!onText) throw new Error("expected a wrapped callback");
+		if (!onText) throw new Error("expected an output listener");
 
 		// The export runs first; nothing is signalled while it does.
 		onText("i  emulators: Received SIGTERM for the first time.\n");
@@ -68,7 +64,6 @@ describe("watchForStopAgain", () => {
 		timers[0]?.callback();
 		expect(kills).toEqual([[42, "SIGTERM"]]);
 		expect(sent).toEqual([2500]);
-		expect(seen.join("")).toContain("Shutting down emulators.");
 
 		// The line again (a second stop): never a third signal.
 		onText("i  emulators: Shutting down emulators.\n");
@@ -81,7 +76,6 @@ describe("watchForStopAgain", () => {
 		const onText = watchForStopAgain(
 			{ pattern: PATTERN },
 			() => exited,
-			undefined,
 			() => {},
 			deps,
 		);
@@ -130,26 +124,27 @@ setInterval(() => {}, 1000);
 async function spawnEmulators(port: number) {
 	let output = "";
 	let child: ChildProcess | undefined;
-	const onText = watchForStopAgain(
+	const stopAgain = watchForStopAgain(
 		{ pattern: PATTERN, afterMs: 300 },
 		() => child,
-		(text) => {
-			output += text;
-		},
 		() => {},
 	);
 	child = spawn(process.execPath, ["-e", emulatorCli(port)], {
 		detached: true,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	child.stdout?.on("data", (data: Buffer) => onText?.(data.toString()));
+	child.stdout?.on("data", (data: Buffer) => {
+		output += data.toString();
+		stopAgain?.(data.toString());
+	});
 
-	const deadline = performance.now() + 10_000;
-	while (canBindPort(port) || !/jvm \d+/.test(output)) {
-		if (performance.now() > deadline) throw new Error("JVM never listened");
-		await Bun.sleep(20);
-	}
-	const jvm = Number(/jvm (\d+)/.exec(output)?.[1]);
+	const jvm = await until(
+		() => {
+			const jvm = /jvm (\d+)/.exec(output)?.[1];
+			return !canBindPort(port) && jvm !== undefined && Number(jvm);
+		},
+		{ what: "the JVM to listen", timeoutMs: 10_000 },
+	);
 	return { child, jvm, output: () => output };
 }
 

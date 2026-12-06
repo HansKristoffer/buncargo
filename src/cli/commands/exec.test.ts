@@ -1,24 +1,15 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { offsetClaimsOf } from "../../core/offset-claims";
-import { execAsync } from "../../core/process";
+import { envWith, useTempDirs } from "../../core/test-env.testing";
 import { loadDevEnv } from "../../loader";
+import { CLI, runCli } from "../cli.testing";
 import { withAppendedArgs } from "../signal-forward";
 
-const cli = resolve(import.meta.dir, "../bin.ts");
-const roots: string[] = [];
+const tempDir = useTempDirs();
 function fixture() {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-exec-")));
-	roots.push(root);
+	const root = tempDir("buncargo-exec-");
 	mkdirSync(join(root, "packages/api"), { recursive: true });
 	writeFileSync(
 		join(root, "package.json"),
@@ -34,12 +25,6 @@ function fixture() {
 	);
 	return root;
 }
-
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
 
 describe("withAppendedArgs", () => {
 	it("keeps a bare command a shell string", () => {
@@ -72,21 +57,16 @@ it("exec passes argv unchanged and uses app environment/cwd from a nested invoca
 		";",
 		"--cwd=child",
 	];
-	const result = await execAsync(
-		[
-			process.execPath,
-			cli,
-			"exec",
-			"--app=api",
-			"--",
-			process.execPath,
-			"-e",
-			"process.stdout.write(JSON.stringify({args:process.argv.slice(1),cwd:process.cwd(),db:process.env.DATABASE_URL,app:process.env.APP_ONLY,source:process.env.FROM_INPUT}))",
-			...args,
-		],
-		join(root, "packages/api"),
-		{},
-	);
+	const result = runCli(join(root, "packages/api"), [
+		"exec",
+		"--app=api",
+		"--",
+		process.execPath,
+		"-e",
+		"process.stdout.write(JSON.stringify({args:process.argv.slice(1),cwd:process.cwd(),db:process.env.DATABASE_URL,app:process.env.APP_ONLY,source:process.env.FROM_INPUT}))",
+		...args,
+	]);
+	expect(result.exitCode).toBe(0);
 	const output = JSON.parse(result.stdout);
 	expect(output.args).toEqual(args);
 	expect(output.cwd).toBe(join(root, "packages/api"));
@@ -96,65 +76,41 @@ it("exec passes argv unchanged and uses app environment/cwd from a nested invoca
 	expect(output.db).toBe(env.prisma?.getDatabaseUrl());
 	expect(offsetClaimsOf(root)).toEqual({});
 	expect(existsSync(join(root, "injected"))).toBe(false);
-	const explicit = await execAsync(
-		[
-			process.execPath,
-			cli,
-			"exec",
-			"--app=api",
-			"--cwd=.",
-			"--",
-			process.execPath,
-			"-e",
-			"process.stdout.write(process.cwd())",
-		],
-		join(root, "packages/api"),
-		{},
-	);
+	const explicit = runCli(join(root, "packages/api"), [
+		"exec",
+		"--app=api",
+		"--cwd=.",
+		"--",
+		process.execPath,
+		"-e",
+		"process.stdout.write(process.cwd())",
+	]);
+	expect(explicit.exitCode).toBe(0);
 	expect(explicit.stdout).toBe(root);
 });
 
-it("propagates child exit status and rejects unknown app names", async () => {
+it("propagates child exit status and rejects unknown app names", () => {
 	const root = fixture();
-	const result = await execAsync(
-		[
-			process.execPath,
-			cli,
-			"exec",
-			"--",
-			process.execPath,
-			"-e",
-			"process.exit(17)",
-		],
-		root,
-		{},
-		{ throwOnError: false },
-	);
+	const result = runCli(root, [
+		"exec",
+		"--",
+		process.execPath,
+		"-e",
+		"process.exit(17)",
+	]);
 	expect(result.exitCode).toBe(17);
-	const missing = await execAsync(
-		[
-			process.execPath,
-			cli,
-			"exec",
-			"--app=missing",
-			"--",
-			process.execPath,
-			"-e",
-			"process.exit(99)",
-		],
-		root,
-		{},
-		{ throwOnError: false },
-	);
+	const missing = runCli(root, [
+		"exec",
+		"--app=missing",
+		"--",
+		process.execPath,
+		"-e",
+		"process.exit(99)",
+	]);
 	expect(missing.exitCode).toBe(1);
 	expect(missing.stderr + missing.stdout).toContain('Unknown app "missing"');
 
-	const noCommand = await execAsync(
-		[process.execPath, cli, "exec"],
-		root,
-		{},
-		{ throwOnError: false },
-	);
+	const noCommand = runCli(root, ["exec"]);
 	expect(noCommand.exitCode).toBe(1);
 	expect(noCommand.stderr).toContain("Provide a command after --");
 	expect(noCommand.stderr).toContain('Run "bunx buncargo exec --help"');
@@ -179,15 +135,14 @@ it("forwards interruption to the child and returns the shell signal exit status"
 	const observed = join(root, "signal.txt");
 	const child = Bun.spawn(
 		[
-			process.execPath,
-			cli,
+			...CLI,
 			"exec",
 			"--",
 			process.execPath,
 			"-e",
 			`process.on('SIGINT',()=>{require('node:fs').writeFileSync(${JSON.stringify(observed)},'SIGINT');process.exit(0)});console.log('READY');setInterval(()=>{},1000);`,
 		],
-		{ cwd: root, stdout: "pipe", stderr: "pipe" },
+		{ cwd: root, env: envWith(), stdout: "pipe", stderr: "pipe" },
 	);
 	try {
 		const reader = child.stdout.getReader();

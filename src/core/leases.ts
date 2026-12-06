@@ -11,12 +11,12 @@ import { chownToInvokingUser, stateFilePath } from "./state-paths";
 /**
  * Exclusive leases: an external resource only one run may use at a time.
  *
- * One Shopify dev app is the case that motivated them: whoever last ran
- * `shopify app dev` rewrites its app URL, so two worktrees on one app silently
- * break each other. The lease is held by the run's process (`dev`, or a
- * script's `start()`; not the app), is checked and written under one lock so
- * two runs starting together cannot both win, and needs no release to survive
- * a crash: a holder whose process is gone holds nothing.
+ * A Shopify dev app is one: whoever last ran `shopify app dev` rewrites its
+ * app URL, so two worktrees on one app silently break each other. The lease
+ * is held by the run's process (`dev`, or a script's `start()`; not the app),
+ * is checked and written under one lock so two runs starting together cannot
+ * both win, and needs no release to survive a crash: a holder whose process
+ * is gone holds nothing.
  */
 
 export interface LeaseEntry {

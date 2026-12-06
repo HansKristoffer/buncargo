@@ -1,6 +1,6 @@
 /**
  * Cross-repo linking types: a checkout links to another buncargo repo's live
- * run (`links: { backend: { project: "kanpla-backend", path: "../backend" } }`)
+ * run (`links: { backend: { project: "backend", path: "../backend" } }`)
  * and reads its URLs, ports, captures and non-secret exported env vars without
  * sharing a config, port block or Git worktree.
  */
@@ -30,9 +30,7 @@ export interface LinkConfig {
 	 * `required: true`.
 	 */
 	apps?: readonly string[];
-	/**
-	 * Service names expected on the linked run. Checked alongside `apps`.
-	 */
+	/** Service names expected on the linked run. Checked alongside `apps`. */
 	services?: readonly string[];
 	/**
 	 * What this checkout's running apps do when this link comes up, goes down,
@@ -74,7 +72,7 @@ export interface ResolvedLink {
 	readonly project: string;
 	/** The linked checkout's Compose project name (includes worktree suffix). */
 	readonly projectName: string;
-	/** Absolute path to the linked checkout root (e.g. for `MONO_REPO_PATH`). */
+	/** Absolute path to the linked checkout root. */
 	readonly root: string;
 	/** Worktree directory name, or `null` in the main checkout. */
 	readonly worktree: string | null;

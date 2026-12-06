@@ -13,7 +13,7 @@ import {
 	runStopGraceMs,
 	terminateProcessGroup,
 } from "../../core/process/terminate";
-import { askConfirm, isInteractive } from "../../core/prompt";
+import { confirm, isInteractive } from "../../core/prompt";
 import {
 	describeRunStop,
 	readRunStops,
@@ -269,11 +269,11 @@ async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
 	if (app.attached && !force) {
 		const accepted =
 			isInteractive() &&
-			(await askConfirm([
-				`  ${app.name} holds the terminal. Stopping it stops the whole run.`,
-				"",
-				"  y to stop the run  ·  Enter to leave it running",
-			]));
+			(await confirm({
+				question: `${app.name} holds the terminal. Stopping it stops the whole run.`,
+				yes: "stop the run",
+				no: "leave it running",
+			}));
 		if (!accepted) {
 			log.error(
 				`${app.name} is the attached app; stopping it stops the whole run.`,
@@ -361,11 +361,11 @@ async function stopReusedApp(
 	if (!force) {
 		const accepted =
 			isInteractive() &&
-			(await askConfirm([
-				`  ${app.name} on port ${app.port} was started by another terminal.`,
-				"",
-				"  y to stop it anyway  ·  Enter to leave it running",
-			]));
+			(await confirm({
+				question: `${app.name} on port ${app.port} was started by another terminal.`,
+				yes: "stop it anyway",
+				no: "leave it running",
+			}));
 		if (!accepted) {
 			log.error(`${app.name} is served by a process this run did not start.`);
 			log.hint("Pass --force to stop whatever is holding the port.");
@@ -433,26 +433,18 @@ async function stopServiceUnlocked(
 		getContainerRuntimeAdapter,
 		stopBuncargoContainers,
 	} = await import("../../container-runtime");
-	const runtimes = [
-		getContainerRuntimeAdapter(service.container.runtime, {
-			binary: service.container.binary,
-		}),
-	];
+	const runtime = getContainerRuntimeAdapter(service.container.runtime, {
+		binary: service.container.binary,
+	});
 	const serviceName = service.container.service;
 	try {
-		const containers = (
-			await Promise.all(
-				runtimes.map((runtime) => buncargoContainersOn(runtime)),
-			)
-		)
-			.flat()
-			.filter(
-				(container) =>
-					container.project === run.projectName &&
-					container.service === serviceName,
-			);
+		const containers = (await buncargoContainersOn(runtime)).filter(
+			(container) =>
+				container.project === run.projectName &&
+				container.service === serviceName,
+		);
 		if (containers.length > 0) {
-			await stopBuncargoContainers(containers, runtimes);
+			await stopBuncargoContainers(containers, [runtime]);
 			// So the run that notices its service stopped can say who did it.
 			await recordEvents([
 				{
@@ -502,19 +494,19 @@ async function stopServiceUnlocked(
  */
 async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
 	// A detached run has no terminal showing its servers: there is nobody to
-	// warn, and asking only taught agents to pass --force everywhere.
+	// warn, and asking would teach agents to pass --force everywhere.
 	if (!force && !run.detached) {
 		const accepted =
 			isInteractive() &&
-			(await askConfirm([
-				`  Stop ${run.projectName}? This kills dev servers in another terminal.`,
-				"",
-				"  y to stop it  ·  Enter to leave it running",
-			]));
+			(await confirm({
+				question: `Stop ${run.projectName}? This kills dev servers in another terminal.`,
+				yes: "stop it",
+				no: "leave it running",
+			}));
 		if (!accepted) {
 			log.error(`Refusing to stop ${run.projectName} without confirmation.`);
-			// Without a terminal this is an agent's `stop` before it finishes:
-			// the run is the person's own, and a bare "--force" hint got followed.
+			// Without a terminal this is an agent's `stop`: the run is the
+			// person's own, so the hint says to leave it rather than name --force.
 			log.hint(
 				isInteractive()
 					? "Pass --force to stop it anyway."
@@ -560,11 +552,10 @@ async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
 			);
 			return STOP_EXIT.ok;
 		}
-		// Only what the entry records. A run with no container of its own (an
-		// app-only run) has none to take down: probing every runtime for its
-		// project used to `down` a stack another run had left in its idle hold.
-		// The project's finished runs whose containers all come down with these
-		// hold nothing afterwards, so they retire with it.
+		// Only what the entry records: probing every runtime for the project
+		// would `down` a stack another run left in its idle hold. The project's
+		// finished runs whose containers all come down with these hold nothing
+		// afterwards, so they retire with it.
 		const downed = recordedContainerRuntimes(run);
 		const sharing = held.filter(
 			(other) =>

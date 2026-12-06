@@ -1,16 +1,12 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CI_ENV_VARS } from "../../../core/runtime-flags";
+import {
+	type EnvOverrides,
+	NOT_CI,
+	useTempDirs,
+} from "../../../core/test-env.testing";
+import { runCli } from "../../cli.testing";
 import type { CheckPlanJson } from "../../json-documents";
 
 /**
@@ -19,13 +15,7 @@ import type { CheckPlanJson } from "../../json-documents";
  * files against `--base=HEAD`.
  */
 
-const BIN = join(import.meta.dir, "..", "..", "bin.ts");
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 function git(root: string, ...args: string[]) {
 	const result = Bun.spawnSync(
@@ -37,8 +27,7 @@ function git(root: string, ...args: string[]) {
 
 /** A committed repo with this check config, then `changed` written on top. */
 function repo(check: unknown, changed: Record<string, string>): string {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-check-cli-")));
-	roots.push(root);
+	const root = tempDir("buncargo-check-cli-");
 	writeFileSync(
 		join(root, "dev.config.ts"),
 		`export default { check: ${JSON.stringify(check)} };\n`,
@@ -53,23 +42,11 @@ function repo(check: unknown, changed: Record<string, string>): string {
 	return root;
 }
 
-/** A developer's machine: in CI `check` prints workflow commands and reuses nothing. */
-function localEnv(): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1" };
-	for (const name of CI_ENV_VARS) delete env[name];
-	return env;
-}
-
-function check(root: string, args: string[]) {
-	const result = Bun.spawnSync([process.execPath, BIN, "check", ...args], {
-		cwd: root,
-		env: localEnv(),
+/** On a developer's machine: in CI `check` prints workflow commands and reuses nothing. */
+function check(root: string, args: string[], env: EnvOverrides = {}) {
+	return runCli(root, ["check", ...args], {
+		env: { ...NOT_CI, NO_COLOR: "1", ...env },
 	});
-	return {
-		exitCode: result.exitCode,
-		stdout: result.stdout.toString(),
-		stderr: result.stderr.toString(),
-	};
 }
 
 const PASSING_TEST = `import { it } from "bun:test"; it("ok", () => {});\n`;
@@ -225,11 +202,7 @@ describe("check on a failure", () => {
 describe("check on a tree that already passed", () => {
 	/** A gate that counts its runs in a file outside the repository. */
 	function counted() {
-		const counter = join(
-			realpathSync(mkdtempSync(join(tmpdir(), "buncargo-check-count-"))),
-			"runs",
-		);
-		roots.push(dirname(counter));
+		const counter = join(tempDir("buncargo-check-count-"), "runs");
 		const gates = [{ name: "count", command: `echo ran >> ${counter}` }];
 		const root = repo({ gates }, { "src/a.ts": "export const a = 1;\n" });
 		const runs = () => readFileSync(counter, "utf8").trim().split("\n").length;
@@ -272,10 +245,9 @@ describe("check on a tree that already passed", () => {
 		const { root, runs, run } = counted();
 		run("--base=HEAD");
 
-		const result = Bun.spawnSync(
-			[process.execPath, BIN, "check", "--skip=typecheck", "--base=HEAD"],
-			{ cwd: root, env: { ...localEnv(), CI: "true" } },
-		);
+		const result = check(root, ["--skip=typecheck", "--base=HEAD"], {
+			CI: "true",
+		});
 
 		expect(result.exitCode).toBe(0);
 		expect(runs()).toBe(2);

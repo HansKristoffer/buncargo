@@ -1,17 +1,14 @@
-import { execFile, execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { readFile, readlink } from "node:fs/promises";
-import { recordStartupMetric } from "../startup-metrics";
+import { execAsync, runSync } from "./exec";
 
 /**
  * One reading of every TCP listener on the machine.
  *
- * Asking `lsof` per port is what a dev run used to do: three times per port,
- * plus a `ps` and a second `lsof` for each owner, and every one of those is a
- * fork. On macOS a single `lsof` answers every port at once. On Linux we read
- * `/proc/net/tcp{,6}` and `/proc/<pid>/{fd,comm,cwd}` directly, forking
- * nothing and skipping the `/proc/<pid>/fd` scan altogether when none of the
- * asked ports is listening.
+ * Asking per port costs a fork per port and per owner. On macOS a single
+ * `lsof` answers every port at once. On Linux we read `/proc/net/tcp{,6}` and
+ * `/proc/<pid>/{fd,comm,cwd}` directly, forking nothing and skipping the
+ * `/proc/<pid>/fd` scan altogether when none of the asked ports is listening.
  *
  * Everything here degrades to "nothing found" rather than throwing: a machine
  * without `lsof` or `/proc`, or a sandbox that refuses them, must still be
@@ -32,8 +29,37 @@ export function emptyListenerSnapshot(): ListenerSnapshot {
 /** Listening socket inodes per host port, from `/proc/net/tcp{,6}`. */
 export type ListeningInodesByPort = Map<number, string[]>;
 
-const PROC_TCP_FILES = ["/proc/net/tcp", "/proc/net/tcp6"] as const;
+export const PROC_TCP_FILES = ["/proc/net/tcp", "/proc/net/tcp6"] as const;
 const TCP_LISTEN_STATE = "0A";
+
+/**
+ * The socket rows of `/proc/net/tcp` or `/proc/net/tcp6`: the local port (the
+ * second column is `ADDRESS:PORT` in hex), the state (fourth column: `0A`
+ * listening, `01` established) and the socket inode. Scans by `indexOf`, not
+ * `split("\n")`: this runs on every port-owner check.
+ */
+export function* procNetTcpRows(
+	content: string,
+): Generator<{ port: number; state: string; inode: string }> {
+	let pos = content.indexOf("\n") + 1;
+	while (pos > 0 && pos < content.length) {
+		const end = content.indexOf("\n", pos);
+		const line = end === -1 ? content.slice(pos) : content.slice(pos, end);
+		pos = end === -1 ? content.length : end + 1;
+
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		const fields = trimmed.split(/\s+/);
+		const local = fields[1];
+		if (!local) continue;
+		const colon = local.lastIndexOf(":");
+		if (colon === -1) continue;
+		const port = Number.parseInt(local.slice(colon + 1), 16);
+		if (!Number.isInteger(port) || port <= 0) continue;
+
+		yield { port, state: fields[3], inode: fields[9] };
+	}
+}
 
 /**
  * Parse `/proc/net/tcp` or `/proc/net/tcp6` into `port -> socket inodes` for
@@ -45,25 +71,8 @@ export function parseProcNetTcp(
 	wantPorts?: ReadonlySet<number>,
 	target: ListeningInodesByPort = new Map(),
 ): ListeningInodesByPort {
-	let pos = content.indexOf("\n") + 1;
-	while (pos > 0 && pos < content.length) {
-		const end = content.indexOf("\n", pos);
-		const line = end === -1 ? content.slice(pos) : content.slice(pos, end);
-		pos = end === -1 ? content.length : end + 1;
-
-		const trimmed = line.trim();
-		if (!trimmed) continue;
-		const fields = trimmed.split(/\s+/);
-		if (fields[3] !== TCP_LISTEN_STATE) continue;
-
-		const local = fields[1];
-		const inode = fields[9];
-		if (!local || !inode || inode === "0") continue;
-
-		const colon = local.lastIndexOf(":");
-		if (colon === -1) continue;
-		const port = Number.parseInt(local.slice(colon + 1), 16);
-		if (!Number.isInteger(port) || port <= 0) continue;
+	for (const { port, state, inode } of procNetTcpRows(content)) {
+		if (state !== TCP_LISTEN_STATE || !inode || inode === "0") continue;
 		if (wantPorts && !wantPorts.has(port)) continue;
 
 		const existing = target.get(port);
@@ -131,8 +140,7 @@ export async function readLinuxListeningInodesAsync(
 
 /**
  * Map a set of listening `(port -> socket inodes)` to their owning pids and
- * executable names by scanning `/proc/<pid>/fd`. Skips the scan completely
- * when `inodesByPort` is empty.
+ * executable names by scanning `/proc/<pid>/fd`.
  */
 export function resolveLinuxInodeOwners(
 	inodesByPort: ListeningInodesByPort,
@@ -204,11 +212,9 @@ export function resolveLinuxInodeOwners(
 }
 
 /**
- * Host port from an `lsof` name field.
- *
- * Handles `*:3000`, `127.0.0.1:5432` and `[::1]:5173`; the last colon is the
- * port separator in all three, which is why an IPv6 address does not need
- * unwrapping first.
+ * Host port from an `lsof` name field (`*:3000`, `127.0.0.1:5432`,
+ * `[::1]:5173`): the last colon is the port separator in all three, so an
+ * IPv6 address needs no unwrapping.
  */
 function portFromLsofName(name: string): number | undefined {
 	const colon = name.lastIndexOf(":");
@@ -284,20 +290,50 @@ function parseProcessCwds(output: string): Map<number, string> {
 	return cwds;
 }
 
-function runQuietly(command: string, args: string[]): string | undefined {
-	try {
-		recordStartupMetric("subprocesses");
-		return execFileSync(command, args, {
-			timeout: 5000,
-			encoding: "utf-8",
-			stdio: ["pipe", "pipe", "pipe"],
-		});
-	} catch (error) {
-		// `lsof` exits non-zero when nothing matched, having still written what
-		// it found. An empty stdout and a real failure are the same to us.
-		const output = (error as { stdout?: string }).stdout;
-		return typeof output === "string" ? output : undefined;
-	}
+/** `lsof` for the TCP listeners on `ports`, or on every port. */
+function lsofListenersArgv(ports?: readonly number[]): string[] {
+	const tcp = ports ? `-iTCP:${ports.join(",")}` : "-iTCP";
+	return ["lsof", "-nP", tcp, "-sTCP:LISTEN", "-Fpcn"];
+}
+const LSOF_TIMEOUT_MS = 5000;
+/** `lsof` output past this is cut off. */
+const LSOF_MAX_BYTES = 1024 * 1024;
+
+function lsofCwdArgv(pids: readonly number[]): string[] {
+	return ["lsof", "-a", "-p", pids.join(","), "-d", "cwd", "-Fpn"];
+}
+
+/**
+ * What `lsof` printed. It exits non-zero when nothing matched, having still
+ * written what it found: an empty stdout and a real failure are the same to us.
+ */
+function lsofSync(argv: readonly string[]): string {
+	return runSync(argv, {
+		timeoutMs: LSOF_TIMEOUT_MS,
+		maxBufferBytes: LSOF_MAX_BYTES,
+	}).stdout;
+}
+
+/** {@link lsofSync}, cancellable. */
+async function lsofAsync(
+	argv: readonly string[],
+	signal?: AbortSignal,
+): Promise<string> {
+	const result = await execAsync(
+		argv,
+		process.cwd(),
+		{},
+		{
+			timeoutMs: LSOF_TIMEOUT_MS,
+			killGraceMs: 0,
+			maxBufferBytes: LSOF_MAX_BYTES,
+			throwOnError: false,
+			signal,
+		},
+	);
+	// Resolved, not rejected, on abort: a cut-off reading is no snapshot.
+	signal?.throwIfAborted();
+	return result.stdout;
 }
 
 /** Every TCP listener on this machine (or those on `ports`), in one reading. */
@@ -308,8 +344,7 @@ export function readListenerSnapshot(
 	const linux = readLinuxListeningInodes(ports);
 	if (linux !== undefined) return resolveLinuxInodeOwners(linux);
 
-	const output = runQuietly("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]);
-	return output ? parseListenerSnapshot(output) : emptyListenerSnapshot();
+	return parseListenerSnapshot(lsofSync(lsofListenersArgv(ports)));
 }
 
 /**
@@ -334,36 +369,7 @@ export function readProcessCwds(pids: number[]): Map<number, string> {
 		return cwds;
 	}
 
-	const output = runQuietly("lsof", [
-		"-a",
-		"-p",
-		pids.join(","),
-		"-d",
-		"cwd",
-		"-Fpn",
-	]);
-	return output ? parseProcessCwds(output) : new Map();
-}
-
-/** Asynchronous inventory reads keep cancellation and other startups responsive. */
-function runQuietlyAsync(
-	command: string,
-	args: string[],
-	signal?: AbortSignal,
-): Promise<string> {
-	signal?.throwIfAborted();
-	recordStartupMetric("subprocesses");
-	return new Promise((resolve, reject) => {
-		execFile(
-			command,
-			args,
-			{ encoding: "utf8", timeout: 5000, signal, killSignal: "SIGKILL" },
-			(_error, stdout) => {
-				if (signal?.aborted) reject(signal.reason);
-				else resolve(stdout ?? "");
-			},
-		);
-	});
+	return parseProcessCwds(lsofSync(lsofCwdArgv(pids)));
 }
 
 export async function readListenerSnapshotAsync(
@@ -380,11 +386,7 @@ export async function readListenerSnapshotAsync(
 	}
 
 	return parseListenerSnapshot(
-		await runQuietlyAsync(
-			"lsof",
-			["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"],
-			signal,
-		),
+		await lsofAsync(lsofListenersArgv(ports), signal),
 	);
 }
 
@@ -412,11 +414,5 @@ export async function readProcessCwdsAsync(
 		return cwds;
 	}
 
-	return parseProcessCwds(
-		await runQuietlyAsync(
-			"lsof",
-			["-a", "-p", pids.join(","), "-d", "cwd", "-Fpn"],
-			signal,
-		),
-	);
+	return parseProcessCwds(await lsofAsync(lsofCwdArgv(pids), signal));
 }

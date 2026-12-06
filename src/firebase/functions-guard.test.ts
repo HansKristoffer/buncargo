@@ -2,16 +2,20 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { rememberNodeVersion } from "../core/node-installs";
 import { createMilestoneScanner } from "../core/process/milestones";
-import { useTempHome } from "../core/test-env.testing";
+import {
+	fakeBinary,
+	removeTempDir,
+	useTempDirs,
+	useTempHome,
+	withEnv,
+} from "../core/test-env.testing";
 import { lookupOnPath } from "../core/tool-binary";
 import { createDevEnvironment } from "../environment";
 import type { ExecResult, IntegrationAppContext } from "../types";
@@ -40,12 +44,13 @@ function guardEnv(port: number): Record<string, string> {
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
 
+const tempDir = useTempDirs();
 let checkout = "";
 let functionsDir = "";
 let envPath = "";
 
 beforeEach(() => {
-	checkout = mkdtempSync(join(tmpdir(), "buncargo-fn-guard-"));
+	checkout = tempDir("buncargo-fn-guard-");
 	functionsDir = join(checkout, "dist", "functions");
 	envPath = join(functionsDir, ".env");
 	mkdirSync(functionsDir, { recursive: true });
@@ -60,10 +65,7 @@ beforeEach(() => {
 	);
 });
 
-afterEach(() => {
-	rmSync(emulatorTmpDir(checkout), { recursive: true, force: true });
-	rmSync(checkout, { recursive: true, force: true });
-});
+afterEach(() => removeTempDir(emulatorTmpDir(checkout)));
 
 /** A build that empties its output folder, as `nx build` does. */
 function emptyingBuild(log: string[]) {
@@ -208,9 +210,7 @@ describe("firebase functions behind the egress guard", () => {
 		// The chosen Node's `bin`, as `node: "project"` puts it first.
 		const chosenBin = join(checkout, "nvm", "v22.23.5", "bin");
 		mkdirSync(chosenBin, { recursive: true });
-		writeFileSync(join(chosenBin, "node"), '#!/bin/sh\necho "chosen $*"\n', {
-			mode: 0o755,
-		});
+		fakeBinary(chosenBin, "node", 'echo "chosen $*"\n');
 		const { env, integration } = setUp({});
 		const appPath = [chosenBin, process.env.PATH ?? ""].join(delimiter);
 
@@ -277,14 +277,8 @@ describe("firebase functions behind the egress guard", () => {
 		// A stand-in for the real npm, first on PATH, that tells what it got.
 		const fakeBin = join(checkout, "fake-bin");
 		mkdirSync(fakeBin);
-		writeFileSync(
-			join(fakeBin, "npm"),
-			'#!/bin/sh\necho "$* offline=$npm_config_offline"\n',
-			{ mode: 0o755 },
-		);
-		const prevPath = process.env.PATH;
-		process.env.PATH = `${fakeBin}${delimiter}${prevPath ?? ""}`;
-		try {
+		fakeBinary(fakeBin, "npm", 'echo "$* offline=$npm_config_offline"\n');
+		withEnv({ PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ""}` }, () => {
 			const { env, integration } = setUp({});
 			const appEnv = integration.appEnv?.(appContext(env, guardEnv(4300)));
 			const npm = (args: string[], extra: Record<string, string>) =>
@@ -307,9 +301,7 @@ describe("firebase functions behind the egress guard", () => {
 			expect(npm(["show", "firebase-functions"], {})).toBe(
 				"show firebase-functions offline=",
 			);
-		} finally {
-			process.env.PATH = prevPath;
-		}
+		});
 	});
 
 	it("keeps the guard's shims off the PATH of a process the guard does not cover, without removing them", () => {

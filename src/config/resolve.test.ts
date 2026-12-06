@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { withoutCiEnv } from "../core/test-env.testing";
+import { describe, expect, it } from "bun:test";
+import { NOT_CI, withEnv } from "../core/test-env.testing";
 import { service } from "../docker-compose/services";
 import {
 	profileAppLimit,
@@ -55,12 +55,6 @@ describe("resolveService", () => {
 });
 
 describe("resolveApp", () => {
-	const ci = process.env.CI;
-	afterEach(() => {
-		if (ci === undefined) delete process.env.CI;
-		else process.env.CI = ci;
-	});
-
 	it("reads an app's kind and readiness from what it declares", () => {
 		expect(resolveApp({ port: 3000, devCommand: "dev" })).toMatchObject({
 			kind: "server",
@@ -82,7 +76,7 @@ describe("resolveApp", () => {
 	});
 
 	it("gives an app a minute to become ready, two in CI", () => {
-		withoutCiEnv(() => {
+		withEnv(NOT_CI, () => {
 			expect(resolveApp({ port: 3000, devCommand: "dev" }).healthTimeout).toBe(
 				60_000,
 			);

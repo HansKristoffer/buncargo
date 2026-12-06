@@ -9,15 +9,14 @@
 import type { CheckoutPresence } from "../core/checkout-presence";
 import { type OffsetClaim, offsetClaimRoot } from "../core/offset-claims";
 import type { RunEntry } from "../core/run-registry";
-import { WATCHDOG_OWNER_DEAD_GRACE_MS } from "../core/watchdog-constants";
 import type {
 	BuncargoContainer,
 	BuncargoVolume,
 	ContainerRuntimeName,
 } from "../types";
-import { keepsUnownedStack, parseContainerState } from "./container-state";
 import { type ContainerGroup, groupBuncargoContainers } from "./inventory";
-import { decideSweep, isKnownStack, runFor } from "./sweep";
+import { claimedCheckouts, volumeStateOf } from "./prune";
+import { integrationStackVerdict, runFor, stackVerdict } from "./sweep";
 import { decideVolume } from "./volume-decision";
 
 export interface GcStackItem {
@@ -123,28 +122,19 @@ export function planGc(input: GcPlanInput): GcPlan {
 	const downed = new Set<string>();
 	const stackKey = (projectName: string, root: string) =>
 		`${projectName}\t${root}`;
-	const limits = {
-		ownerDeadGraceMs: WATCHDOG_OWNER_DEAD_GRACE_MS,
-		unownedIdleLimitMs: input.idleLimitMs,
-	};
+	const isDeleted = (root: string) =>
+		input.checkoutPresence(root) === "deleted";
 
 	for (const group of groups) {
 		const owner = runFor(group, input.runs, input.alive);
-		const verdict = decideSweep(
-			{
-				known: owner !== null || isKnownStack(group, [], input.claims),
-				checkout: input.checkoutPresence(group.root),
-				anyRunning: group.containers.some((container) =>
-					keepsUnownedStack(parseContainerState(container.state)),
-				),
-				run: owner,
-				ownerAlive: owner !== null && input.alive(owner),
-				lastActivityAt:
-					owner === null ? input.lastActivityAt(group) : undefined,
-				now: input.now,
-			},
-			limits,
-		);
+		const verdict = stackVerdict(group, owner, {
+			alive: input.alive,
+			claims: input.claims,
+			checkout: input.checkoutPresence(group.root),
+			lastActivityAt: () => input.lastActivityAt(group),
+			now: input.now,
+			unownedIdleLimitMs: input.idleLimitMs,
+		});
 		if (verdict.kind !== "down") continue;
 
 		stacks.push({
@@ -159,18 +149,11 @@ export function planGc(input: GcPlanInput): GcPlan {
 	const clearedIntegrationSessions = new Set<string>();
 	for (const run of input.runs) {
 		if (!run.stacks?.length) continue;
-		const owner = runFor(run, input.runs, input.alive);
-		const verdict = decideSweep(
-			{
-				known: true,
-				checkout: input.checkoutPresence(run.root),
-				anyRunning: true,
-				run: owner,
-				ownerAlive: owner !== null && input.alive(owner),
-				now: input.now,
-			},
-			limits,
-		);
+		const { verdict } = integrationStackVerdict(run, input.runs, {
+			alive: input.alive,
+			checkout: input.checkoutPresence(run.root),
+			now: input.now,
+		});
 		if (verdict.kind !== "down") continue;
 
 		for (const stack of run.stacks) {
@@ -201,25 +184,14 @@ export function planGc(input: GcPlanInput): GcPlan {
 		);
 	});
 
-	const volumeState = {
-		containerProjects: new Set(
-			remainingContainers.map((container) => container.project),
-		),
-		runs: remainingRuns.map((run) => ({
-			projectName: run.projectName,
-			root: run.root,
-			deleted: input.checkoutPresence(run.root) === "deleted",
-		})),
-		checkouts: Object.entries(input.claims).map(([key, claim]) => {
-			const root = offsetClaimRoot(key, claim);
-			return {
-				projectName: claim.projectName,
-				root,
-				deleted: input.checkoutPresence(root) === "deleted",
-				deletedSeenAt: claim.deletedSeenAt,
-			};
-		}),
-	};
+	const volumeState = volumeStateOf(
+		{
+			containers: remainingContainers,
+			runs: remainingRuns,
+			checkouts: claimedCheckouts(input.claims, isDeleted),
+		},
+		isDeleted,
+	);
 
 	const volumes: GcVolumeItem[] = input.volumes.flatMap((volume) => {
 		const decision = decideVolume(volume, volumeState);

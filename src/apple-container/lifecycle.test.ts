@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { resolveServices } from "../config/resolve";
 import { freePorts } from "../core/test-env.testing";
 import { buildComposeModel } from "../docker-compose";
-import { SERVICE_HASH_LABEL } from "../docker-compose/interpolate";
+import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
 import type { ComposeDocument, ServiceConfig } from "../types";
 import type { AppleCliResult, AppleContainerCli } from "./cli";
 import { appleDown, appleUp } from "./lifecycle";
@@ -133,7 +133,9 @@ describe("appleUp", () => {
 	it("leaves a running container with a matching config hash alone", async () => {
 		const hash = postgresConfigHash();
 		const cli = recordingCli([
-			record("gey-main-postgres", "running", { [SERVICE_HASH_LABEL]: hash }),
+			record("gey-main-postgres", "running", {
+				[BUNCARGO_LABELS.serviceHash]: hash,
+			}),
 		]);
 
 		await appleUp(
@@ -148,7 +150,9 @@ describe("appleUp", () => {
 	it("starts a stopped container instead of recreating it", async () => {
 		const hash = postgresConfigHash();
 		const cli = recordingCli([
-			record("gey-main-postgres", "stopped", { [SERVICE_HASH_LABEL]: hash }),
+			record("gey-main-postgres", "stopped", {
+				[BUNCARGO_LABELS.serviceHash]: hash,
+			}),
 		]);
 
 		await appleUp(
@@ -167,7 +171,11 @@ describe("appleUp", () => {
 	it("does not fail over a matching container whose state it cannot read", async () => {
 		const hash = postgresConfigHash();
 		const cli = recordingCli(
-			[record("gey-main-postgres", "", { [SERVICE_HASH_LABEL]: hash })],
+			[
+				record("gey-main-postgres", "", {
+					[BUNCARGO_LABELS.serviceHash]: hash,
+				}),
+			],
 			{ start: "container gey-main-postgres is already running" },
 		);
 
@@ -183,7 +191,11 @@ describe("appleUp", () => {
 	it("fails a start refused for another reason over a container whose state it cannot read", async () => {
 		const hash = postgresConfigHash();
 		const cli = recordingCli(
-			[record("gey-main-postgres", "", { [SERVICE_HASH_LABEL]: hash })],
+			[
+				record("gey-main-postgres", "", {
+					[BUNCARGO_LABELS.serviceHash]: hash,
+				}),
+			],
 			{ start: "bind(...): Address already in use (errno: 48)" },
 		);
 
@@ -201,7 +213,11 @@ describe("appleUp", () => {
 	it("fails a start that failed for its image instead of running over the container", async () => {
 		const hash = postgresConfigHash();
 		const cli = recordingCli(
-			[record("gey-main-postgres", "stopped", { [SERVICE_HASH_LABEL]: hash })],
+			[
+				record("gey-main-postgres", "stopped", {
+					[BUNCARGO_LABELS.serviceHash]: hash,
+				}),
+			],
 			{ start: "Error: image not found: postgres:17" },
 		);
 
@@ -233,7 +249,7 @@ describe("appleUp", () => {
 	it("recreates a container whose config hash drifted", async () => {
 		const cli = recordingCli([
 			record("gey-main-postgres", "running", {
-				[SERVICE_HASH_LABEL]: "stale-hash",
+				[BUNCARGO_LABELS.serviceHash]: "stale-hash",
 			}),
 		]);
 
@@ -255,7 +271,7 @@ describe("appleUp recreating and running", () => {
 	it("stops a running container before deleting it for a config change", async () => {
 		const cli = recordingCli([
 			record("gey-main-postgres", "running", {
-				[SERVICE_HASH_LABEL]: "stale-hash",
+				[BUNCARGO_LABELS.serviceHash]: "stale-hash",
 			}),
 		]);
 
@@ -277,7 +293,7 @@ describe("appleUp recreating and running", () => {
 	it("does not stop a container that is already stopped", async () => {
 		const cli = recordingCli([
 			record("gey-main-postgres", "stopped", {
-				[SERVICE_HASH_LABEL]: "stale-hash",
+				[BUNCARGO_LABELS.serviceHash]: "stale-hash",
 			}),
 		]);
 

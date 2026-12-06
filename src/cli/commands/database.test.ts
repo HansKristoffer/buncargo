@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "../../core/test-env.testing";
 import { loadDevEnv } from "../../loader";
-import { databaseTarget, pointEnvAtDatabase } from "./database-url";
-import { databaseOverrides } from "./exec-database";
+import {
+	databaseOverrides,
+	databaseTarget,
+	pointEnvAtDatabase,
+} from "./database";
 
 describe("pointEnvAtDatabase", () => {
 	const target = databaseTarget(
@@ -40,16 +43,10 @@ describe("pointEnvAtDatabase", () => {
 });
 
 describe("databaseOverrides", () => {
-	const roots: string[] = [];
-	afterEach(() => {
-		for (const root of roots.splice(0)) {
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
+	const tempDir = useTempDirs();
 
 	async function environment() {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-execdb-")));
-		roots.push(root);
+		const root = tempDir("buncargo-execdb-");
 		writeFileSync(join(root, "package.json"), "{}");
 		writeFileSync(
 			join(root, "dev.config.ts"),

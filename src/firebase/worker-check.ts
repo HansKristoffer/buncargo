@@ -4,8 +4,8 @@ import type { CheckOutcome, SetupCheck } from "../types";
 
 /**
  * Above this many Functions emulator workers `doctor` warns. firebase-tools
- * starts one worker per function and never retires an idle one; a large
- * bundle loaded by each made 21 workers and 15 GB in one checkout.
+ * starts one worker per function and never retires an idle one, and each
+ * loads the whole bundle: 21 workers of a large one can hold 15 GB.
  */
 export const FUNCTIONS_WORKER_WARN_AT = 5;
 
@@ -38,9 +38,8 @@ function formatKb(kb: number): string {
 /** The warning for `workers`, or `true` at or under the threshold. */
 export function functionsWorkersOutcome(
 	workers: FunctionsWorkers,
-	warnAt = FUNCTIONS_WORKER_WARN_AT,
 ): CheckOutcome {
-	if (workers.count <= warnAt) return true;
+	if (workers.count <= FUNCTIONS_WORKER_WARN_AT) return true;
 	return {
 		ok: false,
 		severity: "warning",

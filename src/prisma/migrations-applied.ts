@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { withDeadline, withSignal } from "../core/deadline";
 import type { PrismaConfig, ResolvedService } from "../types";
 import { resolvePrismaConfig } from "./config";
+import { isLoopbackHostname } from "./foreign-urls";
 import { appliedButMissing, listMigrationFolders } from "./migration-chain";
 
 export interface MigrationRow {
@@ -53,10 +54,9 @@ export async function appliedMigrationCount(
 	if (input.service.preset !== "postgres" || !input.url) return;
 
 	try {
-		// Only a local Postgres URL gets the shortcut.
 		const url = new URL(input.url);
 		const isLocalPostgres =
-			["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+			isLoopbackHostname(url.hostname) &&
 			["postgres:", "postgresql:"].includes(url.protocol);
 		if (!isLocalPostgres) return;
 

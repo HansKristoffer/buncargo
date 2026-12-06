@@ -21,7 +21,6 @@ export default defineDevConfig({
 			},
 			docker: {
 				image: "rabbitmq:3-management-alpine",
-				ports: ["$" + "{RABBITMQ_PORT:-5672}:5672", "15672:15672"],
 				environment: {
 					RABBITMQ_DEFAULT_USER: "guest",
 					RABBITMQ_DEFAULT_PASS: "guest",
@@ -35,10 +34,7 @@ export default defineDevConfig({
 			},
 			docker: {
 				image: "nats:2-alpine",
-				ports: ["$" + "{NATS_PORT:-4222}:4222"],
 			},
 		}),
 	},
-
-	docker: { volumes: { shared_cache: {} } },
 });

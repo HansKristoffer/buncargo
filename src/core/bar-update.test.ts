@@ -11,7 +11,7 @@ import { stateFilePath } from "./state-paths";
 import { useTempHome } from "./test-env.testing";
 
 /**
- * The two-tier policy from `docs/bar-updates.md`, one assertion per row.
+ * The two-tier update policy, one assertion per branch.
  *
  * `decideBarUpdate` is the only thing standing between a schema bump and every
  * installed app showing an empty menu, so each branch is pinned here rather

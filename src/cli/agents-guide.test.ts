@@ -5,6 +5,7 @@ import {
 	agentsGuide,
 	upsertAgentsBlock,
 } from "./agents-guide";
+import type { RestartStepJson } from "./json-documents";
 
 describe("upsertAgentsBlock", () => {
 	it("appends to an AGENTS.md without one, and replaces it in place after", () => {
@@ -51,14 +52,16 @@ describe("agentsGuide", () => {
 it("names what `restart --wait` reports on the way and where it goes with --json", () => {
 	const start = agentsGuide("start").replace(/\s+/g, " ");
 	expect(start).toContain("prints each step as it sees it");
-	for (const step of [
-		"spawned",
-		"milestone",
-		"ready",
-		"seed-started",
-		"seed-ended",
-	])
-		expect(start).toContain(`\`${step}\``);
+	// Every step the document can carry, and no other: a new one fails to
+	// compile here until the guide names it.
+	const steps: Record<RestartStepJson["step"], true> = {
+		spawned: true,
+		milestone: true,
+		ready: true,
+		"seed-started": true,
+		"seed-ended": true,
+	};
+	for (const step of Object.keys(steps)) expect(start).toContain(`\`${step}\``);
 	expect(start).toContain("the steps print to stderr as they happen");
 	expect(start).toContain("does not rerun Firebase's `functionsBuild`");
 });

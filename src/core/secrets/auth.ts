@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { anySignal, timeoutSignal } from "hanzio";
 import { connectProcessEnv } from "../child-env";
 import { withFileLock } from "../file-lock";
+import { isMissingFile } from "../registry-file";
 import {
 	infisicalExportedToken,
 	infisicalMachineCredentials,
@@ -75,7 +76,7 @@ function identityFile(
 	try {
 		identity = JSON.parse(readFileSync(file, "utf8"));
 	} catch (error) {
-		if ((error as { code?: string }).code === "ENOENT") return undefined;
+		if (isMissingFile(error)) return undefined;
 		// Never echo the file: it holds a client secret.
 		throw new SecretsError(
 			`The Infisical identity file ${file} is not valid JSON.`,
@@ -163,7 +164,6 @@ export async function withScopeToken<T>(
 		credentials
 			? machineToken(scope, credentials, signal)
 			: cliSessionToken(scope, signal);
-	// Named on the scope, else the one an earlier scope found to own the project.
 	const organizationId =
 		scope.organizationId ?? owningOrganizations.get(projectKey(scope));
 	const scoped = async (raw: string) =>
@@ -545,12 +545,10 @@ export function sessionOrganization(token: string): string | undefined {
 	try {
 		const payload = token.split(".")[1];
 		if (!payload) return undefined;
-		const claims = JSON.parse(
-			Buffer.from(
-				payload.replace(/-/g, "+").replace(/_/g, "/"),
-				"base64",
-			).toString(),
-		) as { organizationId?: unknown; subOrganizationId?: unknown };
+		const claims = JSON.parse(Buffer.from(payload, "base64url").toString()) as {
+			organizationId?: unknown;
+			subOrganizationId?: unknown;
+		};
 		const org = claims.subOrganizationId ?? claims.organizationId;
 		return typeof org === "string" ? org : undefined;
 	} catch {
@@ -644,7 +642,7 @@ export function stopsTheRun(
  * that awaits this before its first container pays no extra CLI process.
  * Other failures (no CLI, a queue on its lock, an unreachable site), and a
  * missing session that does not {@link stopsTheRun}, are left to the fetches,
- * which warn about them as before.
+ * which warn about them.
  */
 export async function ensureSecretsSession(
 	scopes: Iterable<InfisicalScope>,

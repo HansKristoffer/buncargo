@@ -1,85 +1,30 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	chmodSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { describe, expect, it } from "bun:test";
 import { resolveServices } from "../config/resolve";
 import { waitForAllServices } from "../container-runtime/readiness";
+import { until } from "../core/test-env.testing";
 import { dockerRuntimeAdapter } from "./adapter";
+import { type FakeDockerReply, useFakeDocker } from "./fake-docker.testing";
 
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+const docker = useFakeDocker();
 
-function fixture(
-	options: {
-		ids?: string;
-		listExit?: number;
-		listDelay?: number;
-		execExit?: number;
-		execDelay?: number;
-	} = {},
-) {
-	const root = mkdtempSync(join(tmpdir(), "buncargo docker probe "));
-	roots.push(root);
-	const log = join(root, "calls.jsonl");
-	const pid = join(root, "exec.pid");
-	const state = join(root, "options.json");
-	const script = join(root, "fake.ts");
-	const binary = join(root, "docker binary");
-	writeFileSync(state, JSON.stringify(options));
-	writeFileSync(
-		script,
-		`
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-const options = JSON.parse(readFileSync(${JSON.stringify(state)}, 'utf8'));
-appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
-if (args[0] === 'ps') {
-  await Bun.sleep(options.listDelay ?? 0);
-  console.log(options.ids ?? 'abcdef123456');
-  process.exit(options.listExit ?? 0);
-}
-if (args[0] === 'exec') {
-  writeFileSync(${JSON.stringify(pid)}, String(process.pid));
-  await Bun.sleep(options.execDelay ?? 0);
-  process.exit(options.execExit ?? 0);
-}
-// Compose must never be used by a probe, even on the first start.
-process.exit(9);
-`,
-	);
-	const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-	writeFileSync(
-		binary,
-		`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`,
-	);
-	chmodSync(binary, 0o700);
-	const runtime = dockerRuntimeAdapter({ binary });
+/**
+ * A `docker` whose container lookup answers `lookup` (one id by default) and
+ * whose `exec` answers `exec`. Compose answers nothing: a probe never uses it.
+ */
+function fixture(lookup: FakeDockerReply = {}, exec: FakeDockerReply = {}) {
+	const fake = docker({
+		"ps {{.ID}}": { stdout: "abcdef123456\n", ...lookup },
+		exec,
+	});
 	return {
-		root,
-		state,
-		runtime,
-		calls: () =>
-			readFileSync(log, "utf8")
-				.trim()
-				.split("\n")
-				.map((line) => JSON.parse(line) as string[]),
+		...fake,
+		runtime: dockerRuntimeAdapter({ binary: fake.binary }),
 		/** The exec probe's pid, once it has started. */
 		async execPid() {
-			const deadline = performance.now() + 4000;
-			while (!(await Bun.file(pid).exists()) && performance.now() < deadline) {
-				await Bun.sleep(20);
-			}
-			return Number(readFileSync(pid, "utf8"));
+			await until(() => fake.calls().some((args) => args[0] === "exec"), {
+				what: "the exec probe to start",
+			});
+			return fake.pidOf("exec");
 		},
 	};
 }
@@ -132,7 +77,7 @@ describe("Docker service probes", () => {
 	});
 
 	it("preserves argv and re-resolves a recreated container", async () => {
-		const { root, runtime, state, calls } = fixture();
+		const { root, runtime, setReplies, calls } = fixture();
 		const request = {
 			root,
 			projectName: "demo",
@@ -140,7 +85,7 @@ describe("Docker service probes", () => {
 			command: ["redis-cli", "literal argument", "$(not-a-shell)"],
 		};
 		expect(await runtime.exec(request)).toBe(true);
-		writeFileSync(state, JSON.stringify({ ids: "123456abcdef" }));
+		setReplies({ "ps {{.ID}}": { stdout: "123456abcdef\n" } });
 		expect(await runtime.exec(request)).toBe(true);
 		expect(calls().filter((args) => args[0] === "exec")).toEqual([
 			["exec", "abcdef123456", ...request.command],
@@ -148,13 +93,13 @@ describe("Docker service probes", () => {
 		]);
 	});
 
-	for (const options of [
-		{ ids: "" },
-		{ ids: "abcdef123456\n123456abcdef" },
-		{ listExit: 1 },
+	for (const lookup of [
+		{ stdout: "" },
+		{ stdout: "abcdef123456\n123456abcdef\n" },
+		{ exitCode: 1 },
 	]) {
-		it(`never executes with a missing, ambiguous or failed lookup ${JSON.stringify(options)}`, async () => {
-			const { root, runtime, calls } = fixture(options);
+		it(`never executes with a missing, ambiguous or failed lookup ${JSON.stringify(lookup)}`, async () => {
+			const { root, runtime, calls } = fixture(lookup);
 			expect(
 				await runtime.exec({
 					root,
@@ -168,7 +113,7 @@ describe("Docker service probes", () => {
 	}
 
 	it("treats a failing probe as not ready", async () => {
-		const { root, runtime } = fixture({ execExit: 1 });
+		const { root, runtime } = fixture({}, { exitCode: 1 });
 		expect(
 			await runtime.exec({
 				root,
@@ -181,10 +126,10 @@ describe("Docker service probes", () => {
 
 	it("shares the timeout between lookup and exec and leaves no probe process", async () => {
 		// Each step fits the budget alone; together they overrun it.
-		const { root, runtime, execPid } = fixture({
-			listDelay: 400,
-			execDelay: 900,
-		});
+		const { root, runtime, execPid } = fixture(
+			{ delayMs: 400 },
+			{ delayMs: 900 },
+		);
 		expect(
 			await runtime.exec({
 				root,
@@ -199,7 +144,7 @@ describe("Docker service probes", () => {
 	});
 
 	it("cancels an in-flight exec and waits for its process to exit", async () => {
-		const { root, runtime, execPid } = fixture({ execDelay: 5000 });
+		const { root, runtime, execPid } = fixture({}, { delayMs: 5000 });
 		const controller = new AbortController();
 		const outcome = runtime
 			.exec({

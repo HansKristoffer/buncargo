@@ -2,52 +2,31 @@ import { afterEach, describe, expect, it } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
-	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDevEnvironment, internalsOf } from "../../environment";
 import type { DevConfig } from "../../types";
-import { freePorts, useTempHome } from "../test-env.testing";
+import {
+	freePorts,
+	until,
+	useTempDirs,
+	useTempHome,
+} from "../test-env.testing";
 import { AppLogs } from "./app-logs";
 import { ReactiveTaskRunner, selectReactiveTasks } from "./reactive-tasks";
 import { type AppStateDetail, RunOutput } from "./run-output";
 
-const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
-
-function makeTempDir(prefix: string): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-	tempDirs.push(dir);
-	return dir;
-}
-
-async function until(
-	condition: () => boolean,
-	timeoutMs = 10_000,
-	label = "condition",
-): Promise<void> {
-	const deadline = performance.now() + timeoutMs;
-	while (!condition()) {
-		if (performance.now() > deadline) {
-			throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`);
-		}
-		await new Promise((resolve) => setTimeout(resolve, 15));
-	}
-}
-
+// Registered first, so a test's runners stop before its directories go.
 afterEach(async () => {
 	for (const fn of cleanups.splice(0).reverse()) {
 		await fn();
 	}
-	for (const dir of tempDirs.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
-	}
 });
+const makeTempDir = useTempDirs();
 
 describe("reactive task selection", () => {
 	it("activates reactive tasks only when their required apps, owning app, and services are selected", () => {
@@ -114,7 +93,8 @@ describe("reactive tasks of a profile", () => {
 		const reactiveIn = (profile?: string) =>
 			Object.keys(
 				selectReactiveTasks(
-					internalsOf(createDevEnvironment(config, { root, profile })).tasks,
+					internalsOf(createDevEnvironment(config, { root, profile })).config
+						.tasks,
 					new Set(["api"]),
 				),
 			);
@@ -174,11 +154,9 @@ describe("ReactiveTaskRunner", () => {
 
 		// Second prerequisite becomes ready -> initial run fires.
 		runner.onAppPhase("auth", "ready", "starting");
-		await until(
-			() => output.states.get("gen")?.state === "ready",
-			5_000,
-			"initial run",
-		);
+		await until(() => output.states.get("gen")?.state === "ready", {
+			what: "initial run",
+		});
 		expect(readFileSync(outFile, "utf8").trim().split("\n")).toEqual([
 			"http://localhost:41234|v1",
 		]);
@@ -191,14 +169,11 @@ describe("ReactiveTaskRunner", () => {
 		runner.onAppPhase("api", "ready", "starting");
 		await until(
 			() => readFileSync(outFile, "utf8").trim().split("\n").length === 2,
-			5_000,
-			"restart re-run",
+			{ what: "restart re-run" },
 		);
-		await until(
-			() => output.states.get("gen")?.state === "ready",
-			5_000,
-			"settled after restart",
-		);
+		await until(() => output.states.get("gen")?.state === "ready", {
+			what: "settled after restart",
+		});
 		expect(readFileSync(outFile, "utf8").trim().split("\n")).toEqual([
 			"http://localhost:41234|v1",
 			"http://localhost:41234|v2",
@@ -250,7 +225,7 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		});
 
 		expect(runner.trigger("gen", "first")).toBe(true);
-		await until(() => existsSync(startedFile), 5_000, "first run started");
+		await until(() => existsSync(startedFile), { what: "first run started" });
 
 		// Fire four rapid triggers while run #1 is still blocked on gateFile.
 		runner.trigger("gen", "second");
@@ -264,8 +239,7 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 			() =>
 				output.states.get("gen")?.state === "ready" &&
 				readFileSync(startedFile, "utf8").trim().split("\n").length >= 2,
-			5_000,
-			"coalesced follow-up finished",
+			{ what: "coalesced follow-up finished" },
 		);
 
 		await runner.stop();
@@ -302,11 +276,9 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		});
 
 		runner.trigger("gen", "initial");
-		await until(
-			() => output.states.get("gen")?.state === "failed",
-			5_000,
-			"non-fatal failure",
-		);
+		await until(() => output.states.get("gen")?.state === "failed", {
+			what: "non-fatal failure",
+		});
 		expect(output.states.get("gen")).toMatchObject({
 			state: "failed",
 			detail: "exit 2",
@@ -318,11 +290,9 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		// Fix the error and re-trigger -> recovers cleanly to ready/ok.
 		writeFileSync(okFlag, "1");
 		runner.trigger("gen", "retry");
-		await until(
-			() => output.states.get("gen")?.state === "ready",
-			5_000,
-			"recovery run",
-		);
+		await until(() => output.states.get("gen")?.state === "ready", {
+			what: "recovery run",
+		});
 		expect(output.states.get("gen")?.detail).toBe("ok");
 
 		await output.close();
@@ -371,8 +341,7 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		await until(
 			() =>
 				existsSync(countFile) && output.states.get("gen")?.state === "ready",
-			10_000,
-			"watch triggered finite run",
+			{ what: "watch triggered finite run", timeoutMs: 10_000 },
 		);
 		expect(output.states.get("gen")?.detail).toBe("ok");
 		expect(readFileSync(countFile, "utf8").trim().split("\n")).toEqual([
@@ -408,11 +377,9 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		noWatchRunner.arm();
 		writeFileSync(join(noWatchRoot, "schemas/openapi.yaml"), "changed\n");
 		noWatchRunner.trigger("gen", "requested");
-		await until(
-			() => noWatchOut.states.get("gen")?.state === "ready",
-			5_000,
-			"manual run under --no-watch",
-		);
+		await until(() => noWatchOut.states.get("gen")?.state === "ready", {
+			what: "manual run under --no-watch",
+		});
 		expect(readFileSync(noWatchCount, "utf8").trim().split("\n")).toEqual([
 			"tick",
 		]);
@@ -453,7 +420,7 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		});
 
 		stopRunner.trigger("gen", "requested");
-		await until(() => envStarted, 5_000, "buildEnv started");
+		await until(() => envStarted, { what: "buildEnv started" });
 		// Calling stop() even when external controller.signal is NOT aborted cancels buildEnv and spawns nothing.
 		await stopRunner.stop();
 		expect(existsSync(spawnedFile)).toBe(false);
@@ -486,8 +453,7 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		await until(
 			() =>
 				existsSync(cwdFile) && reusedOut.states.get("gen")?.state === "ready",
-			5_000,
-			"reused app cwd task",
+			{ what: "reused app cwd task" },
 		);
 		expect(readFileSync(cwdFile, "utf8")).toBe(join(root, "apps/api"));
 	});
@@ -573,8 +539,7 @@ writeFileSync(${JSON.stringify(generatedFile)}, yaml + "|" + process.env.MODE);
 			() =>
 				existsSync(generatedFile) &&
 				readFileSync(generatedFile, "utf8") === "openapi: v1|local-profile",
-			10_000,
-			"initial codegen output",
+			{ what: "initial codegen output", timeoutMs: 10_000 },
 		);
 
 		startCtrl.abort();
@@ -614,8 +579,7 @@ writeFileSync(${JSON.stringify(generatedFile)}, yaml + "|" + process.env.MODE);
 			() =>
 				existsSync(generatedFile) &&
 				readFileSync(generatedFile, "utf8") === "openapi: v2|local-profile",
-			10_000,
-			"initial stayOpen codegen output",
+			{ what: "initial stayOpen codegen output", timeoutMs: 10_000 },
 		);
 
 		writeFileSync(specVersionFile, "v3");
@@ -623,8 +587,7 @@ writeFileSync(${JSON.stringify(generatedFile)}, yaml + "|" + process.env.MODE);
 
 		await until(
 			() => readFileSync(generatedFile, "utf8") === "openapi: v3|local-profile",
-			10_000,
-			"post-restart codegen output",
+			{ what: "post-restart codegen output", timeoutMs: 10_000 },
 		);
 
 		rmSync(generatedFile, { force: true });
@@ -634,8 +597,7 @@ writeFileSync(${JSON.stringify(generatedFile)}, yaml + "|" + process.env.MODE);
 			() =>
 				existsSync(generatedFile) &&
 				readFileSync(generatedFile, "utf8") === "openapi: v3|local-profile",
-			10_000,
-			"manual task re-run",
+			{ what: "manual task re-run", timeoutMs: 10_000 },
 		);
 
 		stayCtrl.abort();
@@ -643,8 +605,7 @@ writeFileSync(${JSON.stringify(generatedFile)}, yaml + "|" + process.env.MODE);
 	});
 
 	it("cancels a running reactive task via cancel() without failing or stopping the runner", async () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-reactive-cancel-"));
-		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+		const root = makeTempDir("buncargo-reactive-cancel-");
 		const startedFile = join(root, "started");
 		const output = new RunOutput({ terminals: "pipe" });
 		const controller = new AbortController();
@@ -669,7 +630,7 @@ writeFileSync(${JSON.stringify(generatedFile)}, yaml + "|" + process.env.MODE);
 
 		expect(await runner.cancel("slow")).toBe(false);
 		expect(runner.trigger("slow", "requested")).toBe(true);
-		await until(() => existsSync(startedFile), 5_000, "slow task started");
+		await until(() => existsSync(startedFile), { what: "slow task started" });
 
 		expect(await runner.cancel("slow")).toBe(true);
 		expect(output.states.get("slow")?.state).toBe("stopped");

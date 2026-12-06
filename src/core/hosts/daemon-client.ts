@@ -1,5 +1,5 @@
 import { promiseTimeout } from "hanzio";
-import { isTcpPortOpen } from "../network";
+import { isTcpPortOpen } from "../tcp-probe";
 import { RELOAD_STALL_MS } from "./daemon";
 import { readDaemonPid } from "./daemon-pid";
 import { HOSTS_HTTPS_PORT, MIN_HOSTS_PROTOCOL } from "./protocol";
@@ -16,10 +16,9 @@ import { describePortSquatter } from "./squatter";
 /**
  * Talking to the named-hosts daemon from the CLI side.
  *
- * Deliberately separate from the daemon itself. This reaches for the service
- * manifest and, to name whatever else is holding `:443`, for the container
- * runtimes, none of which belongs in the single file a root launchd job
- * executes.
+ * Deliberately separate from the daemon itself: this reaches for the service
+ * manifest and, to name whatever else holds `:443`, the container runtimes,
+ * none of which belongs in the single file a root launchd job executes.
  */
 
 /**
@@ -50,7 +49,37 @@ export async function isHostsDaemonHealthy(port?: number): Promise<boolean> {
 export async function isHostsDaemonWedged(): Promise<boolean> {
 	const health = await readHostsDaemonHealth();
 	if (!health || health.outdated) return true;
-	return Date.now() - health.lastReloadAt > RELOAD_STALL_MS;
+	return reloadAge(health).stalled;
+}
+
+/**
+ * How long ago the daemon last finished a reload, and whether that is long
+ * enough to read as a loop that has stopped ({@link RELOAD_STALL_MS}).
+ */
+export function reloadAge(health: { lastReloadAt: number }): {
+	seconds: number;
+	stalled: boolean;
+} {
+	const ageMs = Date.now() - health.lastReloadAt;
+	return {
+		seconds: Math.round(ageMs / 1000),
+		stalled: ageMs > RELOAD_STALL_MS,
+	};
+}
+
+/**
+ * Of `hostnames`, the ones the registry lists and a current daemon does not
+ * serve; none when it is down or outdated. Both halves look fine on their
+ * own, and only the browser sees the 404, so `hosts status` and `doctor` ask
+ * this.
+ */
+export function unservedHostnames(
+	health: ProxyHealth | undefined,
+	hostnames: readonly string[],
+): string[] {
+	if (!health || health.outdated) return [];
+	const served = new Set(health.hostnames);
+	return hostnames.filter((hostname) => !served.has(hostname));
 }
 
 /**
@@ -111,17 +140,15 @@ export type DaemonRouteCheck = { ok: true } | { ok: false; reason: string };
  *
  * Registering a route only writes a file, and a daemon whose loop has stopped
  * keeps answering health checks with a map that will never contain it.
- * Without this the CLI advertises `https://app.project.localhost` and the
- * browser gets a 404 from our own proxy, the failure this whole check exists
- * to prevent. Each probe asks the daemon to reload first (`?refresh`), so a
- * healthy daemon settles it in one round trip.
+ * Without this the CLI would advertise `https://app.project.localhost` while
+ * the browser gets a 404 from our own proxy. Each probe asks the daemon to
+ * reload first (`?refresh`), so a healthy daemon settles it in one round trip.
  *
  * A probe that does not answer is retried rather than reported. The daemon
  * rebinds its listener whenever the CLI remints the certificate, which is
  * exactly what the first run in a new worktree causes, and that rebind cuts
  * off the probe that asked for it: a single unanswered probe is the normal
- * shape of a healthy startup, and treating it as fatal downgraded that run to
- * `localhost:port` for no reason.
+ * shape of a healthy startup.
  */
 export async function waitForDaemonRoutes(
 	hostnames: string[],
@@ -203,8 +230,8 @@ export const SERVICE_START_TIMEOUT_MS = 15_000;
  *
  * The daemon is briefly down after its own stall exit, while another project
  * reinstalls it, and at login. A run cannot attach later, because its apps'
- * environments are fixed at spawn, so one unanswered probe put it on
- * `localhost:port` for its whole life.
+ * environments are fixed at spawn, so giving up on one unanswered probe would
+ * leave it on `localhost:port` for its whole life.
  */
 export const DAEMON_RESTART_GRACE_MS = 2_000;
 
@@ -245,12 +272,14 @@ async function pollHealthy(
 	}
 }
 
+/** Whether the daemon answers, and if not, what to do about it. */
+export type DaemonStart = { ok: true } | { ok: false; message: string };
+
 /**
  * Confirm the machine's `:443` proxy is up, or say what to do about it.
  *
- * Never starts one itself. A user-level daemon could not bind `:443` alongside
- * the installed service anyway, and now that the listener sets `SO_REUSEPORT`
- * so a reload can hand over without a gap, a second process would bind
+ * Never starts one itself. The listener sets `SO_REUSEPORT` for a gapless
+ * reload handover, so a second process would bind `:443`
  * *successfully* and the two would answer from separate route maps at random.
  * The service is the only thing that owns this port; every caller here reaches
  * this after `runHostsInstall` has loaded it.
@@ -262,7 +291,7 @@ async function pollHealthy(
 export async function ensureHostsDaemonRunning(
 	probe: HostsDaemonProbe,
 	options: { timeoutMs?: number } = {},
-): Promise<{ ok: boolean; message?: string }> {
+): Promise<DaemonStart> {
 	if (await probe.healthy()) {
 		return { ok: true };
 	}

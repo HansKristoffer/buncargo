@@ -2,14 +2,17 @@ import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import { describePortConflict } from "../port-allocation";
 import { externalStackProjectName } from "../ports";
+import { until } from "../test-env.testing";
 import { isProcessAlive } from "./lifecycle";
 import {
+	busySubset,
 	canBindPort,
 	classifyPortOccupant,
 	createPortOwnerSnapshot,
 	createPortOwnerSnapshotAsync,
 	currentPortOwner,
 	formatPortOwner,
+	getProcessOnPort,
 	killPortOwner,
 	killPortOwnerFoundBy,
 	type PortOwner,
@@ -303,11 +306,11 @@ describe("signalProcessTree", () => {
 		expect(child.pid).toBeDefined();
 		if (!child.pid) throw new Error("expected pid");
 		signalProcessTree(child.pid, "SIGTERM");
-		const started = Date.now();
-		while (Date.now() - started < 2000 && isProcessAlive(child.pid)) {
-			await Bun.sleep(50);
-		}
-		expect(isProcessAlive(child.pid)).toBe(false);
+		const pid = child.pid;
+		await until(() => !isProcessAlive(pid), {
+			what: "the child to exit",
+			timeoutMs: 2_000,
+		});
 	});
 });
 
@@ -449,32 +452,41 @@ describe("bind probe", () => {
 		expect(lookup(5432)).toBe(ours);
 	});
 
-	it("still inspects host listeners when bind probe is unprobeable (e.g. EACCES on < 1024)", async () => {
+	it("still inspects host listeners when bind probe is unprobeable (e.g. EACCES on < 1024)", () => {
+		const probe = (port: number) => (port === 443 ? "unprobeable" : "free");
+		expect(busySubset([443, 3000], probe)).toEqual([443]);
+		expect(busySubset(undefined, probe)).toBeUndefined();
+	});
+
+	it("names the process listening on a port, and none on a free one", () => {
+		const held = Bun.listen({
+			hostname: "127.0.0.1",
+			port: 0,
+			socket: { data() {} },
+		});
+		const port = held.port;
+		try {
+			expect(getProcessOnPort(port)).toBe(process.pid);
+		} finally {
+			held.stop(true);
+		}
+		expect(getProcessOnPort(port)).toBeNull();
+	});
+
+	it("reads a held port's process through both snapshots", async () => {
 		const held = Bun.listen({
 			hostname: "127.0.0.1",
 			port: 0,
 			socket: { data() {} },
 		});
 		try {
-			const syncSnap = createPortOwnerSnapshot({
-				ports: [held.port],
-				skipContainers: true,
-				bindProbe: () => "unprobeable",
-			});
-			expect(syncSnap.owner(held.port)).toMatchObject({
-				kind: "process",
-				pids: [process.pid],
-			});
-
-			const asyncSnap = await createPortOwnerSnapshotAsync({
-				ports: [held.port],
-				skipContainers: true,
-				bindProbe: () => "unprobeable",
-			});
-			expect(asyncSnap.owner(held.port)).toMatchObject({
-				kind: "process",
-				pids: [process.pid],
-			});
+			const options = { ports: [held.port], skipContainers: true };
+			const holder = { kind: "process", pids: [process.pid] };
+			expect(createPortOwnerSnapshot(options).owner(held.port)).toMatchObject(
+				holder,
+			);
+			const asyncSnap = await createPortOwnerSnapshotAsync(options);
+			expect(asyncSnap.owner(held.port)).toMatchObject(holder);
 		} finally {
 			held.stop(true);
 		}

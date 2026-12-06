@@ -1,13 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "../test-env.testing";
 import {
 	CERTIFICATE_RECHECK_MS,
 	createCachedRoutePruner,
@@ -100,6 +94,8 @@ function reloaderHarness(overrides: Partial<HostsReloaderDeps> = {}) {
 		cleaned: 0,
 		idleExits: 0,
 		clock: 0,
+		/** Listeners started and not yet stopped. */
+		live: 0,
 	};
 
 	const deps: HostsReloaderDeps = {
@@ -132,6 +128,18 @@ function reloaderHarness(overrides: Partial<HostsReloaderDeps> = {}) {
 		service: false,
 		...overrides,
 	};
+	const startProxy = deps.startProxy;
+	deps.startProxy = async (input) => {
+		const proxy = await startProxy(input);
+		state.live += 1;
+		return {
+			...proxy,
+			stop: () => {
+				state.live -= 1;
+				proxy.stop();
+			},
+		};
+	};
 
 	return { state, reloader: createHostsReloader(deps) };
 }
@@ -147,9 +155,12 @@ describe("createHostsReloader", () => {
 		let active = 0;
 		let maximum = 0;
 		let binds = 0;
-		const events: Array<{ reason: string; count: number }> = [];
+		const reasons: Array<string | undefined> = [];
 		const { reloader } = reloaderHarness({
-			onReload: (event) => events.push(event),
+			pruneRoutes: async (reason) => {
+				reasons.push(reason);
+				return [];
+			},
 			startProxy: async () => {
 				active += 1;
 				maximum = Math.max(maximum, active);
@@ -166,7 +177,7 @@ describe("createHostsReloader", () => {
 		]);
 		expect(binds).toBe(1);
 		expect(maximum).toBe(1);
-		expect(events).toEqual([{ reason: "poll", count: 1 }]);
+		expect(reasons).toEqual(["poll"]);
 	});
 
 	it("stops a replacement that finishes binding after shutdown", async () => {
@@ -179,7 +190,7 @@ describe("createHostsReloader", () => {
 			finish = resolve;
 		});
 		let stops = 0;
-		const { reloader } = reloaderHarness({
+		const { state, reloader } = reloaderHarness({
 			startProxy: async () => {
 				begin();
 				await release;
@@ -197,7 +208,7 @@ describe("createHostsReloader", () => {
 		finish();
 		await loading;
 		expect(stops).toBe(1);
-		expect(reloader.isBound()).toBe(false);
+		expect(state.live).toBe(0);
 	});
 
 	it("binds once and leaves the listener alone while nothing changes", async () => {
@@ -210,7 +221,7 @@ describe("createHostsReloader", () => {
 
 		expect(state.binds).toBe(1);
 		expect(state.stops).toBe(0);
-		expect(reloader.isBound()).toBe(true);
+		expect(state.live).toBe(1);
 	});
 
 	it("does not rebind when only the route set changes", async () => {
@@ -290,7 +301,7 @@ describe("createHostsReloader", () => {
 
 		state.fingerprint = "cert-v2";
 		await expect(reloader.reload()).rejects.toThrow("EADDRINUSE");
-		expect(reloader.isBound()).toBe(true);
+		expect(state.live).toBe(1);
 		expect(state.stops).toBe(0);
 
 		// And the retry still rebinds: the failure left the fingerprint unadvanced.
@@ -474,7 +485,7 @@ describe("createHostsReloader", () => {
 		// 30s, delaying every other project's routes over one uncovered worktree.
 		await reloader.reload();
 		expect(state.binds).toBe(1);
-		expect(reloader.isBound()).toBe(true);
+		expect(state.live).toBe(1);
 		expect(state.logs.join("\n")).toContain("does not cover");
 
 		// Reported once, not on every route change while it persists.
@@ -619,7 +630,7 @@ describe("createHostsReloader", () => {
 		state.fingerprint = "cert-v2";
 		await reloader.reload();
 
-		expect(reloader.isBound()).toBe(true);
+		expect(state.live).toBe(1);
 		const said = state.logs.filter((line) => line.includes(":80"));
 		expect(said).toEqual([
 			"[buncargo hosts] serving https without the http:// redirect: could not bind :80 (EADDRINUSE)",
@@ -637,12 +648,12 @@ describe("createHostsReloader", () => {
 		state.routes = [route("web.demo.localhost", 5173)];
 
 		await reloader.reload();
-		expect(reloader.isBound()).toBe(false);
+		expect(state.live).toBe(0);
 		expect(reloader.routes().bindError).toBeUndefined();
 
 		minting = false;
 		await reloader.reload();
-		expect(reloader.isBound()).toBe(true);
+		expect(state.live).toBe(1);
 	});
 
 	it("retries the rebind after startProxy fails", async () => {
@@ -657,11 +668,11 @@ describe("createHostsReloader", () => {
 		state.routes = [route("web.demo.localhost", 5173)];
 
 		await expect(reloader.reload()).rejects.toThrow("EADDRINUSE");
-		expect(reloader.isBound()).toBe(false);
+		expect(state.live).toBe(0);
 
 		await reloader.reload();
 		expect(attempts).toBe(2);
-		expect(reloader.isBound()).toBe(true);
+		expect(state.live).toBe(1);
 	});
 
 	it("reports an unwritable /etc/hosts once per cause instead of silently", async () => {
@@ -1068,18 +1079,10 @@ describe("ensureHostsDaemonRunning", () => {
  * the first file anyone opens when named hosts break.
  */
 describe("truncateOversizedLog", () => {
-	const dirs: string[] = [];
-
-	afterEach(() => {
-		for (const dir of dirs.splice(0)) {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+	const tempDir = useTempDirs();
 
 	function logFile(contents: string): string {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-log-"));
-		dirs.push(dir);
-		const path = join(dir, "buncargo-hosts.log");
+		const path = join(tempDir("buncargo-log-"), "buncargo-hosts.log");
 		writeFileSync(path, contents);
 		return path;
 	}

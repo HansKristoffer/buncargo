@@ -1,6 +1,9 @@
-import { execSync } from "node:child_process";
 import { getErrorMessage, startTimer, typedSwitch } from "hanzio";
-import { describeUnknownProfile, profileAppLimit } from "../config";
+import {
+	describeUnknownProfile,
+	profileAppLimit,
+	selectActiveProfile,
+} from "../config";
 import {
 	containerRuntimeForEnv,
 	replaceStaleStacksOn,
@@ -15,7 +18,8 @@ import {
 } from "../core/hosts";
 import { releaseLeases } from "../core/leases";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
-import { stopDevServers } from "../core/process/dev-servers";
+import type { AppLife } from "../core/process/app-lifecycle";
+import { startableApps, stopDevServers } from "../core/process/dev-servers";
 import { stripTerminalOutput } from "../core/process/output-capture";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import type { RunOutput } from "../core/process/run-output";
@@ -64,6 +68,7 @@ import type {
 	AppConfig,
 	CliOptions,
 	DevEnvironment,
+	LinkInspection,
 	ResolvedApp,
 	SeedOutcome,
 	ServiceConfig,
@@ -76,21 +81,20 @@ import {
 	isWarning,
 	runChecks,
 } from "./checks";
-import { formatCommandHelp } from "./command-spec";
+import { defineCommand, runCommand } from "./command-spec";
 import { allChecks } from "./core-checks";
 import { createDevConnect, type DevConnect } from "./dev-connect";
 import {
+	assertDevArgs,
 	DEV_EXITS,
 	DEV_JSON,
 	DEV_SPEC,
 	type DevArgs,
 	destructiveModeGate,
-	detachedTiming,
 	exposeRequested,
 	exposeTargets,
 	ignoredFlagWarnings,
 	isOneShot,
-	parseDevArgs,
 	requestedApps,
 	timingRequested,
 	tuiMode,
@@ -113,11 +117,6 @@ import {
 import { planLinkedStarts, startLinkedCheckouts } from "./dev-links";
 import { formatTuiInfoLines, openDevOutput } from "./dev-output";
 import {
-	acceptTakeover,
-	initialTakeover,
-	shouldOfferTakeover,
-} from "./dev-takeover";
-import {
 	createTunnelCoordinator,
 	type DevTunnelCoordinator,
 } from "./dev-tunnels";
@@ -137,8 +136,11 @@ import {
 	type RunFailure,
 } from "./run-failure";
 import {
+	acceptTakeover,
+	initialTakeover,
 	promptTakeover,
 	promptUnhealthyTakeover,
+	shouldOfferTakeover,
 	stopRunningApps,
 	type TakeoverCandidates,
 	takeoverCandidates,
@@ -152,25 +154,13 @@ import {
 /** `undefined` keeps the process alive; a number is the exit code to use. */
 type DevFlowExit = number | undefined;
 
-function restoreTerminal(): void {
-	if (!process.stdin.isTTY && !process.stdout.isTTY) {
-		return;
-	}
-	try {
-		execSync("stty sane", { stdio: "ignore" });
-	} catch {
-		// Missing stty or not a real terminal.
-	}
-}
-
-function logSelectedAppsSummary(input: {
-	startNames: string[];
-	reusedNames: string[];
-	inferredReuseNames: string[];
-	skippedNames?: string[];
-}): void {
-	const { startNames, reusedNames, inferredReuseNames } = input;
-	const skippedNames = input.skippedNames ?? [];
+function logSelectedAppsSummary(
+	classified: ClassifiedCliApps,
+	skippedNames: string[],
+): void {
+	const startNames = Object.keys(classified.startApps);
+	const reusedNames = Object.keys(classified.reusedApps);
+	const { inferredReuseNames } = classified;
 
 	log.line();
 	if (startNames.length > 0) {
@@ -189,6 +179,22 @@ function logSelectedAppsSummary(input: {
 			`⏭️  Skipped (lease held by another run): ${joinColoredNames(skippedNames)}`,
 		);
 	}
+}
+
+/**
+ * Keep `running` to the apps whose processes are up, for the run's signals.
+ * Returns whether this phase change spawned a process.
+ */
+function trackRunning(
+	running: Set<string>,
+	name: string,
+	life: AppLife,
+	previous: AppLife,
+): boolean {
+	const spawned = life.pid !== undefined && life.pid !== previous.pid;
+	if (spawned) running.add(name);
+	if (life.phase === "down" && previous.phase !== "down") running.delete(name);
+	return spawned;
 }
 
 /**
@@ -221,20 +227,14 @@ function prepareMode(args: DevArgs): PrepareOptions["prepare"] {
 	return "all";
 }
 
-function waitForShutdownSignal(signal: AbortSignal): Promise<void> {
+/**
+ * Hold a run until its signal aborts: the first SIGINT, SIGTERM or SIGHUP
+ * does that (`listenForInterrupts`), as does the session ending.
+ */
+function untilAborted(signal: AbortSignal): Promise<void> {
 	return new Promise<void>((resolve) => {
-		const done = () => {
-			process.off("SIGINT", done);
-			process.off("SIGTERM", done);
-			process.off("SIGHUP", done);
-			signal.removeEventListener("abort", done);
-			resolve();
-		};
-		process.on("SIGINT", done);
-		process.on("SIGTERM", done);
-		process.on("SIGHUP", done);
-		signal.addEventListener("abort", done, { once: true });
-		if (signal.aborted) done();
+		if (signal.aborted) resolve();
+		signal.addEventListener("abort", () => resolve(), { once: true });
 	});
 }
 
@@ -258,30 +258,29 @@ export async function runCli<
 }
 
 /**
- * `args` parsed, or 1 after printing why it does not parse: programmatic
- * callers reach `runCli` with argv of their own.
+ * `args` parsed, or the exit code after printing the help or why they do not
+ * parse, as `buncargo dev` does: programmatic callers reach `runCli` with argv
+ * of their own.
  */
-function devArgsOf(
+async function devArgsOf(
 	options: CliOptions & { parsed?: DevArgs },
-): DevArgs | number {
+): Promise<DevArgs | number> {
 	if (options.parsed) return options.parsed;
-	try {
-		const parsed = parseDevArgs(options.args ?? process.argv.slice(2));
-		if (!parsed.help) return parsed;
-		console.log(
-			formatCommandHelp({
-				spec: DEV_SPEC,
-				exits: DEV_EXITS,
-				json: DEV_JSON,
-			}),
-		);
-		return 0;
-	} catch (error) {
-		if (!(error instanceof CliError)) throw error;
-		log.error(error.message);
-		for (const hint of error.hints) log.hint(hint);
-		return 1;
-	}
+	let args: DevArgs | undefined;
+	const code = await runCommand(
+		defineCommand({
+			spec: DEV_SPEC,
+			exits: DEV_EXITS,
+			json: DEV_JSON,
+			run: (parsed) => {
+				assertDevArgs(parsed);
+				args = parsed;
+				return 0;
+			},
+		}),
+		options.args ?? process.argv.slice(2),
+	);
+	return args ?? code;
 }
 
 /**
@@ -300,10 +299,8 @@ async function runDevCommand<
 	},
 ): Promise<DevFlowExit> {
 	const { watchdog = true } = options;
-	const args = devArgsOf(options);
+	const args = await devArgsOf(options);
 	if (typeof args === "number") return args;
-
-	for (const warning of ignoredFlagWarnings(args.values)) log.warn(warning);
 
 	if (args.values.detach && detachedRunMode() !== undefined) {
 		// The background run re-detaching would start another, without end.
@@ -313,17 +310,9 @@ async function runDevCommand<
 		return 1;
 	}
 	if (args.values.detach) {
-		const { DETACH_TIMEOUT_MS, runDetached } = await import("./dev-detach");
-		return runDetached({
-			root: env.root,
-			keep: args.values.keep,
-			json: args.values.json,
-			argv: process.argv,
-			timeoutMs: DETACH_TIMEOUT_MS,
-			timing: detachedTiming(args.values),
-			waitSeed: args.values["wait-seed"],
-		});
+		return (await import("./dev-detach")).detachDev(env.root, args.values);
 	}
+	for (const warning of ignoredFlagWarnings(args.values)) log.warn(warning);
 
 	// The apps whose processes are running: a second signal waits for them.
 	const runningApps = new Set<string>();
@@ -341,7 +330,6 @@ async function runDevCommand<
 		forceExit: (code) => {
 			// After the TUI's own `exit` handler, which leaves its screen.
 			process.once("exit", () => {
-				restoreTerminal();
 				log.errorNow("Interrupted again: exiting before cleanup finished.", [
 					"The next `buncargo dev` here replaces anything left running; the containers wait out their idle hold.",
 				]);
@@ -356,8 +344,8 @@ async function runDevCommand<
 		{ once: true },
 	);
 	// A throw or rejection nothing caught ends the run the way a failure
-	// does: its apps stopped and the teardown awaited. Unhandled, it killed
-	// this process and left every app running.
+	// does: its apps stopped and the teardown awaited. Unhandled, it would
+	// kill this process and leave every app running.
 	let crash: { error: unknown } | undefined;
 	const onCrash = (error: unknown) => {
 		crash ??= { error };
@@ -382,12 +370,7 @@ async function runDevCommand<
 				);
 
 	let activeEnv = env as unknown as AnyDevEnvironment;
-	let tunnels:
-		| DevTunnelCoordinator<
-				Record<string, ServiceConfig>,
-				Record<string, AppConfig>
-		  >
-		| undefined;
+	let tunnels: DevTunnelCoordinator | undefined;
 	let connect: DevConnect | undefined;
 	let exitCode: DevFlowExit;
 	let failure: RunFailure | undefined;
@@ -404,17 +387,17 @@ async function runDevCommand<
 			}
 		}
 
-		// Ensure explicit CLI apps (e.g. programmatic `runCli(env, { args: ["firebase"] })`)
-		// and `seed.afterApps` prerequisites for `--seed` are included in `activeApps`
-		// even when the active profile omits them.
+		// Explicitly named apps (also programmatic `runCli(env, { args: ["firebase"] })`)
+		// and `seed.afterApps` for `--seed` stay in `activeApps` even when the
+		// profile omits them.
 		const explicitApps = requestedApps(args);
 		const activeInternals = internalsOf(activeEnv);
 		const requiredActiveApps =
 			explicitApps ??
-			(args.values.seed && activeInternals.seed?.afterApps?.length
+			(args.values.seed && activeInternals.config.seed?.afterApps?.length
 				? [
 						...(activeInternals.activeApps ?? []),
-						...activeInternals.seed.afterApps,
+						...activeInternals.config.seed.afterApps,
 					]
 				: undefined);
 		if (
@@ -459,12 +442,8 @@ async function runDevCommand<
 		}
 
 		if (failure && detachedRunMode() !== undefined) {
-			const { recordDetachedReport } = await import("./dev-detach");
-			const reported = failure;
-			recordDetachedReport(activeEnv.root, (report) => ({
-				...report,
-				failures: [...report.failures, reported],
-			}));
+			const { appendDetachedReport } = await import("./dev-detach");
+			appendDetachedReport(activeEnv.root, "failures", [failure]);
 		}
 	} finally {
 		// A run interrupted before it was ready ends here too; its breakdown
@@ -506,33 +485,29 @@ async function teardown<
 	TApps extends Record<string, AppConfig>,
 >(
 	env: DevEnvironment<TServices, TApps>,
-	tunnels: DevTunnelCoordinator<TServices, TApps> | undefined,
+	tunnels: DevTunnelCoordinator | undefined,
 	connect?: DevConnect,
 ): Promise<void> {
 	await flushRunPatches(env);
-	try {
-		const hosts = releaseNamedHosts(namedHostsOf(env));
-		const results = await Promise.allSettled([
-			tunnels?.stop(),
-			connect?.stop(),
-			hosts,
-			releaseLeases(env.sessionId),
-			// Releases rather than withdraws: a run that owns containers leaves
-			// its entry behind, because that entry is what tells the sweep the
-			// containers may still be reused and for how long. A run with none
-			// is withdrawn outright, there being nothing to come back for.
-			env.releaseRun(),
-		]);
-		for (const result of results) {
-			if (result.status === "rejected") {
-				log.warn(`Cleanup failed: ${String(result.reason)}`);
-			}
+	const hosts = releaseNamedHosts(namedHostsOf(env));
+	const results = await Promise.allSettled([
+		tunnels?.stop(),
+		connect?.stop(),
+		hosts,
+		releaseLeases(env.sessionId),
+		// Releases rather than withdraws: a run that owns containers leaves
+		// its entry behind, because that entry is what tells the sweep the
+		// containers may still be reused and for how long. A run with none
+		// is withdrawn outright, there being nothing to come back for.
+		env.releaseRun(),
+	]);
+	for (const result of results) {
+		if (result.status === "rejected") {
+			log.warn(`Cleanup failed: ${String(result.reason)}`);
 		}
-
-		for (const warning of await hosts.catch(() => [])) log.warn(warning);
-	} finally {
-		restoreTerminal();
 	}
+
+	for (const warning of await hosts.catch(() => [])) log.warn(warning);
 }
 
 /** Ask, or refuse without a terminal, before `--reset` or `--down --all`. */
@@ -562,24 +537,19 @@ async function confirmDestructiveMode(
 	});
 }
 
-/** How the apps a run selected divide: started here, or reused from another process. */
-export type ClassifiedApps = Readonly<ClassifiedCliApps>;
-
 /** The classification once the takeover moved `taken` here: started, no longer reused. */
 export function withTakenOver(
-	classified: ClassifiedApps,
+	classified: Readonly<ClassifiedCliApps>,
 	taken: { names: readonly string[]; apps: Record<string, ResolvedApp> },
-): ClassifiedApps {
+): ClassifiedCliApps {
 	const moved = new Set(taken.names);
 	return {
 		startApps: { ...classified.startApps, ...taken.apps },
-		startNames: [...classified.startNames, ...taken.names],
 		reusedApps: Object.fromEntries(
 			Object.entries(classified.reusedApps).filter(
 				([name]) => !moved.has(name),
 			),
 		),
-		reusedNames: classified.reusedNames.filter((name) => !moved.has(name)),
 		inferredReuseNames: classified.inferredReuseNames.filter(
 			(name) => !moved.has(name),
 		),
@@ -621,7 +591,7 @@ async function runDevFlow<
 >(
 	env: DevEnvironment<TServices, TApps>,
 	args: DevArgs,
-	tunnels: DevTunnelCoordinator<TServices, TApps>,
+	tunnels: DevTunnelCoordinator,
 	options: {
 		watchdog: boolean;
 		timer: PhaseTimer;
@@ -642,7 +612,7 @@ async function runDevFlow<
 	await confirmDestructiveMode(env, args);
 
 	if (args.values.down && args.values.all) {
-		const { stopAllBuncargoEnvironments } = await import("./commands/inspect");
+		const { stopAllBuncargoEnvironments } = await import("./stop-all");
 		await stopAllBuncargoEnvironments();
 		return 0;
 	}
@@ -678,7 +648,7 @@ async function runDevFlow<
 		args,
 		appsForDev,
 		plan.requiredServiceKeys,
-		pipeline.seed,
+		pipeline.config.seed,
 	);
 	// What `dev --detach` waits for, which only this run knows: it never
 	// loads the config itself.
@@ -690,7 +660,7 @@ async function runDevFlow<
 	}));
 
 	const afterAppsSeedRun =
-		args.values.seed && (pipeline.seed?.afterApps?.length ?? 0) > 0;
+		args.values.seed && (pipeline.config.seed?.afterApps?.length ?? 0) > 0;
 	const prepareOptions: PrepareOptions = {
 		watchdog: options.watchdog && !afterAppsSeedRun,
 		signal,
@@ -727,9 +697,9 @@ async function runDevFlow<
 	// checks: this runs on every start in every worktree.
 	if (!isOneShot(args.values)) {
 		const anyEnv = env as unknown as AnyDevEnvironment;
-		const checks = allChecks(anyEnv, pipeline.setupChecks, {
-			egressGuardEnabled: pipeline.egressGuard?.enabled,
-			tasks: pipeline.tasks,
+		const checks = allChecks(anyEnv, pipeline.config.setupChecks, {
+			egressGuardEnabled: pipeline.config.egressGuard?.enabled,
+			tasks: pipeline.config.tasks,
 		}).filter((check) => check.fast !== false);
 		const failed = (
 			await timer.measure("checks", () =>
@@ -750,7 +720,7 @@ async function runDevFlow<
 		const errors = failed.filter((result) => !isWarning(result));
 		if (errors.length > 0) throw checkFailureError(errors);
 		await timer.measure("preflight", () =>
-			runPreflight(anyEnv, pipeline.preflight, Object.keys(appsForDev)),
+			runPreflight(anyEnv, pipeline.config.preflight, Object.keys(appsForDev)),
 		);
 		signal.throwIfAborted();
 	}
@@ -760,89 +730,65 @@ async function runDevFlow<
 	const linkWarnings: string[] = [];
 	const checkingLinks =
 		prepareOptions.prepare === "all" &&
-		pipeline.linksConfig !== undefined &&
-		Object.keys(pipeline.linksConfig).length > 0;
-	const linkedStartCallbacks = (opts: {
-		required?: boolean;
-		output?: RunOutput;
-	}) => {
-		const adjective = opts.required ? "required linked" : "linked";
-		return {
-			onStart: (target: {
-				name: string;
-				targetRoot: string;
-				profile?: string;
-			}) => {
+		pipeline.config.links !== undefined &&
+		Object.keys(pipeline.config.links).length > 0;
+	const resolveLinks = async () =>
+		(await resolveLiveLinksAsync(env.root, pipeline.config.links)).inspections;
+	/**
+	 * `--with-links`: start the linked checkouts `phase` plans that are not
+	 * running, saying so on the run's output once it has one. Whether any were.
+	 */
+	const startLinks = async (
+		inspections: readonly LinkInspection[],
+		phase: "before" | "after",
+		linkSignal: AbortSignal,
+		output?: RunOutput,
+	): Promise<boolean> => {
+		const targets = planLinkedStarts(inspections, pipeline.config.links, phase);
+		if (targets.length === 0) return false;
+		const adjective = phase === "before" ? "required linked" : "linked";
+		await startLinkedCheckouts(targets, {
+			signal: linkSignal,
+			onStart: (target) => {
 				const profileSuffix = target.profile
 					? ` (--profile=${target.profile})`
 					: "";
 				const text = `Starting ${adjective} repo "${target.name}" in ${target.targetRoot}${profileSuffix}...`;
-				if (opts.output) {
-					opts.output.announce("buncargo", text, {
-						raw: formatStep(`🔗 ${text}`),
-					});
+				if (output) {
+					output.announce("buncargo", text, { raw: formatStep(`🔗 ${text}`) });
 				} else {
 					log.info(`🔗 ${text}`);
 				}
 			},
-			onDone: (target: { name: string }) => {
+			onDone: (target) => {
 				const text = `Linked repo "${target.name}" is up`;
-				if (opts.output) {
-					opts.output.announce("buncargo", text, { raw: formatDone(text) });
-				} else {
-					log.done(text);
-				}
+				if (output)
+					output.announce("buncargo", text, { raw: formatDone(text) });
+				else log.done(text);
 			},
-			onWarning: (message: string) => {
-				if (opts.output) {
-					opts.output.announce("buncargo", message, {
-						raw: formatWarn(message),
-						level: "warn",
-					});
-				} else {
-					log.warn(message);
-				}
-				detached?.recordDetachedReport(env.root, (report) => ({
-					...report,
-					linkWarnings: [...(report.linkWarnings ?? []), message],
-				}));
+			onWarning: (message) => {
+				const raw = formatWarn(message);
+				if (output)
+					output.announce("buncargo", message, { raw, level: "warn" });
+				else log.warn(message);
+				detached?.appendDetachedReport(env.root, "linkWarnings", [message]);
 			},
-		};
+		});
+		return true;
 	};
 
 	if (checkingLinks) {
-		let { inspections } = await resolveLiveLinksAsync(
-			env.root,
-			pipeline.linksConfig,
-		);
-		if (args.values["with-links"]) {
-			const upstream = planLinkedStarts(
-				inspections,
-				pipeline.linksConfig,
-				"before",
-			);
-			if (upstream.length > 0) {
-				await startLinkedCheckouts(upstream, {
-					signal,
-					...linkedStartCallbacks({ required: true }),
-				});
-				({ inspections } = await resolveLiveLinksAsync(
-					env.root,
-					pipeline.linksConfig,
-				));
-			}
-		}
+		let inspections = await resolveLinks();
+		const startedUpstream =
+			args.values["with-links"] &&
+			(await startLinks(inspections, "before", signal));
+		if (startedUpstream) inspections = await resolveLinks();
 		const issues = linkStartupIssues(inspections);
 		for (const warning of issues.warnings) {
 			log.warn(warning);
 			linkWarnings.push(warning);
 		}
-		if (linkWarnings.length > 0) {
-			detached?.recordDetachedReport(env.root, (report) => ({
-				...report,
-				linkWarnings: [...(report.linkWarnings ?? []), ...linkWarnings],
-			}));
-		}
+		detached?.appendDetachedReport(env.root, "linkWarnings", linkWarnings);
 		if (issues.errors.length > 0) {
 			throw new CliError(issues.errors.join("\n"));
 		}
@@ -856,8 +802,8 @@ async function runDevFlow<
 
 	// Before the ports are allocated: a stale stack still holding them would
 	// move this checkout's block, or fail the service preflight.
-	// Removing a stack is not undone by a retry: the session first. Allocating
-	// below overlaps it, and only does what the next run would do again.
+	// Removing a stack cannot be undone by a retry, so the secrets session
+	// settles first. Allocating below overlaps it: a retry just redoes it.
 	if (args.values["replace-stale"]) {
 		await timer.measure("secrets session", () => secretsSession);
 		await timer.measure("stale stacks", () =>
@@ -899,13 +845,7 @@ async function runDevFlow<
 		printedHostsWarnings.push(...hostsWarnings);
 		// `dev --detach` repeats them: the fallback to localhost:port is
 		// otherwise silent.
-		const reported = hostsWarnings;
-		if (reported.length > 0) {
-			detached?.recordDetachedReport(env.root, (report) => ({
-				...report,
-				hostsWarnings: [...report.hostsWarnings, ...reported],
-			}));
-		}
+		detached?.appendDetachedReport(env.root, "hostsWarnings", hostsWarnings);
 		hostsWarnings = [];
 	};
 	signal.throwIfAborted();
@@ -920,27 +860,21 @@ async function runDevFlow<
 	const prepared = await pipeline.prepare(prepareOptions);
 	const overlapSeed = prepared.seed.kind === "overlap";
 
-	let classifiedApps: ClassifiedApps = isOneShot(args.values)
-		? {
-				startApps: {},
-				reusedApps: {},
-				startNames: [],
-				reusedNames: [],
-				inferredReuseNames: [],
-				unhealthy: [],
-			}
-		: await timer.measure("app ports", () =>
-				classifyCliApps(appsForDev, env.ports, {
-					signal,
-					// No `isPortBusy` override: the default reads every app port from
-					// one snapshot rather than probing each of them separately.
-					waitForServer: (url, timeout) =>
-						withSignal(env.waitForServer(url, timeout), signal),
-					context: { root: env.root, projectName: env.projectName },
-					runtime: hasServices ? containerRuntimeForEnv(env) : undefined,
-					skipContainers: !hasServices,
-				}),
-			);
+	const runtime = hasServices ? containerRuntimeForEnv(env) : undefined;
+	// No `isPortBusy` override: the default reads every app port from one
+	// snapshot rather than probing each of them separately.
+	const classify = (apps: Record<string, ResolvedApp>) =>
+		classifyCliApps(apps, env.ports, {
+			signal,
+			waitForServer: (url, timeout) =>
+				withSignal(env.waitForServer(url, timeout), signal),
+			context: { root: env.root, projectName: env.projectName },
+			runtime,
+			skipContainers: !hasServices,
+		});
+	let classifiedApps: ClassifiedCliApps = isOneShot(args.values)
+		? { startApps: {}, reusedApps: {}, inferredReuseNames: [], unhealthy: [] }
+		: await timer.measure("app ports", () => classify(appsForDev));
 
 	// Whatever is taken over below, by whichever rule: its lease follows.
 	let takeover = initialTakeover(
@@ -957,7 +891,7 @@ async function runDevFlow<
 		await stopRunningApps(candidates.names, env.ports, {
 			root: env.root,
 			apps: candidates.apps,
-			runtime: hasServices ? containerRuntimeForEnv(env) : undefined,
+			runtime,
 			skipContainers: !hasServices,
 		});
 		hostsWarnings = await activateNamedHosts(
@@ -1039,14 +973,7 @@ async function runDevFlow<
 				onlyApps: [...prepared.seed.apps],
 			});
 			const prereqClassified = await timer.measure("app ports", () =>
-				classifyCliApps(prereqPlan.apps, env.ports, {
-					signal,
-					waitForServer: (url, timeout) =>
-						withSignal(env.waitForServer(url, timeout), signal),
-					context: { root: env.root, projectName: env.projectName },
-					runtime: hasServices ? containerRuntimeForEnv(env) : undefined,
-					skipContainers: !hasServices,
-				}),
+				classify(prereqPlan.apps),
 			);
 			const [firstUnhealthyPrereq] = prereqClassified.unhealthy;
 			if (firstUnhealthyPrereq) {
@@ -1055,69 +982,50 @@ async function runDevFlow<
 				]);
 			}
 
-			const startablePrereqs = Object.fromEntries(
-				Object.entries(prereqClassified.startApps).filter(
-					([, app]) => app.devCommand !== false,
-				),
-			);
+			const startablePrereqs = startableApps(prereqClassified.startApps, false);
 			if (Object.keys(startablePrereqs).length === 0) {
 				const outcome = await timer.measure("seed", () =>
 					env.runSeed({ force: true, signal }),
 				);
 				return reportCliSeed(
 					env,
-					pipeline.seed,
+					pipeline.config.seed,
 					{ kind: "ran", outcome },
 					plan.requiredServiceKeys,
 					appsForDev,
 				);
 			}
 
-			const claimedPrereqs = await pipeline.claimApps(prepared, {
-				apps: startablePrereqs,
-				reused: prereqClassified.reusedApps,
-				leasePolicy: cliLeasePolicy({
-					takeover: () => initialTakeover(false),
-				}),
-				signal,
-			});
-			const [firstSkip] = claimedPrereqs.skipped;
-			if (firstSkip) {
-				throw new CliError(
-					`--seed cannot start ${firstSkip.app}: ${firstSkip.key} is in use by another run.`,
-					[
-						...describeLeaseRefusal(firstSkip),
-						...leaseTakeoverHints(firstSkip),
-					],
-				);
-			}
-
-			const view = await openDevOutput(env, claimedPrereqs.apps, {
-				tui: "off",
-			});
-			failureContext.output = view.output;
+			let view: Awaited<ReturnType<typeof openDevOutput>> | undefined;
 			let spawnedPids: Record<string, number> = {};
 			try {
-				signal.throwIfAborted();
-				view.start();
-				const pids = await pipeline.spawn(claimedPrereqs, {
+				const pids = await pipeline.seedWithPrerequisites(prepared, {
+					apps: startablePrereqs,
+					reused: prereqClassified.reusedApps,
+					leasePolicy: cliLeasePolicy({
+						takeover: () => initialTakeover(false),
+					}),
 					signal,
-					output: view.output,
-					waitForExit: false,
-					keepOthersOnFailure: false,
-					watch: false,
+					open: async (claimed) => {
+						const [firstSkip] = claimed.skipped;
+						if (firstSkip) {
+							throw new CliError(
+								`--seed cannot start ${firstSkip.app}: ${firstSkip.key} is in use by another run.`,
+								[
+									...describeLeaseRefusal(firstSkip),
+									...leaseTakeoverHints(firstSkip),
+								],
+							);
+						}
+						view = await openDevOutput(env, claimed.apps, { tui: "off" });
+						failureContext.output = view.output;
+						signal.throwIfAborted();
+						view.start();
+						return view.output;
+					},
 					reactiveTasks: false,
-					deferPublicUrlApps: false,
 					onAppPhase: (name, life, previous) => {
-						if (life.pid !== undefined && life.pid !== previous.pid) {
-							options.runningApps.add(name);
-						}
-						if (
-							life.phase === "down" &&
-							life.end?.exit !== previous.end?.exit
-						) {
-							options.runningApps.delete(name);
-						}
+						trackRunning(options.runningApps, name, life, previous);
 					},
 				});
 				spawnedPids = Object.fromEntries(
@@ -1133,7 +1041,7 @@ async function runDevFlow<
 				} finally {
 					for (const name of Object.keys(spawnedPids))
 						options.runningApps.delete(name);
-					await view.stop();
+					await view?.stop();
 				}
 			}
 
@@ -1145,7 +1053,7 @@ async function runDevFlow<
 
 		return reportCliSeed(
 			env,
-			pipeline.seed,
+			pipeline.config.seed,
 			prepared.seed,
 			plan.requiredServiceKeys,
 			appsForDev,
@@ -1160,15 +1068,9 @@ async function runDevFlow<
 		return 0;
 	}
 
-	const startableApps = Object.fromEntries(
-		Object.entries(classifiedApps.startApps).filter(
-			([, app]) => app.devCommand !== false,
-		),
-	);
 	classifiedApps = {
 		...classifiedApps,
-		startApps: startableApps,
-		startNames: Object.keys(startableApps),
+		startApps: startableApps(classifiedApps.startApps, false),
 	};
 	// Services and no app buncargo runs: the containers are the run. It holds
 	// them until Ctrl-C like any other run, rather than releasing them to the
@@ -1182,7 +1084,7 @@ async function runDevFlow<
 	const running = takeoverCandidates(classifiedApps.reusedApps, env.ports);
 	const offerTakeover = shouldOfferTakeover({
 		decision: takeover,
-		nothingToSpawn: classifiedApps.startNames.length === 0,
+		nothingToSpawn: Object.keys(classifiedApps.startApps).length === 0,
 		candidates: running.names.length,
 		pendingTunnels: tunnels.hasPendingTargets(),
 		inheritsPublicUrls: tunnels.inheritsPublicUrls(),
@@ -1225,14 +1127,14 @@ async function runDevFlow<
 		signal,
 	});
 	const leaseSkips = claimed.skipped;
-	classifiedApps = {
-		...classifiedApps,
-		startApps: claimed.apps,
-		startNames: Object.keys(claimed.apps),
-	};
+	classifiedApps = { ...classifiedApps, startApps: claimed.apps };
+	const runApps = new Set([
+		...Object.keys(classifiedApps.startApps),
+		...Object.keys(classifiedApps.reusedApps),
+	]);
 	const next = decideSpawn({
-		startNames: classifiedApps.startNames,
-		reusedNames: classifiedApps.reusedNames,
+		startNames: Object.keys(classifiedApps.startApps),
+		reusedNames: Object.keys(classifiedApps.reusedApps),
 		leaseSkips: leaseSkips.length,
 		servicesOnly,
 		pendingTunnels: tunnels.hasPendingTargets(),
@@ -1254,17 +1156,14 @@ async function runDevFlow<
 	// and a GitHub round trip never sits between the user and their servers.
 	void checkMenuBarAppUpdate(signal);
 
-	logSelectedAppsSummary({
-		...classifiedApps,
-		skippedNames: leaseSkips.map((skip) => skip.app),
-	});
+	logSelectedAppsSummary(
+		classifiedApps,
+		leaseSkips.map((skip) => skip.app),
+	);
 
 	if (!exposeRequested(args.values)) {
 		env.logInfo(undefined, undefined, {
-			appNames: Object.keys({
-				...classifiedApps.startApps,
-				...classifiedApps.reusedApps,
-			}),
+			appNames: [...runApps],
 			requiredServiceKeys: plan.requiredServiceKeys,
 		});
 	}
@@ -1277,21 +1176,7 @@ async function runDevFlow<
 		}
 
 		if (args.values["with-links"] && checkingLinks) {
-			const { inspections } = await resolveLiveLinksAsync(
-				env.root,
-				pipeline.linksConfig,
-			);
-			const downstream = planLinkedStarts(
-				inspections,
-				pipeline.linksConfig,
-				"after",
-			);
-			if (downstream.length > 0) {
-				await startLinkedCheckouts(downstream, {
-					signal,
-					...linkedStartCallbacks({}),
-				});
-			}
+			await startLinks(await resolveLinks(), "after", signal);
 		}
 
 		log.success("Selected apps are already running. Nothing to start.");
@@ -1306,27 +1191,22 @@ async function runDevFlow<
 	let firstSpawn = false;
 	const reactiveTaskNames = Object.keys(
 		selectReactiveTasks(
-			pipeline.tasks,
-			new Set([...classifiedApps.startNames, ...classifiedApps.reusedNames]),
+			pipeline.config.tasks,
+			runApps,
 			new Set(plan.requiredServiceKeys),
 		),
 	);
 	// What the run can still start on request (the TUI's `r`, `buncargo
 	// restart`): every app it left out. A run that spawns nothing has no
 	// session to take one on.
-	const leftOut = holds
-		? []
-		: leftOutApps(
-				env.apps,
-				new Set([...classifiedApps.startNames, ...classifiedApps.reusedNames]),
-			);
+	const leftOut = holds ? [] : leftOutApps(env.apps, runApps);
 	// A restart of one of these empties its data: the run seeds it again. So
 	// does one of an app the seed needs while the seed runs, which stops it.
 	const reseeding = reseedingApps(prepared.seed, env.apps);
 	let seedRuns: Pick<SeedRuns, "rerunsAfterRestart"> | undefined;
-	const reseed = pipeline.seed
+	const reseed = pipeline.config.seed
 		? {
-				command: pipeline.seed.command,
+				command: pipeline.config.seed.command,
 				reruns: (app: string) =>
 					seedRuns?.rerunsAfterRestart(app) ?? reseeding.includes(app),
 			}
@@ -1346,27 +1226,21 @@ async function runDevFlow<
 						? "tailscale"
 						: `https://*.${env.hosts.tld}`;
 			}
-			const infoApps = [
-				...new Set([
-					...Object.keys(classifiedApps.startApps),
-					...Object.keys(classifiedApps.reusedApps),
-					...leftOut,
-				]),
-			];
+			const infoApps = [...new Set([...runApps, ...leftOut])];
 			return formatTuiInfoLines({
 				projectName: env.projectName,
 				root: env.root,
 				portOffset: env.portOffset,
 				profile: pipeline.activeProfile,
 				hostsMode,
-				egressGuard: pipeline.egressGuard,
+				egressGuard: pipeline.config.egressGuard,
 				ports: env.ports,
 				urls: env.urls,
 				loopbackUrls: env.loopbackUrls,
 				publicUrls: env.publicUrls,
 				serviceKeys: plan.requiredServiceKeys,
 				appNames: infoApps,
-				reusedNames: new Set(classifiedApps.reusedNames),
+				reusedNames: new Set(Object.keys(classifiedApps.reusedApps)),
 				leftOutNames: new Set(leftOut),
 				taskNames: reactiveTaskNames,
 				urlFor: (app) => environmentOpenUrl(env, app),
@@ -1479,7 +1353,7 @@ async function runDevFlow<
 					});
 				}
 			},
-			stayOpen: holds ? waitForShutdownSignal : undefined,
+			stayOpen: holds ? untilAborted : undefined,
 			onReady: async (readySignal) => {
 				if (!holds) timer.record("app readiness", appsElapsed());
 				timer.report();
@@ -1488,25 +1362,16 @@ async function runDevFlow<
 				}
 				if (args.values["with-links"] && checkingLinks) {
 					// Flush our `ready` app rows before launching downstream companions
-					// that list this checkout as `required: true`.
+					// that list this checkout as `required: true`. In the background:
+					// this run is up whether or not they start.
 					await flushRunPatches(env);
-					const { inspections } = await resolveLiveLinksAsync(
-						env.root,
-						pipeline.linksConfig,
-					);
-					const downstream = planLinkedStarts(
+					const inspections = await resolveLinks();
+					downstreamLinksTask = startLinks(
 						inspections,
-						pipeline.linksConfig,
 						"after",
-					);
-					if (downstream.length > 0) {
-						const runDownstream = () =>
-							startLinkedCheckouts(downstream, {
-								signal: readySignal ?? signal,
-								...linkedStartCallbacks({ output: view.output }),
-							}).catch(() => {});
-						downstreamLinksTask = runDownstream();
-					}
+						readySignal ?? signal,
+						view.output,
+					).catch(() => {});
 				}
 			},
 			attach: args.values.attach,
@@ -1532,13 +1397,10 @@ async function runDevFlow<
 			keepOthersOnFailure: env.onAppFailure !== "stop-run",
 			watch: !args.values["no-watch"],
 			onAppPhase: async (name, life, previous) => {
-				const spawned = life.pid !== undefined && life.pid !== previous.pid;
-				if (spawned) {
-					options.runningApps.add(name);
-					if (!firstSpawn) {
-						firstSpawn = true;
-						timer.record("entry to first app spawn", timer.elapsedMs());
-					}
+				const spawned = trackRunning(options.runningApps, name, life, previous);
+				if (spawned && !firstSpawn) {
+					firstSpawn = true;
+					timer.record("entry to first app spawn", timer.elapsedMs());
 				}
 				const failure = life.end?.failure;
 				const newFailure = failure !== previous.end?.failure;
@@ -1549,26 +1411,17 @@ async function runDevFlow<
 					failure?.kind === "not-ready" &&
 					life.standing !== "essential";
 				if (sparedFailure) {
-					detached?.recordDetachedReport(env.root, (report) => ({
-						...report,
-						failures: [
-							...report.failures,
-							describeAppFailure({
-								app: name,
-								reason: failure.message,
-								tail: view.output.tail(name),
-								setupHints: failureContext.setupHints,
-							}),
-						],
-					}));
+					const reported = describeAppFailure({
+						app: name,
+						reason: failure.message,
+						tail: view.output.tail(name),
+						setupHints: failureContext.setupHints,
+					});
+					detached?.appendDetachedReport(env.root, "failures", [reported]);
 				}
 
-				// A non-zero code is the app falling over, often the first
-				// sign its database was removed under it.
+				// A non-zero code is the app falling over.
 				const exit = life.end?.exit;
-				if (life.phase === "down" && previous.phase !== "down") {
-					options.runningApps.delete(name);
-				}
 				if (life.phase === "down" && exit !== previous.end?.exit) {
 					if (exit && exit.code !== null && exit.code !== 0) void explainLoss();
 				}
@@ -1602,28 +1455,21 @@ async function runDevFlow<
 					runServices: new Set(plan.requiredServiceKeys),
 					running: () => [
 						...[...output.states.keys()].filter((name) => name in env.apps),
-						...classifiedApps.reusedNames,
+						...Object.keys(classifiedApps.reusedApps),
 					],
 					servedElsewhere: async (apps) => {
-						const classified = await classifyCliApps(apps, env.ports, {
-							signal,
-							waitForServer: (url, timeout) =>
-								withSignal(env.waitForServer(url, timeout), signal),
-							context: { root: env.root, projectName: env.projectName },
-							runtime: hasServices ? containerRuntimeForEnv(env) : undefined,
-							skipContainers: !hasServices,
-						});
+						const classified = await classify(apps);
 						const [sick] = classified.unhealthy;
 						if (sick) throw new CliError(unhealthyAppMessage(sick));
 						return {
-							reused: classified.reusedNames,
+							reused: Object.keys(classified.reusedApps),
 							portOwners: classified.portOwners,
 						};
 					},
 					preflight: async (names) => {
 						const ran = await runLatePreflight(
 							env as unknown as AnyDevEnvironment,
-							pipeline.preflight,
+							pipeline.config.preflight,
 							names,
 							[...preflightedApps],
 						);
@@ -1684,17 +1530,15 @@ export function selectProfileApps<TApps extends Record<string, AppConfig>>(
 	name: string | undefined,
 ): Extract<keyof TApps, string>[] | undefined {
 	const profiles = env.profiles ?? {};
-	const profile = profiles[name ?? "default"];
+	if (name !== undefined && !profiles[name]) {
+		const { message, hint } = describeUnknownProfile(name, profiles);
+		throw new CliError(message, [hint]);
+	}
+
 	// Validation checked these against the applied config, which includes the
 	// apps integrations add, so every name is an app key at runtime.
-	if (profile) {
-		const limit = profileAppLimit(profile);
-		return limit ? ([...limit] as Extract<keyof TApps, string>[]) : undefined;
-	}
-	if (name === undefined) return undefined;
-
-	const { message, hint } = describeUnknownProfile(name, profiles);
-	throw new CliError(message, [hint]);
+	const limit = profileAppLimit(selectActiveProfile(profiles, name));
+	return limit ? ([...limit] as Extract<keyof TApps, string>[]) : undefined;
 }
 
 /**
@@ -1704,7 +1548,7 @@ export function selectProfileApps<TApps extends Record<string, AppConfig>>(
  */
 function reportCliSeed(
 	env: Pick<AnyDevEnvironment, "services" | "apps">,
-	seedConfig: EnvironmentInternals["seed"],
+	seedConfig: EnvironmentInternals["config"]["seed"],
 	seed: PreparedSeed,
 	selectedServices: readonly string[],
 	selectedApps: Readonly<Record<string, ResolvedApp>>,

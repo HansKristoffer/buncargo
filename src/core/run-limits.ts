@@ -4,9 +4,8 @@
  *
  * A detached run sits in its own session and, on Linux, its own systemd
  * scope, so nothing that started it can end it: the agent's harness cannot,
- * and a closed terminal does not. On one machine 13 of them were found 1 to
- * 16 days old, several serving worktrees that no longer existed, because the
- * sweep keeps a live owner's stack before it looks at the checkout.
+ * and a closed terminal does not. The sweep cannot either: it keeps a live
+ * owner's stack before it looks at the checkout.
  *
  * Only an entry marked `detached` is a candidate: a run in a terminal is
  * someone's, and is never stopped here. Stopping is what `stop --all` does to
@@ -20,6 +19,7 @@ import { readFile } from "node:fs/promises";
 import { getErrorMessage, typedSwitch } from "hanzio";
 import type { CheckoutPresence } from "./checkout-presence";
 import type { ProxyActivity } from "./hosts/proxy-activity";
+import { PROC_TCP_FILES, procNetTcpRows } from "./process/port-snapshot";
 import { runStopGraceMs, terminateProcessGroup } from "./process/terminate";
 import {
 	type RunStopReason,
@@ -106,23 +106,11 @@ export function idleState(
 	};
 }
 
-/**
- * Local ports of established connections in `/proc/net/tcp` or `tcp6`:
- * the second column is `ADDRESS:PORT` in hex, the fourth the state, `01`
- * for established.
- */
+/** Local ports of established (`01`) connections in `/proc/net/tcp` or `tcp6`. */
 export function establishedPortsFromProcNet(text: string): number[] {
-	const ports: number[] = [];
-
-	for (const line of text.split("\n").slice(1)) {
-		const [, local, , state] = line.trim().split(/\s+/);
-		if (state !== "01" || local === undefined) continue;
-
-		const port = Number.parseInt(local.slice(local.lastIndexOf(":") + 1), 16);
-		if (Number.isInteger(port) && port > 0) ports.push(port);
-	}
-
-	return ports;
+	return [...procNetTcpRows(text)]
+		.filter((row) => row.state === "01")
+		.map((row) => row.port);
 }
 
 /**
@@ -166,7 +154,7 @@ export async function readConnectionActivity(
 
 async function readProcNetPorts(): Promise<number[]> {
 	const tables = await Promise.allSettled(
-		["/proc/net/tcp", "/proc/net/tcp6"].map((path) => readFile(path, "utf8")),
+		PROC_TCP_FILES.map((path) => readFile(path, "utf8")),
 	);
 	const read = tables.flatMap((table) =>
 		table.status === "fulfilled" ? [table.value] : [],
@@ -357,7 +345,6 @@ export function createRunLimiter(
 		// Without a detached run, nothing to fork `ps` for.
 		if (runs.length === 0) return { stopped: [], failures: [] };
 
-		// The detached runs, and the terminal runs in their checkouts.
 		const roots = new Set(runs.map((run) => run.root));
 		const terminalRuns = all.filter(
 			(run) => !run.detached && roots.has(run.root),

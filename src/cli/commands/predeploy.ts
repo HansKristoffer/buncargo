@@ -28,7 +28,7 @@ const DEFAULT_RETRY = {
 	delayMs: 15_000,
 };
 
-export interface PredeployEnvironment {
+interface PredeployEnvironment {
 	/** The deploy environment's name; `dev` when no variable names one. */
 	environment: string;
 	production: boolean;
@@ -124,7 +124,7 @@ function failedPrismaMigration(output: string): string | undefined {
 }
 
 /** What predeploy reads from the root config, checked as it loads. */
-export interface PredeployInputs {
+interface PredeployInputs {
 	predeploy?: PredeployConfig;
 	prisma?: AnyDevConfig["prisma"];
 	migrations?: AnyDevConfig["migrations"];

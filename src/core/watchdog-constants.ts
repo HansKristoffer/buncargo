@@ -28,9 +28,8 @@ export function getWatchdogLockFile(): string {
  * Reached only once the owning process is gone without releasing, so it
  * covers a crash rather than a clean exit. Counted from a `lost` lifecycle's
  * `at`, which the sweep stamps the first time it notices: one write per crash,
- * and none while runs are healthy. It used to be counted from `updatedAt`, which a
- * quiet run may not have written for hours, so such a run lost its
- * containers on the very next pass.
+ * and none while runs are healthy. Not from `updatedAt`, which a quiet run may
+ * not have written for hours.
  */
 export const WATCHDOG_OWNER_DEAD_GRACE_MS = 15_000;
 
@@ -53,7 +52,7 @@ export const DELETED_CHECKOUT_SETTLE_MS = 10 * 60_000;
 
 /**
  * How long a `dev --detach` run may go with no request through buncargo's
- * proxy and no buncargo command in its checkout before the watchdog stops
- * it. `dev --detach --keep` opts out.
+ * proxy, no connection to its apps and no buncargo command in its checkout
+ * before the watchdog stops it. `dev --detach --keep` opts out.
  */
 export const DETACHED_IDLE_LIMIT_MS = 2 * 60 * 60_000;

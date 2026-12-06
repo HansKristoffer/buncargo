@@ -9,10 +9,27 @@ import * as log from "./log";
 const runsFor = (step: PreflightStep, apps: readonly string[]) =>
 	!step.apps || step.apps.some((app) => apps.includes(app));
 
+/** Run `steps` in order; a step that throws stops the start with its message. */
+async function runSteps(
+	env: AnyDevEnvironment,
+	steps: readonly PreflightStep[],
+	interactive: boolean,
+	onDone: (step: PreflightStep) => void,
+): Promise<void> {
+	for (const step of steps) {
+		try {
+			await step.run({ root: env.root, env, interactive });
+		} catch (error) {
+			throw new CliError(`${step.name}: ${getErrorMessage(error)}`);
+		}
+		onDone(step);
+	}
+}
+
 /**
  * Run the config's and integrations' `preflight` steps, in order, with the
  * real terminal: before the TUI takes the screen, so a step can prompt or
- * run a browser login. A step that throws stops the start with its message.
+ * run a browser login.
  */
 export async function runPreflight(
 	env: AnyDevEnvironment,
@@ -24,15 +41,7 @@ export async function runPreflight(
 	);
 	// A CI job can have a terminal, and still nobody to log in.
 	const interactive = isInteractive() && !isCI();
-	for (const step of steps) {
-		try {
-			await step.run({ root: env.root, env, interactive });
-		} catch (error) {
-			const message = getErrorMessage(error);
-			throw new CliError(`${step.name}: ${message}`);
-		}
-		log.done(step.name);
-	}
+	await runSteps(env, steps, interactive, (step) => log.done(step.name));
 }
 
 /**
@@ -49,12 +58,6 @@ export async function runLatePreflight(
 	const steps = (configured ?? []).filter(
 		(step) => runsFor(step, lateApps) && !runsFor(step, startedApps),
 	);
-	for (const step of steps) {
-		try {
-			await step.run({ root: env.root, env, interactive: false });
-		} catch (error) {
-			throw new CliError(`${step.name}: ${getErrorMessage(error)}`);
-		}
-	}
+	await runSteps(env, steps, false, () => {});
 	return steps.length > 0;
 }

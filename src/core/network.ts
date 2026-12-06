@@ -13,12 +13,10 @@ import {
 	scheduleLog,
 } from "./style";
 
-export { isTcpPortOpen } from "./tcp-probe";
-
 /**
- * Gets the local IP address of the machine for mobile device connectivity.
- * Prefers IPv4 addresses on non-internal interfaces, unless `BUNCARGO_LOCAL_IP`
- * names one: on a server the first interface is its public address.
+ * The machine's local IP address, for mobile device connectivity: the first
+ * non-internal IPv4 address (else `127.0.0.1`), unless `BUNCARGO_LOCAL_IP`
+ * names one, as on a server whose first interface is its public address.
  */
 export function getLocalIp(): string {
 	const override = localIpOverride();
@@ -112,9 +110,6 @@ export async function waitForServer(
 	);
 }
 
-/**
- * Wait for all dev servers to be ready.
- */
 export async function waitForDevServers(
 	apps: Record<string, ResolvedApp>,
 	ports: Record<string, number>,

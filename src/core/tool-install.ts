@@ -9,15 +9,15 @@ import {
 	mkdtemp,
 	open,
 	readdir,
-	readFile,
 	rename,
 	rm,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { isRecord } from "hanzio";
 import { withSignal as aborted } from "./deadline";
 import { withFileLock } from "./file-lock";
-import { writeJsonDocument } from "./registry-file";
+import { readJsonDocument, writeJsonDocument } from "./registry-file";
 import { chownToInvokingUser } from "./state-paths";
 import { isInstalledTool, toolBinaryFingerprint } from "./tool-binary";
 
@@ -224,11 +224,10 @@ async function publishedDigest(
 			path,
 			{ fetch: fetcher, timeoutMs: 15_000, maxBytes: 4 * 1024 * 1024, signal },
 		);
-		const document = JSON.parse(await readFile(path, "utf8"));
-		digest = Array.isArray(document.assets)
-			? document.assets.find(
-					(entry: { name?: unknown }) => entry.name === asset.name,
-				)?.digest
+		const assets = (await readJsonDocument(path, isRecord))?.assets;
+		digest = Array.isArray(assets)
+			? assets.find((entry) => isRecord(entry) && entry.name === asset.name)
+					?.digest
 			: undefined;
 	} catch {
 		signal?.throwIfAborted();
@@ -345,8 +344,8 @@ export async function installTool(
 				options.signal?.throwIfAborted();
 
 				if (existsSync(to)) {
-					// Only the copy being replaced now is kept to look at: one per
-					// replacement piled up beside the tool forever.
+					// Only the copy being replaced now is kept to look at, so
+					// replacements do not pile up beside the tool.
 					await removeQuarantines(to);
 					const quarantine = `${to}${QUARANTINE_INFIX}${Date.now()}-${process.pid}`;
 					await copyFile(to, quarantine, constants.COPYFILE_EXCL);

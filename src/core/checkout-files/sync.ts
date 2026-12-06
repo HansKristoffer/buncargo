@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	lstatSync,
@@ -8,9 +7,24 @@ import {
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { parseEnv } from "node:util";
-import { getErrorMessage, typedSwitch, typedSwitchGroup } from "hanzio";
+import {
+	getErrorMessage,
+	isRecord,
+	typedSwitch,
+	typedSwitchGroup,
+} from "hanzio";
+import { git } from "../git";
+import {
+	readJsonDocumentSync,
+	writeFileAtomicSync,
+	writeJsonDocumentSync,
+} from "../registry-file";
 import { isCI } from "../runtime-flags";
-import { getProjectStateDir, projectStateFilePath } from "../state-paths";
+import {
+	getProjectStateDir,
+	projectStateFilePath,
+	projectStateRelPath,
+} from "../state-paths";
 import { formatStep, formatWarn } from "../style";
 import { DotenvMergeError, type MergeSide, mergeDotenv } from "./dotenv-merge";
 import { resolveRepoKey } from "./repo-key";
@@ -29,7 +43,6 @@ import {
 	sha256,
 	storeDir,
 	withStoreLock,
-	writeFileAtomic,
 	writeStoreEntries,
 } from "./store";
 
@@ -128,31 +141,29 @@ const STATE_FILE = "files.json";
 
 type CheckoutState = Record<string, { base: string }>;
 
+/** Never synced, or damaged: every file starts without a base. */
 function readCheckoutState(root: string): CheckoutState {
-	let value: { version?: unknown; files?: Record<string, { base?: unknown }> };
-	try {
-		const text = readFileSync(projectStateFilePath(root, STATE_FILE), "utf8");
-		value = JSON.parse(text);
-	} catch {
-		// Never synced, or damaged: every file starts without a base.
-		return {};
-	}
-	if (value?.version !== 1 || typeof value.files !== "object") return {};
+	const files = readJsonDocumentSync(
+		projectStateFilePath(root, STATE_FILE),
+		(value) =>
+			isRecord(value) && value.version === 1 && isRecord(value.files)
+				? value.files
+				: undefined,
+	);
 
-	const files: CheckoutState = {};
-	for (const [path, entry] of Object.entries(value.files ?? {})) {
-		const base = entry?.base;
-		if (typeof base === "string") files[path] = { base };
+	const state: CheckoutState = {};
+	for (const [path, entry] of Object.entries(files ?? {})) {
+		const base = isRecord(entry) ? entry.base : undefined;
+		if (typeof base === "string") state[path] = { base };
 	}
-	return files;
+	return state;
 }
 
 function writeCheckoutState(root: string, files: CheckoutState): void {
-	writeFileAtomic(
-		projectStateFilePath(root, STATE_FILE),
-		`${JSON.stringify({ version: 1, files }, null, 2)}\n`,
-		{ dirMode: 0o755 },
-	);
+	writeJsonDocumentSync(projectStateFilePath(root, STATE_FILE), {
+		version: 1,
+		files,
+	});
 }
 
 /**
@@ -178,14 +189,14 @@ function readBaseCopy(
 }
 
 /**
- * The bytes to write as `view`'s base copy when it is missing or stale (synced
- * before base copies existed, or a crash between the copy and the state) and
- * either side still holds the base, so a later `files merge` is three-way.
+ * The bytes to write as `view`'s base copy when it is missing or stale (a sync
+ * that wrote none, or a crash between the copy and the state) and either side
+ * still holds the base, so a later `files merge` is three-way.
  */
 function baseCopyRepair(root: string, view: View): Buffer | undefined {
 	if (!view.base || readBaseCopy(root, view.spec.path, view.base))
 		return undefined;
-	if (view.base === view.localHash) return view.local.data;
+	if (view.base === view.local.hash) return view.local.data;
 	if (view.store?.kind === "ok" && view.base === view.store.hash)
 		return view.store.data;
 	return undefined;
@@ -199,15 +210,20 @@ function recordBase(
 	data: Uint8Array,
 	hash: string,
 ): void {
-	writeFileAtomic(baseCopyPath(root, path), data);
+	writeFileAtomicSync(baseCopyPath(root, path), data, BASE_COPY_MODES);
 	state[path] = { base: hash };
 }
 
-interface Local {
-	data?: Buffer;
-	/** Exists but cannot be used: a symlink, outside the checkout, too large. */
-	refusal?: string;
-}
+/** Like the store's files: a base copy holds the same secrets. */
+const BASE_COPY_MODES = { mode: 0o600, dirMode: 0o700 };
+
+/**
+ * The checkout's copy: its bytes and their hash, or why it cannot be used
+ * (a symlink, outside the checkout, too large), or neither when it is missing.
+ */
+type Local =
+	| { data: Buffer; hash: string; refusal?: undefined }
+	| { data?: undefined; hash?: undefined; refusal?: string };
 
 function checkoutPath(root: string, path: string): string {
 	return join(root, ...path.split("/"));
@@ -236,7 +252,8 @@ function readLocal(
 	if (stat.isSymbolicLink()) return { refusal: "is a symlink" };
 	if (!stat.isFile()) return { refusal: "is not a regular file" };
 	if (stat.size > MAX_FILE_BYTES) return { refusal: "is larger than 1 MiB" };
-	return { data: readFileSync(full) };
+	const data = readFileSync(full);
+	return { data, hash: sha256(data) };
 }
 
 /** Keep a copy about to be replaced; returns where, relative to the checkout. */
@@ -247,7 +264,7 @@ function backUp(
 	now = new Date(),
 ): string {
 	const stamp = now.toISOString().replace(/[:.]/g, "-");
-	const backup = `.buncargo/files-backup/${stamp}/${path}`;
+	const backup = projectStateRelPath("files-backup", stamp, path);
 	writeLocal(root, backup, data);
 	return backup;
 }
@@ -260,7 +277,7 @@ function writeLocal(root: string, path: string, data: Uint8Array): void {
 	} catch {
 		// new file: owner-only, it holds secrets
 	}
-	writeFileAtomic(full, data, { mode, dirMode: 0o755 });
+	writeFileAtomicSync(full, data, { mode, dirMode: 0o755 });
 }
 
 /**
@@ -273,12 +290,11 @@ export function gitignoreRefusals(
 ): Map<string, string> {
 	const refusals = new Map<string, string>();
 	if (paths.length === 0) return refusals;
-	const ignored = spawnSync("git", ["check-ignore", "--stdin", "-z"], {
-		cwd: root,
-		encoding: "utf-8",
+	// Exit 1: none of them is ignored.
+	const ignored = git(root, ["check-ignore", "--stdin", "-z"], {
 		input: `${paths.join("\0")}\0`,
 	});
-	if (ignored.status !== 0 && ignored.status !== 1) {
+	if (ignored.exitCode !== 0 && ignored.exitCode !== 1) {
 		for (const path of paths)
 			refusals.set(path, "could not be checked against .gitignore");
 		return refusals;
@@ -287,10 +303,7 @@ export function gitignoreRefusals(
 	const rest = paths.filter((path) => !ignoredPaths.has(path));
 	if (rest.length === 0) return refusals;
 	const tracked = new Set(
-		spawnSync("git", ["ls-files", "-z", "--", ...rest], {
-			cwd: root,
-			encoding: "utf-8",
-		}).stdout.split("\0"),
+		git(root, ["ls-files", "-z", "--", ...rest]).stdout.split("\0"),
 	);
 	for (const path of rest)
 		refusals.set(
@@ -310,7 +323,6 @@ type StoreCopy = { hash: string; machine: boolean } & StoreData;
 interface View {
 	spec: CheckoutFileSpec;
 	local: Local;
-	localHash?: string;
 	base?: string;
 	store?: StoreCopy;
 	templateHash?: string;
@@ -349,28 +361,25 @@ function readOpened(
 	const realRoot = realpathSync(root);
 	const views = specs.map((spec): View => {
 		const local = readLocal(root, spec.path, realRoot);
-		const localData = local.data;
-		const localHash = localData ? sha256(localData) : undefined;
 		const entry = manifest?.files[spec.path];
-		// When the checkout file already matches the manifest's sha256, it is
-		// in sync: skip reading the store blob and template file from disk.
-		const inSync =
-			localData !== undefined &&
-			localHash !== undefined &&
-			entry !== undefined &&
-			entry.sha256 === localHash;
+		// Already in sync: skip reading the store blob and the template.
+		const inSyncData =
+			local.data !== undefined && entry?.sha256 === local.hash
+				? local.data
+				: undefined;
 		const store: StoreCopy | undefined = entry && {
 			hash: entry.sha256,
 			machine: entry.machine,
-			...(inSync
-				? { kind: "ok" as const, data: localData }
+			...(inSyncData
+				? { kind: "ok" as const, data: inSyncData }
 				: readStoreData(dir, spec.path, entry)),
 		};
-		const template = inSync ? undefined : readTemplate(root, spec, realRoot);
+		const template = inSyncData
+			? undefined
+			: readTemplate(root, spec, realRoot);
 		return {
 			spec,
 			local,
-			localHash,
 			base: state[spec.path]?.base,
 			store,
 			templateHash: template ? sha256(template) : undefined,
@@ -381,7 +390,7 @@ function readOpened(
 
 function stateOf(view: View): FileState {
 	return fileState(
-		view.localHash,
+		view.local.hash,
 		view.base,
 		view.store?.hash,
 		view.templateHash,
@@ -523,7 +532,7 @@ export async function syncCheckoutFiles(
 
 	const plan = (view: View): Planned => {
 		const action = syncAction(
-			view.localHash,
+			view.local.hash,
 			view.base,
 			view.store?.hash,
 			view.templateHash,
@@ -540,8 +549,6 @@ export async function syncCheckoutFiles(
 	const needsBaseCopy = (view: View) =>
 		baseCopyRepair(root, view) !== undefined;
 
-	// The common, in-step load takes no lock; it reads again under the lock
-	// only because another process may have written since the unlocked read.
 	let refusals = new Map<string, string>();
 	if (opened.views.some(needsWrite) || opened.views.some(needsBaseCopy))
 		await withStoreLock(opened.dir, () => {
@@ -552,7 +559,12 @@ export async function syncCheckoutFiles(
 			}
 			for (const view of opened.views) {
 				const data = baseCopyRepair(root, view);
-				if (data) writeFileAtomic(baseCopyPath(root, view.spec.path), data);
+				if (data)
+					writeFileAtomicSync(
+						baseCopyPath(root, view.spec.path),
+						data,
+						BASE_COPY_MODES,
+					);
 			}
 		});
 
@@ -627,8 +639,8 @@ function apply(
 		}
 		typedSwitch(action, {
 			"record-base": () => {
-				if (view.local.data && view.localHash)
-					recordBase(root, state, path, view.local.data, view.localHash);
+				if (view.local.data)
+					recordBase(root, state, path, view.local.data, view.local.hash);
 			},
 			...typedSwitchGroup(action, ["copy", "force"], (copying) => {
 				if (view.store?.kind !== "ok") return;
@@ -650,9 +662,9 @@ function apply(
 				recordBase(root, state, path, view.store.data, view.store.hash);
 			}),
 			adopt: () => {
-				if (!view.local.data || !view.localHash) return;
+				if (!view.local.data) return;
 				storeWrites.push({ path, data: view.local.data, machine });
-				recordBase(root, state, path, view.local.data, view.localHash);
+				recordBase(root, state, path, view.local.data, view.local.hash);
 				log(formatStep(`Saved ${path} to the file store`));
 			},
 			template: () => {
@@ -700,7 +712,7 @@ export async function saveCheckoutFiles(
 		for (const view of opened.views) {
 			const { path, machine } = view.spec;
 			const refusal = view.local.refusal ?? refusals.get(path);
-			if (refusal || !view.local.data || !view.localHash) {
+			if (refusal || !view.local.data) {
 				failed.push(path);
 				if (refusal) warnRefusal(log, path, refusal);
 				else
@@ -708,8 +720,8 @@ export async function saveCheckoutFiles(
 				continue;
 			}
 			writes.push({ path, data: view.local.data, machine });
-			recordBase(root, state, path, view.local.data, view.localHash);
-			if (view.store?.hash !== view.localHash)
+			recordBase(root, state, path, view.local.data, view.local.hash);
+			if (view.store?.hash !== view.local.hash)
 				log(formatStep(`Saved ${path} to the file store`));
 		}
 		if (writes.length > 0)
@@ -764,9 +776,10 @@ export async function mergeCheckoutFile(
 		const opened = readOpened(root, selected, first.repoKey, first.dir);
 		const view = opened.views[0];
 		const local = view?.local.data;
+		const localHash = view?.local.hash;
 		const store = view?.store;
 
-		if (!view || !local || !view.localHash) {
+		if (!view || !local || !localHash) {
 			const refusal = view?.local.refusal;
 			throw new Error(
 				refusal
@@ -789,9 +802,9 @@ export async function mergeCheckoutFile(
 		// apply only while the copies are still the ones they were asked about.
 		const baseData = readBaseCopy(root, path, view.base);
 		const base = baseData !== undefined;
-		const read = `${view.localHash}:${store.hash}:${base ? view.base : ""}`;
+		const read = `${localHash}:${store.hash}:${base ? view.base : ""}`;
 		const inputs = sha256(Buffer.from(read));
-		if (view.localHash === store.hash)
+		if (localHash === store.hash)
 			return { conflicts: [], merged: false, base, inputs };
 
 		const answered =
@@ -825,7 +838,7 @@ export async function mergeCheckoutFile(
 		const hash = sha256(data);
 
 		let backup: string | undefined;
-		if (hash !== view.localHash) {
+		if (hash !== localHash) {
 			backup = backUp(root, path, local);
 			writeLocal(root, path, data);
 		}

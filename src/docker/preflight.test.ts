@@ -1,17 +1,15 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	chmodSync,
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { describe, expect, it } from "bun:test";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectServiceStates } from "../container-runtime/containers";
 import { ContainerRuntimeUnavailableError } from "../container-runtime/types";
+import { until, useTempDirs } from "../core/test-env.testing";
+import { dockerRuntimeAdapter } from "./adapter";
 import { type DockerRunResult, runDocker, runDockerAsync } from "./binary";
+import { type FakeDockerReply, useFakeDocker } from "./fake-docker.testing";
 import {
+	assertDockerRunning,
 	DESKTOP_COLD_START_MS,
 	DockerUnavailableError,
 	dockerDaemonState,
@@ -25,71 +23,20 @@ import {
 	unresponsiveDockerError,
 } from "./preflight";
 
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+const docker = useFakeDocker();
+const tempDir = useTempDirs();
 
-function fixture(
-	options: {
-		versionExit?: number;
-		versionDelay?: number;
-		/** Fail this many `version` probes first, then answer. */
-		downFor?: number;
-		/** Refuse every `version` probe with this on stderr. */
-		versionStderr?: string;
-	} = {},
-) {
-	const root = mkdtempSync(join(tmpdir(), "buncargo docker preflight "));
-	roots.push(root);
-	const log = join(root, "calls.jsonl");
-	const pidFile = join(root, "probe.pid");
-	const script = join(root, "fake.ts");
-	const binary = join(root, "docker binary");
-	writeFileSync(
-		script,
-		`
-import { appendFileSync, writeFileSync } from "node:fs";
-const args = process.argv.slice(2);
-appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
-if (args[0] === "version") {
-  writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-  const { readFileSync } = await import("node:fs");
-  const probes = readFileSync(${JSON.stringify(log)}, "utf8").split("\\n").filter((line) => line.startsWith('["version"')).length;
-  if (probes <= ${options.downFor ?? 0}) process.exit(1);
-  if (${JSON.stringify(options.versionStderr ?? "")}) { console.error(${JSON.stringify(options.versionStderr ?? "")}); process.exit(1); }
-  await Bun.sleep(${options.versionDelay ?? 0});
-  console.log("27.5.1");
-  process.exit(${options.versionExit ?? 0});
-} else if (args[0] === "context") {
-  console.log("default");
-} else {
-  process.exit(9);
-}
-`,
-	);
-	const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-	writeFileSync(
-		binary,
-		`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`,
-	);
-	chmodSync(binary, 0o700);
-	return {
-		binary,
-		pidFile,
-		calls: () =>
-			readFileSync(log, "utf8")
-				.trim()
-				.split("\n")
-				.map((line) => JSON.parse(line) as string[]),
-	};
+/** A `docker` on the default context whose `version` probe answers `version`. */
+function fixture(version: FakeDockerReply = {}) {
+	return docker({
+		version: { stdout: "27.5.1\n", ...version },
+		context: { stdout: "default\n" },
+	});
 }
 
 describe("Docker daemon preflight", () => {
 	it("waits for a daemon that is still coming up in CI instead of failing on one probe", async () => {
-		const { binary, calls } = fixture({ downFor: 2 });
+		const { binary, calls } = fixture({ failFirst: 2 });
 		await ensureDockerRunning({
 			binary,
 			ci: true,
@@ -106,7 +53,7 @@ describe("Docker daemon preflight", () => {
 	it.skipIf(process.platform !== "linux")(
 		"still waits for docker-engine in CI even when dev.config.ts sets autoStart: true",
 		async () => {
-			const { binary, calls } = fixture({ downFor: 2 });
+			const { binary, calls } = fixture({ failFirst: 2 });
 			await ensureDockerRunning({
 				binary,
 				ci: true,
@@ -139,8 +86,10 @@ describe("Docker daemon preflight", () => {
 
 	it("names a socket permission problem instead of waiting for a daemon that is up", async () => {
 		const { binary } = fixture({
-			versionStderr:
+			stdout: "",
+			stderr:
 				"permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
+			exitCode: 1,
 		});
 		await expect(
 			ensureDockerRunning({ binary, ci: false, verbose: false }),
@@ -150,7 +99,7 @@ describe("Docker daemon preflight", () => {
 	it.skipIf(process.platform !== "linux")(
 		"says how to start the Linux engine instead of waiting for a daemon nothing will start",
 		async () => {
-			const { binary, calls } = fixture({ versionExit: 1 });
+			const { binary, calls } = fixture({ exitCode: 1 });
 			const startedAt = performance.now();
 			await expect(
 				ensureDockerRunning({ binary, ci: false, verbose: false }),
@@ -163,12 +112,8 @@ describe("Docker daemon preflight", () => {
 	it.skipIf(process.platform !== "linux")(
 		"runs docker.startCommand for the Linux engine, then waits for it",
 		async () => {
-			const { binary } = fixture({ downFor: 2 });
-			const marker = join(
-				tmpdir(),
-				`buncargo-start-${process.pid}-${Date.now()}`,
-			);
-			roots.push(marker);
+			const { binary } = fixture({ failFirst: 2 });
+			const marker = join(tempDir("buncargo-start-"), "started");
 			await ensureDockerRunning({
 				binary,
 				ci: false,
@@ -296,7 +241,7 @@ describe("Docker daemon preflight", () => {
 		expect((await runDockerAsync(missing, ["version"])).status).toBe(
 			"notFound",
 		);
-		const { binary } = fixture({ versionExit: 1 });
+		const { binary } = fixture({ exitCode: 1 });
 		expect((await runDockerAsync(binary, ["version"])).status).toBe("exit");
 	});
 
@@ -313,7 +258,7 @@ describe("Docker daemon preflight", () => {
 	});
 
 	it("rejects an unavailable server even if the CLI prints a version", async () => {
-		const { binary } = fixture({ versionExit: 1 });
+		const { binary } = fixture({ exitCode: 1 });
 		expect(dockerDaemonState(binary).state).not.toBe("up");
 		await expect(
 			ensureDockerRunning({
@@ -326,7 +271,7 @@ describe("Docker daemon preflight", () => {
 	});
 
 	it("bounds a stalled server probe and leaves no owned process", async () => {
-		const { binary, pidFile } = fixture({ versionDelay: 6000 });
+		const { binary, pidOf } = fixture({ delayMs: 6000 });
 		await expect(
 			ensureDockerRunning({
 				binary,
@@ -339,12 +284,12 @@ describe("Docker daemon preflight", () => {
 		).rejects.toBeInstanceOf(DockerUnavailableError);
 		// Read outside the assertion: a probe that never started would make
 		// the read throw and the assertion pass without testing anything.
-		const pid = Number(readFileSync(pidFile, "utf8"));
+		const pid = pidOf("version");
 		expect(() => process.kill(pid, 0)).toThrow();
 	});
 
 	it("cancels a stalled server probe after cleaning up its process", async () => {
-		const { binary, pidFile } = fixture({ versionDelay: 6000 });
+		const { binary, calls, pidOf } = fixture({ delayMs: 6000 });
 		const controller = new AbortController();
 		const outcome = ensureDockerRunning({
 			binary,
@@ -354,14 +299,10 @@ describe("Docker daemon preflight", () => {
 			signal: controller.signal,
 		}).catch((error: unknown) => error);
 		try {
-			const deadline = performance.now() + 4000;
-			while (
-				!(await Bun.file(pidFile).exists()) &&
-				performance.now() < deadline
-			) {
-				await Bun.sleep(20);
-			}
-			const pid = Number(readFileSync(pidFile, "utf8"));
+			await until(() => calls().some((args) => args[0] === "version"), {
+				what: "the probe to start",
+			});
+			const pid = pidOf("version");
 			controller.abort(new Error("cancel daemon probe"));
 			expect(await outcome).toMatchObject({ message: "cancel daemon probe" });
 			expect(() => process.kill(pid, 0)).toThrow();
@@ -415,4 +356,32 @@ describe("Docker Desktop hang detection", () => {
 		expect(isDockerDesktopHung(65_000)).toBe(false);
 		expect(isDockerDesktopHung(DESKTOP_COLD_START_MS)).toBe(true);
 	});
+});
+
+describe("a Docker project's service states", () => {
+	it("throws when Docker cannot answer, rather than listing an empty project", async () => {
+		// The test preload's `docker` answers as one with no daemon does.
+		await expect(
+			projectServiceStates(dockerRuntimeAdapter(), "demo"),
+		).rejects.toThrow(/Cannot connect to the Docker daemon/);
+	});
+});
+
+describe("assertDockerRunning", () => {
+	it("says once that Docker is not running, and what to do", () => {
+		const missing = join(import.meta.dir, "no-such-docker-binary");
+		expect(() => assertDockerRunning(missing)).toThrow(
+			/^Docker is not running.*try again\.$/,
+		);
+	});
+
+	it.skipIf(process.platform !== "linux")(
+		"names the runtime behind docker rather than 'unknown'",
+		() => {
+			const missing = join(import.meta.dir, "no-such-docker-binary");
+			expect(() => assertDockerRunning(missing)).toThrow(
+				/^Docker is not running \(docker-engine\)\. Start the Docker service/,
+			);
+		},
+	);
 });

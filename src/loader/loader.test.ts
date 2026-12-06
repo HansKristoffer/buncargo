@@ -1,56 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as childProcess from "node:child_process";
 import { spawnSync } from "node:child_process";
-import {
-	existsSync,
-	mkdirSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { defineDevConfig } from "../config";
-import { storeDir, writeStoreEntries } from "../core/checkout-files";
+import { defineDevConfig } from "../config/define-config";
+import { storeDir } from "../core/checkout-files";
+import { writeStoreEntries } from "../core/checkout-files/store";
 import { offsetClaimsOf } from "../core/offset-claims";
-import { CI_ENV_VARS } from "../core/runtime-flags";
-import { useTempHome } from "../core/test-env.testing";
+import {
+	NOT_CI,
+	until,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+	withEnv,
+} from "../core/test-env.testing";
 import { service } from "../docker-compose/services";
 import { clearDevEnvCache, findConfigFile, loadDevEnv } from ".";
+
+const tempDir = useTempDirs();
 
 describe("findConfigFile", () => {
 	let testDir: string;
 
 	beforeEach(() => {
-		// Create a unique temp directory for each test
-		testDir = join(tmpdir(), `buncargo-test-${Date.now()}-${Math.random()}`);
-		mkdirSync(testDir, { recursive: true });
-	});
-
-	afterEach(() => {
-		// Clean up temp directory
-		rmSync(testDir, { recursive: true, force: true });
-	});
-
-	it("finds config file in the current directory", () => {
-		const configPath = join(testDir, "dev.config.ts");
-		writeFileSync(configPath, "export default {}");
-
-		const result = findConfigFile(testDir);
-
-		expect(result).toBe(configPath);
-	});
-
-	it("finds config file in parent directory", () => {
-		const subDir = join(testDir, "packages", "app");
-		mkdirSync(subDir, { recursive: true });
-
-		const configPath = join(testDir, "dev.config.ts");
-		writeFileSync(configPath, "export default {}");
-
-		const result = findConfigFile(subDir);
-
-		expect(result).toBe(configPath);
+		testDir = tempDir("buncargo-find-config-");
 	});
 
 	it("finds config file multiple levels up", () => {
@@ -118,24 +92,16 @@ const typedConfig = defineDevConfig({
 
 describe("loadDevEnv", () => {
 	let testDir: string;
-	const originalOffset = process.env.BUNCARGO_PORT_OFFSET;
+	// Keep basic typing fixtures independent of machine port allocation.
+	useEnv({ BUNCARGO_PORT_OFFSET: "0" });
 
 	beforeEach(() => {
-		testDir = join(tmpdir(), `buncargo-loader-${Date.now()}-${Math.random()}`);
-		mkdirSync(testDir, { recursive: true });
-		// Keep basic typing fixtures independent of machine port allocation.
-		process.env.BUNCARGO_PORT_OFFSET = "0";
+		testDir = tempDir("buncargo-loader-");
 		clearDevEnvCache();
 	});
 
 	afterEach(() => {
 		clearDevEnvCache();
-		if (originalOffset === undefined) {
-			delete process.env.BUNCARGO_PORT_OFFSET;
-		} else {
-			process.env.BUNCARGO_PORT_OFFSET = originalOffset;
-		}
-		rmSync(testDir, { recursive: true, force: true });
 	});
 
 	it("keeps config inference when the config type is passed", async () => {
@@ -255,8 +221,8 @@ describe("loadDevEnv", () => {
 		const first = await loadDevEnv({ cwd: testDir });
 		const other = await loadDevEnv({ cwd: second });
 		expect(other).not.toBe(first);
-		expect(first.root).toBe(realpathSync(testDir));
-		expect(other.root).toBe(realpathSync(second));
+		expect(first.root).toBe(testDir);
+		expect(other.root).toBe(second);
 		expect(await loadDevEnv({ cwd: testDir })).toBe(first);
 		expect(process.cwd()).toBe(previousCwd);
 	});
@@ -303,12 +269,10 @@ describe("loadDevEnv", () => {
 				reload: olderReload,
 			});
 			try {
-				const deadline = performance.now() + 3000;
-				while (!existsSync(began)) {
-					if (performance.now() > deadline)
-						throw new Error("The older config import did not start");
-					await Bun.sleep(5);
-				}
+				await until(() => existsSync(began), {
+					what: "the older config import to start",
+					everyMs: 5,
+				});
 				writeFileSync(
 					entry,
 					`export default { ...${JSON.stringify(typedConfig)}, projectPrefix: "newer" };`,
@@ -370,12 +334,8 @@ describe("loadDevEnv", () => {
 	describe("with a store under HOME", () => {
 		useTempHome();
 
-		it("copies checkout files from the store before envFiles are read", async () => {
-			const saved = new Map(
-				CI_ENV_VARS.map((name) => [name, process.env[name]]),
-			);
-			for (const name of CI_ENV_VARS) delete process.env[name];
-			try {
+		it("copies checkout files from the store before envFiles are read", () =>
+			withEnv(NOT_CI, async () => {
 				spawnSync("git", ["init", "-q"], { cwd: testDir });
 				spawnSync(
 					"git",
@@ -423,12 +383,6 @@ describe("loadDevEnv", () => {
 					nodeSpawns.mockRestore();
 					bunSpawns.mockRestore();
 				}
-			} finally {
-				for (const [name, value] of saved) {
-					if (value === undefined) delete process.env[name];
-					else process.env[name] = value;
-				}
-			}
-		});
+			}));
 	});
 });

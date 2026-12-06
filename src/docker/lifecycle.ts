@@ -5,7 +5,6 @@ import { createPortOwnerSnapshotAsync, formatPortOwner } from "../core/process";
 import { formatDone, formatStep } from "../core/style";
 import { dockerRuntimeAdapter } from "./adapter";
 import { type DockerRunResult, runDockerAsync } from "./binary";
-import { getComposeArgs } from "./compose-command";
 import {
 	type DockerDaemonState,
 	dockerDaemonState,
@@ -19,7 +18,6 @@ export interface StartContainersOptions {
 	signal?: AbortSignal;
 	timeoutMs?: number;
 	verbose?: boolean;
-	wait?: boolean;
 	composeFile?: string;
 	services?: string[];
 	binary?: string;
@@ -32,6 +30,20 @@ export interface StopContainersOptions {
 	removeVolumes?: boolean;
 	composeFile?: string;
 	binary?: string;
+}
+
+/**
+ * The `docker compose` prefix as argv, the binary excluded. The project is
+ * required: without `-p`, Compose acts on whatever project the working
+ * directory resolves to, which for `down` is somebody else's stack.
+ */
+function composeArgs(projectName: string, composeFile?: string): string[] {
+	return [
+		"compose",
+		...(composeFile ? ["-f", composeFile] : []),
+		"-p",
+		projectName,
+	];
 }
 
 /**
@@ -84,7 +96,11 @@ async function translateComposeFailure(
 	);
 }
 
-/** Start Docker Compose containers. */
+/**
+ * Start Docker Compose containers. No `--wait`: callers poll readiness against
+ * the published ports, the same on both backends, and Compose's wait would be
+ * a second, weaker copy of it.
+ */
 export async function startContainers(
 	root: string,
 	projectName: string,
@@ -93,7 +109,6 @@ export async function startContainers(
 ): Promise<void> {
 	const {
 		verbose = true,
-		wait = true,
 		composeFile,
 		services = [],
 		binary,
@@ -106,10 +121,9 @@ export async function startContainers(
 	const result = await runDockerAsync(
 		binary,
 		[
-			...getComposeArgs({ projectName, composeFile }),
+			...composeArgs(projectName, composeFile),
 			"up",
 			"-d",
-			...(wait ? ["--wait"] : []),
 			...(options.noDeps ? ["--no-deps"] : []),
 			...services,
 		],
@@ -165,15 +179,14 @@ export async function stopContainers(
 	if (verbose) console.log(formatStep("🛑 Stopping containers..."));
 
 	// `composeFile` is relative to the checkout, as compose reads it from
-	// `cwd: root` below; the caller's own cwd can be anywhere (an E2E runner
-	// that changed into a package kept every volume it meant to reset).
+	// `cwd: root` below; the caller's own cwd can be anywhere.
 	const composePath = composeFile ? resolve(root, composeFile) : undefined;
 	const file = composePath && existsSync(composePath) ? composeFile : undefined;
 
 	const result = await runDockerAsync(
 		binary,
 		[
-			...getComposeArgs({ projectName, composeFile: file }),
+			...composeArgs(projectName, file),
 			"down",
 			...(removeVolumes && file ? ["-v"] : []),
 		],
@@ -186,10 +199,9 @@ export async function stopContainers(
 		},
 	);
 	if (!result.ok) {
-		// A daemon that is not there has already stopped everything. Probing it
-		// up front cost a `docker info` on every teardown, including each one
-		// the watchdog performs; compose's own failure says the same thing.
-		// A verbose run streamed that failure to the terminal instead of
+		// A daemon that is not there has already stopped everything. Compose's
+		// own failure says so, which saves a probe on every teardown (the
+		// watchdog's included). A verbose run streamed that failure instead of
 		// capturing it, so only then is the probe worth its fork.
 		const captured = result.stderr.trim() !== "" || result.status !== "exit";
 		const daemon = captured
@@ -205,7 +217,6 @@ export async function stopContainers(
 		}
 
 		if (daemon.state === "down") {
-			// A reset that silently kept the volumes would not be one.
 			const keptVolumes = `Docker is not running, so the volumes of ${projectName} were not removed. Start Docker, then run again.`;
 			if (removeVolumes) throw new Error(keptVolumes);
 

@@ -3,14 +3,13 @@ import { describeUnknownProfile } from "../../../config";
 import {
 	buncargoContainersOf,
 	type ContainerRuntimeAdapter,
-	claimedCheckouts,
 	containerRuntimeCandidates,
 	containerRuntimeForEnv,
 	getContainerRuntimeAdapter,
 	orphanedVolumes,
-	planVolumePrune,
 	portOwnersOf,
 	type RuntimeContainer,
+	readVolumeReports,
 	type SweepResult,
 	sweepOrphanedContainers,
 } from "../../../container-runtime";
@@ -24,8 +23,9 @@ import {
 	loadHostRoutes,
 	OUTDATED_DAEMON_MESSAGE,
 	type ProxyHealth,
-	RELOAD_STALL_MS,
 	readHostsDaemonHealth,
+	reloadAge,
+	unservedHostnames,
 } from "../../../core/hosts";
 import { isCaTrusted } from "../../../core/hosts/mkcert";
 import { hasDeclinedHosts } from "../../../core/hosts/onboarding";
@@ -69,6 +69,7 @@ import {
 } from "../../../core/run-registry";
 import { type HostsMode, hostsMode } from "../../../core/runtime-flags";
 import { invokingUserIdentity } from "../../../core/state-paths";
+import { plural } from "../../../core/style";
 import { describeSwept } from "../../../core/watchdog-loop";
 import { internalsOf } from "../../../environment";
 import { loadDevEnv } from "../../../loader";
@@ -107,9 +108,9 @@ async function checkSetupChecks(
 ): Promise<CheckResult[]> {
 	const anyEnv = env as AnyDevEnvironment;
 	const internals = internalsOf(anyEnv);
-	const checks = allChecks(anyEnv, internals.setupChecks, {
-		egressGuardEnabled: internals.egressGuard?.enabled,
-		tasks: internals.tasks,
+	const checks = allChecks(anyEnv, internals.config.setupChecks, {
+		egressGuardEnabled: internals.config.egressGuard?.enabled,
+		tasks: internals.config.tasks,
 		runtimeUp: () => reachable.has(env.containerRuntime),
 	});
 	const results = await runChecks(checks, buildCheckContext(anyEnv, internals));
@@ -136,8 +137,8 @@ function sameOutcome(a: CheckResult, b: CheckResult): boolean {
 /**
  * The results of a profile's checks that say something the selected
  * environment's did not: a check only that profile has, or one whose outcome
- * there differs (Kanpla's Node check passes vacuously until its `functions`
- * profile adds the Functions emulator). Each is named with the profile.
+ * there differs (a Node check passes vacuously until a `functions` profile
+ * adds the Functions emulator). Each is named with the profile.
  */
 export function profileOnlyResults(
 	profile: string,
@@ -527,7 +528,7 @@ function checkOffsetClaims(report: DoctorReport): void {
 		);
 	}
 
-	// Claimed before runs refused a shared name: they share one database.
+	// Claims that share a project name share one database.
 	for (const [projectName, holders] of sharedProjectNameClaims(claims)) {
 		report.issue(
 			`Compose project ${projectName} is used by ${holders.join(" and ")}, so they share its containers and volumes. Give one its own projectPrefix and start it once, or release the claims of one that no longer runs under it: \`buncargo ports release --root <path>\`.`,
@@ -612,26 +613,19 @@ export async function prunableVolumesNote(
 	runs: readonly RunEntry[],
 ): Promise<string | undefined> {
 	if (runtimes.length === 0) return undefined;
-	const volumes = (
-		await Promise.all(runtimes.map((runtime) => runtime.listVolumes()))
-	).flat();
-	const orphaned = orphanedVolumes(
-		planVolumePrune({
-			volumes,
-			containers: [...containers],
-			runs: [...runs],
-			checkouts: claimedCheckouts(readAllOffsetClaims()),
-		}),
-	);
+	const reports = await readVolumeReports(runtimes, {
+		claims: () => readAllOffsetClaims(),
+		containers,
+		runs,
+	});
+	const orphaned = orphanedVolumes(reports ?? []);
 	if (orphaned.length === 0) return undefined;
 
 	const size = describeVolumeSize(
 		orphaned.map((volume) => volume.name),
 		await readVolumeSizes(runtimes, orphaned),
 	);
-	const count = orphaned.length;
-	const noun = count === 1 ? "volume" : "volumes";
-	return `${count} ${noun} of deleted checkouts (${size}) can be reclaimed. Review them with \`buncargo prune --dry-run\`; removing them destroys their data.`;
+	return `${plural(orphaned.length, "volume")} of deleted checkouts (${size}) can be reclaimed. Review them with \`buncargo prune --dry-run\`; removing them destroys their data.`;
 }
 
 /**
@@ -808,10 +802,8 @@ async function checkNamedHosts(
 }
 
 /**
- * The registry and the daemon disagreeing is the failure that has no symptom
- * of its own: both halves look fine on their own, and only the browser sees
- * the 404. Naming it here is the difference between a five-minute look and a
- * three-day one.
+ * The registry and the daemon disagreeing has no symptom of its own: both
+ * halves look fine, and only the browser sees the 404.
  */
 function reportDaemonRouteGap(
 	report: DoctorReport,
@@ -824,31 +816,29 @@ function reportDaemonRouteGap(
 		return;
 	}
 
-	const served = new Set(health.hostnames);
-	const missing = registered
-		.map((route) => route.hostname)
-		.filter((hostname) => !served.has(hostname));
+	const missing = unservedHostnames(
+		health,
+		registered.map((route) => route.hostname),
+	);
 	if (missing.length > 0) {
 		report.issue(
 			`Named-hosts daemon is not serving ${missing.join(", ")}, which the registry lists. Run \`buncargo doctor --fix\`.`,
 		);
 	}
 
-	const ageMs = Date.now() - health.lastReloadAt;
-	if (ageMs > RELOAD_STALL_MS) {
+	const age = reloadAge(health);
+	if (age.stalled) {
 		report.issue(
-			`Named-hosts daemon has not refreshed its routes in ${Math.round(ageMs / 1000)}s. Run \`buncargo hosts install\` to restart it.`,
+			`Named-hosts daemon has not refreshed its routes in ${age.seconds}s. Run \`buncargo hosts install\` to restart it.`,
 		);
 	}
 }
 
 /**
- * Bring the project's runtime up rather than only reporting that it is down.
- *
- * This is the same preflight `dev` runs, so doctor starts Docker Desktop /
- * OrbStack / Colima or `container system start` the way a real run would, and a
- * failure carries that runtime's own remediation instead of a second copy of it
- * that could drift. Auto-start is off in CI, where it degrades to the message.
+ * Bring the project's runtime up rather than only reporting that it is down,
+ * with the same preflight `dev` runs, so a failure carries that runtime's own
+ * remediation instead of a copy that could drift. Auto-start is off in CI,
+ * where it degrades to the message.
  */
 async function checkSelectedRuntime(
 	report: DoctorReport,
@@ -883,11 +873,8 @@ async function checkSelectedRuntime(
 
 /**
  * Say how many runs are registered, and how many of those have ended and
- * only hold their containers for reuse.
- *
- * A report, not a cleanup: the sweep retires what is finished. It is
- * here because "the menu bar shows a project that is not running" is a
- * support question, and this is where someone looks.
+ * only hold their containers for reuse. A report, not a cleanup: the sweep
+ * retires what is finished.
  */
 async function checkRunRegistry(
 	report: DoctorReport,
@@ -900,9 +887,7 @@ async function checkRunRegistry(
 		const live = runs.filter(registry.alive);
 		const active = live.length;
 		const held = runs.length - active;
-		report.note(
-			`${active} active run${active === 1 ? "" : "s"}, ${held} held for reuse`,
-		);
+		report.note(`${plural(active, "active run")}, ${held} held for reuse`);
 
 		// A service down under a live run: its apps fail on their next query.
 		// Another checkout's is said, but is not this checkout's failure.
@@ -932,10 +917,8 @@ async function checkRunRegistry(
 }
 
 /**
- * Report the menu bar app, and never install it.
- *
- * It is optional, and a `--fix` pass must not start a download nobody asked
- * for.
+ * Report the menu bar app, and never install it: it is optional, and a
+ * `--fix` pass must not start a download nobody asked for.
  */
 function checkMenuBarApp(report: DoctorReport): void {
 	if (!isBarSupported()) return;
@@ -966,7 +949,7 @@ function checkLinks(
 	env: DevEnv,
 	registry: Registry,
 ): void {
-	const linksConfig = internalsOf(env).linksConfig;
+	const linksConfig = internalsOf(env).config.links;
 	if (!linksConfig || Object.keys(linksConfig).length === 0) return;
 
 	let inspections: ReturnType<typeof resolveLinksFromRuns>["inspections"];
@@ -1076,8 +1059,8 @@ async function doctor(
 	if (containers) await checkSelectedRuntime(report, selected, reachable, fix);
 
 	// Repairs run before the checks, so the report describes the machine as
-	// the fix left it: a check ahead of its own repair reported the same
-	// problem as both fixed and broken.
+	// the fix left it; a check ahead of its repair would report one problem as
+	// both fixed and broken.
 	const hostsFix =
 		fix && hostsMode() === "loopback" ? await doctorFixHosts() : undefined;
 	for (const line of hostsFix?.fixed ?? []) report.note(line);

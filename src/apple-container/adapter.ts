@@ -1,14 +1,12 @@
+import { isContainerServing } from "../container-runtime/container-state";
+import { serviceContainerOf } from "../container-runtime/containers";
 import { containerRuntimeDisplayName } from "../container-runtime/names";
 import type {
 	ContainerRuntimeAdapter,
 	EnsureRuntimeOptions,
 } from "../container-runtime/types";
 import type { AppleContainerCli } from "./cli";
-import {
-	APPLE_CONTAINER_COMMAND,
-	createAppleContainerCli,
-	runAppleAsync,
-} from "./cli";
+import { APPLE_CONTAINER_COMMAND, createAppleContainerCli } from "./cli";
 import { appleDown, appleStopByIds, appleUp } from "./lifecycle";
 import {
 	appleContainerAvailability,
@@ -16,11 +14,7 @@ import {
 	isAppleContainerSupported,
 } from "./preflight";
 import { containerNameFor } from "./run-plan";
-import {
-	appleContainerLogs,
-	appleContainers,
-	isAppleServiceRunning,
-} from "./status";
+import { appleContainerLogs, appleContainers } from "./status";
 import { listAppleVolumes, removeAppleVolumes } from "./volumes";
 
 export interface AppleContainerAdapterOptions {
@@ -95,8 +89,7 @@ export function appleContainerRuntimeAdapter(
 				request.projectName,
 				request.serviceName,
 			);
-			const result = await runAppleAsync(
-				cli,
+			const result = await cli.runAsync(
 				["exec", container, ...request.command],
 				{ signal: request.signal, timeoutMs: request.timeoutMs ?? 2000 },
 			);
@@ -105,22 +98,21 @@ export function appleContainerRuntimeAdapter(
 		},
 
 		async execArgv(request) {
-			// Apple names the container itself, so the lookup only confirms it
-			// runs; otherwise the caller would print Apple's own "not found".
-			const isRunning = await isAppleServiceRunning(
-				cli,
+			// Only a running container: otherwise the caller would print
+			// Apple's own "not found". A listing that fails finds none.
+			const container = serviceContainerOf(
+				await appleContainers(cli, request.signal).catch(() => []),
 				request.projectName,
 				request.serviceName,
-				request.signal,
 			);
-			if (!isRunning) return undefined;
+			if (!container || !isContainerServing(container.state)) return undefined;
 
 			return [
 				options.binary ?? APPLE_CONTAINER_COMMAND,
 				"exec",
 				"-i",
 				...(request.tty ? ["-t"] : []),
-				containerNameFor(request.projectName, request.serviceName),
+				container.id,
 				...request.command,
 			];
 		},

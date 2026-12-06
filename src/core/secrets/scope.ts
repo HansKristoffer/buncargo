@@ -72,21 +72,23 @@ export function scopeKey(scope: InfisicalScope): string {
 	return `${folderKey(scope)}|${filter(scope.only)}|${filter(scope.exclude)}`;
 }
 
+/** A scope's connection fields: what later layers inherit from the first. */
+function connectionFields(scope: SecretsScopeConfig): SecretsScopeConfig {
+	return {
+		...(scope.projectId ? { projectId: scope.projectId } : {}),
+		...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+		...(scope.environment ? { environment: scope.environment } : {}),
+		...(scope.siteUrl ? { siteUrl: scope.siteUrl } : {}),
+	};
+}
+
 /** Connection-only defaults extracted from a layered config's first entry. */
 function connectionDefaultsOf(
 	input: SecretsScopeInput | false | undefined,
 ): SecretsScopeConfig | undefined {
 	const primary = primaryScope(input);
 	if (!primary) return undefined;
-	if (!isScopeList(input)) return primary;
-	return {
-		...(primary.projectId ? { projectId: primary.projectId } : {}),
-		...(primary.organizationId
-			? { organizationId: primary.organizationId }
-			: {}),
-		...(primary.environment ? { environment: primary.environment } : {}),
-		...(primary.siteUrl ? { siteUrl: primary.siteUrl } : {}),
-	};
+	return isScopeList(input) ? connectionFields(primary) : primary;
 }
 
 /**
@@ -136,31 +138,129 @@ function resolveSingleScope(
 	};
 }
 
+/** One layer a scope input reads: the entry it came from, and its scope when a project id is in reach. */
+interface ScopeLayer {
+	entry: SecretsScopeConfig;
+	scope: InfisicalScope | undefined;
+}
+
+/** A layered list, each later entry falling back to the first's connection fields. */
+function listLayers(
+	entries: readonly SecretsScopeConfig[],
+	defaults: SecretsScopeConfig | undefined,
+	env: NodeJS.ProcessEnv,
+): ScopeLayer[] {
+	const [first] = entries;
+	return entries.map((entry, index) => ({
+		entry,
+		scope: resolveSingleScope(
+			entry,
+			defaults,
+			index > 0 ? first : undefined,
+			env,
+			false,
+		),
+	}));
+}
+
+/** The trailing layers of layered defaults (config or profile overlays). */
+function overlayLayers(
+	defaults: readonly SecretsScopeConfig[],
+	baseDefaults: SecretsScopeConfig | undefined,
+	env: NodeJS.ProcessEnv,
+): ScopeLayer[] {
+	const [firstDefault, ...overlays] = defaults;
+	return overlays.map((entry) => ({
+		entry,
+		scope: resolveSingleScope(entry, baseDefaults, firstDefault, env, false),
+	}));
+}
+
 /**
- * Resolve a single scope against the config-level defaults.
- *
- * Returns undefined when no project id is in reach, which is how something
- * that declared nothing keeps today's behaviour. Without an environment in the
- * config, `SECRETS_ENV` in `env` names it, else `dev`.
+ * The ordered layers a single or layered scope input reads against the
+ * config-level defaults, unresolved ones included: what both
+ * {@link resolveScopes} and {@link applySecretDefaults} decide from.
  */
-export function resolveScope(
-	scope: SecretsScopeConfig | false | undefined,
+function resolveLayers(
+	scope: SecretsScopeInput | false | undefined,
 	defaults: SecretsScopeInput | false | undefined,
-	env: NodeJS.ProcessEnv = process.env,
-): InfisicalScope | undefined {
-	if (scope === false || defaults === false) return undefined;
-	return resolveSingleScope(
+	env: NodeJS.ProcessEnv,
+): ScopeLayer[] {
+	if (scope === false || defaults === false) return [];
+	const baseDefaults = connectionDefaultsOf(defaults);
+
+	if (scope === undefined) {
+		if (!defaults) return [];
+		if (isScopeList(defaults)) return listLayers(defaults, undefined, env);
+		const resolved = resolveSingleScope(
+			undefined,
+			defaults,
+			undefined,
+			env,
+			true,
+		);
+		return [{ entry: defaults, scope: resolved }];
+	}
+
+	if (isScopeList(scope)) {
+		const primary = listLayers(scope, baseDefaults, env);
+		const overlaid =
+			isScopeList(defaults) && defaults.length > 1 && scope !== defaults;
+		if (!overlaid) return primary;
+		const seen = new Set(
+			primary.flatMap((layer) => (layer.scope ? [scopeKey(layer.scope)] : [])),
+		);
+		const trailing = overlayLayers(defaults, baseDefaults, env).filter(
+			(layer) => layer.scope && !seen.has(scopeKey(layer.scope)),
+		);
+		return [...primary, ...trailing];
+	}
+
+	// An app opting into layered config-level defaults with `{}` or `{ required }`
+	// inherits every layer from `defaults`. One declaring its own fields (e.g.
+	// `{ path: "/frontend" }`) resolves against the first default layer and
+	// keeps any trailing config/profile overlay layers on top.
+	if (isScopeList(defaults)) {
+		if (!hasScopeFields(scope)) return resolveLayers(undefined, defaults, env);
+		const [firstDefault] = defaults;
+		const primary = resolveSingleScope(
+			scope,
+			firstDefault,
+			undefined,
+			env,
+			true,
+		);
+		return [
+			{ entry: scope, scope: primary },
+			...overlayLayers(defaults, baseDefaults, env),
+		];
+	}
+
+	const resolved = resolveSingleScope(
 		scope,
-		connectionDefaultsOf(defaults),
+		baseDefaults,
 		undefined,
 		env,
-		!isScopeList(defaults),
+		true,
+	);
+	return [{ entry: scope, scope: resolved }];
+}
+
+function resolvedLayers(
+	layers: readonly ScopeLayer[],
+): { entry: SecretsScopeConfig; scope: InfisicalScope }[] {
+	return layers.flatMap(({ entry, scope }) =>
+		scope ? [{ entry, scope }] : [],
 	);
 }
 
 /**
  * Resolve a single or layered scope input against config-level defaults into an
  * ordered list of concrete scopes (later scopes override earlier ones).
+ *
+ * A scope with no project id in reach is left out, so something that declared
+ * nothing gets no secrets. Without an environment in the config, `SECRETS_ENV`
+ * in `env` names it, else `dev`.
  *
  * When a layered array omits `projectId`, `organizationId`, `environment` or
  * `siteUrl` on later entries, those connection fields fall back to the first
@@ -172,101 +272,9 @@ export function resolveScopes(
 	defaults: SecretsScopeInput | false | undefined,
 	env: NodeJS.ProcessEnv = process.env,
 ): InfisicalScope[] {
-	if (scope === false || defaults === false) return [];
-
-	const baseDefaults = connectionDefaultsOf(defaults);
-	if (scope === undefined) {
-		if (!defaults) return [];
-		if (isScopeList(defaults)) {
-			const [first] = defaults;
-			return defaults.flatMap((entry, index) => {
-				const resolved = resolveSingleScope(
-					entry,
-					undefined,
-					index > 0 ? first : undefined,
-					env,
-					false,
-				);
-				return resolved ? [resolved] : [];
-			});
-		}
-		const resolved = resolveSingleScope(
-			undefined,
-			defaults,
-			undefined,
-			env,
-			true,
-		);
-		return resolved ? [resolved] : [];
-	}
-
-	if (isScopeList(scope)) {
-		const [first] = scope;
-		const primary = scope.flatMap((entry, index) => {
-			const resolved = resolveSingleScope(
-				entry,
-				baseDefaults,
-				index > 0 ? first : undefined,
-				env,
-				false,
-			);
-			return resolved ? [resolved] : [];
-		});
-		if (isScopeList(defaults) && defaults.length > 1 && scope !== defaults) {
-			const [firstDefault, ...overlays] = defaults;
-			const seen = new Set(primary.map(scopeKey));
-			const trailing = overlays.flatMap((entry) => {
-				const resolved = resolveSingleScope(
-					entry,
-					baseDefaults,
-					firstDefault,
-					env,
-					false,
-				);
-				return resolved && !seen.has(scopeKey(resolved)) ? [resolved] : [];
-			});
-			return [...primary, ...trailing];
-		}
-		return primary;
-	}
-
-	// An app opting into layered config-level defaults with `{}` or `{ required }`
-	// inherits every layer from `defaults`. One declaring its own fields (e.g.
-	// `{ path: "/frontend" }`) resolves against the first default layer and
-	// keeps any trailing config/profile overlay layers on top.
-	if (isScopeList(defaults)) {
-		if (!hasScopeFields(scope)) {
-			return resolveScopes(undefined, defaults, env);
-		}
-		const [firstDefault, ...overlays] = defaults;
-		const primary = resolveSingleScope(
-			scope,
-			firstDefault,
-			undefined,
-			env,
-			true,
-		);
-		const trailing = overlays.flatMap((entry) => {
-			const resolved = resolveSingleScope(
-				entry,
-				baseDefaults,
-				firstDefault,
-				env,
-				false,
-			);
-			return resolved ? [resolved] : [];
-		});
-		return primary ? [primary, ...trailing] : trailing;
-	}
-
-	const resolved = resolveSingleScope(
-		scope,
-		baseDefaults,
-		undefined,
-		env,
-		true,
+	return resolvedLayers(resolveLayers(scope, defaults, env)).map(
+		(layer) => layer.scope,
 	);
-	return resolved ? [resolved] : [];
 }
 
 /**
@@ -286,20 +294,7 @@ export function mergeSecretsConfig(
 	if (isScopeList(override)) {
 		const [first, ...rest] = override;
 		if (!first || !basePrimary) return override;
-		return [
-			{
-				...(basePrimary.projectId ? { projectId: basePrimary.projectId } : {}),
-				...(basePrimary.organizationId
-					? { organizationId: basePrimary.organizationId }
-					: {}),
-				...(basePrimary.environment
-					? { environment: basePrimary.environment }
-					: {}),
-				...(basePrimary.siteUrl ? { siteUrl: basePrimary.siteUrl } : {}),
-				...first,
-			},
-			...rest,
-		];
+		return [{ ...connectionFields(basePrimary), ...first }, ...rest];
 	}
 
 	if (isScopeList(base)) {
@@ -325,8 +320,7 @@ export function requiredSecretKeys(
  *
  * The spawners read the scope off `app.secrets` and nothing else, so the
  * defaults have to be resolved before the apps leave the config. Passing them
- * alongside instead would be one more argument for the next spawner to forget,
- * which is exactly how the CLI's own spawn path missed this in 9.2.0.
+ * alongside instead would be one more argument every spawner must remember.
  */
 export function applySecretDefaults<
 	TApps extends Record<string, { secrets?: SecretsScopeInput | false }>,
@@ -347,69 +341,35 @@ export function applySecretDefaults<
 		const own = app.secrets;
 		if (!own) return app;
 
+		// A layer that resolves nothing stays as written; `required` is not part
+		// of a scope's identity, so resolveSingleScope drops it and it is put back.
 		if (isScopeList(own)) {
-			const [first] = own;
-			const resolvedList: SecretsScopeConfig[] = own.map((entry, index) => {
-				const resolved = resolveSingleScope(
-					entry,
-					baseDefaults,
-					index > 0 ? first : undefined,
-					env,
-					false,
-				);
-				return {
-					...(resolved ?? entry),
+			const secrets = resolveLayers(own, defaults, env).map(
+				({ entry, scope }): SecretsScopeConfig => ({
+					...(scope ?? entry),
 					...(entry.required ? { required: entry.required } : {}),
-				};
-			});
-			if (isScopeList(defaults) && defaults.length > 1 && own !== defaults) {
-				const [firstDefault, ...overlays] = defaults;
-				const seen = new Set(
-					resolvedList.flatMap((entry) => {
-						const resolved = resolveSingleScope(
-							entry,
-							undefined,
-							undefined,
-							env,
-							false,
-						);
-						return resolved ? [scopeKey(resolved)] : [];
-					}),
-				);
-				for (const overlay of overlays) {
-					const resolved = resolveSingleScope(
-						overlay,
-						baseDefaults,
-						firstDefault,
-						env,
-						false,
-					);
-					if (resolved && !seen.has(scopeKey(resolved))) {
-						resolvedList.push({
-							...resolved,
-							...(overlay.required ? { required: overlay.required } : {}),
-						});
-					}
-				}
-			}
-			return { ...app, secrets: resolvedList };
+				}),
+			);
+			return { ...app, secrets };
 		}
 
-		// Single-object app scope against layered config/profile defaults:
-		// `{}` / `{ required }` inherits every layer as written; an app setting
-		// its own fields (e.g. `{ path: "/frontend" }`) resolves against layer 0
-		// and keeps trailing overlay layers (e.g. prod feature flags) on top.
+		// Single-object app scope against layered defaults (layering as in
+		// resolveLayers): the first layer carries the app's own `required` with
+		// layer 0's.
 		if (isScopeList(defaults)) {
-			const resolvedList = resolveScopes(own, defaults, env);
-			if (resolvedList.length > 0) {
-				const withRequired: SecretsScopeConfig[] = resolvedList.map(
-					(entry, index) => {
-						const defaultReq = defaults[index]?.required;
+			const layers = resolvedLayers(resolveLayers(own, defaults, env));
+			if (layers.length > 0) {
+				const primaryRequired = [
+					...new Set([
+						...(defaults[0]?.required ?? []),
+						...(own.required ?? []),
+					]),
+				];
+				const withRequired = layers.map(
+					({ entry, scope }, index): SecretsScopeConfig => {
 						const required =
-							index === 0
-								? [...new Set([...(defaultReq ?? []), ...(own.required ?? [])])]
-								: (defaultReq ?? []);
-						return required.length > 0 ? { ...entry, required } : entry;
+							index === 0 ? primaryRequired : (entry.required ?? []);
+						return required.length > 0 ? { ...scope, required } : scope;
 					},
 				);
 				return {
@@ -470,40 +430,34 @@ export function collectScopes(
 	return [...scopes.values()];
 }
 
+function isSecretGlob(pattern: string): boolean {
+	return pattern.includes("*") || pattern.includes("?");
+}
+
+function secretGlobRegExp(pattern: string): RegExp {
+	const escaped = pattern
+		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+		.replace(/\*/g, ".*")
+		.replace(/\?/g, ".");
+	return new RegExp(`^${escaped}$`);
+}
+
 /**
  * Match a secret key against an exact name or glob pattern (`*` matches any
  * characters, `?` matches one character).
  */
 export function matchesSecretPattern(key: string, pattern: string): boolean {
-	if (!pattern.includes("*") && !pattern.includes("?")) {
-		return key === pattern;
-	}
-	const escaped = pattern
-		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
-		.replace(/\*/g, ".*")
-		.replace(/\?/g, ".");
-	return new RegExp(`^${escaped}$`).test(key);
+	return isSecretGlob(pattern)
+		? secretGlobRegExp(pattern).test(key)
+		: key === pattern;
 }
 
 function compileSecretMatcher(
 	patterns: readonly string[],
 ): (key: string) => boolean {
-	const exact = new Set<string>();
-	const globs: RegExp[] = [];
-	for (const pattern of patterns) {
-		if (!pattern.includes("*") && !pattern.includes("?")) {
-			exact.add(pattern);
-		} else {
-			const escaped = pattern
-				.replace(/[.+^${}()|[\]\\]/g, "\\$&")
-				.replace(/\*/g, ".*")
-				.replace(/\?/g, ".");
-			globs.push(new RegExp(`^${escaped}$`));
-		}
-	}
-	if (globs.length === 0) return (key) => exact.has(key);
-	if (exact.size === 0) return (key) => globs.some((re) => re.test(key));
-	return (key) => exact.has(key) || globs.some((re) => re.test(key));
+	const exact = new Set(patterns.filter((pattern) => !isSecretGlob(pattern)));
+	const globs = patterns.filter(isSecretGlob).map(secretGlobRegExp);
+	return (key) => exact.has(key) || globs.some((glob) => glob.test(key));
 }
 
 /** The keys of `values` the scope lets through (`only`, then `exclude`). */

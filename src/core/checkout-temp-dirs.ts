@@ -18,7 +18,7 @@ import {
 	resolve,
 	sep,
 } from "node:path";
-import { isRecord, isString, safeJsonParse } from "hanzio";
+import { getErrorMessage, isRecord, isString, safeJsonParse } from "hanzio";
 import type { CheckoutPresence } from "./checkout-presence";
 import { arrayOf, type Guarded, object, optional } from "./json-shape";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
@@ -71,9 +71,7 @@ function readMarker(dir: string): OwnerMarker | undefined {
 	const isMarkerFile = (stats: Stats) =>
 		stats.isFile() && stats.size <= MAX_MARKER_BYTES;
 	if (!isOwnedBy(path, isMarkerFile)) return undefined;
-	return readJsonDocumentSync(path, (value) =>
-		isOwnerMarker(value) ? value : undefined,
-	);
+	return readJsonDocumentSync(path, isOwnerMarker);
 }
 
 /** Whether `path` itself (not what a link names) passes `kind` and is this user's. */
@@ -161,7 +159,6 @@ export function findCheckoutTempDirs(
 		for (const entry of entries) {
 			if (!entry.isDirectory()) continue;
 			const path = join(resolve(parent), entry.name);
-			// Another user's folder is never a candidate, whatever it says.
 			if (!isOwnedBy(path, (stats) => stats.isDirectory())) continue;
 			const marker = readMarker(path);
 			if (marker) dirs.push({ path, ...marker });
@@ -369,8 +366,7 @@ export async function cleanCheckoutTempDirs(input: {
 	let live: Promise<(root: string) => boolean> | undefined;
 	for (const dir of findCheckoutTempDirs(input.tempParents)) {
 		const facts = { dir, checkoutPresence: input.checkoutPresence };
-		// Cheapest first: runs are read only once a folder's checkouts are
-		// gone, and a live checkout's sockets are never connected to.
+		// Cheapest first: a live checkout's sockets are never connected to.
 		const allDeleted =
 			dir.roots.length > 0 &&
 			dir.roots.every((root) => input.checkoutPresence(root) === "deleted");
@@ -399,7 +395,7 @@ export async function cleanCheckoutTempDirs(input: {
 			removeCheckoutTempDir(dir.path, dir.roots, input.tempParents);
 			item.removed = true;
 		} catch (error) {
-			item.error = error instanceof Error ? error.message : String(error);
+			item.error = getErrorMessage(error);
 		}
 	}
 	return items;

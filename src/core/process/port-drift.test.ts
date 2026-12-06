@@ -1,10 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { resolveApps } from "../../config/resolve";
-import { isTcpPortOpen } from "../network";
-import { freePorts } from "../test-env.testing";
+import { isTcpPortOpen } from "../tcp-probe";
+import { freePorts, until, useTempDirs } from "../test-env.testing";
 import { startDevServers } from "./dev-servers";
 import {
 	checkPortDrift,
@@ -14,6 +11,8 @@ import {
 	watchPortDrift,
 } from "./port-drift";
 import { emptyListenerSnapshot } from "./port-snapshot";
+
+const tempDir = useTempDirs();
 
 function listeners(entries: Record<number, number[]>) {
 	const snapshot = emptyListenerSnapshot();
@@ -78,7 +77,7 @@ describe("checkPortDrift", () => {
 
 describe("systemDriftProbe", () => {
 	it("names an app listening off its port while another process holds it", async () => {
-		const root = await mkdtemp(join(tmpdir(), "buncargo-drift-"));
+		const root = tempDir("buncargo-drift-");
 		const [assigned, drifted] = freePorts(2);
 		// What Astro does when it finds :8021 held by a system service: the app
 		// takes the next port, and something foreign holds its own.
@@ -96,11 +95,10 @@ describe("systemDriftProbe", () => {
 			socket: { data() {} },
 		});
 		try {
-			const deadline = performance.now() + 10_000;
-			while (!(await isTcpPortOpen(drifted, "127.0.0.1", 200))) {
-				if (performance.now() > deadline) throw new Error("app never listened");
-				await Bun.sleep(20);
-			}
+			await until(() => isTcpPortOpen(drifted, "127.0.0.1", 200), {
+				what: "the app to listen",
+				timeoutMs: 10_000,
+			});
 			const drift = await checkPortDrift(
 				[{ name: "marketing", pid: app.pid, port: assigned }],
 				systemDriftProbe({ root, projectName: "demo" }),
@@ -113,12 +111,11 @@ describe("systemDriftProbe", () => {
 			holder.stop(true);
 			app.kill("SIGKILL");
 			await app.exited;
-			await rm(root, { recursive: true, force: true });
 		}
 	});
 
 	it("does not take the app's own port, bound after the snapshot was read, for an unidentified holder", async () => {
-		const root = await mkdtemp(join(tmpdir(), "buncargo-drift-"));
+		const root = tempDir("buncargo-drift-");
 		const [assigned, extra] = freePorts(2);
 		// The Firebase emulators listen on their own ports first and the UI on
 		// the app's port last, after a slow `lsof` already read the listeners.
@@ -131,11 +128,10 @@ describe("systemDriftProbe", () => {
 			{ cwd: root, stdout: "ignore", stderr: "ignore" },
 		);
 		try {
-			const deadline = performance.now() + 10_000;
-			while (!(await isTcpPortOpen(assigned, "127.0.0.1", 200))) {
-				if (performance.now() > deadline) throw new Error("app never listened");
-				await Bun.sleep(20);
-			}
+			await until(() => isTcpPortOpen(assigned, "127.0.0.1", 200), {
+				what: "the app to listen",
+				timeoutMs: 10_000,
+			});
 			const system = systemDriftProbe({ root, projectName: "demo" });
 			const readBeforeTheUi: DriftProbe = {
 				...system,
@@ -150,14 +146,13 @@ describe("systemDriftProbe", () => {
 		} finally {
 			app.kill("SIGKILL");
 			await app.exited;
-			await rm(root, { recursive: true, force: true });
 		}
 	});
 });
 
 describe("startDevServers port drift", () => {
 	it("fails an app that drifted off its port instead of waiting out its health timeout", async () => {
-		const root = await mkdtemp(join(tmpdir(), "buncargo-drift-"));
+		const root = tempDir("buncargo-drift-");
 		const [assigned, drifted] = freePorts(2);
 		// The app answers on no port, so only the drift report can end its
 		// readiness check before the health timeout.
@@ -171,32 +166,28 @@ describe("startDevServers port drift", () => {
 			processTree: (pid) => [pid],
 		};
 		let appPid: number | undefined;
-		try {
-			const run = startDevServers(
-				resolveApps({
-					marketing: {
-						port: assigned,
-						healthTimeout: 60_000,
-						devCommand: "sleep 60",
-					},
-				}),
-				root,
-				{},
-				{ marketing: assigned },
-				{
-					verbose: false,
-					waitForExit: false,
-					portDrift: probe,
-					onAppPhase: (_name, life) => {
-						appPid ??= life.pid;
-					},
+		const run = startDevServers(
+			resolveApps({
+				marketing: {
+					port: assigned,
+					healthTimeout: 60_000,
+					devCommand: "sleep 60",
 				},
-			);
-			await expect(run).rejects.toThrow(
-				`marketing listens on :${drifted}, not its assigned :${assigned}`,
-			);
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
+			}),
+			root,
+			{},
+			{ marketing: assigned },
+			{
+				verbose: false,
+				waitForExit: false,
+				portDrift: probe,
+				onAppPhase: (_name, life) => {
+					appPid ??= life.pid;
+				},
+			},
+		);
+		await expect(run).rejects.toThrow(
+			`marketing listens on :${drifted}, not its assigned :${assigned}`,
+		);
 	});
 });

@@ -16,6 +16,7 @@ import {
 } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { connect as netConnect, type Socket } from "node:net";
+import { listenLoopback } from "../connect/endpoint";
 import {
 	compileAllowRules,
 	createGuardedEnvLedger,
@@ -402,23 +403,10 @@ export async function startEgressGuardProxy(
 		clientSocket.on("close", closeUpstream);
 	});
 
-	await new Promise<void>((resolve, reject) => {
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			server.off("error", reject);
-			resolve();
-		});
-	});
+	boundPort = await listenLoopback(server);
 	// Absorb post-listen socket/server errors so one broken client never crashes the run.
 	server.on("error", () => {});
 
-	const address = server.address();
-	if (!address || typeof address === "string") {
-		server.close();
-		throw new Error("Egress guard proxy failed to bind an ephemeral port.");
-	}
-
-	boundPort = address.port;
 	let closed = false;
 	const guardedEnvs = createGuardedEnvLedger(
 		options.allowHostsOf,

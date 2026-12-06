@@ -9,6 +9,7 @@ import {
 	isDockerPresetName,
 } from "../core/service-presets";
 import { presetDefinition } from "../docker-compose/services";
+import { appClosure } from "../planning";
 import type {
 	AnyProfileConfig,
 	AppConfig,
@@ -16,7 +17,6 @@ import type {
 	DockerPresetName,
 	EgressGuardOption,
 	EnvValues,
-	EnvVarsBuilder,
 	LinkConfig,
 	ResolvedApp,
 	ResolvedApps,
@@ -31,6 +31,7 @@ import type {
 	TaskConfig,
 	UrlBuilderFn,
 } from "../types";
+import { composeEnv } from "./merge-configs";
 
 /** Where a service's ports are published unless it sets `bind`: this machine only. */
 const SERVICE_BIND = "127.0.0.1";
@@ -284,28 +285,6 @@ export function resolveApps<TApps extends Record<string, AppConfig>>(
 	return mapValues(apps ?? {}, (app) => resolveApp(app)) as ResolvedApps<TApps>;
 }
 
-type SharedEnvBuilder = EnvVarsBuilder<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->;
-
-function composeProfileEnv(
-	base: ((...args: never[]) => EnvValues) | undefined,
-	override: EnvValues | ((...args: never[]) => EnvValues) | undefined,
-): ((...args: never[]) => EnvValues) | undefined {
-	if (override === undefined) return base;
-	const baseFn = base as SharedEnvBuilder | undefined;
-	const overrideFn: SharedEnvBuilder =
-		typeof override === "function"
-			? (override as SharedEnvBuilder)
-			: () => override;
-	if (!baseFn) return overrideFn;
-	return (ports, urls, ctx) => ({
-		...baseFn(ports, urls, ctx),
-		...overrideFn(ports, urls, ctx),
-	});
-}
-
 /** Message and actionable hint when a requested `--profile` does not exist. */
 export function describeUnknownProfile(
 	name: string,
@@ -321,19 +300,27 @@ export function describeUnknownProfile(
 	};
 }
 
-function selectActiveProfile(
+/** The profile a run uses: the one asked for, else `default` when the config has one. */
+export function activeProfileName(
+	profiles: Readonly<Record<string, unknown>> | undefined,
+	requested: string | undefined,
+): string | undefined {
+	return requested ?? (profiles?.default ? "default" : undefined);
+}
+
+/** The active profile's config (see {@link activeProfileName}); throws for an unknown requested one. */
+export function selectActiveProfile(
 	profiles: Readonly<Record<string, AnyProfileConfig>> | undefined,
 	requested: string | undefined,
 ): AnyProfileConfig | undefined {
-	if (requested !== undefined) {
-		const matched = profiles?.[requested];
-		if (!matched) {
-			const { message, hint } = describeUnknownProfile(requested, profiles);
-			throw new Error(`${message} ${hint}`);
-		}
-		return matched;
+	const name = activeProfileName(profiles, requested);
+	if (name === undefined) return undefined;
+	const matched = profiles?.[name];
+	if (!matched) {
+		const { message, hint } = describeUnknownProfile(name, profiles);
+		throw new Error(`${message} ${hint}`);
 	}
-	return profiles?.default;
+	return matched;
 }
 
 /**
@@ -362,29 +349,6 @@ export function applyProfileTasks(
 		else merged[name] = task;
 	}
 	return merged;
-}
-
-function expandProfileActiveApps(
-	apps: Readonly<Record<string, ResolvedApp>>,
-	profileApps: readonly string[] | undefined,
-): ReadonlySet<string> | undefined {
-	if (!profileApps) return undefined;
-	const active = new Set<string>();
-	const queue = [...profileApps];
-	while (queue.length > 0) {
-		const name = queue.shift();
-		if (!name || active.has(name)) continue;
-		active.add(name);
-		const app = apps[name];
-		if (!app) continue;
-		for (const dep of [
-			...(app.requiredApps ?? []),
-			...(app.startAfter ?? []),
-		]) {
-			if (!active.has(dep)) queue.push(dep);
-		}
-	}
-	return active;
 }
 
 /**
@@ -420,7 +384,7 @@ export function resolveConfig<
 		activeProfile?.secrets !== undefined
 			? mergeSecretsConfig(config.secrets, activeProfile.secrets)
 			: config.secrets;
-	const effectiveEnv = composeProfileEnv(config.env, activeProfile?.env);
+	const effectiveEnv = composeEnv(config.env, activeProfile?.env);
 	const effectiveLinks = applyProfileLinkOverrides(
 		config.links,
 		activeProfile?.links,
@@ -436,10 +400,15 @@ export function resolveConfig<
 	);
 	// Explicit app selection (`buncargo dev firebase`) activates the named apps
 	// and their prerequisites even when `profiles.default.apps` omits them.
-	const activeApps = expandProfileActiveApps(
-		resolvedApps,
-		options?.onlyApps ?? profileAppLimit(activeProfile),
-	);
+	const activeRoots = options?.onlyApps ?? profileAppLimit(activeProfile);
+	const activeApps =
+		activeRoots &&
+		new Set(
+			appClosure(resolvedApps, activeRoots, (app) => [
+				...(app.requiredApps ?? []),
+				...(app.startAfter ?? []),
+			]),
+		);
 
 	return {
 		...config,

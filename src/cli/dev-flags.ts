@@ -5,8 +5,6 @@ import {
 	commaList,
 	enumValidator,
 	type Parsed,
-	type ParseResult,
-	parseArgs,
 	positiveIntegerValidator,
 } from "./command-spec";
 import { argumentsError } from "./errors";
@@ -269,8 +267,6 @@ export function tuiMode(values: DevValues): "auto" | "on" | "off" {
 
 /** `--timing`, `--timing-json` or `BUNCARGO_TIMING`: print the startup breakdown. */
 export function timingRequested(values: DevValues): boolean {
-	// Either way in: the flag for a one-off look, the environment variable
-	// for a shell or an agent that wants it on every run.
 	return values.timing || values["timing-json"] || isTimingEnabled();
 }
 
@@ -280,11 +276,7 @@ export function detachedTiming(values: DevValues): "text" | "json" | undefined {
 	return values["timing-json"] ? "json" : "text";
 }
 
-/**
- * Flags a one-shot mode ignores, with why: `--expose` would open a tunnel
- * that closes as the command exits, printing a URL that is already dead;
- * `--takeover` has no app to move here.
- */
+/** Warnings for the flags a one-shot mode ignores. */
 export function ignoredFlagWarnings(values: DevValues): string[] {
 	const mode = oneShotMode(values);
 	if (mode === undefined) return [];
@@ -385,25 +377,10 @@ export function assertDevArgs(args: DevArgs): void {
 }
 
 /**
- * `dev`'s argv. Both entry points parse it: `devCommand` before it loads a
- * config, so a typo is not answered with a config error, and `runCli`, which
- * programmatic callers reach directly with their own argv.
- */
-export function parseDevArgs(
-	argv: readonly string[],
-): ParseResult<typeof DEV_SPEC> {
-	const parsed = parseArgs(DEV_SPEC, argv);
-	if (!parsed.help) assertDevArgs(parsed);
-
-	return parsed;
-}
-
-/**
  * What a mode that destroys someone else's state needs before it runs.
  *
  * `--reset` deletes the checkout's volumes and `--down --all` stops every
- * other checkout's run. An agent running `dev --reset` to "fix" a migration
- * wiped a developer's data, so without a terminal neither runs unless `--yes`
+ * other checkout's run, so without a terminal neither runs unless `--yes`
  * says it was meant. CI is exempt: its containers are disposable and its
  * pipelines already pass these flags.
  */

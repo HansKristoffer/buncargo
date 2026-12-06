@@ -1,20 +1,16 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { resolveServices } from "../config/resolve";
-import { freePorts, withoutCiEnv } from "../core/test-env.testing";
+import { freePorts, NOT_CI, withEnv } from "../core/test-env.testing";
 import { dockerRuntimeAdapter } from "../docker/adapter";
-import { dockerListLine, fakeDocker } from "../docker/fake-docker.testing";
+import { dockerListLine, useFakeDocker } from "../docker/fake-docker.testing";
 import { serviceHashEnv } from "../docker-compose/interpolate";
 import { ensureServicesRunning } from "./ensure-services";
 
-const fakes: ReturnType<typeof fakeDocker>[] = [];
-afterEach(() => {
-	for (const fake of fakes.splice(0)) fake.remove();
-});
+const fakeDocker = useFakeDocker();
 
 describe("ensureServicesRunning against Docker", () => {
 	it("forks docker once on a warm start with every service up", async () => {
 		const docker = fakeDocker({ ps: { stdout: "" } });
-		fakes.push(docker);
 		const [port] = freePorts(1);
 		const start = (wait: boolean) =>
 			ensureServicesRunning({
@@ -62,10 +58,9 @@ describe("ensureServicesRunning against Docker", () => {
 			ps: { exitCode: 1, stderr: "Cannot connect to the Docker daemon" },
 			version: { exitCode: 1, stderr: "Cannot connect to the Docker daemon" },
 		});
-		fakes.push(docker);
 
 		// Outside CI: there Docker's preflight waits out its 90 s start window.
-		await withoutCiEnv(() =>
+		await withEnv(NOT_CI, () =>
 			expect(
 				ensureServicesRunning({
 					runtime: dockerRuntimeAdapter({ binary: docker.binary }),

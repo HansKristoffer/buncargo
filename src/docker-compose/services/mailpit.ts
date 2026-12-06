@@ -3,7 +3,6 @@ import {
 	defineDockerService,
 	type PresetServiceSecondaryPortOptions,
 } from "./define-docker-service";
-import { getDefaultPortBindings, resolveHealthcheck } from "./shared";
 
 export type MailpitServiceOptions = PresetServiceSecondaryPortOptions;
 
@@ -17,6 +16,8 @@ export type MailpitServiceConfig = ServiceConfig<
 	secondaryPort: number;
 } & { port: number };
 
+const SMTP_PORT = 1025;
+
 export const mailpitDockerService = defineDockerService<
 	MailpitServiceOptions,
 	MailpitServiceConfig
@@ -24,7 +25,8 @@ export const mailpitDockerService = defineDockerService<
 	preset: "mailpit",
 	defaults: {
 		port: 8025,
-		healthCheck: "http",
+		secondaryPort: SMTP_PORT,
+		healthCheck: false,
 	},
 	env: {
 		MAILPIT_URL: "url",
@@ -33,30 +35,25 @@ export const mailpitDockerService = defineDockerService<
 	url: ({ host, port }) => `http://${host}:${port}`,
 	enhanceServiceConfig: (base, options): MailpitServiceConfig => ({
 		...base,
-		secondaryPort: options?.secondaryPort ?? 1025,
-		healthCheck: options?.healthCheck ?? false,
+		secondaryPort: options?.secondaryPort ?? SMTP_PORT,
 		staticEnv: {
 			SMTP_HOST: "localhost",
 		},
 	}),
-	build: ({ serviceKey, config }) => {
-		return {
-			service: {
-				image: "axllent/mailpit:v1.33.1",
-				restart: "unless-stopped",
-				ports: getDefaultPortBindings(serviceKey, config, "mailpit"),
-				volumes: [`${serviceKey}_data:/data`],
-				environment: {
-					MP_MAX_MESSAGES: 5000,
-					MP_DATABASE: "/data/mailpit.db",
-					MP_SMTP_AUTH_ACCEPT_ANY: "1",
-					MP_SMTP_AUTH_ALLOW_INSECURE: "1",
-				},
-				healthcheck: resolveHealthcheck(config.healthCheck, undefined, {
-					internalPort: 8025,
-				}),
+	build: ({ serviceKey, ports, healthcheck }) => ({
+		service: {
+			image: "axllent/mailpit:v1.33.1",
+			restart: "unless-stopped",
+			ports,
+			volumes: [`${serviceKey}_data:/data`],
+			environment: {
+				MP_MAX_MESSAGES: 5000,
+				MP_DATABASE: "/data/mailpit.db",
+				MP_SMTP_AUTH_ACCEPT_ANY: "1",
+				MP_SMTP_AUTH_ALLOW_INSECURE: "1",
 			},
-			volume: `${serviceKey}_data`,
-		};
-	},
+			healthcheck: healthcheck(),
+		},
+		volume: `${serviceKey}_data`,
+	}),
 });

@@ -5,11 +5,8 @@
  * of it: this user's state must name the volume's project, and the checkout
  * that named it must be confirmed deleted. An idle checkout has no container
  * and no run, and its claim in `offsets.json` is the only thing saying its
- * volume is in use; a claims file that could not be read made every idle
- * checkout's database look orphaned.
- *
- * The one owner of that rule: `prune`, the watchdog's orphan report, `doctor`
- * and the sweep's settling of deleted checkouts all decide here.
+ * volume is in use: read as absence, a claims file that cannot be read would
+ * make every idle checkout's database look orphaned.
  */
 
 import type { BuncargoVolume } from "../types";
@@ -48,7 +45,10 @@ export type VolumeDecision =
 	 */
 	| { propose: false; reason: string; wait: boolean };
 
-/** Pure: the rule every volume removal and report shares. */
+/**
+ * The one owner of the rule: `prune`, the watchdog's orphan report, `doctor`
+ * and the sweep's settling of deleted checkouts all decide here. Pure.
+ */
 export function decideVolume(
 	volume: BuncargoVolume,
 	state: VolumeState,
@@ -117,5 +117,10 @@ export function formatSpan(ms: number): string {
 		if (ms >= size && ms % size === 0) return `${ms / size}${unit}`;
 	}
 
+	return wholeSeconds(ms);
+}
+
+/** `90s`: whole seconds, rounded up. */
+export function wholeSeconds(ms: number): string {
 	return `${Math.ceil(ms / 1000)}s`;
 }

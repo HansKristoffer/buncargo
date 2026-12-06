@@ -1,17 +1,5 @@
 #!/usr/bin/env bun
 
-/**
- * CLI Entry Point for buncargo
- *
- * Usage:
- *   bunx buncargo dev           # Start containers + dev servers
- *   bunx buncargo dev --down    # Stop containers
- *   bunx buncargo dev --reset   # Stop + remove volumes
- *   bunx buncargo typecheck     # Run TypeScript typecheck
- *   bunx buncargo prisma ...    # Run prisma commands
- *   bunx buncargo help          # Show help
- */
-
 import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { noteCheckoutCommand } from "../core/run-activity";
@@ -41,7 +29,6 @@ async function dispatch(args: readonly string[]): Promise<number> {
 	if (HELP_ALIASES.has(first)) name = "help";
 	else if (VERSION_ALIASES.has(first)) name = "version";
 
-	// `--help x` is `help` with no arguments: the flag was the command.
 	const command = loadCommand(name);
 	if (command) return runCommand(await command, name === first ? rest : []);
 

@@ -8,6 +8,26 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord, typedSwitch } from "hanzio";
+import { readJsonDocumentSync } from "./registry-file";
+
+/** The `package.json` fields buncargo reads; each still needs its own check. */
+export interface PackageJson {
+	readonly name?: unknown;
+	readonly version?: unknown;
+	readonly bin?: unknown;
+	readonly scripts?: unknown;
+	readonly workspaces?: unknown;
+	readonly packageManager?: unknown;
+	readonly dependencies?: unknown;
+	readonly devDependencies?: unknown;
+	readonly optionalDependencies?: unknown;
+	readonly peerDependencies?: unknown;
+}
+
+/** `dir/package.json` as an object, or undefined when missing or unreadable. */
+export function readPackageJson(dir: string): PackageJson | undefined {
+	return readJsonDocumentSync(join(dir, "package.json"), isRecord);
+}
 
 export type PackageManagerName = "bun" | "pnpm" | "yarn" | "npm";
 
@@ -51,7 +71,6 @@ const DEFAULT_LOCKFILE: Record<PackageManagerName, string> = {
 	npm: "package-lock.json",
 };
 
-/** Build the command table for a package manager. */
 function packageManagerSpec(
 	name: PackageManagerName,
 	lockfile = DEFAULT_LOCKFILE[name],
@@ -200,21 +219,6 @@ export function parsePackageManagerField(
 	return undefined;
 }
 
-function readPackageManagerFromManifest(
-	dir: string,
-): PackageManagerName | undefined {
-	const pkgPath = join(dir, "package.json");
-	if (!existsSync(pkgPath)) return undefined;
-	try {
-		const parsed = JSON.parse(readFileSync(pkgPath, "utf8"));
-		return isRecord(parsed)
-			? parsePackageManagerField(parsed.packageManager)
-			: undefined;
-	} catch {
-		return undefined;
-	}
-}
-
 /**
  * Detect the package manager for `dir`: lockfile first, then
  * `pnpm-workspace.yaml`, then `package.json` `packageManager`, else Bun.
@@ -227,62 +231,25 @@ export function detectPackageManager(dir: string): PackageManagerSpec {
 		return packageManagerSpec("pnpm");
 	}
 
-	const fromManifest = readPackageManagerFromManifest(dir);
+	const fromManifest = parsePackageManagerField(
+		readPackageJson(dir)?.packageManager,
+	);
 	if (fromManifest) return packageManagerSpec(fromManifest);
 
 	return packageManagerSpec("bun");
 }
 
-/**
- * Extract positive workspace glob patterns from `pnpm-workspace.yaml`'s
- * `packages:` list. Pure, zero external YAML dependencies.
- */
+/** Positive `packages` patterns of a `pnpm-workspace.yaml`, or `undefined`. */
 export function parsePnpmWorkspacePackages(
 	content: string,
 ): string[] | undefined {
-	const patterns: string[] = [];
-	let inPackages = false;
-	let listIndent: number | undefined;
-
-	for (const rawLine of content.split(/\r?\n/)) {
-		if (rawLine.trimStart().startsWith("#")) continue;
-		const uncommented = rawLine.replace(/\s+#.*$/, "");
-		if (!uncommented.trim()) continue;
-
-		if (!inPackages) {
-			if (/^packages\s*:\s*$/.test(uncommented.trim())) {
-				inPackages = true;
-				continue;
-			}
-			const inline = /^packages\s*:\s*\[([^\]]*)\]\s*$/.exec(
-				uncommented.trim(),
-			);
-			if (inline?.[1] !== undefined) {
-				const items = inline[1]
-					.split(",")
-					.map((entry) => entry.trim().replace(/^["']|["']$/g, ""))
-					.filter((entry) => entry.length > 0 && !entry.startsWith("!"));
-				return items.length > 0 ? items : undefined;
-			}
-			continue;
-		}
-
-		const itemMatch = /^([ \t]*)-\s+(.+?)\s*$/.exec(uncommented);
-		if (itemMatch) {
-			const indent = itemMatch[1]?.length ?? 0;
-			if (listIndent === undefined) listIndent = indent;
-			if (indent < listIndent) break;
-			const rawValue = (itemMatch[2] ?? "").replace(/^["']|["']$/g, "").trim();
-			if (rawValue && !rawValue.startsWith("!")) {
-				patterns.push(rawValue);
-			}
-			continue;
-		}
-
-		// A new top-level key ends the `packages:` list.
-		if (!/^[ \t]/.test(uncommented)) break;
-	}
-
+	const document: unknown = Bun.YAML.parse(content);
+	const packages = isRecord(document) ? document.packages : undefined;
+	if (!Array.isArray(packages)) return undefined;
+	const patterns = packages.filter(
+		(entry): entry is string =>
+			typeof entry === "string" && entry.length > 0 && !entry.startsWith("!"),
+	);
 	return patterns.length > 0 ? patterns : undefined;
 }
 

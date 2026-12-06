@@ -286,11 +286,11 @@ async function runCi(parsed: CiRequest): Promise<number> {
 		]);
 	}
 
-	const afterApps = parsed.seed ? (pipeline.seed?.afterApps ?? []) : [];
+	const afterApps = parsed.seed ? (pipeline.config.seed?.afterApps ?? []) : [];
 	if (afterApps.length > 0) {
-		const missingSeedServices = (pipeline.seed?.requiredServices ?? []).filter(
-			(name) => !services.includes(name),
-		);
+		const missingSeedServices = (
+			pipeline.config.seed?.requiredServices ?? []
+		).filter((name) => !services.includes(name));
 		if (missingSeedServices.length > 0) {
 			throw new CliError(
 				`--seed needs service(s) ${missingSeedServices.join(", ")}, which --services leaves out.`,
@@ -323,6 +323,40 @@ async function runCi(parsed: CiRequest): Promise<number> {
 		return result;
 	};
 
+	/**
+	 * Start `prepared`'s apps in one session, a `seed.afterApps` seed included
+	 * (it runs once its prerequisites are up, before the apps that wait for
+	 * it), their output and the seed's on stderr; then run the command.
+	 */
+	const runWithApps = async (
+		prepared: Prepared,
+		outputNames: readonly string[],
+		signal: AbortSignal,
+		reactiveTasks?: false,
+	): Promise<ExecResult> => {
+		const stderrOut = createStderrRunOutput([
+			...outputNames,
+			...(afterApps.length > 0 ? ["seed"] : []),
+		]);
+		try {
+			try {
+				await pipeline.seedWithPrerequisites(prepared, {
+					signal,
+					open: () => stderrOut.output,
+					reactiveTasks,
+				});
+			} catch (error) {
+				if (!(error instanceof SeedFailedError)) throw error;
+				await reportContainerLoss(env);
+				return exited(error.exitCode || 1);
+			}
+
+			return await runCommand(signal);
+		} finally {
+			stderrOut.dispose();
+		}
+	};
+
 	// The teardown runs inside the signal scope: a second Ctrl-C, or the
 	// runner's SIGTERM after its SIGINT, arriving while the stack comes down
 	// would otherwise kill this process half way and leave the stack. The
@@ -333,14 +367,9 @@ async function runCi(parsed: CiRequest): Promise<number> {
 	const run = () =>
 		runForwardingSignals(async (signal) => {
 			try {
-				// App-only CI (no containers selected): prepare directly over `ciApps`
-				// so app ports (including extraPorts) are probed and `afterApps` seeding
-				// runs in one session with all app/seed output on stderr.
+				// App-only CI (no containers selected): prepared over `ciApps` so
+				// their ports, extraPorts included, are probed.
 				if (services.length === 0 && ciApps.length > 0) {
-					const stderrOut = createStderrRunOutput([
-						...ciApps,
-						...(afterApps.length > 0 ? ["seed"] : []),
-					]);
 					try {
 						const prepared = await pipeline.prepare({
 							onlyApps: ciApps,
@@ -353,27 +382,8 @@ async function runCi(parsed: CiRequest): Promise<number> {
 							claim: { idleTimeoutMs: WATCHDOG_IDLE_TIMEOUT_MS },
 							signal,
 						});
-						const claimed = await pipeline.claimApps(prepared, { signal });
-						try {
-							await pipeline.spawn(claimed, {
-								signal,
-								output: stderrOut.output,
-								waitForExit: false,
-								keepOthersOnFailure: false,
-								watch: false,
-								reactiveTasks: false,
-							});
-						} catch (error) {
-							if (error instanceof SeedFailedError) {
-								await reportContainerLoss(env);
-								return exited(error.exitCode || 1);
-							}
-							throw error;
-						}
-
-						return await runCommand(signal);
+						return await runWithApps(prepared, ciApps, signal, false);
 					} finally {
-						stderrOut.dispose();
 						await env.stop({ removeVolumes: true });
 					}
 				}
@@ -415,57 +425,26 @@ async function runCi(parsed: CiRequest): Promise<number> {
 
 						if (ciApps.length === 0) return runCommand(signal);
 
-						// Start prerequisite `afterApps` and requested `--apps` in one
-						// session so `afterApps` are seeded before dependent apps spawn
-						// without killing/restarting them, and keep stdout pure.
 						const selected = resolveSelectedApps(env.apps, ciApps);
 						const appNames = Object.keys(selected.apps);
-						const stderrOut = createStderrRunOutput([
-							...appNames,
-							...(afterApps.length > 0 ? ["seed"] : []),
-						]);
-						try {
-							const appPrepared: Prepared = {
-								selection: {
-									appNames,
-									requiredServiceKeys: services,
-								},
-								apps: selected.apps,
-								hasServices: services.length > 0,
-								productionBuild: parsed.build,
-								verbose: true,
-								watchdog: false,
-								seed:
-									afterApps.length > 0
-										? {
-												kind: "after-apps",
-												apps: afterApps,
-												beforeOtherApps: true,
-												force: true,
-											}
-										: { kind: "none" },
-							};
-							const claimed = await pipeline.claimApps(appPrepared, { signal });
-							try {
-								await pipeline.spawn(claimed, {
-									signal,
-									output: stderrOut.output,
-									waitForExit: false,
-									keepOthersOnFailure: false,
-									watch: false,
-								});
-							} catch (error) {
-								if (error instanceof SeedFailedError) {
-									await reportContainerLoss(env);
-									return exited(error.exitCode || 1);
-								}
-								throw error;
-							}
-
-							return await runCommand(signal);
-						} finally {
-							stderrOut.dispose();
-						}
+						const appPrepared: Prepared = {
+							selection: { appNames, requiredServiceKeys: services },
+							apps: selected.apps,
+							hasServices: services.length > 0,
+							productionBuild: parsed.build,
+							verbose: true,
+							watchdog: false,
+							seed:
+								afterApps.length > 0
+									? {
+											kind: "after-apps",
+											apps: afterApps,
+											beforeOtherApps: true,
+											force: true,
+										}
+									: { kind: "none" },
+						};
+						return runWithApps(appPrepared, appNames, signal);
 					},
 				);
 			} catch (error) {

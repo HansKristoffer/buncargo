@@ -10,7 +10,7 @@
  *
  * Next blocks cross-origin requests to its dev resources (`/_next/*`, the HMR
  * socket) from hosts outside `allowedDevOrigins`, which by default covers
- * `localhost` and its subdomains (only one label deep before Next 16.3). A
+ * `localhost` and its subdomains (one label deep on Next older than 16.3). A
  * page opened any other way loads its HTML and then gets a 403 for every
  * script: by Tailscale address, as BuncargoBar opens apps on a tailnet, through
  * `BUNCARGO_URL_HOST`, on a hosts `tld` other than `localhost`, or through a
@@ -65,11 +65,7 @@ function hostnameOf(url: string): string | undefined {
 	}
 }
 
-/**
- * Read the injected environment.
- *
- * Exported so the resolution can be tested without loading Next.
- */
+/** Read the injected environment; exported to test without loading Next. */
 export function readBuncargoNextOrigins(
 	env: NodeJS.ProcessEnv,
 	tailnet: string | undefined,

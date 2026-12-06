@@ -1,25 +1,28 @@
 import { describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveApps } from "../../config/resolve";
-import { isIgnoredChange } from "./app-watch";
+import { until, useTempDirs } from "../test-env.testing";
+import { compileIgnoreMatcher } from "./app-watch";
 import { startDevServers, stopDevServers } from "./dev-servers";
 import { RunOutput } from "./run-output";
 
-describe("isIgnoredChange", () => {
+const tempDir = useTempDirs();
+
+describe("compileIgnoreMatcher", () => {
 	it("ignores dependencies and the app's own globs", () => {
-		expect(isIgnoredChange("node_modules/x/index.js")).toBe(true);
-		expect(isIgnoredChange("src/node_modules/x.js")).toBe(true);
-		expect(isIgnoredChange("dist/server.js", ["dist/**"])).toBe(true);
-		expect(isIgnoredChange("dist", ["dist/**"])).toBe(true);
-		expect(isIgnoredChange("src/routes/a.ts", ["dist/**"])).toBe(false);
+		const ignored = compileIgnoreMatcher(["dist/**"]);
+		expect(compileIgnoreMatcher()("node_modules/x/index.js")).toBe(true);
+		expect(ignored("src/node_modules/x.js")).toBe(true);
+		expect(ignored("dist/server.js")).toBe(true);
+		expect(ignored("dist")).toBe(true);
+		expect(ignored("src/routes/a.ts")).toBe(false);
 	});
 });
 
 describe("startDevServers watch", () => {
 	it("restarts an app with a fresh process when a watched file changes", async () => {
-		const root = await mkdtemp(join(tmpdir(), "buncargo-watch-"));
+		const root = tempDir("buncargo-watch-");
 		await mkdir(join(root, "api/src"), { recursive: true });
 		await mkdir(join(root, "api/dist"), { recursive: true });
 		const output = new RunOutput({ terminals: "pty" });
@@ -53,12 +56,10 @@ describe("startDevServers watch", () => {
 			// name it, or there would be two.
 			await writeFile(join(root, "api/dist/out.js"), "1");
 			await writeFile(join(root, "api/src/index.ts"), "export {}");
-			for (let i = 0; i < 100 && pids.api === first; i++) await Bun.sleep(30);
-			expect(pids.api).not.toBe(first);
+			await until(() => pids.api !== first, { what: "the restart" });
 			expect(restarts).toEqual(["api: restarting: src/index.ts changed"]);
 		} finally {
 			await stopDevServers(pids);
-			await rm(root, { recursive: true, force: true });
 		}
 	}, 15000);
 });

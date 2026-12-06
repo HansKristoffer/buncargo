@@ -4,9 +4,13 @@ import { serviceHashEnv } from "../docker-compose/interpolate";
 import type { ComposeDocument } from "../types";
 import { ensureServicesRunning } from "./ensure-services";
 import { fakeRuntime, runtimeContainer } from "./fake-runtime.testing";
-import type { ContainerUpRequest, RuntimeContainer } from "./types";
+import type {
+	ContainerRuntimeAdapter,
+	ContainerUpRequest,
+	RuntimeContainer,
+} from "./types";
 
-function harness() {
+function harness(overrides: Partial<ContainerRuntimeAdapter> = {}) {
 	const states = new Map<string, RuntimeContainer>();
 	const requests: ContainerUpRequest[] = [];
 	const runtime = fakeRuntime({
@@ -27,8 +31,10 @@ function harness() {
 				);
 			}
 		},
+		...overrides,
 	});
 	return {
+		states,
 		requests,
 		run: (
 			model: ComposeDocument,
@@ -55,6 +61,12 @@ function harness() {
 	};
 }
 
+/**
+ * `docker compose up` on an unchanged stack still costs most of a second, and
+ * `bun dev` is run constantly. The stack hash is what makes skipping it safe:
+ * it covers the interpolated definition of every selected service, so anything
+ * that would change a container changes it too.
+ */
 describe("warm per-service reconciliation", () => {
 	it("retains shared service identity when selection expands or contracts", async () => {
 		const { run, requests } = harness();
@@ -119,5 +131,37 @@ describe("warm per-service reconciliation", () => {
 			await run({ services: { db: service } }, ["db"]);
 			expect(requests).toHaveLength(2);
 		}
+	});
+
+	// "Cannot compare" must mean reconcile, or an upgrade would leave a project
+	// running yesterday's config forever.
+	it("reconciles a container created before the label existed", async () => {
+		const { run, requests, states } = harness();
+		states.set(
+			"db",
+			runtimeContainer({ labels: { project: "demo", service: "db" } }),
+		);
+		await run({ services: { db: { image: "postgres:16" } } }, ["db"]);
+		expect(requests).toHaveLength(1);
+	});
+
+	it("reconciles a matching container that is not running", async () => {
+		const { run, requests, states } = harness();
+		const model = { services: { db: { image: "postgres:16" } } };
+		await run(model, ["db"]);
+		const db = states.get("db");
+		states.set("db", runtimeContainer({ state: "exited", labels: db?.labels }));
+		await run(model, ["db"]);
+		expect(requests).toHaveLength(2);
+	});
+
+	it("reconciles when the runtime cannot say what is running", async () => {
+		const { run, requests } = harness({
+			containers: async () => {
+				throw new Error("daemon not answering");
+			},
+		});
+		await run({ services: { db: { image: "postgres:16" } } }, ["db"]);
+		expect(requests).toHaveLength(1);
 	});
 });

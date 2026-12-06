@@ -7,6 +7,7 @@ import type {
 	IntegrationConfig,
 	ServiceConfig,
 } from "../types";
+import { activeProfileName } from "./resolve";
 
 type AnyHooks = DevHooks<
 	Record<string, ServiceConfig>,
@@ -149,8 +150,7 @@ export function applyProfileIntegrations<T extends object>(
 			Record<string, { integrations?: ProfileIntegrationsOverride } | undefined>
 		>;
 	};
-	const profileName =
-		options.profile ?? (input.profiles?.default ? "default" : undefined);
+	const profileName = activeProfileName(input.profiles, options.profile);
 	const profileOverride = profileName
 		? input.profiles?.[profileName]
 		: undefined;

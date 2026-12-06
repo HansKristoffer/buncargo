@@ -10,14 +10,13 @@ import { findLockfile } from "../core/package-manager";
 
 /**
  * `node_modules/.buncargo-lock-hash`: the stat + hash of the lockfile
- * (`bun.lock`, `pnpm-lock.yaml`, ...) that the last install buncargo ran (the
- * version guard's) installed.
+ * (`bun.lock`, `pnpm-lock.yaml`, ...) of the last install buncargo ran.
  *
  * Package managers write nothing into `node_modules` on an install that changes
- * nothing, so its own files cannot say whether `node_modules` caught up with
- * the lockfile. Recording `${mtimeMs}:${size}:${hash}` skips reading and
- * hashing multi-MB lockfiles on the common unchanged path while falling back to
- * the content hash when `git checkout` rewrites mtime without changing content.
+ * nothing, so its own files cannot say whether it caught up with the lockfile.
+ * `${mtimeMs}:${size}:${hash}` skips hashing multi-MB lockfiles on the common
+ * unchanged path, and falls back to the hash when `git checkout` rewrites mtime
+ * without changing content.
  */
 const INSTALL_STAMP = ".buncargo-lock-hash";
 
@@ -25,19 +24,12 @@ export function installStampPath(dir: string): string {
 	return join(dir, "node_modules", INSTALL_STAMP);
 }
 
-/** Hash a lockfile at `lockPath`, or `undefined` if unreadable. */
 function hashFile(lockPath: string): string | undefined {
 	try {
 		return Bun.hash(readFileSync(lockPath)).toString();
 	} catch {
 		return undefined;
 	}
-}
-
-/** The hash of `dir`'s lockfile (`bun.lock`, `pnpm-lock.yaml`, ...), or `undefined` without one. */
-export function lockfileHash(dir: string): string | undefined {
-	const found = findLockfile(dir);
-	return found ? hashFile(found.path) : undefined;
 }
 
 /**

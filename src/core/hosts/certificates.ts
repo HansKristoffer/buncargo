@@ -9,15 +9,6 @@ import { ensureMkcert, mintCert, resolvedMkcertPath } from "./mkcert";
 import { getCertPath } from "./paths";
 import { loadHostRoutes } from "./registry";
 
-export {
-	certificateFingerprint,
-	certificateServes,
-	describeCertificateGap,
-	describeCertificateShortfall,
-	hostnamesForCertificate,
-	readCertificatePair,
-} from "./certificate-inspect";
-
 /**
  * Minting the leaf certificate the :443 proxy serves.
  *
@@ -29,11 +20,6 @@ export {
  * One certificate covers every registered hostname on the machine, so whichever
  * run last changed the registry mints for the union.
  */
-
-export interface CertificateFiles {
-	certPath: string;
-	keyPath: string;
-}
 
 /**
  * How long one mint may take. It runs under the certificate lock, which every
@@ -79,12 +65,10 @@ async function downloadMkcert(mkcert: MkcertSource): Promise<string> {
  * polls them. The renewal check runs inside the lock, so the run that waits
  * finds the winner's certificate already sufficient and mints nothing.
  *
- * Returns the cert paths, downloading `mkcert` when a mint is due and none is
- * installed, or throwing with an actionable message when even that fails.
- * Most runs need no mint, and pay for no download: a mint that finds no binary
- * releases the lock, downloads, and checks again. Callers on the `buncargo
- * dev` path treat a failure as "fall back to localhost:port", not as a fatal
- * error.
+ * Downloads `mkcert` when a mint is due and none is installed, and throws
+ * with an actionable message when even that fails. Most runs need no mint and
+ * pay for no download. Callers on the `buncargo dev` path treat a failure as
+ * "fall back to localhost:port", not as a fatal error.
  */
 export async function syncCertificateForRoutes(
 	mkcert: MkcertSource,
@@ -96,19 +80,17 @@ export async function syncCertificateForRoutes(
 		 */
 		root?: string;
 	} = {},
-): Promise<CertificateFiles> {
+): Promise<void> {
 	const certPath = getCertPath();
 	const include = options.include ?? [];
 	let mkcertPath = mkcert.installed();
 
 	for (;;) {
-		const result = await withFileLock(certPath, async () => {
+		const done = await withFileLock(certPath, async () => {
 			const routes = await loadHostRoutes();
 
-			// Remembered names as well as live routes: a certificate minted from
-			// the registry alone loses a project's names the moment it stops, and
-			// reminting on its next run rebinds the daemon and drops every other
-			// project's websockets.
+			// Remembered names as well as live routes, so a stopped project keeps
+			// its coverage (`cert-names.ts`).
 			const remembered = await rememberCertNames({
 				root: options.root,
 				names: include,
@@ -122,19 +104,16 @@ export async function syncCertificateForRoutes(
 			].sort();
 			const wanted = hostnamesForCertificate(hostnames);
 
-			// Resolving/downloading a tool can take minutes. Release the lock
-			// so the daemon can go on reading the last valid certificate, then
-			// recompute the union, which a concurrent run may have widened.
-			if (!mkcertPath && certNeedsRenewal(certPath, wanted)) return undefined;
+			// Downloading can take minutes. Release the lock so the daemon can
+			// go on reading the last valid certificate, then recompute the
+			// union, which a concurrent run may have widened.
+			if (!mkcertPath && certNeedsRenewal(certPath, wanted)) return false;
 
-			const minted = mintCert(wanted, {
-				mkcertPath,
-				timeoutMs: MINT_TIMEOUT_MS,
-			});
-			return { certPath: minted.certPath, keyPath: minted.keyPath };
+			mintCert(wanted, { mkcertPath, timeoutMs: MINT_TIMEOUT_MS });
+			return true;
 		});
 
-		if (result) return result;
+		if (done) return;
 
 		mkcertPath = await downloadMkcert(mkcert);
 	}

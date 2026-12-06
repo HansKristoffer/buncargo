@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { escapeRegExp, typedSwitch } from "hanzio";
+import { runSync } from "../process/exec";
 import { mkcertPathOverride, mkcertVersion } from "../runtime-flags";
 import { chownToInvokingUser, resolveUserHome } from "../state-paths";
 import {
@@ -18,8 +19,6 @@ import {
 } from "../tool-binary";
 import { certNeedsRenewal } from "./certificate-inspect";
 import { getCertPath, getKeyPath } from "./paths";
-
-export { certificateShortfall } from "./certificate-inspect";
 
 const MKCERT_RELEASE_BASE = "https://github.com/FiloSottile/mkcert/releases/";
 
@@ -62,8 +61,8 @@ function mkcertAssetName(version: string): string {
 
 /**
  * sha256 of each release asset buncargo downloads by default. mkcert publishes
- * no checksums and GitHub records no digest for v1.4.4's assets, so these were
- * hashed from the assets downloaded over HTTPS from the GitHub release.
+ * no checksums and GitHub records no digest for v1.4.4's assets, so these are
+ * hashes of the assets downloaded over HTTPS from the GitHub release.
  */
 const PINNED_SHA256: Record<string, string> = {
 	"mkcert-v1.4.4-darwin-amd64":
@@ -115,9 +114,8 @@ const CA_FILENAME = "rootCA.pem";
  * Where mkcert keeps its CA, by its own documented rules, without asking it.
  *
  * `$CAROOT` wins, then the per-platform data directory. Every `buncargo dev`
- * with named hosts on needs this path, and `mkcert -CAROOT` is a fork that
- * answers the same question, one this can answer from the environment for
- * every machine that has not moved it.
+ * with named hosts on needs this path, and answering from the environment
+ * saves forking `mkcert -CAROOT` on every machine that has not moved it.
  */
 function caRootCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
 	const explicit = env.CAROOT?.trim();
@@ -145,14 +143,8 @@ function caRootFromBinary(mkcertPath?: string): string | undefined {
 	const bin = mkcertPath ?? resolvedMkcertPath();
 	if (!bin) return undefined;
 
-	try {
-		return execFileSync(bin, ["-CAROOT"], {
-			encoding: "utf-8",
-			stdio: ["pipe", "pipe", "pipe"],
-		}).trim();
-	} catch {
-		return undefined;
-	}
+	const result = runSync([bin, "-CAROOT"]);
+	return result.exitCode === 0 ? result.stdout.trim() : undefined;
 }
 
 function getCaRoot(mkcertPath?: string): string | undefined {
@@ -218,7 +210,7 @@ export function verifyCertFailureTrust(error: unknown): CaTrust {
  * Whether the system trusts the CA at `caPath`, not merely whether it exists.
  *
  * `mkcert -uninstall` removes the trust and keeps the CA files, so a check
- * on `rootCA.pem` alone passed while every named URL failed TLS.
+ * on `rootCA.pem` alone would pass while every named URL fails TLS.
  */
 function readCaTrust(caPath: string): CaTrust {
 	return typedSwitch(
@@ -267,13 +259,11 @@ export function isCaTrusted(mkcertPath?: string): boolean {
 export function mintCert(
 	hostnames: string[],
 	options: { mkcertPath: string | undefined; timeoutMs: number },
-): { certPath: string; keyPath: string; minted: boolean } {
+): void {
 	const unique = [...new Set(hostnames)].sort();
 	const certPath = getCertPath();
 	const keyPath = getKeyPath();
-	if (!certNeedsRenewal(certPath, unique)) {
-		return { certPath, keyPath, minted: false };
-	}
+	if (!certNeedsRenewal(certPath, unique)) return;
 
 	const { mkcertPath } = options;
 	if (!mkcertPath) {
@@ -312,8 +302,6 @@ export function mintCert(
 
 	chownToInvokingUser(certPath);
 	chownToInvokingUser(keyPath);
-
-	return { certPath, keyPath, minted: true };
 }
 
 export function installTrust(mkcertPath?: string): void {

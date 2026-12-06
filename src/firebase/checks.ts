@@ -12,7 +12,12 @@ import {
 	nodeInstallCommand,
 	pickNodeInstall,
 } from "../core/node-installs";
-import { detectPackageManager, findLockfile } from "../core/package-manager";
+import {
+	detectPackageManager,
+	findLockfile,
+	readPackageJson,
+} from "../core/package-manager";
+import { execAsync } from "../core/process/exec";
 import {
 	missingWatchPaths,
 	type WatchPathsOwner,
@@ -28,11 +33,7 @@ import {
 	uiEnabled,
 } from "./emulators";
 import { resolveFunctionsSourceDir } from "./functions-env";
-import {
-	FIREBASE_CONFIG_FILE,
-	type FirebaseProject,
-	functionsCodebases,
-} from "./project";
+import { type FirebaseProject, functionsCodebases } from "./project";
 
 /** The emulators `firebase-tools` runs on the JVM. */
 const JAVA_EMULATORS: readonly FirebaseEmulator[] = [
@@ -87,14 +88,6 @@ export function requestedFunctionsNode(
 	return fromEngines
 		? { major: Number(fromEngines), from: `engines.node "${node}"` }
 		: undefined;
-}
-
-function readJsonFile(path: string): unknown {
-	try {
-		return JSON.parse(readFileSync(path, "utf8"));
-	} catch {
-		return undefined;
-	}
 }
 
 /** Bounds `java -version` so a broken stub (such as macOS's prompt shim) never hangs. */
@@ -200,30 +193,18 @@ function readJdkReleaseMajor(javaBin: string): number | undefined {
 /** Determine the Java major version, preferring the JDK `release` file over spawning `java -version`. */
 async function detectJavaMajorVersion(
 	javaBin: string,
-	env: NodeJS.ProcessEnv,
 ): Promise<number | undefined> {
 	const fromRelease = readJdkReleaseMajor(javaBin);
 	if (fromRelease !== undefined) return fromRelease;
 
-	try {
-		const proc = Bun.spawn([javaBin, "-version"], {
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-			env,
-			signal: AbortSignal.timeout(JAVA_VERSION_TIMEOUT_MS),
-			killSignal: "SIGKILL",
-		});
-		const [exitCode, stdout, stderr] = await Promise.all([
-			proc.exited,
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
-		]);
-		if (exitCode !== 0) return undefined;
-		return parseJavaMajorVersion(`${stdout}\n${stderr}`);
-	} catch {
-		return undefined;
-	}
+	const result = await execAsync(
+		[javaBin, "-version"],
+		process.cwd(),
+		{},
+		{ timeoutMs: JAVA_VERSION_TIMEOUT_MS, throwOnError: false },
+	).catch(() => undefined);
+	if (result?.exitCode !== 0) return undefined;
+	return parseJavaMajorVersion(`${result.stdout}\n${result.stderr}`);
 }
 
 /**
@@ -232,8 +213,9 @@ async function detectJavaMajorVersion(
  */
 function readFirebaseToolsVersion(dirs: readonly string[]): string | undefined {
 	for (const dir of dirs) {
-		const pkgPath = join(dir, "node_modules", "firebase-tools", "package.json");
-		const version = readPackageVersion(pkgPath, "firebase-tools");
+		const version = readFirebaseToolsPackageVersion(
+			join(dir, "node_modules", "firebase-tools"),
+		);
 		if (version) return version;
 	}
 
@@ -242,10 +224,7 @@ function readFirebaseToolsVersion(dirs: readonly string[]): string | undefined {
 		try {
 			let dir = dirname(realpathSync(bin));
 			for (let depth = 0; depth < 6; depth += 1) {
-				const version = readPackageVersion(
-					join(dir, "package.json"),
-					"firebase-tools",
-				);
+				const version = readFirebaseToolsPackageVersion(dir);
 				if (version) return version;
 				const parent = dirname(dir);
 				if (parent === dir) break;
@@ -259,23 +238,12 @@ function readFirebaseToolsVersion(dirs: readonly string[]): string | undefined {
 	return undefined;
 }
 
-function readPackageVersion(
-	pkgPath: string,
-	expectedName: string,
-): string | undefined {
-	if (!existsSync(pkgPath)) return undefined;
-	try {
-		const parsed = JSON.parse(readFileSync(pkgPath, "utf8")) as {
-			name?: unknown;
-			version?: unknown;
-		};
-		if (parsed.name === expectedName && typeof parsed.version === "string") {
-			return parseVersion(parsed.version);
-		}
-	} catch {
-		// Unreadable package.json: try the next source.
-	}
-	return undefined;
+/** The version in `dir/package.json` when that package is `firebase-tools`. */
+function readFirebaseToolsPackageVersion(dir: string): string | undefined {
+	const pkg = readPackageJson(dir);
+	return pkg?.name === "firebase-tools" && typeof pkg.version === "string"
+		? parseVersion(pkg.version)
+		: undefined;
 }
 
 /**
@@ -319,16 +287,16 @@ export function firebaseChecks(state: {
 	dataDir: (root: string) => string | undefined;
 	/** Optional `functionsEnv` `.env` path relative to the root, checked for `.gitignore`. */
 	functionsEnvPath?: (root: string) => string | undefined;
-	/** The Firebase config file name relative to workdir. Default: `firebase.json`. */
-	configFile?: string;
+	/** The Firebase config file name relative to workdir. */
+	configFile: string;
 	/** Checkout root (when known at config time) for package-manager-aware install hints. */
 	root?: string;
 	/** App key for checking whether an active profile excluded Firebase. */
-	appName?: string;
+	appName: string;
 	/** `functionsBuild.watch.paths` and the `cwd` they are relative to. */
 	functionsBuildWatch?: WatchPathsOwner;
 }): SetupCheck[] {
-	const configFile = state.configFile ?? FIREBASE_CONFIG_FILE;
+	const { configFile } = state;
 	const pmDir = (() => {
 		if (!state.root) return undefined;
 		const workdir = state.workdir(state.root);
@@ -352,11 +320,7 @@ export function firebaseChecks(state: {
 	const whenActive =
 		(fn: SetupCheck["check"]): SetupCheck["check"] =>
 		(ctx) => {
-			if (
-				state.appName !== undefined &&
-				ctx.activeApps !== undefined &&
-				!ctx.activeApps.has(state.appName)
-			) {
+			if (ctx.activeApps !== undefined && !ctx.activeApps.has(state.appName)) {
 				return true;
 			}
 			return fn(ctx);
@@ -434,7 +398,7 @@ export function firebaseChecks(state: {
 
 				// Once per doctor run: every profile that changes Firebase asks again.
 				const javaMajor = await sharedRead(`java-major:${javaBin}`, () =>
-					detectJavaMajorVersion(javaBin, env),
+					detectJavaMajorVersion(javaBin),
 				);
 				if (javaMajor !== undefined && (javaMajor < 11 || javaMajor >= 21)) {
 					return evaluateJavaVersion(javaMajor, undefined);
@@ -459,11 +423,9 @@ export function firebaseChecks(state: {
 						manager.execDisplay("firebase", setupArgs(download.name)),
 					)
 					.join(" && ");
-				// Behind a blocking guard the CLI's own first download is refused.
 				const guarded =
 					egressGuard?.enabled &&
 					egressGuard.mode === "block" &&
-					state.appName !== undefined &&
 					guardsApp(egressGuard, state.appName);
 				const why = guarded
 					? "the egress guard would refuse the CLI's first download"
@@ -556,7 +518,7 @@ export function firebaseChecks(state: {
 			);
 			const requested = requestedFunctionsNode(
 				project.raw,
-				readJsonFile(join(source, "package.json")),
+				readPackageJson(source),
 			);
 			if (!requested) return true;
 

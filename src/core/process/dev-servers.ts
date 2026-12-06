@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { anySignal, mapValues, pick, toError, typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
-import type { AppReadyTools, ResolvedApp, TaskConfig } from "../../types";
+import type { AppReadyTools, ResolvedApp } from "../../types";
 import { abortableSleep, abortError } from "../deadline";
 import { readEnvOverrides, warnShadowedSecrets } from "../env-overrides";
 import { waitForDevServers } from "../network";
@@ -48,10 +48,15 @@ import {
 	formatPortOwner,
 	getPortOwnerAsync,
 	killPortOwner,
+	type PortOwner,
 	type PortOwnerSnapshot,
 } from "./port-owner";
 import type { AppChild } from "./pty-app";
-import { ReactiveTaskRunner } from "./reactive-tasks";
+import {
+	createReactiveTasks,
+	type ReactiveTaskRunner,
+	type ReactiveTasksInput,
+} from "./reactive-tasks";
 import { printStream, RunOutput } from "./run-output";
 import { planSpawnOrder } from "./start-order";
 import { watchForStopAgain } from "./stop-again";
@@ -73,19 +78,6 @@ export interface AfterAppsTask {
 	 */
 	beforeOtherApps: boolean;
 	run: (signal: AbortSignal) => Promise<void>;
-}
-
-/** Reactive one-shot tasks (`onAppReady` / `watch`) supervised alongside dev servers. */
-interface ReactiveTasksInput {
-	tasks: Readonly<Record<string, TaskConfig>>;
-	/** Full configured apps map so `task.app` resolves its default `cwd` even when reused. */
-	apps?: Readonly<Record<string, Pick<ResolvedApp, "cwd">>>;
-	buildEnv: (
-		task: TaskConfig,
-		signal: AbortSignal,
-	) => Record<string, string> | Promise<Record<string, string>>;
-	/** Apps already running and healthy before this session spawned (e.g. reused apps). */
-	initialReadyApps?: readonly string[];
 }
 
 export interface StartDevServersOptions {
@@ -126,10 +118,9 @@ export interface StartDevServersOptions {
 	/**
 	 * Hold `needsPublicUrls` apps back for wave 2. Default: true.
 	 *
-	 * The whole point of wave 2 is to spawn after `onAfterWave1` has published
-	 * tunnel URLs, so when no tunnel is opening there is nothing to wait for and
-	 * deferring only costs those apps their health check. Pass the expose flag
-	 * here and a single static config behaves correctly with and without it.
+	 * Wave 2 spawns after `onAfterWave1` has published tunnel URLs; with no
+	 * tunnel opening, deferring only delays those apps' health checks. Pass the
+	 * expose flag here so one static config works with and without it.
 	 */
 	deferPublicUrlApps?: boolean;
 	/** Supervise children until they exit. Default: false */
@@ -143,7 +134,6 @@ export interface StartDevServersOptions {
 	waitForHealth?: (
 		apps: Record<string, ResolvedApp>,
 		signal?: AbortSignal,
-		onAppReady?: (name: string) => void,
 	) => Promise<void>;
 	/**
 	 * Every step of an app's life (`app-lifecycle.ts`): spawned (a new
@@ -249,45 +239,45 @@ function resolveAppEnv(
  */
 const HOLDER_RECHECK_MS = 1000;
 
-async function prepareAppPort(
-	name: string,
-	port: number | undefined,
-	graceMs: number | undefined,
-	root: string,
-	projectName: string,
-	verbose: boolean,
-	ports: PortOwnerSnapshot,
-	runtime: ContainerRuntimeAdapter | undefined,
-	skipContainers: boolean | undefined,
-	extraPorts: readonly number[],
-): Promise<"reuse" | "start"> {
-	if (port === undefined) {
-		return "start";
-	}
+/** What preparing any app's ports reads of the run. */
+interface PortScope {
+	root: string;
+	projectName: string;
+	verbose: boolean;
+	runtime: ContainerRuntimeAdapter | undefined;
+	skipContainers: boolean | undefined;
+}
 
-	const decision = await preparePort(
-		name,
-		port,
-		graceMs,
-		root,
-		projectName,
-		verbose,
-		ports,
-		runtime,
-		skipContainers,
-	);
+/** One app's ports, and how long its holder gets to stop. */
+interface AppPorts {
+	name: string;
+	port: number | undefined;
+	extraPorts: readonly number[];
+	graceMs: number | undefined;
+}
+
+function classify(
+	scope: Pick<PortScope, "root" | "projectName" | "runtime">,
+	owner: PortOwner | null,
+) {
+	return classifyPortOccupant(owner, {
+		root: scope.root,
+		projectName: scope.projectName,
+		runtime: scope.runtime?.name,
+	});
+}
+
+async function prepareAppPort(
+	scope: PortScope,
+	app: AppPorts,
+	owners: PortOwnerSnapshot,
+): Promise<"reuse" | "start"> {
+	if (app.port === undefined) return "start";
+
+	const decision = await preparePort(scope, app, app.port, owners);
 	if (decision === "reuse") return "reuse";
 
-	await clearExtraPorts(
-		name,
-		extraPorts,
-		graceMs,
-		root,
-		projectName,
-		verbose,
-		runtime,
-		skipContainers,
-	);
+	await clearExtraPorts(scope, app);
 	return "start";
 }
 
@@ -299,34 +289,15 @@ async function prepareAppPort(
  * snapshot was taken for the apps' own ports. Free ports bind-probe clean,
  * so this costs no `lsof` when nothing was left.
  */
-async function clearExtraPorts(
-	name: string,
-	extraPorts: readonly number[],
-	graceMs: number | undefined,
-	root: string,
-	projectName: string,
-	verbose: boolean,
-	runtime: ContainerRuntimeAdapter | undefined,
-	skipContainers: boolean | undefined,
-): Promise<void> {
-	if (extraPorts.length === 0) return;
-	const extraOwners = await createPortOwnerSnapshotAsync({
-		runtime,
-		skipContainers,
-		ports: [...extraPorts],
+async function clearExtraPorts(scope: PortScope, app: AppPorts): Promise<void> {
+	if (app.extraPorts.length === 0) return;
+	const owners = await createPortOwnerSnapshotAsync({
+		runtime: scope.runtime,
+		skipContainers: scope.skipContainers,
+		ports: [...app.extraPorts],
 	});
-	for (const extra of extraPorts) {
-		await preparePort(
-			name,
-			extra,
-			graceMs,
-			root,
-			projectName,
-			verbose,
-			extraOwners,
-			runtime,
-			skipContainers,
-		);
+	for (const extra of app.extraPorts) {
+		await preparePort(scope, app, extra, owners);
 	}
 }
 
@@ -357,12 +328,8 @@ export async function clearLeftovers(
 	// One after another: a process on several of them is gone after the first.
 	for (const port of ports) {
 		const owner = owners.owner(port);
-		const action = classifyPortOccupant(owner, {
-			root: options.root,
-			projectName: options.projectName,
-			runtime: runtime?.name,
-		});
-		if (action !== "kill" || owner?.kind !== "process") continue;
+		if (classify(options, owner) !== "kill" || owner?.kind !== "process")
+			continue;
 		// Only the holder read above: a port that changed hands since (a new
 		// start of this checkout) is that start's.
 		const released = await killPortOwner(port, {
@@ -377,62 +344,40 @@ export async function clearLeftovers(
 }
 
 async function preparePort(
-	name: string,
+	scope: PortScope,
+	app: AppPorts,
 	port: number,
-	graceMs: number | undefined,
-	root: string,
-	projectName: string,
-	verbose: boolean,
-	ports: PortOwnerSnapshot,
-	runtime?: ContainerRuntimeAdapter,
-	skipContainers?: boolean,
+	owners: PortOwnerSnapshot,
 ): Promise<"reuse" | "start"> {
-	const owner = ports.owner(port);
-	const action = classifyPortOccupant(owner, {
-		root,
-		projectName,
-		runtime: runtime?.name,
-	});
-	return typedSwitch(action, {
+	const { name, graceMs } = app;
+	const { runtime, skipContainers } = scope;
+	const owner = owners.owner(port);
+	const describe = (holder: PortOwner) =>
+		formatPortOwner(port, holder, { runtime: runtime?.name });
+
+	return typedSwitch(classify(scope, owner), {
 		reuse: () => "reuse",
 		fail: async (): Promise<"reuse" | "start"> => {
 			if (!owner) return "start";
 			// A container is not one exiting: asking the runtime again every
 			// 100 ms for a second would only delay the refusal.
 			if (owner.kind === "container") {
-				const held = formatPortOwner(port, owner, { runtime: runtime?.name });
-				throw new AppFailure(name, "start", held);
+				throw new AppFailure(name, "start", describe(owner));
 			}
 			const current = await currentPortOwner(
 				() => getPortOwnerAsync(port, { runtime, skipContainers }),
 				{ timeoutMs: HOLDER_RECHECK_MS },
 			);
-			const recheck = classifyPortOccupant(current, {
-				root,
-				projectName,
-				runtime: runtime?.name,
-			});
-			if (current && recheck === "fail") {
-				const held = formatPortOwner(port, current, { runtime: runtime?.name });
-				throw new AppFailure(name, "start", held);
+			if (current && classify(scope, current) === "fail") {
+				throw new AppFailure(name, "start", describe(current));
 			}
 			// Gone, or since taken by something this run may reuse or stop.
 			const fresh = { owner: () => current, isBusy: () => current !== null };
-			return preparePort(
-				name,
-				port,
-				graceMs,
-				root,
-				projectName,
-				verbose,
-				fresh,
-				runtime,
-				skipContainers,
-			);
+			return preparePort(scope, app, port, fresh);
 		},
 		kill: async (): Promise<"start"> => {
 			const released = await killPortOwner(port, {
-				verbose,
+				verbose: scope.verbose,
 				runtime,
 				skipContainers,
 				timeout: graceMs,
@@ -442,7 +387,7 @@ async function preparePort(
 				? null
 				: await getPortOwnerAsync(port, { runtime, skipContainers });
 			if (holder) {
-				const held = formatPortOwner(port, holder, { runtime: runtime?.name });
+				const held = describe(holder);
 				const stopIt =
 					holder.kind === "process"
 						? `Stop it with \`kill ${holder.pids.join(" ")}\``
@@ -623,11 +568,9 @@ export async function startDevServers(
 
 	const startable = startableApps(apps, productionBuild);
 
-	// Here rather than in the environment layer because this is the one function
-	// every spawner goes through: the environment's `spawn()`, which `start()`
-	// and the CLI both use, lands here, and another caller cannot miss it.
-	// Lowest precedence: the app's computed env is layered on top, and
-	// `loadAppSecrets` drops keys the developer already exported.
+	// Here rather than in the environment layer: every spawner (the
+	// environment's `spawn()`, used by `start()` and the CLI) goes through this
+	// function, so no caller can miss it.
 	const secrets = await loadStartSecrets(
 		startable,
 		(name) => resolveAppEnv(envVarsByApp, name),
@@ -725,20 +668,15 @@ export async function startDevServers(
 			output.announce(name, text, { raw: formatWarn(text), level: "warn" }),
 	});
 
-	if (reactiveTasksInput && Object.keys(reactiveTasksInput.tasks).length > 0) {
-		reactiveTasks = new ReactiveTaskRunner({
-			root,
-			apps: reactiveTasksInput.apps ?? apps,
-			tasks: reactiveTasksInput.tasks,
-			buildEnv: reactiveTasksInput.buildEnv,
-			output,
-			signal: supervisor.signal,
-			watch: options.watch,
-			initialReadyApps: reactiveTasksInput.initialReadyApps,
-			unsetEnv: options.unsetEnv,
-			shutdownGraceMs: options.shutdownGraceMs,
-		});
-	}
+	reactiveTasks = createReactiveTasks(reactiveTasksInput, {
+		root,
+		apps,
+		output,
+		signal: supervisor.signal,
+		watch: options.watch,
+		unsetEnv: options.unsetEnv,
+		shutdownGraceMs: options.shutdownGraceMs,
+	});
 
 	if (afterAppsTask && !afterAppsTask.beforeOtherApps) {
 		overlapTask = createDeferredTask(
@@ -796,11 +734,20 @@ export async function startDevServers(
 		else show();
 	}
 
-	/** `name`'s `extraPorts` as this run holds them. */
-	const extraPortsOf = (name: string): number[] => {
-		const config = startable[name];
-		return config ? allocatedExtraPorts({ [name]: config }, ports) : [];
+	const portScope: PortScope = {
+		root,
+		projectName,
+		verbose,
+		runtime: options.runtime,
+		skipContainers: options.skipContainers,
 	};
+	/** `name`'s ports as this run holds them. */
+	const portsOf = (name: string, config: ResolvedApp): AppPorts => ({
+		name,
+		port: ports[name],
+		extraPorts: allocatedExtraPorts({ [name]: config }, ports),
+		graceMs: config.stopGraceMs,
+	});
 
 	const firstSpawns = new Map<string, Promise<boolean>>();
 	// A replaced app is ready again the way it was the first time: checked
@@ -877,8 +824,7 @@ export async function startDevServers(
 		preloadedOwners?: PortOwnerSnapshot,
 	): Promise<void> {
 		// Per wave, not per run: a later wave spawns after tunnels have opened
-		// and earlier servers have bound their ports, so a snapshot taken before
-		// the first wave would be describing a machine that has since changed.
+		// and earlier servers have bound their ports.
 		supervisor.signal.throwIfAborted();
 
 		const suppliedOwners = preloadedOwners ?? pendingWave1Owners;
@@ -898,16 +844,9 @@ export async function startDevServers(
 		const toStart: [string, ResolvedApp][] = [];
 		for (const [name, config] of Object.entries(wave)) {
 			const prepared = await prepareAppPort(
-				name,
-				ports[name],
-				config.stopGraceMs,
-				root,
-				projectName,
-				verbose,
+				portScope,
+				portsOf(name, config),
 				portOwners,
-				options.runtime,
-				options.skipContainers,
-				extraPortsOf(name),
 			);
 			supervisor.signal.throwIfAborted();
 
@@ -961,28 +900,35 @@ export async function startDevServers(
 					return known !== undefined && known !== replaced ? known : pid;
 				};
 				let spawned: AppChild | undefined;
+				const stopAgain = watchForStopAgain(
+					config.stopAgain,
+					() => spawned,
+					(afterMs) => {
+						const text = `still running ${afterMs / 1000}s after it began shutting down: sent SIGTERM again (stopAgain)`;
+						output.announce(name, text, {
+							raw: formatStep(`${name} ${text}`),
+						});
+					},
+				);
+				// Fresh per spawn: a restart waits for its lines again.
+				const listeners = [
+					onText,
+					watchForReady(name, config),
+					watchForMilestones(name, config, pidOf),
+					stopAgain,
+				].filter((listener) => listener !== undefined);
 				const child = spawnManagedApp(name, config, root, appEnv(name), {
 					attached,
 					extraArgs: attached ? extraArgs : [],
 					productionBuild,
 					waitForExit,
 					output,
-					onText: watchForStopAgain(
-						config.stopAgain,
-						() => spawned,
-						watchForMilestones(
-							name,
-							config,
-							pidOf,
-							watchForReady(name, config, onText),
-						),
-						(afterMs) => {
-							const text = `still running ${afterMs / 1000}s after it began shutting down: sent SIGTERM again (stopAgain)`;
-							output.announce(name, text, {
-								raw: formatStep(`${name} ${text}`),
-							});
-						},
-					),
+					onText:
+						listeners.length === 0
+							? undefined
+							: (text) => {
+									for (const listener of listeners) listener(text);
+								},
 					unsetEnv: options.unsetEnv,
 				});
 				spawned = child;
@@ -999,16 +945,7 @@ export async function startDevServers(
 			// A respawn first clears what the last process may have left on
 			// the app's other ports, as the first spawn did.
 			supervisor.setSpawner(name, async () => {
-				await clearExtraPorts(
-					name,
-					extraPortsOf(name),
-					config.stopGraceMs,
-					root,
-					projectName,
-					verbose,
-					options.runtime,
-					options.skipContainers,
-				);
+				await clearExtraPorts(portScope, portsOf(name, config));
 				return spawnApp();
 			});
 
@@ -1027,10 +964,9 @@ export async function startDevServers(
 	function watchForReady(
 		name: string,
 		config: ResolvedApp,
-		onText: ((text: string) => void) | undefined,
 	): ((text: string) => void) | undefined {
 		const { readiness } = config;
-		if (readiness.kind !== "output") return onText;
+		if (readiness.kind !== "output") return undefined;
 
 		const printed = Promise.withResolvers<void>();
 		printedReady.set(name, printed.promise);
@@ -1041,7 +977,6 @@ export async function startDevServers(
 		let seen = false;
 
 		return (text) => {
-			onText?.(text);
 			if (!seen && scanner.push(text).length > 0) {
 				seen = true;
 				printed.resolve();
@@ -1057,14 +992,12 @@ export async function startDevServers(
 		name: string,
 		config: ResolvedApp,
 		pidOf: () => number | undefined,
-		onText: ((text: string) => void) | undefined,
 	): ((text: string) => void) | undefined {
 		const report = options.onMilestone;
-		if (!report || !config.milestones?.length) return onText;
+		if (!report || !config.milestones?.length) return undefined;
 
 		const scanner = createMilestoneScanner(config.milestones);
 		return (text) => {
-			onText?.(text);
 			const reached = scanner.push(text);
 			const pid = pidOf();
 			if (pid === undefined) return;
@@ -1094,8 +1027,8 @@ export async function startDevServers(
 
 	/**
 	 * A step of an app's process `pid` its output does not show (an
-	 * integration's rebuild): on its row with its milestones, in its log and pane, in
-	 * `buncargo.log`, and printed in stream mode.
+	 * integration's rebuild): on its row with its milestones, in its log and
+	 * pane, in `buncargo.log`, and printed in stream mode.
 	 */
 	function reportStep(
 		name: string,
@@ -1517,8 +1450,6 @@ export async function startDevServers(
 	try {
 		overlapTask?.startIfReady();
 
-		// Prerequisite apps for a blocking `afterAppsTask` (e.g. `seed.afterApps`)
-		// come up first, then the barrier task runs before the remaining apps spawn.
 		for (const layer of order.beforeBarrier) await startWave(layer);
 		if (afterAppsTask?.beforeOtherApps) {
 			await supervisor.race(afterAppsTask.run(supervisor.signal));

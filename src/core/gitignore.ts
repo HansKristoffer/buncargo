@@ -39,6 +39,7 @@ export function isGitIgnored(
 	const asked = options.directory && !path.endsWith("/") ? `${path}/` : path;
 	// Once per doctor run: each profile that changes an integration asks again.
 	return sharedRead(`git-check-ignore:${root}\0${asked}`, () => {
+		// Not `git()`: its exec import would join every config load's graph.
 		const result = Bun.spawnSync(["git", "check-ignore", "-q", asked], {
 			cwd: root,
 			stdout: "ignore",

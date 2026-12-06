@@ -63,9 +63,9 @@ export function allowedHostsOf(
 /**
  * Keys of clients that open their own connections, which the guard's proxy
  * variables never reach: `@elastic/transport` builds an undici `Pool` of
- * its own. Kanpla's SuperAdmin read production data from Elastic Cloud
- * behind the guard. Only names that mean a remote service (a cloud id, not
- * a URL that may be a local container's).
+ * its own, so it reaches production data straight through the guard. Only
+ * names that mean a remote service (a cloud id, not a URL that may be a local
+ * container's).
  */
 const UNPROXIED_CLIENT_KEYS: ReadonlyArray<{
 	readonly keys: readonly string[];
@@ -81,7 +81,7 @@ const UNPROXIED_CLIENT_KEYS: ReadonlyArray<{
  * What one run says about its guarded processes' final environments:
  *
  * - `allowHostsOf`: each process's hosts, and one warning per key none of
- *   them resolved. A key only one app holds (Admin's Unleash URL) is no
+ *   them resolved. A key only one app holds (say, an Unleash URL) is no
  *   problem for the apps without it.
  * - Keys of a client the guard cannot see ({@link UNPROXIED_CLIENT_KEYS}):
  *   one warning per key, as it comes.
@@ -235,7 +235,16 @@ interface CompiledAllowRule {
 	readonly port?: number;
 }
 
-/** Pre-parse `allow` entries once for hot-path checks in the egress proxy. */
+/**
+ * Pre-parse `allow` entries once into the check the egress proxy runs per
+ * request: whether an outbound target (`host`, optional `port`) is permitted.
+ * Private and loopback hosts always are.
+ *
+ * Entries in `allow` support:
+ * - exact hostnames (`"app.unleash-hosted.com"`)
+ * - exact `host:port` (`"api.example.com:443"`)
+ * - leading wildcard subdomains (`"*.unleash-hosted.com"`, `"*.example.com:443"`)
+ */
 export function compileAllowRules(
 	allow: readonly string[],
 ): (rawHost: string, port: number | undefined) => boolean {
@@ -285,22 +294,6 @@ export function compileAllowRules(
 
 		return false;
 	};
-}
-
-/**
- * Whether an outbound target (`host`, optional `port`) is permitted by `allow`.
- *
- * Entries in `allow` support:
- * - exact hostnames (`"app.unleash-hosted.com"`)
- * - exact `host:port` (`"api.example.com:443"`)
- * - leading wildcard subdomains (`"*.unleash-hosted.com"`, `"*.example.com:443"`)
- */
-export function isHostAllowed(
-	rawHost: string,
-	port: number | undefined,
-	allow: readonly string[],
-): boolean {
-	return compileAllowRules(allow)(rawHost, port);
 }
 
 /** Default loopback entries bypassed from the egress proxy. */
@@ -441,8 +434,8 @@ export function withEnvProxyWarningOff(
  * too. `oauth2.googleapis.com`: Google's auth library refreshes gcloud's
  * application default credentials, which it finds in
  * `$HOME/.config/gcloud` whatever `CLOUDSDK_CONFIG` says, on every Firebase
- * CLI start (Kanpla's demo project included), and an app calling Google APIs
- * gets its tokens there.
+ * CLI start (demo projects included), and an app calling Google APIs gets its
+ * tokens there.
  */
 const HARMLESS_EGRESS: ReadonlyArray<{
 	readonly hosts: readonly string[];

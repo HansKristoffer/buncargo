@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { isRecord, typedSwitch } from "hanzio";
-import { canonicalCheckoutPath } from "./canonical-path";
+import { sameCheckoutPath } from "./canonical-path";
 import { buncargoCli } from "./cli-entry";
 import { withFileLock } from "./file-lock";
 import { getWorktreeName } from "./ports";
@@ -12,7 +12,6 @@ import {
 } from "./process-identity";
 import { sharedRead } from "./read-scope";
 import {
-	defineListRegistry,
 	type ListRegistryReadOptions,
 	readJsonDocumentSync,
 	StateFileUnreadableError,
@@ -21,7 +20,6 @@ import {
 import {
 	CHECKOUT_HOLD,
 	getRunsPath,
-	isRunEntry,
 	LIVE,
 	MAX_APP_MILESTONES,
 	REGISTRY_VERSION,
@@ -32,18 +30,14 @@ import {
 	type RunEntry,
 	type RunHold,
 	type RunLifecycle,
-	type RunPhase,
 	type RunSeedEntry,
 	type RunServiceEntry,
-	type RunServiceProblem,
 	type RunServiceStatus,
 	type RunStackEntry,
-	type RunTaskEntry,
-	readLiveCapturesSync,
 	readLiveRunsSync,
 	runPhase,
+	runsRegistry,
 } from "./run-registry-read";
-import { chownToInvokingUser } from "./state-paths";
 
 export {
 	CHECKOUT_HOLD,
@@ -57,44 +51,18 @@ export {
 	type RunDetailEntry,
 	type RunEntry,
 	type RunHold,
-	type RunLifecycle,
-	type RunPhase,
 	type RunServiceEntry,
 	type RunSeedEntry,
-	type RunServiceProblem,
 	type RunServiceStatus,
 	type RunStackEntry,
-	type RunTaskEntry,
-	readLiveCapturesSync,
 	readLiveRunsSync,
 	runPhase,
 };
 
 /**
- * What is running on this machine right now.
- *
- * Nothing on disk answered that question. There were four partial signals and
- * no join between them: a per-project watchdog heartbeat (a pid, under a
- * hashed name you had to know in advance), the hosts route registry (only
- * projects with named hosts, only HTTP services), the tunnel registry (only
- * exposed targets), and container labels (services but never apps, and a
- * process spawn per read). `buncargo ls` needed Docker just to say a project
- * was up.
- *
- * This file is now the only one of those left for runs: the heartbeat folded
- * into it, so a run's liveness, its containers' idle hold and the backend
- * that started them are one record rather than two that could disagree.
- *
- * So a run publishes itself here: identity, every app and service with its URL
- * and state, and the interpreter that started it. Written on start, patched as
- * apps come up, removed on teardown. Readers (`runs`, `stop`, the menu bar app)
- * need no config, no Docker and no git.
- *
- * The file mirrors the hosts route registry deliberately: same list-registry
- * primitive, same atomic temp-and-rename, same `withFileLock` around every
- * read-modify-write, same "prune anything whose owner pid is gone". Two
- * registries that behave differently under concurrency is a bug waiting for a
- * second terminal.
+ * What is running on this machine (`~/.buncargo/runs.json`): each run's
+ * identity, apps, services, hold and lifecycle, written under `withFileLock`
+ * and read without config, Docker or git (docs/internals/run-registry-and-sweep.md).
  */
 
 /** When a finished run's containers are due to come down: see {@link holdExpiry}. */
@@ -135,13 +103,6 @@ export function holdExpiry(
 	};
 }
 
-const registry = defineListRegistry<RunEntry>({
-	version: REGISTRY_VERSION,
-	key: "runs",
-	isEntry: isRunEntry,
-	afterWrite: chownToInvokingUser,
-});
-
 /**
  * The registry's entries. A file an older buncargo wrote (`runs.json` v1)
  * reads as empty, strict or not: its entries cannot be read, and the next
@@ -151,7 +112,7 @@ export async function loadRuns(
 	options: ListRegistryReadOptions = {},
 ): Promise<RunEntry[]> {
 	try {
-		return await registry.read(getRunsPath(), options);
+		return await runsRegistry.read(getRunsPath(), options);
 	} catch (error) {
 		const older =
 			error instanceof StateFileUnreadableError &&
@@ -163,29 +124,25 @@ export async function loadRuns(
 }
 
 function olderRegistryOnDisk(): boolean {
-	return (
-		readJsonDocumentSync(getRunsPath(), (value) =>
-			isRecord(value) &&
-			typeof value.version === "number" &&
-			value.version < REGISTRY_VERSION
-				? true
-				: undefined,
-		) ?? false
+	const version = readJsonDocumentSync(getRunsPath(), (value) =>
+		isRecord(value) && typeof value.version === "number"
+			? value.version
+			: undefined,
 	);
+	return version !== undefined && version < REGISTRY_VERSION;
 }
 
 /**
  * Whether each entry's run is still going, answered with one `ps`.
  *
- * The sweep asks this of every entry several times a tick. Asked one entry
- * at a time, each answer was a fork on macOS. Live means {@link runPhase}
+ * The sweep asks this of every entry several times a tick, and asking one
+ * entry at a time forks once per entry on macOS. Live means {@link runPhase}
  * says so: a released entry never reads as live, whatever its pid.
  */
 export async function runLivenessAsync(
 	runs: readonly RunEntry[],
 	signal?: AbortSignal,
 ): Promise<(run: RunEntry) => boolean> {
-	// Released entries are never live, so skip kill(0) and ps lookups for them.
 	const checkable = runs.filter((run) => run.lifecycle.state !== "released");
 	if (checkable.length === 0) return () => false;
 	const matches = await processIdentityMatcherAsync(checkable, signal);
@@ -222,7 +179,7 @@ function prunedForPublish(runs: readonly RunEntry[]): RunEntry[] {
  * The one place an entry is constructed. The library claims with it before
  * the first container exists, and the CLI publishes the same shape enriched
  * with apps and hosts, so the two cannot drift on identity or on how the
- * menu bar calls back into buncargo, which is where they once did.
+ * menu bar calls back into buncargo.
  */
 export function buildRunEntry(input: {
 	sessionId: string;
@@ -274,16 +231,16 @@ export async function buildRunEntryAsync(
 /**
  * Liveness of the registry's entries, read before its lock is taken: it forks
  * `ps`, and every run on the machine writes under that one lock, so a fork
- * inside it queued four starting runs for a second. An entry that is new since
- * this read, or now names another process, reads as alive, like a process
- * whose identity cannot be read. Only the entries `relevant` keeps are read,
- * and none forks nothing.
+ * inside it stalls every starting run. An entry that is new since this read,
+ * or now names another process, reads as alive, like a process whose identity
+ * cannot be read. Only the entries `relevant` keeps are read; with none,
+ * nothing forks.
  */
 async function livenessBeforeLock(
 	path: string,
 	relevant: (run: RunEntry) => boolean,
 ): Promise<(run: RunEntry) => boolean> {
-	const checked = (await registry.read(path)).filter(relevant);
+	const checked = (await runsRegistry.read(path)).filter(relevant);
 	if (checked.length === 0) return () => true;
 	const alive = await runLivenessAsync(checked);
 	const bySession = new Map(checked.map((run) => [run.sessionId, run]));
@@ -302,7 +259,7 @@ async function updateRuns(
 		runs: RunEntry[],
 	) => RunEntry[] | undefined | Promise<RunEntry[] | undefined>,
 ): Promise<void> {
-	await withFileLock(path, () => registry.update(path, change));
+	await withFileLock(path, () => runsRegistry.update(path, change));
 }
 
 /**
@@ -316,7 +273,7 @@ async function updateRuns(
  *   release cannot reopen it, and it never drops what other writers recorded:
  *   app rows' processes and states, captures, a service's `problem`, the seed.
  */
-export type RunPublishKind = "claim" | "describe";
+type RunPublishKind = "claim" | "describe";
 
 /**
  * The entry a publish leaves, from the one it lands on.
@@ -324,7 +281,7 @@ export type RunPublishKind = "claim" | "describe";
  * Every write of an entry is its owner's, so a publish turns `lost` back to
  * `live`: the owner is demonstrably alive.
  */
-export function mergePublishedRun(
+function mergePublishedRun(
 	existing: RunEntry | undefined,
 	run: RunEntry,
 	kind: RunPublishKind,
@@ -513,7 +470,7 @@ async function publish(run: RunEntry, kind: RunPublishKind): Promise<void> {
  * Mark a session finished, keeping its containers for the hold.
  *
  * The first release wins. Teardown, the signal handler and `stop()` can all
- * reach this, and stamping it again each time pushed the hold later by
+ * reach this, and stamping it again each time would push the hold later by
  * however long teardown took. A session with no services is removed instead:
  * there is nothing for the sweep to hold, and a dead row would show to
  * anything that forgot to filter.
@@ -546,8 +503,8 @@ export async function releaseRun(sessionId: string): Promise<void> {
  *
  * What "newest" means wherever one session has to speak for a stack (the
  * sweep's owner, {@link holdToInherit}). Not `updatedAt`, which every patch
- * moves: a dead session's service watch writing a `problem`, or an app
- * reporting ready, made it the stack's owner and its hold the stack's.
+ * moves: a dead session's service watch writing a `problem` would make it the
+ * stack's owner and its hold the stack's.
  */
 function runLifecycleAt(
 	run: Pick<RunEntry, "lifecycle" | "startedAt">,
@@ -628,7 +585,7 @@ export async function retireRuns(
 }
 
 /** A runtime, and the binary, a teardown took a project's containers down through. */
-export type ContainerRuntimeRef = NonNullable<RunServiceEntry["container"]>;
+type ContainerRuntimeRef = NonNullable<RunServiceEntry["container"]>;
 
 function runtimeKey(ref: Pick<ContainerRuntimeRef, "runtime" | "binary">) {
 	return `${ref.runtime}\0${ref.binary ?? ""}`;
@@ -683,9 +640,8 @@ export async function retireProjectRuns(target: {
 }): Promise<void> {
 	const ofProject = (entry: RunEntry) =>
 		entry.projectName === target.projectName && entry.root === target.root;
-	// Only a finished entry held on the downed runtimes is retired with it:
-	// liveness is read for those alone, and a teardown that downed nothing
-	// forks no `ps`.
+	// Liveness is read only for these, so a teardown that downed nothing forks
+	// no `ps`.
 	const retirable = (entry: RunEntry) =>
 		ofProject(entry) &&
 		entry.sessionId !== target.sessionId &&
@@ -747,9 +703,9 @@ export function ownerChange(
  *
  * Only ever stamps an entry that is still `live` on disk, so the grace keeps
  * counting from the first time it was noticed however many sweeps see it. A
- * stamp goes as soon as the owner reads as itself again: one wrong "gone" (a
- * `ps` that timed out) otherwise stayed for good, and `holdToInherit`
- * counted the live run as finished.
+ * stamp goes as soon as the owner reads as itself again, so one wrong "gone"
+ * (a `ps` that timed out) does not make `holdToInherit` count a live run as
+ * finished.
  */
 export async function markOwnersLost(input: {
 	lost: readonly Pick<RunEntry, "sessionId" | "lifecycle">[];
@@ -781,15 +737,15 @@ export async function markOwnersLost(input: {
 	for (const run of input.back) run.lifecycle = LIVE;
 }
 
-export type RunAppUpdate = Partial<RunAppEntry> & { name: string };
+type RunAppUpdate = Partial<RunAppEntry> & { name: string };
 
 export interface RunPatch {
 	/**
 	 * Apps whose restart the run began: back to `starting` whatever their
-	 * rows said, before the run replaces them. No status update can say it: a new
-	 * pid on a running app is that app adopting its detached server, so a
-	 * restarted app kept reading `ready`, and `restart && wait` returned on
-	 * the process it had just replaced.
+	 * rows said, before the run replaces them. No status update can say it: a
+	 * new pid on a running app is that app adopting its detached server, so a
+	 * restarted app would keep reading `ready` and `restart && wait` would
+	 * return on the process it just replaced.
 	 */
 	restarting?: string[];
 	apps?: RunAppUpdate[];
@@ -798,9 +754,8 @@ export interface RunPatch {
 	primaryApp?: string;
 	/**
 	 * Steps apps' processes reached (`AppConfig.milestones`, and steps
-	 * integrations report), appended to
-	 * each app's row while it still shows that `pid`: a step a replaced
-	 * process printed late is never the new one's.
+	 * integrations report), appended to each app's row while it still shows
+	 * that `pid`: a step a replaced process printed late is never the new one's.
 	 */
 	milestones?: Array<RunAppMilestone & { app: string; pid: number }>;
 	/** Merged into the existing captures. */
@@ -822,10 +777,7 @@ export interface RunPatch {
  * and the run both record an app's end after SIGTERM, and an app that exits
  * non-zero on SIGTERM was still stopped on purpose.
  */
-export function nextAppRow(
-	row: RunAppEntry,
-	update: RunAppUpdate,
-): RunAppEntry {
+function nextAppRow(row: RunAppEntry, update: RunAppUpdate): RunAppEntry {
 	const ended = row.status === "stopped" || row.status === "failed";
 	const newProcess = update.pid !== undefined && update.pid !== row.pid;
 	if (newProcess) {
@@ -1016,18 +968,6 @@ export function groupRunsByProject(runs: RunEntry[]): Map<string, RunEntry[]> {
 	return groups;
 }
 
-function matchesRoot(
-	runRoot: string,
-	root: string,
-	canonical: string,
-): boolean {
-	return (
-		runRoot === root ||
-		runRoot === canonical ||
-		canonicalCheckoutPath(runRoot) === canonical
-	);
-}
-
 /**
  * The liveness a waiting reader last read, by each entry's process and
  * lifecycle: re-read only for an entry it has not seen or after
@@ -1068,9 +1008,8 @@ export async function findRunsByRoot(
 	root: string,
 	memo?: LivenessMemo,
 ): Promise<RunEntry[]> {
-	const canonical = canonicalCheckoutPath(root);
-	const candidates = (await loadRuns({ strict: true })).filter((run) =>
-		matchesRoot(run.root, root, canonical),
+	const candidates = (await readAllRuns()).filter((run) =>
+		sameCheckoutPath(run.root, root),
 	);
 	if (candidates.length === 0) return [];
 	const alive = memo
@@ -1079,28 +1018,31 @@ export async function findRunsByRoot(
 	return candidates.filter(alive);
 }
 
-/**
- * A checkout's live sessions, and its finished ones whose services may still
- * stand: released into the idle hold, or crashed. Those are what `stop` can
- * still take down, though no reader that filters live entries shows them.
- */
-export async function findCheckoutRuns(
-	root: string,
-): Promise<{ live: RunEntry[]; held: RunEntry[] }> {
-	const canonical = canonicalCheckoutPath(root);
-	return readCheckoutRuns((run) => matchesRoot(run.root, root, canonical));
+/** {@link readRunsWithLiveness} for one checkout's entries. */
+export function findCheckoutRuns(root: string) {
+	return readRunsWithLiveness((run) => sameCheckoutPath(run.root, root));
 }
 
 /**
- * {@link findCheckoutRuns} for every entry `select` keeps, with one liveness
- * read: what a full port range asks of every claim's checkout at once.
+ * The entries `select` keeps (default: every one), with one liveness read
+ * between them. `live`: the sessions still going. `held`: the finished ones
+ * whose services may still stand, released into the idle hold or crashed:
+ * what `stop` can still take down, though no reader of live entries shows
+ * them.
  */
-export async function readCheckoutRuns(
-	select: (run: RunEntry) => boolean,
-): Promise<{ live: RunEntry[]; held: RunEntry[] }> {
-	const runs = (await loadRuns({ strict: true })).filter(select);
+export async function readRunsWithLiveness(
+	select: (run: RunEntry) => boolean = () => true,
+): Promise<{
+	runs: RunEntry[];
+	alive: (run: RunEntry) => boolean;
+	live: RunEntry[];
+	held: RunEntry[];
+}> {
+	const runs = (await readAllRuns()).filter(select);
 	const alive = await runLivenessAsync(runs);
 	return {
+		runs,
+		alive,
 		live: runs.filter(alive),
 		held: runs.filter((run) => !alive(run) && run.services.length > 0),
 	};
@@ -1111,20 +1053,13 @@ export async function readCheckoutRuns(
  * the port owners, the sweep, the registry report and the Functions worker
  * check all ask.
  */
-export function readRunsAndLiveness(): Promise<{
-	runs: RunEntry[];
-	alive: (run: RunEntry) => boolean;
-}> {
-	return sharedRead("runs-and-liveness", async () => {
-		const runs = await readAllRuns();
-		return { runs, alive: await runLivenessAsync(runs) };
-	});
+export function readRunsAndLiveness() {
+	return sharedRead("runs-and-liveness", () => readRunsWithLiveness());
 }
 
 /** Inspection filters stale owners in memory without mutating persisted state. */
 export async function readLiveRuns(): Promise<RunEntry[]> {
-	const runs = await loadRuns({ strict: true });
-	return runs.filter(await runLivenessAsync(runs));
+	return (await readRunsWithLiveness()).live;
 }
 
 /**

@@ -1,15 +1,9 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
+import { useTempDirs } from "../test-env.testing";
 import {
 	isLockStale,
 	LOCK_STALE_MS,
@@ -20,22 +14,17 @@ import {
 	writeStoreEntries,
 } from "./store";
 
+const tempDir = useTempDirs();
+
 const fixtures = join(import.meta.dir, "fixtures", "stores");
 /** A fixture is a store root, laid out like `~/.buncargo/files`. */
 const fixture = (name: string) =>
 	join(fixtures, name, "github.com", "acme", "app");
 
-const temps: string[] = [];
 function temp(): string {
-	const dir = mkdtempSync(join(tmpdir(), "buncargo-store-"));
-	temps.push(dir);
+	const dir = tempDir("buncargo-store-");
 	return dir;
 }
-afterEach(() => {
-	for (const dir of temps.splice(0))
-		rmSync(dir, { recursive: true, force: true });
-});
-
 /** A pid that existed and has exited. */
 function deadPid(): number {
 	return spawnSync("true").pid;

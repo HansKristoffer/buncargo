@@ -16,7 +16,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { buildSharedEnvValues } from "../core/env";
 import type { PortMap, UrlMap } from "../core/ports";
-import { writeTextFile } from "../core/registry-file";
+import { writeFileAtomic } from "../core/registry-file";
 import type { EnvFileOption, EnvFileOptions, ResolvedService } from "../types";
 
 /** `.env` line: optional `export`, a key, `=`, then the value. */
@@ -88,7 +88,7 @@ export function rewriteEnvValues(
  * Built from the *loopback* URLs, never the named `https://` hosts: the whole
  * reason to write this file is tooling that cannot use the local CA.
  */
-function buildBaseEnvFileUpdates(input: {
+export function buildEnvFileUpdates(input: {
 	projectName: string;
 	services: Record<string, ResolvedService>;
 	ports: PortMap;
@@ -109,25 +109,6 @@ function buildBaseEnvFileUpdates(input: {
 	for (const [key, value] of Object.entries(shared)) {
 		if (value !== undefined) updates[key] = String(value);
 	}
-	return updates;
-}
-
-export function buildEnvFileUpdates(input: {
-	projectName: string;
-	services: Record<string, ResolvedService>;
-	ports: PortMap;
-	loopbackUrls: UrlMap;
-	values?: EnvFileOptions["values"];
-}): Record<string, string> {
-	const updates = buildBaseEnvFileUpdates(input);
-
-	// Last, so a repo can correct a computed value rather than only add to it.
-	for (const [key, value] of Object.entries(
-		input.values?.(input.ports, input.loopbackUrls) ?? {},
-	)) {
-		if (value !== undefined) updates[key] = String(value);
-	}
-
 	return updates;
 }
 
@@ -219,7 +200,7 @@ async function syncOneEnvFile(
 		return { path, changed, created };
 	}
 
-	await writeTextFile(path, next);
+	await writeFileAtomic(path, next);
 	return { path, changed, created };
 }
 
@@ -241,7 +222,7 @@ export async function syncEnvFiles(input: {
 }): Promise<EnvFileSyncResult[]> {
 	const entries = resolveEnvFileList(input.envFile);
 	if (entries.length === 0) return [];
-	const baseUpdates = buildBaseEnvFileUpdates(input);
+	const baseUpdates = buildEnvFileUpdates(input);
 	return Promise.all(
 		entries.map((entry) =>
 			syncOneEnvFile(entry, {

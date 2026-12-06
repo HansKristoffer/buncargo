@@ -1,14 +1,9 @@
 import type { NamedHost } from "../../types";
-import { isProcessAlive } from "../process/lifecycle";
+import { processIdentityMatcherAsync } from "../process-identity";
+import { ownersAliveSync } from "../process-identity-sync";
 import {
-	processIdentityMatcherAsync,
-	readProcessIdentitiesCached,
-} from "../process-identity";
-import {
-	type HostsRoute,
 	liveNamedHosts,
 	loadHostRoutesSync,
-	type RouteOwnerCheck,
 	type RouteOwners,
 } from "./registry";
 
@@ -22,43 +17,9 @@ import {
  * decided.
  */
 export const identityRouteOwners: RouteOwners = async (routes) => {
-	const recorded = routes.flatMap(({ pid, processIdentity }) =>
-		processIdentity === undefined ? [] : [{ pid, processIdentity }],
-	);
-	const matches = await processIdentityMatcherAsync(recorded);
-	const judged = new Set(recorded.map((entry) => entry.pid));
-
-	return ({ pid, processIdentity }) =>
-		processIdentity !== undefined && judged.has(pid)
-			? matches(pid, processIdentity)
-			: isProcessAlive(pid);
+	const matches = await processIdentityMatcherAsync(routes);
+	return ({ pid, processIdentity }) => matches(pid, processIdentity);
 };
-
-/**
- * {@link identityRouteOwners} for a synchronous reader: one identity read for
- * the live owners it has not seen before, nothing at all when none is new.
- * `getEnvVar` runs this inside users' configs on every load and reload, so
- * a run's identity is read once per process, not once per call.
- */
-function identityRouteOwnersSync(
-	routes: readonly HostsRoute[],
-): RouteOwnerCheck {
-	const recordedLive = routes.flatMap((route) => {
-		const isLiveRecordedApp =
-			route.kind === "app" &&
-			route.processIdentity !== undefined &&
-			isProcessAlive(route.pid);
-		return isLiveRecordedApp ? [route.pid] : [];
-	});
-	const identities = readProcessIdentitiesCached(recordedLive);
-
-	return ({ pid, processIdentity }) => {
-		if (!isProcessAlive(pid)) return false;
-		if (processIdentity === undefined) return true;
-		const actual = identities.get(pid);
-		return actual === undefined || actual === processIdentity;
-	};
-}
 
 /**
  * The entries of `root`'s plan whose named URL is live
@@ -75,6 +36,8 @@ export function readLiveNamedHostsSync(
 		root,
 		plan,
 		routes,
-		ownerAlive: identityRouteOwnersSync(routes),
+		ownerAlive: ownersAliveSync(
+			routes.flatMap((route) => (route.kind === "app" ? [route] : [])),
+		),
 	});
 }

@@ -1,14 +1,16 @@
 import { expect, it } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { signalProcessTree } from "../core/process/port-owner";
+import { envWith, until, useTempDirs } from "../core/test-env.testing";
 import { standInForWatchdog } from "../core/watchdog.testing";
+import { CLI, spawnCli } from "./cli.testing";
+
+const tempDir = useTempDirs();
 
 for (const stop of ["command", "SIGINT"] as const) {
 	it(`publishes a detached app as ready and cleans it up through ${stop}`, async () => {
-		const root = await mkdtemp(join(tmpdir(), "buncargo-detached-cli-"));
-		const cli = resolve(import.meta.dir, "bin.ts");
+		const root = tempDir("buncargo-detached-cli-");
 		await Bun.write(
 			join(root, "package.json"),
 			JSON.stringify({ name: "detached-test", private: true }),
@@ -19,7 +21,6 @@ for (const stop of ["command", "SIGINT"] as const) {
 
 		const marker = join(root, "child.pid");
 		const env = {
-			...process.env,
 			HOME: root,
 			CI: "1",
 			BUNCARGO_PORT_OFFSET: "0",
@@ -41,9 +42,9 @@ for (const stop of ["command", "SIGINT"] as const) {
 
 		await standInForWatchdog(root);
 
-		const child = Bun.spawn([process.execPath, cli, "dev", "--no-hosts"], {
+		const child = Bun.spawn([...CLI, "dev", "--no-hosts"], {
 			cwd: root,
-			env,
+			env: envWith(env),
 			stdout: "pipe",
 			stderr: "pipe",
 		});
@@ -52,52 +53,44 @@ for (const stop of ["command", "SIGINT"] as const) {
 		let detachedPid: number | undefined;
 
 		try {
-			const deadline = Date.now() + 10000;
-			let app:
-				{ pid: number; status: string; processIdentity: string } | undefined;
-			while (Date.now() < deadline) {
-				if (await Bun.file(marker).exists()) {
-					detachedPid = Number(await Bun.file(marker).text());
-				}
+			await until(
+				async () => {
+					if (await Bun.file(marker).exists()) {
+						detachedPid = Number(await Bun.file(marker).text());
+					}
+					// A fresh read each time: a `Bun.file` stat taken before the run
+					// renames a newer registry into place reads that one cut short.
+					const registry = await readFile(
+						join(root, ".buncargo", "runs.json"),
+						"utf8",
+					)
+						.then(JSON.parse)
+						.catch(() => undefined);
+					const app = registry?.runs?.[0]?.apps?.[0];
+					if (app?.pid === detachedPid && app?.status === "ready") return true;
+					if (child.exitCode !== null) {
+						throw new Error((await output) + (await errors));
+					}
+					return false;
+				},
+				{ what: "the detached app to be ready", timeoutMs: 10_000 },
+			);
 
-				// A fresh read each time: a `Bun.file` stat taken before the run
-				// renames a newer registry into place reads that one cut short.
-				const registry = await readFile(
-					join(root, ".buncargo", "runs.json"),
-					"utf8",
-				)
-					.then(JSON.parse)
-					.catch(() => undefined);
-				app = registry?.runs?.[0]?.apps?.[0];
-
-				if (app?.pid === detachedPid && app?.status === "ready") break;
-				if (child.exitCode !== null) {
-					throw new Error((await output) + (await errors));
-				}
-
-				await Bun.sleep(25);
-			}
-
-			const runs = Bun.spawn([process.execPath, cli, "runs", "--json"], {
-				cwd: root,
-				env,
-				stdout: "pipe",
-				stderr: "pipe",
-			});
-			const listedRun = JSON.parse(await new Response(runs.stdout).text())
-				.runs[0];
+			const runs = await spawnCli(root, ["runs", "--json"], { env });
+			const listedRun = JSON.parse(runs.stdout).runs[0];
 			const listed = listedRun.apps[0];
-			expect(await runs.exited).toBe(0);
+			expect(runs.exitCode).toBe(0);
 			expect(listed.pid).toBe(detachedPid);
 			expect(listed.status).toBe("ready");
 			expect(listed.processIdentity).toStartWith("v2:");
 
 			if (stop === "command") {
-				const stopped = Bun.spawn(
-					[process.execPath, cli, "stop", "app", "--root", listedRun.root],
-					{ cwd: root, env, stdout: "ignore", stderr: "pipe" },
+				const stopped = await spawnCli(
+					root,
+					["stop", "app", "--root", listedRun.root],
+					{ env },
 				);
-				expect(await stopped.exited).toBe(0);
+				expect(stopped.exitCode).toBe(0);
 			} else {
 				child.kill("SIGINT");
 			}
@@ -120,7 +113,6 @@ for (const stop of ["command", "SIGINT"] as const) {
 					signalProcessTree(detachedPid, "SIGKILL");
 				} catch {}
 			}
-			await rm(root, { recursive: true, force: true });
 		}
 	}, 25000);
 }

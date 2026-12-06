@@ -1,4 +1,5 @@
 import { isDiscoveredApp } from "../../config/discover-apps";
+import { plural } from "../../core/style";
 import { loadDevEnv } from "../../loader";
 import { BASE_EXITS, commaList, defineCommand } from "../command-spec";
 import { CliError } from "../errors";
@@ -46,9 +47,7 @@ async function build(
 		}
 	}
 
-	log.success(
-		`Built ${selected.length} app${selected.length === 1 ? "" : "s"}.`,
-	);
+	log.success(`Built ${plural(selected.length, "app")}.`);
 	return 0;
 }
 

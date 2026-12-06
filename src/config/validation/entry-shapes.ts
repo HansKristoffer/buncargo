@@ -5,7 +5,6 @@ import {
 	keysChecked,
 	RENAMED_KEYS,
 	SERVICE_KEYS,
-	unknownKeyErrors,
 	WATCH_KEYS,
 } from "./key-tables";
 import type { ShapeChecks } from "./shape-checks";
@@ -42,11 +41,11 @@ export function validateWatchShape(
 	path: string,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check, strings } = checks;
+	const { errors, record, check, strings, unknownKeys } = checks;
 	if (watch === undefined || !record(watch, path)) return;
 
 	const { debounceMs } = watch;
-	errors.push(...unknownKeyErrors(watch, path, WATCH_KEYS));
+	unknownKeys(watch, path, WATCH_KEYS);
 	check(
 		watch.paths,
 		`${path}.paths`,
@@ -156,7 +155,7 @@ function validateAppEntry(
 		for (const [name, capture] of Object.entries(entry.captures)) {
 			const capturePath = `${path}.captures.${name}`;
 			if (!record(capture, capturePath)) continue;
-			errors.push(...unknownKeyErrors(capture, capturePath, CAPTURE_KEYS));
+			checks.unknownKeys(capture, capturePath, CAPTURE_KEYS);
 			if (!(capture.pattern instanceof RegExp))
 				errors.push(`${capturePath}.pattern must be a regular expression`);
 			if (!["publicUrl", "value", "event"].includes(String(capture.as)))
@@ -263,9 +262,7 @@ function validateServiceEntry(
 					return;
 				}
 				if (!record(bucket, bucketPath)) return;
-				checks.errors.push(
-					...unknownKeyErrors(bucket, bucketPath, ["name", "policy"]),
-				);
+				checks.unknownKeys(bucket, bucketPath, ["name", "policy"]);
 				if (bucket.name === undefined) {
 					checks.errors.push(`${bucketPath}.name is required`);
 				} else {
@@ -292,7 +289,8 @@ export function validateEntryShapes(
 	value: Record<string, unknown>,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check, fields, duration, envValues } = checks;
+	const { errors, record, check, fields, duration, envValues, unknownKeys } =
+		checks;
 	errors.push(...sharedEnvNames(value));
 
 	for (const kind of ["services", "apps"] as const) {
@@ -309,7 +307,7 @@ export function validateEntryShapes(
 			if (!record(entry, path)) continue;
 
 			const table = kind === "apps" ? APP_KEYS : SERVICE_KEYS;
-			errors.push(...unknownKeyErrors(entry, path, table, RENAMED_KEYS[kind]));
+			unknownKeys(entry, path, table, RENAMED_KEYS[kind]);
 			for (const type of ["boolean", "string", "function"] as const)
 				fields(entry, `${path}.`, keysChecked(table, type), type);
 			for (const key of keysChecked(table, "duration"))

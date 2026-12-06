@@ -1,26 +1,14 @@
 /**
- * Functions `.env` generation for `buncargo/firebase`: filters Firebase Cloud
- * Functions reserved keys, invalid identifiers, and excluded patterns, then
- * serializes values with single-quote safety for both `firebase-tools` and
- * `npm dotenv`, writing atomically with `0o600` permissions and persisting any
- * pre-existing user `.env` backup on disk so it survives a crash or SIGKILL.
- * Also what a run does with the file: the values it is rendered from (Infisical
- * scopes, the shell, `values`), its write before the servers start, its
- * rewrites, and its removal or restore when the run ends.
+ * The Cloud Functions `.env` of `buncargo/firebase`: rendering it, writing it
+ * with a crash-safe backup of the user's own file, and what a run does with
+ * it (the values it is rendered from, its rewrites, and its removal or
+ * restore when the run ends).
  */
 
-import { createHash, randomBytes } from "node:crypto";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { writeFileAtomicSync } from "../core/registry-file";
 import { readInfisicalProjectId } from "../core/secrets/project-config";
 import {
 	matchesSecretPattern,
@@ -194,23 +182,6 @@ export interface FunctionsEnvHandle {
 	restore(): void;
 }
 
-function writeAtomicFile(
-	path: string,
-	content: string | Buffer,
-	mode: number,
-): void {
-	mkdirSync(dirname(path), { recursive: true });
-	const tempPath = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-	try {
-		writeFileSync(tempPath, content, { mode, flag: "wx" });
-		chmodSync(tempPath, mode);
-		renameSync(tempPath, path);
-	} catch (error) {
-		rmSync(tempPath, { force: true });
-		throw error;
-	}
-}
-
 function backupPaths(
 	backupDir: string,
 	targetPath: string,
@@ -226,10 +197,9 @@ function backupPaths(
 }
 
 function readDiskBackup(
-	backupDir: string | undefined,
+	backupDir: string,
 	targetPath: string,
 ): { content: Buffer; mode: number } | undefined {
-	if (!backupDir) return undefined;
 	const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
 	if (!existsSync(dataPath)) return undefined;
 	try {
@@ -247,15 +217,14 @@ function readDiskBackup(
 
 /**
  * Write `content` to `targetPath` atomically with `0o600` permissions, backing
- * up any pre-existing user-authored file (on disk inside `backupDir` when
- * given, so a crash or SIGKILL cannot lose the original `.env`).
+ * up any pre-existing user-authored file on disk inside `backupDir`, so a
+ * crash or SIGKILL cannot lose the original `.env`.
  */
 export function writeFunctionsEnvFile(
 	targetPath: string,
 	content: string,
-	options: { backupDir?: string } = {},
+	backupDir: string,
 ): FunctionsEnvHandle {
-	const { backupDir } = options;
 	let backup: { content: Buffer; mode: number } | undefined;
 
 	if (existsSync(targetPath)) {
@@ -264,11 +233,9 @@ export function writeFunctionsEnvFile(
 		if (!text.startsWith(BUNCARGO_FUNCTIONS_ENV_HEADER)) {
 			const mode = statSync(targetPath).mode & 0o777;
 			backup = { content: existing, mode };
-			if (backupDir) {
-				const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
-				writeAtomicFile(dataPath, existing, 0o600);
-				writeAtomicFile(metaPath, mode.toString(8), 0o600);
-			}
+			const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
+			writeFileAtomicSync(dataPath, existing, { mode: 0o600 });
+			writeFileAtomicSync(metaPath, mode.toString(8), { mode: 0o600 });
 		} else {
 			// A prior crashed run left our generated file on disk; recover its
 			// persisted user backup so the next clean exit restores it.
@@ -278,7 +245,7 @@ export function writeFunctionsEnvFile(
 		backup = readDiskBackup(backupDir, targetPath);
 	}
 
-	writeAtomicFile(targetPath, content, 0o600);
+	writeFileAtomicSync(targetPath, content, { mode: 0o600 });
 
 	let restored = false;
 	return {
@@ -290,7 +257,9 @@ export function writeFunctionsEnvFile(
 			const current = existsSync(targetPath)
 				? readFileSync(targetPath, "utf8")
 				: undefined;
-			if (current !== next) writeAtomicFile(targetPath, next, 0o600);
+			if (current !== next) {
+				writeFileAtomicSync(targetPath, next, { mode: 0o600 });
+			}
 		},
 		restore: () => {
 			if (restored) return;
@@ -298,12 +267,12 @@ export function writeFunctionsEnvFile(
 			try {
 				const toRestore = backup ?? readDiskBackup(backupDir, targetPath);
 				if (toRestore) {
-					writeAtomicFile(targetPath, toRestore.content, toRestore.mode);
-					if (backupDir) {
-						const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
-						rmSync(dataPath, { force: true });
-						rmSync(metaPath, { force: true });
-					}
+					writeFileAtomicSync(targetPath, toRestore.content, {
+						mode: toRestore.mode,
+					});
+					const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
+					rmSync(dataPath, { force: true });
+					rmSync(metaPath, { force: true });
 					return;
 				}
 				if (existsSync(targetPath)) {
@@ -388,27 +357,13 @@ export async function loadFunctionsEnvValues(
 			? requiredSecretKeys(fnEnv.secrets)
 			: [];
 	if (fnEnv.secrets && secretDefaults !== false) {
-		const {
-			describeSecretsError,
-			fetchScopeSecrets,
-			stopsTheRun,
-			warnSecretsOnce,
-		} = await import("../core/secrets/index");
-		const scopes = resolveScopes(fnEnv.secrets, secretDefaults);
-		const layers = await Promise.all(
-			scopes.map(async (scope) => {
-				try {
-					// Use `fetchScopeSecrets` instead of `loadScopeSecrets` so keys
-					// overridden in the developer's shell are kept in `functions/.env`
-					// with the shell's value rather than dropped.
-					return await fetchScopeSecrets(scope, { signal: ctx.signal });
-				} catch (error) {
-					ctx.signal?.throwIfAborted();
-					if (stopsTheRun(error)) throw error;
-					warnSecretsOnce(scope, describeSecretsError(error));
-					return {};
-				}
-			}),
+		const { describeSecretsError, fetchEachScope } =
+			await import("../core/secrets/index");
+		// Fetched, not `loadScopeSecrets`: a key overridden in the developer's
+		// shell is kept in `functions/.env` with the shell's value, not dropped.
+		const layers = await fetchEachScope(
+			resolveScopes(fnEnv.secrets, secretDefaults),
+			{ signal: ctx.signal, warning: describeSecretsError },
 		);
 		const fetchedSecrets: Record<string, string> = {};
 		for (const layer of layers) Object.assign(fetchedSecrets, layer);
@@ -470,9 +425,7 @@ export function writeRunFunctionsEnv(
 		isolateCredentials: render.isolateCredentials,
 		egressEnv,
 	}).content;
-	const handle = writeFunctionsEnvFile(targetPath, content, {
-		backupDir: render.backupDir,
-	});
+	const handle = writeFunctionsEnvFile(targetPath, content, render.backupDir);
 	return {
 		handle,
 		values,

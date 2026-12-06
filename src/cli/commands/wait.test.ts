@@ -1,25 +1,31 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { buildRunEntry, patchRun, publishRun } from "../../core/run-registry";
-import { useTempHome } from "../../core/test-env.testing";
+import { beforeEach, describe, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
+	buildRunEntry,
+	patchRun,
+	publishRun,
+	type RunAppEntry,
+} from "../../core/run-registry";
+import { envWith, useTempDirs, useTempHome } from "../../core/test-env.testing";
+import { CLI, runCli } from "../cli.testing";
+import {
+	healthVerdict,
 	newestLiveRun,
 	parseStepSince,
+	pollRuns,
 	seedWaitVerdict,
 	stepVerdict,
 	WAIT_EXIT,
-	waitVerdict,
 	warmVerdict,
 } from "./wait";
 
-const cli = resolve(import.meta.dir, "../bin.ts");
-const home = useTempHome();
+useTempHome();
+const tempDir = useTempDirs();
 let root: string;
 
 beforeEach(async () => {
-	root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-wait-root-")));
+	root = tempDir("buncargo-wait-root-");
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
 	// This test process stands in for the `dev` run, so the entry is live.
 	await publishRun({
@@ -42,14 +48,10 @@ beforeEach(async () => {
 		],
 	});
 });
-afterEach(() => {
-	rmSync(root, { recursive: true, force: true });
-});
-
 function wait(...args: string[]) {
-	return Bun.spawn([process.execPath, cli, "wait", ...args], {
+	return Bun.spawn([...CLI, "wait", ...args], {
 		cwd: root,
-		env: { ...process.env, HOME: home() },
+		env: envWith(),
 		stdout: "pipe",
 		stderr: "pipe",
 	});
@@ -77,23 +79,34 @@ it("holds until the app stops", async () => {
 	expect(await child.exited).toBe(0);
 }, 10_000);
 
-// A signal that arrived while a poll read the registry was answered from
-// that poll: "healthy" (exit 0) when the app came up in it.
-it("reports an interrupted wait as interrupted, whatever its last poll read", () => {
+// A signal wins over what the poll read, even an app that came up in it:
+// the wait reports it interrupted (128 + the signal), never healthy.
+it("reports an interrupted wait as interrupted, whatever its last poll read", async () => {
 	const ready = { name: "platform", status: "ready" } as const;
-	expect(
-		waitVerdict({ app: ready, interrupted: "SIGTERM", pastDeadline: false }),
-	).toEqual({ kind: "interrupted", code: 143 });
-	expect(
-		waitVerdict({
-			app: { name: "platform", status: "starting" },
-			interrupted: "SIGINT",
-			pastDeadline: true,
-		}),
-	).toEqual({ kind: "interrupted", code: 130 });
-	expect(
-		waitVerdict({ app: ready, interrupted: undefined, pastDeadline: false }),
-	).toEqual({ kind: "healthy" });
+	const poll = (
+		app: RunAppEntry,
+		interrupted: "SIGINT" | "SIGTERM" | undefined,
+		deadline: number,
+	) =>
+		pollRuns(async () => app, healthVerdict, {
+			deadline,
+			interrupted: () => interrupted,
+			next: async () => {},
+		});
+	expect(await poll(ready, "SIGTERM", Infinity)).toEqual({
+		last: ready,
+		kind: "interrupted",
+		code: 143,
+	});
+	const starting = { name: "platform", status: "starting" } as const;
+	expect(await poll(starting, "SIGINT", 0)).toMatchObject({ code: 130 });
+	expect(await poll(ready, undefined, 0)).toMatchObject({
+		kind: "settled",
+		value: "ready",
+	});
+	expect(await poll(starting, undefined, 0)).toMatchObject({
+		kind: "timed-out",
+	});
 });
 
 it("times out, naming a missing app", async () => {
@@ -405,31 +418,15 @@ describe("wait --seed", () => {
 		expect(await wait("--seed", "--timeout=1").exited).toBe(WAIT_EXIT.timeout);
 	}, 15_000);
 
-	it("exits 5 when the checkout has no run", async () => {
-		const other = realpathSync(
-			mkdtempSync(join(tmpdir(), "buncargo-wait-none-")),
+	it("exits 5 when the checkout has no run", () => {
+		const other = tempDir("buncargo-wait-none-");
+		writeFileSync(
+			join(other, "package.json"),
+			JSON.stringify({ workspaces: [] }),
 		);
-		try {
-			writeFileSync(
-				join(other, "package.json"),
-				JSON.stringify({ workspaces: [] }),
-			);
-			const child = Bun.spawn(
-				[process.execPath, cli, "wait", "--seed", "--json"],
-				{
-					cwd: other,
-					env: { ...process.env, HOME: home() },
-					stdout: "pipe",
-					stderr: "pipe",
-				},
-			);
-			expect(await child.exited).toBe(WAIT_EXIT.runEnded);
-			expect(JSON.parse(await new Response(child.stdout).text()).outcome).toBe(
-				"run-ended",
-			);
-		} finally {
-			rmSync(other, { recursive: true, force: true });
-		}
+		const result = runCli(other, ["wait", "--seed", "--json"]);
+		expect(result.exitCode).toBe(WAIT_EXIT.runEnded);
+		expect(JSON.parse(result.stdout).outcome).toBe("run-ended");
 	});
 
 	it("refuses --seed with an app's flags, and --json without --seed", async () => {

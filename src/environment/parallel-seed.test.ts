@@ -1,17 +1,18 @@
 import { expect, it } from "bun:test";
 import { join } from "node:path";
 import { shellQuote } from "../core/shell-quote";
-import { useTempHome } from "../core/test-env.testing";
+import { useEnv, useTempHome } from "../core/test-env.testing";
 import { createDevEnvironment } from "./create-dev-environment";
 import { parallelSeedFixture } from "./parallel-seed.testing";
 
 useTempHome("all");
+// The fixture's port is an ephemeral one, up to 65535: any shifted block
+// would overflow.
+useEnv({ BUNCARGO_PORT_OFFSET: "0" });
 
 for (const beforeApps of [undefined, false] as const) {
 	it(`library seed/app ordering with beforeApps=${beforeApps}`, async () => {
 		const fixture = await parallelSeedFixture({ beforeApps });
-		const offset = process.env.BUNCARGO_PORT_OFFSET;
-		process.env.BUNCARGO_PORT_OFFSET = "0";
 		const env = createDevEnvironment(fixture.config, { root: fixture.root });
 		const ready: boolean[] = [];
 		try {
@@ -36,8 +37,6 @@ for (const beforeApps of [undefined, false] as const) {
 			expect((await fetch(`http://localhost:${fixture.port}`)).ok).toBe(true);
 		} finally {
 			await env.stop({ verbose: false });
-			if (offset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-			else process.env.BUNCARGO_PORT_OFFSET = offset;
 			await fixture.cleanup();
 		}
 	}, 15000);
@@ -50,8 +49,6 @@ for (const failure of ["seed", "app"] as const) {
 			failSeed: failure === "seed",
 			failApp: failure === "app",
 		});
-		const offset = process.env.BUNCARGO_PORT_OFFSET;
-		process.env.BUNCARGO_PORT_OFFSET = "0";
 		const env = createDevEnvironment(fixture.config, { root: fixture.root });
 		try {
 			await expect(
@@ -68,8 +65,6 @@ for (const failure of ["seed", "app"] as const) {
 			expect(() => process.kill(seedPid, 0)).toThrow();
 		} finally {
 			await env.stop({ verbose: false });
-			if (offset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-			else process.env.BUNCARGO_PORT_OFFSET = offset;
 			await fixture.cleanup();
 		}
 	}, 15000);
@@ -100,10 +95,6 @@ process.exit(17);
 			},
 		},
 	};
-	// The fixture's port is an ephemeral one, up to 65535: any shifted block
-	// would overflow, so pin the offset as the other tests here do.
-	const offset = process.env.BUNCARGO_PORT_OFFSET;
-	process.env.BUNCARGO_PORT_OFFSET = "0";
 	const env = createDevEnvironment(config, { root: fixture.root });
 	try {
 		await expect(
@@ -118,8 +109,6 @@ process.exit(17);
 		);
 	} finally {
 		await env.stop({ verbose: false });
-		if (offset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-		else process.env.BUNCARGO_PORT_OFFSET = offset;
 		await fixture.cleanup();
 	}
 }, 15000);

@@ -33,8 +33,8 @@ export function writeDaemonPid(pid: number): void {
 /**
  * Forget the running daemon as it exits, when that daemon is this process.
  *
- * Every exit, not just a signal: an idle exit that left the pidfile behind
- * named a dead pid. A daemon that started since owns the file.
+ * Every exit, not just a signal, so the pidfile never names a dead pid. A
+ * daemon that started since owns the file.
  */
 export function releaseDaemonPid(pid: number): void {
 	if (readDaemonPid() !== pid) return;

@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
+import { pick } from "hanzio";
 import { withDeadline } from "../core/deadline";
 import { waitForDevServers } from "../core/network";
 import {
@@ -8,7 +9,7 @@ import {
 	stopPublicTunnels,
 	withoutPublicUrls,
 } from "../core/tunnel";
-import { assertOnlyAppNames, pickApps, resolveSelectedApps } from "../planning";
+import { assertOnlyAppNames, resolveSelectedApps } from "../planning";
 import type {
 	DevEnvironment,
 	DevServerPids,
@@ -161,7 +162,7 @@ export function createServersApi(
 		// Without `expandRequired`, wait for exactly the named apps, not the apps they need.
 		const appsToWait =
 			onlyApps && !expandRequired
-				? pickApps(apps, onlyApps)
+				? pick(apps, onlyApps)
 				: resolveSelectedApps(apps, onlyApps).apps;
 
 		await waitForDevServers(appsToWait, ports, {
@@ -180,8 +181,8 @@ export function createServersApi(
 		const exposeList = names?.length ? names.join(",") : undefined;
 
 		if (waitForHealthy?.length) {
-			assertOnlyAppNames(Object.keys(apps), waitForHealthy);
-			await waitForDevServers(pickApps(apps, waitForHealthy), ports, {
+			assertOnlyAppNames(apps, waitForHealthy);
+			await waitForDevServers(pick(apps, waitForHealthy), ports, {
 				verbose: config.options?.verbose ?? true,
 				productionBuild: false,
 				signal: options.signal,

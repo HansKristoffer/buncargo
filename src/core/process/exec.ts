@@ -1,4 +1,4 @@
-import { type ChildProcess, execSync, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { constants } from "node:os";
 import { resolve } from "node:path";
 import type { ExecOptions, ExecResult } from "../../types";
@@ -19,7 +19,7 @@ export class CommandSignalError extends Error {
 
 class CommandTimeoutError extends Error {}
 
-/** What `execAsync` resolves with. */
+/** What `execAsync` resolves with and `runSync` returns. */
 export interface CommandResult extends ExecResult {
 	/**
 	 * Killed at `timeoutMs` rather than exiting on its own. A probe cut off
@@ -30,7 +30,7 @@ export interface CommandResult extends ExecResult {
 
 /**
  * A child's exit as a shell reports it: its code, or 128 plus the signal
- * that killed it. A signalled child has no code, and reading that as 0 made
+ * that killed it. A signalled child has no code; reading that as 0 would make
  * a killed command look like it succeeded.
  */
 export function shellExitCode(
@@ -41,17 +41,6 @@ export function shellExitCode(
 	return signal ? 128 + constants.signals[signal] : 1;
 }
 
-/** The config's `unsetEnv`, which the environment running the command passes. */
-type UnsetEnvOption = { unsetEnv?: readonly string[] };
-
-function resolveCommandEnv(
-	envVars: Record<string, string>,
-	env: Record<string, string>,
-	unsetEnv: readonly string[] | undefined,
-): NodeJS.ProcessEnv {
-	return childProcessEnv({ ...process.env, ...envVars, ...env }, unsetEnv);
-}
-
 function commandFailure(cmd: string, result: ExecResult): Error {
 	return new Error(
 		`Command failed with exit code ${result.exitCode}: ${cmd}\n${result.stderr}`,
@@ -59,63 +48,60 @@ function commandFailure(cmd: string, result: ExecResult): Error {
 }
 
 /**
- * Execute a shell command with environment variables.
+ * Run a command (argv, no shell) to completion and read what it printed: the
+ * one way buncargo probes a tool synchronously. Never throws: the exit code
+ * is 128 plus a killing signal, or 1 when it never started. Counts toward
+ * `--timing`'s subprocesses.
  */
-export function exec(
-	cmd: string,
-	root: string,
-	envVars: Record<string, string>,
-	options: ExecOptions & UnsetEnvOption = {},
-): ExecResult {
-	const { cwd, verbose = false, env = {}, throwOnError = true } = options;
-
-	try {
-		options.signal?.throwIfAborted();
-
-		recordStartupMetric("subprocesses");
-		const stdout = execSync(cmd, {
-			timeout: options.timeoutMs,
-			cwd: cwd ? resolve(root, cwd) : root,
-			env: resolveCommandEnv(envVars, env, options.unsetEnv),
-			encoding: "utf-8",
-			stdio: verbose ? "inherit" : ["pipe", "pipe", "pipe"],
-		});
-
-		return {
-			exitCode: 0,
-			stdout: typeof stdout === "string" ? stdout : "",
-			stderr: "",
-		};
-	} catch (error) {
-		const execError = error as {
-			status?: number;
-			stdout?: string;
-			stderr?: string;
-		};
-		const result: ExecResult = {
-			exitCode: execError.status ?? 1,
-			stdout: execError.stdout ?? "",
-			stderr: execError.stderr ?? "",
-		};
-
-		if (throwOnError) {
-			throw commandFailure(cmd, result);
-		}
-
-		return result;
-	}
+export function runSync(
+	argv: readonly string[],
+	options: {
+		cwd?: string;
+		env?: NodeJS.ProcessEnv;
+		timeoutMs?: number;
+		/** Written to stdin; without it stdin is closed. */
+		input?: string;
+		maxBufferBytes?: number;
+	} = {},
+): CommandResult {
+	const [command, ...args] = argv;
+	if (!command) throw new Error("Command cannot be empty");
+	recordStartupMetric("subprocesses");
+	const result = spawnSync(command, args, {
+		cwd: options.cwd,
+		env: options.env ?? process.env,
+		input: options.input,
+		encoding: "utf-8",
+		timeout: options.timeoutMs,
+		killSignal: "SIGKILL",
+		maxBuffer: options.maxBufferBytes ?? 64 * 1024 * 1024,
+		stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+	});
+	const error = result.error as NodeJS.ErrnoException | undefined;
+	return {
+		exitCode:
+			error && result.status === null && !result.signal
+				? 1
+				: shellExitCode(result.status, result.signal),
+		stdout: result.stdout ?? "",
+		stderr: result.stderr ?? error?.message ?? "",
+		timedOut: error?.code === "ETIMEDOUT",
+	};
 }
 
 /**
- * Execute a shell command asynchronously. With `verbose`, `onOutputLine`
- * takes each line of output instead of the terminal.
+ * Run a command (a shell string, or argv with no shell) asynchronously. With
+ * `verbose`, `onOutputLine` takes each line of output instead of the terminal.
  */
 export async function execAsync(
 	cmd: string | readonly string[],
 	root: string,
 	envVars: Record<string, string>,
-	options: ExecOptions &
-		UnsetEnvOption & { onOutputLine?: (line: string) => void } = {},
+	options: ExecOptions & {
+		/** The config's `unsetEnv`, which the environment running the command passes. */
+		unsetEnv?: readonly string[];
+		onOutputLine?: (line: string) => void;
+	} = {},
 ): Promise<CommandResult> {
 	const {
 		cwd,
@@ -145,7 +131,10 @@ export async function execAsync(
 			typeof cmd === "string" ? [] : [...cmd.slice(1)],
 			{
 				cwd: cwd ? resolve(root, cwd) : root,
-				env: resolveCommandEnv(envVars, env, options.unsetEnv),
+				env: childProcessEnv(
+					{ ...process.env, ...envVars, ...env },
+					options.unsetEnv,
+				),
 				shell: typeof cmd === "string",
 				detached: true,
 				stdio:

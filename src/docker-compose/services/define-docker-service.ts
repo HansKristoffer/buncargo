@@ -1,6 +1,7 @@
 import type {
 	BuiltInHealthCheck,
 	ContainerRuntimeName,
+	DockerComposeHealthcheckRaw,
 	DockerComposeServiceRaw,
 	DockerPresetName,
 	DockerPresetServiceDefinition,
@@ -9,6 +10,11 @@ import type {
 	ServiceCredentials,
 	UrlBuilderContext,
 } from "../../types";
+import {
+	type ContainerPorts,
+	getDefaultPortBindings,
+	resolveHealthcheck,
+} from "./shared";
 
 interface DockerServiceFactoryInput {
 	serviceKey: string;
@@ -31,6 +37,16 @@ interface DockerServiceFactoryOutput {
 type DockerServiceFactory = (
 	input: DockerServiceFactoryInput,
 ) => DockerServiceFactoryOutput;
+
+/** What a preset's `build` gets on top of the factory input, from its defaults. */
+interface PresetBuildInput extends DockerServiceFactoryInput {
+	/** The service's `ports`, published to its container's own ports. */
+	ports: string[];
+	/** The Compose healthcheck for the service's `healthCheck`, or none. */
+	healthcheck(options?: {
+		user?: string;
+	}): DockerComposeHealthcheckRaw | undefined;
+}
 
 /** Options every built-in preset helper accepts. */
 export type PresetServiceSharedOptions = Pick<
@@ -66,9 +82,13 @@ type PresetServiceConfigBase<TServiceConfig extends ServiceConfig> = Omit<
 	port: number;
 } & Partial<Pick<TServiceConfig, "env">>;
 
-interface DockerServicePresetDefaults {
-	port: number;
-	healthCheck: BuiltInHealthCheck;
+/**
+ * `port` and `secondaryPort` are the ports the container listens on, and the
+ * default host ports too. `healthCheck` is the effective default: the
+ * helper's, and what Compose checks when the service's is a function.
+ */
+interface DockerServicePresetDefaults extends ContainerPorts {
+	healthCheck: BuiltInHealthCheck | false;
 }
 
 /** What a preset's connection URL is built from. */
@@ -87,6 +107,7 @@ export interface DockerServicePreset<
 	toServiceConfig(options?: TOptions): TServiceConfig;
 	url(context: PresetUrlContext): string;
 	credentials?: ServiceCredentials;
+	containerPorts: ContainerPorts;
 }
 
 interface DefineDockerServiceInput<
@@ -103,7 +124,7 @@ interface DefineDockerServiceInput<
 	 * the service sets its own. Only for presets whose URL carries them.
 	 */
 	credentials?: ServiceCredentials;
-	build: DockerServiceFactory;
+	build: (input: PresetBuildInput) => DockerServiceFactoryOutput;
 	/** Add the fields only this preset understands (credentials, secondary port, ...). */
 	enhanceServiceConfig?: (
 		base: PresetServiceConfigBase<TServiceConfig>,
@@ -112,10 +133,9 @@ interface DefineDockerServiceInput<
 }
 
 /**
- * Define a docker service preset as single source of truth.
- * The same definition powers:
- * - compose generation (`build`)
- * - typed config helper defaults (`toServiceConfig`)
+ * Define a Docker service preset: one definition drives both Compose
+ * generation (`build`) and the typed config helper's defaults
+ * (`toServiceConfig`).
  */
 export function defineDockerService<
 	TOptions extends PresetServiceSharedOptions = PresetServiceSharedOptions,
@@ -153,10 +173,26 @@ export function defineDockerService<
 		return base as TServiceConfig;
 	}
 
+	const { healthCheck, ...containerPorts } = input.defaults;
+
 	return {
-		build: input.build,
+		build: (factory) =>
+			input.build({
+				...factory,
+				ports: getDefaultPortBindings(
+					factory.serviceKey,
+					factory.config,
+					containerPorts,
+				),
+				healthcheck: (options) =>
+					resolveHealthcheck(factory.config.healthCheck, healthCheck, {
+						internalPort: containerPorts.port,
+						...options,
+					}),
+			}),
 		toServiceConfig,
 		url: input.url,
 		credentials: input.credentials,
+		containerPorts,
 	};
 }

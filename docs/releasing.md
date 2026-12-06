@@ -16,7 +16,7 @@ The workflow explicitly invokes downstream jobs; no workflow listens for the tag
 
 ## Credentials and state
 
-Repository Actions secrets `CONNECT_DEPLOY_KEY` and `CONNECT_KNOWN_HOSTS` provide the dedicated SSH deploy identity and pinned host keys. The Cloudflare DNS token and SQLite encryption key remain on Hetzner under `/etc/buncargo-connect/`. See [relay operation](frp.md).
+Repository Actions secrets `CONNECT_DEPLOY_KEY` and `CONNECT_KNOWN_HOSTS` provide the dedicated SSH deploy identity and pinned host keys. The Cloudflare DNS token and SQLite encryption key remain on Hetzner under `/etc/buncargo-connect/`. Operating the relay: [connect](internals/connect.md#relay).
 
 Build outputs live under `/opt/buncargo-connect/releases/<commit>`; the current symlink is activated atomically. Persistent database/certificate state is under `/var/lib/buncargo-connect/`. Certificate renewal may reconnect frpc clients. Inspect the three systemd journals and verify `/healthz` when investigating failures.
 
@@ -30,7 +30,7 @@ Manual publication workflows remain operator escape hatches; use the normal rele
 
 ## PR checks and npm identity
 
-Release Please uses the built-in repository token. Select **Approve workflows to run** on its release PR to start the required PR checks, and wait for them before merging. GitHub requires this approval for bot-created or updated PRs; manual dispatch runs do not satisfy branch protection. No personal access token is needed. Publication consumes the verified tarball and uses npm trusted publishing: package `buncargo`, owner `HansKristoffer`, repository `buncargo`, calling workflow `release.yml`, no environment, publish permission.
+The release PR needs its required checks before merging. Without `RELEASE_PLEASE_TOKEN` it is created with the built-in token, whose events start no workflows: close and reopen the PR, or select **Approve workflows to run** when GitHub asks. Manual dispatch runs do not satisfy branch protection. Publication consumes the verified tarball and uses npm trusted publishing: package `buncargo`, owner `HansKristoffer`, repository `buncargo`, calling workflow `release.yml`, no environment, publish permission.
 
 Release workflows run in order; do not auto-merge release PRs. The GitHub release can exist before its npm publication or downloadable bar assets complete. Check the Release run before announcing availability.
 

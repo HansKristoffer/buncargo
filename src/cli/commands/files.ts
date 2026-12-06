@@ -28,6 +28,7 @@ import {
 } from "../../core/loopback-env";
 import { findMonorepoRoot } from "../../core/ports";
 import { askChoice, isInteractive } from "../../core/prompt";
+import { plural } from "../../core/style";
 import { findConfigFile } from "../../loader/find-config-file";
 import {
 	BASE_EXITS,
@@ -439,7 +440,7 @@ async function merge(
 			return 0;
 		}
 
-		// Ask per key, outside the store's lock; the merge reads both again.
+		// Ask per key, outside the store's lock.
 		if (isInteractive()) {
 			const asked = new Map(answered?.take);
 			for (const key of result.conflicts) {
@@ -498,7 +499,7 @@ function diff(
 			continue;
 		}
 
-		if (view.localHash === view.store?.hash) {
+		if (view.local.hash === view.store?.hash) {
 			log.line(`${path}: same`);
 			continue;
 		}
@@ -534,9 +535,7 @@ async function exportFiles(
 	console.log(JSON.stringify(bundle));
 
 	const count = bundle.files.length;
-	log.hint(
-		`Exported ${count} file${count === 1 ? "" : "s"}; the output holds their values.`,
-	);
+	log.hint(`Exported ${plural(count, "file")}; the output holds their values.`);
 	return 0;
 }
 

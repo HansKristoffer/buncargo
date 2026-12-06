@@ -4,14 +4,13 @@
  *
  * It holds no per-project state. Every tick lists the buncargo containers on
  * each runtime, compares them with the run registry, and tears down what the
- * sweep condemns. The loop itself lives in `watchdog-loop.ts`, where a pass
- * that fails for any reason is logged and retried rather than ending the
- * runner; this file is only the process around it.
+ * sweep condemns. The loop itself lives in `watchdog-loop.ts`; this file is
+ * only the process around it.
  */
 
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, unlinkSync } from "node:fs";
-import { getErrorMessage, promiseTimeout } from "hanzio";
+import { appendFileSync, existsSync, unlinkSync } from "node:fs";
+import { getErrorMessage, isRecord, promiseTimeout } from "hanzio";
 import { orphanVolumeReporter } from "../container-runtime/orphan-report";
 import { sweepOrphanedContainers } from "../container-runtime/sweep";
 import { checkoutDeleted, checkoutPresence } from "./checkout-presence";
@@ -22,7 +21,7 @@ import {
 	matchesProcessIdentity,
 	readCurrentProcessIdentityAsync,
 } from "./process-identity";
-import { writeJsonDocumentSync } from "./registry-file";
+import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
 import { type RemovalActor, recordEvents, removalActor } from "./removal-log";
 import { lastCheckoutCommandAt } from "./run-activity";
 import {
@@ -86,8 +85,8 @@ function log(message: string): void {
 
 function cleanup(): void {
 	try {
-		const owner = JSON.parse(readFileSync(pidFile, "utf8"));
-		if (owner.ownerId === ownerId && owner.pid === process.pid) {
+		const owner = readJsonDocumentSync(pidFile, isRecord);
+		if (owner?.ownerId === ownerId && owner.pid === process.pid) {
 			unlinkSync(pidFile);
 		}
 	} catch {

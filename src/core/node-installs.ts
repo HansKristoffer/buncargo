@@ -21,7 +21,7 @@ import { typedSwitch } from "hanzio";
 import type { NodeInstall, NodeManager, NodePin, ProjectNode } from "../types";
 import { sharedRead } from "./read-scope";
 import { lookupOnPath } from "./tool-binary";
-import { compareVersions } from "./version";
+import { compareVersions, parseVersion } from "./version";
 
 const NODE_PIN_FILES = [".nvmrc", ".node-version"] as const;
 const NUMERIC_NODE_PIN = /^v?(\d+(?:\.\d+){0,2})$/;
@@ -38,7 +38,6 @@ export function readNodePin(dir: string): NodePin | undefined {
 	return undefined;
 }
 
-/** The first line of `path` that is neither blank nor a comment. */
 function readPinLine(path: string): string | undefined {
 	if (!existsSync(path)) return undefined;
 	try {
@@ -47,15 +46,8 @@ function readPinLine(path: string): string | undefined {
 			.map((line) => line.trim())
 			.find((line) => line && !line.startsWith("#"));
 	} catch {
-		// Unreadable: as if it were not there.
 		return undefined;
 	}
-}
-
-/** Extract `major.minor.patch` from `node --version` output (`v22.14.0`). */
-export function parseNodeVersionOutput(output: string): string | undefined {
-	const match = /v?(\d+\.\d+\.\d+)/.exec(output.trim());
-	return match?.[1];
 }
 
 /** Bounds `node --version`, so a broken shim never hangs a check. */
@@ -108,7 +100,6 @@ export function knownNodeVersion(env: NodeJS.ProcessEnv): string | undefined {
 
 const nodeItself = new Map<string, boolean>();
 
-/** Whether the file at `path` starts with `#!`. */
 function isScript(path: string): boolean {
 	const head = Buffer.alloc(2);
 	const fd = openSync(path, "r");
@@ -153,7 +144,7 @@ async function readNodeVersion(
 			proc.exited,
 			new Response(proc.stdout).text(),
 		]);
-		return exitCode === 0 ? parseNodeVersionOutput(stdout) : undefined;
+		return exitCode === 0 ? parseVersion(stdout) : undefined;
 	} catch {
 		return undefined;
 	}

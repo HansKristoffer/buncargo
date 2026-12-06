@@ -1,20 +1,14 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buncargoCli, findCliEntry } from "./cli-entry";
+import { useTempDirs } from "./test-env.testing";
 
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 /** A package directory with a `package.json` and the given files. */
 function fakePackage(files: string[]): string {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-cli-entry-"));
-	roots.push(root);
+	const root = tempDir("buncargo-cli-entry-");
 	writeFileSync(join(root, "package.json"), "{}");
 	for (const file of files) {
 		mkdirSync(join(root, file, ".."), { recursive: true });
@@ -43,8 +37,7 @@ describe("findCliEntry", () => {
 	});
 
 	it("finds nothing outside a recognizable package", () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-no-package-"));
-		roots.push(root);
+		const root = tempDir("buncargo-no-package-");
 		expect(findCliEntry(root)).toBeUndefined();
 	});
 });

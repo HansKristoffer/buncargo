@@ -2,7 +2,8 @@ import { describe, expect, it } from "bun:test";
 import type { RunEntry } from "../core/run-registry";
 import { runEntry } from "../core/run-registry.testing";
 import type { BuncargoContainer, BuncargoVolume } from "../types";
-import { orphanedVolumes, planVolumePrune } from "./prune";
+import { fakeRuntime } from "./fake-runtime.testing";
+import { orphanedVolumes, planVolumePrune, readVolumeReports } from "./prune";
 
 function volume(name: string, project?: string): BuncargoVolume {
 	return { name, ...(project ? { project } : {}), runtime: "docker" };
@@ -153,5 +154,25 @@ describe("planVolumePrune", () => {
 		});
 		expect(reports[0]?.verdict.kind).toBe("unattributed");
 		expect(orphanedVolumes(reports)).toEqual([]);
+	});
+});
+
+describe("readVolumeReports", () => {
+	it("reports none of a runtime's volumes when its containers could not be listed", async () => {
+		const reports = await readVolumeReports(
+			[
+				fakeRuntime({
+					listVolumes: async () => [volume("gone_data", "gone")],
+					containers: async () => {
+						throw new Error("docker ps timed out");
+					},
+				}),
+			],
+			{
+				claims: () => ({}),
+				runs: [],
+			},
+		);
+		expect(reports).toEqual([]);
 	});
 });

@@ -62,8 +62,9 @@ export interface DevRunClaimApi {
 	 * The containers are gone, so there is nothing to hold: this session's
 	 * entry goes, and so does any finished session for the same checkout
 	 * whose containers were all on this runtime (`heldOnlyOn`). Releasing
-	 * instead left entries for a later sweep to find empty. `containersDown`
-	 * says whether the teardown downed this runtime's containers at all.
+	 * instead would leave entries for a later sweep to find empty.
+	 * `containersDown` says whether the teardown downed this runtime's
+	 * containers at all.
 	 */
 	retireRun(options: { containersDown: boolean }): Promise<void>;
 	/**
@@ -176,22 +177,19 @@ export type RunClaimContext = Pick<
 	| "runtimeBinary"
 > & {
 	readonly projectSuffix?: string;
-	readonly profile?: string;
 	readonly runtime: Pick<DevEnvContext["runtime"], "name">;
 	readonly config: Pick<
 		DevEnvContext["config"],
 		"projectPrefix" | "options" | "tasks" | "services" | "integrations"
 	>;
-	/** Non-secret shared env vars (`exportEnv`, integrations) published on the run entry. */
-	readonly exportedEnv?: (selection?: {
-		apps?: readonly string[];
-		services?: readonly string[];
-		production?: boolean;
-	}) => Record<string, string>;
 };
+
+/** What the run's entry carries beyond its environment's context. */
+export type RunEntryExtras = Pick<RunSource, "profile" | "exportedEnv">;
 
 export function createRunClaimApi(
 	ctx: RunClaimContext,
+	extras: RunEntryExtras,
 	/** The environment, which the app rows are built from. */
 	source: () => RunSource,
 ): DevRunClaimApi {
@@ -230,8 +228,8 @@ export function createRunClaimApi(
 	}
 
 	// The hold of the last claim. A later claim that names none (a `start()`
-	// after a `stop()`) keeps it: resolving that afresh dropped a hold the
-	// first claim asked for, which kept the containers forever.
+	// after a `stop()`) keeps it: resolving it afresh would drop the hold the
+	// first claim asked for and keep the containers forever.
 	let lastHold: RunHold | undefined;
 	let lastProduction = false;
 
@@ -242,7 +240,7 @@ export function createRunClaimApi(
 		production: boolean;
 	}): Record<string, string> | undefined {
 		try {
-			const values = ctx.exportedEnv?.(selection) ?? {};
+			const values = extras.exportedEnv?.(selection) ?? {};
 			return Object.keys(values).length > 0 ? values : undefined;
 		} catch {
 			return undefined;
@@ -361,7 +359,7 @@ export function createRunClaimApi(
 						projectPrefix: ctx.config.projectPrefix,
 						projectName: ctx.projectName,
 						suffix: ctx.projectSuffix,
-						profile: ctx.profile,
+						profile: extras.profile,
 						root: ctx.root,
 						isWorktree: ctx.worktree,
 					},

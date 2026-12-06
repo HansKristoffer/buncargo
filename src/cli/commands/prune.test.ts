@@ -1,18 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { execAsync } from "../../core/process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fakeBinary, useTempDirs } from "../../core/test-env.testing";
+import { dockerListLine } from "../../docker/fake-docker.testing";
+import { runCli } from "../cli.testing";
 
-const cli = [process.execPath, resolve(import.meta.dir, "../bin.ts")];
+const tempDir = useTempDirs("all");
 
 function git(cwd: string, ...args: string[]) {
 	const result = spawnSync("git", args, { cwd, encoding: "utf-8" });
@@ -28,7 +22,7 @@ let main: string;
 let fake: string;
 
 beforeAll(() => {
-	base = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-prune-")));
+	base = tempDir("buncargo-prune-");
 	main = join(base, "app");
 	mkdirSync(main);
 	writeFileSync(join(main, "package.json"), JSON.stringify({ workspaces: [] }));
@@ -43,13 +37,12 @@ beforeAll(() => {
 	git(main, "worktree", "add", "-q", join(base, "gone"), "-b", "gone");
 	rmSync(join(base, "gone"), { recursive: true });
 
-	fake = join(base, "docker");
-	writeFileSync(
-		fake,
-		`#!/bin/sh
-echo "$*" >> "${base}/calls"
+	fake = fakeBinary(
+		base,
+		"docker",
+		`echo "$*" >> "${base}/calls"
 case "$1 $2" in
-  "ps -a") if [ -f "${base}/listing/listed" ] && [ -f "${base}/listing/containers.next" ]; then cat "${base}/listing/containers.next"; else touch "${base}/listing/listed"; cat "${base}/listing/containers"; fi ;;
+  "ps --all") if [ -f "${base}/listing/listed" ] && [ -f "${base}/listing/containers.next" ]; then cat "${base}/listing/containers.next"; else touch "${base}/listing/listed"; cat "${base}/listing/containers"; fi ;;
   "rm "*) grep -qx "$2" "${base}/listing/refuse" 2>/dev/null && { echo "container is restarting" >&2; exit 1; } ;;
   "volume ls") [ -f "${base}/listing/fail" ] && { echo "daemon hung" >&2; exit 1; }
     echo >> "${base}/listing/volume-listings"
@@ -59,11 +52,8 @@ case "$1 $2" in
 esac
 exit 0
 `,
-		{ mode: 0o755 },
 	);
 });
-
-afterAll(() => rmSync(base, { recursive: true, force: true }));
 
 function listing(files: {
 	containers?: string[];
@@ -104,17 +94,22 @@ function listing(files: {
 	);
 }
 
+/** A Compose project's container, as Docker's one listing prints it. */
+const container = (
+	id: string,
+	composeProject: string,
+	state: string,
+	root: string,
+) => dockerListLine({ id, composeProject, state, root });
+
 const prune = (cwd: string, ...args: string[]) =>
-	execAsync(
-		[...cli, "prune", "--project", ...args],
-		cwd,
-		{
+	runCli(cwd, ["prune", "--project", ...args], {
+		env: {
 			HOME: join(base, "home"),
 			BUNCARGO_CONTAINER_BINARY: fake,
 			NO_COLOR: "1",
 		},
-		{ throwOnError: false },
-	);
+	});
 
 const removals = () =>
 	readFileSync(join(base, "calls"), "utf-8")
@@ -122,13 +117,13 @@ const removals = () =>
 		.filter((call) => / rm |^rm /.test(call));
 
 describe("buncargo prune --project", () => {
-	it("removes ci stacks and a deleted worktree's stacks, and keeps dev stacks, running stacks and other projects", async () => {
+	it("removes ci stacks and a deleted worktree's stacks, and keeps dev stacks, running stacks and other projects", () => {
 		listing({
 			containers: [
-				`c1\tpp-app-ci\texited\t${main}`,
-				`c2\tpp-gone\texited\t${join(base, "gone")}`,
-				`c3\tpp-feature-ci\trunning\t${join(base, "feature")}`,
-				`c4\tpp-feature\texited\t${join(base, "feature")}`,
+				container("c1", "pp-app-ci", "exited", main),
+				container("c2", "pp-gone", "exited", join(base, "gone")),
+				container("c3", "pp-feature-ci", "running", join(base, "feature")),
+				container("c4", "pp-feature", "exited", join(base, "feature")),
 			],
 			volumes: [
 				"pp-app-ci_postgres-data\tpp-app-ci",
@@ -143,12 +138,12 @@ describe("buncargo prune --project", () => {
 			networks: ["pp-app-ci_default\tpp-app-ci"],
 		});
 
-		const dry = await prune(join(base, "feature"), "--dry-run");
+		const dry = prune(join(base, "feature"), "--dry-run");
 		expect(dry.exitCode).toBe(0);
 		expect(dry.stdout).toContain("Kept pp-feature-ci: a container is running");
 		expect(removals()).toEqual([]);
 
-		const result = await prune(main, "--yes");
+		const result = prune(main, "--yes");
 		expect(result.exitCode).toBe(0);
 		expect(removals()).toEqual([
 			"rm c1",
@@ -160,24 +155,24 @@ describe("buncargo prune --project", () => {
 		]);
 	});
 
-	it("removes nothing when the runtime's listing fails", async () => {
+	it("removes nothing when the runtime's listing fails", () => {
 		listing({
 			volumes: ["pp-app-ci_postgres-data\tpp-app-ci"],
 			fail: true,
 		});
-		const result = await prune(main, "--yes");
+		const result = prune(main, "--yes");
 		expect(result.exitCode).not.toBe(0);
 		expect(`${result.stdout}${result.stderr}`).toContain("daemon hung");
 		expect(removals()).toEqual([]);
 	});
 
-	it("decides each stack again at removal: a container that started since the listing keeps it", async () => {
+	it("decides each stack again at removal: a container that started since the listing keeps it", () => {
 		listing({
-			containers: [`c1\tpp-app-ci\texited\t${main}`],
-			containersNext: [`c1\tpp-app-ci\trunning\t${main}`],
+			containers: [container("c1", "pp-app-ci", "exited", main)],
+			containersNext: [container("c1", "pp-app-ci", "running", main)],
 			volumes: ["pp-app-ci_postgres-data\tpp-app-ci"],
 		});
-		const result = await prune(main, "--yes");
+		const result = prune(main, "--yes");
 		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain(
 			"Kept pp-app-ci: a container is running (stop it first).",
@@ -185,11 +180,11 @@ describe("buncargo prune --project", () => {
 		expect(removals()).toEqual([]);
 	});
 
-	it("keeps the rest of a stack when Docker refuses one of its containers", async () => {
+	it("keeps the rest of a stack when Docker refuses one of its containers", () => {
 		listing({
 			containers: [
-				`c1\tpp-app-ci\texited\t${main}`,
-				`c2\tpp-gone\texited\t${join(base, "gone")}`,
+				container("c1", "pp-app-ci", "exited", main),
+				container("c2", "pp-gone", "exited", join(base, "gone")),
 			],
 			volumes: [
 				"pp-app-ci_postgres-data\tpp-app-ci",
@@ -197,7 +192,7 @@ describe("buncargo prune --project", () => {
 			],
 			refuse: ["c1"],
 		});
-		const result = await prune(main, "--yes");
+		const result = prune(main, "--yes");
 		expect(result.exitCode).toBe(0);
 		expect(removals()).toEqual([
 			"rm c1",
@@ -229,20 +224,17 @@ describe("buncargo prune", () => {
 		if (bytes !== undefined) writeFileSync(offsetsPath(), bytes);
 	};
 	const machinePrune = (...args: string[]) =>
-		execAsync(
-			[...cli, "prune", ...args],
-			base,
-			{
+		runCli(base, ["prune", ...args], {
+			env: {
 				HOME: home(),
 				BUNCARGO_CONTAINER_BINARY: fake,
 				BUNCARGO_CONTAINER_RUNTIME: "docker",
 				BUNCARGO_PRUNE_DELETED_CHECKOUTS: "0",
 				NO_COLOR: "1",
 			},
-			{ throwOnError: false },
-		);
+		});
 
-	it("proposes a deleted checkout's volumes, and keeps every existing checkout's", async () => {
+	it("proposes a deleted checkout's volumes, and keeps every existing checkout's", () => {
 		listing({
 			volumes: [
 				"pp-app_postgres-data\tpp-app",
@@ -265,7 +257,7 @@ describe("buncargo prune", () => {
 			),
 		);
 
-		const result = await machinePrune("--dry-run");
+		const result = machinePrune("--dry-run");
 
 		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain("pp-gone_postgres-data  (pp-gone:");
@@ -279,7 +271,7 @@ describe("buncargo prune", () => {
 		expect(removals()).toEqual([]);
 	});
 
-	it("proposes with --older-than only the volumes of checkouts deleted that long ago", async () => {
+	it("proposes with --older-than only the volumes of checkouts deleted that long ago", () => {
 		const daysAgo = (days: number) =>
 			new Date(Date.now() - days * 86_400_000).toISOString();
 		listing({
@@ -299,35 +291,35 @@ describe("buncargo prune", () => {
 			),
 		);
 
-		const result = await machinePrune("--older-than=7d", "--dry-run");
+		const result = machinePrune("--older-than=7d", "--dry-run");
 
 		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain("pp-gone_postgres-data  (pp-gone:");
 		expect(result.stdout).not.toContain("pp-recent_postgres-data");
 
-		const invalid = await machinePrune("--older-than=soon", "--dry-run");
+		const invalid = machinePrune("--older-than=soon", "--dry-run");
 		expect(invalid.exitCode).toBe(1);
 		expect(invalid.stderr).toContain("--older-than expects an age");
 	});
 
-	it("proposes nothing when no claim names an idle checkout's volume", async () => {
+	it("proposes nothing when no claim names an idle checkout's volume", () => {
 		// An idle checkout has no container and no run: an unreadable claims
 		// file read as empty made its database look orphaned.
 		listing({ volumes: ["pp-app_postgres-data\tpp-app"] });
 		writeOffsets(undefined);
 
-		const result = await machinePrune("--yes");
+		const result = machinePrune("--yes");
 
 		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain("No volumes to reclaim.");
 		expect(removals()).toEqual([]);
 	});
 
-	it("removes nothing and leaves an unreadable claims file as it is", async () => {
+	it("removes nothing and leaves an unreadable claims file as it is", () => {
 		listing({ volumes: ["pp-gone_postgres-data\tpp-gone"] });
 		writeOffsets("{ not json");
 
-		const result = await machinePrune("--yes");
+		const result = machinePrune("--yes");
 
 		expect(result.exitCode).toBe(1);
 		expect(result.stderr).toContain("offsets.json could not be read");
@@ -335,7 +327,7 @@ describe("buncargo prune", () => {
 		expect(removals()).toEqual([]);
 	});
 
-	it("decides again under the lock after the prompt: a volume claimed since the listing is kept", async () => {
+	it("decides again under the lock after the prompt: a volume claimed since the listing is kept", () => {
 		const gone = join(base, "gone");
 		const vanished = join(base, "vanished");
 		const before = {
@@ -352,12 +344,26 @@ describe("buncargo prune", () => {
 		});
 		writeOffsets(JSON.stringify(claims(before)));
 
-		const result = await machinePrune("--yes");
+		const result = machinePrune("--yes");
 
 		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain(
 			`Kept pp-gone_postgres-data: its checkout ${main} still exists.`,
 		);
 		expect(removals()).toEqual(["volume rm pp-vanished_postgres-data"]);
+
+		// Recorded like every other removal, so `status` can say who did it.
+		const events = JSON.parse(
+			readFileSync(join(home(), ".buncargo", "events.json"), "utf-8"),
+		).events;
+		expect(events).toMatchObject([
+			{
+				kind: "volumes",
+				projectName: "pp-vanished",
+				root: vanished,
+				volumes: ["pp-vanished_postgres-data"],
+				by: { command: "buncargo prune" },
+			},
+		]);
 	});
 });

@@ -1,14 +1,11 @@
 import type { AppMilestone } from "../../types";
-import { stripTerminalOutput } from "./output-capture";
+import { createStrippedLineFeed } from "./output-capture";
 
 /** A step an app reached; `failed` when it is one that went wrong. */
 export interface ReachedMilestone {
 	text: string;
 	failed?: true;
 }
-
-/** Longest unfinished line kept while waiting for its end. */
-const MAX_PARTIAL_LINE = 16 * 1024;
 
 /**
  * Picks an app's `milestones` out of its output as it streams: one scanner
@@ -19,20 +16,16 @@ export function createMilestoneScanner(milestones: readonly AppMilestone[]): {
 	/** Feed raw output; returns each milestone it completed. */
 	push(chunk: string): ReachedMilestone[];
 } {
-	let partial = "";
-	// Without `g` and `y`, which keep `lastIndex` from one line to the next;
-	// compiled once per process rather than once per line.
+	const lines = createStrippedLineFeed({ endLineAtCarriageReturn: true });
+	// Without `g` and `y`, which keep `lastIndex` from one line to the next.
 	const patterns = milestones.map(
 		(milestone) => new RegExp(milestone.pattern.source, flagsOf(milestone)),
 	);
 
 	return {
 		push(chunk) {
-			const lines = (partial + stripTerminalOutput(chunk)).split("\n");
-			partial = (lines.pop() ?? "").slice(-MAX_PARTIAL_LINE);
-
 			const reached: ReachedMilestone[] = [];
-			for (const line of lines) {
+			for (const line of lines(chunk).split("\n").slice(0, -1)) {
 				for (const [index, milestone] of milestones.entries()) {
 					const match = patterns[index]?.exec(line);
 					if (!match) continue;

@@ -22,7 +22,7 @@ export function devWorkspaceId(
 	return readTrimmed(env, "BUNCARGO_WORKSPACE_ID");
 }
 
-/** Read a non-negative integer, falling back to `fallback` when unset or unusable. */
+/** Read an integer of at least `min`, falling back to `fallback` when unset or unusable. */
 function readInt(
 	env: NodeJS.ProcessEnv,
 	name: string,
@@ -51,9 +51,8 @@ function readBinaryOverride(
  * Every environment variable that can mean "this is CI".
  *
  * Exported so a test that needs to look like a developer's machine can clear
- * all of them. Clearing `CI` alone is not enough: GitHub Actions also sets
- * `GITHUB_ACTIONS`, so a test that only deleted `CI` passed locally and failed
- * on the very provider it was running on.
+ * all of them: clearing `CI` alone is not enough, since GitHub Actions also
+ * sets `GITHUB_ACTIONS`.
  */
 export const CI_ENV_VARS = [
 	"CI",
@@ -63,6 +62,18 @@ export const CI_ENV_VARS = [
 	"JENKINS_URL",
 ] as const;
 
+/** What each of {@link CI_ENV_VARS} says when it means CI: Jenkins sets a URL. */
+const CI_SIGNALS: Record<
+	(typeof CI_ENV_VARS)[number],
+	(value: string | undefined) => boolean
+> = {
+	CI: (value) => value === "true" || value === "1",
+	GITHUB_ACTIONS: (value) => value === "true",
+	GITLAB_CI: (value) => value === "true",
+	CIRCLECI: (value) => value === "true",
+	JENKINS_URL: (value) => value !== undefined,
+};
+
 /**
  * Detect a CI environment.
  *
@@ -70,14 +81,7 @@ export const CI_ENV_VARS = [
  * readiness timeouts all key off it, so they cannot disagree per provider.
  */
 export function isCI(env: NodeJS.ProcessEnv = process.env): boolean {
-	return (
-		env.CI === "true" ||
-		env.CI === "1" ||
-		env.GITHUB_ACTIONS === "true" ||
-		env.GITLAB_CI === "true" ||
-		env.CIRCLECI === "true" ||
-		env.JENKINS_URL !== undefined
-	);
+	return CI_ENV_VARS.some((name) => CI_SIGNALS[name](env[name]));
 }
 
 /**
@@ -214,7 +218,7 @@ export function containerBinaryOverride(
  *   resolves to the viewer's own computer.
  * - `off` (`0`, and always in CI): `http://localhost:port`.
  *
- * Any other value is the default, as it was before the modes existed.
+ * Any other value means `loopback`.
  */
 export type HostsMode = "loopback" | "tailscale" | "off";
 
@@ -235,6 +239,16 @@ export function urlHostOverride(
 	env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
 	return readTrimmed(env, "BUNCARGO_URL_HOST");
+}
+
+/**
+ * `BUNCARGO_APP_NAME` - the app key in `dev.config.ts` buncargo started this
+ * process as.
+ */
+export function appNameFromEnv(
+	env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+	return env.BUNCARGO_APP_NAME;
 }
 
 /**
@@ -534,10 +548,6 @@ export function connectOrigin(env: NodeJS.ProcessEnv = process.env): string {
 
 /** Named here so `child-env.ts` can withhold it without reading `BUNCARGO_*` itself. */
 export const CONNECT_TOKENS_ENV = "BUNCARGO_CONNECT_TOKENS";
-
-export function frpTestsEnabled(env: NodeJS.ProcessEnv = process.env) {
-	return env.BUNCARGO_TEST_FRP === "1";
-}
 
 /**
  * `BUNCARGO_LINK_<PROJECT_PREFIX>` - pin a sibling project's live run lookup

@@ -64,13 +64,8 @@ export function describeDevFailure(
 ): RunFailure {
 	const setup = setupHintLines(context.setupHints);
 	if (error instanceof SeedFailedError) {
-		return {
-			cause: `The seed failed with exit code ${error.exitCode}: \`${error.command}\``,
-			step: "seed",
-			output: error.tail.slice(-FAILURE_OUTPUT_LINES),
-			hints: setup,
-			next: ["fix it, then `buncargo dev --seed` runs only the seed again"],
-		};
+		const cause = `The seed failed with exit code ${error.exitCode}: \`${error.command}\``;
+		return describeSeedFailure(cause, error.tail, setup);
 	}
 
 	// As `bin.ts` prints any other failure: a secrets error carries its fix.
@@ -93,6 +88,25 @@ export function describeDevFailure(
 		output: [...rest, ...output.tail(app)].slice(-FAILURE_OUTPUT_LINES),
 		hints: [...ownHints, ...setup],
 		next: [`\`buncargo logs ${app}\` has its whole output`],
+	};
+}
+
+/** The block for a failed seed; `next` comes before the way to rerun it. */
+export function describeSeedFailure(
+	cause: string,
+	output: readonly string[],
+	hints: readonly string[],
+	next: readonly string[] = [],
+): RunFailure {
+	return {
+		cause,
+		step: "seed",
+		output: output.slice(-FAILURE_OUTPUT_LINES),
+		hints,
+		next: [
+			...next,
+			"fix it, then `buncargo dev --seed` runs only the seed again",
+		],
 	};
 }
 

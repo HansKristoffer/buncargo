@@ -10,16 +10,18 @@
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promiseTimeout } from "hanzio";
+import { isNumber, isString } from "hanzio";
+import { pollUntil } from "./deadline";
 import { FileLockTimeoutError, withFileLock } from "./file-lock";
+import { object, optional } from "./json-shape";
 import { inOwnUserScope } from "./process/user-scope";
 import {
 	checkProcessIdentityAsync,
 	matchesProcessIdentityAsync,
 } from "./process-identity";
+import { readJsonDocument } from "./registry-file";
 import { getStateDir } from "./state-paths";
 import { formatWarn } from "./style";
 import { buncargoVersion, compareVersions } from "./version";
@@ -39,8 +41,8 @@ const WATCHDOG_REPLACE_TIMEOUT_MS = 5000;
 const WATCHDOG_LOG_MAX_BYTES = 1024 * 1024;
 
 /**
- * Each watchdog appends, so the log still covers an incident after the next
- * run started a new one. Truncating at every start lost it.
+ * Each watchdog appends rather than truncating, so the log still covers an
+ * incident after the next run started a new one.
  */
 function capWatchdogLog(logFile: string): void {
 	try {
@@ -56,37 +58,23 @@ function capWatchdogLog(logFile: string): void {
 export interface WatchdogOwner {
 	pid: number;
 	processIdentity?: string;
-	/** The runner's own buncargo version; absent from a runner before 14.0. */
+	/** The runner's own buncargo version; absent from a runner too old to record it. */
 	version?: string;
 }
 
+const isWatchdogOwner = object({
+	pid: isNumber,
+	processIdentity: optional(isString),
+	version: optional(isString),
+});
+
 /** The watchdog the pid file names, when that process is still the one recorded. */
 export async function readWatchdogOwnerAsync(): Promise<WatchdogOwner | null> {
-	try {
-		const raw = JSON.parse(await readFile(getWatchdogPidFile(), "utf8")) as {
-			pid?: unknown;
-			processIdentity?: unknown;
-			version?: unknown;
-		};
-		if (typeof raw.pid !== "number") return null;
-		const owner: WatchdogOwner = {
-			pid: raw.pid,
-			processIdentity:
-				typeof raw.processIdentity === "string"
-					? raw.processIdentity
-					: undefined,
-			version: typeof raw.version === "string" ? raw.version : undefined,
-		};
-		return (await matchesProcessIdentityAsync(owner.pid, owner.processIdentity))
-			? owner
-			: null;
-	} catch {
-		return null;
-	}
-}
-
-export async function getWatchdogPidAsync(): Promise<number | null> {
-	return (await readWatchdogOwnerAsync())?.pid ?? null;
+	const owner = await readJsonDocument(getWatchdogPidFile(), isWatchdogOwner);
+	if (!owner) return null;
+	return (await matchesProcessIdentityAsync(owner.pid, owner.processIdentity))
+		? owner
+		: null;
 }
 
 /**
@@ -155,11 +143,10 @@ async function runnerLockFree(timeoutMs: number): Promise<boolean> {
 /**
  * Whether the runner `current` names is out of the way, after asking an
  * outdated one to exit. SIGTERM first, which it handles by exiting at once,
- * but only between calls: one stuck in a synchronous `docker` that hangs
- * never got to it, kept sweeping with its old rules, and every later run
- * signalled it and gave up again. So once the wait runs out, SIGKILL, after
- * the same strict identity match. A held lock with no outdated runner to
- * replace means a runner is alive whatever the pid file says.
+ * but only between calls: one stuck in a hung synchronous `docker` never gets
+ * to it. So once the wait runs out, SIGKILL, after the same strict identity
+ * match. A held lock with no outdated runner to replace means a runner is
+ * alive whatever the pid file says.
  */
 async function runnerOutOfTheWay(
 	current: WatchdogOwner | null,
@@ -203,11 +190,10 @@ export function resolveWatchdogRunnerPath(): string {
  *
  * Spawned through a throwaway intermediate that exits immediately, so the
  * runner is reparented to launchd before this function returns. `detached`
- * alone was not enough: it gives the runner its own session, but leaves it a
+ * alone is not enough: it gives the runner its own session, but leaves it a
  * *child* of this process, and `pkill -P`, which is how an agent harness
- * tears a `buncargo dev` down, enumerates children by parent pid and killed
- * the watchdog along with the run it was there to outlive. That is the
- * failure this whole sweep was built for, so the watchdog must not share it.
+ * tears a `buncargo dev` down, enumerates children by parent pid and would
+ * kill the watchdog along with the run it is there to outlive.
  *
  * Started from the state directory, so it never holds a checkout open, and
  * under a spawn lock held until the runner is confirmed up, so two `dev` runs
@@ -265,14 +251,14 @@ export async function ensureWatchdog(
 		});
 		proc.unref();
 
-		// Held until the runner is confirmed up, so a concurrent caller cannot
-		// spawn a second one into the gap.
-		const startedAt = Date.now();
-		while (Date.now() - startedAt < 2000) {
-			await promiseTimeout(100);
-			if (spawnError) throw spawnError;
-			if (await getWatchdogPidAsync()) return;
-		}
+		const started = await pollUntil(
+			async () => {
+				if (spawnError) throw spawnError;
+				return (await readWatchdogOwnerAsync()) !== null;
+			},
+			{ timeoutMs: 2000, intervalMs: 100 },
+		);
+		if (started) return;
 
 		if (verbose) {
 			console.warn(

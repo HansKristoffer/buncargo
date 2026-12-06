@@ -1,5 +1,5 @@
 import { join, relative } from "node:path";
-import { anySignal, startTimer } from "hanzio";
+import { anySignal, getErrorMessage, startTimer } from "hanzio";
 import {
 	ensureServicesRunning,
 	projectServiceStates,
@@ -13,7 +13,7 @@ import { toPortMap, toUrlMap } from "../core/ports";
 import { stopDevServers } from "../core/process/dev-servers";
 import { isCI } from "../core/runtime-flags";
 import { ensureSecretsSession } from "../core/secrets/index";
-import { formatDone, formatStep, formatWarn } from "../core/style";
+import { formatDone, formatStep, formatWarn, plural } from "../core/style";
 import { resolveComposeServiceNames } from "../planning";
 import { resolvePrismaConfig } from "../prisma/config";
 import {
@@ -169,7 +169,7 @@ export function createLifecycleApi(
 		void runClaim.ensureWatchdog().catch((error: unknown) => {
 			if (watchdogFailureSaid) return;
 			watchdogFailureSaid = true;
-			const reason = error instanceof Error ? error.message : String(error);
+			const reason = getErrorMessage(error);
 			serviceWatch.notify(
 				`The watchdog did not start (${reason}). Ended runs' containers stay until \`buncargo ls\` or \`buncargo doctor\` sweeps; the next start tries again.`,
 				true,
@@ -345,7 +345,7 @@ export function createLifecycleApi(
 		);
 		if (!missing?.length) return;
 
-		const migrationCount = `${missing.length} migration${missing.length === 1 ? "" : "s"}`;
+		const migrationCount = plural(missing.length, "migration");
 		console.error(
 			formatWarn(
 				`The database applied ${migrationCount} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten. Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes. Ask before running it.`,
@@ -381,7 +381,7 @@ export function createLifecycleApi(
 			}
 
 			if (result.created || result.changed.length > 0) {
-				const valueCount = `${result.changed.length} value${result.changed.length === 1 ? "" : "s"}`;
+				const valueCount = plural(result.changed.length, "value");
 				const what = result.created ? "Created" : `Synced ${valueCount} in`;
 				ctx.output.log(
 					formatDone(`${what} ${relative(ctx.root, result.path)}`),
@@ -886,8 +886,8 @@ export function createLifecycleApi(
 	function stop(stopOptions: StopOptions = {}): Promise<void> {
 		return coordinator.stop(async () => {
 			// A claim lives as long as its directory, and a CI runner's persists
-			// between jobs: its claims and every E2E stack's filled the machine's
-			// blocks.
+			// between jobs: kept, its claims and every E2E stack's would fill the
+			// machine's blocks.
 			const releaseClaim = ctx.captureThrowawayClaim();
 			if (await stopEnvironment(stopOptions)) await releaseClaim();
 		}, stopOptions.signal);

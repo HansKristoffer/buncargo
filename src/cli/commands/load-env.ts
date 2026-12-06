@@ -145,16 +145,10 @@ export async function loadCommandEnv(options?: {
 	return env;
 }
 
-export async function loadEnv(options?: { profile?: string }) {
-	try {
-		return await (
-			await import("../../loader")
-		).loadDevEnv(
-			options?.profile !== undefined ? { profile: options.profile } : undefined,
-		);
-	} catch (error) {
-		log.fail(getErrorMessage(error));
-	}
+/** This checkout's config as `dev` loads it, without a live run's view. */
+export async function loadEnv(): Promise<AnyDevEnvironment> {
+	const { loadDevEnv } = await import("../../loader");
+	return loadDevEnv();
 }
 
 /**
@@ -162,12 +156,7 @@ export async function loadEnv(options?: { profile?: string }) {
  * profile and ports, the named URLs it serves, and what its apps printed.
  */
 export async function loadLiveEnv(options?: { profile?: string }) {
-	let env: AnyDevEnvironment;
-	try {
-		env = await loadCommandEnv(options);
-	} catch (error) {
-		log.fail(getErrorMessage(error));
-	}
+	const env = await loadCommandEnv(options);
 
 	// Answered all the same (`portOffsetProvenance: "unallocated"`): these
 	// commands are how an agent finds its way out of a full range.

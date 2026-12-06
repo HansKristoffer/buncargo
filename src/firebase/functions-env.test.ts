@@ -1,16 +1,13 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import {
 	chmodSync,
 	existsSync,
-	mkdirSync,
-	mkdtempSync,
 	readFileSync,
-	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { useTempDirs } from "../core/test-env.testing";
 import {
 	BUNCARGO_FUNCTIONS_ENV_HEADER,
 	isReservedFunctionsEnvKey,
@@ -21,13 +18,7 @@ import {
 	writeFunctionsEnvFile,
 } from "./functions-env";
 
-const dirs: string[] = [];
-
-afterEach(() => {
-	for (const dir of dirs.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 describe("functionsEnv rendering", () => {
 	it("filters Firebase reserved keys, invalid names, wildcards, and credentials", () => {
@@ -104,13 +95,13 @@ describe("functionsEnv rendering", () => {
 
 describe("writeFunctionsEnvFile", () => {
 	it("writes with 0o600 permissions and removes generated file on restore", () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-fn-env-"));
-		dirs.push(dir);
+		const dir = tempDir("buncargo-fn-env-");
 		const target = join(dir, "dist", "functions", ".env");
 
 		const handle = writeFunctionsEnvFile(
 			target,
 			`${BUNCARGO_FUNCTIONS_ENV_HEADER}\nFOO='bar'\n`,
+			join(dir, "backup"),
 		);
 		expect(existsSync(target)).toBe(true);
 		expect(statSync(target).mode & 0o777).toBe(0o600);
@@ -121,9 +112,7 @@ describe("writeFunctionsEnvFile", () => {
 	});
 
 	it("backs up and restores a pre-existing user .env file", () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-fn-env-backup-"));
-		dirs.push(dir);
-		mkdirSync(dir, { recursive: true });
+		const dir = tempDir("buncargo-fn-env-backup-");
 		const target = join(dir, ".env");
 		writeFileSync(target, "USER_KEY=original\n");
 		chmodSync(target, 0o640);
@@ -131,6 +120,7 @@ describe("writeFunctionsEnvFile", () => {
 		const handle = writeFunctionsEnvFile(
 			target,
 			`${BUNCARGO_FUNCTIONS_ENV_HEADER}\nFOO='bar'\n`,
+			join(dir, "backup"),
 		);
 		expect(readFileSync(target, "utf8")).toContain("FOO='bar'");
 		expect(statSync(target).mode & 0o777).toBe(0o600);
@@ -141,9 +131,8 @@ describe("writeFunctionsEnvFile", () => {
 	});
 
 	it("recovers a pre-existing user .env from disk backup after an unclean crash", () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-fn-env-crash-"));
+		const dir = tempDir("buncargo-fn-env-crash-");
 		const backupDir = join(dir, ".buncargo", "backup");
-		dirs.push(dir);
 		const target = join(dir, ".env");
 		writeFileSync(target, "USER_KEY=survives-crash\n");
 		chmodSync(target, 0o640);
@@ -152,7 +141,7 @@ describe("writeFunctionsEnvFile", () => {
 		writeFunctionsEnvFile(
 			target,
 			`${BUNCARGO_FUNCTIONS_ENV_HEADER}\nRUN='first'\n`,
-			{ backupDir },
+			backupDir,
 		);
 		expect(readFileSync(target, "utf8")).toContain("RUN='first'");
 
@@ -160,7 +149,7 @@ describe("writeFunctionsEnvFile", () => {
 		const second = writeFunctionsEnvFile(
 			target,
 			`${BUNCARGO_FUNCTIONS_ENV_HEADER}\nRUN='second'\n`,
-			{ backupDir },
+			backupDir,
 		);
 		expect(readFileSync(target, "utf8")).toContain("RUN='second'");
 

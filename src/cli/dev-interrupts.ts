@@ -13,15 +13,14 @@ import { RunInterrupted } from "../core/process/app-lifecycle";
  * can take its `stopGraceMs` to save data (the Firebase emulators export for
  * up to a minute), and exiting closes the pseudo-terminal a TUI or
  * terminal-less app runs in, which ends it mid-save. A third one exits.
- * Once the apps are down, a second one exits at once: a teardown step that
- * hangs used to leave SIGKILL as the only way out. The sweep reads a run that
- * died without releasing as a crash, and its containers wait out the idle
- * hold. `ci` does the opposite on purpose: its teardown removes a volume and
- * must finish.
+ * Once the apps are down, a second one exits at once, so a hung teardown
+ * step never needs SIGKILL. The sweep reads a run that died without releasing
+ * as a crash, and its containers wait out the idle hold. `ci` does the
+ * opposite on purpose: its teardown removes a volume and must finish.
  */
 
 export const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
-export type RunSignal = keyof typeof SIGNAL_EXIT;
+type RunSignal = keyof typeof SIGNAL_EXIT;
 
 /**
  * The same signal this soon after the one before is that one again, not
@@ -43,7 +42,7 @@ export type InterruptState =
 			warned: boolean;
 	  };
 
-export type SignalDecision =
+type SignalDecision =
 	| { action: "interrupt"; next: InterruptState }
 	| { action: "ignore" }
 	| { action: "warn"; apps: readonly string[]; next: InterruptState }
@@ -89,7 +88,7 @@ export function decideSignal(
 	});
 }
 
-export interface RunInterrupts {
+interface RunInterrupts {
 	/** Aborts with `RunInterrupted` on the first signal. */
 	readonly signal: AbortSignal;
 	/** 128 + the signal once interrupted, else `undefined`. */

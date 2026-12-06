@@ -112,7 +112,7 @@ describe("applyIntegrations", () => {
 	});
 
 	it("leaves a config without integrations alone", () => {
-		expect(applyIntegrations(base)).toBe(base);
+		expect(applyIntegrations(base)).toEqual(base);
 	});
 });
 

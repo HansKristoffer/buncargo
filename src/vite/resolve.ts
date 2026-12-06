@@ -4,6 +4,10 @@
  * public entry point: `buncargo/vite` exports the plugin and its types only.
  */
 
+import {
+	tailnetDirectoryEnabled,
+	urlHostOverride,
+} from "../core/runtime-flags";
 import type { BuncargoViteConfig, BuncargoViteProxyRule } from "./index";
 
 /** The parts of the injected environment this plugin reads. */
@@ -27,7 +31,6 @@ function parsePort(value: string | undefined): number | undefined {
 	return Number.isFinite(port) && port > 0 ? port : undefined;
 }
 
-/** Read the injected environment. */
 export function readBuncargoViteEnvironment(
 	env: NodeJS.ProcessEnv,
 	appName: string | undefined,
@@ -107,7 +110,6 @@ export function defaultBuncargoViteHost(
 	tailnet: string | undefined,
 ): string {
 	const remote =
-		env.BUNCARGO_URL_HOST?.trim() ||
-		(tailnet && env.BUNCARGO_TAILNET_DIRECTORY !== "0");
+		urlHostOverride(env) || (tailnet && tailnetDirectoryEnabled(env));
 	return remote ? "0.0.0.0" : "127.0.0.1";
 }

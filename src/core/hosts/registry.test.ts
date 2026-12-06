@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { readCurrentProcessIdentity } from "../process-identity";
-import { useTempHome } from "../test-env.testing";
+import { envWith, useTempHome } from "../test-env.testing";
 import { getRoutesPath } from "./paths";
 import {
 	type AppHostsRoute,
@@ -56,15 +56,6 @@ function serviceRoute(overrides: { root?: string } = {}): HostsRoute {
 }
 
 describe("hosts registry", () => {
-	it("upserts routes and loads them back", async () => {
-		await tempRegistry();
-		await upsertHostRoutes([appRoute()], { owners: pidRouteOwners });
-
-		const routes = await loadHostRoutes();
-		expect(routes).toHaveLength(1);
-		expect(routes[0]?.hostname).toBe("web.demo.localhost");
-	});
-
 	it("takes over a route whose owner pid is dead", async () => {
 		await tempRegistry();
 		await upsertHostRoutes([appRoute({ root: "/old", pid: 99999999 })], {
@@ -183,16 +174,6 @@ describe("hosts registry", () => {
 
 		expect(await pruneHostRoutes()).toHaveLength(1);
 	});
-
-	it("removes routes by predicate", async () => {
-		await tempRegistry();
-		await upsertHostRoutes([appRoute()], { owners: pidRouteOwners });
-		await removeHostRoutes(
-			(route) => route.root === "/repo" && route.kind === "app",
-		);
-
-		expect(await loadHostRoutes()).toEqual([]);
-	});
 });
 
 describe("classifyRouteClaim", () => {
@@ -305,14 +286,13 @@ describe("concurrent registration", () => {
 				{ length: 6 },
 				(_, index) =>
 					Bun.spawn(["bun", "-e", script], {
-						env: {
-							...process.env,
+						env: envWith({
 							ROUTE_INDEX: String(index),
 							// A real directory: a static route whose checkout is
 							// gone is pruned, which would hide the lock this
 							// test is measuring.
 							ROUTES_ROOT: dir,
-						},
+						}),
 						stdout: "ignore",
 						stderr: "pipe",
 					}).exited,

@@ -1,9 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { homedir } from "node:os";
 import { resolveServices } from "../config/resolve";
+import { splitCommandLine } from "../core/shell-quote";
 import { buildComposeModel } from "../docker-compose";
 import {
-	SERVICE_HASH_LABEL,
+	BUNCARGO_LABELS,
 	serviceFingerprint,
 	serviceHashEnv,
 } from "../docker-compose/interpolate";
@@ -14,7 +15,6 @@ import {
 	orderServices,
 	projectVolumeNames,
 	sanitizeContainerName,
-	splitCommandLine,
 	volumeNameFor,
 } from "./run-plan";
 
@@ -212,7 +212,9 @@ describe("buildAppleRunPlan", () => {
 		expect(labels).toContain("buncargo.project=gey-main");
 		expect(labels).toContain("buncargo.service=postgres");
 		expect(labels).toContain("buncargo.root=/repo");
-		expect(labels).toContain(`${SERVICE_HASH_LABEL}=${service.configHash}`);
+		expect(labels).toContain(
+			`${BUNCARGO_LABELS.serviceHash}=${service.configHash}`,
+		);
 	});
 
 	it("labels the service fingerprint reuse compares, whether or not the caller passed it", () => {

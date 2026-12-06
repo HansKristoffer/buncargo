@@ -15,10 +15,8 @@ import { getErrorMessage } from "hanzio";
  * - `<root>/.buncargo/` is per-checkout: the port lockfile, the tunnel
  *   registry, typecheck timings. It is `.gitignore`d and disposable.
  *
- * Both used to be joined by hand at each call site, which is how the same
- * directory ended up with hosts-flavored names for files the hosts subsystem
- * does not own. Path getters live here; the filenames stay with the module
- * that owns each file.
+ * Path getters live here; the filenames stay with the module that owns each
+ * file.
  *
  * The user-identity helpers live here too because they are what makes a path
  * correct under `sudo`: the daemon runs as root and must still read and write
@@ -163,6 +161,14 @@ export function getProjectStateDir(root: string): string {
 /** A file directly inside {@link getProjectStateDir}. */
 export function projectStateFilePath(root: string, filename: string): string {
 	return join(getProjectStateDir(root), filename);
+}
+
+/**
+ * A path inside `<root>/.buncargo`, relative to the root: what a message or a
+ * config default shows.
+ */
+export function projectStateRelPath(...segments: string[]): string {
+	return join(STATE_DIRNAME, ...segments);
 }
 
 /** Causes already reported, so a per-second daemon write logs once. */

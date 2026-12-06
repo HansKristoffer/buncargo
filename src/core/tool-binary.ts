@@ -1,11 +1,7 @@
-import {
-	accessSync,
-	constants,
-	existsSync,
-	readFileSync,
-	statSync,
-} from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { isRecord } from "hanzio";
+import { readJsonDocumentSync } from "./registry-file";
 import { stateFilePath } from "./state-paths";
 
 /**
@@ -69,13 +65,10 @@ function isExecutableFile(path: string): boolean {
 }
 
 /**
- * Find `command` on `PATH`, without spawning anything.
- *
- * This used to shell out to `command -v`. That is a builtin, so it looked
- * free, but it is still a fork and an exec of a shell, and a `buncargo dev`
+ * Find `command` on `PATH` with a handful of `access` calls, without spawning
+ * anything: even `command -v` is a fork and exec of a shell, and `buncargo dev`
  * reaches this for `docker`, `container` and `mkcert` before it has started
- * anything. Reading `PATH` directly answers the same question with a handful
- * of `access` calls.
+ * anything.
  */
 export function lookupOnPath(
 	command: string,
@@ -107,11 +100,11 @@ export function toolBinaryFingerprint(path: string): string {
 
 export function isInstalledTool(path: string, identity?: string): boolean {
 	try {
-		const receipt = JSON.parse(readFileSync(`${path}.installed.json`, "utf8"));
+		const receipt = readJsonDocumentSync(`${path}.installed.json`, isRecord);
 		const actual = toolBinaryFingerprint(path);
 		return (
 			actual !== "invalid" &&
-			receipt.version === 1 &&
+			receipt?.version === 1 &&
 			(!identity || receipt.identity === identity) &&
 			receipt.fingerprint === actual
 		);

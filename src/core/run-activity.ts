@@ -25,7 +25,6 @@ export function noteCheckoutCommand(root: string): void {
 		try {
 			utimesSync(file, now, now);
 		} catch {
-			// No marker file yet: create it, but only in a checkout that has run before.
 			if (existsSync(getProjectStateDir(root))) writeFileSync(file, "");
 		}
 	} catch {

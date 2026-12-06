@@ -6,7 +6,7 @@ import {
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import { argumentsError } from "../errors";
 import { runForwardingSignals } from "../signal-forward";
-import { databaseExists, databaseOverrides } from "./exec-database";
+import { databaseOverrides } from "./database";
 import { loadCommandEnv } from "./load-env";
 
 export const execCommand = defineCommand({
@@ -70,10 +70,7 @@ async function exec(parsed: {
 	const databaseEnv =
 		parsed.db === undefined
 			? undefined
-			: await databaseOverrides(env, parsed.app, parsed.db, {
-					exists: databaseExists,
-					inherited: process.env,
-				});
+			: await databaseOverrides(env, parsed.app, parsed.db);
 	if (databaseEnv) {
 		const names = Object.keys(databaseEnv).join(", ");
 		console.error(`${names} → database ${parsed.db}`);

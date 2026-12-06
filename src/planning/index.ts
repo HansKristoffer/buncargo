@@ -1,6 +1,7 @@
-export { assertOnlyAppNames, pickApps } from "./app-selection";
 export {
-	buildStartPlan,
+	appClosure,
+	appDependents,
+	assertOnlyAppNames,
 	findCycle,
 	getComposeServiceName,
 	planStart,

@@ -1,8 +1,6 @@
 import type { InvokingUser } from "../state-paths";
 import { HOSTS_SERVICE_LOG } from "./paths";
 
-export { HOSTS_SERVICE_LOG };
-
 /**
  * The launchd plist and systemd unit that run the named-hosts proxy as root.
  *

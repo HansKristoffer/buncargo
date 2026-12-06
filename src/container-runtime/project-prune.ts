@@ -49,8 +49,8 @@ export interface ProjectPrunePlan {
 }
 
 /**
- * Every name a checkout's stacks have had. Before 12.0 a worktree's name was
- * always appended, even when its directory already said it.
+ * Every name a checkout's stacks have had, including the older form that
+ * always appends the worktree's name, even when its directory already says it.
  */
 function namesOf(input: ProjectPruneInput, checkout: GitCheckout) {
 	const { projectPrefix, worktreeIsolation } = input;

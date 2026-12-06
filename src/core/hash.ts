@@ -1,9 +1,9 @@
 /**
  * Stable, non-cryptographic 32-bit string hash (djb2-style).
  *
- * Used to derive deterministic per-project values such as port offsets and
- * watchdog file names, so the same repo path always maps to the same bucket
- * across runs and processes. Not suitable for security purposes.
+ * For deterministic per-project values (port offsets, project lock names), so
+ * the same repo path always maps to the same bucket across runs and processes.
+ * Not for security.
  */
 export function simpleHash(str: string): number {
 	let hash = 0;

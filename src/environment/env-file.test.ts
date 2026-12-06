@@ -1,17 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { beforeEach, describe, expect, it } from "bun:test";
 import {
 	chmodSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
-	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveServices } from "../config/resolve";
+import { useTempDirs } from "../core/test-env.testing";
 import {
 	buildEnvFileUpdates,
 	isReplaceableEnvValue,
@@ -161,55 +159,14 @@ describe("buildEnvFileUpdates", () => {
 		});
 		expect(updates.WEB_URL).toBe("http://localhost:4901");
 	});
-
-	it("adds repo-declared keys buncargo cannot derive", () => {
-		const updates = buildEnvFileUpdates({
-			projectName: "app-app",
-			services,
-			ports: { postgres: 7332, api: 4900 },
-			loopbackUrls: {
-				postgres: "postgresql://postgres:postgres@localhost:7332/app",
-				api: "http://localhost:4900",
-			},
-			values: (ports, loopbackUrls) => ({
-				DATABASE_URL_PGBOUNCER: loopbackUrls.postgres,
-				API_URL: `${loopbackUrls.api}/api`,
-				DEBUG_PORT: ports.api,
-				OMITTED: undefined,
-			}),
-		});
-		expect(updates.DATABASE_URL_PGBOUNCER).toBe(
-			"postgresql://postgres:postgres@localhost:7332/app",
-		);
-		expect(updates.API_URL).toBe("http://localhost:4900/api");
-		expect(updates.DEBUG_PORT).toBe("4900");
-		expect(updates).not.toHaveProperty("OMITTED");
-	});
-
-	// So a repo can correct a derived name rather than only add alongside it.
-	it("lets a declared key override a computed one", () => {
-		const updates = buildEnvFileUpdates({
-			projectName: "app-app",
-			services: {},
-			ports: { api: 4900 },
-			loopbackUrls: { api: "http://localhost:4900" },
-			values: (_ports, loopbackUrls) => ({
-				API_URL: `${loopbackUrls.api}/api`,
-			}),
-		});
-		expect(updates.API_URL).toBe("http://localhost:4900/api");
-	});
 });
 
 describe("syncEnvFiles", () => {
+	const tempDir = useTempDirs();
 	let root: string;
 
 	beforeEach(() => {
-		root = mkdtempSync(join(tmpdir(), "buncargo-envfile-"));
-	});
-
-	afterEach(() => {
-		rmSync(root, { recursive: true, force: true });
+		root = tempDir("buncargo-envfile-");
 	});
 
 	const base = {
@@ -250,6 +207,28 @@ describe("syncEnvFiles", () => {
 
 		expect(readFileSync(path, "utf-8")).toBe("API_URL=http://localhost:4900\n");
 		expect(statSync(path).mode & 0o777).toBe(0o600);
+	});
+
+	// So a repo can add keys buncargo cannot derive, and correct a derived
+	// name rather than only add alongside it.
+	it("writes repo-declared values over the computed ones", async () => {
+		writeFileSync(
+			join(root, ".env"),
+			"API_URL=http://localhost:1\nDEBUG_PORT=\nOMITTED=\n",
+		);
+
+		await syncOne({
+			path: ".env",
+			values: (ports, loopbackUrls) => ({
+				API_URL: `${loopbackUrls.api}/api`,
+				DEBUG_PORT: ports.api,
+				OMITTED: undefined,
+			}),
+		});
+
+		expect(readFileSync(join(root, ".env"), "utf-8")).toBe(
+			"API_URL=http://localhost:4900/api\nDEBUG_PORT=4900\nOMITTED=\n",
+		);
 	});
 
 	it("fails on a dotenv it cannot read instead of calling it absent", async () => {

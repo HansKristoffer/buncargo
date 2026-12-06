@@ -1,6 +1,7 @@
-import { type Dirent, readdirSync, readFileSync } from "node:fs";
+import { type Dirent, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { trimTrailingSlash } from "hanzio";
+import { isRecord, trimTrailingSlash } from "hanzio";
+import { readPackageJson } from "../core/package-manager";
 import { findMonorepoRoot } from "../core/ports";
 import { shellQuote } from "../core/shell-quote";
 import type { AppConfig } from "../types";
@@ -38,12 +39,7 @@ export interface DiscoverAppsOptions {
 interface WorkspaceManifest {
 	/** Relative to the root, e.g. `apps/web`. */
 	dir: string;
-	pkg: {
-		name?: string;
-		scripts?: Record<string, string>;
-		dependencies?: Record<string, string>;
-		devDependencies?: Record<string, string>;
-	};
+	scripts: Readonly<Record<string, unknown>>;
 }
 
 const SKIP_WALK_DIRS = new Set(["node_modules", ".git"]);
@@ -91,14 +87,11 @@ function findWorkspaces(
 		for (const path of scanPackageJsonPaths(root, pattern)) {
 			if (path.includes("node_modules")) continue;
 			const dir = path.slice(0, -"/package.json".length);
-			try {
-				found.set(dir, {
-					dir,
-					pkg: JSON.parse(readFileSync(join(root, path), "utf8")),
-				});
-			} catch {
-				// Not a readable manifest; nothing to run.
-			}
+			// Not a readable manifest: nothing to run.
+			const pkg = readPackageJson(join(root, dir));
+			if (!pkg) continue;
+			const scripts = isRecord(pkg.scripts) ? pkg.scripts : {};
+			found.set(dir, { dir, scripts });
 		}
 	}
 	return [...found.values()].sort((a, b) => a.dir.localeCompare(b.dir));
@@ -140,7 +133,7 @@ export function discoverApps(
 	let nextPort = options.port ?? 0;
 
 	for (const workspace of findWorkspaces(root, options.globs)) {
-		const scripts = workspace.pkg.scripts ?? {};
+		const { scripts } = workspace;
 		if (!scripts[script]) continue;
 		const name = appName(workspace.dir);
 		const clash = dirs.get(name);

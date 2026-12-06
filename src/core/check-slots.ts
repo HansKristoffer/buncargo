@@ -5,14 +5,15 @@ import {
 	mkdirSync,
 	openSync,
 	readdirSync,
-	readFileSync,
 	statSync,
 	unlinkSync,
 	writeSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-import { getErrorMessage } from "hanzio";
+import { getErrorMessage, isString } from "hanzio";
 import { tryLockDescriptor } from "./file-lock";
+import { type Guard, isFiniteNumber, object } from "./json-shape";
+import { readJsonDocumentSync } from "./registry-file";
 import {
 	CHECK_SLOT_ENV,
 	checkSlotCount,
@@ -105,13 +106,12 @@ interface HeldSlot {
 	fd: number;
 }
 
-function readHolder(file: string): CheckSlotHolder | undefined {
-	try {
-		return JSON.parse(readFileSync(file, "utf8")) as CheckSlotHolder;
-	} catch {
-		return undefined;
-	}
-}
+const isCheckSlotHolder: Guard<CheckSlotHolder> = object({
+	pid: isFiniteNumber,
+	cwd: isString,
+	label: isString,
+	startedAt: isFiniteNumber,
+});
 
 /**
  * Whether `fd` is still the file at `file`. A holder unlinks its file as it
@@ -193,7 +193,7 @@ function checkSlotHolders(dir: string, slots: number): CheckSlotHolder[] {
 	const holders: CheckSlotHolder[] = [];
 	for (let slot = 0; slot < slots; slot++) {
 		const file = join(dir, `${slot}.lock`);
-		const holder = readHolder(file);
+		const holder = readJsonDocumentSync(file, isCheckSlotHolder);
 		if (holder && isLockedByOther(file)) holders.push(holder);
 	}
 	return holders;

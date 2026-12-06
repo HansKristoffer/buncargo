@@ -11,9 +11,9 @@
  * The file is also a heartbeat: the daemon rewrites it every
  * {@link PROXY_ACTIVITY_HEARTBEAT_MS} whatever it saw, and a reader takes a
  * missing file, or one not rewritten for three beats, as "nothing counts
- * requests here". That is an older daemon (`hosts install` from a checkout on
- * an older buncargo puts one back, and its file then stops changing) or none
- * at all; reading either as "no requests" would stop a run someone is using.
+ * requests here". That is an older daemon (which `hosts install` from an older
+ * checkout can put back) or none at all; reading either as "no requests" would
+ * stop a run someone is using.
  */
 
 import { withFileLock } from "../file-lock";

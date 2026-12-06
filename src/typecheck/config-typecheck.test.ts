@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { removeTempDir } from "../core/test-env.testing";
 import { typecheckRootConfig } from "./config-typecheck";
 
 /**
@@ -19,10 +20,7 @@ function makeFixture(): string {
 }
 
 afterEach(() => {
-	while (created.length > 0) {
-		const dir = created.pop();
-		if (dir) rmSync(dir, { recursive: true, force: true });
-	}
+	for (const dir of created.splice(0)) removeTempDir(dir);
 });
 
 describe("typecheckRootConfig", () => {

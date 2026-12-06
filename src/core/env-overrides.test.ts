@@ -1,6 +1,5 @@
-import { afterEach, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createDevEnvironment } from "../environment";
 import { loadEnvInput } from "./env-input";
@@ -9,19 +8,14 @@ import {
 	readEnvOverrides,
 	updateEnvOverrides,
 } from "./env-overrides";
+import { useTempDirs } from "./test-env.testing";
 
-const roots: string[] = [];
+const tempDir = useTempDirs();
+
 const fixture = () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-env-overrides-"));
-	roots.push(root);
+	const root = tempDir("buncargo-env-overrides-");
 	return root;
 };
-
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
 
 it("parses KEY=VALUE, keeping = and empty values, and rejects the rest", () => {
 	expect(parseEnvAssignment("A=b=c")).toEqual({ key: "A", value: "b=c" });

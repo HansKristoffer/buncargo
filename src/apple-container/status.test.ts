@@ -9,7 +9,7 @@ import type { AppleCliResult, AppleContainerCli } from "./cli";
 import {
 	appleContainers,
 	formatPublishedPorts,
-	parseContainerRecords,
+	parseAppleContainers,
 } from "./status";
 
 const LS_JSON = JSON.stringify([
@@ -78,52 +78,45 @@ async function ownerOf(cli: AppleContainerCli, port: number) {
 	return (await containerPortOwners(listing(cli))).get(port);
 }
 
-describe("parseContainerRecords", () => {
+describe("parseAppleContainers", () => {
 	it("reads id, state, labels and ports", () => {
-		const records = parseContainerRecords(LS_JSON);
+		const containers = parseAppleContainers(LS_JSON) ?? [];
 
-		expect(records).toHaveLength(3);
-		expect(records[0]?.id).toBe("gey-main-postgres");
-		expect(records[0]?.state).toBe("running");
-		expect(records[0]?.labels["buncargo.service"]).toBe("postgres");
-		expect(records[0]?.ports).toEqual([
-			{
-				hostAddress: "0.0.0.0",
-				hostPort: 5433,
-				containerPort: 5432,
-				protocol: "tcp",
-			},
-		]);
+		expect(containers).toHaveLength(3);
+		expect(containers[0]).toMatchObject({
+			id: "gey-main-postgres",
+			state: "running",
+			runtimeState: "running",
+			labels: { project: "gey-main", root: "/repo", service: "postgres" },
+			ports: [5433],
+			targetPorts: { 5433: 5432 },
+			portsText: "0.0.0.0:5433->5432/tcp",
+		});
 	});
 
 	it("reads the object form of status", () => {
-		expect(parseContainerRecords(LS_JSON)[1]?.state).toBe("stopped");
+		expect(parseAppleContainers(LS_JSON)?.[1]?.runtimeState).toBe("stopped");
 	});
 
 	it("accepts string port entries", () => {
-		const records = parseContainerRecords(
-			JSON.stringify([
-				{ id: "x", status: "running", ports: ["0.0.0.0:8080:80/tcp"] },
-			]),
-		);
-		expect(records[0]?.ports).toEqual([
-			{
-				hostAddress: "0.0.0.0",
-				hostPort: 8080,
-				containerPort: 80,
-				protocol: "tcp",
-			},
-		]);
+		const [container] =
+			parseAppleContainers(
+				JSON.stringify([
+					{ id: "x", status: "running", ports: ["0.0.0.0:8080:80/tcp"] },
+				]),
+			) ?? [];
+		expect(container?.ports).toEqual([8080]);
+		expect(container?.portsText).toBe("0.0.0.0:8080->80/tcp");
 	});
 
-	it("returns nothing for empty or unparseable output", () => {
-		expect(parseContainerRecords("")).toEqual([]);
-		expect(parseContainerRecords("not json")).toEqual([]);
+	it("returns nothing for empty output, and no inventory for output that is not JSON", () => {
+		expect(parseAppleContainers("")).toEqual([]);
+		expect(parseAppleContainers("not json")).toBeUndefined();
 	});
 
 	it("skips entries with no id rather than inventing one", () => {
 		expect(
-			parseContainerRecords(JSON.stringify([{ status: "running" }])),
+			parseAppleContainers(JSON.stringify([{ status: "running" }])),
 		).toEqual([]);
 	});
 });
@@ -181,13 +174,9 @@ describe("Apple's project service states", () => {
 		).toEqual([]);
 	});
 
-	it("throws when the runtime cannot answer: an empty project is a removal the watch reports", async () => {
-		await expect(
-			projectServiceStates(listing(stubCli("", false)), "gey-main"),
-		).rejects.toThrow();
-		await expect(
-			projectServiceStates(listing(stubCli("not json")), "gey-main"),
-		).rejects.toThrow(/not JSON/);
+	// A runtime that cannot answer throws instead (`buncargoContainersOn`
+	// above): an empty project is a removal the watch reports.
+	it("reports no services only when the runtime answers with none", async () => {
 		expect(
 			await projectServiceStates(listing(stubCli("[]")), "gey-main"),
 		).toEqual([]);
@@ -239,18 +228,18 @@ function liveRecord(options: {
 
 describe("the 1.3 ls shape", () => {
 	it("reads the container address, proto and port ranges", () => {
-		const [record] = parseContainerRecords(
-			liveRecord({
-				address: "192.168.64.5",
-				ports: [
-					{ hostPort: 7000, containerPort: 7000, proto: "udp", count: 3 },
-				],
-			}),
-		);
-		expect(record?.address).toBe("192.168.64.5");
-		expect(record?.ports).toEqual([
-			{ hostPort: 7000, containerPort: 7000, protocol: "udp", count: 3 },
-		]);
+		const [container] =
+			parseAppleContainers(
+				liveRecord({
+					address: "192.168.64.5",
+					ports: [
+						{ hostPort: 7000, containerPort: 7000, proto: "udp", count: 3 },
+					],
+				}),
+			) ?? [];
+		expect(container?.address).toBe("192.168.64.5");
+		expect(container?.ports).toEqual([7000, 7001, 7002]);
+		expect(container?.portsText).toBe("0.0.0.0:7000->7000/udp");
 	});
 
 	it("counts every port of a published range as owned", async () => {

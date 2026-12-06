@@ -9,12 +9,13 @@ import {
 } from "../../../core/check-passes";
 import { childProcessEnv } from "../../../core/child-env";
 import { shellQuote } from "../../../core/shell-quote";
+import { plural } from "../../../core/style";
 import type { CommandStep, DeferredTests, InlineStep, Step } from "./plan";
 
 const OUTPUT_TAIL_LINES = 80;
 
 /** A step that failed: what the verdict at the end of `check` names. */
-export interface StepFailure {
+interface StepFailure {
 	/** What `--only` calls the step, and the verdict's last line. */
 	name: string;
 	/** The step line's text, which also counts a chunk's files. */
@@ -51,10 +52,6 @@ export function rerunCommand(step: {
 /** How to run any step again by hand. */
 export function stepRerun(step: Step): string {
 	return step.kind === "command" ? rerunCommand(step) : step.rerun;
-}
-
-function plural(count: number, noun: string): string {
-	return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 /** What starts the verdict line of a failed `check`. */
@@ -98,7 +95,6 @@ export function formatVerdict(
 	return lines;
 }
 
-/** Whether the verdict fails the check. */
 export function verdictFails(
 	failures: readonly StepFailure[],
 	deferred?: DeferredTests,
@@ -187,7 +183,7 @@ async function attempt(
 }
 
 /** The passes a run may reuse, and how it reads the tree they stand for. */
-export interface StepReuse {
+interface StepReuse {
 	passes: RecordedPasses;
 	/** The working tree now ({@link treeFingerprint}); a step may have written. */
 	tree: () => string | undefined;
@@ -310,10 +306,7 @@ export function stepRunner(
 			const onTree = passed.filter((pass) => pass.tree === tree);
 			return { keys: onTree.map((pass) => pass.key), tree };
 		},
-		/**
-		 * Resolves to the step's exit code; a command that could not start is
-		 * 127. A failing step with a `fix` runs it and is checked once more.
-		 */
+		/** Resolves to the step's exit code, or 0 for a reused pass. */
 		async run(step: CommandStep): Promise<number> {
 			const key = passKey(step.command, step.cwd);
 			const pass =

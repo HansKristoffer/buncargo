@@ -1,32 +1,21 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-	chmodSync,
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
-	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeBinary, useTempDirs } from "./test-env.testing";
 import { isInstalledTool } from "./tool-binary";
 import { downloadToolAsset, installTool, type ToolFetch } from "./tool-install";
 
-const directories: string[] = [];
-function directory() {
-	const path = mkdtempSync(join(tmpdir(), "buncargo installer ' $; "));
-	directories.push(path);
-	return path;
-}
-afterEach(() => {
-	for (const path of directories.splice(0)) {
-		rmSync(path, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
+
+const directory = () => tempDir("buncargo installer ' $; ");
 const executable = "#!/bin/sh\necho 'fixture version 1.2.3'\n";
 const sha256 = (payload: string | Uint8Array) =>
 	createHash("sha256").update(payload).digest("hex");
@@ -181,9 +170,11 @@ describe("installTool", () => {
 	});
 
 	it("keeps an existing executable intact when its replacement fails", async () => {
-		const to = join(directory(), "fixture");
-		writeFileSync(to, "#!/bin/sh\necho 'fixture version 0.1.0'\n");
-		chmodSync(to, 0o755);
+		const to = fakeBinary(
+			directory(),
+			"fixture",
+			"echo 'fixture version 0.1.0'\n",
+		);
 		const before = readFileSync(to, "utf8");
 		await expect(
 			installTool(

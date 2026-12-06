@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { defineDevConfig, mergeConfigs } from "../config";
+import { defineDevConfig } from "../config/define-config";
+import { mergeConfigs } from "../config/merge-configs";
 import { getEnvVar } from "../core/utils";
 import { service } from "../docker-compose/services";
 import { createDevEnvironment } from "../environment";
@@ -12,6 +13,8 @@ import type {
 	AppConfig,
 	ComputedEnvVars,
 	ComputedPorts,
+	ComputedPublicUrls,
+	DevConfig,
 	EnvValues,
 	PrismaConfig,
 	ServiceConfig,
@@ -210,51 +213,300 @@ type _AppsWiden = Expect<
 	>
 >;
 
-describe("config inference guardrails", () => {
-	it("rejects an unknown app in onlyApps", () => {
-		const options = {
-			// @ts-expect-error - "mobile" is not a configured app key
-			onlyApps: ["mobile"],
-		} satisfies Parameters<Env["start"]>[0];
-		expect(options.onlyApps).toEqual(["mobile"]);
+// A start's options and result are keyed by the config's apps, and its
+// tunnels by what it exposes.
+function _probeStartKeys() {
+	const options = {
+		// @ts-expect-error - "mobile" is not a configured app key
+		onlyApps: ["mobile"],
+	} satisfies Parameters<Env["start"]>[0];
+	const pids: NonNullable<Awaited<ReturnType<Env["start"]>>> = { web: 1 };
+	const web: number | undefined = pids.web;
+	// @ts-expect-error - "typo" is not a configured app key
+	const typo = pids.typo;
+	const tunnels = {
+		// @ts-expect-error - "mobile" is not an exposed service or app
+		names: ["mobile"],
+	} satisfies Parameters<Env["openPublicTunnels"]>[0];
+	return [options, web, typo, tunnels];
+}
+
+function _probePartialTypeArguments() {
+	const services = { postgres: service.postgres() };
+	const apps = { web: { port: 3000, devCommand: "bun run dev" } };
+
+	// Only `TApps` has a default, so supplying two arguments cannot bind
+	// `typeof apps` to `TEnv` and erase the overlay keys. Passing explicit
+	// arguments at all is the mistake; this asserts it is a loud one.
+	// @ts-expect-error - explicit type arguments suppress inference
+	return defineDevConfig<typeof services, typeof apps>({
+		projectPrefix: "partial",
+		services,
+		apps,
+		env: () => ({ VITE_PORT: 3000 }),
+	});
+}
+
+// `publicUrls` names exactly what opted into `expose`, and so do the
+// `*_PUBLIC_URL` names `getEnvVar` takes.
+function _probePublicUrls() {
+	const exposed = defineDevConfig({
+		projectPrefix: "typed",
+		services: {
+			postgres: {
+				port: 5432,
+				expose: true,
+				docker: { image: "postgres:16-alpine" },
+			},
+		},
+		apps: {
+			api: {
+				port: 3000,
+				devCommand: "bun run dev",
+				expose: true,
+				envVars: (_ports, _urls, { publicUrls }) => {
+					const maybeApi: string | undefined = publicUrls.api;
+					const maybePostgres: string | undefined = publicUrls.postgres;
+					return {
+						PUBLIC_API_URL: maybeApi ?? "",
+						PUBLIC_POSTGRES_URL: maybePostgres ?? "",
+					};
+				},
+			},
+		},
 	});
 
-	it("keys a start's pids by app, so a typo is no number", () => {
-		const pids: NonNullable<Awaited<ReturnType<Env["start"]>>> = { web: 1 };
-		const web: number | undefined = pids.web;
-		// @ts-expect-error - "typo" is not a configured app key
-		const typo = pids.typo;
-		expect([web, typo]).toEqual([1, undefined]);
+	const partly = defineDevConfig({
+		projectPrefix: "typed",
+		services: {
+			postgres: { port: 5432, docker: { image: "postgres:16-alpine" } },
+		},
+		apps: {
+			api: { port: 3000, devCommand: "bun run dev", expose: true },
+			web: { port: 5173, devCommand: "bun run dev" },
+		},
 	});
+	type PublicUrls = ComputedPublicUrls<
+		typeof partly.services,
+		NonNullable<typeof partly.apps>
+	>;
+	const exposedApi: string | undefined = ({} as PublicUrls).api;
+	// @ts-expect-error - postgres did not opt into expose
+	void ({} as PublicUrls).postgres;
+	// @ts-expect-error - web did not opt into expose
+	void ({} as PublicUrls).web;
 
-	it("rejects an unknown expose target name", () => {
-		const options = {
-			// @ts-expect-error - "mobile" is not an exposed service or app
-			names: ["mobile"],
-		} satisfies Parameters<Env["openPublicTunnels"]>[0];
-		expect(options.names).toEqual(["mobile"]);
+	const apiPublicUrl: string | number | undefined = getEnvVar(
+		partly,
+		"API_PUBLIC_URL",
+	);
+	// @ts-expect-error - web is not exposed, so WEB_PUBLIC_URL never exists
+	getEnvVar(partly, "WEB_PUBLIC_URL");
+	return [exposed, exposedApi, apiPublicUrl];
+}
+
+// `getEnvVar` takes the computed names of every service and app, declared
+// service env outputs, overlay keys (keeping their types) and host-only names.
+function _probeGetEnvVarNames() {
+	const config = defineDevConfig({
+		projectPrefix: "typed",
+		services: {
+			postgres: service.postgres({ database: "typed" }),
+			nats: service.custom({
+				port: 4222,
+				env: { NATS_URL: "url" },
+				docker: { image: "nats:2-alpine" },
+			}),
+		},
+		apps: {
+			api: { port: 3000, devCommand: "bun run api" },
+			platform: { port: 5173, devCommand: "bun run web" },
+		},
+		env: (ports, urls) => ({
+			VITE_PORT: ports.platform,
+			VITE_API_URL: urls.api,
+		}),
 	});
+	const names: (string | number | undefined)[] = [
+		getEnvVar(config, "DATABASE_URL"),
+		getEnvVar(config, "NATS_URL"),
+		getEnvVar(config, "API_URL"),
+		getEnvVar(config, "PLATFORM_PORT"),
+		getEnvVar(config, "NODE_EXTRA_CA_CERTS"),
+		getEnvVar(config, "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"),
+	];
+	const vitePort: number = getEnvVar(config, "VITE_PORT");
+	const viteApiUrl: string = getEnvVar(config, "VITE_API_URL");
+	// @ts-expect-error - overlay key was never declared
+	getEnvVar(config, "NOT_A_REAL_VAR");
 
-	it("keeps the overlay value typed through getEnvVar", () => {
-		expect(getEnvVar(config, "VITE_PORT")).toBeNumber();
+	// A wide `EnvValues` overlay does not unlock arbitrary names.
+	const wide = defineDevConfig({
+		projectPrefix: "typed",
+		services: { postgres: service.postgres({ database: "typed" }) },
+		apps: { api: { port: 3000, devCommand: "bun run api" } },
+		env: (ports) => ({ VITE_PORT: ports.postgres }) as EnvValues,
 	});
+	const postgresPort: string | number | undefined = getEnvVar(
+		wide,
+		"POSTGRES_PORT",
+	);
+	// @ts-expect-error - wide EnvValues must not unlock arbitrary names
+	getEnvVar(wide, "VITE_PORT");
+	return [names, vitePort, viteApiUrl, postgresPort];
+}
 
-	it("rejects a partial type-argument list on defineDevConfig", () => {
-		const services = { postgres: service.postgres() };
-		const apps = { web: { port: 3000, devCommand: "bun run dev" } };
+// An app's `requiredServices` and `requiredApps`, a task's `app`, a profile's
+// `apps` and `options.primaryApp` name the config's own keys. Each
+// rejected config sits in a variable so the error lands on the call's line:
+// tsc reports a failed overload at the call, `bun check` at the property, and
+// one directive has to satisfy both.
+function _probeConfigKeyReferences() {
+	const accepted = defineDevConfig({
+		projectPrefix: "typed",
+		services: { postgres: { port: 5432 }, redis: { port: 6379 } },
+		apps: {
+			api: {
+				port: 3000,
+				devCommand: "bun run api",
+				requiredServices: ["postgres"],
+			},
+			expo: {
+				port: 8081,
+				devCommand: "bun run expo",
+				requiredApps: ["api"],
+				requiredServices: ["redis"],
+			},
+		},
+		typecheck: { include: ["scripts"] },
+	});
+	const base = {
+		projectPrefix: "typed",
+		services: { postgres: { port: 5432 } },
+		apps: { api: { port: 3000, devCommand: "bun run api" } },
+	};
+	const unknownApp = {
+		...base,
+		apps: {
+			...base.apps,
+			web: { port: 5173, devCommand: "bun run web", requiredApps: ["missing"] },
+		},
+	} as const;
+	// @ts-expect-error - "missing" is not a configured app
+	defineDevConfig(unknownApp);
+	const unknownService = {
+		...base,
+		apps: {
+			worker: {
+				port: 3001,
+				devCommand: "bun run worker",
+				requiredServices: ["nats"],
+			},
+		},
+	} as const;
+	// @ts-expect-error - "nats" is not a configured service
+	defineDevConfig(unknownService);
+	const withTask = {
+		...base,
+		tasks: { seed: { command: "x", app: "web" } },
+	} as const;
+	// @ts-expect-error - "web" is not a configured app
+	defineDevConfig(withTask);
+	const withProfile = {
+		...base,
+		profiles: { full: { apps: ["web"] } },
+	} as const;
+	// @ts-expect-error - "web" is not a configured app
+	defineDevConfig(withProfile);
 
-		// Only `TApps` has a default, so supplying two arguments cannot bind
-		// `typeof apps` to `TEnv` and erase the overlay keys. Passing explicit
-		// arguments at all is the mistake; this asserts it is a loud one.
-		// @ts-expect-error - explicit type arguments suppress inference
-		const partial = defineDevConfig<typeof services, typeof apps>({
-			projectPrefix: "partial",
-			services,
-			apps,
-			env: () => ({ VITE_PORT: 3000 }),
+	const hosted: DevConfig<{ postgres: ServiceConfig }, { api: AppConfig }> = {
+		...base,
+	};
+	// @ts-expect-error - "web" is not a configured app key
+	hosted.options = { hosts: true, primaryApp: "web" };
+	return accepted;
+}
+
+// A config returned from a factory keeps its app keys and overlay types.
+function _probeFactoryConfig() {
+	function createConfig(e2e = false) {
+		return defineDevConfig({
+			projectPrefix: "typed",
+			services: {
+				postgres: service.postgres({ database: "typed" }),
+				redis: service.redis(),
+			},
+			apps: {
+				api: {
+					port: 3000,
+					expose: true,
+					devCommand: "bun run api",
+					requiredServices: ["postgres", "redis"],
+				},
+				platform: {
+					port: 5173,
+					expose: true,
+					devCommand: "bun run web",
+					requiredApps: ["api"],
+				},
+				expoApp: {
+					port: 8081,
+					devCommand: "bunx expo start",
+					healthEndpoint: false,
+					expose: true,
+					requiredApps: ["api"],
+					envVars: (_ports, _urls, { publicUrls }) => ({
+						...(publicUrls.expoApp
+							? { EXPO_PACKAGER_PROXY_URL: publicUrls.expoApp }
+							: {}),
+					}),
+				},
+			},
+			env: (ports, urls, { publicUrls, localIp }) => ({
+				VITE_API_URL: publicUrls.api ?? urls.api,
+				VITE_PORT: ports.platform,
+				EXPO_PUBLIC_API_URL: publicUrls.api ?? `http://${localIp}:${ports.api}`,
+				...(e2e ? { E2E_TEST: "true" } : {}),
+			}),
+			options: e2e ? undefined : { hosts: true, primaryApp: "platform" },
+		});
+	}
+
+	const config = createConfig();
+	type Apps = NonNullable<typeof config.apps>;
+	type _AppKeys = Expect<Equal<keyof Apps, "api" | "platform" | "expoApp">>;
+	const apiPort: Apps["api"]["port"] = 3000;
+	const vitePort: number = getEnvVar(config, "VITE_PORT");
+	const viteApiUrl: string = getEnvVar(config, "VITE_API_URL");
+	// @ts-expect-error - overlay key was never declared
+	getEnvVar(config, "NOT_A_REAL_VAR");
+	return [apiPort, vitePort, viteApiUrl];
+}
+
+describe("getEnvVar", () => {
+	it("answers an overlay's values typed, and leaves unset what a run sets later", () => {
+		const config = defineDevConfig({
+			projectPrefix: "typed",
+			services: { postgres: service.postgres({ database: "typed" }) },
+			apps: {
+				api: { port: 3000, devCommand: "bun run api", expose: true },
+				platform: { port: 5173, devCommand: "bun run web" },
+			},
+			env: (ports, urls) => ({
+				VITE_PORT: ports.platform,
+				VITE_API_URL: urls.api,
+			}),
 		});
 
-		expect(partial.projectPrefix).toBe("partial");
+		expect(getEnvVar(config, "VITE_PORT")).toBeNumber();
+		expect(getEnvVar(config, "VITE_PORT")).toBeGreaterThan(0);
+		expect(getEnvVar(config, "VITE_API_URL")).toMatch(/^http:\/\//);
+		// No tunnel is open and named hosts are off.
+		expect(getEnvVar(config, "API_PUBLIC_URL")).toBeUndefined();
+		expect(getEnvVar(config, "NODE_EXTRA_CA_CERTS")).toBeUndefined();
+		expect(
+			getEnvVar(config, "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"),
+		).toBeUndefined();
 	});
 });
 

@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { until, useTempDirs } from "../test-env.testing";
 import { CHILD_GUARD } from "./child-guard";
 import { isProcessAlive } from "./lifecycle";
 
+const tempDir = useTempDirs();
+
 test("a lost parent pipe terminates the userspace daemon even when it ignores SIGTERM", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "bc-guard-"));
+	const dir = tempDir("bc-guard-");
 	const pidfile = join(dir, "pid");
 	const script = join(dir, "daemon.js");
 	await writeFile(
@@ -25,8 +27,7 @@ test("a lost parent pipe terminates the userspace daemon even when it ignores SI
 	);
 	let pid: number | undefined;
 	try {
-		// Until the daemon is up; the test's timeout bounds the wait.
-		while (!existsSync(pidfile)) await Bun.sleep(20);
+		await until(() => existsSync(pidfile), { what: "the daemon's pid file" });
 		pid = Number(await readFile(pidfile, "utf8"));
 		expect(isProcessAlive(pid)).toBe(true);
 		guard.stdin.end();
@@ -38,12 +39,11 @@ test("a lost parent pipe terminates the userspace daemon even when it ignores SI
 		if (pid && isProcessAlive(pid)) {
 			process.kill(pid, "SIGKILL");
 		}
-		await rm(dir, { recursive: true, force: true });
 	}
 }, 10000);
 
 test("killing the coordinator closes guarded frpc children without a cleanup directory", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "bc-serve-guard-"));
+	const dir = tempDir("bc-serve-guard-");
 	const pidfile = join(dir, "pid");
 	const script = join(dir, "parent.ts");
 	await writeFile(
@@ -57,20 +57,18 @@ test("killing the coordinator closes guarded frpc children without a cleanup dir
 	);
 	let pid: number | undefined;
 	try {
-		// Until the daemon is up; the test's timeout bounds the wait.
-		while (!existsSync(pidfile)) await Bun.sleep(20);
+		await until(() => existsSync(pidfile), { what: "the daemon's pid file" });
 		pid = Number(await readFile(pidfile, "utf8"));
 		expect(isProcessAlive(pid)).toBe(true);
 		parent.kill("SIGKILL");
 		await exited;
-		while (isProcessAlive(pid)) await Bun.sleep(20);
-		expect(isProcessAlive(pid)).toBe(false);
+		const daemon = pid;
+		await until(() => !isProcessAlive(daemon), { what: "the child to exit" });
 		expect(existsSync(pidfile)).toBe(true);
 	} finally {
 		parent.kill("SIGKILL");
 		if (pid && isProcessAlive(pid)) {
 			process.kill(pid, "SIGKILL");
 		}
-		await rm(dir, { recursive: true, force: true });
 	}
 }, 10000);

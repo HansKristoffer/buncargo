@@ -62,8 +62,6 @@ const knownScenario = isOneOf(
 );
 if (!knownScenario) throw new Error(`Unknown scenario: ${scenario}`);
 
-const legacy = process.argv.includes("--legacy");
-
 for (const [name, value] of Object.entries({
 	samples,
 	parallel,
@@ -307,14 +305,6 @@ console.log((listing?['bench1','postgres','running','Up (healthy)','',project,'F
 		}
 	}
 
-	const readyFile = join(project, "cli-ready");
-	const runner = join(project, "runner.ts");
-	const packageRoot = resolve(cli, "../../..");
-	writeFileSync(
-		runner,
-		`import {loadDevEnv} from ${JSON.stringify(join(packageRoot, "dist/loader/index.js"))}; import {runCli} from ${JSON.stringify(join(packageRoot, "dist/cli/index.js"))}; import {writeFileSync} from 'node:fs'; const env=await loadDevEnv(); const wait=env.waitForServers.bind(env); env.waitForServers=async options=>{await wait(options); writeFileSync(${JSON.stringify(readyFile)}, String(performance.now()));}; await runCli(env,{args:process.argv.slice(2)});`,
-	);
-
 	return async (workerIndex) => {
 		const results: Result[] = [];
 		// The first iteration warms the generated file/runtime and is reported separately.
@@ -328,18 +318,11 @@ console.log((listing?['bench1','postgres','running','Up (healthy)','',project,'F
 			let sinceCancel: (() => number) | undefined;
 			let cleanupMs: number | undefined;
 
-			rmSync(readyFile, { force: true });
 			const elapsed = startTimer();
 
 			const child = spawn(
 				process.execPath,
-				[
-					legacy ? runner : cli,
-					...(legacy ? [] : ["dev"]),
-					"--no-hosts",
-					"--keep-containers",
-					legacy ? "--timing" : "--timing-json",
-				],
+				[cli, "dev", "--no-hosts", "--keep-containers", "--timing-json"],
 				{
 					cwd: project,
 					detached: true,
@@ -426,16 +409,6 @@ console.log((listing?['bench1','postgres','running','Up (healthy)','',project,'F
 						}
 					} catch {
 						/* Still starting. */
-					}
-
-					// Legacy timing stopped before app spawn; detect its health completion via the first successful response.
-					if (legacy) {
-						try {
-							const marked = Number(readFileSync(readyFile, "utf8"));
-							if (marked) report = { totalMs: marked, phases: [] };
-						} catch {
-							/* Still waiting for the CLI probe. */
-						}
 					}
 
 					const milestoneReached =

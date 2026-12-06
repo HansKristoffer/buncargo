@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseEnv } from "node:util";
 import type { EnvInputFile } from "../types";
+import { isMissingFile } from "./registry-file";
 
 export interface EnvInput {
 	/**
@@ -34,12 +35,7 @@ export function loadEnvInput(
 		try {
 			Object.assign(declared, parseEnv(readFileSync(path, "utf8")));
 		} catch (error) {
-			if (
-				input.optional &&
-				(error as NodeJS.ErrnoException).code === "ENOENT"
-			) {
-				continue;
-			}
+			if (input.optional && isMissingFile(error)) continue;
 			throw new Error(`Cannot load environment input ${path}`, {
 				cause: error,
 			});
@@ -48,7 +44,6 @@ export function loadEnvInput(
 
 	Object.assign(declared, overrides);
 
-	// Shell values override file defaults without changing process.env.
 	const merged: Record<string, string> = { ...declared };
 	for (const [name, value] of Object.entries(inherited)) {
 		if (value === undefined) continue;

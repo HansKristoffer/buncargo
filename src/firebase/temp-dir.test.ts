@@ -3,26 +3,27 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { removeTempDir, useTempHome } from "../core/test-env.testing";
+import {
+	removeTempDir,
+	useTempDirs,
+	useTempHome,
+} from "../core/test-env.testing";
 import { createDevEnvironment } from "../environment";
 import type { IntegrationAppContext } from "../types";
 import { emulatorTmpDir, firebase } from "./index";
 
 useTempHome("all");
 
-let base = "";
+const tempDir = useTempDirs();
 let checkout = "";
 
 beforeEach(() => {
-	base = mkdtempSync(join(tmpdir(), "buncargo-fb-tempdirs-"));
 	// Under a hidden folder, so the suite is given the project through a link.
-	checkout = join(base, ".worktrees", "shop");
+	checkout = join(tempDir("buncargo-fb-tempdirs-"), ".worktrees", "shop");
 	mkdirSync(join(checkout, "functions"), { recursive: true });
 	writeFileSync(join(checkout, "package.json"), "{}");
 	writeFileSync(
@@ -37,7 +38,6 @@ beforeEach(() => {
 afterEach(() => {
 	removeTempDir(emulatorTmpDir(checkout));
 	removeTempDir(join("/tmp", basename(emulatorTmpDir(checkout))));
-	removeTempDir(base);
 });
 
 function marker(dir: string): unknown {

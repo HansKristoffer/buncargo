@@ -1,23 +1,16 @@
-import { afterEach, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, it } from "bun:test";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { offsetClaimsOf } from "../core/offset-claims";
-import { useTempHome } from "../core/test-env.testing";
+import { useTempDirs, useTempHome } from "../core/test-env.testing";
 import { createDevEnvironment } from "./create-dev-environment";
 
 useTempHome("all");
 
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 function fixture() {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-app-only-"));
-	roots.push(root);
+	const root = tempDir("buncargo-app-only-");
 	const env = createDevEnvironment(
 		{
 			projectPrefix: "marketing",
@@ -78,7 +71,7 @@ it("starts an HTTP app without containers or database preparation", async () => 
 it("rejects invalid selection before persisting allocation", async () => {
 	const { root, env } = fixture();
 	await expect(
-		env.start({ onlyApps: ["missing" as "marketing"] }),
+		env.start({ onlyApps: ["missing" as "marketing"], watchdog: false }),
 	).rejects.toThrow("Unknown app");
 	expect(offsetClaimsOf(root)).toEqual({});
 });

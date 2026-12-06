@@ -126,8 +126,7 @@ export class AppSupervision {
 	/** Every process it started, until its group is gone. */
 	private children = new Set<OwnedChild>();
 	private live = new Set<OwnedChild>();
-	private retired = new Set<OwnedChild>();
-	/** Every child a restart retired, also once its exit has been handled. */
+	/** Every child a restart or stop retired: its exit is not the app's. */
 	private replaced = new WeakSet<OwnedChild>();
 	/** The handling of each child's exit, while it runs. */
 	private exits = new Map<OwnedChild, Promise<void>>();
@@ -362,25 +361,29 @@ export class AppSupervision {
 		const queued = this.queued.get(name);
 		if (queued) return queued;
 
-		const previous = this.running.get(name) ?? Promise.resolve();
-		const operation = previous
-			.catch(() => {})
-			.then(() => {
-				this.queued.delete(name);
-				return this.replace(name, reason);
-			});
+		const operation = this.serialize(name, () => {
+			this.queued.delete(name);
+			return this.replace(name, reason);
+		});
 		this.queued.set(name, operation);
+		return operation;
+	}
+
+	/** Run `op` for `name` once the operation in flight for it has settled. */
+	private serialize(
+		name: string,
+		op: () => Promise<boolean>,
+	): Promise<boolean> {
+		const previous = this.running.get(name) ?? Promise.resolve();
+		const operation = previous.catch(() => {}).then(op);
 		this.running.set(name, operation);
+		this.restarts.add(operation);
 
 		void operation
 			.finally(() => {
 				if (this.running.get(name) === operation) this.running.delete(name);
+				this.restarts.delete(operation);
 			})
-			.catch(() => {});
-
-		this.restarts.add(operation);
-		void operation
-			.finally(() => this.restarts.delete(operation))
 			.catch(() => {});
 
 		return operation;
@@ -428,24 +431,7 @@ export class AppSupervision {
 	 * is already down, reused from another terminal, or the run is ending.
 	 */
 	stopApp(name: string): Promise<boolean> {
-		const previous = this.running.get(name) ?? Promise.resolve();
-		const operation = previous
-			.catch(() => {})
-			.then(() => this.performStop(name));
-		this.running.set(name, operation);
-
-		void operation
-			.finally(() => {
-				if (this.running.get(name) === operation) this.running.delete(name);
-			})
-			.catch(() => {});
-
-		this.restarts.add(operation);
-		void operation
-			.finally(() => this.restarts.delete(operation))
-			.catch(() => {});
-
-		return operation;
+		return this.serialize(name, () => this.performStop(name));
 	}
 
 	private async performStop(name: string): Promise<boolean> {
@@ -474,7 +460,6 @@ export class AppSupervision {
 	 * and does not end the run the way an app falling over does.
 	 */
 	async retire(child: OwnedChild, name: string): Promise<void> {
-		this.retired.add(child);
 		this.replaced.add(child);
 
 		// An exit already being handled may be adopting the server it left
@@ -485,12 +470,9 @@ export class AppSupervision {
 		if (child instanceof DetachedApp) {
 			child.dispose();
 			this.live.delete(child);
-			this.retired.delete(child);
 		}
 
 		this.children.delete(child);
-		if (child.exitCode !== null || child.signalCode !== null)
-			this.retired.delete(child);
 	}
 
 	/** Resolves once nothing is left running or waiting for a restart. */
@@ -603,8 +585,7 @@ export class AppSupervision {
 		child: OwnedChild,
 		exit: { code: number | null; signal: NodeJS.Signals | null },
 	): Promise<void> {
-		// Replaced on purpose (`restartOn`): its exit is not the app's.
-		if (this.retired.delete(child)) {
+		if (this.replaced.has(child)) {
 			this.live.delete(child);
 			return;
 		}
@@ -663,10 +644,10 @@ export class AppSupervision {
 				? `on ${child.signalCode}`
 				: `with ${child.exitCode ?? "no code"}`;
 		try {
-			// The ports first, read now: a start of this checkout soon after
-			// binds them, and only what holds them at the exit is what it left.
-			// Its leader is gone and its servers are the init process's, so the
-			// tree names none of them (no `descendants`); its group still does.
+			// The ports are read now: a start of this checkout soon after binds
+			// them, and only what holds them at the exit is what it left. Its
+			// leader is gone and its servers are reparented to init, so the tree
+			// names none of them (no `descendants`); its group still does.
 			const [freed] = await Promise.all([
 				this.options.clearLeftovers?.(name, ports) ?? [],
 				terminateOwnedProcess(child, LEFTOVER_GRACE_MS),
@@ -713,7 +694,6 @@ export class AppSupervision {
 		// listener is the old server, and the replacement needs the port.
 		// `retire` waits for this.
 		if (this.replaced.has(child)) {
-			this.retired.delete(child);
 			this.live.delete(child);
 			if (detached) await this.terminate(detached.child, name);
 			return true;

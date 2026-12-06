@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import {
 	basename,
@@ -9,6 +8,7 @@ import {
 	resolve,
 } from "node:path";
 import { checkoutDeleted } from "./checkout-presence";
+import { git } from "./git";
 
 /** A checkout Git knows of, whether or not its directory still exists. */
 export interface GitCheckout {
@@ -28,14 +28,12 @@ export interface GitCheckout {
 	exists: boolean;
 }
 
-function git(cwd: string, args: string[]): string {
-	const result = spawnSync("git", args, { cwd, encoding: "utf-8" });
-
-	if (result.error || result.status !== 0) {
-		const reason = (result.stderr || result.error?.message || "").trim();
-		throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${reason}`);
-	}
-
+function gitOrThrow(cwd: string, args: string[]): string {
+	const result = git(cwd, args);
+	if (!result.ok)
+		throw new Error(
+			`git ${args.join(" ")} failed in ${cwd}: ${result.stderr.trim()}`,
+		);
 	return result.stdout.trim();
 }
 
@@ -49,9 +47,12 @@ function git(cwd: string, args: string[]): string {
  * caller deciding what is disposable never decides from an empty list.
  */
 export function listGitCheckouts(root: string): GitCheckout[] {
-	const top = git(root, ["rev-parse", "--show-toplevel"]);
+	const top = gitOrThrow(root, ["rev-parse", "--show-toplevel"]);
 	const inside = relative(realpathSync(top), realpathSync(root));
-	const commonDir = resolve(root, git(root, ["rev-parse", "--git-common-dir"]));
+	const commonDir = resolve(
+		root,
+		gitOrThrow(root, ["rev-parse", "--git-common-dir"]),
+	);
 
 	const at = (checkoutTop: string, worktree: string | null): GitCheckout => {
 		const checkoutRoot = join(checkoutTop, inside);

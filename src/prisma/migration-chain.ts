@@ -1,6 +1,8 @@
 import type { Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { git } from "../core/git";
+import type { MigrationRow } from "./migrations-applied";
 
 /**
  * Prisma's migration chain as folders: `<14-digit UTC timestamp>_<name>`,
@@ -127,11 +129,7 @@ export function migrationChainProblems(
 
 /** The migrations the database finished that `local` no longer has. */
 export function appliedButMissing(
-	rows: readonly {
-		migration_name: string;
-		finished_at: unknown | null;
-		rolled_back_at: unknown | null;
-	}[],
+	rows: readonly MigrationRow[],
 	local: readonly string[],
 ): string[] {
 	const present = new Set(local);
@@ -155,39 +153,11 @@ export function migrationFoldersAtRef(
 	dir: string,
 	ref: string,
 ): string[] | undefined {
-	const listed = Bun.spawnSync(
-		["git", "ls-tree", "-r", "--name-only", ref, "--", "."],
-		{ cwd: dir, stdout: "pipe", stderr: "ignore" },
-	);
-	if (listed.exitCode !== 0) return undefined;
+	const listed = git(dir, ["ls-tree", "-r", "--name-only", ref, "--", "."]);
+	if (!listed.ok) return undefined;
 	return listed.stdout
-		.toString()
 		.split("\n")
 		.map((path) => /^([^/]+)\/migration\.sql$/.exec(path)?.[1])
 		.filter((folder): folder is string => folder !== undefined)
 		.sort();
-}
-
-/**
- * The branch `migration check` compares with when none is named: the
- * remote's default branch, else `origin/main`, else `main`.
- */
-export function defaultBaseRef(dir: string): string | undefined {
-	const remoteHead = Bun.spawnSync(
-		["git", "rev-parse", "--abbrev-ref", "origin/HEAD"],
-		{ cwd: dir, stdout: "pipe", stderr: "ignore" },
-	);
-	const named = remoteHead.stdout.toString().trim();
-	if (remoteHead.exitCode === 0 && named !== "" && named !== "origin/HEAD") {
-		return named;
-	}
-
-	for (const ref of ["origin/main", "main"]) {
-		const exists = Bun.spawnSync(
-			["git", "rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
-			{ cwd: dir, stdout: "ignore", stderr: "ignore" },
-		);
-		if (exists.exitCode === 0) return ref;
-	}
-	return undefined;
 }

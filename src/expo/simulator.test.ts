@@ -1,8 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { removeTempDir } from "../core/test-env.testing";
+import { useTempDirs } from "../core/test-env.testing";
 import { describeExpoApp, isExpoApp } from "./app-identity";
 import {
 	chooseLaunchUrl,
@@ -10,16 +9,8 @@ import {
 	simulatorDeviceName,
 } from "./simulator";
 
-const dirs: string[] = [];
-afterEach(() => {
-	for (const dir of dirs.splice(0)) removeTempDir(dir);
-});
-
-function tempRoot(): string {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-expo-"));
-	dirs.push(root);
-	return root;
-}
+const tempDir = useTempDirs();
+const tempRoot = () => tempDir("buncargo-expo-");
 
 describe("isExpoApp", () => {
 	it("infers from the dev command", () => {

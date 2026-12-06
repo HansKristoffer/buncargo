@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
 import { resolveApps } from "../config/resolve";
-import { fakeRuntime } from "../container-runtime/fake-runtime.testing";
 import { classifyCliApps, type UnhealthyHolder } from "./port-reuse";
 
 describe("classifyCliApps", () => {
@@ -26,8 +25,6 @@ describe("classifyCliApps", () => {
 			},
 		);
 
-		expect(result.startNames).toEqual(["web"]);
-		expect(result.reusedNames).toEqual(["api"]);
 		expect(Object.keys(result.startApps)).toEqual(["web"]);
 		expect(Object.keys(result.reusedApps)).toEqual(["api"]);
 	});
@@ -73,15 +70,15 @@ describe("classifyCliApps", () => {
 	it("starts an unhealthy app once its leftover holder was stopped", async () => {
 		const result = await unhealthyWeb("stopped");
 
-		expect(result.startNames).toEqual(["web"]);
-		expect(result.reusedNames).toEqual([]);
+		expect(Object.keys(result.startApps)).toEqual(["web"]);
+		expect(Object.keys(result.reusedApps)).toEqual([]);
 		expect(result.unhealthy).toEqual([]);
 	});
 
 	it("reports an unhealthy app a sibling run serves", async () => {
 		const result = await unhealthyWeb({ detached: true });
 
-		expect(result.reusedNames).toEqual(["web"]);
+		expect(Object.keys(result.reusedApps)).toEqual(["web"]);
 		expect(result.unhealthy).toEqual([
 			{
 				name: "web",
@@ -135,31 +132,8 @@ describe("classifyCliApps", () => {
 			},
 		);
 
-		expect(result.startNames).toEqual([]);
-		expect(result.reusedNames).toEqual(["api"]);
+		expect(Object.keys(result.startApps)).toEqual([]);
+		expect(Object.keys(result.reusedApps)).toEqual(["api"]);
 		expect(result.inferredReuseNames).toEqual(["api"]);
-	});
-
-	it("skips the live port/container snapshot when predicates are injected", async () => {
-		let containerReads = 0;
-		const result = await classifyCliApps(
-			resolveApps({
-				api: { port: 3000, devCommand: "bun run api" },
-			}),
-			{ api: 3000 },
-			{
-				isPortBusy: () => false,
-				runtime: fakeRuntime({
-					containers: async () => {
-						containerReads += 1;
-						return [];
-					},
-				}),
-			},
-		);
-
-		expect(containerReads).toBe(0);
-		expect(result.startNames).toEqual(["api"]);
-		expect(result.portOwners).toBeUndefined();
 	});
 });

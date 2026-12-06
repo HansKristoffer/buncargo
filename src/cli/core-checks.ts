@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { isRecord } from "hanzio";
 import { containerRuntimeForEnv, isRuntimeUp } from "../container-runtime";
 import {
 	checkoutFileErrors,
@@ -33,7 +34,7 @@ import {
 	resolveProjectNode,
 	satisfiesNodeRequest,
 } from "../core/node-installs";
-import { detectPackageManager } from "../core/package-manager";
+import { detectPackageManager, readPackageJson } from "../core/package-manager";
 import { allocatedExtraPorts } from "../core/port-allocation";
 import { canBindPort } from "../core/process";
 import {
@@ -74,18 +75,14 @@ import { configSecretScopes } from "./secrets-scopes";
 
 /** Whether the root `package.json` declares anything to install. */
 function declaresDependencies(root: string): boolean {
-	try {
-		const manifest = JSON.parse(
-			readFileSync(join(root, "package.json"), "utf8"),
-		) as Record<string, unknown>;
-		return ["dependencies", "devDependencies", "workspaces"].some(
-			(field) =>
-				manifest[field] !== undefined &&
-				Object.keys(manifest[field] as object).length > 0,
-		);
-	} catch {
-		return false;
-	}
+	const manifest = readPackageJson(root);
+	if (!manifest) return false;
+	const { dependencies, devDependencies, workspaces } = manifest;
+	return [dependencies, devDependencies, workspaces].some(
+		(declared) =>
+			(isRecord(declared) || Array.isArray(declared)) &&
+			Object.keys(declared).length > 0,
+	);
 }
 
 /** `node_modules` here or above: module resolution walks up, so a nested project may use its parent's. */
@@ -153,8 +150,7 @@ function causeKey({ cause, path }: SecretsFailure): string {
 
 /**
  * The Infisical check's detail: each distinct cause once, then the scopes it
- * refused. One login refused for four folders printed the same 400-character
- * refusal four times on one line.
+ * refused, so one login refused for several folders prints its refusal once.
  */
 export function describeSecretsFailures(
 	failures: readonly SecretsFailure[],
@@ -483,11 +479,10 @@ function coreChecks(
 		});
 	}
 
-	// Fast: a few files and one bind probe per stray port. Silent otherwise:
-	// the run falls back to a refused connection minutes later. Not before the
-	// checkout has ever allocated its ports: the block is an unprobed preview
-	// then, and every URL a shared file carries would read as stray. One line
-	// per variable: joined, they made a warning of kilobytes on one line.
+	// Fast: a few files and one bind probe per stray port. Without it the run
+	// meets a refused connection minutes later. Skipped until the checkout has
+	// allocated its ports: an unprobed preview block would make every URL a
+	// shared file carries read as stray. One line per variable.
 	checks.push({
 		name: "Loopback URLs point at this checkout",
 		severity: "warning",

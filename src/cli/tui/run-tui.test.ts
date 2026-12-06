@@ -1,20 +1,19 @@
 import { describe, expect, it } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { RunOutput, type StartReply } from "../../core/process/run-output";
+import {
+	fakeBinary,
+	until,
+	useEnv,
+	useTempDirs,
+} from "../../core/test-env.testing";
 import { RunTui } from "./run-tui";
 
-/** Poll a condition until it holds or the deadline passes. */
-async function until(condition: () => boolean, timeoutMs = 5_000) {
-	const deadline = performance.now() + timeoutMs;
-	while (!condition()) {
-		if (performance.now() > deadline)
-			throw new Error(`Condition not met within ${timeoutMs}ms`);
-		await new Promise((resolve) => setTimeout(resolve, 5));
-	}
-}
+const tempDir = useTempDirs();
+// Pager tests point $PAGER at a fake: each test gets the original back.
+useEnv(() => ({ PAGER: process.env.PAGER }));
 
 /**
  * A crash must never leave the user's terminal broken: raw mode off, the
@@ -89,13 +88,11 @@ describe("RunTui pager", () => {
 	// the whole process group, the run included. Like less, the fake pager
 	// ignores it: only the TUI closing it ends it.
 	it("closes the pager on Ctrl-C and keeps the run", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-tui-pager-int-"));
-		const pager = join(dir, "pager.sh");
-		writeFileSync(
-			pager,
-			"#!/bin/sh\ntrap '' INT\necho pager-open\nexec sleep 30\n",
+		const pager = fakeBinary(
+			tempDir("buncargo-tui-pager-int-"),
+			"pager.sh",
+			"trap '' INT\necho pager-open\nexec sleep 30\n",
 		);
-		chmodSync(pager, 0o755);
 		const child = join(import.meta.dir, "tui-child.testing.ts");
 		let output = "";
 		const proc = Bun.spawn([process.execPath, child, "pager", pager], {
@@ -124,7 +121,6 @@ describe("RunTui pager", () => {
 			const pid = Number(/pid:(\d+)/.exec(output)?.[1]);
 			if (pid) process.kill(pid, "SIGTERM");
 			await proc.exited;
-			rmSync(dir, { recursive: true, force: true });
 		}
 		expect(proc.exitCode).toBe(143);
 	});
@@ -193,11 +189,8 @@ describe("RunTui", () => {
 
 	it("leaves the terminal restored when the run ends while the pager is open", async () => {
 		const terminal = fakeTerminal();
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-tui-pager-"));
-		const saved = process.env.PAGER;
-		const pager = join(dir, "pager.sh");
-		writeFileSync(pager, "#!/bin/sh\nexec sleep 5\n");
-		chmodSync(pager, 0o755);
+		const dir = tempDir("buncargo-tui-pager-");
+		const pager = fakeBinary(dir, "pager.sh", "exec sleep 5\n");
 		process.env.PAGER = pager;
 		const tui = new RunTui({
 			output: new RunOutput({ terminals: "pipe" }),
@@ -227,9 +220,6 @@ describe("RunTui", () => {
 			expect(terminal.stdin.raw).toBe(false);
 		} finally {
 			tui.stop();
-			if (saved === undefined) delete process.env.PAGER;
-			else process.env.PAGER = saved;
-			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 });
@@ -800,11 +790,8 @@ describe("RunTui state", () => {
 	// A SIGINT listener added while the pager was open sat next to the
 	// pager's own, and the Ctrl-C that closes the pager fired it.
 	it("holds a SIGINT listener added while the pager is open until it closes", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-tui-pager-added-"));
-		const saved = process.env.PAGER;
-		const pager = join(dir, "pager.sh");
-		writeFileSync(pager, "#!/bin/sh\nexec sleep 5\n");
-		chmodSync(pager, 0o755);
+		const dir = tempDir("buncargo-tui-pager-added-");
+		const pager = fakeBinary(dir, "pager.sh", "exec sleep 5\n");
 		process.env.PAGER = pager;
 		const terminal = fakeTerminal();
 		const tui = new RunTui({
@@ -844,20 +831,14 @@ describe("RunTui state", () => {
 			process.off("SIGINT", added);
 			process.off("SIGINT", addedOnce);
 			process.off("SIGINT", addedAndRemoved);
-			if (saved === undefined) delete process.env.PAGER;
-			else process.env.PAGER = saved;
-			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
 	// The pager holds the run's SIGINT listeners aside: one removed meanwhile
 	// (the run ended while it was open) must not come back when it closes.
 	it("does not put back a SIGINT listener removed while the pager was open", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-tui-pager-held-"));
-		const saved = process.env.PAGER;
-		const pager = join(dir, "pager.sh");
-		writeFileSync(pager, "#!/bin/sh\nexec sleep 5\n");
-		chmodSync(pager, 0o755);
+		const dir = tempDir("buncargo-tui-pager-held-");
+		const pager = fakeBinary(dir, "pager.sh", "exec sleep 5\n");
 		process.env.PAGER = pager;
 		const terminal = fakeTerminal();
 		const tui = new RunTui({
@@ -891,9 +872,6 @@ describe("RunTui state", () => {
 			tui.stop();
 			process.off("SIGINT", ended);
 			process.off("SIGINT", kept);
-			if (saved === undefined) delete process.env.PAGER;
-			else process.env.PAGER = saved;
-			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
@@ -1254,15 +1232,13 @@ describe("RunTui state", () => {
 	});
 
 	it("opens a chronologically merged log file in $PAGER when `l` is pressed in Overview", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-tui-merged-log-"));
-		const saved = process.env.PAGER;
+		const dir = tempDir("buncargo-tui-merged-log-");
 		const capturedFile = join(dir, "captured.txt");
-		const pager = join(dir, "pager.sh");
-		writeFileSync(
-			pager,
-			`#!/bin/sh\ncp "$1" ${JSON.stringify(capturedFile)}\n`,
+		const pager = fakeBinary(
+			dir,
+			"pager.sh",
+			`cp "$1" ${JSON.stringify(capturedFile)}\n`,
 		);
-		chmodSync(pager, 0o755);
 		writeFileSync(
 			join(dir, "api.log"),
 			"2026-11-27T10:00:01.000Z api first\n2026-11-27T10:00:03.000Z api third\n",
@@ -1301,9 +1277,6 @@ describe("RunTui state", () => {
 			expect(rows[2]).toContain("api third");
 		} finally {
 			tui.stop();
-			if (saved === undefined) delete process.env.PAGER;
-			else process.env.PAGER = saved;
-			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 

@@ -1,10 +1,10 @@
 import { mapValues } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime/types";
 import type { ContainerRuntimeName, PortOffsetProvenance } from "../types";
-import { checkoutDeleted } from "./checkout-presence";
 import { simpleHash } from "./hash";
 import {
 	claimOffset,
+	existingCheckoutClaims,
 	heldOffsetClaims,
 	indexOffsetClaims,
 	type OffsetClaim,
@@ -50,8 +50,7 @@ const EPHEMERAL_PORT_FLOOR = 32768;
 /**
  * The highest offset a search for a free block tries: as far as the config's
  * highest port can go and stay below {@link EPHEMERAL_PORT_FLOOR}, and never
- * below the hashed range. A machine with dozens of worktrees filled the 90
- * blocks up to 9000 while a config whose ports end near 8000 has room for 240.
+ * below the hashed range.
  */
 export function maxPortOffset(ports: readonly number[]): number {
 	const highest = Math.max(0, ...ports);
@@ -92,8 +91,8 @@ export function computeBaseOffset(options: {
 
 /**
  * Every block an allocation tries, in order: the hashed one, up to `max`,
- * then around from the first. Climbing from the hash alone never reached the
- * blocks below it, which left a checkout that hashed high a few dozen.
+ * then around from the first, so a checkout that hashes high still reaches
+ * the blocks below it.
  */
 function candidateOffsets(hashed: number, max: number): number[] {
 	const count = (max - PORT_OFFSET_MIN) / PORT_OFFSET_STEP + 1;
@@ -275,13 +274,10 @@ export interface AllocatePortBlockInput extends PortPlanInput {
 	throwaway?: boolean;
 	/**
 	 * Backend the caller resolved, so this project's own containers are not
-	 * mistaken for foreign occupants.
-	 *
-	 * Without it every lookup asks Docker, and under Apple the port looks like
-	 * it is held by the `container` forwarder process rather than by a container
-	 * of ours. That reads as a conflict, shifts the offset by
-	 * {@link PORT_OFFSET_STEP}, and changes the generated model, which changes
-	 * the config hash and recreates the container on every single run.
+	 * mistaken for foreign occupants. Without it every lookup asks Docker, and
+	 * under Apple the port looks held by the `container` forwarder process: that
+	 * reads as a conflict, shifts the offset by {@link PORT_OFFSET_STEP}, changes
+	 * the config hash and recreates the container on every run.
 	 */
 	runtime?: ContainerRuntimeAdapter;
 	getOwner?: (port: number) => PortOwner | null;
@@ -338,16 +334,25 @@ export function chooseBlock(
 	return { blocked };
 }
 
+/** Throw `message(name, port)` for the first port that is not an integer in 1..65535. */
+function assertPortsInRange(
+	ports: Record<string, number>,
+	message: (name: string, port: number) => string,
+): void {
+	for (const [name, port] of Object.entries(ports)) {
+		if (!Number.isInteger(port) || port < 1 || port > 65535)
+			throw new Error(message(name, port));
+	}
+}
+
 /** An environment's ports at any offset, and the blocks it searches. */
 function portLayout(input: PortPlanInput) {
 	const basePorts = buildPortMap(input.services, input.apps);
-	for (const [name, port] of Object.entries(basePorts)) {
-		if (!Number.isInteger(port) || port < 1 || port > 65535) {
-			throw new Error(
-				`Invalid base port for ${name}: ${port}. Expected an integer in 1..65535.`,
-			);
-		}
-	}
+	assertPortsInRange(
+		basePorts,
+		(name, port) =>
+			`Invalid base port for ${name}: ${port}. Expected an integer in 1..65535.`,
+	);
 
 	const withExtras = (ports: Record<string, number>) => ({
 		...ports,
@@ -384,7 +389,6 @@ function portLayout(input: PortPlanInput) {
 		claimKey: offsetClaimKey(input.root, input.suffix),
 		provenance: (offset: number): "hash" | "shifted" =>
 			offset === hashed ? "hash" : "shifted",
-		/** The hashed block, then up to `maxOffset`, then around from the first. */
 		*search(): Generator<BlockCandidate> {
 			for (const offset of candidateOffsets(hashed, maxOffset))
 				yield candidate(offset);
@@ -397,14 +401,11 @@ type PortLayout = ReturnType<typeof portLayout>;
 /** `BUNCARGO_PORT_OFFSET`'s block, which nothing probes or claims. */
 function overridePlan(layout: PortLayout, offset: number): PortPlan {
 	const ports = layout.at(offset);
-	for (const [name, port] of Object.entries(layout.withExtras(ports))) {
-		if (!Number.isInteger(port) || port < 1 || port > 65535) {
-			throw new Error(
-				`Effective port for ${name} is ${port}; BUNCARGO_PORT_OFFSET must keep every port in 1..65535.`,
-			);
-		}
-	}
-
+	assertPortsInRange(
+		layout.withExtras(ports),
+		(name, port) =>
+			`Effective port for ${name} is ${port}; BUNCARGO_PORT_OFFSET must keep every port in 1..65535.`,
+	);
 	return { offset, ports, provenance: "env" };
 }
 
@@ -494,11 +495,11 @@ function claimPlan(layout: PortLayout, offset: number): PortPlan {
  */
 export function allocatePortBlock(input: AllocatePortBlockInput): PortPlan {
 	const layout = portLayout(input);
-	// One reading of the machine for every port this allocator may look at,
-	// including the shifted blocks it can fall through to. Probing per port cost
-	// an `lsof` and a `docker ps` each, and the allocator is the first thing a
-	// dev run does. It is taken before the claims lock: a slow runtime would
-	// otherwise hold every other checkout's allocation past the lock's timeout.
+	// One reading of the machine for every port this allocator may look at:
+	// probing per port costs an `lsof` and a `docker ps` each, on the first
+	// thing a dev run does. It is taken before the claims lock: a slow runtime
+	// would otherwise hold every other checkout's allocation past the lock's
+	// timeout.
 	const getOwner =
 		portOffsetOverride() !== undefined
 			? () => null
@@ -521,11 +522,7 @@ function allocateBlock(
 	const allClaims = claim
 		? readAllOffsetClaims({ strict: true })
 		: readAllOffsetClaims();
-	const existingClaims = Object.fromEntries(
-		Object.entries(allClaims).filter(
-			([key, entry]) => !checkoutDeleted(entry.root ?? key),
-		),
-	);
+	const existingClaims = existingCheckoutClaims(allClaims);
 	if (claim && (input.worktreeIsolation ?? true)) {
 		const refused = sharedProjectNameRefusal(existingClaims, {
 			root,
@@ -704,35 +701,21 @@ export type PinResult =
  * `buncargo ports pin`: move `root` to the block at `offset` and keep it there.
  *
  * Every port is probed first, outside the claims lock: binding each one takes
- * a while, and every other checkout's allocation waits on that lock. The claims
- * are read again under the lock before the claim is written,
- * so a checkout that claimed the block in the meantime keeps it.
+ * a while, and every other checkout's allocation waits on that lock. The
+ * claims are read again under the lock before the claim is written, so a
+ * checkout that claimed the block in the meantime keeps it.
  */
-export function pinOffset(input: {
-	root: string;
-	projectName: string;
-	services: Readonly<Record<string, PortedService>>;
-	apps?: Readonly<Record<string, PortedApp>>;
-	offset: number;
-	/** `options.worktreeIsolation`: without it, sharing the name is asked for. */
-	worktreeIsolation?: boolean;
-	runtime?: ContainerRuntimeName;
-	getOwner: (port: number) => PortOwner | null;
-	/** As in {@link PortPlanInput.companionPorts}: claimed, never probed. */
-	companionPorts?: (ports: Record<string, number>) => number[];
-}): PinResult {
+export function pinOffset(
+	input: PortPlanInput & {
+		offset: number;
+		runtime?: ContainerRuntimeName;
+		getOwner: (port: number) => PortOwner | null;
+	},
+): PinResult {
 	const { root, projectName, offset, runtime } = input;
-	const ports = buildPortMap(input.services, input.apps, offset);
-	const extras = extraPortMap(
-		input.apps,
-		ports,
-		buildPortMap(input.services, input.apps),
-	);
-	const companions = input.companionPorts?.(ports) ?? [];
-	const block = {
-		offset,
-		ports: [...Object.values(ports), ...Object.values(extras), ...companions],
-	};
+	const layout = portLayout(input);
+	const ports = layout.at(offset);
+	const block = layout.candidate(offset);
 	// A claim under a name another checkout holds would only make the next
 	// run refuse.
 	const claimedBy = (): PinResult | undefined => {
@@ -750,21 +733,25 @@ export function pinOffset(input: {
 
 	const claimed = claimedBy();
 	if (claimed) return claimed;
-	for (const port of [...Object.values(ports), ...Object.values(extras)]) {
-		if (port > 65535)
-			return {
-				refused: `Offset ${offset} puts port ${port} above 65535.`,
-				claimed: false,
-			};
-		const owner = input.getOwner(port);
-		if (
-			owner &&
-			classifyPortOccupant(owner, { root, projectName, runtime }) === "fail"
-		)
-			return {
-				refused: `Offset ${offset} is not free: ${describePortConflict(port, owner, runtime)}.`,
-				claimed: false,
-			};
+	const probed = layout.withExtras(ports);
+	const overflow = Object.values(probed).find((port) => port > 65535);
+	if (overflow !== undefined)
+		return {
+			refused: `Offset ${offset} puts port ${overflow} above 65535.`,
+			claimed: false,
+		};
+	const conflict = findForeignConflict(probed, {
+		root,
+		projectName,
+		runtime,
+		getOwner: input.getOwner,
+	});
+	if (conflict) {
+		const holder = describePortConflict(conflict.port, conflict.owner, runtime);
+		return {
+			refused: `Offset ${offset} is not free: ${holder}.`,
+			claimed: false,
+		};
 	}
 
 	return withOffsetClaimsLock((): PinResult => {

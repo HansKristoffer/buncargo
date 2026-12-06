@@ -1,24 +1,17 @@
-import { afterEach, expect, it } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { removeTempDir } from "../test-env.testing";
+import { fakeBinary, useTempDirs } from "../test-env.testing";
 import { inOwnUserScope } from "./user-scope";
 
-const dirs: string[] = [];
-afterEach(() => {
-	for (const dir of dirs.splice(0)) removeTempDir(dir);
-});
+const tempDir = useTempDirs();
 
 function userManager() {
-	const dir = mkdtempSync(join(tmpdir(), "buncargo-user-scope-"));
-	dirs.push(dir);
+	const dir = tempDir("buncargo-user-scope-");
 	mkdirSync(join(dir, "run", "systemd"), { recursive: true });
 	writeFileSync(join(dir, "run", "systemd", "private"), "");
 	mkdirSync(join(dir, "bin"));
-	const systemdRun = join(dir, "bin", "systemd-run");
-	writeFileSync(systemdRun, "#!/bin/sh\n");
-	chmodSync(systemdRun, 0o755);
+	const systemdRun = fakeBinary(join(dir, "bin"), "systemd-run", "");
 	return {
 		systemdRun,
 		env: { XDG_RUNTIME_DIR: join(dir, "run"), PATH: join(dir, "bin") },

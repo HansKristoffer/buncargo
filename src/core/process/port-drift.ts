@@ -1,5 +1,5 @@
 import { abortableSleep } from "../deadline";
-import { isTcpPortOpen } from "../network";
+import { isTcpPortOpen } from "../tcp-probe";
 import {
 	classifyPortOccupant,
 	collectProcessTree,

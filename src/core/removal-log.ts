@@ -6,11 +6,10 @@
  *
  * A container cannot be relabelled once it exists, and once removed there is
  * nothing left to label, so the trace has to be on our side. Without it a
- * run whose database vanished saw `ECONNREFUSED`, then "No resource found to
- * remove" from its own teardown, and the one line that explained both sat in
- * whichever watchdog's log happened to do it. A run's entry does not outlive
- * it either: without a record, "where did my detached run go?" had no answer
- * but the watchdog's log.
+ * run whose database vanishes sees only `ECONNREFUSED` and "No resource found
+ * to remove" from its own teardown, while the explanation sits in whichever
+ * watchdog's log did it. A run's entry does not outlive it either, so only
+ * this record answers "where did my detached run go?".
  *
  * Per user, like the rest of `~/.buncargo`: another user's watchdog records
  * in its own home, which is why an unexplained loss points at those logs.
@@ -29,6 +28,7 @@ import {
 	oneOf,
 	optional,
 } from "./json-shape";
+import { runSync } from "./process/exec";
 import { readJsonDocumentSync, writeJsonDocument } from "./registry-file";
 import type { RunEntry } from "./run-registry";
 import { chownToInvokingUser, stateFilePath } from "./state-paths";
@@ -181,21 +181,13 @@ function currentUser(): string {
 }
 
 /**
- * The parent process's executable name. Never throws: a removal record
- * without it is still a record, and without `ps` on `PATH` spawning it
- * throws rather than failing.
+ * The parent process's executable name, or undefined (no `ps` on `PATH`): a
+ * removal record without it is still a record.
  */
 function parentCommand(): string | undefined {
-	try {
-		const result = Bun.spawnSync(
-			["ps", "-p", String(process.ppid), "-o", "comm="],
-			{ stdout: "pipe", stderr: "ignore" },
-		);
-		const command = result.success ? result.stdout.toString().trim() : "";
-		return command ? basename(command) : undefined;
-	} catch {
-		return undefined;
-	}
+	const result = runSync(["ps", "-p", String(process.ppid), "-o", "comm="]);
+	const command = result.exitCode === 0 ? result.stdout.trim() : "";
+	return command ? basename(command) : undefined;
 }
 
 /** This process, as the actor of a removal. */
@@ -265,17 +257,34 @@ export async function recordEvents(events: readonly LogEvent[]): Promise<void> {
 	}
 }
 
-/** The newest removal of this checkout's project at or after `since`. */
+/**
+ * The newest removal of this checkout's project at or after `since`, of those
+ * `matches` keeps.
+ */
 export function findRemoval(
 	records: readonly RemovalRecord[],
 	target: { projectName: string; root: string; since: number },
+	matches: (record: RemovalRecord) => boolean = () => true,
 ): RemovalRecord | undefined {
 	return records.findLast(
 		(record) =>
 			record.projectName === target.projectName &&
 			record.root === target.root &&
-			Date.parse(record.at) >= target.since,
+			Date.parse(record.at) >= target.since &&
+			matches(record),
 	);
+}
+
+/** The `docker events` command that shows what happened to a project's containers. */
+function dockerEventsCommand(
+	projectName: string,
+	since: string,
+	until?: string,
+): string {
+	const window = until
+		? `--since ${since} --until ${until}`
+		: `--since ${since}`;
+	return `docker events ${window} --filter label=com.docker.compose.project=${projectName}`;
 }
 
 /** "buncargo's watchdog (pid 4242, user ci, buncargo 12.4.0)" */
@@ -333,11 +342,8 @@ export function explainContainerLoss(input: {
 
 	const since = new Date(input.since).toISOString();
 	const until = new Date(input.now).toISOString();
-	const dockerFilter = `label=com.docker.compose.project=${input.projectName}`;
-	const events =
-		input.runtime === "docker"
-			? ` and \`docker events --since ${since} --until ${until} --filter ${dockerFilter}\``
-			: "";
+	const command = dockerEventsCommand(input.projectName, since, until);
+	const events = input.runtime === "docker" ? ` and \`${command}\`` : "";
 	return `${input.projectName}'s containers were removed outside this run between ${since} and ${until}, and this user's buncargo recorded no removal. Check other users' ~/.buncargo/watchdog.log${events}.`;
 }
 
@@ -354,22 +360,18 @@ export function explainServiceStop(input: {
 	since: number;
 	records: readonly RemovalRecord[];
 }): string {
-	const record = input.records.findLast(
+	const record = findRemoval(
+		input.records,
+		input,
 		(candidate) =>
-			candidate.projectName === input.projectName &&
-			candidate.root === input.root &&
-			Date.parse(candidate.at) >= input.since &&
-			(candidate.kind !== "services" ||
-				candidate.services.includes(input.service)),
+			candidate.kind !== "services" ||
+			candidate.services.includes(input.service),
 	);
 	if (record) return describeRemoval(record);
 
 	const since = new Date(input.since).toISOString();
-	const dockerFilter = `label=com.docker.compose.project=${input.projectName}`;
-	const events =
-		input.runtime === "docker"
-			? `: \`docker events --since ${since} --filter ${dockerFilter}\``
-			: "";
+	const command = dockerEventsCommand(input.projectName, since);
+	const events = input.runtime === "docker" ? `: \`${command}\`` : "";
 	return `No buncargo command of this user stopped it, so the runtime or another tool did; Docker Desktop restarting stops every container. Check other users' ~/.buncargo/watchdog.log and the runtime's events${events}.`;
 }
 
@@ -398,7 +400,7 @@ export function recentRunStops(
 	return [...newest.values()];
 }
 
-/** "The watchdog stopped demo's detached run at …: idle for 2h 0m (…)." */
+/** "buncargo's watchdog stopped demo's detached run (pid 4242) at …: idle for 2h 0m (…)." */
 export function describeRunStop(record: RunStopRecord): string {
 	return `buncargo's watchdog stopped ${record.projectName}'s detached run (pid ${record.pid}) at ${record.at}: ${record.detail}.`;
 }

@@ -1,4 +1,4 @@
-import { abortableSleep } from "../deadline";
+import { pollUntil } from "../deadline";
 import { isTcpPortOpen } from "../tcp-probe";
 import { request } from "./client";
 import { type Frpc, freePort, startFrpc } from "./frpc";
@@ -100,14 +100,10 @@ export function createVisitors() {
 					},
 				],
 			});
-			let bound = false;
-			for (let i = 0; i < 30; i++) {
-				if (await isTcpPortOpen(port)) {
-					bound = true;
-					break;
-				}
-				await abortableSleep(100);
-			}
+			const bound = await pollUntil(() => isTcpPortOpen(port), {
+				timeoutMs: 3000,
+				intervalMs: 100,
+			});
 			if (!bound) {
 				await client.close();
 				continue;

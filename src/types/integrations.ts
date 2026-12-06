@@ -196,9 +196,7 @@ export interface IntegrationCommand {
 export interface BuncargoIntegration<
 	TAdds extends IntegrationAdds = Record<never, never>,
 > {
-	/**
-	 * Type-only: carries `TAdds` to `defineDevConfig`. Never set at runtime.
-	 */
+	/** Type-only: carries `TAdds` to `defineDevConfig`. Never set at runtime. */
 	readonly "~adds"?: TAdds;
 	/** Also its CLI namespace: `buncargo <name> <command>`. */
 	name: string;
@@ -267,7 +265,7 @@ export interface BuncargoIntegration<
  * A set of services a CLI starts and stops itself.
  *
  * Its containers must carry `com.docker.compose.project` set to
- * {@link externalStackProjectName} of the run's project name: that label is
+ * `externalStackProjectName` of the run's project name: that label is
  * how buncargo recognizes the ports they hold as its own.
  */
 export interface IntegrationStack {

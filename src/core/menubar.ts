@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	accessSync,
 	constants,
@@ -10,13 +11,14 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRecord } from "hanzio";
+import { childProcessEnv } from "./child-env";
 import { installConnectBundle } from "./connect/bundle";
+import { pollUntil } from "./deadline";
 import { withFileLock } from "./file-lock";
-import { exec } from "./process/exec";
+import { runSync } from "./process/exec";
 import { declineMarker } from "./prompt";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
 import { barOfferOptedOut, isCI } from "./runtime-flags";
-import { shellQuote } from "./shell-quote";
 import { chownToInvokingUser, stateFilePath } from "./state-paths";
 import { downloadToolAsset, type ToolFetch } from "./tool-install";
 
@@ -26,8 +28,7 @@ import { downloadToolAsset, type ToolFetch } from "./tool-install";
  * The CLI notices that it is missing, offers it once, installs a prebuilt
  * release, and keeps it current. It is the *only* updater: the app itself
  * ships no update checker, and one updater is what keeps two of them from
- * racing on the same bundle. `withFileLock` covers the remaining race, which
- * is two `buncargo dev`s starting at the same moment.
+ * racing on the same bundle.
  *
  * Everything here is best-effort. The app is optional; a failed download must
  * read as "not installed" and never as a broken `buncargo dev`.
@@ -42,13 +43,16 @@ const MANIFEST_VERSION = 1;
 /**
  * `Info.plist` key holding the `runs.json` schema the bundle can decode.
  *
- * Stamped by `menubar/scripts/package.sh` from the shared fixture. Bundles
- * built before this key existed decode v1, which is what the fallback says.
+ * Stamped by `menubar/scripts/package.sh` from the shared fixture. A bundle
+ * without the key decodes v1.
  */
 const REGISTRY_VERSION_KEY = "BuncargoRegistryVersion";
 const ASSUMED_REGISTRY_VERSION = 1;
 
-/** A background check has no user waiting on it, and no right to hang. */
+/**
+ * A background check has no user waiting on it, and must not keep a dev run's
+ * event loop alive on a hung connection.
+ */
 const RELEASE_FETCH_TIMEOUT_MS = 5000;
 
 /** How long a polite quit gets before `pkill`. */
@@ -186,9 +190,9 @@ export interface InstalledBarInfo {
 /**
  * What the installed bundle says about itself.
  *
- * A regex over our own `Info.plist` rather than a `plutil` spawn: this runs on
- * the `buncargo dev` path, the file is written by `package.sh` two lines from
- * the pattern below, and a process spawn costs more than reading it.
+ * A regex over our own `Info.plist` (written by `package.sh`) rather than a
+ * `plutil` spawn: this runs on the `buncargo dev` path, where a process spawn
+ * costs more than reading the file.
  */
 export function readInstalledBarInfo(): InstalledBarInfo | undefined {
 	const path = findInstalledBar();
@@ -240,7 +244,7 @@ export function isBarSupported(
 	return platform === "darwin";
 }
 
-/** `BUNCARGO_BAR=0` turns the offer off without persisting a decline. */
+/** Whether the install offer is off: `BUNCARGO_BAR=0`, or CI. */
 export function isBarOfferDisabled(
 	env: NodeJS.ProcessEnv = process.env,
 ): boolean {
@@ -270,8 +274,8 @@ interface GithubRelease {
  * The newest app release.
  *
  * Not `releases/latest`: that endpoint returns whichever release was published
- * most recently across the whole repository, which here is usually a CLI `v7.x`
- * tag with no app in it.
+ * most recently across the whole repository, which is usually a CLI `v*` tag
+ * with no app in it.
  */
 export async function fetchLatestBarRelease(
 	signal?: AbortSignal,
@@ -279,8 +283,6 @@ export async function fetchLatestBarRelease(
 	const timeout = AbortSignal.timeout(RELEASE_FETCH_TIMEOUT_MS);
 	const response = await fetch(RELEASES_ENDPOINT, {
 		headers: { Accept: "application/vnd.github+json" },
-		// The background check must not keep a dev run's event loop alive on a
-		// hung connection.
 		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 	});
 	if (!response.ok) {
@@ -403,8 +405,7 @@ export interface BarInstallOptions {
  * resource forks.
  *
  * The lock is on the manifest, so two `buncargo dev`s starting together
- * serialise here instead of racing on one bundle, which is the whole reason the
- * CLI is the only updater.
+ * serialise here instead of racing on one bundle.
  */
 export async function installBar(
 	options: BarInstallOptions,
@@ -438,9 +439,7 @@ async function applyRelease(
 		await downloadBarRelease(release, zipPath, { signal: options.signal });
 
 		const extracted = join(workspace, "extracted");
-		const unzip = run(
-			`ditto -x -k ${shellQuote(zipPath)} ${shellQuote(extracted)}`,
-		);
+		const unzip = run(["ditto", "-x", "-k", zipPath, extracted]);
 		if (unzip.exitCode !== 0) {
 			throw new Error(unzip.stderr.trim() || "could not expand the archive");
 		}
@@ -462,8 +461,7 @@ async function applyRelease(
 		}
 
 		// Quit before replacing: a bundle swapped out from under a running app
-		// is how you get a half-updated one, and relaunching is only honest if
-		// it was running to begin with.
+		// leaves it half-updated. Only an app that was running is relaunched.
 		const wasRunning = await quitBar();
 
 		const target = join(
@@ -480,7 +478,7 @@ async function applyRelease(
 
 		// The bundle is ad-hoc signed, so Gatekeeper would otherwise refuse a
 		// download the user did not open through Finder themselves.
-		run(`xattr -dr com.apple.quarantine ${shellQuote(target)}`);
+		run(["xattr", "-dr", "com.apple.quarantine", target]);
 
 		writeBarManifest(target, release.version, discoveryScript);
 		barDecline.clear();
@@ -498,7 +496,7 @@ export type BundleCopy = (
 ) => { ok: true } | { ok: false; error: string };
 
 const dittoCopy: BundleCopy = (from, to) => {
-	const copy = run(`ditto ${shellQuote(from)} ${shellQuote(to)}`);
+	const copy = run(["ditto", from, to]);
 	return copy.exitCode === 0
 		? { ok: true }
 		: { ok: false, error: copy.stderr.trim() };
@@ -506,9 +504,9 @@ const dittoCopy: BundleCopy = (from, to) => {
 
 /**
  * Put the bundle at `source` where `target` is, swapping only once it is
- * fully copied beside it. Removing the installed copy first left no app at
- * all when the copy failed (a full disk, a revoked permission). Throws with
- * the installed bundle as it was.
+ * fully copied beside it, so a failed copy (a full disk, a revoked
+ * permission) never leaves no app at all. Throws with the installed bundle as
+ * it was.
  */
 export function replaceBundle(
 	source: string,
@@ -558,8 +556,11 @@ export async function installBarFromSource(
 		if (!existsSync(script)) {
 			throw new Error(`No menubar sources at ${script}.`);
 		}
-		const result = run(`bash ${shellQuote(script)}`, { verbose: true });
-		if (result.exitCode !== 0) {
+		const build = spawnSync("bash", [script], {
+			env: childProcessEnv(),
+			stdio: "inherit",
+		});
+		if (build.status !== 0) {
 			throw new Error("Building the app from source failed.");
 		}
 		const path = findInstalledBar();
@@ -575,11 +576,11 @@ export async function installBarFromSource(
 export function openBar(path?: string): void {
 	const bundle = path ?? findInstalledBar();
 	if (!bundle) throw new Error(`${BAR_APP_NAME} is not installed.`);
-	run(`open ${shellQuote(bundle)}`);
+	run(["open", bundle]);
 }
 
 export function isBarRunning(): boolean {
-	return run(`pgrep -x ${BAR_APP_NAME}`).exitCode === 0;
+	return run(["pgrep", "-x", BAR_APP_NAME]).exitCode === 0;
 }
 
 /**
@@ -587,23 +588,21 @@ export function isBarRunning(): boolean {
  *
  * `osascript` asks politely, which is what lets the app tear its status item
  * down; `pkill` is the backstop for one that ignores the request. Both callers
- * remove or replace the bundle next, so returning while the process still
- * holds it is the bug this exists to prevent.
+ * remove or replace the bundle next, so it must not return while the process
+ * still holds it.
  *
  * Returns whether it was running, which is what decides a relaunch.
  */
 async function quitBar(): Promise<boolean> {
 	if (!isBarRunning()) return false;
 
-	run(`osascript -e 'quit app "${BAR_APP_NAME}"'`);
+	run(["osascript", "-e", `quit app "${BAR_APP_NAME}"`]);
 
-	const deadline = Date.now() + QUIT_TIMEOUT_MS;
-	while (Date.now() < deadline) {
-		if (!isBarRunning()) return true;
-		await Bun.sleep(QUIT_POLL_MS);
-	}
-
-	run(`pkill -x ${BAR_APP_NAME}`);
+	const quit = await pollUntil(() => !isBarRunning(), {
+		timeoutMs: QUIT_TIMEOUT_MS,
+		intervalMs: QUIT_POLL_MS,
+	});
+	if (!quit) run(["pkill", "-x", BAR_APP_NAME]);
 	return true;
 }
 
@@ -634,15 +633,7 @@ export function removeInstalledBars(folders: BarFolders): boolean {
 	return copies.length > 0;
 }
 
-/** `exec` with the arguments this module never varies. */
-function run(command: string, options: { verbose?: boolean } = {}) {
-	return exec(
-		command,
-		process.cwd(),
-		{},
-		{
-			throwOnError: false,
-			verbose: options.verbose ?? false,
-		},
-	);
+/** A macOS tool run to completion, in the environment of a child buncargo starts. */
+function run(argv: readonly string[]) {
+	return runSync(argv, { env: childProcessEnv() });
 }

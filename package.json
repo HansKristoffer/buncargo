@@ -101,7 +101,7 @@
     "prepublishOnly": "bun run build",
     "prepare": "git config core.hooksPath .githooks || true",
     "fmt": "bun fmt --no-script '{src,scripts,example,server/connect}/**/*.{ts,tsx,js,jsx,mjs,cjs,json,jsonc}'",
-    "lint": "bun run typecheck && knip && biome check src scripts example server/connect && bun fmt --no-script --check '{src,scripts,example,server/connect}/**/*.{ts,tsx,js,jsx,mjs,cjs,json,jsonc}'",
+    "lint": "bun run typecheck && knip && knip --production --config knip.production.jsonc && biome check src scripts example server/connect && bun fmt --no-script --check '{src,scripts,example,server/connect}/**/*.{ts,tsx,js,jsx,mjs,cjs,json,jsonc}'",
     "lint:write": "bun run typecheck && knip && biome check --fix src scripts example server/connect && bun run fmt",
     "typecheck": "bun check && tsc --noEmit -p tsconfig.json",
     "test": "bun test --parallel",

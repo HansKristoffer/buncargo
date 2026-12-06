@@ -33,7 +33,7 @@ const systemClock: ReloadTrackerClock = {
 const WATCH_DEBOUNCE_MS = 1000;
 
 /**
- * A reload does the first load's work again (Kanpla: 12.3 s first, 12.1 s
+ * A reload does the first load's work again (measured: 12.3 s first, 12.1 s
  * for the reload after a rebuild), so it can take longer than the first
  * load: a quarter more, and a second for the debounce timer.
  */

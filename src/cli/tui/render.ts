@@ -87,7 +87,6 @@ export function renderScreenRow(
 		if (cellWidth === 0) continue;
 		if (used + cellWidth > width) break;
 
-		// Reset and re-set the style only where it changes.
 		const next = cellStyle(current);
 		if (next !== style) {
 			out += `\u001b[0${next ? `;${next}` : ""}m`;
@@ -112,7 +111,7 @@ const GLYPH: Record<SidebarState, string> = {
 	off: pc.dim("·"),
 };
 
-export interface SidebarEntry {
+interface SidebarEntry {
 	name: string;
 	state?: SidebarState;
 	/** "exit 1", "stopped", "idle", "running", "ok", "off". */
@@ -125,7 +124,7 @@ type SidebarItem =
 	| { kind: "divider"; label: string }
 	| { kind: "entry"; selectIndex: number; entry: SidebarEntry };
 
-export interface SidebarLayout {
+interface SidebarLayout {
 	readonly rows: string[];
 	readonly nextOffset: number;
 	/** Map a 0-based pane row (terminal row - 2) to a selection index, or undefined on dividers/blanks. */
@@ -158,9 +157,8 @@ function renderSidebarEntry(
 	const state = entry.state ?? "starting";
 	const rawLabel = entry.detail ?? state;
 	const mark = entry.unread ? pc.red("!") : " ";
-	// Reserve 3 cols for ` <glyph> `, 1 separating space, and 1 col for `!`
-	// plus at least half the remaining width for the app name so long failure
-	// details never crush the name to `…` or clip the `!` unread badge.
+	// ` <glyph> `, a space and `!` take 5 columns; the name keeps at least half
+	// the rest, so a long failure detail never crushes it to `…` or clips `!`.
 	const minNameCols = Math.min(
 		Bun.stringWidth(entry.name),
 		Math.max(4, Math.floor((width - 5) / 2)),
@@ -210,9 +208,8 @@ export function layoutSidebar(
 	const maxOffset = Math.max(0, items.length - listHeight);
 	let offset = clamp(scrollOffset, 0, maxOffset);
 
-	// When more items sit below the viewport and there is room for a bottom
-	// indicator row, reserve the last row for `▼` so it never overwrites an app's
-	// label or `!` unread badge.
+	// With more items below and room for it, the last row is reserved for `▼`
+	// so it never overwrites an app's label or `!` badge.
 	const visibleSlotsFor = (candidateOffset: number): number => {
 		if (listHeight <= 0) return 0;
 		const fitsToEnd = candidateOffset + listHeight >= items.length;
@@ -370,10 +367,7 @@ export function highlightColumns(
 	return fit(`${before}\u001b[7m${selected}\u001b[27m${after}`, width);
 }
 
-/**
- * Highlight all case-insensitive occurrences of `query` in a rendered ANSI row
- * using high-contrast yellow background + black text, keeping row width exact.
- */
+/** Every case-insensitive match of `query` in a rendered row, black on yellow, width kept exact. */
 export function highlightMatches(
 	row: string,
 	query: string,
@@ -589,14 +583,6 @@ export function layoutOverview(
 		rowMap.unshift(undefined);
 	}
 	return { rows, rowMap };
-}
-
-/** Overview rows: every app's lines, interleaved by time, newest at the bottom. */
-export function renderOverview(
-	lines: readonly OutputLine[],
-	options: OverviewRenderOptions,
-): string[] {
-	return layoutOverview(lines, options).rows;
 }
 
 /** Render a scrollable info/help pane of pre-styled lines. */

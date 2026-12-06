@@ -21,7 +21,7 @@ import { CliError } from "./errors";
 import * as log from "./log";
 
 /** Injectable so tests can drive the expose flow without cloudflared. */
-export interface TunnelApi {
+interface TunnelApi {
 	resolveExposeTargets: typeof resolveExposeTargets;
 	startPublicTunnels: typeof startPublicTunnels;
 	stopPublicTunnels: typeof stopPublicTunnels;
@@ -37,10 +37,7 @@ interface PlanExposeInput {
 	reusedAppNames: Set<string>;
 }
 
-export interface DevTunnelCoordinator<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
-> {
+export interface DevTunnelCoordinator {
 	/**
 	 * Resolve `--expose` into the tunnels this run must open, inheriting public
 	 * URLs from reused apps. Throws `CliError` on an unusable selection.
@@ -53,7 +50,6 @@ export interface DevTunnelCoordinator<
 	inheritsPublicUrls(): boolean;
 	/** Stop owned tunnels and withdraw the public URLs this run set. */
 	stop(): Promise<void>;
-	readonly env: DevEnvironment<TServices, TApps>;
 }
 
 export function createTunnelCoordinator<
@@ -63,7 +59,7 @@ export function createTunnelCoordinator<
 	env: DevEnvironment<TServices, TApps>,
 	tunnelApi: TunnelApi,
 	options: { exposeRequested: boolean; signal?: AbortSignal },
-): DevTunnelCoordinator<TServices, TApps> {
+): DevTunnelCoordinator {
 	const combinedTunnelLogs: DevEnvironmentTunnelLog[] = [];
 	const inheritedPublicUrls: Record<string, string> = {};
 	let pendingTargets: PublicExposeTarget[] = [];
@@ -180,7 +176,6 @@ export function createTunnelCoordinator<
 			}
 		}
 
-		// Services narrow to the selected ones, apps to the requested ones.
 		const selectedTargets = selectedServiceNames
 			? targets.filter(
 					(target) =>
@@ -194,7 +189,6 @@ export function createTunnelCoordinator<
 				)
 			: selectedTargets;
 
-		// Reused apps keep the public URL of the run serving them.
 		await inheritReusedPublicUrls(
 			scopedTargets
 				.filter(
@@ -296,7 +290,6 @@ export function createTunnelCoordinator<
 	}
 
 	return {
-		env,
 		planExpose,
 		openOwnedTunnels,
 		hasPendingTargets: () => pendingTargets.length > 0,

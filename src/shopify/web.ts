@@ -1,17 +1,19 @@
 import { shellQuote } from "../core/shell-quote";
+import { STATE_DIRNAME } from "../core/state-paths";
 
 /**
  * One owner per process.
  *
  * Shopify CLI starts every `shopify.web.toml` it finds, and an empty
- * `web_directories` means "find them all", so it ran a second API and a
+ * `web_directories` means "find them all", which runs a second API and a
  * second Vite beside buncargo's. Instead the app toml points at one generated
  * web whose fixed `port` is buncargo's frontend, and whose `dev` command only
  * waits for that frontend and holds: the CLI keeps its tunnel and proxy, and
  * buncargo keeps every process.
  */
 
-export const SHOPIFY_WEB_DIR = ".buncargo/shopify/web";
+/** Root-relative with `/`: it is written into the app toml as is. */
+export const SHOPIFY_WEB_DIR = `${STATE_DIRNAME}/shopify/web`;
 
 export function renderShopifyWebToml(input: {
 	frontend: string;

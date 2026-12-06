@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getErrorMessage } from "hanzio";
 import { toPortMap, toUrlMap } from "../core/ports";
-import { writeTextFileSync } from "../core/registry-file";
+import { writeFileAtomicSync } from "../core/registry-file";
 import type { GeneratedFileContext } from "../types";
 import type { DevEnvContext } from "./context";
 import type { DevEnvVarsApi } from "./env-vars";
@@ -17,7 +17,7 @@ import type { DevEnvVarsApi } from "./env-vars";
 export function writeIfChanged(path: string, content: string): boolean {
 	if (existsSync(path) && readFileSync(path, "utf8") === content) return false;
 
-	writeTextFileSync(path, content);
+	writeFileAtomicSync(path, content);
 	return true;
 }
 

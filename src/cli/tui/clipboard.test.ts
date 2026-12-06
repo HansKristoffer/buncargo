@@ -1,26 +1,18 @@
-import { afterEach, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, it } from "bun:test";
 import { join } from "node:path";
+import { fakeBinary, useEnv, useTempDirs } from "../../core/test-env.testing";
 import { copyToClipboard } from "./clipboard";
 
 const tool = process.platform === "darwin" ? "pbcopy" : "wl-copy";
-const saved = { path: process.env.PATH, ssh: process.env.SSH_CONNECTION };
+const tempDir = useTempDirs();
+useEnv({ SSH_CONNECTION: undefined, PATH: process.env.PATH });
 let dir = "";
-
-afterEach(() => {
-	process.env.PATH = saved.path;
-	if (saved.ssh === undefined) delete process.env.SSH_CONNECTION;
-	else process.env.SSH_CONNECTION = saved.ssh;
-	rmSync(dir, { recursive: true, force: true });
-});
 
 /** A clipboard tool on PATH that runs `script`. */
 function fakeTool(script: string) {
-	dir = mkdtempSync(join(tmpdir(), "buncargo-clipboard-"));
-	writeFileSync(join(dir, tool), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-	process.env.PATH = `${dir}:${saved.path}`;
-	delete process.env.SSH_CONNECTION;
+	dir = tempDir("buncargo-clipboard-");
+	fakeBinary(dir, tool, `${script}\n`);
+	process.env.PATH = `${dir}:${process.env.PATH}`;
 }
 
 it("copies through the tool found on the current PATH", () => {

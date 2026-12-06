@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	mkdirSync,
 	readFileSync,
 	renameSync,
@@ -16,11 +17,12 @@ import {
 } from "node:fs/promises";
 import { dirname } from "node:path";
 import { getErrorMessage, isRecord, safeJsonParse } from "hanzio";
+import type { Guard } from "./json-shape";
 
 /**
  * Reading and writing buncargo's persisted state files (`routes.json`,
- * `hosts-service.json`, `offsets.json`), and the text writer the dotenv
- * rewrite shares.
+ * `hosts-service.json`, `offsets.json`), and the atomic file writer every
+ * other replaced-in-place file shares.
  *
  * Every read goes through a validator, so a hand-edited or half-written file
  * degrades to "no state" instead of surfacing as a nonsense value later. Every
@@ -45,56 +47,96 @@ function serialize(document: unknown): string {
 /** Narrow parsed JSON to `T`, or return `undefined` to treat the file as absent. */
 export type JsonValidator<T> = (value: unknown) => T | undefined;
 
-function parse<T>(raw: string, validate: JsonValidator<T>): T | undefined {
+/** A {@link JsonValidator}, or a guard whose value is the document as it is. */
+type JsonCheck<T> = Guard<T> | JsonValidator<T>;
+
+function parse<T>(raw: string, check: JsonCheck<T>): T | undefined {
 	try {
-		return validate(JSON.parse(raw));
+		const value: unknown = JSON.parse(raw);
+		const result = check(value);
+		if (typeof result !== "boolean") return result;
+		return result ? (value as T) : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
+/** The file through `check`, or undefined when it is missing or does not pass. */
 export function readJsonDocumentSync<T>(
 	path: string,
-	validate: JsonValidator<T>,
+	check: Guard<T>,
+): T | undefined;
+export function readJsonDocumentSync<T>(
+	path: string,
+	check: JsonValidator<T>,
+): T | undefined;
+export function readJsonDocumentSync<T>(
+	path: string,
+	check: JsonCheck<T>,
 ): T | undefined {
 	try {
-		return parse(readFileSync(path, "utf-8"), validate);
+		return parse(readFileSync(path, "utf-8"), check);
 	} catch {
 		return undefined;
 	}
 }
 
+/** {@link readJsonDocumentSync}, reading asynchronously. */
 export async function readJsonDocument<T>(
 	path: string,
-	validate: JsonValidator<T>,
+	check: Guard<T>,
+): Promise<T | undefined>;
+export async function readJsonDocument<T>(
+	path: string,
+	check: JsonValidator<T>,
+): Promise<T | undefined>;
+export async function readJsonDocument<T>(
+	path: string,
+	check: JsonCheck<T>,
 ): Promise<T | undefined> {
 	try {
-		return parse(await readFile(path, "utf-8"), validate);
+		return parse(await readFile(path, "utf-8"), check);
 	} catch {
 		return undefined;
 	}
 }
 
-export function writeTextFileSync(
+interface WriteFileOptions {
+	/** Runs after the rename; a root-run daemon hands the file back to the user here. */
+	afterWrite?: (path: string) => void;
+	/** Exact permission bits, applied past the umask. */
+	mode?: number;
+	/** Mode for a parent directory this write creates. */
+	dirMode?: number;
+}
+
+/**
+ * Write `data` through a unique temp file and a rename, the one way buncargo
+ * replaces a file other processes may be reading. Without `mode` a new file
+ * gets the umask's default.
+ */
+export function writeFileAtomicSync(
 	path: string,
-	text: string,
-	options: { afterWrite?: (path: string) => void; mode?: number } = {},
+	data: string | Uint8Array,
+	options: WriteFileOptions = {},
 ): void {
-	mkdirSync(dirname(path), { recursive: true });
+	mkdirSync(dirname(path), {
+		recursive: true,
+		...(options.dirMode !== undefined ? { mode: options.dirMode } : {}),
+	});
 	const temp = tempPathFor(path);
 	try {
-		writeFileSync(temp, text, {
-			encoding: "utf-8",
+		writeFileSync(temp, data, {
 			...(options.mode !== undefined ? { mode: options.mode } : {}),
 			flag: "wx",
 		});
+		// The umask narrows the mode `writeFileSync` creates with.
+		if (options.mode !== undefined) chmodSync(temp, options.mode);
 		renameSync(temp, path);
 	} catch (error) {
 		rmSync(temp, { force: true });
 		throw error;
 	}
-	// After the rename the file carries the temp file's ownership, so a
-	// root-run daemon has to hand it back to the invoking user here.
 	options.afterWrite?.(path);
 }
 
@@ -103,7 +145,7 @@ export function writeJsonDocumentSync(
 	document: unknown,
 	options: { afterWrite?: (path: string) => void; mode?: number } = {},
 ): void {
-	writeTextFileSync(path, serialize(document), {
+	writeFileAtomicSync(path, serialize(document), {
 		afterWrite: options.afterWrite,
 		mode: options.mode ?? 0o600,
 	});
@@ -114,13 +156,14 @@ export async function writeJsonDocument(
 	document: unknown,
 	options: { afterWrite?: (path: string) => void; mode?: number } = {},
 ): Promise<void> {
-	await writeTextFile(path, serialize(document), {
+	await writeFileAtomic(path, serialize(document), {
 		afterWrite: options.afterWrite,
 		mode: options.mode ?? 0o600,
 	});
 }
 
-function isMissingFile(error: unknown): boolean {
+/** Whether a filesystem call failed because the file does not exist. */
+export function isMissingFile(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
@@ -138,10 +181,10 @@ async function existingMode(path: string): Promise<number | undefined> {
  * Write `text` through a temp file and a rename. Without `mode` the file keeps
  * the mode it has (a `0600` dotenv stays `0600`); a new one is `0600`.
  */
-export async function writeTextFile(
+export async function writeFileAtomic(
 	path: string,
 	text: string,
-	options: { afterWrite?: (path: string) => void; mode?: number } = {},
+	options: Omit<WriteFileOptions, "dirMode"> = {},
 ): Promise<void> {
 	await mkdir(dirname(path), { recursive: true });
 	const mode = options.mode ?? (await existingMode(path)) ?? 0o600;
@@ -159,11 +202,53 @@ export async function writeTextFile(
 }
 
 /**
+ * Parsed JSON, refusing a newer version of a `{ version }` document: an older
+ * buncargo must not overwrite state it cannot read. Undefined when it does not
+ * parse.
+ */
+function parseVersioned(path: string, raw: string, version: number): unknown {
+	const parsed = safeJsonParse(raw);
+	if (!parsed.ok) return undefined;
+	const value = parsed.data;
+	if (
+		isRecord(value) &&
+		typeof value.version === "number" &&
+		value.version > version
+	) {
+		throw new StateFileVersionError(path, value.version, version);
+	}
+	return value;
+}
+
+/**
+ * A `{ version }` state file read strictly, for a read-modify-write: only a
+ * missing file is undefined. A newer version throws
+ * {@link StateFileVersionError}; an unreadable file, or one `validate`
+ * rejects, throws {@link StateFileUnreadableError} (with `invalid` as the
+ * reason for the latter), so the write never replaces state it could not read.
+ */
+export function readJsonDocumentStrictSync<T>(
+	path: string,
+	options: { version: number; validate: JsonValidator<T>; invalid: string },
+): T | undefined {
+	let raw: string;
+	try {
+		raw = readFileSync(path, "utf-8");
+	} catch (error) {
+		if (isMissingFile(error)) return undefined;
+		throw new StateFileUnreadableError(path, getErrorMessage(error));
+	}
+	const document = options.validate(parseVersioned(path, raw, options.version));
+	if (document !== undefined) return document;
+	throw new StateFileUnreadableError(path, options.invalid);
+}
+
+/**
  * A state file that exists but could not be turned into state.
  *
- * Worth its own type because the alternative, a missing file, means the
- * opposite to a reader. Collapsing the two is what let the hosts daemon serve
- * an empty world from a registry full of routes it simply could not read.
+ * Worth its own type because a missing file means the opposite to a reader:
+ * collapsed, a registry full of routes the hosts daemon could not read would
+ * serve as no routes at all.
  */
 export class StateFileUnreadableError extends Error {
 	readonly path: string;
@@ -244,19 +329,8 @@ export function defineListRegistry<T>(options: {
 		return entries.filter(isEntry);
 	};
 
-	function parseChecked(path: string, raw: string): unknown {
-		const parsed = safeJsonParse(raw);
-		if (!parsed.ok) return undefined;
-		const value = parsed.data;
-		if (
-			isRecord(value) &&
-			typeof value.version === "number" &&
-			value.version > version
-		) {
-			throw new StateFileVersionError(path, value.version, version);
-		}
-		return value;
-	}
+	const parseChecked = (path: string, raw: string) =>
+		parseVersioned(path, raw, version);
 
 	/** The file's text, or `undefined` when it does not exist. */
 	async function readRaw(path: string): Promise<string | undefined> {
@@ -303,7 +377,7 @@ export function defineListRegistry<T>(options: {
 		const nextRaw = serialize({ version, [key]: entries });
 		if (raw === nextRaw) return;
 
-		await writeTextFile(path, nextRaw, { afterWrite, mode });
+		await writeFileAtomic(path, nextRaw, { afterWrite, mode });
 	}
 
 	return {

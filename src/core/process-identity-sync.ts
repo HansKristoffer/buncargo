@@ -5,15 +5,15 @@ import { isProcessAlive } from "./process/lifecycle";
 import { recordStartupMetric } from "./startup-metrics";
 
 /**
- * Marks an identity written in the current, environment-independent format.
+ * Marks an identity written in the environment-independent format.
  *
  * Identities are recorded by one process and checked by another: a dev run
  * and the watchdog, a run and the menu bar's `stop`, a worker's owner and the
  * next run in the checkout. On macOS the birth time comes from `ps`, whose
- * output follows the caller's locale and time zone, so two processes read the
- * same pid differently: a run started from a Danish-locale terminal and a
- * watchdog started from a `C.UTF-8` agent shell disagreed, and the watchdog
- * read the live run as dead. `ps` is always asked in the C locale and UTC.
+ * output follows the caller's locale and time zone, so processes started from
+ * differently configured shells would read the same pid differently and a
+ * watchdog would read a live run as dead. `ps` is always asked in the C
+ * locale and UTC.
  */
 const IDENTITY_PREFIX = "v2:";
 let bootId: string | undefined;
@@ -23,28 +23,26 @@ function hashBirth(birth: string): string {
 }
 
 /**
- * Birth on Linux: boot id and start tick from `/proc`, a file read rather
- * than a fork, and already the same in every environment.
+ * Birth on Linux from a pid's `/proc/<pid>/stat`: boot id and start tick, a
+ * file read rather than a fork, and already the same in every environment.
+ * Throws when the boot id cannot be read.
  */
+export function birthFromStat(stat: string): string | undefined {
+	const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+	if (!start) return undefined;
+	bootId ??= readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+	return `${bootId}:${start}`;
+}
+
 function linuxBirth(pid: number): string | undefined {
 	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-		const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-		if (!start) return undefined;
-		bootId ??= readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-		return `${bootId}:${start}`;
+		return birthFromStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
 	} catch {
 		// The pid exited, or `/proc` is unreadable: cannot inspect.
 		return undefined;
 	}
 }
 
-/**
- * Birth on macOS: `ps -o lstart` for many pids in one fork.
- *
- * Reads stdout whatever the exit status: `ps` exits non-zero when a requested
- * pid is missing, yet still prints the ones it found.
- */
 export function parsePsBirths(stdout: string): Map<number, string> {
 	const births = new Map<number, string>();
 	for (const raw of stdout.split("\n")) {
@@ -58,6 +56,12 @@ export function parsePsBirths(stdout: string): Map<number, string> {
 	return births;
 }
 
+/**
+ * Birth on macOS: `ps -o lstart` for many pids in one fork.
+ *
+ * Reads stdout whatever the exit status: `ps` exits non-zero when a requested
+ * pid is missing, yet still prints the ones it found.
+ */
 function psBirths(pids: readonly number[]): Map<number, string> {
 	try {
 		recordStartupMetric("subprocesses");
@@ -180,7 +184,43 @@ export function createProcessIdentityCache(deps: {
  * {@link createProcessIdentityCache}: what the synchronous liveness readers
  * that run inside users' configs use.
  */
-export const readProcessIdentitiesCached = createProcessIdentityCache({
+const readProcessIdentitiesCached = createProcessIdentityCache({
 	read: readProcessIdentities,
 	isAlive: isProcessAlive,
 });
+
+/** A run, route or Serve entry's owner as liveness judges it. */
+export interface RecordedOwner {
+	pid: number;
+	processIdentity?: string;
+}
+
+/**
+ * Whether each owner is still running, read synchronously: its pid is alive
+ * and, when it recorded an identity, that identity still holds or cannot be
+ * read. Only a mismatch ends an owner: this guards tearing down what it
+ * holds, where "cannot tell" has to mean "leave it" (signalling uses the
+ * strict checks instead).
+ *
+ * One identity read for the owners it is built from, none for a pid this
+ * process has read before ({@link readProcessIdentitiesCached}).
+ */
+export function ownersAliveSync(
+	owners: readonly RecordedOwner[],
+): (owner: RecordedOwner) => boolean {
+	const identities = readProcessIdentitiesCached(
+		owners.flatMap((owner) =>
+			owner.processIdentity === undefined ? [] : [owner.pid],
+		),
+	);
+
+	return ({ pid, processIdentity }) => {
+		if (!isProcessAlive(pid)) return false;
+		const actual = identities.get(pid);
+		return (
+			processIdentity === undefined ||
+			actual === undefined ||
+			actual === processIdentity
+		);
+	};
+}
