@@ -1,9 +1,8 @@
-import type { DockerComposeHealthcheckRaw, ServiceConfig } from "../../types";
+import type { ServiceConfig } from "../../types";
 import {
 	defineDockerService,
 	type PresetServiceSharedOptions,
 } from "./define-docker-service";
-import { getDefaultPortBindings, resolveHealthcheck } from "./shared";
 
 /** `redis://host:port` carries no credentials, so the preset takes none. */
 export type RedisServiceOptions = PresetServiceSharedOptions;
@@ -25,26 +24,11 @@ export const redisDockerService = defineDockerService<
 		REDIS_URL: "url",
 	},
 	url: ({ host, port }) => `redis://${host}:${port}`,
-	build: ({ serviceKey, config }) => {
-		const defaultHealthcheck: DockerComposeHealthcheckRaw = {
-			test: ["CMD", "redis-cli", "ping"],
-			interval: "250ms",
-			timeout: "5s",
-			retries: 20,
-		};
-
-		return {
-			service: {
-				image: "redis:7-alpine",
-				ports: getDefaultPortBindings(serviceKey, config, "redis"),
-				healthcheck: resolveHealthcheck(
-					config.healthCheck,
-					defaultHealthcheck,
-					{
-						internalPort: 6379,
-					},
-				),
-			},
-		};
-	},
+	build: ({ ports, healthcheck }) => ({
+		service: {
+			image: "redis:7-alpine",
+			ports,
+			healthcheck: healthcheck(),
+		},
+	}),
 });
