@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { promiseTimeout, typedSwitch } from "hanzio";
+import { typedSwitch } from "hanzio";
 import { containerPortOwners } from "../../container-runtime/containers";
 import { containerRuntimeDisplayName } from "../../container-runtime/names";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
@@ -11,6 +11,7 @@ import {
 } from "../../docker/port-lookup";
 import { CONFIG_FILES } from "../../loader/find-config-file";
 import type { ContainerRuntimeName, PortContainerOwner } from "../../types";
+import { abortableSleep } from "../deadline";
 import { externalStackProjectName, getProjectName } from "../ports";
 import {
 	matchesProcessIdentityAsync,
@@ -152,7 +153,7 @@ export async function waitForPortsReleased(
 	{
 		timeoutMs,
 		canBind = canBindPort,
-		sleep = promiseTimeout,
+		sleep = abortableSleep,
 		now = performance.now.bind(performance),
 	}: PortReleaseWait,
 ): Promise<number[]> {
@@ -177,7 +178,7 @@ export async function currentPortOwner(
 	lookup: () => Promise<PortOwner | null>,
 	{
 		timeoutMs,
-		sleep = promiseTimeout,
+		sleep = abortableSleep,
 		now = performance.now.bind(performance),
 	}: Polling,
 ): Promise<PortOwner | null> {

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { execAsync } from "./process/exec";
 import { isProcessAlive } from "./process/lifecycle";
 import {
+	birthFromStat,
 	createProcessIdentityCache,
 	encodeBirths,
 	isLivePid,
@@ -20,8 +21,6 @@ export {
 	readProcessIdentitiesCached,
 };
 
-let bootId: string | undefined;
-
 async function linuxBirthAsync(
 	pid: number,
 	signal?: AbortSignal,
@@ -31,15 +30,7 @@ async function linuxBirthAsync(
 			encoding: "utf8",
 			signal,
 		});
-		const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-		if (!start) return undefined;
-		bootId ??= (
-			await readFile("/proc/sys/kernel/random/boot_id", {
-				encoding: "utf8",
-				signal,
-			})
-		).trim();
-		return `${bootId}:${start}`;
+		return birthFromStat(stat);
 	} catch {
 		signal?.throwIfAborted();
 		return undefined;
