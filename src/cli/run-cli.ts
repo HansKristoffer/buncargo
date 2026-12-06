@@ -408,10 +408,10 @@ async function runDevCommand<
 		const activeInternals = internalsOf(activeEnv);
 		const requiredActiveApps =
 			explicitApps ??
-			(args.values.seed && activeInternals.seed?.afterApps?.length
+			(args.values.seed && activeInternals.config.seed?.afterApps?.length
 				? [
 						...(activeInternals.activeApps ?? []),
-						...activeInternals.seed.afterApps,
+						...activeInternals.config.seed.afterApps,
 					]
 				: undefined);
 		if (
@@ -666,7 +666,7 @@ async function runDevFlow<
 		args,
 		appsForDev,
 		plan.requiredServiceKeys,
-		pipeline.seed,
+		pipeline.config.seed,
 	);
 	// What `dev --detach` waits for, which only this run knows: it never
 	// loads the config itself.
@@ -678,7 +678,7 @@ async function runDevFlow<
 	}));
 
 	const afterAppsSeedRun =
-		args.values.seed && (pipeline.seed?.afterApps?.length ?? 0) > 0;
+		args.values.seed && (pipeline.config.seed?.afterApps?.length ?? 0) > 0;
 	const prepareOptions: PrepareOptions = {
 		watchdog: options.watchdog && !afterAppsSeedRun,
 		signal,
@@ -715,9 +715,9 @@ async function runDevFlow<
 	// checks: this runs on every start in every worktree.
 	if (!isOneShot(args.values)) {
 		const anyEnv = env as unknown as AnyDevEnvironment;
-		const checks = allChecks(anyEnv, pipeline.setupChecks, {
-			egressGuardEnabled: pipeline.egressGuard?.enabled,
-			tasks: pipeline.tasks,
+		const checks = allChecks(anyEnv, pipeline.config.setupChecks, {
+			egressGuardEnabled: pipeline.config.egressGuard?.enabled,
+			tasks: pipeline.config.tasks,
 		}).filter((check) => check.fast !== false);
 		const failed = (
 			await timer.measure("checks", () =>
@@ -738,7 +738,7 @@ async function runDevFlow<
 		const errors = failed.filter((result) => !isWarning(result));
 		if (errors.length > 0) throw checkFailureError(errors);
 		await timer.measure("preflight", () =>
-			runPreflight(anyEnv, pipeline.preflight, Object.keys(appsForDev)),
+			runPreflight(anyEnv, pipeline.config.preflight, Object.keys(appsForDev)),
 		);
 		signal.throwIfAborted();
 	}
@@ -748,10 +748,10 @@ async function runDevFlow<
 	const linkWarnings: string[] = [];
 	const checkingLinks =
 		prepareOptions.prepare === "all" &&
-		pipeline.linksConfig !== undefined &&
-		Object.keys(pipeline.linksConfig).length > 0;
+		pipeline.config.links !== undefined &&
+		Object.keys(pipeline.config.links).length > 0;
 	const resolveLinks = async () =>
-		(await resolveLiveLinksAsync(env.root, pipeline.linksConfig)).inspections;
+		(await resolveLiveLinksAsync(env.root, pipeline.config.links)).inspections;
 	/**
 	 * `--with-links`: start the linked checkouts `phase` plans that are not
 	 * running, saying so on the run's output once it has one. Whether any were.
@@ -762,7 +762,7 @@ async function runDevFlow<
 		linkSignal: AbortSignal,
 		output?: RunOutput,
 	): Promise<boolean> => {
-		const targets = planLinkedStarts(inspections, pipeline.linksConfig, phase);
+		const targets = planLinkedStarts(inspections, pipeline.config.links, phase);
 		if (targets.length === 0) return false;
 		const adjective = phase === "before" ? "required linked" : "linked";
 		await startLinkedCheckouts(targets, {
@@ -1007,7 +1007,7 @@ async function runDevFlow<
 				);
 				return reportCliSeed(
 					env,
-					pipeline.seed,
+					pipeline.config.seed,
 					{ kind: "ran", outcome },
 					plan.requiredServiceKeys,
 					appsForDev,
@@ -1071,7 +1071,7 @@ async function runDevFlow<
 
 		return reportCliSeed(
 			env,
-			pipeline.seed,
+			pipeline.config.seed,
 			prepared.seed,
 			plan.requiredServiceKeys,
 			appsForDev,
@@ -1209,7 +1209,7 @@ async function runDevFlow<
 	let firstSpawn = false;
 	const reactiveTaskNames = Object.keys(
 		selectReactiveTasks(
-			pipeline.tasks,
+			pipeline.config.tasks,
 			runApps,
 			new Set(plan.requiredServiceKeys),
 		),
@@ -1222,9 +1222,9 @@ async function runDevFlow<
 	// does one of an app the seed needs while the seed runs, which stops it.
 	const reseeding = reseedingApps(prepared.seed, env.apps);
 	let seedRuns: Pick<SeedRuns, "rerunsAfterRestart"> | undefined;
-	const reseed = pipeline.seed
+	const reseed = pipeline.config.seed
 		? {
-				command: pipeline.seed.command,
+				command: pipeline.config.seed.command,
 				reruns: (app: string) =>
 					seedRuns?.rerunsAfterRestart(app) ?? reseeding.includes(app),
 			}
@@ -1251,7 +1251,7 @@ async function runDevFlow<
 				portOffset: env.portOffset,
 				profile: pipeline.activeProfile,
 				hostsMode,
-				egressGuard: pipeline.egressGuard,
+				egressGuard: pipeline.config.egressGuard,
 				ports: env.ports,
 				urls: env.urls,
 				loopbackUrls: env.loopbackUrls,
@@ -1488,7 +1488,7 @@ async function runDevFlow<
 					preflight: async (names) => {
 						const ran = await runLatePreflight(
 							env as unknown as AnyDevEnvironment,
-							pipeline.preflight,
+							pipeline.config.preflight,
 							names,
 							[...preflightedApps],
 						);
@@ -1567,7 +1567,7 @@ export function selectProfileApps<TApps extends Record<string, AppConfig>>(
  */
 function reportCliSeed(
 	env: Pick<AnyDevEnvironment, "services" | "apps">,
-	seedConfig: EnvironmentInternals["seed"],
+	seedConfig: EnvironmentInternals["config"]["seed"],
 	seed: PreparedSeed,
 	selectedServices: readonly string[],
 	selectedApps: Readonly<Record<string, ResolvedApp>>,

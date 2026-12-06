@@ -6,11 +6,7 @@ import type {
 	LinkInspection,
 	NamedHostsActivation,
 	PortOffsetProvenance,
-	PreflightStep,
-	ResolvedEgressGuardConfig,
-	ResolvedLinkConfig,
-	SeedConfig,
-	SetupCheck,
+	ResolvedDevConfig,
 	TaskConfig,
 } from "../types";
 import type { AnyApps, AnyServices } from "./context";
@@ -45,24 +41,17 @@ export interface EnvironmentInternals extends AppPipeline {
 		app: string,
 		captured: CapturedValue,
 	): Promise<readonly string[]>;
-	/** `seed` from config, when present. */
-	readonly seed?: SeedConfig<AnyServices, AnyApps>;
+	/**
+	 * The resolved config, the active profile and integrations applied:
+	 * `seed`, `tasks`, `links`, `egressGuard`, `setupChecks`, `preflight`.
+	 */
+	readonly config: ResolvedDevConfig<AnyServices, AnyApps>;
 	/** Active profile name when explicitly selected (undefined for default/none). */
 	readonly activeProfile?: string;
 	/** Rebuild this environment with a named profile's `env`/`secrets` applied. */
 	withProfile(profile: string): AnyDevEnvironment;
 	/** Rebuild this environment with an explicit app selection overriding profile `activeApps`. */
 	withOnlyApps(onlyApps: readonly string[]): AnyDevEnvironment;
-	/** `setupChecks` from config and its integrations, run by `buncargo dev` before it starts anything. */
-	readonly setupChecks?: readonly SetupCheck[];
-	/** `preflight` from config and its integrations, run by `buncargo dev` with the terminal. */
-	readonly preflight?: readonly PreflightStep[];
-	/** `tasks` from config, for `buncargo run`. */
-	readonly tasks?: Readonly<Record<string, TaskConfig<string, string>>>;
-	/** Effective `links` config after active profile overrides, for `buncargo links`, `status`, `doctor`. */
-	readonly linksConfig?: Readonly<Record<string, ResolvedLinkConfig>>;
-	/** Effective `egressGuard` config after active profile overrides. */
-	readonly egressGuard?: ResolvedEgressGuardConfig;
 	/**
 	 * An egress proxy of its own for a guarded task `buncargo run` runs, and
 	 * the env that points the task at it; `undefined` for an unguarded task.

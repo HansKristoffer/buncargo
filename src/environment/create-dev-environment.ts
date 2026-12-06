@@ -444,7 +444,7 @@ function createEnvironment(
 		},
 		renderGeneratedFiles: renderFiles,
 		recordCapture,
-		seed: resolved.seed,
+		config: resolved,
 		activeProfile: profileName,
 		withProfile: (profile) =>
 			createEnvironment(
@@ -454,11 +454,6 @@ function createEnvironment(
 			),
 		withOnlyApps: (onlyApps) =>
 			createEnvironment(config, { ...options, onlyApps }, prepared),
-		setupChecks: resolved.setupChecks,
-		preflight: resolved.preflight,
-		tasks: resolved.tasks,
-		linksConfig: resolved.links,
-		egressGuard: resolved.egressGuard,
 		startTaskEgressGuard: envVars.startTaskEgressGuard,
 		get activeApps() {
 			return ctx.activeApps;

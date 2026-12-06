@@ -75,9 +75,9 @@ async function setup(values: {
 	const env = (await loadDevEnv()) as AnyDevEnvironment;
 	const internals = internalsOf(env);
 	const ctx = buildCheckContext(env, internals);
-	const checks = allChecks(env, internals.setupChecks, {
-		egressGuardEnabled: internals.egressGuard?.enabled,
-		tasks: internals.tasks,
+	const checks = allChecks(env, internals.config.setupChecks, {
+		egressGuardEnabled: internals.config.egressGuard?.enabled,
+		tasks: internals.config.tasks,
 	});
 	const autoFix = values.yes || isCI();
 	const canAsk = !autoFix && isInteractive();

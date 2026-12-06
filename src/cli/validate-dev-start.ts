@@ -25,7 +25,7 @@ export function validateDevStart<
 	apps: Record<string, ResolvedApp>,
 	serviceNames: string[],
 	/** The config's `seed`, which `--seed` needs services for. */
-	seedConfig: EnvironmentInternals["seed"],
+	seedConfig: EnvironmentInternals["config"]["seed"],
 ): void {
 	const { attach, seed } = args.values;
 

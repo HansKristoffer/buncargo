@@ -180,7 +180,7 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 	}
 
 	const { inspections: linkInspections, links: resolvedLinks } =
-		resolveLinksFromRuns(env.root, internalsOf(env).linksConfig, allLiveRuns);
+		resolveLinksFromRuns(env.root, internalsOf(env).config.links, allLiveRuns);
 
 	return {
 		// First: what an agent reads `status` for, and `| head` keeps the top.

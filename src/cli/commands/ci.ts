@@ -286,11 +286,11 @@ async function runCi(parsed: CiRequest): Promise<number> {
 		]);
 	}
 
-	const afterApps = parsed.seed ? (pipeline.seed?.afterApps ?? []) : [];
+	const afterApps = parsed.seed ? (pipeline.config.seed?.afterApps ?? []) : [];
 	if (afterApps.length > 0) {
-		const missingSeedServices = (pipeline.seed?.requiredServices ?? []).filter(
-			(name) => !services.includes(name),
-		);
+		const missingSeedServices = (
+			pipeline.config.seed?.requiredServices ?? []
+		).filter((name) => !services.includes(name));
 		if (missingSeedServices.length > 0) {
 			throw new CliError(
 				`--seed needs service(s) ${missingSeedServices.join(", ")}, which --services leaves out.`,

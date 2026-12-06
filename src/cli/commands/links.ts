@@ -135,7 +135,7 @@ const showLinksCommand = defineCommand({
 		const env = await loadLiveEnv({ profile: values.profile });
 		const { inspections } = await resolveLiveLinksAsync(
 			env.root,
-			internalsOf(env).linksConfig,
+			internalsOf(env).config.links,
 		);
 		const issues = linkStartupIssues(inspections);
 		const doc: LinksJson = {
@@ -199,7 +199,7 @@ const pinLinkCommand = defineCommand({
 	exits: BASE_EXITS,
 	run: async ({ positionals: [name, targetPath] }) => {
 		const env = await loadLiveEnv();
-		const configured = internalsOf(env).linksConfig;
+		const configured = internalsOf(env).config.links;
 		const spec = configured?.[name];
 		if (!spec) {
 			const available = Object.keys(configured ?? {});
@@ -303,7 +303,7 @@ const unpinLinkCommand = defineCommand({
 	exits: BASE_EXITS,
 	run: async ({ positionals }) => {
 		const env = await loadEnv();
-		const configured = internalsOf(env).linksConfig ?? {};
+		const configured = internalsOf(env).config.links ?? {};
 		const existingPins = readLinkPins(env.root);
 		const unknown = positionals.filter(
 			(name) => !(name in configured) && !(name in existingPins),
