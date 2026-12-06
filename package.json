@@ -1,6 +1,6 @@
 {
   "name": "buncargo",
-  "version": "17.7.0",
+  "version": "17.7.1",
   "description": "Bun-first dev environments for many checkouts at once: isolated ports, containers, databases and https://*.localhost hosts per worktree, with supervised dev servers",
   "type": "module",
   "module": "./dist/index.js",
