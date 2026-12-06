@@ -159,7 +159,6 @@ export function findCheckoutTempDirs(
 		for (const entry of entries) {
 			if (!entry.isDirectory()) continue;
 			const path = join(resolve(parent), entry.name);
-			// Another user's folder is never a candidate, whatever it says.
 			if (!isOwnedBy(path, (stats) => stats.isDirectory())) continue;
 			const marker = readMarker(path);
 			if (marker) dirs.push({ path, ...marker });
@@ -367,8 +366,7 @@ export async function cleanCheckoutTempDirs(input: {
 	let live: Promise<(root: string) => boolean> | undefined;
 	for (const dir of findCheckoutTempDirs(input.tempParents)) {
 		const facts = { dir, checkoutPresence: input.checkoutPresence };
-		// Cheapest first: runs are read only once a folder's checkouts are
-		// gone, and a live checkout's sockets are never connected to.
+		// Cheapest first: a live checkout's sockets are never connected to.
 		const allDeleted =
 			dir.roots.length > 0 &&
 			dir.roots.every((root) => input.checkoutPresence(root) === "deleted");

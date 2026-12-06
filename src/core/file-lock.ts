@@ -142,8 +142,7 @@ export async function withFileLock<T>(
 
 		return await operation();
 	} finally {
-		// close also releases ownership after throws. Process death closes it in
-		// the kernel, so no stale timer, PID eviction or release unlink is needed.
+		// Closing releases the lock, after a throw too; no unlink or pid check.
 		await handle.close();
 	}
 }

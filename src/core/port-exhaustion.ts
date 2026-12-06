@@ -151,9 +151,9 @@ export function idleClaims(
 
 /**
  * When a claim's checkout was last used: a run claiming its block, or a
- * buncargo command in it. A run that started long ago and was released a
- * minute ago is in use; its start alone made it the first to go. No readable
- * time counts as never used.
+ * buncargo command in it, so a run that started long ago and was released a
+ * minute ago is in use, not the first to go. No readable time counts as never
+ * used.
  */
 function lastUsedMs(key: string, claim: OffsetClaim): number {
 	const claimed = Date.parse(claim.usedAt);

@@ -246,9 +246,9 @@ export function readJsonDocumentStrictSync<T>(
 /**
  * A state file that exists but could not be turned into state.
  *
- * Worth its own type because the alternative, a missing file, means the
- * opposite to a reader. Collapsing the two is what let the hosts daemon serve
- * an empty world from a registry full of routes it simply could not read.
+ * Worth its own type because a missing file means the opposite to a reader:
+ * collapsed, a registry full of routes the hosts daemon could not read would
+ * serve as no routes at all.
  */
 export class StateFileUnreadableError extends Error {
 	readonly path: string;

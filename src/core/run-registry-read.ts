@@ -23,7 +23,7 @@ import { chownToInvokingUser, stateFilePath } from "./state-paths";
  * Kept separate from `run-registry.ts`'s writers, locks, and async `ps` runner
  * so config-authoring imports (`buncargo` / `lookupRunningApp`) never pull
  * process execution, termination, file locking, or styling into `dev.config.ts`.
- * `run-registry.ts` re-exports everything here as the single public owner.
+ * `run-registry.ts` re-exports the schema types and readers as their owner.
  */
 
 /**
@@ -207,7 +207,7 @@ const isRunSeed = object({
  * - `released`: the owner exited on purpose, so its containers wait out the
  *   hold for the next run. A deliberate Ctrl-C has to be distinguishable from
  *   a crash: the crash grace is seconds, the hold minutes, and without the
- *   distinction every restart paid for a container recreate.
+ *   distinction every restart would recreate the containers.
  * - `lost`: the sweep found the owner gone without releasing. The crash grace
  *   counts from `at`, stamped once by the sweep, so no live run pays for an
  *   accurate clock; `updatedAt` would not do, because a quiet run may not
@@ -226,8 +226,8 @@ const isRunLifecycle = oneOf(
  * - `timed`: `ms` after release; after a crash the grace applies instead.
  *   `inherited` is the hold of an earlier run whose held containers this run,
  *   which asked for none, reused: it applies from when this run ends,
- *   released or lost. Without it the newest entry said "keep forever" and a
- *   one-second script pinned a CLI run's stack for days.
+ *   released or lost. Otherwise the newest entry would say "keep forever",
+ *   and a one-second script would pin a CLI run's stack indefinitely.
  */
 const isRunHold = oneOf(
 	object({ kind: isOneOf(["checkout"]) }),
@@ -239,9 +239,7 @@ const isRunHold = oneOf(
 );
 
 export const isRunEntry = object({
-	/**
-	 * Identifies this run; every write addresses an entry by it.
-	 */
+	/** Identifies this run; every write addresses an entry by it. */
 	sessionId: isString,
 	processIdentity: optional(isString),
 	projectPrefix: isString,

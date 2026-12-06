@@ -18,11 +18,11 @@ import { buncargoVersion } from "./version";
  * Passes of `buncargo check` steps and `buncargo typecheck` jobs, kept per
  * checkout so the next run can skip what already passed on the same tree.
  *
- * One change used to pay for the same typecheck three times: a typecheck on
- * its own, then `check`, then the pre-commit hook's `check --staged` seconds
- * later. A pass is reused only when the same command would read the same
- * files: the key is the command and where it runs, the tree is every tracked
- * and untracked file of the working tree. Ignored files are not part of it
+ * One change otherwise pays for the same typecheck three times: a typecheck
+ * on its own, then `check`, then the pre-commit hook's `check --staged`. A
+ * pass is reused only when the same command would read the same files: the
+ * key is the command and where it runs, the tree is every tracked and
+ * untracked file of the working tree. Ignored files are not part of it
  * (`node_modules` follows `bun.lock`, which is), so a pass also expires.
  */
 

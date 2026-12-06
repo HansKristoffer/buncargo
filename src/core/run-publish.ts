@@ -373,8 +373,6 @@ async function writeRun(
 ): Promise<RunEntry> {
 	const reused = new Set(input.reusedNames ?? []);
 
-	// The environment claimed under this session before starting containers,
-	// so this publishes over that claim rather than beside it.
 	const entry: RunEntry = {
 		...(await buildRunEntryAsync({
 			sessionId: env.sessionId,
@@ -600,8 +598,6 @@ export function appRowEvents(
 				ready: () => {
 					void markApps(run, [name], "ready");
 				},
-				// Before the new process spawns, or `buncargo wait` answers from
-				// the process being replaced.
 				restarting: () => {
 					void markAppsRestarting(run, [name]);
 				},

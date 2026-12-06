@@ -41,8 +41,8 @@ const WATCHDOG_REPLACE_TIMEOUT_MS = 5000;
 const WATCHDOG_LOG_MAX_BYTES = 1024 * 1024;
 
 /**
- * Each watchdog appends, so the log still covers an incident after the next
- * run started a new one. Truncating at every start lost it.
+ * Each watchdog appends rather than truncating, so the log still covers an
+ * incident after the next run started a new one.
  */
 function capWatchdogLog(logFile: string): void {
 	try {
@@ -58,7 +58,7 @@ function capWatchdogLog(logFile: string): void {
 export interface WatchdogOwner {
 	pid: number;
 	processIdentity?: string;
-	/** The runner's own buncargo version; absent from a runner before 14.0. */
+	/** The runner's own buncargo version; absent from a runner too old to record it. */
 	version?: string;
 }
 
@@ -143,11 +143,10 @@ async function runnerLockFree(timeoutMs: number): Promise<boolean> {
 /**
  * Whether the runner `current` names is out of the way, after asking an
  * outdated one to exit. SIGTERM first, which it handles by exiting at once,
- * but only between calls: one stuck in a synchronous `docker` that hangs
- * never got to it, kept sweeping with its old rules, and every later run
- * signalled it and gave up again. So once the wait runs out, SIGKILL, after
- * the same strict identity match. A held lock with no outdated runner to
- * replace means a runner is alive whatever the pid file says.
+ * but only between calls: one stuck in a hung synchronous `docker` never gets
+ * to it. So once the wait runs out, SIGKILL, after the same strict identity
+ * match. A held lock with no outdated runner to replace means a runner is
+ * alive whatever the pid file says.
  */
 async function runnerOutOfTheWay(
 	current: WatchdogOwner | null,
@@ -191,11 +190,10 @@ export function resolveWatchdogRunnerPath(): string {
  *
  * Spawned through a throwaway intermediate that exits immediately, so the
  * runner is reparented to launchd before this function returns. `detached`
- * alone was not enough: it gives the runner its own session, but leaves it a
+ * alone is not enough: it gives the runner its own session, but leaves it a
  * *child* of this process, and `pkill -P`, which is how an agent harness
- * tears a `buncargo dev` down, enumerates children by parent pid and killed
- * the watchdog along with the run it was there to outlive. That is the
- * failure this whole sweep was built for, so the watchdog must not share it.
+ * tears a `buncargo dev` down, enumerates children by parent pid and would
+ * kill the watchdog along with the run it is there to outlive.
  *
  * Started from the state directory, so it never holds a checkout open, and
  * under a spawn lock held until the runner is confirmed up, so two `dev` runs
@@ -253,8 +251,6 @@ export async function ensureWatchdog(
 		});
 		proc.unref();
 
-		// Held until the runner is confirmed up, so a concurrent caller cannot
-		// spawn a second one into the gap.
 		const started = await pollUntil(
 			async () => {
 				if (spawnError) throw spawnError;

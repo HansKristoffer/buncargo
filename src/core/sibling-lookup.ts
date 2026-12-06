@@ -12,7 +12,7 @@ import { siblingRunOverride } from "./runtime-flags";
  *
  * Complements declarative `links` in `dev.config.ts`: callers in `env` or
  * `apps.<name>.envVars` can read a sibling repo's live app or service URL
- * directly (e.g. `lookupRunningApp("kanpla-backend", "core")?.loopbackUrl`) and
+ * directly (e.g. `lookupRunningApp("backend", "core")?.loopbackUrl`) and
  * fall back to `undefined` when the sibling repo is not running.
  */
 

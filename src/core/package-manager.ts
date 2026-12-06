@@ -71,7 +71,6 @@ const DEFAULT_LOCKFILE: Record<PackageManagerName, string> = {
 	npm: "package-lock.json",
 };
 
-/** Build the command table for a package manager. */
 function packageManagerSpec(
 	name: PackageManagerName,
 	lockfile = DEFAULT_LOCKFILE[name],

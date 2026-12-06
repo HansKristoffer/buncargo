@@ -201,7 +201,6 @@ function identityMatcher(
 		if (!alive.has(pid)) return false;
 		if (identity === undefined) return true;
 		const actual = identities.get(pid);
-		// Unknown inspection preserves liveness; strict signalling never uses this.
 		return actual === undefined || actual === identity;
 	};
 }
@@ -222,8 +221,6 @@ export async function processIdentityMatcherAsync(
 	entries: readonly IdentityEntry[],
 	signal?: AbortSignal,
 ): Promise<(pid: number, identity?: string) => boolean> {
-	// Only live pids need a birth lookup, and asking `ps` about one that is
-	// not a pid at all makes it refuse the batch.
 	const alive = livePids(entries);
 	return identityMatcher(
 		alive,

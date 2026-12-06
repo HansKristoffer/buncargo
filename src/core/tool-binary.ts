@@ -65,13 +65,10 @@ function isExecutableFile(path: string): boolean {
 }
 
 /**
- * Find `command` on `PATH`, without spawning anything.
- *
- * This used to shell out to `command -v`. That is a builtin, so it looked
- * free, but it is still a fork and an exec of a shell, and a `buncargo dev`
+ * Find `command` on `PATH` with a handful of `access` calls, without spawning
+ * anything: even `command -v` is a fork and exec of a shell, and `buncargo dev`
  * reaches this for `docker`, `container` and `mkcert` before it has started
- * anything. Reading `PATH` directly answers the same question with a handful
- * of `access` calls.
+ * anything.
  */
 export function lookupOnPath(
 	command: string,
