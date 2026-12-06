@@ -143,7 +143,6 @@ export interface StartDevServersOptions {
 	waitForHealth?: (
 		apps: Record<string, ResolvedApp>,
 		signal?: AbortSignal,
-		onAppReady?: (name: string) => void,
 	) => Promise<void>;
 	/**
 	 * Every step of an app's life (`app-lifecycle.ts`): spawned (a new

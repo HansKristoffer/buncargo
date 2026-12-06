@@ -30,11 +30,10 @@ export interface ServerSessionSource {
 		watch: boolean,
 		tools: AppReadyTools,
 	): Promise<void>;
-	/** Calls `onAppReady` as each app comes up, before the whole set is. */
+	/** Resolves once the apps answer their health checks. */
 	waitForHealth(
 		apps: Record<string, ResolvedApp>,
 		signal?: AbortSignal,
-		onAppReady?: (name: string) => void,
 	): Promise<void>;
 	recordCapture(
 		app: string,
@@ -183,9 +182,9 @@ export async function startServerSession(
 						await source.onAppReady?.(name, appSignal, watch, tools);
 						await options.onAppReady?.(name, appSignal, watch, tools);
 					},
-					waitForHealth: async (wave, signal, onAppReady) => {
-						await source.waitForHealth(wave, signal, onAppReady);
-						await options.waitForHealth?.(wave, signal, onAppReady);
+					waitForHealth: async (wave, signal) => {
+						await source.waitForHealth(wave, signal);
+						await options.waitForHealth?.(wave, signal);
 					},
 					onReady: async (signal) => {
 						await joinSeed();

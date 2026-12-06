@@ -67,6 +67,8 @@ describe("Descendants", () => {
 			Object.entries(initial).map(([pid, id]) => [Number(pid), id]),
 		);
 		const sent: string[] = [];
+		// A clock that moves only when the code under test sleeps.
+		let at = 0;
 		const deps: DescendantDeps = {
 			tree: (root) => [root, ...identities.keys()],
 			identities: async (pids) =>
@@ -81,7 +83,10 @@ describe("Descendants", () => {
 				sent.push(`${signal} ${pid}`);
 				identities.delete(pid);
 			},
-			sleep: async () => {},
+			sleep: async (ms) => {
+				at += ms;
+			},
+			now: () => at,
 		};
 		return { identities, sent, deps };
 	}
@@ -111,7 +116,7 @@ describe("Descendants", () => {
 		const descendants = new Descendants(10, stubborn);
 		await descendants.record();
 
-		await descendants.stopSurvivors(0);
+		await descendants.stopSurvivors();
 		expect(sent).toEqual(["SIGTERM 11", "SIGKILL 11"]);
 	});
 
@@ -126,14 +131,15 @@ describe("Descendants", () => {
 				if (signal === "SIGKILL") killedFor = 3;
 			},
 			alive: (pid) => identities.has(pid),
-			sleep: async () => {
+			sleep: async (ms) => {
+				await deps.sleep(ms);
 				if (killedFor > 0 && --killedFor === 0) identities.delete(11);
 			},
 		};
 		const descendants = new Descendants(10, lingering);
 		await descendants.record();
 
-		await descendants.stopSurvivors(0);
+		await descendants.stopSurvivors();
 		expect(sent).toEqual(["SIGTERM 11", "SIGKILL 11"]);
 		expect(identities.has(11)).toBe(false);
 	});

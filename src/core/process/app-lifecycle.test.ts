@@ -4,35 +4,11 @@ import {
 	AppFailure,
 	type AppLife,
 	afterExit,
-	appExitState,
 	appState,
 	initialLife,
 	runVerdict,
 	transition,
 } from "./app-lifecycle";
-
-describe("appExitState", () => {
-	const server = { worker: false, optional: false };
-	const worker = { worker: true, optional: false };
-	// Non-essential, or parked after it never came up.
-	const optionalWorker = { worker: true, optional: true };
-
-	it.each([
-		[0, null, server, "stopped"],
-		[1, null, server, "failed"],
-		[130, null, server, "stopped"],
-		[143, null, server, "stopped"],
-		[null, "SIGTERM", server, "stopped"],
-		[null, "SIGINT", server, "stopped"],
-		[null, "SIGKILL", server, "failed"],
-		[0, null, worker, "failed"],
-		[null, "SIGTERM", worker, "stopped"],
-		[0, null, optionalWorker, "stopped"],
-		[1, null, optionalWorker, "failed"],
-	] as const)("exit %p, signal %p, %o reads %s", (code, signal, app, state) => {
-		expect(appExitState(code, signal, app)).toBe(state);
-	});
-});
 
 const server = {
 	optional: false,
@@ -62,6 +38,33 @@ const sigterm = {
 	runEnding: false,
 } as const;
 const sigtermAtEnd = { ...sigterm, runEnding: true } as const;
+
+describe("the exit of an app that was up", () => {
+	const worker = { worker: true };
+	// Non-essential, or parked after it never came up.
+	const optionalWorker = { worker: true, optional: true };
+
+	it.each([
+		[0, null, {}, "stopped"],
+		[1, null, {}, "failed"],
+		[130, null, {}, "stopped"],
+		[143, null, {}, "stopped"],
+		[null, "SIGTERM", {}, "stopped"],
+		[null, "SIGINT", {}, "stopped"],
+		[null, "SIGKILL", {}, "failed"],
+		[0, null, worker, "failed"],
+		[null, "SIGTERM", worker, "stopped"],
+		[0, null, optionalWorker, "stopped"],
+		[1, null, optionalWorker, "failed"],
+	] as const)("exit %p, signal %p, %o reads %s", (code, signal, app, state) => {
+		const exited = {
+			type: "exited",
+			exit: { code, signal },
+			runEnding: false,
+		} as const;
+		expect(life(app, spawned, ready, exited).end?.verdict).toBe(state);
+	});
+});
 
 describe("transition: one verdict per exit", () => {
 	it.each([

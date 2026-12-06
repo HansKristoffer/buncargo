@@ -24,9 +24,7 @@ export async function warmUp(input: {
 	signal: AbortSignal;
 	current: () => boolean;
 	report: (text: string, failed: boolean) => void;
-	timeoutMs?: number;
 }): Promise<void> {
-	const timeoutMs = input.timeoutMs ?? WARM_REQUEST_TIMEOUT_MS;
 	for (const path of input.paths) {
 		if (input.signal.aborted || !input.current()) return;
 		const elapsed = startTimer();
@@ -35,7 +33,10 @@ export async function warmUp(input: {
 			const response = await fetch(`${input.origin}${path}`, {
 				// A redirect (to a sign-in page) is an answer: the page compiled.
 				redirect: "manual",
-				signal: anySignal(input.signal, AbortSignal.timeout(timeoutMs)),
+				signal: anySignal(
+					input.signal,
+					AbortSignal.timeout(WARM_REQUEST_TIMEOUT_MS),
+				),
 			});
 			await response.arrayBuffer();
 			if (input.signal.aborted || !input.current()) return;

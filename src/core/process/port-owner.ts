@@ -330,8 +330,6 @@ interface SnapshotOptions {
 	 * `/proc/<pid>/fd` is scanned only if a queried port actually listens.
 	 */
 	linuxInodes?: ListeningInodesByPort;
-	/** Optional bind probe override (for deterministic tests of unprobeable ports). */
-	bindProbe?: (port: number) => BindProbeResult;
 }
 
 /** Ports in `ports` not already explained by `containers`. */
@@ -353,9 +351,9 @@ function uncoveredPorts(
  * subset so host listener lookup still runs for them (e.g. `:443` squatters).
  * Undefined means the caller may query arbitrary ports later.
  */
-function busySubset(
+export function busySubset(
 	ports: readonly number[] | undefined,
-	probe: (port: number) => BindProbeResult = probePortBind,
+	probe: (port: number) => BindProbeResult,
 ): number[] | undefined {
 	if (!ports) return undefined;
 	return ports.filter((port) => probe(port) !== "free");
@@ -386,7 +384,7 @@ export function createPortOwnerSnapshot(
 		if (options.listeners) return options.listeners;
 		if (neededPorts?.length === 0) return emptyListenerSnapshot();
 		if (linuxInodes !== undefined) return emptyListenerSnapshot();
-		const probedPorts = busySubset(neededPorts, options.bindProbe);
+		const probedPorts = busySubset(neededPorts, probePortBind);
 		if (probedPorts?.length === 0) return emptyListenerSnapshot();
 		linuxInodes = readLinuxListeningInodes(probedPorts);
 		return linuxInodes !== undefined
@@ -515,7 +513,7 @@ export async function createPortOwnerSnapshotAsync(
 	const neededPorts = uncoveredPorts(options.ports, options.containers);
 	const probedPorts =
 		options.listeners === undefined && options.linuxInodes === undefined
-			? busySubset(neededPorts, options.bindProbe)
+			? busySubset(neededPorts, probePortBind)
 			: neededPorts;
 	const skipListeners =
 		options.listeners === undefined &&
