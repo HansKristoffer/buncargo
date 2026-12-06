@@ -448,10 +448,12 @@ describe("runCli expose routing", () => {
 		expect(startCalls).toMatchObject([{ seed: "force", prepare: "all" }]);
 	});
 
-	it("rejects unknown app names from --apps", async () => {
+	// An unknown app (assertConfiguredApps) and a flag error (devArgsOf's
+	// parse and assertDevArgs) both end the library run with exit 1.
+	it.each(["--apps=missing", "--apps="])("rejects %s", async (apps) => {
 		const code = await withProcessExitTrap(() =>
 			runCli(createStubEnv(), {
-				args: ["--migrate", "--apps=missing"],
+				args: ["--migrate", apps],
 				watchdog: false,
 			}),
 		);

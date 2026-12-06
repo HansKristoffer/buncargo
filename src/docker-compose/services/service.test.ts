@@ -335,7 +335,10 @@ describe("service helpers", () => {
 
 	for (const [preset, [config, defaults]] of Object.entries(presets)) {
 		it(`builds ${preset} with its defaults`, () => {
-			expect(config).toMatchObject(defaults);
+			// Field by field, so an extra variable in a preset's env fails.
+			for (const [field, value] of Object.entries(defaults)) {
+				expect(config[field as keyof typeof config]).toEqual(value);
+			}
 			expect<unknown>(config.docker).toEqual({ kind: "preset", preset });
 		});
 	}

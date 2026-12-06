@@ -8,9 +8,16 @@ import {
 } from "./file-lock";
 import { until, useTempDirs } from "./test-env.testing";
 
+const children: ReturnType<typeof Bun.spawn>[] = [];
+afterEach(async () => {
+	for (const child of children.splice(0)) {
+		if (child.exitCode === null) child.kill("SIGKILL");
+		await child.exited;
+	}
+});
+// Registered after the children's cleanup, so they are gone before their dirs.
 const tempDir = useTempDirs();
 
-const children: ReturnType<typeof Bun.spawn>[] = [];
 function tempTarget(): string {
 	const dir = tempDir("buncargo-lock-");
 	return join(dir, "state.json");
@@ -32,13 +39,6 @@ function holder(target: string, body: string) {
 }
 const waitForFile = (path: string) =>
 	until(() => existsSync(path), { what: `the child marker at ${path}` });
-
-afterEach(async () => {
-	for (const child of children.splice(0)) {
-		if (child.exitCode === null) child.kill("SIGKILL");
-		await child.exited;
-	}
-});
 
 describe("withFileLock", () => {
 	it("returns results and keeps the same lock inode across releases", async () => {

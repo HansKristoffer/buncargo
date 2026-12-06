@@ -178,14 +178,20 @@ export function useEnv(
 	overrides: EnvOverrides | (() => EnvOverrides),
 	scope: Scope = "each",
 ): void {
-	let restore = () => {};
 	before(scope)(() => {
-		restore = applyEnv(
-			typeof overrides === "function" ? overrides() : overrides,
+		envRestores.push(
+			applyEnv(typeof overrides === "function" ? overrides() : overrides),
 		);
 	});
-	after(scope)(() => restore());
+	after(scope)(() => envRestores.pop()?.());
 }
+
+/**
+ * Restores of the {@link useEnv} overrides in force, newest last. Bun runs a
+ * scope's after hooks in registration order, so each pops the newest: two
+ * overrides of one variable then unwind to the value before both.
+ */
+const envRestores: (() => void)[] = [];
 
 /**
  * Resolve with `check`'s first value other than `undefined` or `false`,

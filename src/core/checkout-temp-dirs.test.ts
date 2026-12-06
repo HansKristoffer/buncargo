@@ -25,7 +25,6 @@ import { useTempDirs, useTempHome } from "./test-env.testing";
 
 useTempHome();
 
-const tempDir = useTempDirs();
 const servers: Server[] = [];
 
 afterEach(async () => {
@@ -35,6 +34,8 @@ afterEach(async () => {
 			.map((server) => new Promise<void>((done) => server.close(() => done()))),
 	);
 });
+// Registered after the servers' cleanup, so their sockets close before their dirs go.
+const tempDir = useTempDirs();
 
 const scratch = () => tempDir("bc-tempdirs-");
 
