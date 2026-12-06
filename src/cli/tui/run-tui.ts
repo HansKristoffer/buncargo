@@ -441,8 +441,8 @@ export class RunTui {
 
 		this.unsubscribe = output.subscribe({
 			line: (line) => {
-				// Overview renders `line.text`, never `line.raw`; dropping `raw` cuts
-				// retained string memory roughly in half across 10k buffered lines.
+				// Overview renders `line.text`, never `line.raw`: dropping `raw`
+				// roughly halves the memory the buffered lines hold.
 				const stored = line.raw ? { ...line, raw: "" } : line;
 				const isErrorOrWarn = this.classifyOverviewError(stored);
 				if (isErrorOrWarn) this.errorMatched.add(stored);
@@ -1830,7 +1830,6 @@ export class RunTui {
 				? [this.header(app, side, cols)]
 				: [this.header(app, side, cols), ...body, this.footer(app, cols)];
 
-		// Only the rows that changed since the last frame are written.
 		let out = "";
 		next.forEach((row, index) => {
 			if (this.frame[index] !== row) out += `\u001b[${index + 1};1H${row}`;
