@@ -12,6 +12,25 @@ across files are `*.testing.ts` and excluded from the package. The preload also 
 or starts an app on from `freePorts` (`src/core/test-env.testing.ts`); the architecture test rejects
 a literal or `+ 1` port.
 
+## Shared helpers
+
+One way for each recurring piece of a test, so a fix to it lands everywhere:
+
+- `src/core/test-env.testing.ts`: `useTempDirs()` (temporary directories, realpath'd and removed
+  after each test through `removeTempDir`, which also clears unreadable fixtures), `useTempHome()`,
+  `withEnv`/`useEnv` (override `process.env` and put it back; `undefined` unsets), `envWith` (a
+  spawned child's environment), `NOT_CI` (unsets every CI variable `isCI` reads, to look like a
+  developer's machine), `until` (poll a condition against a deadline; throws naming what it waited
+  for), `fakeBinary` (a `#!/bin/sh` stand-in for a binary on `PATH`), `freePorts` and `optedIn`.
+- `src/cli/cli.testing.ts`: `runCli` and `spawnCli` run the CLI from source with the preload's
+  isolation; `spawnCli` does not block, for a test whose own process serves the child.
+- `src/core/run-registry.testing.ts` builds `runs.json` entries; `src/docker/fake-docker.testing.ts`
+  and `src/container-runtime/fake-runtime.testing.ts` stand in for container runtimes.
+
+`bun run lint` also runs `knip --production` with `knip.production.jsonc`, which leaves tests and
+`*.testing.ts` out: production code that only a test reaches fails it. A test reaches a module through
+the seams it already takes; the two test seams it allows are listed there with their reasons.
+
 ## What CI runs
 
 `bun run ci:local` runs the jobs of `.github/workflows/ci.yml` on this machine, reading their
@@ -25,7 +44,9 @@ containers and writes port claims to `~/.buncargo`, `--job=frp` downloads frp an
 ## Opt-in suites
 
 These touch the network, real binaries or real runtimes, or wait out a real timer, so the default
-run skips them.
+run skips them. Each gates on `describe.skipIf(!optedIn("BUNCARGO_TEST_…"))`, and a flag counts only
+as `=1`. A new flag joins `REAL_MACHINE_SUITES` beside `optedIn`, where the preload reads it to keep
+the real `HOME`.
 
 | Script                                   | Variable                                   | What it proves                                                                                                       |
 | ---------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
