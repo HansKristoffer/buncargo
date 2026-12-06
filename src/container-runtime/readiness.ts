@@ -449,8 +449,8 @@ export async function waitForAllServices(
 	}
 	waitOptions.signal = controller.signal;
 	// Share concurrent container listings across services polling on the same tick.
-	// Use `Object.create` rather than object spread so prototype methods on class
-	// adapters (such as `DockerRuntimeAdapter.status` / `logs`) stay intact.
+	// `Object.create` rather than a spread: an adapter a library caller passes
+	// may keep its members on a prototype (a class), which a spread drops.
 	const baseRuntime = waitOptions.runtime;
 	let inflightContainers:
 		| Promise<Awaited<ReturnType<ContainerRuntimeAdapter["containers"]>>>

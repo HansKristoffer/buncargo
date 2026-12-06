@@ -15,8 +15,22 @@ import type {
  * from here so they cannot disagree about what a service definition means.
  */
 
-/** Per-service identity is independent of the selected app/service subset. */
-export const SERVICE_HASH_LABEL = "buncargo.service-hash";
+/**
+ * The labels buncargo puts on every service container it creates, on both
+ * runtimes, and reads back to find a project's containers.
+ */
+export const BUNCARGO_LABELS = {
+	project: "buncargo.project",
+	/** The checkout that created it. */
+	root: "buncargo.root",
+	worktree: "buncargo.worktree",
+	/** The Compose service name. */
+	service: "buncargo.service",
+	/** Per-service identity, independent of the selected app/service subset. */
+	serviceHash: "buncargo.service-hash",
+} as const;
+
+export const SERVICE_HASH_LABEL = BUNCARGO_LABELS.serviceHash;
 
 /**
  * One match per `$` form: `$$`, `${VAR}` with an optional `:-`, `-`, `:?` or `?`

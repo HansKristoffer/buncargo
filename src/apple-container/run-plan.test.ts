@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { homedir } from "node:os";
 import { resolveServices } from "../config/resolve";
+import { splitCommandLine } from "../core/shell-quote";
 import { buildComposeModel } from "../docker-compose";
 import {
 	SERVICE_HASH_LABEL,
@@ -14,7 +15,6 @@ import {
 	orderServices,
 	projectVolumeNames,
 	sanitizeContainerName,
-	splitCommandLine,
 	volumeNameFor,
 } from "./run-plan";
 

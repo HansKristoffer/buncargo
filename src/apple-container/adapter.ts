@@ -4,11 +4,7 @@ import type {
 	EnsureRuntimeOptions,
 } from "../container-runtime/types";
 import type { AppleContainerCli } from "./cli";
-import {
-	APPLE_CONTAINER_COMMAND,
-	createAppleContainerCli,
-	runAppleAsync,
-} from "./cli";
+import { APPLE_CONTAINER_COMMAND, createAppleContainerCli } from "./cli";
 import { appleDown, appleStopByIds, appleUp } from "./lifecycle";
 import {
 	appleContainerAvailability,
@@ -95,8 +91,7 @@ export function appleContainerRuntimeAdapter(
 				request.projectName,
 				request.serviceName,
 			);
-			const result = await runAppleAsync(
-				cli,
+			const result = await cli.runAsync(
 				["exec", container, ...request.command],
 				{ signal: request.signal, timeoutMs: request.timeoutMs ?? 2000 },
 			);

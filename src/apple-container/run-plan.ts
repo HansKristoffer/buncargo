@@ -26,9 +26,6 @@ import type { DockerComposeNode, DockerComposeServiceRaw } from "../types";
  * container runtime present.
  */
 
-export const PROJECT_LABEL = "buncargo.project";
-export const SERVICE_LABEL = "buncargo.service";
-
 /**
  * Compose keys dropped without a warning.
  *
@@ -92,7 +89,6 @@ export interface ContainerRunPlan {
 }
 
 export interface AppleRunPlan {
-	projectName: string;
 	services: ContainerRunPlan[];
 	/** Every project-prefixed named volume the plan touches. */
 	volumes: string[];
@@ -181,8 +177,6 @@ function asRecord(
 
 	return record;
 }
-
-export { splitCommandLine };
 
 /**
  * Compose's two `command` / `entrypoint` forms as one argv.
@@ -493,7 +487,6 @@ export function buildAppleRunPlan(
 	);
 
 	return {
-		projectName,
 		services,
 		volumes,
 		unsupportedKeys: Array.from(unsupportedKeys).sort(),

@@ -3,9 +3,9 @@ import type {
 	ContainerRuntimeAdapter,
 	EnsureRuntimeOptions,
 } from "../container-runtime/types";
+import { runDockerAsync } from "./binary";
 import { listDockerContainersAsync } from "./containers";
 import { dockerInteractiveExecArgv, execInDockerService } from "./exec";
-import { stopDockerContainersByIds } from "./inventory";
 import { startContainers, stopContainers } from "./lifecycle";
 import { dockerContainerLogs } from "./logs";
 import {
@@ -70,10 +70,7 @@ export function dockerRuntimeAdapter(
 				request.root,
 				request.projectName,
 				request.envVars,
-				// No `--wait`: callers poll readiness against the published ports,
-				// the same on both backends, and Compose's wait would be a second,
-				// weaker copy of it.
-				{ ...request, services: request.serviceNames, binary, wait: false },
+				{ ...request, services: request.serviceNames, binary },
 			);
 		},
 
@@ -84,8 +81,16 @@ export function dockerRuntimeAdapter(
 			});
 		},
 
-		stop(ids) {
-			return stopDockerContainersByIds(ids, binary);
+		async stop(ids) {
+			if (ids.length === 0) return;
+			const result = await runDockerAsync(binary, ["stop", ...ids], {
+				inherit: true,
+				timeoutMs: 60_000,
+			});
+			if (!result.ok) {
+				const failed = `docker stop failed for ${ids.join(", ")}`;
+				throw new Error(result.stderr.trim() || failed);
+			}
 		},
 
 		exec(request) {

@@ -12,8 +12,8 @@ import type {
 	SuffixedEnvironmentOptions,
 } from "../types";
 import {
+	BUNCARGO_LABELS,
 	normalizeComposeLabels,
-	SERVICE_HASH_LABEL,
 	serviceHashEnv,
 } from "./interpolate";
 import { presetDefinition } from "./services";
@@ -242,12 +242,12 @@ export function buildComposeModel(
 
 		if (identity) {
 			const identityLabels = {
-				"buncargo.project": identity.projectName,
-				"buncargo.root": identity.root,
-				"buncargo.worktree": identity.worktree ?? "",
-				"buncargo.service": serviceName,
+				[BUNCARGO_LABELS.project]: identity.projectName,
+				[BUNCARGO_LABELS.root]: identity.root,
+				[BUNCARGO_LABELS.worktree]: identity.worktree ?? "",
+				[BUNCARGO_LABELS.service]: serviceName,
 				// Stable across selected subsets; the backend receives the interpolated hash.
-				[SERVICE_HASH_LABEL]: `\${${serviceHashEnv(serviceName)}:-}`,
+				[BUNCARGO_LABELS.serviceHash]: `\${${serviceHashEnv(serviceName)}:-}`,
 			};
 			// Preserve list syntax: Compose interpolates list-form label keys, but
 			// deliberately does not interpolate keys in mapping syntax.

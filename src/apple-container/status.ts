@@ -8,10 +8,9 @@ import type {
 	ContainerLogsRequest,
 	RuntimeContainer,
 } from "../container-runtime/types";
-import { SERVICE_HASH_LABEL } from "../docker-compose/interpolate";
+import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
 import type { AppleCliResult, AppleContainerCli } from "./cli";
-import { runAppleAsync } from "./cli";
-import { containerNameFor, PROJECT_LABEL, SERVICE_LABEL } from "./run-plan";
+import { containerNameFor } from "./run-plan";
 
 /**
  * Reading Apple `container` inventory.
@@ -235,12 +234,12 @@ function toRuntimeContainer(record: AppleContainerRecord): RuntimeContainer {
 
 	const labels = {
 		// Apple has no Compose: its project label is the project both ways.
-		composeProject: label(PROJECT_LABEL),
-		project: label(PROJECT_LABEL),
-		root: label("buncargo.root"),
-		worktree: label("buncargo.worktree"),
-		service: label(SERVICE_LABEL),
-		serviceHash: label(SERVICE_HASH_LABEL),
+		composeProject: label(BUNCARGO_LABELS.project),
+		project: label(BUNCARGO_LABELS.project),
+		root: label(BUNCARGO_LABELS.root),
+		worktree: label(BUNCARGO_LABELS.worktree),
+		service: label(BUNCARGO_LABELS.service),
+		serviceHash: label(BUNCARGO_LABELS.serviceHash),
 	};
 	const published = record.ports.flatMap((port) =>
 		Array.from({ length: port.count ?? 1 }, (_, offset) => ({
@@ -290,7 +289,7 @@ async function listContainerRecordsAsync(
 	timeoutMs = 10000,
 ): Promise<AppleListing> {
 	return readContainerListing(
-		await runAppleAsync(cli, LIST_ARGS, { signal, timeoutMs }),
+		await cli.runAsync(LIST_ARGS, { signal, timeoutMs }),
 	);
 }
 
@@ -315,8 +314,7 @@ export async function appleContainerLogs(
 	request: ContainerLogsRequest,
 ): Promise<string> {
 	try {
-		const logs = await runAppleAsync(
-			cli,
+		const logs = await cli.runAsync(
 			["logs", "-n", String(request.tail), request.id],
 			{ signal: request.signal, timeoutMs: request.timeoutMs },
 		);

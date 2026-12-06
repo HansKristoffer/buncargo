@@ -86,7 +86,7 @@ export function portOwnersOf(
 			name: container.name,
 			composeProject: container.labels.composeProject,
 			root: container.labels.root,
-			...(runtime ? { runtime } : {}),
+			runtime,
 		};
 
 		for (const port of container.ports) {
@@ -234,7 +234,8 @@ export async function containerPortOwners(
 	}
 }
 
-const DEFAULT_LOG_TAIL = 20;
+/** Lines of container output a diagnosis collects. */
+const LOG_TAIL = 20;
 
 /**
  * State and recent output for one service, or undefined when the runtime has
@@ -269,7 +270,7 @@ export async function diagnoseService(
 
 		const logTail = await runtime.logs({
 			id: container.id,
-			tail: request.tail ?? DEFAULT_LOG_TAIL,
+			tail: LOG_TAIL,
 			root: request.root,
 			signal: request.signal,
 			timeoutMs: remainingTime(deadline),

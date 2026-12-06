@@ -1,4 +1,5 @@
 import { arch, platform } from "node:os";
+import { containerRuntimeDisplayName } from "../container-runtime/names";
 import {
 	ContainerRuntimeUnavailableError,
 	type RuntimeAvailability,
@@ -7,13 +8,9 @@ import { abortableSleep, remainingTime } from "../core/deadline";
 import { isCI } from "../core/runtime-flags";
 import { formatDone, formatStep, formatWait } from "../core/style";
 import type { AppleCliResult, AppleContainerCli } from "./cli";
-import {
-	APPLE_CONTAINER_COMMAND,
-	createAppleContainerCli,
-	runAppleAsync,
-} from "./cli";
+import { APPLE_CONTAINER_COMMAND, createAppleContainerCli } from "./cli";
 
-const DISPLAY_NAME = "Apple container";
+const DISPLAY_NAME = containerRuntimeDisplayName("apple");
 
 export interface EnsureAppleContainerOptions {
 	signal?: AbortSignal;
@@ -140,7 +137,7 @@ export async function ensureAppleContainerRunning(
 	const { signal } = options;
 	const deadline = performance.now() + timeoutMs;
 	const running = async () => {
-		const status = await runAppleAsync(cli, ["system", "status"], {
+		const status = await cli.runAsync(["system", "status"], {
 			signal,
 			timeoutMs: Math.min(5000, remainingTime(deadline)),
 		});
@@ -174,7 +171,7 @@ export async function ensureAppleContainerRunning(
 			);
 		}
 
-		started = await runAppleAsync(cli, ["system", "start", "--timeout", "30"], {
+		started = await cli.runAsync(["system", "start", "--timeout", "30"], {
 			signal,
 			timeoutMs: Math.min(30000, remainingTime(deadline)),
 		});

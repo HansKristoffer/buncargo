@@ -1,16 +1,16 @@
 import { parseContainerState } from "../container-runtime/container-state";
 import type { RuntimeContainer } from "../container-runtime/types";
-import { SERVICE_HASH_LABEL } from "../docker-compose/interpolate";
+import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
 import { type DockerRunResult, runDocker, runDockerAsync } from "./binary";
 
 const LABELS = [
 	"com.docker.compose.project",
 	"com.docker.compose.oneoff",
-	"buncargo.project",
-	"buncargo.root",
-	"buncargo.worktree",
-	"buncargo.service",
-	SERVICE_HASH_LABEL,
+	BUNCARGO_LABELS.project,
+	BUNCARGO_LABELS.root,
+	BUNCARGO_LABELS.worktree,
+	BUNCARGO_LABELS.service,
+	BUNCARGO_LABELS.serviceHash,
 ] as const;
 
 /**

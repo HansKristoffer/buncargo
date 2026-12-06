@@ -13,19 +13,17 @@ import {
 	type PortOwnerSnapshot,
 } from "../core/process";
 import { formatDone, formatStep, formatWarn } from "../core/style";
-import { SERVICE_HASH_LABEL } from "../docker-compose/interpolate";
+import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
 import type { AppleCliResult, AppleContainerCli } from "./cli";
 import {
 	isAlreadyExistsMessage,
 	isAlreadyRunningMessage,
 	isMissingResourceMessage,
-	runAppleAsync,
 } from "./cli";
 import { appleAvailabilityFromStatus } from "./preflight";
 import {
 	buildAppleRunPlan,
 	type ContainerRunPlan,
-	PROJECT_LABEL,
 	projectVolumeNames,
 } from "./run-plan";
 import type { AppleContainerRecord } from "./status";
@@ -151,7 +149,7 @@ async function startService(
 ): Promise<void> {
 	if (existing) {
 		const state = recordState(existing);
-		if (existing.labels[SERVICE_HASH_LABEL] === plan.configHash) {
+		if (existing.labels[BUNCARGO_LABELS.serviceHash] === plan.configHash) {
 			if (isContainerServing(state)) return;
 			const started = await run(["start", plan.containerName]);
 			if (started.ok) return;
@@ -299,7 +297,7 @@ async function down(
 	if (!listing.listed) failed(inventory, "read container inventory");
 
 	const records = listing.records.filter(
-		(record) => record.labels[PROJECT_LABEL] === request.projectName,
+		(record) => record.labels[BUNCARGO_LABELS.project] === request.projectName,
 	);
 
 	if (records.length === 0 && !removeVolumes) {
@@ -386,7 +384,7 @@ export async function appleStopByIds(
 	ids: string[],
 ): Promise<void> {
 	if (ids.length === 0) return;
-	const result = await runAppleAsync(cli, ["stop", ...ids], {
+	const result = await cli.runAsync(["stop", ...ids], {
 		inherit: true,
 		timeoutMs: 60_000,
 	});
@@ -410,7 +408,7 @@ function appleRunner(
 			throw new Error("Apple container operation timed out");
 		}
 
-		return runAppleAsync(cli, args, {
+		return cli.runAsync(args, {
 			signal: options.signal,
 			inherit: stream === true,
 			timeoutMs: remainingTime(deadline),
