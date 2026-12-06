@@ -1,12 +1,6 @@
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	unlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
+import { writeFileAtomicSync } from "../core/registry-file";
 import type {
 	ComposeDocument,
 	ContainerRuntimeName,
@@ -63,25 +57,9 @@ export function writeGeneratedComposeFile(
 		throw new Error(message);
 	}
 
-	// Written to a unique temporary file and renamed, so a concurrent run
-	// never reads a half-written file.
-	mkdirSync(dirname(absolutePath), { recursive: true });
-	const temporary = `${absolutePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-
-	try {
-		writeFileSync(temporary, yaml, {
-			encoding: "utf-8",
-			flag: "wx",
-			mode: 0o600,
-		});
-		renameSync(temporary, absolutePath);
-	} finally {
-		try {
-			unlinkSync(temporary);
-		} catch {
-			// Already renamed into place, or never created: nothing to remove.
-		}
-	}
+	// A temporary file renamed into place: a concurrent run never reads a
+	// half-written file.
+	writeFileAtomicSync(absolutePath, yaml, { mode: 0o600 });
 
 	return composeFileArg;
 }

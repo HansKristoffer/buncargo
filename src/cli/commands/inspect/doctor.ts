@@ -68,6 +68,7 @@ import {
 } from "../../../core/run-registry";
 import { type HostsMode, hostsMode } from "../../../core/runtime-flags";
 import { invokingUserIdentity } from "../../../core/state-paths";
+import { plural } from "../../../core/style";
 import { describeSwept } from "../../../core/watchdog-loop";
 import { internalsOf } from "../../../environment";
 import { loadDevEnv } from "../../../loader";
@@ -623,9 +624,7 @@ export async function prunableVolumesNote(
 		orphaned.map((volume) => volume.name),
 		await readVolumeSizes(runtimes, orphaned),
 	);
-	const count = orphaned.length;
-	const noun = count === 1 ? "volume" : "volumes";
-	return `${count} ${noun} of deleted checkouts (${size}) can be reclaimed. Review them with \`buncargo prune --dry-run\`; removing them destroys their data.`;
+	return `${plural(orphaned.length, "volume")} of deleted checkouts (${size}) can be reclaimed. Review them with \`buncargo prune --dry-run\`; removing them destroys their data.`;
 }
 
 /**
