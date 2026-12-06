@@ -38,7 +38,7 @@ export interface ClassifiedCliApps {
 	portOwners?: PortOwnerSnapshot;
 }
 
-export interface UnhealthyApp {
+interface UnhealthyApp {
 	name: string;
 	port: number;
 	url: string;
@@ -57,7 +57,7 @@ interface AppDecision {
 	unhealthy?: UnhealthyApp;
 }
 
-export interface ClassifyCliAppsOptions {
+interface ClassifyCliAppsOptions {
 	signal?: AbortSignal;
 	skipContainers?: boolean;
 	runtime?: ContainerRuntimeAdapter;

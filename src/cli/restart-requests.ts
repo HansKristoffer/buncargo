@@ -314,7 +314,7 @@ const QUEUED = { status: "queued" } as const;
 const QUEUED_LIVENESS_MS = 1000;
 
 /** How a wait for a restart's answer ended. */
-export interface RestartAnswer {
+interface RestartAnswer {
 	/** `undefined` when none came (see `ended`). */
 	reply: RestartReply | undefined;
 	/** The run marked it queued behind its startup before it answered. */
@@ -415,8 +415,7 @@ export function requestSend(
  * The run's answer to one send: typed, or why not. `send` waits for it, so a
  * key that reached no app is an exit code rather than a line in the run's log.
  */
-export type SendReply =
-	{ delivered: true } | { delivered: false; reason: string };
+type SendReply = { delivered: true } | { delivered: false; reason: string };
 
 const REQUEST_ID = /^[\w-]+$/;
 

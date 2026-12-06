@@ -32,7 +32,7 @@ export function leftOutApps(
 }
 
 /** What starting a left-out app in a run takes. */
-export interface LateStartPlan {
+interface LateStartPlan {
 	/** It and the `requiredApps` the run has not started, in start order. */
 	apps: Record<string, ResolvedApp>;
 	/** Services it needs that the run did not start: none, or it cannot start there. */
@@ -95,23 +95,18 @@ export interface LateStartRun {
 	 * Which of these apps already answer on their port outside this run
 	 * (another run, another terminal), as startup reuses them; throws when a
 	 * port is held by something it cannot reuse. Never stops a process that
-	 * serves. May also return the port snapshot taken so `spawnLate` does not
+	 * serves. Also returns the port snapshot it took, so `spawnLate` does not
 	 * run a second container/port listing milliseconds later.
 	 */
-	servedElsewhere(apps: Record<string, ResolvedApp>): Promise<
-		| readonly string[]
-		| {
-				reused: readonly string[];
-				portOwners?: PortOwnerSnapshot;
-		  }
-	>;
+	servedElsewhere(apps: Record<string, ResolvedApp>): Promise<{
+		reused: readonly string[];
+		portOwners: PortOwnerSnapshot | undefined;
+	}>;
 	/**
 	 * The `preflight` steps these apps bring, without a terminal; throws why
 	 * not. Returns `true` when at least one step ran (invalidating `portOwners`).
 	 */
-	preflight(
-		names: readonly string[],
-	): Promise<boolean | undefined> | Promise<void>;
+	preflight(names: readonly string[]): Promise<boolean>;
 	start: LateStart;
 	leasePolicy: LeasePolicy;
 	signal?: AbortSignal;
@@ -147,13 +142,7 @@ export async function startLeftOutApp(
 	let elsewhere: readonly string[];
 	let portOwners: PortOwnerSnapshot | undefined;
 	try {
-		const checked = await run.servedElsewhere(plan.apps);
-		if ("reused" in checked) {
-			elsewhere = checked.reused;
-			portOwners = checked.portOwners;
-		} else {
-			elsewhere = checked;
-		}
+		({ reused: elsewhere, portOwners } = await run.servedElsewhere(plan.apps));
 	} catch (error) {
 		return { status: "refused", reason: getErrorMessage(error) };
 	}
@@ -174,7 +163,7 @@ export async function startLeftOutApp(
 	);
 	let preflightRan = false;
 	try {
-		preflightRan = (await run.preflight(Object.keys(toStart))) === true;
+		preflightRan = await run.preflight(Object.keys(toStart));
 	} catch (error) {
 		return { status: "refused", reason: getErrorMessage(error) };
 	}

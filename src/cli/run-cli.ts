@@ -113,11 +113,6 @@ import {
 import { planLinkedStarts, startLinkedCheckouts } from "./dev-links";
 import { formatTuiInfoLines, openDevOutput } from "./dev-output";
 import {
-	acceptTakeover,
-	initialTakeover,
-	shouldOfferTakeover,
-} from "./dev-takeover";
-import {
 	createTunnelCoordinator,
 	type DevTunnelCoordinator,
 } from "./dev-tunnels";
@@ -137,8 +132,11 @@ import {
 	type RunFailure,
 } from "./run-failure";
 import {
+	acceptTakeover,
+	initialTakeover,
 	promptTakeover,
 	promptUnhealthyTakeover,
+	shouldOfferTakeover,
 	stopRunningApps,
 	type TakeoverCandidates,
 	takeoverCandidates,

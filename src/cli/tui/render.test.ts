@@ -3,9 +3,9 @@ import {
 	highlightColumns,
 	highlightMatches,
 	joinRows,
+	layoutOverview,
 	layoutSidebar,
 	renderInfo,
-	renderOverview,
 	wrapJoint,
 } from "./render";
 
@@ -170,7 +170,7 @@ describe("layoutSidebar", () => {
 	});
 });
 
-describe("highlightMatches, renderOverview wrap & renderInfo", () => {
+describe("highlightMatches, layoutOverview wrap & renderInfo", () => {
 	it("highlights case-insensitive matches without changing row width and keeps concealed text hidden", () => {
 		const row = "12:00:00 api       GET /Users/42 200    ";
 		const out = highlightMatches(row, "users", 40);
@@ -185,7 +185,7 @@ describe("highlightMatches, renderOverview wrap & renderInfo", () => {
 
 	it("soft-wraps long Overview lines onto indented continuation rows", () => {
 		const time = new Date("2026-11-27T10:00:00.000Z");
-		const rows = renderOverview(
+		const { rows } = layoutOverview(
 			[
 				{
 					app: "api",

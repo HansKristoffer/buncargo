@@ -39,8 +39,11 @@ function run(
 		status: "started",
 		apps: Object.keys(toStart),
 	}),
-	preflight: LateStartRun["preflight"] = async () => {},
-	servedElsewhere: LateStartRun["servedElsewhere"] = async () => [],
+	preflight: LateStartRun["preflight"] = async () => false,
+	servedElsewhere: LateStartRun["servedElsewhere"] = async () => ({
+		reused: [],
+		portOwners: undefined,
+	}),
 ): LateStartRun & {
 	asked: Record<string, ResolvedApp>[];
 	inRun: Set<string>;
@@ -153,8 +156,10 @@ it("refuses an app whose preflight cannot pass without a terminal", async () => 
 it("never starts an app served outside the run, and uses a required app served there", async () => {
 	const servedBy =
 		(names: string[]): LateStartRun["servedElsewhere"] =>
-		async (planned) =>
-			Object.keys(planned).filter((name) => names.includes(name));
+		async (planned) => ({
+			reused: Object.keys(planned).filter((name) => names.includes(name)),
+			portOwners: undefined,
+		});
 
 	const mobileElsewhere = run(undefined, undefined, servedBy(["mobile"]));
 	expect(await startLeftOutApp(mobileElsewhere, "mobile")).toEqual({

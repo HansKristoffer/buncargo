@@ -19,7 +19,7 @@ import {
 import type { RunTui, TuiAction } from "./tui/run-tui";
 
 /** What `runDevFlow` needs of the environment to show a run's output. */
-export interface DevOutputSource {
+interface DevOutputSource {
 	root: string;
 	sessionId: string;
 	urls: object;

@@ -112,7 +112,7 @@ const GLYPH: Record<SidebarState, string> = {
 	off: pc.dim("·"),
 };
 
-export interface SidebarEntry {
+interface SidebarEntry {
 	name: string;
 	state?: SidebarState;
 	/** "exit 1", "stopped", "idle", "running", "ok", "off". */
@@ -125,7 +125,7 @@ type SidebarItem =
 	| { kind: "divider"; label: string }
 	| { kind: "entry"; selectIndex: number; entry: SidebarEntry };
 
-export interface SidebarLayout {
+interface SidebarLayout {
 	readonly rows: string[];
 	readonly nextOffset: number;
 	/** Map a 0-based pane row (terminal row - 2) to a selection index, or undefined on dividers/blanks. */
@@ -589,14 +589,6 @@ export function layoutOverview(
 		rowMap.unshift(undefined);
 	}
 	return { rows, rowMap };
-}
-
-/** Overview rows: every app's lines, interleaved by time, newest at the bottom. */
-export function renderOverview(
-	lines: readonly OutputLine[],
-	options: OverviewRenderOptions,
-): string[] {
-	return layoutOverview(lines, options).rows;
 }
 
 /** Render a scrollable info/help pane of pre-styled lines. */

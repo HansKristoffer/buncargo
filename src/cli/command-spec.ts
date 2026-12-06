@@ -99,7 +99,7 @@ export type ParseResult<S extends CommandSpec> =
  * thing everywhere: 0 success, 1 failure or bad arguments, 2 no such target,
  * 3 refused (left as it was), 128 + N a signal.
  */
-export type ExitCodes = Readonly<Record<number, string>>;
+type ExitCodes = Readonly<Record<number, string>>;
 
 export const BASE_EXITS = {
 	0: "success",
@@ -116,7 +116,7 @@ export interface Command<S extends CommandSpec = CommandSpec> {
 }
 
 /** A command made of subcommands, e.g. `hosts install`. */
-export interface CommandGroup {
+interface CommandGroup {
 	readonly spec: Pick<CommandSpec, "name" | "summary" | "usage">;
 	readonly subcommands: Readonly<Record<string, AnyCommand>>;
 	/** What runs when no subcommand is named. */
