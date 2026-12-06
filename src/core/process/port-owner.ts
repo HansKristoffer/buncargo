@@ -207,8 +207,10 @@ export function withBindProbe(
 		lookup(port) ?? (canBind(port) ? null : { kind: "unidentified" });
 }
 
-/** The processes listening on `port`, read fresh; containers are not asked. */
-/** The pids listening on `port`, read directly: no bind probe can miss one. */
+/**
+ * The pids listening on `port`, read fresh and directly: no bind probe that
+ * could miss an address-specific listener, and no containers asked.
+ */
 function listeningPids(port: number): number[] {
 	return readListenerSnapshot([port]).pidsByPort.get(port) ?? [];
 }
