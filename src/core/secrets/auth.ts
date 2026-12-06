@@ -164,7 +164,6 @@ export async function withScopeToken<T>(
 		credentials
 			? machineToken(scope, credentials, signal)
 			: cliSessionToken(scope, signal);
-	// Named on the scope, else the one an earlier scope found to own the project.
 	const organizationId =
 		scope.organizationId ?? owningOrganizations.get(projectKey(scope));
 	const scoped = async (raw: string) =>
@@ -643,7 +642,7 @@ export function stopsTheRun(
  * that awaits this before its first container pays no extra CLI process.
  * Other failures (no CLI, a queue on its lock, an unreachable site), and a
  * missing session that does not {@link stopsTheRun}, are left to the fetches,
- * which warn about them as before.
+ * which warn about them.
  */
 export async function ensureSecretsSession(
 	scopes: Iterable<InfisicalScope>,

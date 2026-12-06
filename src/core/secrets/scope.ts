@@ -258,9 +258,9 @@ function resolvedLayers(
  * Resolve a single or layered scope input against config-level defaults into an
  * ordered list of concrete scopes (later scopes override earlier ones).
  *
- * A scope with no project id in reach is left out, which is how something
- * that declared nothing keeps today's behaviour. Without an environment in the
- * config, `SECRETS_ENV` in `env` names it, else `dev`.
+ * A scope with no project id in reach is left out, so something that declared
+ * nothing gets no secrets. Without an environment in the config, `SECRETS_ENV`
+ * in `env` names it, else `dev`.
  *
  * When a layered array omits `projectId`, `organizationId`, `environment` or
  * `siteUrl` on later entries, those connection fields fall back to the first
@@ -320,8 +320,7 @@ export function requiredSecretKeys(
  *
  * The spawners read the scope off `app.secrets` and nothing else, so the
  * defaults have to be resolved before the apps leave the config. Passing them
- * alongside instead would be one more argument for the next spawner to forget,
- * which is exactly how the CLI's own spawn path missed this in 9.2.0.
+ * alongside instead would be one more argument every spawner must remember.
  */
 export function applySecretDefaults<
 	TApps extends Record<string, { secrets?: SecretsScopeInput | false }>,
@@ -354,11 +353,9 @@ export function applySecretDefaults<
 			return { ...app, secrets };
 		}
 
-		// Single-object app scope against layered config/profile defaults:
-		// `{}` / `{ required }` inherits every layer as written; an app setting
-		// its own fields (e.g. `{ path: "/frontend" }`) resolves against layer 0
-		// and keeps trailing overlay layers (e.g. prod feature flags) on top.
-		// The first layer carries the app's own `required` with layer 0's.
+		// Single-object app scope against layered defaults (layering as in
+		// resolveLayers): the first layer carries the app's own `required` with
+		// layer 0's.
 		if (isScopeList(defaults)) {
 			const layers = resolvedLayers(resolveLayers(own, defaults, env));
 			if (layers.length > 0) {
