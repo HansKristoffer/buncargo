@@ -47,14 +47,18 @@ it("refuses to start a second checkout under a project name another one claims, 
 	await first.env.withSuffix(CI_PROJECT_SUFFIX).prepareStartAsync(["web"]);
 
 	await expect(
-		second.env.start({ onlyApps: ["web"], startServers: false }),
+		second.env.start({
+			onlyApps: ["web"],
+			startServers: false,
+			watchdog: false,
+		}),
 	).rejects.toThrow(
 		`${second.root} would run under Compose project lullu-app, which ${first.root} already uses`,
 	);
 	await expect(
 		second.env
 			.withSuffix(CI_PROJECT_SUFFIX)
-			.start({ onlyApps: ["web"], startServers: false }),
+			.start({ onlyApps: ["web"], startServers: false, watchdog: false }),
 	).rejects.toThrow(
 		`would run under Compose project lullu-app-ci, which ${first.root} (ci) already uses`,
 	);

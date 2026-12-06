@@ -78,7 +78,7 @@ it("starts an HTTP app without containers or database preparation", async () => 
 it("rejects invalid selection before persisting allocation", async () => {
 	const { root, env } = fixture();
 	await expect(
-		env.start({ onlyApps: ["missing" as "marketing"] }),
+		env.start({ onlyApps: ["missing" as "marketing"], watchdog: false }),
 	).rejects.toThrow("Unknown app");
 	expect(offsetClaimsOf(root)).toEqual({});
 });

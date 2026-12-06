@@ -11,50 +11,45 @@ agentgate syncs file stores between machines without buncargo's code. Everything
 
 ## Decisions
 
-- **Separate from `envFiles`.** `envFiles` is what buncargo reads; buncargo does not read every
-  checkout file (Expo reads `apps/expo-app/.env` itself).
+- **Separate from `envFiles`.** `envFiles` is what buncargo reads; it does not read every checkout
+  file (Expo reads its own `.env`).
 - **Copies, not symlinks.** A symlink cannot hold a per-worktree change, and Docker build contexts
   do not follow symlinks out of the context.
-- **Adopted without asking.** A checkout that has a file the store lacks puts it in the store, and
-  a checkout that lacks one takes it from the store. Migrating a project that copied `.env.local`
-  by hand is therefore a no-op once any checkout that has the file runs a command. Other
-  checkouts are not searched: that cost git forks on every load for a one-time case.
+- **Adopted without asking.** A checkout that has a file the store lacks puts it in the store; one
+  that lacks it takes it from the store. So migrating a project that copied `.env.local` by hand is
+  a no-op once any checkout with the file runs a command. Other checkouts are never searched: that
+  costs git forks on every load for a one-time case.
 - **The base tells edits from updates.** `<checkout>/.buncargo/files.json` records, per file, the
   store content the copy was last written from (`{ "version": 1, "files": { "<path>": { "base":
   "<sha256>" } } }`). It is buncargo's alone, not part of the contract.
-- **The base's content stays in the checkout.** `files merge` is three-way, so whenever the base
-  is recorded its bytes go to `<checkout>/.buncargo/files-base/<path>` (`0600`), read only while
-  their hash is still the base. Not in the store: one checkout's base is no other checkout's, and
-  the store's layout is the contract. A missing or stale copy (synced before these copies
-  existed, or a crash between the copy and `files.json`) is rewritten, under the store's lock, on
-  the next load while the checkout's copy or the store still equals the base; when neither does,
-  the merge runs from an empty base, so every difference is an addition or a conflict.
+- **The base's bytes stay in the checkout** (`.buncargo/files-base/<path>`, `0600`, trusted only
+  while their hash is still the base), for the three-way `files merge`. Never in the store: one
+  checkout's base is no other's, and the store's layout is the contract. A missing or stale copy is
+  rewritten under the store's lock while the checkout's copy or the store still equals the base;
+  when neither does, the merge runs from an empty base, so every difference is an addition or a
+  conflict.
 - **Merge is dotenv only.** Every line must be `KEY=value` (a quoted value may span lines), a
-  comment or blank, no key set twice, and Node's `parseEnv` must agree on the keys; anything else
-  is refused. The checkout's copy is the skeleton, so its comments and order survive; a key taken
-  from the store brings its line(s) and the comment right above it. Conflicts are computed under
-  the store's lock but asked about outside it (a prompt would outlive the 30 s stale-lock
-  window), so the merge is computed again, under the lock, with the answers. They apply only while
-  both copies and the base are the ones they were given for; when either changed meanwhile, it
-  asks again rather than take a value nobody saw.
+  comment or blank, no key twice, and Node's `parseEnv` must agree on the keys; anything else is
+  refused. The checkout's copy is the skeleton, so its comments and order survive; a key taken
+  from the store brings its line(s) and the comment above it. Conflicts are computed under the
+  store's lock but asked about outside it (a prompt would outlive the 30 s stale-lock window), then
+  recomputed under the lock and applied only if both copies and the base are unchanged; otherwise
+  it asks again rather than take a value nobody saw.
 - **Synced in the loader.** `loadDevEnv` syncs after importing the config and before
-  `createDevEnvironment`, which reads required `envFiles` (`environment/context.ts`) and would
-  throw on a fresh worktree before any fix ran. Every command syncs, `exec` included; `doctor`
-  loads with `syncCheckoutFiles: false` and `files status` never builds an environment, so the
-  two inspect without writing. A library caller of `createDevEnvironment` (not `loadDevEnv`) gets
-  no sync.
+  `createDevEnvironment`, which reads required `envFiles` and would throw on a fresh worktree
+  before any fix ran. Every command syncs, `exec` included; `doctor` (`syncCheckoutFiles: false`)
+  and `files status` inspect without writing. A library caller of `createDevEnvironment` (not
+  `loadDevEnv`) gets no sync.
 - **Cheap when in step.** A load reads without the lock and forks nothing: the repository key's
-  origin is read from the git config files. Git is asked only when a config file rewrites URLs
-  (`insteadOf`), includes another, or holds a line the reader does not parse, so the key is always
-  the one the contract below defines. Only when something has to be written does it take the
-  lock, read again and run `git check-ignore`.
-- **`dev` reports, it does not fork again.** The "Checkout files are current" check is fast because
-  it reads the report the load's sync left (`lastSyncReport`); `doctor` inspects instead. The
-  gitignore check forks, so it is not fast and only `setup` and `doctor` run it.
-- **Never values.** Output names files and dotenv keys (`files diff`), never values. Only
-  `files export` writes values, to stdout.
+  origin is read from the git config files, and git is asked only when they rewrite URLs
+  (`insteadOf`), include another file, or hold a line the reader does not parse, so the key is
+  always the contract's. Only a write takes the lock, reads again and runs `git check-ignore`.
+- **`dev` reports, it does not fork again.** Its fast check reads the load's report
+  (`lastSyncReport`). The gitignore check forks, so only `setup` and `doctor` run it.
+- **Never values.** Output names files and dotenv keys, never values. Only `files export` writes
+  values, to stdout.
 - **`machine` is written with the entry.** Changing it in the config takes effect at the next
-  `files save`; until then `export` still goes by the stored flag.
+  `files save`; until then `export` goes by the stored flag.
 - **CI** syncs only when a store exists, so a job never invents one; `envFiles` `optional` still
   decides whether a missing file is an error.
 
@@ -101,8 +96,8 @@ from the config files when they hold it plainly):
 4. It must match `^[a-z0-9.-]+(/[a-z0-9._-]+)+$`. Otherwise, or with no origin, the key is
    `local/<first 16 hex chars of sha256(realpath of the git common dir)>`.
 
-`https://github.com/Bliss-Budget/budget-app.git` and `git@github.com:Bliss-Budget/budget-app.git`
-both give `github.com/bliss-budget/budget-app`. `fixtures/repo-keys.json` lists more cases.
+`https://github.com/Acme/Web-App.git` and `git@github.com:Acme/Web-App.git` both give
+`github.com/acme/web-app`. `fixtures/repo-keys.json` lists more cases.
 
 ### Layout
 

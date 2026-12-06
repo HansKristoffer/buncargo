@@ -19,8 +19,8 @@ given the base commit. It reports findings; the author fixes them.
    touches nothing; the full `bun test` belongs to the author. Done when every commit is `ok` or
    reported.
 3. **Load the rules.** Read `CODING_STANDARDS.md`, the "Hit every surface" list in `AGENTS.md`,
-   and the `docs/internals/` note for each subsystem the diff touches (`AGENTS.md`, "Before you
-   change a subsystem", maps them).
+   and the `docs/internals/` note for each subsystem the diff touches (`AGENTS.md`, "Context pointers",
+   maps them).
 4. **Read the diff.** `git diff <base>..HEAD`, file by file, with each changed hunk held against
    every rule. A new function or module gets a search for an existing owner of its concern. A
    removed or narrowed export gets a search for its callers. A new value import into a module

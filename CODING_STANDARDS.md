@@ -96,6 +96,7 @@ it.
 
 - The test goes red without the fix.
 - It awaits the event, polls a condition against a deadline, or injects the clock.
-- Whatever it starts ends with it: a library `start()` in a test passes `watchdog: false`, and a
-  spawned CLI gets the preload's temporary `HOME` and dead `DOCKER_HOST`
-  (`scripts/test-runtime-isolation.ts`), never a `PATH` or environment of its own that drops them.
+- Whatever it starts ends with it: a library `start()` in a test passes `watchdog: false`
+  (`src/architecture.test.ts` checks), and a spawned CLI keeps the preload's temporary `HOME` and
+  dead `DOCKER_HOST` (`scripts/test-runtime-isolation.ts`), never an environment of its own that
+  drops them.

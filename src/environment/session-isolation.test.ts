@@ -31,7 +31,11 @@ it("does not retain cancellation listeners across preparation-only starts", asyn
 	);
 	try {
 		for (let index = 0; index < 100; index++) {
-			await env.start({ startServers: false, signal: caller.signal });
+			await env.start({
+				startServers: false,
+				signal: caller.signal,
+				watchdog: false,
+			});
 			expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
 		}
 	} finally {
@@ -119,7 +123,9 @@ it("rejects overlapping starts on one mutable environment before changing its se
 				(error) => error,
 			);
 		await hookEntered;
-		await expect(env.start()).rejects.toThrow("already starting");
+		await expect(env.start({ watchdog: false })).rejects.toThrow(
+			"already starting",
+		);
 		controller.abort(new Error("cancel first start"));
 		expect(await first).toMatchObject({ message: "cancel first start" });
 	} finally {

@@ -15,8 +15,8 @@ Bun-first library and CLI for local dev environments across many Git worktrees a
 This machine runs real dev environments alongside your worktree:
 
 1. **Sweep isolation:** Never run the sweep, watchdog, `gc`, or `dev --down --all` with an isolated `HOME` against a reachable Docker daemon — it treats every real stack as unowned. Stub adapters or point `DOCKER_HOST` at nothing. Never empty `PATH` (Bun falls back to `/usr/bin/docker`; `src/architecture.test.ts` rejects it). `bun test` isolates via `scripts/test-runtime-isolation.ts`.
-2. **Unlabelled volumes:** Leave Compose volumes unlabelled (labels make Compose prompt and hang non-interactive runs).
-3. **Targeted stops:** Stop only pids you captured or via `buncargo stop`. Never `pkill -f`, `killall`, or `docker rm` by name.
+2. **Unlabelled volumes:** Leave Compose volumes unlabelled (labels make Compose prompt and hang non-interactive runs; `src/docker-compose/volume-labels.test.ts` holds the generated ones to it).
+3. **Targeted stops:** Stop only pids you captured or via `buncargo stop`. Never `pkill -f`, `killall`, or `docker rm` by name (the architecture test rejects the first two in code).
 4. **Live host state:** Keep `~/.buncargo`, `/etc/hosts`, the hosts daemon and its certs untouched in tests (inject seams). Never run `sudo`, `dev --reset`, or `dev --down --all` to "fix" state.
 
 ## Hit every surface
@@ -26,11 +26,11 @@ Before finishing, check which surfaces apply and cover all of them:
 - **CLI & library:** `runDevFlow` (`src/cli/run-cli.ts`) and `start()` (`src/environment/`).
 - **Runtimes:** Docker (`src/docker/`) and Apple `container` (`src/apple-container/`) behind `ContainerRuntimeAdapter`.
 - **Output modes:** Stream mode and TUI (rendering, `restart`, `send`, per-run logs).
-- **Registry readers:** `runs.json` changes update `menubar/fixtures/runs.v2.json` (tested by both TS and Swift).
+- **Registry readers:** A `runs.json` change reaches `menubar/fixtures/runs.v2.json`, which TS and Swift both decode (`src/core/run-registry.fixture-keys.test.ts` fails until the fixture shows every field and the CLI's version).
 - **Machine contracts:** `--json` (`src/cli/json-documents.ts`), exit codes, and `buncargo help agents`.
 - **Reverse states:** Every way in needs a way out and a way to inspect it (claim/release/stop, setup/uninstall, takeover/reuse).
 - **Integrations:** Expo, Shopify, Supabase and Firebase reach core only via `BuncargoIntegration` hooks.
-- **Docs:** Update `readme.md`, `docs/reference.md`, `docs/migration.md` (breaking changes) and affected `docs/internals/` notes (rewrite in place; never append).
+- **Docs:** Each user fact lives once in `docs/reference.md` (the readme summarizes and links); add `docs/migration.md` for breaking changes and rewrite affected `docs/internals/` notes in place (never append). `src/cli/commands/check/repo-docs.test.ts` checks every link, anchor and backticked path.
 
 ## Context pointers (read before changing a subsystem)
 
@@ -49,8 +49,8 @@ Before finishing, check which surfaces apply and cover all of them:
 - **Checkout files (`buncargo files`, agentgate contract):** `docs/internals/checkout-files.md`
 - **Integrations & stacks (Expo, Shopify, Supabase, Firebase):** `docs/internals/integrations.md`
 - **State paths, locks, `runtime-flags.ts`, prompts:** `docs/internals/core.md`
-- **frp sharing (`connect`):** `docs/internals/connect.md`
-- **Opt-in suites & CI parity:** `docs/testing.md`
+- **frp sharing (`connect`) and the relay server:** `docs/internals/connect.md`
+- **Opt-in suites, startup benchmarks & CI parity:** `docs/testing.md`
 - **PRs & Release Please rules:** `docs/releasing.md` and `.github/pull_request_template.md`
 - **Diff review & real playground verification:** `.agents/skills/review-buncargo/SKILL.md` and `.agents/skills/verify-buncargo/SKILL.md`
 
