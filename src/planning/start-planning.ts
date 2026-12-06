@@ -1,6 +1,5 @@
-import { must } from "hanzio";
+import { must, pick } from "hanzio";
 import type { DockerComposeNode, ResolvedApp, ResolvedService } from "../types";
-import { assertOnlyAppNames, pickApps } from "./app-selection";
 
 export interface StartPlan {
 	appNames: string[];
@@ -25,76 +24,91 @@ export function resolveComposeServiceNames(
 	);
 }
 
+/** Throws for a name in `onlyApps` that is not one of `apps`' keys. */
+export function assertOnlyAppNames(
+	apps: Readonly<Record<string, unknown>>,
+	onlyApps: readonly string[] | undefined,
+): void {
+	const unknown = (onlyApps ?? []).filter((name) => !(name in apps));
+	if (unknown.length > 0) {
+		throw new Error(`Unknown app name(s) in onlyApps: ${unknown.join(", ")}`);
+	}
+}
+
+/**
+ * `roots` and every app they reach over `edges`, each after the apps it
+ * reaches (depth-first post-order). A name `apps` lacks is kept but not
+ * followed, and a cycle is cut where it closes: validation reports both.
+ */
+export function appClosure<TApp>(
+	apps: Readonly<Record<string, TApp>>,
+	roots: readonly string[],
+	edges: (app: TApp) => readonly string[] | undefined,
+): string[] {
+	const reached = new Set<string>();
+	const ordered: string[] = [];
+	const visit = (name: string): void => {
+		if (reached.has(name)) return;
+		reached.add(name);
+		const app = apps[name];
+		for (const dependency of (app && edges(app)) ?? []) visit(dependency);
+		ordered.push(name);
+	};
+	for (const name of roots) visit(name);
+	return ordered;
+}
+
+/**
+ * The apps `seed` picks and every app that reaches one of them over `edges`,
+ * transitively: what waits, directly or not, on an app `seed` holds back.
+ */
+export function appDependents<TApp>(
+	apps: Readonly<Record<string, TApp>>,
+	seed: (app: TApp) => boolean,
+	edges: (app: TApp) => readonly string[] | undefined,
+): Set<string> {
+	const entries = Object.entries(apps);
+	const reached = new Set(
+		entries.filter(([, app]) => seed(app)).map(([name]) => name),
+	);
+	let grew = reached.size > 0;
+	while (grew) {
+		grew = false;
+		for (const [name, app] of entries) {
+			if (reached.has(name)) continue;
+			if (edges(app)?.some((dependency) => reached.has(dependency))) {
+				reached.add(name);
+				grew = true;
+			}
+		}
+	}
+	return reached;
+}
+
+/**
+ * The selected apps and what they need: `requiredApps` transitively, then the
+ * apps they start after (with what those require). The config is validated,
+ * so every edge names a known app and neither graph has a cycle.
+ */
 export function resolveSelectedApps(
 	apps: Readonly<Record<string, ResolvedApp>>,
 	onlyApps: string[] | undefined,
 ): Pick<StartPlan, "appNames" | "apps"> {
-	assertOnlyAppNames(Object.keys(apps), onlyApps);
+	assertOnlyAppNames(apps, onlyApps);
 
-	const requestedAppNames = onlyApps ?? Object.keys(apps);
-	const visitState = new Map<string, "visiting" | "visited">();
-	const visitStack: string[] = [];
-	const resolvedAppNames: string[] = [];
-
-	function visit(appName: string): void {
-		const state = visitState.get(appName);
-		if (state === "visited") {
-			return;
-		}
-
-		if (state === "visiting") {
-			const cycleStartIndex = visitStack.indexOf(appName);
-			const cycle = visitStack.slice(cycleStartIndex).concat(appName);
-			throw new Error(
-				`Circular requiredApps dependency: ${cycle.join(" -> ")}`,
-			);
-		}
-
-		const app = must(
-			apps[appName],
-			`Unknown app name(s) in onlyApps: ${appName}`,
-		);
-
-		visitState.set(appName, "visiting");
-		visitStack.push(appName);
-
-		for (const dependencyName of app.requiredApps ?? []) {
-			if (!apps[dependencyName]) {
-				throw new Error(
-					`App "${appName}" requires unknown app "${dependencyName}"`,
-				);
-			}
-			visit(dependencyName);
-		}
-
-		visitStack.pop();
-		visitState.set(appName, "visited");
-		resolvedAppNames.push(appName);
-	}
-
-	for (const appName of requestedAppNames) {
-		visit(appName);
-	}
+	const required = (app: ResolvedApp) => app.requiredApps;
+	const appNames = appClosure(apps, onlyApps ?? Object.keys(apps), required);
 
 	// `startAfter` selects too, but is a separate graph: `a` requiring `b` while
-	// `b` starts after `a` is ordering, not a cycle, so it cannot share the
-	// requiredApps walk above. Loop until no new app is pulled in.
-	for (let index = 0; index < resolvedAppNames.length; index++) {
-		const app = apps[resolvedAppNames[index] ?? ""];
-		for (const dependencyName of app?.startAfter ?? []) {
-			if (!apps[dependencyName]) {
-				throw new Error(
-					`App "${resolvedAppNames[index]}" starts after unknown app "${dependencyName}"`,
-				);
-			}
-			visit(dependencyName);
+	// `b` starts after `a` is ordering, not a cycle. Walk until nothing is added.
+	for (let index = 0; index < appNames.length; index++) {
+		const after = apps[appNames[index]].startAfter ?? [];
+		for (const name of appClosure(apps, after, required)) {
+			if (!appNames.includes(name)) appNames.push(name);
 		}
 	}
 
-	return {
-		appNames: resolvedAppNames,
-		apps: pickApps(apps, resolvedAppNames),
-	};
+	return { appNames, apps: pick(apps, appNames) };
 }
 
 function resolveRequiredServiceKeys(
@@ -102,31 +116,10 @@ function resolveRequiredServiceKeys(
 	services: Readonly<Record<string, ResolvedService>>,
 	appNames: string[],
 ): string[] {
-	const resolvedServiceKeys: string[] = [];
-	const seenServiceKeys = new Set<string>();
-
-	for (const appName of appNames) {
-		const app = must(
-			apps[appName],
-			`Unknown app "${appName}" in resolved start plan`,
-		);
-
-		for (const serviceKey of app.requiredServices ?? []) {
-			if (!services[serviceKey]) {
-				throw new Error(
-					`App "${appName}" requires unknown service "${serviceKey}"`,
-				);
-			}
-
-			if (seenServiceKeys.has(serviceKey)) {
-				continue;
-			}
-			seenServiceKeys.add(serviceKey);
-			resolvedServiceKeys.push(serviceKey);
-		}
-	}
-
-	return resolveServiceDependencies(services, resolvedServiceKeys);
+	const serviceKeys = new Set(
+		appNames.flatMap((name) => apps[name].requiredServices ?? []),
+	);
+	return resolveServiceDependencies(services, [...serviceKeys]);
 }
 
 const dependencyConditions: readonly string[] = [

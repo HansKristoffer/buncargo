@@ -27,22 +27,25 @@ describe("resolveSelectedApps", () => {
 		expect(Object.keys(plan.apps)).toEqual(["api", "expo"]);
 	});
 
-	it("throws for circular requiredApps", () => {
+	it("adds startAfter apps after the requiredApps walk, with what they require", () => {
 		const apps = resolveApps({
-			api: {
-				port: 3000,
-				devCommand: "bun run api",
-				requiredApps: ["expo"],
-			},
-			expo: {
-				port: 8081,
-				devCommand: "bun run expo",
-				requiredApps: ["api"],
-			},
+			db: { port: 3001, devCommand: "bun run db" },
+			auth: { port: 3002, devCommand: "bun run auth", requiredApps: ["db"] },
+			api: { port: 3000, devCommand: "bun run api", startAfter: ["auth"] },
+			web: { port: 5173, devCommand: "bun run web", requiredApps: ["api"] },
 		});
 
-		expect(() => resolveSelectedApps(apps, ["expo"])).toThrow(
-			"Circular requiredApps dependency: expo -> api -> expo",
+		expect(resolveSelectedApps(apps, ["web"]).appNames).toEqual([
+			"api",
+			"web",
+			"db",
+			"auth",
+		]);
+	});
+
+	it("rejects an app name the config lacks", () => {
+		expect(() => resolveSelectedApps(resolveApps({}), ["missing"])).toThrow(
+			"Unknown app name(s) in onlyApps: missing",
 		);
 	});
 });

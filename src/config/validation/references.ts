@@ -1,6 +1,7 @@
 import { normalize } from "node:path";
 import { getErrorMessage } from "hanzio";
 import { sanitizeTld } from "../../core/hosts/plan";
+import { appDependents } from "../../planning";
 import { resolvePrismaConfig } from "../../prisma/config";
 import type { AnyDevConfig, TaskConfig } from "../../types";
 import { profileIntegrationOptionsError } from "../integrations";
@@ -209,22 +210,11 @@ export function validateReferences(
 			}
 
 			if (config.seed.beforeApps !== false) {
-				const needsPublic = new Set<string>(
-					Object.entries(apps)
-						.filter(([, app]) => app.needsPublicUrls)
-						.map(([name]) => name),
+				const needsPublic = appDependents(
+					apps,
+					(app) => app.needsPublicUrls === true,
+					(app) => app.startAfter,
 				);
-				let expanded = needsPublic.size > 0;
-				while (expanded) {
-					expanded = false;
-					for (const [name, app] of Object.entries(apps)) {
-						if (needsPublic.has(name)) continue;
-						if (app.startAfter?.some((dep) => needsPublic.has(dep))) {
-							needsPublic.add(name);
-							expanded = true;
-						}
-					}
-				}
 				for (const name of afterApps) {
 					if (needsPublic.has(name)) {
 						errors.push(

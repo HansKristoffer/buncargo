@@ -9,6 +9,7 @@ import {
 	isDockerPresetName,
 } from "../core/service-presets";
 import { presetDefinition } from "../docker-compose/services";
+import { appClosure } from "../planning";
 import type {
 	AnyProfileConfig,
 	AppConfig,
@@ -364,29 +365,6 @@ export function applyProfileTasks(
 	return merged;
 }
 
-function expandProfileActiveApps(
-	apps: Readonly<Record<string, ResolvedApp>>,
-	profileApps: readonly string[] | undefined,
-): ReadonlySet<string> | undefined {
-	if (!profileApps) return undefined;
-	const active = new Set<string>();
-	const queue = [...profileApps];
-	while (queue.length > 0) {
-		const name = queue.shift();
-		if (!name || active.has(name)) continue;
-		active.add(name);
-		const app = apps[name];
-		if (!app) continue;
-		for (const dep of [
-			...(app.requiredApps ?? []),
-			...(app.startAfter ?? []),
-		]) {
-			if (!active.has(dep)) queue.push(dep);
-		}
-	}
-	return active;
-}
-
 /**
  * A validated config, integrations applied, with its services, active profile
  * overrides (`env`, `secrets`, `links`, `egressGuard` and `tasks`), and apps
@@ -436,10 +414,15 @@ export function resolveConfig<
 	);
 	// Explicit app selection (`buncargo dev firebase`) activates the named apps
 	// and their prerequisites even when `profiles.default.apps` omits them.
-	const activeApps = expandProfileActiveApps(
-		resolvedApps,
-		options?.onlyApps ?? profileAppLimit(activeProfile),
-	);
+	const activeRoots = options?.onlyApps ?? profileAppLimit(activeProfile);
+	const activeApps =
+		activeRoots &&
+		new Set(
+			appClosure(resolvedApps, activeRoots, (app) => [
+				...(app.requiredApps ?? []),
+				...(app.startAfter ?? []),
+			]),
+		);
 
 	return {
 		...config,

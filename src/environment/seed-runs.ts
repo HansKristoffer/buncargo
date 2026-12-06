@@ -1,6 +1,7 @@
 import { anySignal, getErrorMessage, startTimer } from "hanzio";
 import type { AppLife } from "../core/process/app-lifecycle";
 import type { RunSeedEntry } from "../core/run-registry";
+import { appClosure } from "../planning";
 import type { ResolvedApp, SeedOutcome } from "../types";
 import type { PreparedSeed } from "./pipeline";
 
@@ -43,14 +44,7 @@ export function seedPrerequisites(
 	apps: Readonly<Record<string, Pick<ResolvedApp, "startAfter">>>,
 ): string[] {
 	if (seed.kind !== "after-apps") return [];
-	const needed = new Set<string>();
-	const visit = (name: string) => {
-		if (needed.has(name)) return;
-		needed.add(name);
-		for (const before of apps[name]?.startAfter ?? []) visit(before);
-	};
-	for (const name of seed.apps) visit(name);
-	return [...needed];
+	return appClosure(apps, seed.apps, (app) => app.startAfter);
 }
 
 /**
