@@ -456,7 +456,7 @@ export function printStream(
 }
 
 /** The lines worth showing for a stopped app: its errors, else its last words. */
-export function lastErrorLines(tail: readonly string[], max = 8): string[] {
+export function lastErrorLines(tail: readonly string[]): string[] {
 	const errors = tail.filter(createErrorFilter());
-	return (errors.length > 0 ? errors : tail).slice(-max);
+	return (errors.length > 0 ? errors : tail).slice(-8);
 }

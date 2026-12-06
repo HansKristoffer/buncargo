@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { connectProcessEnv } from "../child-env";
 import { sharedRead } from "../read-scope";
+import { execAsync } from "./exec";
 import {
 	childrenByParent,
 	linuxChildPids,
@@ -43,24 +43,16 @@ export function parseProcessTable(output: string): ProcessRow[] {
 /** The process table, or `undefined` when `ps` cannot be run (Windows). */
 async function readProcessTable(): Promise<ProcessRow[] | undefined> {
 	if (process.platform === "win32") return undefined;
-	try {
-		// `-ww`: Linux `ps` cuts lines to `$COLUMNS` otherwise, and a worker's
-		// command line is far longer than a terminal.
-		const { COLUMNS: _columns, ...env } = connectProcessEnv();
-		const child = Bun.spawn(["ps", "-ww", "-eo", "pid=,ppid=,rss=,args="], {
-			stdout: "pipe",
-			stderr: "ignore",
-			env: { ...env, LC_ALL: "C" },
-		});
-		const [output, exitCode] = await Promise.all([
-			new Response(child.stdout).text(),
-			child.exited,
-		]);
-		const rows = parseProcessTable(output);
-		return exitCode === 0 || rows.length > 0 ? rows : undefined;
-	} catch {
-		return undefined;
-	}
+	// `-ww`: Linux `ps` cuts lines to `$COLUMNS` otherwise, and a worker's
+	// command line is far longer than a terminal.
+	const { stdout, exitCode } = await execAsync(
+		["ps", "-ww", "-eo", "pid=,ppid=,rss=,args="],
+		process.cwd(),
+		{},
+		{ env: { LC_ALL: "C" }, unsetEnv: ["COLUMNS"], throwOnError: false },
+	);
+	const rows = parseProcessTable(stdout);
+	return exitCode === 0 || rows.length > 0 ? rows : undefined;
 }
 
 /** The rows of every process below `pid` (not `pid` itself). */

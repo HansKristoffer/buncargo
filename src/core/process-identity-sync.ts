@@ -23,16 +23,20 @@ function hashBirth(birth: string): string {
 }
 
 /**
- * Birth on Linux: boot id and start tick from `/proc`, a file read rather
- * than a fork, and already the same in every environment.
+ * Birth on Linux from a pid's `/proc/<pid>/stat`: boot id and start tick, a
+ * file read rather than a fork, and already the same in every environment.
+ * Throws when the boot id cannot be read.
  */
+export function birthFromStat(stat: string): string | undefined {
+	const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+	if (!start) return undefined;
+	bootId ??= readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+	return `${bootId}:${start}`;
+}
+
 function linuxBirth(pid: number): string | undefined {
 	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-		const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-		if (!start) return undefined;
-		bootId ??= readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-		return `${bootId}:${start}`;
+		return birthFromStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
 	} catch {
 		// The pid exited, or `/proc` is unreadable: cannot inspect.
 		return undefined;

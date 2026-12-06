@@ -63,6 +63,34 @@ export function selectReactiveTasks(
 	return active;
 }
 
+/** Reactive one-shot tasks (`onAppReady` / `watch`) a session supervises beside its apps. */
+export interface ReactiveTasksInput {
+	tasks: Readonly<Record<string, TaskConfig>>;
+	/** Full configured apps map so `task.app` resolves its default `cwd` even when reused. */
+	apps?: Readonly<Record<string, Pick<ResolvedApp, "cwd">>>;
+	buildEnv: ReactiveTaskRunnerOptions["buildEnv"];
+	/** Apps already running and healthy before this session spawned (e.g. reused apps). */
+	initialReadyApps?: readonly string[];
+}
+
+/** A runner for `input`'s tasks, or undefined when it has none. */
+export function createReactiveTasks(
+	input: ReactiveTasksInput | false | undefined,
+	session: Omit<
+		ReactiveTaskRunnerOptions,
+		"tasks" | "buildEnv" | "initialReadyApps"
+	>,
+): ReactiveTaskRunner | undefined {
+	if (!input || Object.keys(input.tasks).length === 0) return undefined;
+	return new ReactiveTaskRunner({
+		...session,
+		apps: input.apps ?? session.apps,
+		tasks: input.tasks,
+		buildEnv: input.buildEnv,
+		initialReadyApps: input.initialReadyApps,
+	});
+}
+
 interface ReactiveTaskRunnerOptions {
 	root: string;
 	apps: Readonly<Record<string, Pick<ResolvedApp, "cwd">>>;
@@ -90,7 +118,7 @@ interface TaskRuntime {
 	cancelled: boolean;
 	pendingReason?: string;
 	runController?: AbortController;
-	activeChild?: ChildProcess;
+	/** Stopping the running child, which `cancel()` and `stop()` wait for. */
 	activeTermination?: Promise<unknown>;
 	activePromise?: Promise<void>;
 	/** Prevents `arm()` from double-triggering tasks already fired by wave readiness. */
@@ -373,8 +401,6 @@ export class ReactiveTaskRunner {
 				return;
 			}
 
-			entry.activeChild = child;
-
 			const pipeToScreen = (stream: NodeJS.ReadableStream | null) => {
 				if (!stream || !screen) return;
 				const decoder = new TextDecoder("utf-8");
@@ -436,11 +462,9 @@ export class ReactiveTaskRunner {
 					});
 				});
 			} finally {
+				// One run at a time per task: the termination is this child's.
 				signal.removeEventListener("abort", onAbort);
-				if (entry.activeChild === child) {
-					entry.activeChild = undefined;
-					entry.activeTermination = undefined;
-				}
+				entry.activeTermination = undefined;
 			}
 
 			if (screen) await screen.flush();

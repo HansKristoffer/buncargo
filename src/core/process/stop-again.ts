@@ -26,8 +26,8 @@ const systemDeps: StopAgainDeps = {
 };
 
 /**
- * `AppConfig.stopAgain` for one process: wraps its output callback, and once
- * a complete line matches, sends its group SIGTERM again `afterMs` later if
+ * `AppConfig.stopAgain` for one process: an output listener that, once a
+ * complete line matches, sends its group SIGTERM again `afterMs` later if
  * the process still runs. One per spawn, and at most one second signal: the
  * process that spawned the app reads its output to the end, so this holds
  * whoever sent the first signal. `onSent` says it happened.
@@ -35,11 +35,10 @@ const systemDeps: StopAgainDeps = {
 export function watchForStopAgain(
 	config: AppStopAgain | undefined,
 	target: () => StopAgainTarget | undefined,
-	onText: ((text: string) => void) | undefined,
 	onSent: (afterMs: number) => void,
 	deps: StopAgainDeps = systemDeps,
 ): ((text: string) => void) | undefined {
-	if (!config) return onText;
+	if (!config) return undefined;
 
 	const afterMs = config.afterMs ?? DEFAULT_STOP_AGAIN_MS;
 	const scanner = createMilestoneScanner([
@@ -64,7 +63,6 @@ export function watchForStopAgain(
 	};
 
 	return (text) => {
-		onText?.(text);
 		if (armed || scanner.push(text).length === 0) return;
 		armed = true;
 		deps.setTimer(fire, afterMs);

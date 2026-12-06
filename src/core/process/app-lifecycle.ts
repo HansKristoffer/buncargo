@@ -120,51 +120,24 @@ export function initialLife(app: {
 	};
 }
 
-/**
- * Did this app stop because something asked it to?
- *
- * `null` is a process killed by a signal outright. The two codes are
- * `128 + SIGINT` and `128 + SIGTERM`, which is what a shell wrapper reports
- * when the signal reached it rather than the server it spawned, as `bun run dev`
- * does. Without them a Ctrl-C, or a `buncargo stop`, ends a clean
- * shutdown with "App exited with code 143" and a failed run.
- */
-function isDeliberateExit(
-	code: number | null,
-	signal?: NodeJS.Signals | null,
-): boolean {
-	return (
-		(code === null &&
-			(signal === undefined || signal === "SIGINT" || signal === "SIGTERM")) ||
-		code === 0 ||
-		code === 130 ||
-		code === 143
-	);
-}
-
-/**
- * How an exit of an app that was up reads: `stopped` when something asked it
- * to stop, else `failed`. A worker is meant to run until it is stopped, so an
- * essential one exiting 0 failed; a spared one only stopped.
- */
-export function appExitState(
-	code: number | null,
-	signal: NodeJS.Signals | null | undefined,
-	app: { worker: boolean; optional: boolean },
-): "stopped" | "failed" {
-	if (code === 0 && app.worker && !app.optional) return "failed";
-
-	return isDeliberateExit(code, signal) ? "stopped" : "failed";
-}
-
 /** Spared: going down leaves the run going. */
 function spared(standing: AppStanding): boolean {
 	return standing === "optional" || standing === "parked";
 }
 
+/**
+ * How an exit reads: `stopped` when something asked the app to stop, else
+ * `failed`.
+ *
+ * A signal is deliberate when it is SIGINT or SIGTERM. So are the codes
+ * `128 + SIGINT` and `128 + SIGTERM`, which is what a shell wrapper reports
+ * when the signal reached it rather than the server it spawned, as `bun run
+ * dev` does. Without them a Ctrl-C, or a `buncargo stop`, ends a clean
+ * shutdown with "App exited with code 143" and a failed run.
+ */
 function exitVerdict(
 	life: AppLife,
-	exit: AppExit,
+	{ code, signal }: AppExit,
 	runEnding: boolean,
 ): "stopped" | "failed" {
 	// Gone before it passed its check: it never came up, whatever its code.
@@ -177,10 +150,15 @@ function exitVerdict(
 		life.standing !== "optional";
 	if (neverCameUp) return "failed";
 
-	return appExitState(exit.code, exit.signal, {
-		worker: life.worker,
-		optional: spared(life.standing),
-	});
+	// A worker is meant to run until it is stopped, so an essential one
+	// exiting 0 failed; a spared one only stopped.
+	if (code === 0 && life.worker && !spared(life.standing)) return "failed";
+
+	const deliberate =
+		code === null
+			? signal === "SIGINT" || signal === "SIGTERM"
+			: code === 0 || code === 130 || code === 143;
+	return deliberate ? "stopped" : "failed";
 }
 
 function describeExit(exit: AppExit): string {
