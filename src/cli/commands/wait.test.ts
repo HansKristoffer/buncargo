@@ -83,8 +83,8 @@ it("holds until the app stops", async () => {
 	expect(await child.exited).toBe(0);
 }, 10_000);
 
-// A signal that arrived while a poll read the registry was answered from
-// that poll: "healthy" (exit 0) when the app came up in it.
+// A signal wins over what the poll read, even an app that came up in it:
+// the wait reports it interrupted (128 + the signal), never healthy.
 it("reports an interrupted wait as interrupted, whatever its last poll read", async () => {
 	const ready = { name: "platform", status: "ready" } as const;
 	const poll = (
