@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	cloudflaredPathOverride,
@@ -20,7 +19,9 @@ import {
 	typecheckConcurrencyOverride,
 	watchdogParent,
 } from "./runtime-flags";
-import { removeTempDir } from "./test-env.testing";
+import { useTempDirs } from "./test-env.testing";
+
+const tempDir = useTempDirs();
 
 describe("Connection credentials", () => {
 	it("parses multiple tokens and deduplicates", () => {
@@ -74,15 +75,12 @@ describe("hostsMode", () => {
 		expect(hostsMode({ BUNCARGO_HOSTS: "1" })).toBe("loopback");
 	});
 
-	it("is off with BUNCARGO_HOSTS=0 and in CI", () => {
+	// Which variables say CI is isCI's to test; one that is not `CI` shows
+	// hostsMode asks it rather than reading `CI` alone.
+	it("is off with BUNCARGO_HOSTS=0 and in CI, also in a provider that does not set CI", () => {
 		expect(hostsMode({ BUNCARGO_HOSTS: "0" })).toBe("off");
 		expect(hostsMode({ CI: "1" })).toBe("off");
-		expect(hostsMode({ CI: "true" })).toBe("off");
-	});
-
-	it("stays off in CI providers that do not set CI", () => {
 		expect(hostsMode({ GITLAB_CI: "true" })).toBe("off");
-		expect(hostsMode({ GITHUB_ACTIONS: "true" })).toBe("off");
 	});
 
 	it("serves through Tailscale with BUNCARGO_HOSTS=tailscale, outside CI", () => {
@@ -100,14 +98,8 @@ describe("shouldSyncHostsFile", () => {
 });
 
 describe("tool binary overrides", () => {
-	const dirs: string[] = [];
-	afterEach(() => {
-		for (const dir of dirs.splice(0)) removeTempDir(dir);
-	});
-
 	it("returns the override when it exists", () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-flags-"));
-		dirs.push(dir);
+		const dir = tempDir("buncargo-flags-");
 		const bin = join(dir, "tool");
 		writeFileSync(bin, "");
 
@@ -133,7 +125,8 @@ describe("tool binary overrides", () => {
 });
 
 describe("tool versions", () => {
-	it("are read per call so a flag set mid-run still applies", () => {
+	// The default is the one docs/reference.md names.
+	it("default to the documented release and take an override", () => {
 		expect(mkcertVersion({})).toBe("v1.4.4");
 		expect(mkcertVersion({ BUNCARGO_MKCERT_VERSION: "v1.5.0" })).toBe("v1.5.0");
 		expect(cloudflaredVersion({ CLOUDFLARED_VERSION: "latest" })).toBe(
@@ -143,7 +136,8 @@ describe("tool versions", () => {
 });
 
 describe("tunnel timings", () => {
-	it("default and parse", () => {
+	// The defaults are the ones docs/reference.md names.
+	it("default to the documented values and parse an override", () => {
 		expect(exposeTunnelStaggerMs({})).toBe(900);
 		expect(
 			exposeTunnelStaggerMs({ BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS: "0" }),

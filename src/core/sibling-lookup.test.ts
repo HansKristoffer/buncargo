@@ -1,28 +1,16 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	mkdirSync,
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildRunEntry, publishRun, type RunEntry } from "./run-registry";
+import { runApp, siblingRun } from "./run-registry.testing";
 import {
 	lookupRunningApp,
 	lookupRunningService,
 	resolveRunningEndpoint,
 } from "./sibling-lookup";
-import { useTempHome } from "./test-env.testing";
+import { useTempDirs, useTempHome } from "./test-env.testing";
 
-const tempDirs: string[] = [];
-
-function makeDir(prefix: string): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-	tempDirs.push(dir);
-	return dir;
-}
+const makeDir = useTempDirs();
 
 function makeGitCheckout(prefix: string, branch: string): string {
 	const dir = makeDir(prefix);
@@ -31,52 +19,14 @@ function makeGitCheckout(prefix: string, branch: string): string {
 	return dir;
 }
 
-function makeRun(
-	overrides: Partial<RunEntry> & {
-		sessionId: string;
-		root: string;
-		projectPrefix?: string;
-		projectName?: string;
-	},
-): RunEntry {
-	const projectPrefix = overrides.projectPrefix ?? "kanpla-backend";
-	const projectName = overrides.projectName ?? projectPrefix;
-	return {
-		...buildRunEntry({
-			sessionId: overrides.sessionId,
-			projectPrefix,
-			projectName,
-			suffix: overrides.suffix,
-			profile: overrides.profile,
-			root: overrides.root,
-			isWorktree:
-				overrides.worktree !== undefined && overrides.worktree !== null,
-		}),
-		pid: overrides.pid ?? process.pid,
-		worktree: overrides.worktree ?? null,
-		branch: overrides.branch,
-		startedAt: overrides.startedAt ?? "2026-01-01T10:00:00.000Z",
-		updatedAt: overrides.updatedAt ?? "2026-01-01T10:00:00.000Z",
-		lifecycle: overrides.lifecycle ?? { state: "live" },
-		hold: overrides.hold ?? { kind: "checkout" },
-		services: overrides.services ?? [],
-		apps: overrides.apps ?? [],
-	};
-}
-
-afterEach(() => {
-	for (const dir of tempDirs.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
 describe("resolveRunningEndpoint", () => {
 	it("resolves live sibling app and service endpoints with metadata", () => {
 		const backendRoot = makeDir("buncargo-sibling-backend-");
 		const runs: RunEntry[] = [
-			makeRun({
+			siblingRun({
 				sessionId: "s-1",
 				root: backendRoot,
+				projectName: "kanpla-backend",
 				branch: "main",
 				profile: "local",
 				services: [
@@ -146,21 +96,13 @@ describe("resolveRunningEndpoint", () => {
 	it("returns undefined cleanly when sibling is stopped, starting, problematic, or suffixed", () => {
 		const root = makeDir("buncargo-sibling-states-");
 		const runs: RunEntry[] = [
-			makeRun({
+			siblingRun({
 				sessionId: "s-ci",
 				root,
 				suffix: "ci-1",
-				apps: [
-					{
-						name: "core",
-						status: "ready",
-						port: 8180,
-						url: "http://localhost:8180",
-						loopbackUrl: "http://localhost:8180",
-					},
-				],
+				apps: [runApp("core", 8180)],
 			}),
-			makeRun({
+			siblingRun({
 				sessionId: "s-dev",
 				root,
 				services: [
@@ -178,20 +120,8 @@ describe("resolveRunningEndpoint", () => {
 					},
 				],
 				apps: [
-					{
-						name: "core",
-						status: "starting",
-						port: 8180,
-						url: "http://localhost:8180",
-						loopbackUrl: "http://localhost:8180",
-					},
-					{
-						name: "down",
-						status: "stopped",
-						port: 8181,
-						url: "http://localhost:8181",
-						loopbackUrl: "http://localhost:8181",
-					},
+					runApp("core", 8180, { status: "starting" }),
+					runApp("down", 8181, { status: "stopped" }),
 				],
 			}),
 		];
@@ -240,39 +170,23 @@ describe("resolveRunningEndpoint", () => {
 		const featBackend = makeDir("buncargo-backend-feat-");
 
 		const runs: RunEntry[] = [
-			makeRun({
+			siblingRun({
 				sessionId: "s-feat",
 				root: featBackend,
 				projectName: "kanpla-backend-feat",
 				worktree: "feat",
 				branch: "feat/billing",
 				startedAt: "2026-01-01T09:00:00.000Z",
-				apps: [
-					{
-						name: "core",
-						status: "ready",
-						port: 8280,
-						url: "http://localhost:8280",
-						loopbackUrl: "http://localhost:8280",
-					},
-				],
+				apps: [runApp("core", 8280)],
 			}),
-			makeRun({
+			siblingRun({
 				sessionId: "s-main",
 				root: mainBackend,
 				projectName: "kanpla-backend",
 				worktree: null,
 				branch: "main",
 				startedAt: "2026-01-01T11:00:00.000Z",
-				apps: [
-					{
-						name: "core",
-						status: "ready",
-						port: 8080,
-						url: "http://localhost:8080",
-						loopbackUrl: "http://localhost:8080",
-					},
-				],
+				apps: [runApp("core", 8080)],
 			}),
 		];
 
@@ -316,39 +230,23 @@ describe("resolveRunningEndpoint", () => {
 		const wtA = makeDir("buncargo-wt-a-");
 		const wtB = makeDir("buncargo-wt-b-");
 		const runs: RunEntry[] = [
-			makeRun({
+			siblingRun({
 				sessionId: "s-a",
 				root: wtA,
 				projectName: "kanpla-backend-a",
 				worktree: "wt-a",
 				branch: "branch-a",
 				startedAt: "2026-01-01T10:00:00.000Z",
-				apps: [
-					{
-						name: "core",
-						status: "ready",
-						port: 8100,
-						url: "http://localhost:8100",
-						loopbackUrl: "http://localhost:8100",
-					},
-				],
+				apps: [runApp("core", 8100)],
 			}),
-			makeRun({
+			siblingRun({
 				sessionId: "s-b",
 				root: wtB,
 				projectName: "kanpla-backend-b",
 				worktree: "wt-b",
 				branch: "branch-b",
 				startedAt: "2026-01-01T11:00:00.000Z",
-				apps: [
-					{
-						name: "core",
-						status: "ready",
-						port: 8200,
-						url: "http://localhost:8200",
-						loopbackUrl: "http://localhost:8200",
-					},
-				],
+				apps: [runApp("core", 8200)],
 			}),
 		];
 

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AppConfig, SecretsScopeConfig } from "../../types";
-import { useTempHome } from "../test-env.testing";
+import { until, useEnv, useTempHome } from "../test-env.testing";
 import { sessionOrganization } from "./auth";
 import { InfisicalLoginError } from "./errors";
 import {
@@ -30,7 +30,7 @@ import {
 
 let fake: (FakeInfisical & { cliPath: string; home: string }) | undefined;
 const home = useTempHome();
-const savedPath = process.env.BUNCARGO_INFISICAL_PATH;
+useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
 
 function start(options: Parameters<typeof startFakeInfisical>[0] = {}) {
 	fake = startFakeInfisical(options);
@@ -84,17 +84,9 @@ afterEach(() => {
 	fake?.stop();
 	fake = undefined;
 	clearScopeSecretsCache();
-	if (savedPath === undefined) delete process.env.BUNCARGO_INFISICAL_PATH;
-	else process.env.BUNCARGO_INFISICAL_PATH = savedPath;
 });
 
 describe("shared request cancellation", () => {
-	async function waitUntil(ready: () => boolean) {
-		const deadline = Date.now() + 3000;
-		while (!ready() && Date.now() < deadline) await Bun.sleep(5);
-		expect(ready()).toBe(true);
-	}
-
 	it.each([0, 1])(
 		"cancels waiter %s without cancelling the other scope consumer",
 		async (index) => {
@@ -112,7 +104,9 @@ describe("shared request cancellation", () => {
 			);
 			const survivor = pending[1 - index];
 			void survivor.catch(() => {});
-			await waitUntil(() => infisical.requests.includes("GET /api/v4/secrets"));
+			await until(() => infisical.requests.includes("GET /api/v4/secrets"), {
+				what: "the held list request",
+			});
 			controllers[index].abort(new Error("Cancelled waiter"));
 			expect(await cancelled).toMatchObject({ message: "Cancelled waiter" });
 			infisical.release();
@@ -138,7 +132,9 @@ describe("shared request cancellation", () => {
 		);
 		const second = loadScopeSecrets(scopeOf("p2"), { env: noIdentity() });
 		void second.catch(() => {});
-		await waitUntil(() => infisical.cliCalls().length > 0);
+		await until(() => infisical.cliCalls().length > 0, {
+			what: "the held CLI run",
+		});
 		controller.abort(new Error("Cancelled scope"));
 		expect(await cancelled).toMatchObject({ message: "Cancelled scope" });
 		infisical.release();
@@ -394,35 +390,23 @@ describe("loadAppSecrets", () => {
 
 	it("only warns about a missing session with an exported token", async () => {
 		start({ cliFails: true });
-		const warnings: string[] = [];
-		const warn = console.warn;
-		console.warn = (message: unknown) => warnings.push(String(message));
-		try {
-			expect(
-				await loadAppSecrets(
-					{ api: app("p1") },
-					{ env: { ...noIdentity(), INFISICAL_TOKEN: "st.exported" } },
-				),
-			).toEqual({ api: {} });
-		} finally {
-			console.warn = warn;
-		}
+		const { result, warnings } = await warningsOf(() =>
+			loadAppSecrets(
+				{ api: app("p1") },
+				{ env: { ...noIdentity(), INFISICAL_TOKEN: "st.exported" } },
+			),
+		);
+		expect(result).toEqual({ api: {} });
 		expect(warnings[0]).toContain("infisical login --domain=");
 		expect(warnings[0]).not.toContain("secret-looking");
 	});
 
 	it("warns and goes on when a signed-in scope cannot be read", async () => {
 		start();
-		const warnings: string[] = [];
-		const warn = console.warn;
-		console.warn = (message: unknown) => warnings.push(String(message));
-		try {
-			expect(
-				await loadAppSecrets({ api: app("missing") }, { env: noIdentity() }),
-			).toEqual({ api: {} });
-		} finally {
-			console.warn = warn;
-		}
+		const { result, warnings } = await warningsOf(() =>
+			loadAppSecrets({ api: app("missing") }, { env: noIdentity() }),
+		);
+		expect(result).toEqual({ api: {} });
 		expect(warnings[0]).toContain("HTTP 404");
 	});
 
@@ -638,14 +622,37 @@ describe("missingRequiredSecrets", () => {
 });
 
 describe("layered scopes", () => {
-	it("resolves ordered layers inheriting connection defaults without leaking filters", () => {
-		const defaults = {
-			projectId: "proj-eu",
-			organizationId: "org-1",
-			environment: "dev",
-			siteUrl: "https://eu.infisical.com",
-		};
-		const resolved = resolveScopes(
+	const EU = "https://eu.infisical.com";
+	/** A resolved layer, on hanzio's EU cloud unless `extra` names a site. */
+	const layer = (
+		projectId: string,
+		environment: string,
+		path: string,
+		extra: Partial<InfisicalScope> & { required?: string[] } = {},
+	): InfisicalScope => ({
+		projectId,
+		environment,
+		siteUrl: EU,
+		path,
+		...extra,
+	});
+
+	const layeredConfig = [
+		{ projectId: "p1", environment: "local", path: "/shared" },
+		{ path: "/extra" },
+		{ environment: "prod", path: "/flags", only: ["FLAG_A"] },
+	];
+	// Filters stay on the layer that names them: toEqual, so a leaked one fails.
+	it.each<
+		[
+			string,
+			Parameters<typeof resolveScopes>[0],
+			Parameters<typeof resolveScopes>[1],
+			InfisicalScope[],
+		]
+	>([
+		[
+			"layers take the connection from the defaults and keep their own filters",
 			[
 				{ path: "/backend", exclude: ["NOISY"] },
 				{
@@ -654,57 +661,111 @@ describe("layered scopes", () => {
 					only: ["UNLEASH_1", "UNLEASH_2"],
 				},
 			],
-			defaults,
-			{},
-		);
-		expect(resolved).toEqual([
 			{
 				projectId: "proj-eu",
 				organizationId: "org-1",
 				environment: "dev",
-				siteUrl: "https://eu.infisical.com",
-				path: "/backend",
-				exclude: ["NOISY"],
+				siteUrl: EU,
 			},
-			{
-				projectId: "proj-eu",
-				organizationId: "org-1",
-				environment: "prod",
-				siteUrl: "https://eu.infisical.com",
-				path: "/functions",
-				only: ["UNLEASH_1", "UNLEASH_2"],
-			},
-		]);
+			[
+				layer("proj-eu", "dev", "/backend", {
+					organizationId: "org-1",
+					exclude: ["NOISY"],
+				}),
+				layer("proj-eu", "prod", "/functions", {
+					organizationId: "org-1",
+					only: ["UNLEASH_1", "UNLEASH_2"],
+				}),
+			],
+		],
+		[
+			"later layers take the connection of the first",
+			[
+				{
+					projectId: "p-own",
+					siteUrl: "https://app.infisical.com",
+					path: "/a",
+				},
+				{ environment: "prod", path: "/b", only: ["K"] },
+			],
+			undefined,
+			[
+				layer("p-own", "dev", "/a", { siteUrl: "https://app.infisical.com" }),
+				layer("p-own", "prod", "/b", {
+					siteUrl: "https://app.infisical.com",
+					only: ["K"],
+				}),
+			],
+		],
+		[
+			"config-level filters never reach an app's layers",
+			[
+				{ path: "/backend" },
+				{ environment: "prod", path: "/functions", only: ["UNLEASH_A"] },
+			],
+			{ projectId: "p1", environment: "local", exclude: ["UNLEASH_A"] },
+			[
+				layer("p1", "local", "/backend"),
+				layer("p1", "prod", "/functions", { only: ["UNLEASH_A"] }),
+			],
+		],
+		[
+			"a layer without an environment takes the one before it",
+			undefined,
+			layeredConfig,
+			[
+				layer("p1", "local", "/shared"),
+				layer("p1", "local", "/extra"),
+				layer("p1", "prod", "/flags", { only: ["FLAG_A"] }),
+			],
+		],
+		[
+			"a profile's environment reaches every layer but a pinned one",
+			undefined,
+			mergeSecretsConfig(layeredConfig, { environment: "staging" }),
+			[
+				layer("p1", "staging", "/shared"),
+				layer("p1", "staging", "/extra"),
+				layer("p1", "prod", "/flags", { only: ["FLAG_A"] }),
+			],
+		],
+		[
+			"a layered profile keeps the base's environment",
+			undefined,
+			mergeSecretsConfig({ projectId: "p1", environment: "local" }, [
+				{ path: "/a" },
+				{ path: "/b" },
+			]),
+			[layer("p1", "local", "/a"), layer("p1", "local", "/b")],
+		],
+	])("resolveScopes: %s", (_, scopes, defaults, expected) => {
+		expect(resolveScopes(scopes, defaults, noIdentity())).toEqual(expected);
+	});
 
-		// Later entries without defaults inherit projectId/org/siteUrl from entry 0.
-		expect(
-			resolveScopes(
-				[
-					{
-						projectId: "p-own",
-						siteUrl: "https://app.infisical.com",
-						path: "/a",
-					},
-					{ environment: "prod", path: "/b", only: ["K"] },
-				],
-				undefined,
-				{},
-			),
-		).toEqual([
+	it("resolves an app's layers in applySecretDefaults as resolveScopes does", () => {
+		const defaults = {
+			projectId: "p1",
+			environment: "local",
+			exclude: ["UNLEASH_A"],
+		};
+		const appScopes = [
+			{ path: "/backend" },
+			{ environment: "prod", path: "/functions", only: ["UNLEASH_A"] },
+		];
+		const apps = applySecretDefaults(
 			{
-				projectId: "p-own",
-				environment: "dev",
-				siteUrl: "https://app.infisical.com",
-				path: "/a",
+				api: {
+					port: 3000,
+					devCommand: "true",
+					secrets: appScopes,
+				} as AppConfig,
 			},
-			{
-				projectId: "p-own",
-				environment: "prod",
-				siteUrl: "https://app.infisical.com",
-				path: "/b",
-				only: ["K"],
-			},
-		]);
+			defaults,
+			noIdentity(),
+		);
+		expect(apps.api.secrets).toEqual(
+			resolveScopes(appScopes, defaults, noIdentity()),
+		);
 	});
 
 	it("preserves layered scopes and required keys in applySecretDefaults and mergeSecretsConfig", () => {
@@ -744,28 +805,12 @@ describe("layered scopes", () => {
 			"UNLEASH_B",
 		]);
 		expect(resolved.layered.secrets).toEqual([
-			{
-				projectId: "p1",
-				environment: "dev",
-				siteUrl: "https://eu.infisical.com",
-				path: "/backend",
-				required: ["DB"],
-			},
-			{
-				projectId: "p1",
-				environment: "prod",
-				siteUrl: "https://eu.infisical.com",
-				path: "/functions",
+			layer("p1", "dev", "/backend", { required: ["DB"] }),
+			layer("p1", "prod", "/functions", {
 				only: ["UNLEASH_B"],
 				required: ["UNLEASH_B"],
-			},
-			{
-				projectId: "p1",
-				environment: "prod",
-				siteUrl: "https://eu.infisical.com",
-				path: "/flags",
-				only: ["UNLEASH_A"],
-			},
+			}),
+			layer("p1", "prod", "/flags", { only: ["UNLEASH_A"] }),
 		]);
 		// Re-resolving already-baked scopes against the same defaults is idempotent.
 		expect(
@@ -849,122 +894,6 @@ describe("layered scopes", () => {
 		expect(
 			infisical.requests.filter((entry) => entry === "GET /api/v4/secrets"),
 		).toHaveLength(2);
-	});
-
-	it("keeps config-level only/exclude filters from leaking into layered app scopes", () => {
-		const defaults = {
-			projectId: "p1",
-			environment: "local",
-			exclude: ["UNLEASH_A"],
-		};
-		const appScopes = [
-			{ path: "/backend" },
-			{ environment: "prod", path: "/functions", only: ["UNLEASH_A"] },
-		];
-		const resolved = resolveScopes(appScopes, defaults, noIdentity());
-		expect(resolved).toEqual([
-			{
-				projectId: "p1",
-				environment: "local",
-				path: "/backend",
-				siteUrl: "https://eu.infisical.com",
-			},
-			{
-				projectId: "p1",
-				environment: "prod",
-				path: "/functions",
-				siteUrl: "https://eu.infisical.com",
-				only: ["UNLEASH_A"],
-			},
-		]);
-
-		const apps = applySecretDefaults(
-			{
-				api: {
-					port: 3000,
-					devCommand: "true",
-					secrets: appScopes,
-				} as AppConfig,
-			},
-			defaults,
-			noIdentity(),
-		);
-		expect(apps.api.secrets).toEqual(resolved);
-	});
-
-	it("inherits environment across sibling layers and profile overrides without clobbering pinned layers", () => {
-		const layeredConfig = [
-			{ projectId: "p1", environment: "local", path: "/shared" },
-			{ path: "/extra" },
-			{ environment: "prod", path: "/flags", only: ["FLAG_A"] },
-		];
-
-		expect(resolveScopes(undefined, layeredConfig, noIdentity())).toEqual([
-			{
-				projectId: "p1",
-				environment: "local",
-				path: "/shared",
-				siteUrl: "https://eu.infisical.com",
-			},
-			{
-				projectId: "p1",
-				environment: "local",
-				path: "/extra",
-				siteUrl: "https://eu.infisical.com",
-			},
-			{
-				projectId: "p1",
-				environment: "prod",
-				path: "/flags",
-				siteUrl: "https://eu.infisical.com",
-				only: ["FLAG_A"],
-			},
-		]);
-
-		const overridden = mergeSecretsConfig(layeredConfig, {
-			environment: "staging",
-		});
-		expect(resolveScopes(undefined, overridden, noIdentity())).toEqual([
-			{
-				projectId: "p1",
-				environment: "staging",
-				path: "/shared",
-				siteUrl: "https://eu.infisical.com",
-			},
-			{
-				projectId: "p1",
-				environment: "staging",
-				path: "/extra",
-				siteUrl: "https://eu.infisical.com",
-			},
-			{
-				projectId: "p1",
-				environment: "prod",
-				path: "/flags",
-				siteUrl: "https://eu.infisical.com",
-				only: ["FLAG_A"],
-			},
-		]);
-
-		// Single base with environment overridden by a layered profile list preserves environment.
-		const layeredProfile = mergeSecretsConfig(
-			{ projectId: "p1", environment: "local" },
-			[{ path: "/a" }, { path: "/b" }],
-		);
-		expect(resolveScopes(undefined, layeredProfile, noIdentity())).toEqual([
-			{
-				projectId: "p1",
-				environment: "local",
-				path: "/a",
-				siteUrl: "https://eu.infisical.com",
-			},
-			{
-				projectId: "p1",
-				environment: "local",
-				path: "/b",
-				siteUrl: "https://eu.infisical.com",
-			},
-		]);
 	});
 
 	it("preserves trailing config/profile overlay layers on apps with their own path", async () => {
@@ -1129,17 +1058,7 @@ it("retries a rejected session token after login and clears settled tokens", asy
 	await expect(loadScopeSecrets(scope, { env: noIdentity() })).rejects.toThrow(
 		"No Infisical session",
 	);
-	const cli = readFileSync(infisical.cliPath, "utf8");
-	const payload = Buffer.from(
-		JSON.stringify({ organizationId: "org-a" }),
-	).toString("base64url");
-	writeFileSync(
-		infisical.cliPath,
-		cli.replace(
-			'echo "secret-looking stderr" >&2\nexit 1',
-			`echo a.${payload}.sig`,
-		),
-	);
+	infisical.signIn();
 	expect(await loadScopeSecrets(scope, { env: noIdentity() })).toEqual({
 		OPENAI_API_KEY: "sk-project",
 	});

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
 	checkProcessIdentitiesAsync,
@@ -13,22 +12,25 @@ import {
 } from "./process-identity";
 import { createProcessIdentityCache } from "./process-identity-sync";
 import { shellQuote } from "./shell-quote";
+import { envWith, fakeBinary, useTempDirs } from "./test-env.testing";
+
+const tempDir = useTempDirs();
 
 describe("asynchronous identity inspection", () => {
 	it.skipIf(process.platform === "linux")(
 		"preserves partial ps output and keeps unknown liveness separate from strict matching",
 		async () => {
-			const root = mkdtempSync(join(tmpdir(), "buncargo partial ps "));
+			const root = tempDir("buncargo partial ps ");
 			const script = join(root, "ps.ts");
 			writeFileSync(
 				script,
 				`if (!process.env.EMPTY_PS) console.log(process.argv.at(-1).split(",")[0] + " Wed Sep 30 12:00:00 2026"); process.exit(1);`,
 			);
-			writeFileSync(
-				join(root, "ps"),
-				`#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"\n`,
+			fakeBinary(
+				root,
+				"ps",
+				`exec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"\n`,
 			);
-			chmodSync(join(root, "ps"), 0o700);
 			const harness = `
 			import { readProcessIdentitiesAsync, processIdentityMatcherAsync, matchesProcessIdentityAsync } from ${JSON.stringify(import.meta.path.replace(".test.ts", ".ts"))};
 			const identities = await readProcessIdentitiesAsync([process.pid,99999999]);
@@ -36,31 +38,26 @@ describe("asynchronous identity inspection", () => {
 			const matches = await processIdentityMatcherAsync([{pid:process.pid,processIdentity:"v2:unreadable"}]);
 			console.log(JSON.stringify({hasSelf:identities.has(process.pid),hasMissing:identities.has(99999999),alive:matches(process.pid,"v2:unreadable"),strict:await matchesProcessIdentityAsync(process.pid,"v2:unreadable")}));
 		`;
-			try {
-				const child = Bun.spawn([process.execPath, "--eval", harness], {
-					stdout: "pipe",
-					stderr: "pipe",
-					env: {
-						...process.env,
-						EMPTY_PS: "",
-						PATH: root + delimiter + process.env.PATH,
-					},
-				});
-				const [stdout, stderr, code] = await Promise.all([
-					new Response(child.stdout).text(),
-					new Response(child.stderr).text(),
-					child.exited,
-				]);
-				expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-				expect(JSON.parse(stdout)).toEqual({
-					hasSelf: true,
-					hasMissing: false,
-					alive: true,
-					strict: false,
-				});
-			} finally {
-				rmSync(root, { recursive: true, force: true });
-			}
+			const child = Bun.spawn([process.execPath, "--eval", harness], {
+				stdout: "pipe",
+				stderr: "pipe",
+				env: envWith({
+					EMPTY_PS: "",
+					PATH: root + delimiter + process.env.PATH,
+				}),
+			});
+			const [stdout, stderr, code] = await Promise.all([
+				new Response(child.stdout).text(),
+				new Response(child.stderr).text(),
+				child.exited,
+			]);
+			expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+			expect(JSON.parse(stdout)).toEqual({
+				hasSelf: true,
+				hasMissing: false,
+				alive: true,
+				strict: false,
+			});
 		},
 	);
 	it("shares identity format and strict/liveness policy with synchronous readers", async () => {
@@ -106,17 +103,17 @@ describe("asynchronous identity inspection", () => {
 	it.skipIf(process.platform === "linux")(
 		"cancels a slow ps without blocking timers and waits for the child to exit",
 		async () => {
-			const root = mkdtempSync(join(tmpdir(), "buncargo async ps "));
+			const root = tempDir("buncargo async ps ");
 			const script = join(root, "slow.ts");
 			writeFileSync(
 				script,
 				`await Bun.write(${JSON.stringify(join(root, "pid"))}, String(process.pid)); await Bun.sleep(60000);`,
 			);
-			writeFileSync(
-				join(root, "ps"),
-				`#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(script)}\n`,
+			fakeBinary(
+				root,
+				"ps",
+				`exec ${shellQuote(process.execPath)} ${shellQuote(script)}\n`,
 			);
-			chmodSync(join(root, "ps"), 0o700);
 			const harness = `
 			import { readProcessIdentitiesAsync } from ${JSON.stringify(import.meta.path.replace(".test.ts", ".ts"))};
 			const controller = new AbortController();
@@ -132,25 +129,21 @@ describe("asynchronous identity inspection", () => {
 			let alive = true; try { process.kill(pid, 0); } catch { alive = false; }
 			console.log(JSON.stringify({message:error.message,alive}));
 		`;
-			try {
-				const child = Bun.spawn([process.execPath, "--eval", harness], {
-					stdout: "pipe",
-					stderr: "pipe",
-					env: { ...process.env, PATH: root + delimiter + process.env.PATH },
-				});
-				const [stdout, stderr, code] = await Promise.all([
-					new Response(child.stdout).text(),
-					new Response(child.stderr).text(),
-					child.exited,
-				]);
-				expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-				expect(JSON.parse(stdout)).toEqual({
-					message: "cancel slow ps",
-					alive: false,
-				});
-			} finally {
-				rmSync(root, { recursive: true, force: true });
-			}
+			const child = Bun.spawn([process.execPath, "--eval", harness], {
+				stdout: "pipe",
+				stderr: "pipe",
+				env: envWith({ PATH: root + delimiter + process.env.PATH }),
+			});
+			const [stdout, stderr, code] = await Promise.all([
+				new Response(child.stdout).text(),
+				new Response(child.stderr).text(),
+				child.exited,
+			]);
+			expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+			expect(JSON.parse(stdout)).toEqual({
+				message: "cancel slow ps",
+				alive: false,
+			});
 		},
 	);
 });
@@ -273,12 +266,11 @@ describe("identity across environments", () => {
 		)}; process.stdout.write(readProcessIdentity(${process.pid}) ?? "");`;
 		const foreign = spawnSync(process.execPath, ["--eval", script], {
 			encoding: "utf8",
-			env: {
-				...process.env,
+			env: envWith({
 				LANG: "da_DK.UTF-8",
 				LC_ALL: "da_DK.UTF-8",
 				TZ: "Asia/Tokyo",
-			},
+			}),
 		});
 		expect(foreign.stdout).toBe(readProcessIdentity(process.pid) ?? "");
 		expect(foreign.stdout).toStartWith("v2:");

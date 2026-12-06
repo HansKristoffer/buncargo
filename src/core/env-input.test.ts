@@ -1,22 +1,16 @@
-import { afterEach, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, it } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createDevEnvironment } from "../environment";
 import { loadEnvInput } from "./env-input";
+import { useTempDirs } from "./test-env.testing";
 
-const roots: string[] = [];
+const tempDir = useTempDirs();
+
 const fixture = () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-env-input-"));
-	roots.push(root);
+	const root = tempDir("buncargo-env-input-");
 	return root;
 };
-
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
 
 it("loads ordered defaults and inherited values without mutation", () => {
 	const root = fixture();

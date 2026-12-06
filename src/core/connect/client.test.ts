@@ -3,9 +3,11 @@ import { rm } from "node:fs/promises";
 import { ConnectionDirectory } from "../../../server/connect/directory";
 import { createAPI } from "../../../server/connect/http";
 import { Store } from "../../../server/connect/store";
+import { useEnv } from "../test-env.testing";
 import { ensureReceiver, readDirectory, receiverPath } from "./client";
 
 const cleanups: (() => void | Promise<void>)[] = [];
+useEnv({ BUNCARGO_CONNECT_URL: undefined });
 
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -27,11 +29,8 @@ function relay() {
 		serverName: "localhost",
 	});
 	api = createAPI(directory);
-	const saved = process.env.BUNCARGO_CONNECT_URL;
 	process.env.BUNCARGO_CONNECT_URL = origin;
 	cleanups.push(async () => {
-		if (saved === undefined) delete process.env.BUNCARGO_CONNECT_URL;
-		else process.env.BUNCARGO_CONNECT_URL = saved;
 		server.stop(true);
 		store.close();
 		await rm(receiverPath(), { force: true });

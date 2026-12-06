@@ -1,13 +1,11 @@
-import {
-	chmodSync,
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	type EnvOverrides,
+	fakeBinary,
+	removeTempDir,
+} from "./test-env.testing";
 
 /**
  * A stand-in `cloudflared` that `BUNCARGO_CLOUDFLARED_PATH` points the real
@@ -32,13 +30,12 @@ export function fakeCloudflared(
 	options: { failPorts?: number[]; hangPorts?: number[] } = {},
 ): FakeCloudflared {
 	const dir = mkdtempSync(join(tmpdir(), "buncargo-fake-cloudflared-"));
-	const binary = join(dir, "cloudflared");
 	const log = join(dir, "opened");
 	const words = (ports: number[] = []) => ports.join(" ");
-	writeFileSync(
-		binary,
-		`#!/bin/sh
-url="$3"
+	const binary = fakeBinary(
+		dir,
+		"cloudflared",
+		`url="$3"
 port="\${url##*:}"
 echo "$url" >> '${log}'
 echo $$ > '${dir}/pid-'"$port"
@@ -48,11 +45,11 @@ echo "|  https://p$port.trycloudflare.com  |" >&2
 exec sleep 600
 `,
 	);
-	chmodSync(binary, 0o755);
 
-	const saved = {
-		path: process.env.BUNCARGO_CLOUDFLARED_PATH,
-		stagger: process.env.BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS,
+	const saved: EnvOverrides = {
+		BUNCARGO_CLOUDFLARED_PATH: process.env.BUNCARGO_CLOUDFLARED_PATH,
+		BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS:
+			process.env.BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS,
 	};
 	process.env.BUNCARGO_CLOUDFLARED_PATH = binary;
 	process.env.BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS = "0";
@@ -77,14 +74,11 @@ exec sleep 600
 			}
 		},
 		restore: () => {
-			restoreEnv("BUNCARGO_CLOUDFLARED_PATH", saved.path);
-			restoreEnv("BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS", saved.stagger);
-			rmSync(dir, { recursive: true, force: true });
+			for (const [name, value] of Object.entries(saved)) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+			removeTempDir(dir);
 		},
 	};
-}
-
-function restoreEnv(name: string, value: string | undefined): void {
-	if (value === undefined) delete process.env[name];
-	else process.env[name] = value;
 }

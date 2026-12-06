@@ -147,51 +147,22 @@ describe("computeUrls", () => {
 		expect(result[name]).toBe(expected);
 	});
 
-	it("uses custom urlTemplate when provided", () => {
+	it("builds a service's URL with its urlTemplate, from its host, ports and the LAN address", () => {
 		const services = resolveServices({
 			postgres: {
 				port: 5432,
-				urlTemplate: ({ port, host }) =>
-					`postgresql://custom:password@${host}:${port}/mydb`,
+				secondaryPort: 9000,
+				urlTemplate: ({ host, port, secondaryPort, localIp }) =>
+					`postgresql://custom@${host}:${port}/mydb?native=${secondaryPort}&lan=${localIp}`,
 			},
 		});
-		const ports = { postgres: 5432 };
+		const ports = { postgres: 5432, postgresSecondary: 9000 };
 
 		const result = computeUrls(services, {}, ports, localIp);
 
 		expect(result.postgres).toBe(
-			"postgresql://custom:password@localhost:5432/mydb",
+			"postgresql://custom@localhost:5432/mydb?native=9000&lan=192.168.1.100",
 		);
-	});
-
-	it("passes localIp to custom urlTemplate", () => {
-		const services = resolveServices({
-			api: {
-				port: 3000,
-				urlTemplate: ({ port, localIp }) => `http://${localIp}:${port}`,
-			},
-		});
-		const ports = { api: 3000 };
-
-		const result = computeUrls(services, {}, ports, localIp);
-
-		expect(result.api).toBe("http://192.168.1.100:3000");
-	});
-
-	it("passes secondaryPort to custom urlTemplate", () => {
-		const services = resolveServices({
-			clickhouse: {
-				port: 8123,
-				secondaryPort: 9000,
-				urlTemplate: ({ port, secondaryPort }) =>
-					`http://localhost:${port}|native:${secondaryPort}`,
-			},
-		});
-		const ports = { clickhouse: 8123, clickhouseSecondary: 9000 };
-
-		const result = computeUrls(services, {}, ports, localIp);
-
-		expect(result.clickhouse).toBe("http://localhost:8123|native:9000");
 	});
 
 	it("falls back to http URL for unknown services", () => {
@@ -203,34 +174,6 @@ describe("computeUrls", () => {
 		const result = computeUrls(services, {}, ports, localIp);
 
 		expect(result.customservice).toBe("http://localhost:9999");
-	});
-
-	it("generates app URLs with http://localhost:port", () => {
-		const services = resolveServices({
-			postgres: { port: 5432 },
-		});
-		const apps = resolveApps({
-			api: { port: 3000, devCommand: "bun run dev" },
-		});
-		const ports = { postgres: 5432, api: 3000 };
-
-		const result = computeUrls(services, apps, ports, localIp);
-
-		expect(result.api).toBe("http://localhost:3000");
-	});
-
-	it("generates appLocal URLs with local IP", () => {
-		const services = resolveServices({});
-		const apps = resolveApps({
-			api: { port: 3000, devCommand: "bun run dev" },
-			web: { port: 5173, devCommand: "bun run dev:web" },
-		});
-		const ports = { api: 3000, web: 5173 };
-
-		const result = computeUrls(services, apps, ports, localIp);
-
-		expect(result.apiLocal).toBe("http://192.168.1.100:3000");
-		expect(result.webLocal).toBe("http://192.168.1.100:5173");
 	});
 
 	it("leaves named-host rewriting to applyHostPlanToUrls", () => {

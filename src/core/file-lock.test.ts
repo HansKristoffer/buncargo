@@ -1,25 +1,18 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	FileLockTimeoutError,
 	withFileLock,
 	withFileLockSync,
 } from "./file-lock";
+import { until, useTempDirs } from "./test-env.testing";
 
-const dirs: string[] = [];
+const tempDir = useTempDirs();
+
 const children: ReturnType<typeof Bun.spawn>[] = [];
 function tempTarget(): string {
-	const dir = mkdtempSync(join(tmpdir(), "buncargo-lock-"));
-	dirs.push(dir);
+	const dir = tempDir("buncargo-lock-");
 	return join(dir, "state.json");
 }
 function holder(target: string, body: string) {
@@ -37,23 +30,13 @@ function holder(target: string, body: string) {
 	children.push(child);
 	return child;
 }
-async function waitForFile(path: string) {
-	const deadline = performance.now() + 5000;
-	while (!existsSync(path)) {
-		if (performance.now() >= deadline) {
-			throw new Error(`No child marker at ${path}`);
-		}
-		await Bun.sleep(10);
-	}
-}
+const waitForFile = (path: string) =>
+	until(() => existsSync(path), { what: `the child marker at ${path}` });
 
 afterEach(async () => {
 	for (const child of children.splice(0)) {
 		if (child.exitCode === null) child.kill("SIGKILL");
 		await child.exited;
-	}
-	for (const dir of dirs.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
 	}
 });
 

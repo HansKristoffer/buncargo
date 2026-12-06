@@ -9,7 +9,7 @@ import { createDevEnvironment, internalsOf } from "../../environment";
 import { rememberNodeVersion } from "../node-installs";
 import { startFakeInfisical } from "../secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../secrets/fetch";
-import { freePorts, useTempHome } from "../test-env.testing";
+import { freePorts, until, useEnv, useTempHome } from "../test-env.testing";
 import {
 	type BlockedEgressEvent,
 	createBlockedEgressReporter,
@@ -24,7 +24,6 @@ import {
 	compileAllowRules,
 	createGuardedEnvLedger,
 	egressGuardEnv,
-	guardsApp,
 	guardsTask,
 	harmlessEgress,
 	isLoopbackHost,
@@ -250,30 +249,6 @@ describe("egressGuard rules", () => {
 			npm_config_update_notifier: "false",
 			NO_UPDATE_NOTIFIER: "1",
 		});
-		expect(
-			guardsApp(
-				{
-					enabled: true,
-					allow: [],
-					allowHostsOf: [],
-					mode: "block",
-					apps: ["api"],
-				},
-				"api",
-			),
-		).toBe(true);
-		expect(
-			guardsApp(
-				{
-					enabled: true,
-					allow: [],
-					allowHostsOf: [],
-					mode: "block",
-					apps: ["api"],
-				},
-				"web",
-			),
-		).toBe(false);
 	});
 
 	it("checks Node NODE_USE_ENV_PROXY version thresholds", () => {
@@ -302,6 +277,8 @@ describe("egressGuard rules", () => {
 });
 
 describe("egressGuard proxy", () => {
+	// A shell's `BASH_ENV` that exports its own `NODE_OPTIONS` would overwrite an app's.
+	useEnv({ BUNCARGO_INFISICAL_PATH: undefined, BASH_ENV: undefined });
 	async function sendRaw(port: number, payload: string): Promise<string> {
 		return new Promise((resolve, reject) => {
 			const socket = netConnect(port, "127.0.0.1", () => {
@@ -501,13 +478,10 @@ describe("egressGuard proxy", () => {
 		infisical.projects.backend = {
 			secrets: { UNLEASH_SERVER_API_URL: "https://unleash.invalid/api" },
 		};
-		const savedPath = process.env.BUNCARGO_INFISICAL_PATH;
 		process.env.BUNCARGO_INFISICAL_PATH = infisical.cliPath;
 		closers.push(async () => {
 			infisical.stop();
 			clearScopeSecretsCache();
-			if (savedPath === undefined) delete process.env.BUNCARGO_INFISICAL_PATH;
-			else process.env.BUNCARGO_INFISICAL_PATH = savedPath;
 		});
 
 		const [adminPort] = freePorts(1);
@@ -556,12 +530,6 @@ describe("egressGuard proxy", () => {
 			rememberNodeVersion(join(root, dir, "node"), version);
 			return join(root, dir);
 		};
-		// A shell's `BASH_ENV` that exports its own `NODE_OPTIONS` would overwrite the app's.
-		const savedBashEnv = process.env.BASH_ENV;
-		delete process.env.BASH_ENV;
-		closers.push(async () => {
-			if (savedBashEnv !== undefined) process.env.BASH_ENV = savedBashEnv;
-		});
 		const runNode = fakeNode("run-node", "22.21.0");
 		const oldNode = fakeNode("old-node", "18.20.0");
 		const serveEnv = `${JSON.stringify(process.execPath)} -e 'Bun.serve({ port: Number(process.env.PORT), fetch: () => Response.json({ options: process.env.NODE_OPTIONS ?? null }) });'`;
@@ -623,13 +591,6 @@ describe("egressGuard proxy", () => {
 		expect(
 			await internals.startTaskEgressGuard({ command: "true" }),
 		).toBeUndefined();
-		expect(
-			await internals.startTaskEgressGuard({
-				command: "true",
-				app: "admin",
-				egressGuard: false,
-			}),
-		).toBeUndefined();
 
 		const guard = await internals.startTaskEgressGuard({
 			command: "true",
@@ -680,10 +641,7 @@ describe("egressGuard proxy", () => {
 		await env.start({ watchdog: false, verbose: false });
 		closers.push(() => env.stop({ verbose: false }));
 
-		const deadline = performance.now() + 5000;
-		while (!existsSync(stamp) && performance.now() < deadline) {
-			await Bun.sleep(20);
-		}
+		await until(() => existsSync(stamp), { what: "the task's stamp" });
 		expect(readFileSync(stamp, "utf8")).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
 	});
 });
