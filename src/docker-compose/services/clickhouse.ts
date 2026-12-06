@@ -1,14 +1,10 @@
-import type { DockerComposeHealthcheckRaw, ServiceConfig } from "../../types";
+import type { ServiceConfig } from "../../types";
 import {
 	defineDockerService,
 	type PresetServiceCredentialOptions,
 	type PresetServiceSecondaryPortOptions,
 } from "./define-docker-service";
-import {
-	composeLiteral,
-	getDefaultPortBindings,
-	resolveHealthcheck,
-} from "./shared";
+import { composeLiteral } from "./shared";
 
 export type ClickhouseServiceOptions = PresetServiceCredentialOptions &
 	PresetServiceSecondaryPortOptions;
@@ -20,6 +16,15 @@ export type ClickhouseServiceConfig = ServiceConfig<{
 	secondaryPort: number;
 } & { port: number };
 
+/** The native protocol's port: the secondary one. */
+const NATIVE_PORT = 9000;
+
+const CREDENTIALS = {
+	user: "default",
+	password: "clickhouse",
+	database: "default",
+};
+
 export const clickhouseDockerService = defineDockerService<
 	ClickhouseServiceOptions,
 	ClickhouseServiceConfig
@@ -27,39 +32,37 @@ export const clickhouseDockerService = defineDockerService<
 	preset: "clickhouse",
 	defaults: {
 		port: 8123,
+		secondaryPort: NATIVE_PORT,
 		healthCheck: "http",
 	},
 	env: {
 		CLICKHOUSE_URL: "url",
 		CLICKHOUSE_NATIVE_PORT: "secondaryPort",
 	},
-	credentials: { user: "default", password: "clickhouse", database: "default" },
+	credentials: CREDENTIALS,
 	url: ({ host, port, credentials }) =>
 		`http://${credentials?.user}:${credentials?.password}@${host}:${port}/${credentials?.database}`,
 	enhanceServiceConfig: (base, options): ClickhouseServiceConfig => ({
 		...base,
-		secondaryPort: options?.secondaryPort ?? 9000,
+		secondaryPort: options?.secondaryPort ?? NATIVE_PORT,
 		database: options?.database,
 		user: options?.user,
 		password: options?.password,
 	}),
-	build: ({ serviceKey, config }) => {
-		const user = composeLiteral(config.credentials?.user ?? "default");
+	build: ({ serviceKey, config, ports, healthcheck }) => {
+		// Filled by `resolveConfig`; a hand-resolved service may leave them out.
+		const user = composeLiteral(config.credentials?.user ?? CREDENTIALS.user);
 		const password = composeLiteral(
-			config.credentials?.password ?? "clickhouse",
+			config.credentials?.password ?? CREDENTIALS.password,
 		);
-		const database = composeLiteral(config.credentials?.database ?? "default");
-		const defaultHealthcheck: DockerComposeHealthcheckRaw = {
-			test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping || exit 1"],
-			interval: "250ms",
-			timeout: "5s",
-			retries: 20,
-		};
+		const database = composeLiteral(
+			config.credentials?.database ?? CREDENTIALS.database,
+		);
 
 		return {
 			service: {
 				image: "clickhouse/clickhouse-server:24-alpine",
-				ports: getDefaultPortBindings(serviceKey, config, "clickhouse"),
+				ports,
 				volumes: [`${serviceKey}_data:/var/lib/clickhouse`],
 				environment: {
 					CLICKHOUSE_USER: user,
@@ -72,14 +75,7 @@ export const clickhouseDockerService = defineDockerService<
 						hard: 262144,
 					},
 				},
-				healthcheck: resolveHealthcheck(
-					config.healthCheck,
-					defaultHealthcheck,
-					{
-						internalPort: 8123,
-						user,
-					},
-				),
+				healthcheck: healthcheck({ user }),
 			},
 			volume: `${serviceKey}_data`,
 		};

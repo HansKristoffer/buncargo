@@ -1,9 +1,8 @@
-import { typedSwitch, typedSwitchGroup } from "hanzio";
+import { typedSwitch } from "hanzio";
 import { envName } from "../../core/ports";
 import type {
 	BuiltInHealthCheck,
 	DockerComposeHealthcheckRaw,
-	DockerPresetName,
 	HealthCheckFn,
 	ResolvedComposeService,
 } from "../../types";
@@ -27,34 +26,13 @@ function getPortEnvName(portKey: string): string {
 	return `${envName(portKey)}_PORT`;
 }
 
-function resolveInternalPort(
-	preset: DockerPresetName | undefined,
-	fallback: number,
-): number {
-	return typedSwitch(preset, {
-		undefined: () => fallback,
-		postgres: () => 5432,
-		redis: () => 6379,
-		clickhouse: () => 8123,
-		mailpit: () => 8025,
-		typesense: () => 8108,
-		minio: () => 9000,
-	});
-}
-
-function resolveSecondaryInternalPort(
-	preset: DockerPresetName | undefined,
-	fallback: number,
-): number {
-	return typedSwitch(preset, {
-		clickhouse: () => 9000,
-		mailpit: () => 1025,
-		...typedSwitchGroup(
-			preset,
-			[undefined, "postgres", "redis", "typesense", "minio"],
-			() => fallback,
-		),
-	});
+/**
+ * The ports a preset's container listens on, which are also its default host
+ * ports. A service without a preset listens on the host ports it publishes.
+ */
+export interface ContainerPorts {
+	port: number;
+	secondaryPort?: number;
 }
 
 /** One port buncargo publishes for a service, in both of its forms. */
@@ -76,7 +54,7 @@ export interface PortBinding {
 export function portBindings(
 	serviceKey: string,
 	config: ResolvedComposeService,
-	preset?: DockerPresetName,
+	containerPorts?: ContainerPorts,
 ): PortBinding[] {
 	if (config.kind !== "container") return [];
 
@@ -94,14 +72,14 @@ export function portBindings(
 	});
 
 	const bindings = [
-		binding(serviceKey, config.port, resolveInternalPort(preset, config.port)),
+		binding(serviceKey, config.port, containerPorts?.port ?? config.port),
 	];
 	if (config.secondaryPort !== undefined) {
 		bindings.push(
 			binding(
 				`${serviceKey}Secondary`,
 				config.secondaryPort,
-				resolveSecondaryInternalPort(preset, config.secondaryPort),
+				containerPorts?.secondaryPort ?? config.secondaryPort,
 			),
 		);
 	}
@@ -113,20 +91,27 @@ export function portBindings(
 export function getDefaultPortBindings(
 	serviceKey: string,
 	config: ResolvedComposeService,
-	preset?: DockerPresetName,
+	containerPorts?: ContainerPorts,
 ): string[] {
-	return portBindings(serviceKey, config, preset).map(({ claimed }) => claimed);
+	return portBindings(serviceKey, config, containerPorts).map(
+		({ claimed }) => claimed,
+	);
 }
 
+/**
+ * The Compose healthcheck for a service's `healthCheck`. A function is
+ * buncargo's own probe, run from the host, so Compose gets the preset's
+ * default check (`fallback`) in its place.
+ */
 export function resolveHealthcheck(
 	healthCheck: BuiltInHealthCheck | HealthCheckFn | false,
-	fallback: DockerComposeHealthcheckRaw | undefined,
+	fallback: BuiltInHealthCheck | false,
 	options: { internalPort: number; user?: string },
 ): DockerComposeHealthcheckRaw | undefined {
-	if (healthCheck === false) return undefined;
-	if (typeof healthCheck === "function") return fallback;
+	const check = typeof healthCheck === "function" ? fallback : healthCheck;
+	if (check === false) return undefined;
 
-	return typedSwitch(healthCheck, {
+	return typedSwitch(check, {
 		// The image's bootstrap server accepts Unix sockets before TCP is ready.
 		pg_isready: () => ({
 			test: [

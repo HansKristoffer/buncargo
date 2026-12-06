@@ -3,11 +3,7 @@ import {
 	defineDockerService,
 	type PresetServiceSharedOptions,
 } from "./define-docker-service";
-import {
-	composeLiteral,
-	getDefaultPortBindings,
-	resolveHealthcheck,
-} from "./shared";
+import { composeLiteral } from "./shared";
 
 export type TypesenseServiceOptions = PresetServiceSharedOptions & {
 	/** Bootstrap API key (default: `xyz`) */
@@ -41,7 +37,7 @@ export const typesenseDockerService = defineDockerService<
 			TYPESENSE_API_KEY: options?.apiKey ?? "xyz",
 		},
 	}),
-	build: ({ serviceKey, config }) => {
+	build: ({ serviceKey, config, ports, healthcheck }) => {
 		const apiKey = composeLiteral(
 			String(config.staticEnv?.TYPESENSE_API_KEY ?? "xyz"),
 		);
@@ -50,15 +46,13 @@ export const typesenseDockerService = defineDockerService<
 			service: {
 				image: "typesense/typesense:29.0",
 				restart: "on-failure",
-				ports: getDefaultPortBindings(serviceKey, config, "typesense"),
+				ports,
 				volumes: [`${serviceKey}_data:/data`],
 				environment: {
 					TYPESENSE_API_KEY: apiKey,
 				},
 				command: `--data-dir /data --api-key=\${TYPESENSE_API_KEY:-${apiKey}} --enable-cors`,
-				healthcheck: resolveHealthcheck(config.healthCheck, undefined, {
-					internalPort: 8108,
-				}),
+				healthcheck: healthcheck(),
 			},
 			volume: `${serviceKey}_data`,
 		};

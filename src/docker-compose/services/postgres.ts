@@ -1,13 +1,9 @@
-import type { DockerComposeHealthcheckRaw, ServiceConfig } from "../../types";
+import type { ServiceConfig } from "../../types";
 import {
 	defineDockerService,
 	type PresetServiceCredentialOptions,
 } from "./define-docker-service";
-import {
-	composeLiteral,
-	getDefaultPortBindings,
-	resolveHealthcheck,
-} from "./shared";
+import { composeLiteral } from "./shared";
 
 export type PostgresServiceOptions = PresetServiceCredentialOptions &
 	Pick<ServiceConfig, "urlParams">;
@@ -33,6 +29,12 @@ function needsPostgres18Pgdata(image: string | undefined): boolean {
 	return match !== null && Number.parseInt(match[1], 10) >= 18;
 }
 
+const CREDENTIALS = {
+	user: "postgres",
+	password: "postgres",
+	database: "postgres",
+};
+
 export const postgresDockerService = defineDockerService<
 	PostgresServiceOptions,
 	PostgresServiceConfig
@@ -45,7 +47,7 @@ export const postgresDockerService = defineDockerService<
 	env: {
 		DATABASE_URL: "url",
 	},
-	credentials: { user: "postgres", password: "postgres", database: "postgres" },
+	credentials: CREDENTIALS,
 	url: ({ host, port, credentials, urlParams }) => {
 		const base = `postgresql://${credentials?.user}:${credentials?.password}@${host}:${port}/${credentials?.database}`;
 		const entries = urlParams ? Object.entries(urlParams) : [];
@@ -59,16 +61,15 @@ export const postgresDockerService = defineDockerService<
 		password: options?.password,
 		urlParams: options?.urlParams,
 	}),
-	build: ({ serviceKey, config, runtime }) => {
-		const user = composeLiteral(config.credentials?.user ?? "postgres");
-		const password = composeLiteral(config.credentials?.password ?? "postgres");
-		const database = composeLiteral(config.credentials?.database ?? "postgres");
-		const defaultHealthcheck: DockerComposeHealthcheckRaw = {
-			test: ["CMD-SHELL", `pg_isready -h 127.0.0.1 -U ${user}`],
-			interval: "250ms",
-			timeout: "5s",
-			retries: 20,
-		};
+	build: ({ serviceKey, config, runtime, ports, healthcheck }) => {
+		// Filled by `resolveConfig`; a hand-resolved service may leave them out.
+		const user = composeLiteral(config.credentials?.user ?? CREDENTIALS.user);
+		const password = composeLiteral(
+			config.credentials?.password ?? CREDENTIALS.password,
+		);
+		const database = composeLiteral(
+			config.credentials?.database ?? CREDENTIALS.database,
+		);
 
 		const overrideImage =
 			config.docker.kind === "preset"
@@ -80,7 +81,7 @@ export const postgresDockerService = defineDockerService<
 		return {
 			service: {
 				image: "pgvector/pgvector:pg16",
-				ports: getDefaultPortBindings(serviceKey, config, "postgres"),
+				ports,
 				volumes: [`${serviceKey}_data:/var/lib/postgresql/data`],
 				environment: {
 					POSTGRES_USER: user,
@@ -95,14 +96,7 @@ export const postgresDockerService = defineDockerService<
 						? { PGDATA: "/var/lib/postgresql/data/pgdata" }
 						: {}),
 				},
-				healthcheck: resolveHealthcheck(
-					config.healthCheck,
-					defaultHealthcheck,
-					{
-						internalPort: 5432,
-						user,
-					},
-				),
+				healthcheck: healthcheck({ user }),
 			},
 			volume: `${serviceKey}_data`,
 		};
