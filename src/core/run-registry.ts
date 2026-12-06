@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { isRecord, typedSwitch } from "hanzio";
-import { canonicalCheckoutPath } from "./canonical-path";
+import { sameCheckoutPath } from "./canonical-path";
 import { buncargoCli } from "./cli-entry";
 import { withFileLock } from "./file-lock";
 import { getWorktreeName } from "./ports";
@@ -12,7 +12,6 @@ import {
 } from "./process-identity";
 import { sharedRead } from "./read-scope";
 import {
-	defineListRegistry,
 	type ListRegistryReadOptions,
 	readJsonDocumentSync,
 	StateFileUnreadableError,
@@ -21,7 +20,6 @@ import {
 import {
 	CHECKOUT_HOLD,
 	getRunsPath,
-	isRunEntry,
 	LIVE,
 	MAX_APP_MILESTONES,
 	REGISTRY_VERSION,
@@ -39,11 +37,10 @@ import {
 	type RunServiceStatus,
 	type RunStackEntry,
 	type RunTaskEntry,
-	readLiveCapturesSync,
 	readLiveRunsSync,
 	runPhase,
+	runsRegistry,
 } from "./run-registry-read";
-import { chownToInvokingUser } from "./state-paths";
 
 export {
 	CHECKOUT_HOLD,
@@ -65,36 +62,14 @@ export {
 	type RunServiceStatus,
 	type RunStackEntry,
 	type RunTaskEntry,
-	readLiveCapturesSync,
 	readLiveRunsSync,
 	runPhase,
 };
 
 /**
- * What is running on this machine right now.
- *
- * Nothing on disk answered that question. There were four partial signals and
- * no join between them: a per-project watchdog heartbeat (a pid, under a
- * hashed name you had to know in advance), the hosts route registry (only
- * projects with named hosts, only HTTP services), the tunnel registry (only
- * exposed targets), and container labels (services but never apps, and a
- * process spawn per read). `buncargo ls` needed Docker just to say a project
- * was up.
- *
- * This file is now the only one of those left for runs: the heartbeat folded
- * into it, so a run's liveness, its containers' idle hold and the backend
- * that started them are one record rather than two that could disagree.
- *
- * So a run publishes itself here: identity, every app and service with its URL
- * and state, and the interpreter that started it. Written on start, patched as
- * apps come up, removed on teardown. Readers (`runs`, `stop`, the menu bar app)
- * need no config, no Docker and no git.
- *
- * The file mirrors the hosts route registry deliberately: same list-registry
- * primitive, same atomic temp-and-rename, same `withFileLock` around every
- * read-modify-write, same "prune anything whose owner pid is gone". Two
- * registries that behave differently under concurrency is a bug waiting for a
- * second terminal.
+ * What is running on this machine (`~/.buncargo/runs.json`): each run's
+ * identity, apps, services, hold and lifecycle, written under `withFileLock`
+ * and read without config, Docker or git (docs/internals/run-registry-and-sweep.md).
  */
 
 /** When a finished run's containers are due to come down: see {@link holdExpiry}. */
@@ -135,13 +110,6 @@ export function holdExpiry(
 	};
 }
 
-const registry = defineListRegistry<RunEntry>({
-	version: REGISTRY_VERSION,
-	key: "runs",
-	isEntry: isRunEntry,
-	afterWrite: chownToInvokingUser,
-});
-
 /**
  * The registry's entries. A file an older buncargo wrote (`runs.json` v1)
  * reads as empty, strict or not: its entries cannot be read, and the next
@@ -151,7 +119,7 @@ export async function loadRuns(
 	options: ListRegistryReadOptions = {},
 ): Promise<RunEntry[]> {
 	try {
-		return await registry.read(getRunsPath(), options);
+		return await runsRegistry.read(getRunsPath(), options);
 	} catch (error) {
 		const older =
 			error instanceof StateFileUnreadableError &&
@@ -163,15 +131,12 @@ export async function loadRuns(
 }
 
 function olderRegistryOnDisk(): boolean {
-	return (
-		readJsonDocumentSync(getRunsPath(), (value) =>
-			isRecord(value) &&
-			typeof value.version === "number" &&
-			value.version < REGISTRY_VERSION
-				? true
-				: undefined,
-		) ?? false
+	const version = readJsonDocumentSync(getRunsPath(), (value) =>
+		isRecord(value) && typeof value.version === "number"
+			? value.version
+			: undefined,
 	);
+	return version !== undefined && version < REGISTRY_VERSION;
 }
 
 /**
@@ -283,7 +248,7 @@ async function livenessBeforeLock(
 	path: string,
 	relevant: (run: RunEntry) => boolean,
 ): Promise<(run: RunEntry) => boolean> {
-	const checked = (await registry.read(path)).filter(relevant);
+	const checked = (await runsRegistry.read(path)).filter(relevant);
 	if (checked.length === 0) return () => true;
 	const alive = await runLivenessAsync(checked);
 	const bySession = new Map(checked.map((run) => [run.sessionId, run]));
@@ -302,7 +267,7 @@ async function updateRuns(
 		runs: RunEntry[],
 	) => RunEntry[] | undefined | Promise<RunEntry[] | undefined>,
 ): Promise<void> {
-	await withFileLock(path, () => registry.update(path, change));
+	await withFileLock(path, () => runsRegistry.update(path, change));
 }
 
 /**
@@ -316,7 +281,7 @@ async function updateRuns(
  *   release cannot reopen it, and it never drops what other writers recorded:
  *   app rows' processes and states, captures, a service's `problem`, the seed.
  */
-export type RunPublishKind = "claim" | "describe";
+type RunPublishKind = "claim" | "describe";
 
 /**
  * The entry a publish leaves, from the one it lands on.
@@ -324,7 +289,7 @@ export type RunPublishKind = "claim" | "describe";
  * Every write of an entry is its owner's, so a publish turns `lost` back to
  * `live`: the owner is demonstrably alive.
  */
-export function mergePublishedRun(
+function mergePublishedRun(
 	existing: RunEntry | undefined,
 	run: RunEntry,
 	kind: RunPublishKind,
@@ -628,7 +593,7 @@ export async function retireRuns(
 }
 
 /** A runtime, and the binary, a teardown took a project's containers down through. */
-export type ContainerRuntimeRef = NonNullable<RunServiceEntry["container"]>;
+type ContainerRuntimeRef = NonNullable<RunServiceEntry["container"]>;
 
 function runtimeKey(ref: Pick<ContainerRuntimeRef, "runtime" | "binary">) {
 	return `${ref.runtime}\0${ref.binary ?? ""}`;
@@ -781,7 +746,7 @@ export async function markOwnersLost(input: {
 	for (const run of input.back) run.lifecycle = LIVE;
 }
 
-export type RunAppUpdate = Partial<RunAppEntry> & { name: string };
+type RunAppUpdate = Partial<RunAppEntry> & { name: string };
 
 export interface RunPatch {
 	/**
@@ -822,10 +787,7 @@ export interface RunPatch {
  * and the run both record an app's end after SIGTERM, and an app that exits
  * non-zero on SIGTERM was still stopped on purpose.
  */
-export function nextAppRow(
-	row: RunAppEntry,
-	update: RunAppUpdate,
-): RunAppEntry {
+function nextAppRow(row: RunAppEntry, update: RunAppUpdate): RunAppEntry {
 	const ended = row.status === "stopped" || row.status === "failed";
 	const newProcess = update.pid !== undefined && update.pid !== row.pid;
 	if (newProcess) {
@@ -1016,18 +978,6 @@ export function groupRunsByProject(runs: RunEntry[]): Map<string, RunEntry[]> {
 	return groups;
 }
 
-function matchesRoot(
-	runRoot: string,
-	root: string,
-	canonical: string,
-): boolean {
-	return (
-		runRoot === root ||
-		runRoot === canonical ||
-		canonicalCheckoutPath(runRoot) === canonical
-	);
-}
-
 /**
  * The liveness a waiting reader last read, by each entry's process and
  * lifecycle: re-read only for an entry it has not seen or after
@@ -1068,9 +1018,8 @@ export async function findRunsByRoot(
 	root: string,
 	memo?: LivenessMemo,
 ): Promise<RunEntry[]> {
-	const canonical = canonicalCheckoutPath(root);
-	const candidates = (await loadRuns({ strict: true })).filter((run) =>
-		matchesRoot(run.root, root, canonical),
+	const candidates = (await readAllRuns()).filter((run) =>
+		sameCheckoutPath(run.root, root),
 	);
 	if (candidates.length === 0) return [];
 	const alive = memo
@@ -1087,8 +1036,7 @@ export async function findRunsByRoot(
 export async function findCheckoutRuns(
 	root: string,
 ): Promise<{ live: RunEntry[]; held: RunEntry[] }> {
-	const canonical = canonicalCheckoutPath(root);
-	return readCheckoutRuns((run) => matchesRoot(run.root, root, canonical));
+	return readCheckoutRuns((run) => sameCheckoutPath(run.root, root));
 }
 
 /**
@@ -1098,12 +1046,19 @@ export async function findCheckoutRuns(
 export async function readCheckoutRuns(
 	select: (run: RunEntry) => boolean,
 ): Promise<{ live: RunEntry[]; held: RunEntry[] }> {
-	const runs = (await loadRuns({ strict: true })).filter(select);
-	const alive = await runLivenessAsync(runs);
+	const { runs, alive } = await readRunsWithLiveness(select);
 	return {
 		live: runs.filter(alive),
 		held: runs.filter((run) => !alive(run) && run.services.length > 0),
 	};
+}
+
+/** The entries `select` keeps, with one liveness read between them. */
+async function readRunsWithLiveness(
+	select: (run: RunEntry) => boolean = () => true,
+): Promise<{ runs: RunEntry[]; alive: (run: RunEntry) => boolean }> {
+	const runs = (await readAllRuns()).filter(select);
+	return { runs, alive: await runLivenessAsync(runs) };
 }
 
 /**
@@ -1115,16 +1070,13 @@ export function readRunsAndLiveness(): Promise<{
 	runs: RunEntry[];
 	alive: (run: RunEntry) => boolean;
 }> {
-	return sharedRead("runs-and-liveness", async () => {
-		const runs = await readAllRuns();
-		return { runs, alive: await runLivenessAsync(runs) };
-	});
+	return sharedRead("runs-and-liveness", () => readRunsWithLiveness());
 }
 
 /** Inspection filters stale owners in memory without mutating persisted state. */
 export async function readLiveRuns(): Promise<RunEntry[]> {
-	const runs = await loadRuns({ strict: true });
-	return runs.filter(await runLivenessAsync(runs));
+	const { runs, alive } = await readRunsWithLiveness();
+	return runs.filter(alive);
 }
 
 /**

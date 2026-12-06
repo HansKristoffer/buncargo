@@ -9,7 +9,7 @@ import {
 	warnSecretsOnce,
 } from "./fetch";
 import {
-	type CollectedScope,
+	collectScopes,
 	type InfisicalScope,
 	resolveScopes,
 	scopeKey,
@@ -44,20 +44,11 @@ export async function loadAppSecrets(
 	});
 	if (appScopes.length === 0) return {};
 
-	const scopeMap = new Map<string, CollectedScope>();
-	for (const [name, resolved] of appScopes) {
-		for (const scope of resolved) {
-			const key = scopeKey(scope);
-			const known = scopeMap.get(key);
-			if (known) {
-				if (!known.usedBy.includes(name)) known.usedBy.push(name);
-			} else {
-				scopeMap.set(key, { scope, usedBy: [name] });
-			}
-		}
-	}
-	const scopes = [...scopeMap.values()];
-	if (scopes.length === 0) return {};
+	const scopes = collectScopes(
+		appScopes.map(([name]) => [name, apps[name]?.secrets] as const),
+		undefined,
+		env,
+	);
 
 	const fetchedByScope = new Map<string, Record<string, string>>();
 	const elapsed = startTimer();

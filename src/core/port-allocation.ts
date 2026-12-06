@@ -1,10 +1,10 @@
 import { mapValues } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime/types";
 import type { ContainerRuntimeName, PortOffsetProvenance } from "../types";
-import { checkoutDeleted } from "./checkout-presence";
 import { simpleHash } from "./hash";
 import {
 	claimOffset,
+	existingCheckoutClaims,
 	heldOffsetClaims,
 	indexOffsetClaims,
 	type OffsetClaim,
@@ -338,16 +338,25 @@ export function chooseBlock(
 	return { blocked };
 }
 
+/** Throw `message(name, port)` for the first port that is not an integer in 1..65535. */
+function assertPortsInRange(
+	ports: Record<string, number>,
+	message: (name: string, port: number) => string,
+): void {
+	for (const [name, port] of Object.entries(ports)) {
+		if (!Number.isInteger(port) || port < 1 || port > 65535)
+			throw new Error(message(name, port));
+	}
+}
+
 /** An environment's ports at any offset, and the blocks it searches. */
 function portLayout(input: PortPlanInput) {
 	const basePorts = buildPortMap(input.services, input.apps);
-	for (const [name, port] of Object.entries(basePorts)) {
-		if (!Number.isInteger(port) || port < 1 || port > 65535) {
-			throw new Error(
-				`Invalid base port for ${name}: ${port}. Expected an integer in 1..65535.`,
-			);
-		}
-	}
+	assertPortsInRange(
+		basePorts,
+		(name, port) =>
+			`Invalid base port for ${name}: ${port}. Expected an integer in 1..65535.`,
+	);
 
 	const withExtras = (ports: Record<string, number>) => ({
 		...ports,
@@ -397,14 +406,11 @@ type PortLayout = ReturnType<typeof portLayout>;
 /** `BUNCARGO_PORT_OFFSET`'s block, which nothing probes or claims. */
 function overridePlan(layout: PortLayout, offset: number): PortPlan {
 	const ports = layout.at(offset);
-	for (const [name, port] of Object.entries(layout.withExtras(ports))) {
-		if (!Number.isInteger(port) || port < 1 || port > 65535) {
-			throw new Error(
-				`Effective port for ${name} is ${port}; BUNCARGO_PORT_OFFSET must keep every port in 1..65535.`,
-			);
-		}
-	}
-
+	assertPortsInRange(
+		layout.withExtras(ports),
+		(name, port) =>
+			`Effective port for ${name} is ${port}; BUNCARGO_PORT_OFFSET must keep every port in 1..65535.`,
+	);
 	return { offset, ports, provenance: "env" };
 }
 
@@ -521,11 +527,7 @@ function allocateBlock(
 	const allClaims = claim
 		? readAllOffsetClaims({ strict: true })
 		: readAllOffsetClaims();
-	const existingClaims = Object.fromEntries(
-		Object.entries(allClaims).filter(
-			([key, entry]) => !checkoutDeleted(entry.root ?? key),
-		),
-	);
+	const existingClaims = existingCheckoutClaims(allClaims);
 	if (claim && (input.worktreeIsolation ?? true)) {
 		const refused = sharedProjectNameRefusal(existingClaims, {
 			root,
@@ -708,31 +710,17 @@ export type PinResult =
  * are read again under the lock before the claim is written,
  * so a checkout that claimed the block in the meantime keeps it.
  */
-export function pinOffset(input: {
-	root: string;
-	projectName: string;
-	services: Readonly<Record<string, PortedService>>;
-	apps?: Readonly<Record<string, PortedApp>>;
-	offset: number;
-	/** `options.worktreeIsolation`: without it, sharing the name is asked for. */
-	worktreeIsolation?: boolean;
-	runtime?: ContainerRuntimeName;
-	getOwner: (port: number) => PortOwner | null;
-	/** As in {@link PortPlanInput.companionPorts}: claimed, never probed. */
-	companionPorts?: (ports: Record<string, number>) => number[];
-}): PinResult {
+export function pinOffset(
+	input: PortPlanInput & {
+		offset: number;
+		runtime?: ContainerRuntimeName;
+		getOwner: (port: number) => PortOwner | null;
+	},
+): PinResult {
 	const { root, projectName, offset, runtime } = input;
-	const ports = buildPortMap(input.services, input.apps, offset);
-	const extras = extraPortMap(
-		input.apps,
-		ports,
-		buildPortMap(input.services, input.apps),
-	);
-	const companions = input.companionPorts?.(ports) ?? [];
-	const block = {
-		offset,
-		ports: [...Object.values(ports), ...Object.values(extras), ...companions],
-	};
+	const layout = portLayout(input);
+	const ports = layout.at(offset);
+	const block = layout.candidate(offset);
 	// A claim under a name another checkout holds would only make the next
 	// run refuse.
 	const claimedBy = (): PinResult | undefined => {
@@ -750,21 +738,25 @@ export function pinOffset(input: {
 
 	const claimed = claimedBy();
 	if (claimed) return claimed;
-	for (const port of [...Object.values(ports), ...Object.values(extras)]) {
-		if (port > 65535)
-			return {
-				refused: `Offset ${offset} puts port ${port} above 65535.`,
-				claimed: false,
-			};
-		const owner = input.getOwner(port);
-		if (
-			owner &&
-			classifyPortOccupant(owner, { root, projectName, runtime }) === "fail"
-		)
-			return {
-				refused: `Offset ${offset} is not free: ${describePortConflict(port, owner, runtime)}.`,
-				claimed: false,
-			};
+	const probed = layout.withExtras(ports);
+	const overflow = Object.values(probed).find((port) => port > 65535);
+	if (overflow !== undefined)
+		return {
+			refused: `Offset ${offset} puts port ${overflow} above 65535.`,
+			claimed: false,
+		};
+	const conflict = findForeignConflict(probed, {
+		root,
+		projectName,
+		runtime,
+		getOwner: input.getOwner,
+	});
+	if (conflict) {
+		const holder = describePortConflict(conflict.port, conflict.owner, runtime);
+		return {
+			refused: `Offset ${offset} is not free: ${holder}.`,
+			claimed: false,
+		};
 	}
 
 	return withOffsetClaimsLock((): PinResult => {

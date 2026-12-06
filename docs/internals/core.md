@@ -47,12 +47,13 @@ Cross-cutting utilities in `src/core/` that most features touch.
   (`appsToRestartForLinks`), non-secret `exportEnv` allow-list filtering (never persisting
   Infisical secrets or `.env` files), and linked-port collection so `strayLoopbackUrls` and
   `buildEnvFingerprint` recognize linked repos' ports.
-- `link-watch.ts` watches `~/.buncargo` (for atomic `runs.json` renames) and `<root>/.buncargo`
+- `link-watch.ts` watches `~/.buncargo` (for atomic `runs.json` renames, `RUNS_FILENAME`) and `<root>/.buncargo`
   (for `links.json` pin changes) once startup waves settle, debouncing rapid writes and firing
   only when a link's `linkReadyFingerprint` transitions.
 - `package-manager.ts` is the single owner for detecting a checkout's package manager (`bun`,
   `pnpm`, `yarn`, `npm`) from lockfiles (`bun.lock`, `bun.lockb`, `pnpm-lock.yaml`, `yarn.lock`,
-  `package-lock.json`), `pnpm-workspace.yaml`, or `package.json#packageManager`, returning
+  `package-lock.json`), `pnpm-workspace.yaml` (read with `Bun.YAML`), or
+  `package.json#packageManager` (through `readPackageJson`, the one `package.json` reader), returning
   frozen-install, dev-add, script-run and binary-exec (`execArgs`, never downloading) commands so
   non-Bun and rootless repos work across
   `version-guard`, `checkout-install`, `core-checks`, `typecheck` and integration setup checks.
@@ -96,13 +97,16 @@ Cross-cutting utilities in `src/core/` that most features touch.
 
 - `registry-file.ts` reads and writes the persisted state files (`routes.json`,
   `hosts-service.json`, `offsets.json`, and the owner marker `checkout-temp-dirs.ts` writes into a
-  checkout's temp folder) through
-  typed validators. Writes go via temp file + rename: the hosts daemon re-reads `routes.json` every
-  second, and a truncating write would let it read the file empty and conclude there is no state.
-  A read is lenient by default and `strict` for a consumer that only reads: a missing file is "no
-  state yet", but an unreadable one is state we cannot see, and the daemon must fail rather than
-  serve an empty world. Writers stay lenient: they can repair the file, while throwing would strand
-  them behind one only a human could delete.
+  checkout's temp folder) through typed validators, and owns the one atomic writer
+  (`writeFileAtomicSync` / `writeFileAtomic`: a unique temp file, then a rename, with an exact
+  mode) that every other replaced-in-place file uses, the checkout-files store included. Writes go
+  via temp file + rename: the hosts daemon re-reads `routes.json` every second, and a truncating
+  write would let it read the file empty and conclude there is no state.
+  A read is lenient by default. A strict read (a list registry's `strict`,
+  `readJsonDocumentStrictSync`) treats only a missing file as "no state yet": an unreadable one is
+  state we cannot see, so the daemon fails rather than serve an empty world, and a read-modify-write
+  of `offsets.json` refuses rather than replace other checkouts' claims. A newer version always
+  throws. `isMissingFile` is the one `ENOENT` check.
 - `file-lock.ts` guards every shared read-modify-write using kernel flock on a persistent
   `.lock.v2` inode. Never unlink that inode or steal a live holder. Death releases the kernel lock;
   acquisition times out with an error and never executes unlocked. Bun FFI loads lazily on

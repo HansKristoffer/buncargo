@@ -18,7 +18,7 @@ import {
 	resolve,
 	sep,
 } from "node:path";
-import { isRecord, isString, safeJsonParse } from "hanzio";
+import { getErrorMessage, isRecord, isString, safeJsonParse } from "hanzio";
 import type { CheckoutPresence } from "./checkout-presence";
 import { arrayOf, type Guarded, object, optional } from "./json-shape";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
@@ -71,9 +71,7 @@ function readMarker(dir: string): OwnerMarker | undefined {
 	const isMarkerFile = (stats: Stats) =>
 		stats.isFile() && stats.size <= MAX_MARKER_BYTES;
 	if (!isOwnedBy(path, isMarkerFile)) return undefined;
-	return readJsonDocumentSync(path, (value) =>
-		isOwnerMarker(value) ? value : undefined,
-	);
+	return readJsonDocumentSync(path, isOwnerMarker);
 }
 
 /** Whether `path` itself (not what a link names) passes `kind` and is this user's. */
@@ -399,7 +397,7 @@ export async function cleanCheckoutTempDirs(input: {
 			removeCheckoutTempDir(dir.path, dir.roots, input.tempParents);
 			item.removed = true;
 		} catch (error) {
-			item.error = error instanceof Error ? error.message : String(error);
+			item.error = getErrorMessage(error);
 		}
 	}
 	return items;

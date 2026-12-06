@@ -499,7 +499,7 @@ function diff(
 			continue;
 		}
 
-		if (view.localHash === view.store?.hash) {
+		if (view.local.hash === view.store?.hash) {
 			log.line(`${path}: same`);
 			continue;
 		}

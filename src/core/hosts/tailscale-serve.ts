@@ -15,8 +15,7 @@ import { connect } from "node:tls";
 import { getErrorMessage, isNumber, isString, promiseTimeout } from "hanzio";
 import { withFileLock } from "../file-lock";
 import { type Guard, object, optional } from "../json-shape";
-import { isProcessAlive } from "../process/lifecycle";
-import { readProcessIdentitiesCached } from "../process-identity";
+import { ownersAliveSync } from "../process-identity-sync";
 import { defineListRegistry } from "../registry-file";
 import type { HostsMode } from "../runtime-flags";
 import { chownToInvokingUser } from "../state-paths";
@@ -114,32 +113,6 @@ const isServeEntry: Guard<TailscaleServeEntry> = object({
 
 /** The run an entry belongs to, as liveness judges it. */
 export type ServeOwner = Pick<TailscaleServeEntry, "pid" | "processIdentity">;
-
-/**
- * Whether the run that added each entry is still running: its pid is alive
- * and is still the process it recorded. Identity that cannot be read keeps
- * the entry, as liveness does everywhere: only a mismatch ends it.
- *
- * For the owners it is built from, with one identity read between them, and
- * none for a pid this process has read before: `getEnvVar` asks this inside
- * users' configs on every load and reload, the watchdog on every pass.
- */
-export function serveOwnersAlive(
-	owners: readonly ServeOwner[],
-): (owner: ServeOwner) => boolean {
-	const recorded = owners.flatMap((owner) =>
-		owner.processIdentity === undefined ? [] : [owner.pid],
-	);
-	const identities = readProcessIdentitiesCached(recorded);
-
-	return (owner) => {
-		if (!isProcessAlive(owner.pid)) return false;
-		if (owner.processIdentity === undefined) return true;
-
-		const actual = identities.get(owner.pid);
-		return actual === undefined || actual === owner.processIdentity;
-	};
-}
 
 const registry = defineListRegistry<TailscaleServeEntry>({
 	version: 1,
@@ -241,7 +214,7 @@ export function readServedTailscaleUrlsSync(
 	return servedTailscaleUrls(entries, {
 		root,
 		ports,
-		isAlive: serveOwnersAlive(entries),
+		isAlive: ownersAliveSync(entries),
 	});
 }
 
@@ -431,7 +404,7 @@ export interface TailscaleServeDeps {
 	 * certificate, so the handshake proves Tailscale is listening there.
 	 */
 	probe: (target: ServeProbeTarget) => Promise<string | undefined>;
-	/** Liveness of the owners it is given ({@link serveOwnersAlive}). */
+	/** Liveness of the owners it is given ({@link ownersAliveSync}). */
 	ownersAlive: (
 		owners: readonly ServeOwner[],
 	) => (owner: ServeOwner) => boolean;
@@ -492,7 +465,7 @@ export function tailscaleServeDeps(): TailscaleServeDeps {
 	return {
 		cli: tailscaleCli,
 		probe: probeTls,
-		ownersAlive: serveOwnersAlive,
+		ownersAlive: ownersAliveSync,
 	};
 }
 

@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { must } from "hanzio";
 import { pollUntil } from "../core/deadline";
-import { isTcpPortOpen } from "../core/network";
 import { runSync } from "../core/process/exec";
+import { isTcpPortOpen } from "../core/tcp-probe";
 
 /**
  * Expo apps, and the iOS simulator that shows one per checkout.

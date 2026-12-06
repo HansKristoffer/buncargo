@@ -17,6 +17,7 @@ import {
 } from "node:fs/promises";
 import { dirname } from "node:path";
 import { getErrorMessage, isRecord, safeJsonParse } from "hanzio";
+import type { Guard } from "./json-shape";
 
 /**
  * Reading and writing buncargo's persisted state files (`routes.json`,
@@ -46,31 +47,55 @@ function serialize(document: unknown): string {
 /** Narrow parsed JSON to `T`, or return `undefined` to treat the file as absent. */
 export type JsonValidator<T> = (value: unknown) => T | undefined;
 
-function parse<T>(raw: string, validate: JsonValidator<T>): T | undefined {
+/** A {@link JsonValidator}, or a guard whose value is the document as it is. */
+type JsonCheck<T> = Guard<T> | JsonValidator<T>;
+
+function parse<T>(raw: string, check: JsonCheck<T>): T | undefined {
 	try {
-		return validate(JSON.parse(raw));
+		const value: unknown = JSON.parse(raw);
+		const result = check(value);
+		if (typeof result !== "boolean") return result;
+		return result ? (value as T) : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
+/** The file through `check`, or undefined when it is missing or does not pass. */
 export function readJsonDocumentSync<T>(
 	path: string,
-	validate: JsonValidator<T>,
+	check: Guard<T>,
+): T | undefined;
+export function readJsonDocumentSync<T>(
+	path: string,
+	check: JsonValidator<T>,
+): T | undefined;
+export function readJsonDocumentSync<T>(
+	path: string,
+	check: JsonCheck<T>,
 ): T | undefined {
 	try {
-		return parse(readFileSync(path, "utf-8"), validate);
+		return parse(readFileSync(path, "utf-8"), check);
 	} catch {
 		return undefined;
 	}
 }
 
+/** {@link readJsonDocumentSync}, reading asynchronously. */
 export async function readJsonDocument<T>(
 	path: string,
-	validate: JsonValidator<T>,
+	check: Guard<T>,
+): Promise<T | undefined>;
+export async function readJsonDocument<T>(
+	path: string,
+	check: JsonValidator<T>,
+): Promise<T | undefined>;
+export async function readJsonDocument<T>(
+	path: string,
+	check: JsonCheck<T>,
 ): Promise<T | undefined> {
 	try {
-		return parse(await readFile(path, "utf-8"), validate);
+		return parse(await readFile(path, "utf-8"), check);
 	} catch {
 		return undefined;
 	}
@@ -137,7 +162,8 @@ export async function writeJsonDocument(
 	});
 }
 
-function isMissingFile(error: unknown): boolean {
+/** Whether a filesystem call failed because the file does not exist. */
+export function isMissingFile(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
@@ -173,6 +199,48 @@ export async function writeFileAtomic(
 		throw error;
 	}
 	options.afterWrite?.(path);
+}
+
+/**
+ * Parsed JSON, refusing a newer version of a `{ version }` document: an older
+ * buncargo must not overwrite state it cannot read. Undefined when it does not
+ * parse.
+ */
+function parseVersioned(path: string, raw: string, version: number): unknown {
+	const parsed = safeJsonParse(raw);
+	if (!parsed.ok) return undefined;
+	const value = parsed.data;
+	if (
+		isRecord(value) &&
+		typeof value.version === "number" &&
+		value.version > version
+	) {
+		throw new StateFileVersionError(path, value.version, version);
+	}
+	return value;
+}
+
+/**
+ * A `{ version }` state file read strictly, for a read-modify-write: only a
+ * missing file is undefined. A newer version throws
+ * {@link StateFileVersionError}; an unreadable file, or one `validate`
+ * rejects, throws {@link StateFileUnreadableError} (with `invalid` as the
+ * reason for the latter), so the write never replaces state it could not read.
+ */
+export function readJsonDocumentStrictSync<T>(
+	path: string,
+	options: { version: number; validate: JsonValidator<T>; invalid: string },
+): T | undefined {
+	let raw: string;
+	try {
+		raw = readFileSync(path, "utf-8");
+	} catch (error) {
+		if (isMissingFile(error)) return undefined;
+		throw new StateFileUnreadableError(path, getErrorMessage(error));
+	}
+	const document = options.validate(parseVersioned(path, raw, options.version));
+	if (document !== undefined) return document;
+	throw new StateFileUnreadableError(path, options.invalid);
 }
 
 /**
@@ -261,19 +329,8 @@ export function defineListRegistry<T>(options: {
 		return entries.filter(isEntry);
 	};
 
-	function parseChecked(path: string, raw: string): unknown {
-		const parsed = safeJsonParse(raw);
-		if (!parsed.ok) return undefined;
-		const value = parsed.data;
-		if (
-			isRecord(value) &&
-			typeof value.version === "number" &&
-			value.version > version
-		) {
-			throw new StateFileVersionError(path, value.version, version);
-		}
-		return value;
-	}
+	const parseChecked = (path: string, raw: string) =>
+		parseVersioned(path, raw, version);
 
 	/** The file's text, or `undefined` when it does not exist. */
 	async function readRaw(path: string): Promise<string | undefined> {

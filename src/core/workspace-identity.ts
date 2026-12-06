@@ -1,15 +1,13 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { canonicalCheckoutPath } from "./canonical-path";
 
-/** Stable checkout identity for cookie isolation and environment metadata. */
+/**
+ * Stable checkout identity for cookie isolation and environment metadata. A
+ * deleted checkout keeps the identity its path gives it.
+ */
 export function workspaceId(root: string): string {
-	let canonical = root;
-
-	try {
-		canonical = realpathSync(root);
-	} catch {
-		// A deleted checkout keeps the identity its path gives it.
-	}
-
-	return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
+	return createHash("sha256")
+		.update(canonicalCheckoutPath(root))
+		.digest("hex")
+		.slice(0, 16);
 }

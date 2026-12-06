@@ -5,6 +5,7 @@ import {
 	newLivenessMemo,
 	type RunEntry,
 } from "./run-registry";
+import { RUNS_FILENAME } from "./run-registry-read";
 import { getStateDir } from "./state-paths";
 
 /**
@@ -77,7 +78,7 @@ const SYSTEM_REGISTRY_WATCH_DEPS: RegistryWatchDeps = {
 
 /** `runs.json` in the state directory. */
 export function runsFile(): WatchedFile {
-	return { dir: getStateDir(), name: "runs.json" };
+	return { dir: getStateDir(), name: RUNS_FILENAME };
 }
 
 /** Wake on changes to `files` (one watcher per directory), or the fallback. */

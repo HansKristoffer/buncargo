@@ -5,7 +5,9 @@ does, with the same defaults (EU `siteUrl`). Hanzio's public loader only returns
 is ported here rather than depended on; sharing code needs hanzio to export an all-keys fetch and
 take buncargo's machine-wide CLI lock. `scope.ts` is pure (single and layered `SecretsScopeInput`
 resolution via `resolveScopes`, `mergeSecretsConfig`, `requiredSecretKeys`, `collectScopes`, and the
-wildcard-capable `only`/`exclude` filter supporting `*` and `?` globs). `project-config.ts` holds
+wildcard-capable `only`/`exclude` filter supporting `*` and `?` globs). One walk, `resolveLayers`,
+decides which layers a scope input reads; `resolveScopes` keeps the resolved ones and
+`applySecretDefaults` bakes them into each app with every layer's own `required` keys. `project-config.ts` holds
 the filesystem I/O for `<root>/.infisical.json` (`readInfisicalProjectId` /
 `applyInfisicalProjectConfig`) so `scope.ts` stays pure for config helpers. When a
 profile supplies an array of layered `secrets` scopes, apps declaring their own `path` keep the

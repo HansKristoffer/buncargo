@@ -105,11 +105,7 @@ async function listSecrets(
 /** The scope's secrets, through its `only` and `exclude`. Throws when the fetch fails. */
 export async function fetchScopeSecrets(
 	scope: InfisicalScope,
-	options: {
-		signal?: AbortSignal;
-		timeoutMs?: number;
-		env?: NodeJS.ProcessEnv;
-	} = {},
+	options: { signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {},
 ): Promise<Record<string, string>> {
 	options.signal?.throwIfAborted();
 	const env = options.env ?? process.env;
@@ -119,14 +115,13 @@ export async function fetchScopeSecrets(
 	if (cached !== undefined) {
 		return filterScopeKeys(scope, cached);
 	}
-	const timeoutMs = options.timeoutMs ?? LOAD_TIMEOUT_MS;
-	const timeout = AbortSignal.timeout(timeoutMs);
+	const timeout = AbortSignal.timeout(LOAD_TIMEOUT_MS);
 	const waitSignal = anySignal(options.signal, timeout);
 	const pending = cache.get(
 		key,
 		async (sharedSignal) => {
-			// Transport has its own ceiling. A caller's shorter wait never
-			// changes the request or authentication lifetime of another caller.
+			// Transport has its own ceiling: a caller that stops waiting never
+			// ends the request or authentication another caller waits on.
 			const signal = timeoutSignal(LOAD_TIMEOUT_MS, sharedSignal);
 			signal.throwIfAborted();
 			return await withScopeToken(scope, credentials, signal, (token) =>
@@ -140,7 +135,9 @@ export async function fetchScopeSecrets(
 		return filterScopeKeys(scope, await pending);
 	} catch (error) {
 		if (timeout.aborted && !options.signal?.aborted)
-			throw new SecretsError(`Infisical did not answer within ${timeoutMs}ms.`);
+			throw new SecretsError(
+				`Infisical did not answer within ${LOAD_TIMEOUT_MS}ms.`,
+			);
 		throw error;
 	}
 }

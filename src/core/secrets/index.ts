@@ -22,6 +22,5 @@ export {
 	missingKeys,
 	missingRequiredSecrets,
 	requiredSecretKeys,
-	resolveScope,
 	resolveScopes,
 } from "./scope";

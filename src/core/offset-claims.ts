@@ -1,12 +1,13 @@
-import { readFileSync, realpathSync } from "node:fs";
-import { getErrorMessage, isRecord, isString, safeJsonParse } from "hanzio";
+import { isRecord, isString } from "hanzio";
+import { sameCheckoutPath } from "./canonical-path";
 import { checkoutDeleted } from "./checkout-presence";
 import { withFileLock, withFileLockSync } from "./file-lock";
 import { arrayOf, type Guard, object } from "./json-shape";
 import {
+	readJsonDocumentStrictSync,
 	readJsonDocumentSync,
-	StateFileUnreadableError,
-	StateFileVersionError,
+	type StateFileUnreadableError,
+	type StateFileVersionError,
 	writeJsonDocumentSync,
 } from "./registry-file";
 import { stateFilePath } from "./state-paths";
@@ -121,25 +122,23 @@ export function offsetClaimHolder(key: string, claim: OffsetClaim): string {
 	return claim.suffix ? `${root} (${claim.suffix})` : root;
 }
 
-interface OffsetClaimsDocument {
-	version: number;
-	claims: Record<string, OffsetClaim>;
-}
-
 export function getOffsetClaimsPath(): string {
 	return stateFilePath("offsets.json");
 }
 
-function validate(value: unknown): OffsetClaimsDocument | undefined {
+function validate(value: unknown): Record<string, OffsetClaim> | undefined {
 	if (!isRecord(value) || value.version !== VERSION || !isRecord(value.claims))
 		return undefined;
-	const claims = Object.fromEntries(
+	return Object.fromEntries(
 		Object.entries(value.claims).flatMap(([key, claim]) => {
 			const valid = validateClaim(claim);
 			return valid ? [[key, valid]] : [];
 		}),
 	);
-	return { version: VERSION, claims };
+}
+
+function writeOffsetClaims(claims: Record<string, OffsetClaim>): void {
+	writeJsonDocumentSync(getOffsetClaimsPath(), { version: VERSION, claims });
 }
 
 const isInteger: Guard<number> = (value): value is number =>
@@ -191,28 +190,39 @@ export function readAllOffsetClaims(
 	options: { strict?: boolean } = {},
 ): Record<string, OffsetClaim> {
 	const path = getOffsetClaimsPath();
-	if (!options.strict)
-		return readJsonDocumentSync(path, validate)?.claims ?? {};
-	let raw: string;
-	try {
-		raw = readFileSync(path, "utf-8");
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-		throw new StateFileUnreadableError(path, getErrorMessage(error));
-	}
-	const parsed = safeJsonParse(raw);
-	const value = parsed.ok ? parsed.data : undefined;
-	if (
-		isRecord(value) &&
-		typeof value.version === "number" &&
-		value.version > VERSION
-	)
-		throw new StateFileVersionError(path, value.version, VERSION);
-	const document = validate(value);
-	if (document) return document.claims;
-	throw new StateFileUnreadableError(
-		path,
-		`not a valid version ${VERSION} offsets document; move it aside to let buncargo assign every checkout's ports again`,
+	if (!options.strict) return readJsonDocumentSync(path, validate) ?? {};
+	return (
+		readJsonDocumentStrictSync(path, {
+			version: VERSION,
+			validate,
+			invalid: `not a valid version ${VERSION} offsets document; move it aside to let buncargo assign every checkout's ports again`,
+		}) ?? {}
+	);
+}
+
+/**
+ * Change the claims under the claims lock, read strictly, and write them back
+ * when `change` returns the keys it changed.
+ */
+async function updateOffsetClaims(
+	change: (claims: Record<string, OffsetClaim>) => string[],
+): Promise<string[]> {
+	return withFileLock(getOffsetClaimsPath(), async () => {
+		const claims = readAllOffsetClaims({ strict: true });
+		const changed = change(claims);
+		if (changed.length > 0) writeOffsetClaims(claims);
+		return changed;
+	});
+}
+
+/** The claims of `claims` whose checkouts still exist. */
+export function existingCheckoutClaims(
+	claims: Record<string, OffsetClaim>,
+): Record<string, OffsetClaim> {
+	return Object.fromEntries(
+		Object.entries(claims).filter(
+			([key, claim]) => !checkoutDeleted(offsetClaimRoot(key, claim)),
+		),
 	);
 }
 
@@ -221,11 +231,7 @@ export function readAllOffsetClaims(
  * user cannot read counts as existing.
  */
 export function readOffsetClaims(): Record<string, OffsetClaim> {
-	return Object.fromEntries(
-		Object.entries(readAllOffsetClaims()).filter(
-			([key, claim]) => !checkoutDeleted(offsetClaimRoot(key, claim)),
-		),
-	);
+	return existingCheckoutClaims(readAllOffsetClaims());
 }
 
 /**
@@ -239,23 +245,26 @@ export async function markDeletedOffsetClaims(input: {
 	at: string;
 }): Promise<void> {
 	if (input.seen.length === 0 && input.back.length === 0) return;
-	await withFileLock(getOffsetClaimsPath(), async () => {
-		const claims = readAllOffsetClaims({ strict: true });
-		for (const key of input.seen) {
+	await updateOffsetClaims((claims) => {
+		const stamped = input.seen.filter((key) => {
 			const claim = claims[key];
-			if (
-				claim &&
+			return (
+				claim !== undefined &&
 				claim.deletedSeenAt === undefined &&
 				checkoutDeleted(offsetClaimRoot(key, claim))
-			)
-				claim.deletedSeenAt = input.at;
-		}
-		for (const key of input.back) {
+			);
+		});
+		for (const key of stamped) claims[key].deletedSeenAt = input.at;
+
+		const cleared = input.back.filter((key) => {
 			const claim = claims[key];
-			if (claim && !checkoutDeleted(offsetClaimRoot(key, claim)))
-				delete claim.deletedSeenAt;
-		}
-		writeJsonDocumentSync(getOffsetClaimsPath(), { version: VERSION, claims });
+			return (
+				claim?.deletedSeenAt !== undefined &&
+				!checkoutDeleted(offsetClaimRoot(key, claim))
+			);
+		});
+		for (const key of cleared) delete claims[key].deletedSeenAt;
+		return [...stamped, ...cleared];
 	});
 }
 
@@ -264,14 +273,15 @@ export async function dropDeletedOffsetClaims(
 	keys: readonly string[],
 ): Promise<void> {
 	if (keys.length === 0) return;
-	await withFileLock(getOffsetClaimsPath(), async () => {
-		const claims = readAllOffsetClaims({ strict: true });
-		for (const key of keys) {
+	await updateOffsetClaims((claims) => {
+		const dropped = keys.filter((key) => {
 			const claim = claims[key];
-			if (claim && checkoutDeleted(offsetClaimRoot(key, claim)))
-				delete claims[key];
-		}
-		writeJsonDocumentSync(getOffsetClaimsPath(), { version: VERSION, claims });
+			return (
+				claim !== undefined && checkoutDeleted(offsetClaimRoot(key, claim))
+			);
+		});
+		for (const key of dropped) delete claims[key];
+		return dropped;
 	});
 }
 
@@ -279,7 +289,7 @@ export async function dropDeletedOffsetClaims(
 export function offsetClaimsOf(root: string): Record<string, OffsetClaim> {
 	return Object.fromEntries(
 		Object.entries(readAllOffsetClaims()).filter(([key, claim]) =>
-			sameCheckout(offsetClaimRoot(key, claim), root),
+			sameCheckoutPath(offsetClaimRoot(key, claim), root),
 		),
 	);
 }
@@ -314,17 +324,11 @@ export async function retireOffsetClaimsIfUnchanged(
 ): Promise<string[]> {
 	const keys = Object.keys(expected);
 	if (keys.length === 0) return [];
-	return withFileLock(getOffsetClaimsPath(), async () => {
-		const claims = readAllOffsetClaims({ strict: true });
+	return updateOffsetClaims((claims) => {
 		const released = keys.filter((key) =>
 			unchangedSince(claims[key], expected[key]),
 		);
 		for (const key of released) delete claims[key];
-		if (released.length > 0)
-			writeJsonDocumentSync(getOffsetClaimsPath(), {
-				version: VERSION,
-				claims,
-			});
 		return released;
 	});
 }
@@ -393,7 +397,7 @@ export function offsetClaimConflict(
 	block: { offset: number; ports: readonly number[] },
 	key?: string,
 ): string | undefined {
-	return offsetClaimConflicts(claims, block, key)[0]?.reason;
+	return indexOffsetClaims(claims).conflicts(block, key)[0]?.reason;
 }
 
 export interface OffsetClaimIndex {
@@ -455,36 +459,6 @@ export function indexOffsetClaims(
 		},
 	};
 }
-/**
- * Every other claim that shares the candidate block's offset or any of its
- * ports, with the reason it conflicts.
- */
-function offsetClaimConflicts(
-	claims: Record<string, OffsetClaim>,
-	block: { offset: number; ports: readonly number[] },
-	key?: string,
-): { key: string; reason: string }[] {
-	return Object.entries(claims).flatMap(([other, claim]) => {
-		if (other === key) return [];
-		const holder = offsetClaimHolder(other, claim);
-		if (claim.offset === block.offset)
-			return [
-				{
-					key: other,
-					reason: `offset ${block.offset} is claimed by ${holder}`,
-				},
-			];
-		const [shared] = sharedPorts(block, claim);
-		return shared === undefined
-			? []
-			: [
-					{
-						key: other,
-						reason: `port ${shared} is in the block ${holder} claims (offset ${claim.offset})`,
-					},
-				];
-	});
-}
 
 /**
  * Another existing checkout's claim on `projectName` (who holds it, and its
@@ -502,19 +476,10 @@ export function projectNameClaimant(
 	for (const [key, claim] of Object.entries(claims)) {
 		if (claim.projectName !== input.projectName) continue;
 		const root = offsetClaimRoot(key, claim);
-		if (!sameCheckout(root, input.root))
+		if (!sameCheckoutPath(root, input.root))
 			return { holder: offsetClaimHolder(key, claim), root };
 	}
 	return undefined;
-}
-
-function sameCheckout(a: string, b: string): boolean {
-	if (a === b) return true;
-	try {
-		return realpathSync(a) === realpathSync(b);
-	} catch {
-		return false;
-	}
 }
 
 /**
@@ -563,7 +528,7 @@ export function claimOffset(input: {
 				...(suffix ? { root, suffix } : {}),
 				...(throwaway ? { throwaway: true } : {}),
 			};
-	writeJsonDocumentSync(getOffsetClaimsPath(), { version: VERSION, claims });
+	writeOffsetClaims(claims);
 }
 
 /** Whether a claim holds its block: every claim does until it gives it up. */
@@ -602,8 +567,7 @@ export async function markOffsetClaimsReclaimed(
 ): Promise<string[]> {
 	const keys = Object.keys(expected);
 	if (keys.length === 0) return [];
-	return withFileLock(getOffsetClaimsPath(), async () => {
-		const claims = readAllOffsetClaims({ strict: true });
+	return updateOffsetClaims((claims) => {
 		const marked = keys.filter((key) => {
 			const current = claims[key];
 			return (
@@ -613,11 +577,6 @@ export async function markOffsetClaimsReclaimed(
 			);
 		});
 		for (const key of marked) claims[key].reclaimedAt = at;
-		if (marked.length > 0)
-			writeJsonDocumentSync(getOffsetClaimsPath(), {
-				version: VERSION,
-				claims,
-			});
 		return marked;
 	});
 }
@@ -691,7 +650,7 @@ export function sharedProjectNameClaims(
 	for (const [key, claim] of Object.entries(claims)) {
 		const entry = byName.get(claim.projectName) ?? { roots: [], holders: [] };
 		const root = offsetClaimRoot(key, claim);
-		if (entry.roots.some((other) => sameCheckout(other, root))) continue;
+		if (entry.roots.some((other) => sameCheckoutPath(other, root))) continue;
 		entry.roots.push(root);
 		entry.holders.push(offsetClaimHolder(key, claim));
 		byName.set(claim.projectName, entry);

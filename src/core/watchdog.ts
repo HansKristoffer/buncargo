@@ -10,16 +10,18 @@
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promiseTimeout } from "hanzio";
+import { isNumber, isString } from "hanzio";
+import { pollUntil } from "./deadline";
 import { FileLockTimeoutError, withFileLock } from "./file-lock";
+import { object, optional } from "./json-shape";
 import { inOwnUserScope } from "./process/user-scope";
 import {
 	checkProcessIdentityAsync,
 	matchesProcessIdentityAsync,
 } from "./process-identity";
+import { readJsonDocument } from "./registry-file";
 import { getStateDir } from "./state-paths";
 import { formatWarn } from "./style";
 import { buncargoVersion, compareVersions } from "./version";
@@ -60,33 +62,19 @@ export interface WatchdogOwner {
 	version?: string;
 }
 
+const isWatchdogOwner = object({
+	pid: isNumber,
+	processIdentity: optional(isString),
+	version: optional(isString),
+});
+
 /** The watchdog the pid file names, when that process is still the one recorded. */
 export async function readWatchdogOwnerAsync(): Promise<WatchdogOwner | null> {
-	try {
-		const raw = JSON.parse(await readFile(getWatchdogPidFile(), "utf8")) as {
-			pid?: unknown;
-			processIdentity?: unknown;
-			version?: unknown;
-		};
-		if (typeof raw.pid !== "number") return null;
-		const owner: WatchdogOwner = {
-			pid: raw.pid,
-			processIdentity:
-				typeof raw.processIdentity === "string"
-					? raw.processIdentity
-					: undefined,
-			version: typeof raw.version === "string" ? raw.version : undefined,
-		};
-		return (await matchesProcessIdentityAsync(owner.pid, owner.processIdentity))
-			? owner
-			: null;
-	} catch {
-		return null;
-	}
-}
-
-export async function getWatchdogPidAsync(): Promise<number | null> {
-	return (await readWatchdogOwnerAsync())?.pid ?? null;
+	const owner = await readJsonDocument(getWatchdogPidFile(), isWatchdogOwner);
+	if (!owner) return null;
+	return (await matchesProcessIdentityAsync(owner.pid, owner.processIdentity))
+		? owner
+		: null;
 }
 
 /**
@@ -267,12 +255,14 @@ export async function ensureWatchdog(
 
 		// Held until the runner is confirmed up, so a concurrent caller cannot
 		// spawn a second one into the gap.
-		const startedAt = Date.now();
-		while (Date.now() - startedAt < 2000) {
-			await promiseTimeout(100);
-			if (spawnError) throw spawnError;
-			if (await getWatchdogPidAsync()) return;
-		}
+		const started = await pollUntil(
+			async () => {
+				if (spawnError) throw spawnError;
+				return (await readWatchdogOwnerAsync()) !== null;
+			},
+			{ timeoutMs: 2000, intervalMs: 100 },
+		);
+		if (started) return;
 
 		if (verbose) {
 			console.warn(

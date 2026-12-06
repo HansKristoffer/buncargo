@@ -13,11 +13,14 @@ import {
 	ensureWatchdog,
 	getWatchdogLockFile,
 	getWatchdogLogFile,
-	getWatchdogPidAsync,
 	getWatchdogPidFile,
 	isOutdatedWatchdog,
+	readWatchdogOwnerAsync,
 	resolveWatchdogRunnerPath,
 } from "./watchdog";
+
+const getWatchdogPidAsync = async () =>
+	(await readWatchdogOwnerAsync())?.pid ?? null;
 
 // One home for the file: the watchdog a test starts is what later tests find.
 const home = useTempHome("all");

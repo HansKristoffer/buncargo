@@ -2,35 +2,43 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 /**
- * The current Git branch of a checkout (walking up to the nearest `.git`
- * directory or worktree pointer file), or `undefined` on detached HEAD,
- * non-git directories, or unreadable metadata.
+ * Git metadata read from disk, without forking git.
  *
  * Kept as a tiny filesystem-only leaf so `buncargo` config helpers
  * (`lookupRunningApp`) and `run-publish.ts` can read it without pulling in
  * process supervision or runtime modules.
  */
-export function readGitBranch(root: string): string | undefined {
-	try {
-		let dir = resolve(root);
-		let gitPath: string | undefined;
-		for (;;) {
-			const candidate = join(dir, ".git");
-			if (existsSync(candidate)) {
-				gitPath = candidate;
-				break;
-			}
-			const parent = dirname(dir);
-			if (parent === dir) return undefined;
-			dir = parent;
-		}
 
-		const gitFileText = statSync(gitPath).isFile()
-			? readFileSync(gitPath, "utf-8")
-			: "";
-		const gitDir = gitFileText.startsWith("gitdir:")
-			? resolve(dirname(gitPath), gitFileText.slice("gitdir:".length).trim())
-			: gitPath;
+/**
+ * The git directory for `root`, found the way git finds it: the nearest `.git`
+ * above it, or the directory a worktree's `.git` file points at. Undefined
+ * outside a repository or for a `.git` file it cannot read.
+ */
+export function findGitDir(root: string): string | undefined {
+	try {
+		for (let dir = resolve(root); ; dir = dirname(dir)) {
+			const dotGit = join(dir, ".git");
+			if (existsSync(dotGit)) {
+				if (!statSync(dotGit).isFile()) return dotGit;
+				const text = readFileSync(dotGit, "utf-8");
+				const match = /^gitdir:\s*(.+?)\s*$/m.exec(text);
+				return match?.[1] ? resolve(dir, match[1]) : undefined;
+			}
+			if (dirname(dir) === dir) return undefined;
+		}
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * The current Git branch of a checkout, or `undefined` on detached HEAD,
+ * non-git directories, or unreadable metadata.
+ */
+export function readGitBranch(root: string): string | undefined {
+	const gitDir = findGitDir(root);
+	if (!gitDir) return undefined;
+	try {
 		const head = readFileSync(join(gitDir, "HEAD"), "utf-8").trim();
 		const match = head.match(/^ref:\s*refs\/heads\/(.+)$/);
 		return match?.[1];

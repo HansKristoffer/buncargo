@@ -21,7 +21,7 @@ import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
 import {
 	clearScopeSecretsCache,
 	loadScopeSecrets,
-	resolveScope,
+	resolveScopes,
 } from "../core/secrets/index";
 import { useTempHome } from "../core/test-env.testing";
 import { planStart } from "../planning";
@@ -806,7 +806,7 @@ describe("Infisical secrets at start", () => {
 			});
 			await Promise.all(
 				[ctx.config.secrets, appScope].map((scope) => {
-					const resolved = resolveScope(scope, undefined);
+					const resolved = resolveScopes(scope, undefined)[0];
 					return resolved && loadScopeSecrets(resolved);
 				}),
 			);

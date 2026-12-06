@@ -9,6 +9,7 @@ import type {
 	ResolvedService,
 	ServiceConfig,
 } from "../types";
+import { readPackageJson } from "./package-manager";
 
 /** Every port an app holds: its own, then its `extraPorts` (an emulator suite's). */
 export function appPorts(app: {
@@ -97,18 +98,7 @@ export function findMonorepoRoot(startDir?: string): string {
 	let configDir: string | undefined;
 	let pnpmDir: string | undefined;
 	for (;;) {
-		try {
-			const pkgPath = resolve(dir, "package.json");
-			if (existsSync(pkgPath)) {
-				const content = readFileSync(pkgPath, "utf-8");
-				const pkg = JSON.parse(content);
-				if (pkg.workspaces) {
-					return dir;
-				}
-			}
-		} catch {
-			// Continue searching
-		}
+		if (readPackageJson(dir)?.workspaces) return dir;
 		if (
 			configDir === undefined &&
 			(existsSync(resolve(dir, "dev.config.ts")) ||
@@ -394,6 +384,27 @@ export function appNetworkAuthority(
 	return appDialAuthority(host) ?? localIp;
 }
 
+/** Every service's URL on `localhost`, with `localIp` for those that name it. */
+function serviceUrls(
+	services: Readonly<Record<string, ResolvedService>>,
+	ports: PortMap,
+	localIp: string,
+): UrlMap {
+	const urls: UrlMap = {};
+	for (const [name, service] of Object.entries(services)) {
+		const port = ports[name];
+		if (port === undefined || service.port === undefined) continue;
+		const secondaryPort = ports[`${name}Secondary`];
+		urls[name] = service.url({
+			port,
+			secondaryPort,
+			host: "localhost",
+			localIp,
+		});
+	}
+	return urls;
+}
+
 /**
  * Compute the localhost/local-IP URLs for all services and apps.
  *
@@ -409,15 +420,8 @@ export function computeUrls(
 	/** Host for app URLs (`BUNCARGO_URL_HOST`); services always use `localhost`. */
 	appHost?: string,
 ): UrlMap {
-	const urls: UrlMap = {};
+	const urls = serviceUrls(services, ports, localIp);
 	const host = "localhost";
-
-	for (const [name, service] of Object.entries(services)) {
-		const port = ports[name];
-		if (port === undefined || service.port === undefined) continue;
-		const secondaryPort = ports[`${name}Secondary`];
-		urls[name] = service.url({ port, secondaryPort, host, localIp });
-	}
 
 	for (const [name, app] of Object.entries(apps)) {
 		const port = ports[name];
@@ -451,26 +455,13 @@ export function computeLoopbackUrls(
 	apps: Readonly<Record<string, { port?: number; host?: string }>>,
 	ports: PortMap,
 ): UrlMap {
-	const loopback: UrlMap = {};
-	const host = "localhost";
-
-	for (const [name, service] of Object.entries(services)) {
-		const port = ports[name];
-		if (port === undefined || service.port === undefined) continue;
-		const secondaryPort = ports[`${name}Secondary`];
-		loopback[name] = service.url({
-			port,
-			secondaryPort,
-			host,
-			localIp: "127.0.0.1",
-		});
-	}
+	const loopback = serviceUrls(services, ports, "127.0.0.1");
 
 	for (const [name, app] of Object.entries(apps)) {
 		const port = ports[name];
 		if (port === undefined || app.port === undefined) continue;
 		const bound = appDialAuthority(app.host);
-		loopback[name] = `http://${bound ?? host}:${port}`;
+		loopback[name] = `http://${bound ?? "localhost"}:${port}`;
 	}
 
 	return loopback;

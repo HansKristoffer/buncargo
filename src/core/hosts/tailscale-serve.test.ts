@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { readCurrentProcessIdentity } from "../process-identity";
+import { ownersAliveSync } from "../process-identity-sync";
 import { useTempHome } from "../test-env.testing";
 import { getTailscaleServePath } from "./paths";
 import type { ServeConfig, TailscaleCommandResult } from "./tailscale-cli";
@@ -14,7 +15,6 @@ import {
 	releaseTailscaleServe,
 	type ServeOwner,
 	servedTailscaleUrls,
-	serveOwnersAlive,
 	sweepTailscaleServe,
 	type TailscaleServeDeps,
 	type TailscaleServeEntry,
@@ -191,9 +191,9 @@ describe("tailscaleBlockPorts", () => {
 	});
 });
 
-describe("serveOwnersAlive", () => {
+describe("Serve entry owners (ownersAliveSync)", () => {
 	const isServeOwnerAlive = (owner: ServeOwner) =>
-		serveOwnersAlive([owner])(owner);
+		ownersAliveSync([owner])(owner);
 
 	// `--bg` entries survive a reboot and the pid goes to another process:
 	// the sweep kept the entry and readers advertised its URL.

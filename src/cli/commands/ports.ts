@@ -124,6 +124,7 @@ async function pinPorts(value: string): Promise<number> {
 	// One reading for every port the new block could take.
 	const owners = await createPortOwnerSnapshotAsync({ runtime });
 	const result = pinOffset({
+		projectPrefix: env.projectPrefix,
 		root: env.root,
 		projectName: env.projectName,
 		services: env.services as Parameters<typeof pinOffset>[0]["services"],
