@@ -1,6 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { getErrorMessage, startTimer, typedSwitch } from "hanzio";
-import { describeUnknownProfile, profileAppLimit } from "../config";
+import {
+	describeUnknownProfile,
+	profileAppLimit,
+	selectActiveProfile,
+} from "../config";
 import {
 	containerRuntimeForEnv,
 	replaceStaleStacksOn,
@@ -1545,17 +1549,15 @@ export function selectProfileApps<TApps extends Record<string, AppConfig>>(
 	name: string | undefined,
 ): Extract<keyof TApps, string>[] | undefined {
 	const profiles = env.profiles ?? {};
-	const profile = profiles[name ?? "default"];
+	if (name !== undefined && !profiles[name]) {
+		const { message, hint } = describeUnknownProfile(name, profiles);
+		throw new CliError(message, [hint]);
+	}
+
 	// Validation checked these against the applied config, which includes the
 	// apps integrations add, so every name is an app key at runtime.
-	if (profile) {
-		const limit = profileAppLimit(profile);
-		return limit ? ([...limit] as Extract<keyof TApps, string>[]) : undefined;
-	}
-	if (name === undefined) return undefined;
-
-	const { message, hint } = describeUnknownProfile(name, profiles);
-	throw new CliError(message, [hint]);
+	const limit = profileAppLimit(selectActiveProfile(profiles, name));
+	return limit ? ([...limit] as Extract<keyof TApps, string>[]) : undefined;
 }
 
 /**

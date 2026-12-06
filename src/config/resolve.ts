@@ -308,7 +308,8 @@ export function activeProfileName(
 	return requested ?? (profiles?.default ? "default" : undefined);
 }
 
-function selectActiveProfile(
+/** The active profile's config (see {@link activeProfileName}); throws for an unknown requested one. */
+export function selectActiveProfile(
 	profiles: Readonly<Record<string, AnyProfileConfig>> | undefined,
 	requested: string | undefined,
 ): AnyProfileConfig | undefined {
