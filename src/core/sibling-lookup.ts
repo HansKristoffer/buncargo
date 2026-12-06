@@ -1,6 +1,10 @@
 import { canonicalCheckoutPath } from "./canonical-path";
 import { readGitBranch } from "./git-branch";
-import { type RunEntry, readLiveRunsSync } from "./run-registry-read";
+import {
+	groupRunsByCheckout,
+	type RunEntry,
+	readLiveRunsSync,
+} from "./run-registry-read";
 import { siblingRunOverride } from "./runtime-flags";
 
 /**
@@ -146,19 +150,16 @@ function readEndpointFromRun(
 	};
 }
 
+/** `ordered`: one checkout's runs, oldest first ({@link groupRunsByCheckout}). */
 function buildCheckoutCandidate(
 	kind: "app" | "service",
 	root: string,
-	checkoutRuns: readonly RunEntry[],
+	ordered: readonly RunEntry[],
 	endpointName: string,
 	worktreeFilter: string | null | undefined,
 	readyOnly: boolean,
 ): CandidateCheckout | undefined {
-	const ordered = [...checkoutRuns].sort((a, b) =>
-		a.startedAt.localeCompare(b.startedAt),
-	);
 	const newest = ordered[ordered.length - 1];
-	if (!newest) return undefined;
 
 	if (worktreeFilter !== undefined && newest.worktree !== worktreeFilter) {
 		return undefined;
@@ -229,24 +230,15 @@ export function resolveRunningEndpoint(
 			? canonicalCheckoutPath(input.root, cwd)
 			: undefined;
 
-	// Group non-ephemeral live runs of this project by canonical checkout root;
-	// suffixed runs (`buncargo ci` / `withSuffix`) are throwaway and never linked.
-	const byRoot = new Map<string, RunEntry[]>();
-	for (const run of input.runs) {
-		if (run.suffix !== undefined) continue;
-		if (run.projectPrefix !== projectPrefix) continue;
-
-		const canonical = canonicalCheckoutPath(run.root, cwd);
-		if (excludedRoot !== undefined && canonical === excludedRoot) continue;
-		if (requiredRoot !== undefined && canonical !== requiredRoot) continue;
-
-		const list = byRoot.get(canonical);
-		if (list) list.push(run);
-		else byRoot.set(canonical, [run]);
-	}
+	const byRoot = groupRunsByCheckout(
+		input.runs.filter((run) => run.projectPrefix === projectPrefix),
+		(path) => canonicalCheckoutPath(path, cwd),
+	);
 
 	const candidates: CandidateCheckout[] = [];
 	for (const [root, checkoutRuns] of byRoot) {
+		if (excludedRoot !== undefined && root === excludedRoot) continue;
+		if (requiredRoot !== undefined && root !== requiredRoot) continue;
 		const candidate = buildCheckoutCandidate(
 			kind,
 			root,

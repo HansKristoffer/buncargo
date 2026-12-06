@@ -36,6 +36,7 @@ describe("isVersionInRange", () => {
 describe("parseVersion", () => {
 	it("finds the version in a tool's output", () => {
 		expect(parseVersion("2.40.7\n")).toBe("2.40.7");
+		expect(parseVersion("v22.14.0\n")).toBe("22.14.0");
 		expect(parseVersion("Current Shopify CLI version: 3.93.1")).toBe("3.93.1");
 		expect(parseVersion("unknown")).toBeUndefined();
 	});

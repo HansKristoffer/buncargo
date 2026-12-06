@@ -18,7 +18,7 @@ import {
 	resolve,
 	sep,
 } from "node:path";
-import { isRecord, isString, safeJsonParse } from "hanzio";
+import { getErrorMessage, isRecord, isString, safeJsonParse } from "hanzio";
 import type { CheckoutPresence } from "./checkout-presence";
 import { arrayOf, type Guarded, object, optional } from "./json-shape";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
@@ -397,7 +397,7 @@ export async function cleanCheckoutTempDirs(input: {
 			removeCheckoutTempDir(dir.path, dir.roots, input.tempParents);
 			item.removed = true;
 		} catch (error) {
-			item.error = error instanceof Error ? error.message : String(error);
+			item.error = getErrorMessage(error);
 		}
 	}
 	return items;

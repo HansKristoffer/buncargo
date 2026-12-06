@@ -23,6 +23,7 @@ import { object, recordOf } from "./json-shape";
 import { loopbackUrlPort } from "./loopback-env";
 import { readJsonDocumentSync, writeJsonDocument } from "./registry-file";
 import { type RunEntry, readLiveRuns, readLiveRunsSync } from "./run-registry";
+import { groupRunsByCheckout } from "./run-registry-read";
 import { shellQuote } from "./shell-quote";
 import { projectStateFilePath } from "./state-paths";
 
@@ -73,31 +74,14 @@ interface LiveCheckoutGroup {
 	readonly unhealthyServices: ReadonlySet<string>;
 }
 
-/**
- * Merge all non-ephemeral live runs of one checkout root, oldest-to-newest so
- * newest wins. Suffixed throwaway runs (`buncargo ci`, `withSuffix()`) are
- * ignored so ephemeral ports never overwrite a checkout's real dev run.
- */
+/** Merge each checkout's live runs ({@link groupRunsByCheckout}), the newest winning. */
 function groupLiveRunsByCheckout(
 	runs: readonly RunEntry[],
 	canonicalize: (path: string) => string,
 ): Map<string, LiveCheckoutGroup> {
-	const byRoot = new Map<string, RunEntry[]>();
-	for (const run of runs) {
-		if (run.suffix !== undefined) continue;
-		const canonical = canonicalize(run.root);
-		const list = byRoot.get(canonical);
-		if (list) list.push(run);
-		else byRoot.set(canonical, [run]);
-	}
-
 	const groups = new Map<string, LiveCheckoutGroup>();
-	for (const [root, checkoutRuns] of byRoot) {
-		const ordered = [...checkoutRuns].sort((a, b) =>
-			a.startedAt.localeCompare(b.startedAt),
-		);
+	for (const [root, ordered] of groupRunsByCheckout(runs, canonicalize)) {
 		const newest = ordered[ordered.length - 1];
-		if (!newest) continue;
 
 		const ports: Record<string, number> = {};
 		const urls: Record<string, string> = {};

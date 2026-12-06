@@ -411,6 +411,27 @@ function readParsedRunsCached(path: string): RunEntry[] {
  * resolution, and `lookupRunningApp` / `lookupRunningService`. Process identity
  * is read once per process for the runs it has not seen.
  */
+/**
+ * Runs grouped by canonical checkout root, each group oldest first, so a
+ * merge over it lets the newest win. Suffixed runs (`buncargo ci`,
+ * `withSuffix()`) are throwaway and left out: their ports never stand for a
+ * checkout's dev run.
+ */
+export function groupRunsByCheckout(
+	runs: readonly RunEntry[],
+	canonicalize: (path: string) => string,
+): Map<string, RunEntry[]> {
+	const byRoot = new Map<string, RunEntry[]>();
+	for (const run of runs) {
+		if (run.suffix !== undefined) continue;
+		const root = canonicalize(run.root);
+		byRoot.set(root, [...(byRoot.get(root) ?? []), run]);
+	}
+	for (const group of byRoot.values())
+		group.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+	return byRoot;
+}
+
 export function readLiveRunsSync(): RunEntry[] {
 	const runs = readParsedRunsCached(getRunsPath()).filter(
 		(run) => run.lifecycle.state !== "released",

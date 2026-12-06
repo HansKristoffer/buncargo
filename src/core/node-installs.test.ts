@@ -14,7 +14,6 @@ import {
 	listNodeInstalls,
 	nodeInstallCommand,
 	parseNodeRequest,
-	parseNodeVersionOutput,
 	readNodePin,
 	rememberNodeVersion,
 	resolveProjectNode,
@@ -48,7 +47,6 @@ function checkout(spec: string, file = ".nvmrc"): string {
 
 describe("Node version pinning", () => {
 	it("reads the first pin as written, .nvmrc before .node-version", () => {
-		expect(parseNodeVersionOutput("v22.14.0\n")).toBe("22.14.0");
 		expect(readNodePin(checkout("# comment\nv22"))).toEqual({
 			spec: "v22",
 			source: ".nvmrc",
