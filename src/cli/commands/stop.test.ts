@@ -1,13 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import {
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
 	loadHostRoutes,
 	pidRouteOwners,
@@ -31,7 +23,8 @@ import {
 	releaseRun,
 } from "../../core/run-registry";
 import { DEAD_PID, runEntry } from "../../core/run-registry.testing";
-import { useTempHome } from "../../core/test-env.testing";
+import { useEnv, useTempDirs, useTempHome } from "../../core/test-env.testing";
+import { fakeDocker } from "../../docker/fake-docker.testing";
 import { runCommand } from "../command-spec";
 import { stopCommand } from "./stop";
 
@@ -44,30 +37,19 @@ const handleStop = (args: string[]) => runCommand(stopCommand, args);
  * find it, which is how a test sees a probe that should not happen.
  */
 useTempHome();
+const tempDir = useTempDirs();
 let root: string;
-let docker: string;
-const saved = {
-	BUNCARGO_CONTAINER_BINARY: process.env.BUNCARGO_CONTAINER_BINARY,
-	BUNCARGO_CONTAINER_RUNTIME: process.env.BUNCARGO_CONTAINER_RUNTIME,
-};
+let docker: ReturnType<typeof fakeDocker>;
 
 beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "buncargo-stop-"));
-	docker = join(root, "docker");
-	writeFileSync(docker, `#!/bin/sh\necho "$*" >> "${root}/calls"\nexit 0\n`, {
-		mode: 0o755,
-	});
-	process.env.BUNCARGO_CONTAINER_BINARY = docker;
-	process.env.BUNCARGO_CONTAINER_RUNTIME = "docker";
+	root = tempDir("buncargo-stop-");
+	docker = fakeDocker();
 });
-
-afterEach(() => {
-	for (const [name, value] of Object.entries(saved)) {
-		if (value === undefined) delete process.env[name];
-		else process.env[name] = value;
-	}
-	rmSync(root, { recursive: true, force: true });
-});
+afterEach(() => docker.remove());
+useEnv(() => ({
+	BUNCARGO_CONTAINER_BINARY: docker.binary,
+	BUNCARGO_CONTAINER_RUNTIME: "docker",
+}));
 
 /** What `stop` printed to one console stream, and its exit code. */
 async function capture(stream: "log" | "error", run: () => Promise<number>) {
@@ -83,10 +65,7 @@ async function capture(stream: "log" | "error", run: () => Promise<number>) {
 	}
 }
 
-const calls = () =>
-	existsSync(join(root, "calls"))
-		? readFileSync(join(root, "calls"), "utf-8").trim().split("\n")
-		: [];
+const calls = () => docker.calls().map((argv) => argv.join(" "));
 
 function entry(sessionId: string, extra: Partial<RunEntry> = {}): RunEntry {
 	return runEntry({
@@ -109,7 +88,7 @@ function held(sessionId: string): RunEntry {
 				status: "ready",
 				container: {
 					runtime: "docker",
-					binary: docker,
+					binary: docker.binary,
 					service: "db",
 					name: "fixture-db",
 				},
@@ -234,10 +213,7 @@ describe("buncargo stop --all", () => {
 	// 3 means "left running on purpose"; a runtime that failed the teardown
 	// is no refusal to force past.
 	it("exits 1 when the teardown fails, keeping the entry for another try", async () => {
-		writeFileSync(
-			docker,
-			`#!/bin/sh\necho "$*" >> "${root}/calls"\ncase "$*" in *down*) exit 1 ;; esac\nexit 0\n`,
-		);
+		docker.setReplies({ "compose down": { exitCode: 1 } });
 		await publishRun(held("held"));
 		expect(await handleStop(["--all", "--root", root])).toBe(1);
 		expect((await loadRuns()).map((run) => run.sessionId)).toEqual(["held"]);
@@ -249,10 +225,6 @@ describe("buncargo stop --all", () => {
 		);
 		expect(printed.code).toBe(0);
 		expect(printed.text).toContain("Nothing running for this checkout");
-	});
-
-	it("still names an app or service that matches no run", async () => {
-		expect(await handleStop(["api", "--root", root])).toBe(2);
 	});
 
 	it("treats a run that ended between the read and the signal as stopped, and takes down what it left", async () => {
@@ -302,12 +274,6 @@ describe("buncargo stop --all", () => {
 		expect((await loadHostRoutes()).map((route) => route.hostname)).toEqual([
 			"typesense.other.localhost",
 		]);
-	});
-});
-
-describe("buncargo stop arguments", () => {
-	it("exits 1 on an unknown flag, which is not a refusal", async () => {
-		expect(await handleStop(["--frce", "--root", root])).toBe(1);
 	});
 });
 

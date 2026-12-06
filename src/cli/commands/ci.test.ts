@@ -2,55 +2,93 @@ import { describe, expect, it } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
-	realpathSync,
-	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { execAsync } from "../../core/process";
+import { join } from "node:path";
 import type { RunEntry } from "../../core/run-registry";
-import { CI_ENV_VARS } from "../../core/runtime-flags";
 import { startFakeInfisical } from "../../core/secrets/fake-infisical.testing";
-import { freePorts } from "../../core/test-env.testing";
+import {
+	type EnvOverrides,
+	fakeBinary,
+	freePorts,
+	NOT_CI,
+	useTempDirs,
+} from "../../core/test-env.testing";
+import { spawnCli } from "../cli.testing";
 
-const cli = [process.execPath, resolve(import.meta.dir, "../bin.ts")];
+const tempDir = useTempDirs();
 
-it("runs the command without fetching app or config-level secrets", async () => {
-	const infisical = startFakeInfisical();
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-ci-")));
+/**
+ * A checkout with `services` (one Postgres by default) and a `docker` that
+ * records every call as `<pid of its caller> <args>` in `docker.log` beside
+ * it and runs `onCall` (shell, with `$*` the args). `config` is appended to
+ * the config object, so `,apps:{...}` replaces its empty apps.
+ */
+function stubbedCheckout(
+	prefix: string,
+	{
+		onCall = "",
+		config = "",
+		services = "{postgres:{port:5432,healthCheck:false}}",
+	} = {},
+) {
+	const root = tempDir("buncargo-ci-");
+	const log = join(root, "docker.log");
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
 	writeFileSync(
 		join(root, "dev.config.ts"),
-		`export default {projectPrefix:'cisec',services:{},apps:{api:{port:3000,devCommand:false,secrets:{projectId:'api'}}},secrets:{projectId:'shared',siteUrl:${JSON.stringify(infisical.siteUrl)}}};`,
+		`export default {projectPrefix:'${prefix}',services:${services},apps:{}${config}};`,
 	);
+	const docker = fakeBinary(
+		root,
+		"docker",
+		`echo "$PPID $*" >> "${log}"\n${onCall}\nexit 0\n`,
+	);
+	return {
+		root,
+		run: (args: string[], env: EnvOverrides = {}) =>
+			spawnCli(root, ["ci", ...args], {
+				env: {
+					HOME: join(root, "home"),
+					BUNCARGO_CONTAINER_BINARY: docker,
+					...env,
+				},
+			}),
+		calls: () => readFileSync(log, "utf-8").trim().split("\n"),
+	};
+}
+
+/** A `prisma` on the checkout's `prisma.cwd` that runs `body` (shell). */
+function stubPrisma(root: string, body: string) {
+	const bin = join(root, "packages/prisma/node_modules/.bin");
+	mkdirSync(bin, { recursive: true });
+	fakeBinary(bin, "prisma", body);
+}
+
+/** A `prisma` that records its args in `prisma.log` and exits `exitCode`. */
+const recordingPrisma = (root: string, exitCode = 0) =>
+	stubPrisma(root, `echo "$*" >> "${root}/prisma.log"\nexit ${exitCode}\n`);
+
+it("runs the command without fetching app or config-level secrets", async () => {
+	const infisical = startFakeInfisical();
+	const checkout = stubbedCheckout("cisec", {
+		services: "{}",
+		config: `,apps:{api:{port:3000,devCommand:false,secrets:{projectId:'api'}}},secrets:{projectId:'shared',siteUrl:${JSON.stringify(infisical.siteUrl)}}`,
+	});
 
 	try {
-		const result = await execAsync(
-			[
-				...cli,
-				"ci",
-				"--migrate",
-				"--",
-				process.execPath,
-				"-e",
-				"console.log('ran')",
-			],
-			root,
-			{
-				HOME: infisical.home,
-				BUNCARGO_INFISICAL_PATH: infisical.cliPath,
-			},
+		const result = await checkout.run(
+			["--migrate", "--", process.execPath, "-e", "console.log('ran')"],
+			{ HOME: infisical.home, BUNCARGO_INFISICAL_PATH: infisical.cliPath },
 		);
+		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain("ran");
 		expect(infisical.requests).toEqual([]);
 		expect(infisical.cliCalls()).toEqual([]);
 	} finally {
 		infisical.stop();
-		rmSync(root, { recursive: true, force: true });
 	}
 });
 
@@ -95,39 +133,20 @@ describe("ci teardown", () => {
 
 	for (const { name, command = ["true"], fake = {}, exitCode } of cases) {
 		it(`removes the stack when ${name}`, async () => {
-			const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-ci-")));
-			const log = join(root, "docker.log");
-			const docker = join(root, "docker");
-			writeFileSync(
-				join(root, "package.json"),
-				JSON.stringify({ workspaces: [] }),
-			);
-			writeFileSync(
-				join(root, "dev.config.ts"),
-				"export default {projectPrefix:'citd',services:{postgres:{port:5432,healthCheck:false}},apps:{}};",
-			);
 			const on = (step: "up" | "down") =>
-				`*" ${step}"*) ${fake[step as keyof typeof fake] ?? ":"}; echo "${step} finished" >> "${log}" ;;`;
-			writeFileSync(
-				docker,
-				`#!/bin/sh\necho "$*" >> "${log}"\ncase "$*" in\n  ${on("up")}\n  ${on("down")}\nesac\n`,
-				{ mode: 0o755 },
-			);
+				`*" ${step}"*) ${fake[step as keyof typeof fake] ?? ":"}; echo "${step} finished" >> "$(dirname "$0")/docker.log" ;;`;
+			const checkout = stubbedCheckout("citd", {
+				onCall: `case "$*" in\n  ${on("up")}\n  ${on("down")}\nesac`,
+			});
 
-			try {
-				const result = await execAsync(
-					[...cli, "ci", "--", ...command],
-					root,
-					{ HOME: join(root, "home"), BUNCARGO_CONTAINER_BINARY: docker },
-					{ throwOnError: false },
-				);
-				expect(result.exitCode).toBe(exitCode);
-				const calls = readFileSync(log, "utf-8");
-				expect(calls).toMatch(/compose .* down -v\ndown finished\n$/);
-				expect(result.stderr).toContain("Containers stopped");
-			} finally {
-				rmSync(root, { recursive: true, force: true });
-			}
+			const result = await checkout.run(["--", ...command]);
+
+			expect(result.exitCode).toBe(exitCode);
+			expect(checkout.calls().slice(-2)).toEqual([
+				expect.stringMatching(/ compose .* down -v$/),
+				"down finished",
+			]);
+			expect(result.stderr).toContain("Containers stopped");
 		});
 	}
 });
@@ -135,161 +154,49 @@ describe("ci teardown", () => {
 it("says who removed the stack when the command fails without it", async () => {
 	// The incident: tests failed on ECONNREFUSED, the teardown said "No
 	// resource found to remove", and the cause was in another process's log.
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-ci-")));
-	const home = join(root, "home");
-	const docker = join(root, "docker");
-	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
-	writeFileSync(
-		join(root, "dev.config.ts"),
-		"export default {projectPrefix:'cigone',services:{postgres:{port:5432,healthCheck:false}},apps:{}};",
-	);
-	// Lists nothing: the containers are gone by the time anyone looks.
-	writeFileSync(docker, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	// The fake lists nothing: the containers are gone by the time anyone looks.
+	const checkout = stubbedCheckout("cigone");
+	const { root } = checkout;
 	// The command plays the sweep that removes the stack while it runs.
 	const sweep = `require("node:fs").writeFileSync(${JSON.stringify(
-		join(home, ".buncargo", "events.json"),
+		join(root, "home", ".buncargo", "events.json"),
 	)}, JSON.stringify({ version: 1, events: [{ kind: "containers", at: new Date().toISOString(), projectName: process.env.COMPOSE_PROJECT_NAME, root: ${JSON.stringify(
 		root,
 	)}, runtime: "docker", reason: "owner gone for 16s", by: { command: "buncargo watchdog", pid: 4242, user: "ci", version: "12.4.0" } }] })); process.exit(3);`;
 
-	try {
-		const result = await execAsync(
-			[...cli, "ci", "--", process.execPath, "-e", sweep],
-			root,
-			{ HOME: home, BUNCARGO_CONTAINER_BINARY: docker },
-			{ throwOnError: false },
-		);
-		expect(result.exitCode).toBe(3);
-		expect(result.stderr).toContain(
-			"buncargo's watchdog (pid 4242, user ci, buncargo 12.4.0) removed cigone",
-		);
-		expect(result.stderr).toContain(": owner gone for 16s");
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
+	const result = await checkout.run(["--", process.execPath, "-e", sweep]);
+
+	expect(result.exitCode).toBe(3);
+	expect(result.stderr).toContain(
+		"buncargo's watchdog (pid 4242, user ci, buncargo 12.4.0) removed cigone",
+	);
+	expect(result.stderr).toContain(": owner gone for 16s");
 });
 
 it("claims its stack with an idle hold, so the sweep removes it after a SIGKILL", async () => {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-ci-")));
-	const docker = join(root, "docker");
-	const snapshot = join(root, "runs.snapshot.json");
-	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
-	writeFileSync(
-		join(root, "dev.config.ts"),
-		"export default {projectPrefix:'cihold',services:{postgres:{port:5432,healthCheck:false}},apps:{},options:{autoShutdown:false}};",
-	);
-	writeFileSync(docker, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	const checkout = stubbedCheckout("cihold", {
+		config: ",options:{autoShutdown:false}",
+	});
+	const snapshot = join(checkout.root, "runs.snapshot.json");
 
-	try {
-		const result = await execAsync(
-			[
-				...cli,
-				"ci",
-				"--",
-				"cp",
-				join(root, "home", ".buncargo", "runs.json"),
-				snapshot,
-			],
-			root,
-			{ HOME: join(root, "home"), BUNCARGO_CONTAINER_BINARY: docker },
-			{ throwOnError: false },
-		);
-		expect(result.exitCode).toBe(0);
-		const { runs } = JSON.parse(readFileSync(snapshot, "utf-8")) as {
-			runs: RunEntry[];
-		};
-		expect(runs.map((run) => run.hold)).toEqual([
-			{ kind: "timed", ms: 3 * 60 * 1000, inherited: false },
-		]);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+	const result = await checkout.run([
+		"--",
+		"cp",
+		join(checkout.root, "home", ".buncargo", "runs.json"),
+		snapshot,
+	]);
 
-it("leaves stdout to the command, byte for byte", async () => {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-ci-")));
-	const docker = join(root, "docker");
-	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
-	writeFileSync(
-		join(root, "dev.config.ts"),
-		"export default {projectPrefix:'cistdout',services:{postgres:{port:5432,healthCheck:false}},apps:{}};",
-	);
-	writeFileSync(docker, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-
-	try {
-		const result = await execAsync(
-			[...cli, "ci", "--", "printf", "ok 1\\nok 2\\n"],
-			root,
-			{ HOME: join(root, "home"), BUNCARGO_CONTAINER_BINARY: docker },
-		);
-
-		expect(result.stdout).toBe("ok 1\nok 2\n");
-		expect(result.stderr).toContain("Containers stopped");
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
-
-/**
- * A checkout with one Postgres service and a `docker` that records every call
- * as `<pid of its caller> <args>` and runs `onCall` (shell, with `$*` the args).
- */
-function stubbedCheckout(
-	prefix: string,
-	onCall = "",
-	extraConfig = "",
-	postgres = "{port:5432,healthCheck:false}",
-) {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-ci-")));
-	const log = join(root, "docker.log");
-	const docker = join(root, "docker");
-	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
-	writeFileSync(
-		join(root, "dev.config.ts"),
-		`export default {projectPrefix:'${prefix}',services:{postgres:${postgres}},apps:{}${extraConfig}};`,
-	);
-	writeFileSync(
-		docker,
-		`#!/bin/sh\necho "$PPID $*" >> "${log}"\n${onCall}\nexit 0\n`,
-		{ mode: 0o755 },
-	);
-	/** `unset` names variables the run must not inherit. */
-	const run = async (
-		args: string[],
-		env: Record<string, string> = {},
-		unset: readonly string[] = [],
-	) => {
-		const childEnv: Record<string, string | undefined> = {
-			...process.env,
-			HOME: join(root, "home"),
-			BUNCARGO_CONTAINER_BINARY: docker,
-			...env,
-		};
-		for (const name of unset) delete childEnv[name];
-		const child = Bun.spawn([...cli, "ci", ...args], {
-			cwd: root,
-			env: childEnv,
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		const [stdout, stderr, exitCode] = await Promise.all([
-			new Response(child.stdout).text(),
-			new Response(child.stderr).text(),
-			child.exited,
-		]);
-		return { exitCode, stdout, stderr };
+	expect(result.exitCode).toBe(0);
+	const { runs } = JSON.parse(readFileSync(snapshot, "utf-8")) as {
+		runs: RunEntry[];
 	};
-	return {
-		root,
-		run,
-		calls: () => readFileSync(log, "utf-8").trim().split("\n"),
-		[Symbol.dispose]: () => rmSync(root, { recursive: true, force: true }),
-	};
-}
+	expect(runs.map((run) => run.hold)).toEqual([
+		{ kind: "timed", ms: 3 * 60 * 1000, inherited: false },
+	]);
+});
 
 it("gives two runs in one checkout their own stacks", async () => {
-	using checkout = stubbedCheckout("cipair");
+	const checkout = stubbedCheckout("cipair");
 
 	const results = await Promise.all([
 		checkout.run(["--", "true"]),
@@ -315,10 +222,9 @@ it("gives two runs in one checkout their own stacks", async () => {
 });
 
 it("runs its stack on tmpfs and leaves no compose file behind", async () => {
-	using checkout = stubbedCheckout(
-		"citmpfs",
-		`case "$*" in *" up "*) cat ${"$"}(dirname "$0")/.buncargo/docker-compose.ci-*.generated.yml >> "$(dirname "$0")/up.yml" ;; esac`,
-	);
+	const checkout = stubbedCheckout("citmpfs", {
+		onCall: `case "$*" in *" up "*) cat ${"$"}(dirname "$0")/.buncargo/docker-compose.ci-*.generated.yml >> "$(dirname "$0")/up.yml" ;; esac`,
+	});
 
 	const result = await checkout.run(["--", "true"]);
 
@@ -334,7 +240,7 @@ it("runs its stack on tmpfs and leaves no compose file behind", async () => {
 });
 
 it("names a self-hosted runner in the project", async () => {
-	using checkout = stubbedCheckout("cirunner");
+	const checkout = stubbedCheckout("cirunner");
 
 	await checkout.run(["--", "true"], {
 		RUNNER_ENVIRONMENT: "self-hosted",
@@ -346,16 +252,14 @@ it("names a self-hosted runner in the project", async () => {
 
 it("holds a check slot from before the services start until teardown", async () => {
 	// Records the slot's holder each time the stack comes up or down.
-	using checkout = stubbedCheckout(
-		"cislot",
-		`case "$*" in *" up "*|*" down "*) cat "$HOME/.buncargo/check-slots/0.lock" >> "$(dirname "$0")/holders"; echo >> "$(dirname "$0")/holders" ;; esac`,
-	);
-	const result = await checkout.run(
-		["--slot", "--", "true"],
-		{ BUNCARGO_CHECK_SLOTS: "1" },
+	const checkout = stubbedCheckout("cislot", {
+		onCall: `case "$*" in *" up "*|*" down "*) cat "$HOME/.buncargo/check-slots/0.lock" >> "$(dirname "$0")/holders"; echo >> "$(dirname "$0")/holders" ;; esac`,
+	});
+	const result = await checkout.run(["--slot", "--", "true"], {
 		// A slot is skipped in CI, and this suite runs in CI too.
-		CI_ENV_VARS,
-	);
+		...NOT_CI,
+		BUNCARGO_CHECK_SLOTS: "1",
+	});
 
 	expect(result.exitCode).toBe(0);
 	const holders = readFileSync(join(checkout.root, "holders"), "utf-8")
@@ -371,14 +275,8 @@ it("holds a check slot from before the services start until teardown", async () 
 });
 
 it("pushes the Prisma schema instead of migrating with --schema=push", async () => {
-	using checkout = stubbedCheckout("cipush", "", ",prisma:{}");
-	const bin = join(checkout.root, "packages/prisma/node_modules/.bin");
-	mkdirSync(bin, { recursive: true });
-	writeFileSync(
-		join(bin, "prisma"),
-		`#!/bin/sh\necho "$*" >> "${checkout.root}/prisma.log"\n`,
-		{ mode: 0o755 },
-	);
+	const checkout = stubbedCheckout("cipush", { config: ",prisma:{}" });
+	recordingPrisma(checkout.root);
 
 	const result = await checkout.run(["--schema=push", "--migrate"]);
 
@@ -388,24 +286,11 @@ it("pushes the Prisma schema instead of migrating with --schema=push", async () 
 	);
 });
 
-/** A `prisma` on the checkout's `prisma.cwd` that records its args and exits `exitCode`. */
-function stubPrisma(root: string, exitCode: number) {
-	const bin = join(root, "packages/prisma/node_modules/.bin");
-	mkdirSync(bin, { recursive: true });
-	writeFileSync(
-		join(bin, "prisma"),
-		`#!/bin/sh\necho "$*" >> "${root}/prisma.log"\nexit ${exitCode}\n`,
-		{ mode: 0o755 },
-	);
-}
-
 it("prints what its own commands print on stderr, leaving stdout to the command", async () => {
-	using checkout = stubbedCheckout(
-		"cicmdout",
-		"",
-		",prisma:{generate:'echo generated'},seed:{command:'echo seeded'}",
-	);
-	stubPrisma(checkout.root, 0);
+	const checkout = stubbedCheckout("cicmdout", {
+		config: ",prisma:{generate:'echo generated'},seed:{command:'echo seeded'}",
+	});
+	recordingPrisma(checkout.root);
 
 	const result = await checkout.run(["--seed", "--", "printf", "ok"]);
 
@@ -413,6 +298,7 @@ it("prints what its own commands print on stderr, leaving stdout to the command"
 	expect(result.stdout).toBe("ok");
 	expect(result.stderr).toContain("generated");
 	expect(result.stderr).toContain("seeded");
+	expect(result.stderr).toContain("Containers stopped");
 });
 
 describe("ci --migrate-check", () => {
@@ -429,12 +315,11 @@ describe("ci --migrate-check", () => {
 		it(`checks the migrations inside its own stack and ${name}`, async () => {
 			// Lists one container for the service, where the shadow database
 			// is created.
-			using checkout = stubbedCheckout(
-				"cimc",
-				`case "$*" in "ps "*) echo cid1 ;; esac`,
-				",prisma:{}",
-			);
-			stubPrisma(checkout.root, prisma);
+			const checkout = stubbedCheckout("cimc", {
+				onCall: `case "$*" in "ps "*) echo cid1 ;; esac`,
+				config: ",prisma:{}",
+			});
+			recordingPrisma(checkout.root, prisma);
 			const marker = join(checkout.root, "command-ran");
 
 			const result = await checkout.run([
@@ -473,11 +358,9 @@ describe("ci --migrate-check", () => {
 it("builds, starts and health-checks --apps with --build, runs the command, and stops them", async () => {
 	// The server refuses to start unless the build ran first, and records its
 	// pid so the test can see it gone after the teardown.
-	using checkout = stubbedCheckout(
-		"ciapps",
-		"",
-		`,apps:{api:{port:3000,devCommand:'exit 1',buildCommand:'touch built',prodCommand:'bun server.ts',healthEndpoint:'/health'}}`,
-	);
+	const checkout = stubbedCheckout("ciapps", {
+		config: `,apps:{api:{port:3000,devCommand:'exit 1',buildCommand:'touch built',prodCommand:'bun server.ts',healthEndpoint:'/health'}}`,
+	});
 	writeFileSync(
 		join(checkout.root, "server.ts"),
 		`import { existsSync, writeFileSync } from "node:fs";
@@ -513,23 +396,19 @@ it("publishes on Docker-assigned ports and uses the ones it reads back", async (
 	});
 	// Keeps the model `up` was given, and lists the service on the
 	// assigned port under the project `up` named.
-	using checkout = stubbedCheckout(
-		"ciassign",
-		`dir=$(dirname "$0")
+	const checkout = stubbedCheckout("ciassign", {
+		onCall: `dir=$(dirname "$0")
 case "$*" in
   *" up "*) cat "$dir"/.buncargo/docker-compose.ci-*.generated.yml > "$dir/up.yml"
     for a; do [ "$prev" = "-p" ] && echo "$a" > "$dir/project"; prev=$a; done ;;
   "ps "*) [ -f "$dir/project" ] && printf 'cid1\\tpg\\trunning\\tUp 1 second\\t127.0.0.1:${assigned.port}->5432/tcp\\tp\\t\\t%s\\t\\t\\tpostgres\\t\\n' "$(cat "$dir/project")" ;;
 esac`,
-		",prisma:{}",
-		"{port:5432,healthCheck:'tcp',healthTimeout:2000}",
-	);
-	const bin = join(checkout.root, "packages/prisma/node_modules/.bin");
-	mkdirSync(bin, { recursive: true });
-	writeFileSync(
-		join(bin, "prisma"),
-		`#!/bin/sh\necho "$DATABASE_URL" >> "${checkout.root}/migrated"\n`,
-		{ mode: 0o755 },
+		config: ",prisma:{}",
+		services: "{postgres:{port:5432,healthCheck:'tcp',healthTimeout:2000}}",
+	});
+	stubPrisma(
+		checkout.root,
+		`echo "$DATABASE_URL" >> "${checkout.root}/migrated"\n`,
 	);
 	const seen = join(checkout.root, "env");
 
@@ -555,12 +434,13 @@ esac`,
 });
 
 it("seeds seed.afterApps once before dependent --apps and keeps stdout pure", async () => {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-ci-")));
 	const [emuPort, webPort] = freePorts(2);
+	// No services; the config written below replaces the stub's.
+	const checkout = stubbedCheckout("ciafter", { services: "{}" });
+	const { root } = checkout;
 	const eventsFile = join(root, "events.log");
 	const seedStateFile = join(root, "seeded.txt");
 
-	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
 	writeFileSync(
 		join(root, "emu.ts"),
 		`import { appendFileSync } from "node:fs";
@@ -615,30 +495,19 @@ console.log("SEED_STDOUT_NOISE");`,
 		};`,
 	);
 
-	try {
-		const result = await execAsync(
-			[
-				...cli,
-				"ci",
-				"--seed",
-				"--apps=web",
-				"--",
-				process.execPath,
-				"-e",
-				`const body = await (await fetch(process.env.WEB_URL)).text(); process.stdout.write("CMD:" + body + "\\n");`,
-			],
-			root,
-			{ HOME: join(root, "home") },
-			{ throwOnError: false },
-		);
+	const result = await checkout.run([
+		"--seed",
+		"--apps=web",
+		"--",
+		process.execPath,
+		"-e",
+		`const body = await (await fetch(process.env.WEB_URL)).text(); process.stdout.write("CMD:" + body + "\\n");`,
+	]);
 
-		expect(result.exitCode).toBe(0);
-		// Stdout belongs solely to the wrapped command (no app or seed noise).
-		expect(result.stdout).toBe("CMD:web:seeded-ok\n");
-		// Emulator started exactly once, seeded before web booted, and web saw seeded data.
-		const events = readFileSync(eventsFile, "utf8").trim().split("\n");
-		expect(events).toEqual(["emu:start", "seed:emu-ok", "web:start:seeded-ok"]);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
+	expect(result.exitCode).toBe(0);
+	// Stdout belongs solely to the wrapped command (no app or seed noise).
+	expect(result.stdout).toBe("CMD:web:seeded-ok\n");
+	// Emulator started exactly once, seeded before web booted, and web saw seeded data.
+	const events = readFileSync(eventsFile, "utf8").trim().split("\n");
+	expect(events).toEqual(["emu:start", "seed:emu-ok", "web:start:seeded-ok"]);
 }, 30_000);

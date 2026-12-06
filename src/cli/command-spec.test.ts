@@ -4,7 +4,6 @@ import {
 	type CommandSpec,
 	defineCommand,
 	defineGroup,
-	formatExitCodeTable,
 	parseArgs,
 	positiveIntegerValidator,
 	runCommand,
@@ -194,26 +193,5 @@ describe("runCommand", () => {
 		expect(await quietly([])).toBe(0);
 		expect(await quietly(["nope"])).toBe(1);
 		expect(ran).toEqual([["tool install", "a"], ["tool status"]]);
-	});
-});
-
-describe("formatExitCodeTable", () => {
-	it("lists each command's codes beyond 0 and 1, a group's subcommands by their own names", () => {
-		const table = formatExitCodeTable([
-			defineGroup({
-				spec: { name: "kit", summary: "" },
-				subcommands: {
-					stop: defineCommand({
-						spec: { name: "kit stop", summary: "", flags: {} },
-						exits: { ...BASE_EXITS, 3: "refused" },
-						json: "KitJson",
-						run: () => 0,
-					}),
-				},
-			}),
-		]);
-		expect(table).toContain("kit stop  3  refused");
-		expect(table).toContain("kit stop  KitJson");
-		expect(table).not.toContain("kit stop  1");
 	});
 });

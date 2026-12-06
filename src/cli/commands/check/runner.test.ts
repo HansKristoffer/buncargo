@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { describe, expect, it } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { passKey, type RecordedPasses } from "../../../core/check-passes";
-import { removeTempDir } from "../../../core/test-env.testing";
+import { useTempDirs } from "../../../core/test-env.testing";
 import type { CommandStep } from "./plan";
 import {
 	bunTestFailures,
@@ -12,16 +12,8 @@ import {
 	stepRunner,
 } from "./runner";
 
-const dirs: string[] = [];
-afterEach(() => {
-	for (const dir of dirs.splice(0)) removeTempDir(dir);
-});
-
-function tempDir(): string {
-	const dir = mkdtempSync(join(tmpdir(), "buncargo-runner-"));
-	dirs.push(dir);
-	return dir;
-}
+const makeTempDir = useTempDirs();
+const tempDir = () => makeTempDir("buncargo-runner-");
 
 function step(name: string, script: string, extra: Partial<CommandStep> = {}) {
 	return {

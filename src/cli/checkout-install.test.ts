@@ -1,16 +1,16 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runSync } from "../core/process/exec";
+import { envWith, useTempDirs } from "../core/test-env.testing";
 import { installStampPath, writeInstallStamp } from "./install-stamp";
 
 /**
@@ -19,18 +19,12 @@ import { installStampPath, writeInstallStamp } from "./install-stamp";
  * local package, so nothing touches the network.
  */
 
-const dirs: string[] = [];
-
-afterEach(() => {
-	for (const dir of dirs.splice(0))
-		rmSync(dir, { recursive: true, force: true });
-});
+const tempDir = useTempDirs();
 
 const GUARD = join(import.meta.dir, "version-guard.ts");
 
 function checkout() {
-	const base = mkdtempSync(join(tmpdir(), "buncargo-checkout-install-"));
-	dirs.push(base);
+	const base = tempDir("buncargo-checkout-install-");
 
 	// The project's own buncargo: answers `status --json` with what it got.
 	const installed = join(base, "project-buncargo");
@@ -77,20 +71,8 @@ function checkout() {
 	if (lock.exitCode !== 0) throw new Error(lock.stderr.toString());
 
 	const run = (...args: string[]) => runWith({}, ...args);
-	const runWith = (env: Record<string, string>, ...args: string[]) => {
-		const result = Bun.spawnSync([process.execPath, cli, ...args], {
-			cwd: join(root),
-			env: { ...process.env, ...env },
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		return {
-			exitCode: result.exitCode,
-			stdout: result.stdout.toString(),
-			stderr: result.stderr.toString(),
-		};
-	};
+	const runWith = (env: Record<string, string>, ...args: string[]) =>
+		runSync([process.execPath, cli, ...args], { cwd: root, env: envWith(env) });
 	return { root, run, runWith };
 }
 

@@ -1,37 +1,30 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-	mkdirSync,
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { execAsync } from "../../core/process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	buildRunEntry,
 	publishRun,
 	type RunEntry,
 	readLiveRuns,
 } from "../../core/run-registry";
-import { freePorts, useTempHome } from "../../core/test-env.testing";
+import {
+	freePorts,
+	NOT_CI,
+	useTempDirs,
+	useTempHome,
+} from "../../core/test-env.testing";
 import { createDevEnvironment, internalsOf } from "../../environment";
+import { runCli as runCliIn } from "../cli.testing";
 import {
 	collectActiveRunPorts,
 	loadCommandEnv,
 	selectActiveRunProfile,
 } from "./load-env";
 
-const CLI = resolve(import.meta.dir, "../bin.ts");
-const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
 
 function makeFixture(): string {
-	const root = realpathSync(
-		mkdtempSync(join(tmpdir(), "buncargo-profile-cmd-")),
-	);
-	tempDirs.push(root);
+	const root = tempDir("buncargo-profile-cmd-");
 	mkdirSync(join(root, "apps/core"), { recursive: true });
 	writeFileSync(
 		join(root, "package.json"),
@@ -81,27 +74,19 @@ function makeFixture(): string {
 }
 
 function runCli(root: string, ...args: string[]) {
-	return execAsync(
-		[process.execPath, CLI, ...args],
-		root,
-		{ CI: "false", GITHUB_ACTIONS: "false" },
-		{ throwOnError: false },
-	);
+	return runCliIn(root, args, { env: NOT_CI });
 }
 
 afterEach(async () => {
 	for (const fn of cleanups.splice(0).reverse()) await fn();
-	for (const dir of tempDirs.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
-	}
 });
+// After the cleanups above: a run stops before its checkout goes.
+const tempDir = useTempDirs();
 
 describe("selectActiveRunProfile & collectActiveRunPorts", () => {
 	it("selects the newest non-suffixed live run profile and merges live ports", () => {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-sel-")));
-		tempDirs.push(root);
-		const other = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-other-")));
-		tempDirs.push(other);
+		const root = tempDir("buncargo-sel-");
+		const other = tempDir("buncargo-other-");
 
 		const runs: RunEntry[] = [
 			{
@@ -172,10 +157,7 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 	useTempHome();
 
 	it("records the active profile on RunEntry when apps are claimed", async () => {
-		const root = realpathSync(
-			mkdtempSync(join(tmpdir(), "buncargo-claim-prof-")),
-		);
-		tempDirs.push(root);
+		const root = tempDir("buncargo-claim-prof-");
 		const [apiPort] = freePorts(1);
 		const env = createDevEnvironment(
 			{
@@ -226,14 +208,14 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 		});
 
 		// `buncargo run` without --profile inherits `local` profile and the live port/URL.
-		const inheritedRun = await runCli(root, "run", "gen:bb");
+		const inheritedRun = runCli(root, "run", "gen:bb");
 		expect(inheritedRun.exitCode).toBe(0);
 		expect(inheritedRun.stdout).toBe(
 			`local|http://localhost:${livePort}|${livePort}`,
 		);
 
 		// `buncargo exec` without --profile inherits `local` profile and the live port/URL.
-		const inheritedExec = await runCli(
+		const inheritedExec = runCli(
 			root,
 			"exec",
 			"--",
@@ -247,18 +229,18 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 		);
 
 		// `buncargo env --get` inherits the active run's profile and live URL too.
-		const inheritedEnv = await runCli(root, "env", "--get", "BB_CORE_URL");
+		const inheritedEnv = runCli(root, "env", "--get", "BB_CORE_URL");
 		expect(inheritedEnv.exitCode).toBe(0);
 		expect(inheritedEnv.stdout.trim()).toBe(`http://localhost:${livePort}`);
 
 		// Explicit --profile overrides the active run's profile on both run and exec.
-		const overrideRun = await runCli(root, "run", "--profile=cloud", "gen:bb");
+		const overrideRun = runCli(root, "run", "--profile=cloud", "gen:bb");
 		expect(overrideRun.exitCode).toBe(0);
 		expect(overrideRun.stdout).toBe(
 			`cloud|https://cloud.kanpla.example|${livePort}`,
 		);
 
-		const overrideExec = await runCli(
+		const overrideExec = runCli(
 			root,
 			"exec",
 			"--profile=cloud",
@@ -271,7 +253,7 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 		expect(overrideExec.stdout).toBe("cloud|https://cloud.kanpla.example");
 
 		// Explicit unknown --profile still errors.
-		const badProfile = await runCli(root, "run", "--profile=typo", "gen:bb");
+		const badProfile = runCli(root, "run", "--profile=typo", "gen:bb");
 		expect(badProfile.exitCode).toBe(1);
 		expect(badProfile.stderr).toContain('Unknown profile "typo"');
 	});

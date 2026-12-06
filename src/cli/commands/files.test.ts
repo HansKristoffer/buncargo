@@ -1,18 +1,11 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { beforeEach, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { CI_ENV_VARS } from "../../core/runtime-flags";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { NOT_CI, useTempDirs } from "../../core/test-env.testing";
+import { runCli } from "../cli.testing";
 
-const cli = resolve(import.meta.dir, "../bin.ts");
+const tempDir = useTempDirs();
 let dir: string;
 
 /** A checkout of github.com/acme/app with its own HOME. */
@@ -32,25 +25,19 @@ function checkout(name: string): string {
 }
 
 function files(root: string, home: string, args: string[], stdin?: string) {
-	const env: Record<string, string | undefined> = {
-		...process.env,
-		HOME: home,
-	};
-	for (const name of CI_ENV_VARS) delete env[name];
-	const result = spawnSync(process.execPath, [cli, "files", ...args], {
-		cwd: root,
-		env,
-		encoding: "utf-8",
+	const result = runCli(root, ["files", ...args], {
+		env: { ...NOT_CI, HOME: home },
 		input: stdin,
 	});
-	return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+	return {
+		code: result.exitCode,
+		stdout: result.stdout,
+		stderr: result.stderr,
+	};
 }
 
 beforeEach(() => {
-	dir = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-files-cli-")));
-});
-afterEach(() => {
-	rmSync(dir, { recursive: true, force: true });
+	dir = tempDir("buncargo-files-cli-");
 });
 
 it("reports status in the shape agentgate reads", () => {

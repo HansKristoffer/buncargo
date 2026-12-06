@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { execAsync } from "../../core/process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { useTempDirs } from "../../core/test-env.testing";
 import type { PredeployContext } from "../../types";
+import { runCli } from "../cli.testing";
 import { CliError } from "../errors";
 import {
 	type PredeployIo,
@@ -33,7 +33,6 @@ function io(
 	return { io: value, ran, slept, logged };
 }
 
-const cli = resolve(import.meta.dir, "../bin.ts");
 const PRISMA = "bunx --no-install prisma migrate deploy";
 const config = {
 	prisma: { cwd: "packages/prisma" },
@@ -261,28 +260,19 @@ describe("predeploy", () => {
 			]);
 		});
 
-	it("refuses a root config whose migrations are malformed, before running anything", async () => {
-		const root = realpathSync(
-			mkdtempSync(join(tmpdir(), "buncargo-predeploy-")),
-		);
+	const tempDir = useTempDirs();
+
+	it("refuses a root config whose migrations are malformed, before running anything", () => {
+		const root = tempDir("buncargo-predeploy-");
 		writeFileSync(join(root, "package.json"), "{}");
 		writeFileSync(
 			join(root, "dev.config.ts"),
 			"export default {projectPrefix:'pd',services:{},migrations:[{name:'m',command:3}]};",
 		);
 
-		try {
-			const result = await execAsync(
-				[process.execPath, cli, "predeploy"],
-				root,
-				{},
-				{ throwOnError: false },
-			);
+		const result = runCli(root, ["predeploy"]);
 
-			expect(result.exitCode).toBe(1);
-			expect(result.stderr).toContain("migrations.0.command");
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toContain("migrations.0.command");
 	});
 });

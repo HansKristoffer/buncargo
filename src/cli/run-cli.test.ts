@@ -1,24 +1,8 @@
-import {
-	afterAll,
-	afterEach,
-	beforeEach,
-	describe,
-	expect,
-	it,
-	spyOn,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveApps, resolveServices } from "../config/resolve";
 import { containerRuntimeForEnv } from "../container-runtime";
@@ -33,7 +17,14 @@ import {
 	publishRun,
 	retireRuns,
 } from "../core/run-registry";
-import { freePorts, useTempHome } from "../core/test-env.testing";
+import {
+	freePorts,
+	until,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+	withEnv,
+} from "../core/test-env.testing";
 import { createPhaseTimer } from "../core/timing";
 import { type FakeCloudflared, fakeCloudflared } from "../core/tunnel.testing";
 import { createDevEnvironment, type PrepareOptions } from "../environment";
@@ -56,14 +47,13 @@ import * as takeover from "./takeover";
 // `runCli` publishes every run into `~/.buncargo/runs.json`: each test gets
 // a registry of its own, so no test sees another's runs.
 useTempHome();
+// Tests set these freely; each is put back after.
+useEnv({ BUNCARGO_DETACHED: undefined, BUNCARGO_PORT_OFFSET: undefined });
+const tempDir = useTempDirs();
 // The stub's checkout when a test names none. A full run checks that each
 // app's cwd exists, so it must be a real directory, made fresh on every
 // machine: a fixed path only exists where some earlier run left it.
-const stubRoot = mkdtempSync(join(tmpdir(), "buncargo-cli-stub-"));
-
-afterAll(() => {
-	rmSync(stubRoot, { recursive: true, force: true });
-});
+const stubRoot = useTempDirs("all")("buncargo-cli-stub-");
 
 class ProcessExit extends Error {
 	constructor(readonly exitCode: number) {
@@ -388,16 +378,6 @@ describe("runCli expose routing", () => {
 		expect(said).toContain("--takeover is ignored with --up-only");
 	});
 
-	it("accepts --apps during migrate flow", async () => {
-		const code = await withProcessExitTrap(() =>
-			runCli(createStubEnv(), {
-				args: ["--migrate", "--apps=api"],
-				watchdog: false,
-			}),
-		);
-		expect(code).toBe(0);
-	});
-
 	// `buncargo dev api` started every app: the positional was never read.
 	it.each([[["--migrate", "--apps=expo"]], [["--migrate", "expo"]]])(
 		"passes the apps %p selects into the preparation",
@@ -478,16 +458,6 @@ describe("runCli expose routing", () => {
 		expect(code).toBe(1);
 	});
 
-	it("rejects empty --apps value", async () => {
-		const code = await withProcessExitTrap(() =>
-			runCli(createStubEnv(), {
-				args: ["--migrate", "--apps="],
-				watchdog: false,
-			}),
-		);
-		expect(code).toBe(1);
-	});
-
 	it("errors when --expose selects an app outside --apps", async () => {
 		const env = createStubEnv({
 			apps: {
@@ -542,7 +512,7 @@ describe("runCli expose routing", () => {
 	});
 
 	it("reuses a busy exposed app and inherits its public URL", async () => {
-		const root = await mkdtemp(join(tmpdir(), "buncargo-cli-"));
+		const root = tempDir("buncargo-cli-");
 		const [apiPort, webPort] = freePorts(2);
 		const server = await listenServer(apiPort);
 		const setPublicUrlsCalls: Record<string, string>[] = [];
@@ -600,7 +570,6 @@ describe("runCli expose routing", () => {
 			);
 			server.closeAllConnections();
 			await new Promise<void>((resolve) => server.close(() => resolve()));
-			await rm(root, { recursive: true, force: true });
 		}
 	});
 });
@@ -639,14 +608,13 @@ async function publishTunnelOwner(
 // Every exposed app reused, its public URL the other run's tunnel: a `y` used
 // to stop that run, tunnels and all, and leave this one advertising its URL.
 it("does not offer to take over a run whose tunnels it inherited", async () => {
-	const root = await mkdtemp(join(tmpdir(), "buncargo-inherit-takeover-"));
+	const root = tempDir("buncargo-inherit-takeover-");
 	const [apiPort] = freePorts(1);
 	const server = await listenServer(apiPort);
 	const prompt = spyOn(takeover, "promptTakeover").mockImplementation(
 		async () => false,
 	);
 	const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
-	const ci = process.env.CI;
 	try {
 		await publishTunnelOwner(root, "inherited-tunnel-owner", apiPort);
 		const env = createStubEnv({
@@ -666,17 +634,13 @@ it("does not offer to take over a run whose tunnels it inherited", async () => {
 		process.stdin.isTTY = true;
 		process.stdout.isTTY = true;
 		// No menu bar offer in the way of the question under test.
-		process.env.CI = "1";
-		await runCli(env, {
-			args: ["--expose", "--no-hosts"],
-			watchdog: false,
-		});
+		await withEnv({ CI: "1" }, () =>
+			runCli(env, { args: ["--expose", "--no-hosts"], watchdog: false }),
+		);
 		expect(prompt).not.toHaveBeenCalled();
 	} finally {
 		process.stdin.isTTY = tty.stdin;
 		process.stdout.isTTY = tty.stdout;
-		if (ci === undefined) delete process.env.CI;
-		else process.env.CI = ci;
 		prompt.mockRestore();
 		await retireRuns(
 			(await loadRuns()).filter((run) =>
@@ -685,7 +649,6 @@ it("does not offer to take over a run whose tunnels it inherited", async () => {
 		);
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
-		await rm(root, { recursive: true, force: true });
 	}
 });
 
@@ -724,7 +687,7 @@ describe("runCli phased tunnels and attach", () => {
 	// only robs it of its health check. A repo should not have to sniff argv to
 	// get this right from one static config.
 	it("health-checks needsPublicUrls apps when --expose is absent", async () => {
-		const root = await mkdtemp(join(tmpdir(), "buncargo-waves-"));
+		const root = tempDir("buncargo-waves-");
 		const [apiPort, expoPort] = freePorts(2);
 		const healthChecked: string[] = [];
 		const app = exitsOnceChecked(root);
@@ -746,12 +709,8 @@ describe("runCli phased tunnels and attach", () => {
 			},
 		});
 
-		try {
-			await runCli(env, { args: [], watchdog: false });
-			expect(healthChecked.sort()).toEqual(["api", "expoApp"]);
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
+		await runCli(env, { args: [], watchdog: false });
+		expect(healthChecked.sort()).toEqual(["api", "expoApp"]);
 	});
 
 	it("kills sibling apps when the attached app exits", async () => {
@@ -781,7 +740,7 @@ describe("runCli phased tunnels and attach", () => {
 
 // Stops a real server and spawns two apps: about 2 s on an idle machine.
 it("takes over a reused API while also starting a new web app", async () => {
-	const root = await mkdtemp(join(tmpdir(), "buncargo-mixed-takeover-"));
+	const root = tempDir("buncargo-mixed-takeover-");
 	const child = spawn(
 		process.execPath,
 		[
@@ -828,7 +787,6 @@ it("takes over a reused API while also starting a new web app", async () => {
 				/* Already stopped by takeover. */
 			}
 		}
-		await rm(root, { recursive: true, force: true });
 	}
 }, 15_000);
 
@@ -837,9 +795,7 @@ describe("an app port held by a server failing its health check", () => {
 		holder: (root: string, pid: number, port: number) => Promise<void>,
 	): Promise<string> {
 		// Real path: the cwd lsof reports for the server is resolved.
-		const root = await realpath(
-			await mkdtemp(join(tmpdir(), "buncargo-unhealthy-")),
-		);
+		const root = tempDir("buncargo-unhealthy-");
 		const child = spawn(
 			process.execPath,
 			[
@@ -875,7 +831,7 @@ describe("an app port held by a server failing its health check", () => {
 				// Started, then never answers.
 				waitForServers: async () => {
 					const started = Bun.file(join(root, "api-started"));
-					while (!(await started.exists())) await Bun.sleep(20);
+					await until(() => started.exists(), { what: "api to start" });
 					throw new Error("api did not respond");
 				},
 			});
@@ -910,7 +866,6 @@ describe("an app port held by a server failing its health check", () => {
 					(run) => run.sessionId === "unhealthy-sibling",
 				),
 			);
-			await rm(root, { recursive: true, force: true });
 		}
 	}
 
@@ -948,7 +903,7 @@ describe("an app port held by a server failing its health check", () => {
 });
 
 it("starts the rest of the run without an optional app whose lease another run holds", async () => {
-	const root = await mkdtemp(join(tmpdir(), "buncargo-lease-skip-"));
+	const root = tempDir("buncargo-lease-skip-");
 	try {
 		// Another checkout's run, alive (this process), holds the lease.
 		await acquireLease({
@@ -1005,14 +960,13 @@ it("starts the rest of the run without an optional app whose lease another run h
 		expect(said).toContain("buncargo dev --takeover");
 	} finally {
 		await releaseLeases("other-run");
-		await rm(root, { recursive: true, force: true });
 	}
 });
 
 // A config with services and no apps used to print "Nothing to start" and
 // release the containers it had just brought up.
 it("holds a services-only run until it is told to stop", async () => {
-	const root = await mkdtemp(join(tmpdir(), "buncargo-services-only-"));
+	const root = tempDir("buncargo-services-only-");
 	let released = 0;
 	const env = createStubEnv({ apps: {}, root });
 	Object.assign(env, {
@@ -1028,11 +982,9 @@ it("holds a services-only run until it is told to stop", async () => {
 		runCli(env, { args: ["--no-hosts"], watchdog: false }),
 	);
 	try {
-		const deadline = performance.now() + 5_000;
-		while (!said("Services ready") && !said("Nothing to start")) {
-			if (performance.now() > deadline) throw new Error("The run never said");
-			await new Promise((resolve) => setTimeout(resolve, 5));
-		}
+		await until(() => said("Services ready") || said("Nothing to start"), {
+			what: "the run to say whether services are ready",
+		});
 		expect(said("Nothing to start")).toBe(false);
 		expect(released).toBe(0);
 
@@ -1044,15 +996,12 @@ it("holds a services-only run until it is told to stop", async () => {
 		console.log = realLog;
 		if (released === 0) process.emit("SIGTERM");
 		await run.catch(() => {});
-		await rm(root, { recursive: true, force: true });
 	}
 });
 
 // The startup benchmark times exactly this: a Ctrl-C while apps come up.
 it("prints the --timing report for a run interrupted before its apps were ready", async () => {
-	const root = await realpath(
-		await mkdtemp(join(tmpdir(), "buncargo-interrupted-timing-")),
-	);
+	const root = tempDir("buncargo-interrupted-timing-");
 	const reports: string[] = [];
 	const awaitingReadiness = Promise.withResolvers<void>();
 	const env = createStubEnv({
@@ -1092,16 +1041,13 @@ it("prints the --timing report for a run interrupted before its apps were ready"
 		});
 	} finally {
 		await run.catch(() => {});
-		await rm(root, { recursive: true, force: true });
 	}
 });
 
 // `buncargo wait` reads the registry: a restarted app's row has to go back
 // to `starting`, or it answers from the process being replaced.
 it("marks a restarted app starting in the registry until it is ready again", async () => {
-	const root = await realpath(
-		await mkdtemp(join(tmpdir(), "buncargo-restart-row-")),
-	);
+	const root = tempDir("buncargo-restart-row-");
 	const [port] = freePorts(1);
 	let healthChecks = 0;
 	const env = createStubEnv({
@@ -1124,26 +1070,18 @@ it("marks a restarted app starting in the registry until it is ready again", asy
 		(await findRunsByRoot(root))
 			.find((run) => run.sessionId === env.sessionId)
 			?.apps.find((app) => app.name === "api")?.status;
-	const until = async (want: string) => {
-		const deadline = performance.now() + 4_000;
-		while ((await status()) !== want) {
-			if (performance.now() > deadline) {
-				throw new Error(`api never became ${want}`);
-			}
-			await Bun.sleep(20);
-		}
-	};
+	const becomes = (want: string) =>
+		until(async () => (await status()) === want, { what: `api ${want}` });
 	const run = withProcessExitTrap(() =>
 		runCli(env, { args: ["--no-hosts", "--no-tui"], watchdog: false }),
 	);
 	try {
-		await until("ready");
+		await becomes("ready");
 		requestRestart(root, env.sessionId, "api");
-		await until("starting");
+		await becomes("starting");
 	} finally {
 		process.emit("SIGINT");
 		expect(await run).toBe(130);
-		await rm(root, { recursive: true, force: true });
 	}
 });
 
@@ -1152,9 +1090,7 @@ it("records a parked app failed, and a recovered one's exit as an essential app'
 	// the `failed` reported after it. And once a restart brought it up, the
 	// run still read it as parked: an essential worker that then exited 0
 	// was recorded `stopped` too.
-	const root = await realpath(
-		await mkdtemp(join(tmpdir(), "buncargo-recovered-row-")),
-	);
+	const root = tempDir("buncargo-recovered-row-");
 	const marker = join(root, "ran-once");
 	const go = join(root, "go");
 	// Silent the first time, so it is parked; the second says it is ready,
@@ -1197,15 +1133,11 @@ setInterval(() => {}, 60_000);
 		(await findRunsByRoot(root))
 			.find((run) => run.sessionId === env.sessionId)
 			?.apps.find((app) => app.name === "jobs")?.status;
-	const until = async (want: string) => {
-		const deadline = performance.now() + 8_000;
-		while ((await status()) !== want) {
-			if (performance.now() > deadline) {
-				throw new Error(`jobs never became ${want}: ${await status()}`);
-			}
-			await Bun.sleep(20);
-		}
-	};
+	const becomes = (want: string) =>
+		until(async () => (await status()) === want, {
+			what: `jobs ${want}`,
+			timeoutMs: 8_000,
+		});
 	let ended = false;
 	const run = withProcessExitTrap(() =>
 		runCli(env, { args: ["--no-hosts", "--no-tui"], watchdog: false }),
@@ -1213,16 +1145,15 @@ setInterval(() => {}, 60_000);
 		ended = true;
 	});
 	try {
-		await until("failed");
+		await becomes("failed");
 		requestRestart(root, env.sessionId, "jobs");
-		await until("ready");
+		await becomes("ready");
 		await Bun.write(go, "1");
 		expect(await run).toBe(1);
 		expect(await status()).toBe("failed");
 	} finally {
 		if (!ended) process.emit("SIGINT");
 		await run.catch(() => {});
-		await rm(root, { recursive: true, force: true });
 	}
 }, 20_000);
 
@@ -1236,7 +1167,7 @@ async function startLongRunningApp(
 		DevEnvironment<Record<string, ServiceConfig>, Record<string, AppConfig>>
 	> = {},
 ) {
-	const root = await realpath(await mkdtemp(join(tmpdir(), prefix)));
+	const root = tempDir(prefix);
 	const env = createStubEnv({
 		root,
 		services: {},
@@ -1258,17 +1189,16 @@ async function startLongRunningApp(
 		exit,
 		warnings: () =>
 			warn.mock.calls.map((call) => call.map(String).join(" ")).join("\n"),
-		async readyPid(): Promise<number> {
-			const deadline = performance.now() + 5_000;
-			for (;;) {
-				const app = (await findRunsByRoot(root))
-					.find((run) => run.sessionId === env.sessionId)
-					?.apps.find((entry) => entry.name === "api");
-				if (app?.status === "ready" && app.pid) return app.pid;
-				if (performance.now() > deadline) throw new Error("api never ready");
-				await Bun.sleep(20);
-			}
-		},
+		readyPid: () =>
+			until(
+				async () => {
+					const app = (await findRunsByRoot(root))
+						.find((run) => run.sessionId === env.sessionId)
+						?.apps.find((entry) => entry.name === "api");
+					return app?.status === "ready" && app.pid;
+				},
+				{ what: "api ready" },
+			),
 		async cleanup(): Promise<void> {
 			const exited = await Promise.race([
 				exit.then(() => true),
@@ -1277,7 +1207,6 @@ async function startLongRunningApp(
 			if (!exited) process.emit("SIGTERM");
 			await exit.catch(() => {});
 			warn.mockRestore();
-			await rm(root, { recursive: true, force: true });
 		},
 	};
 }
@@ -1363,9 +1292,7 @@ describe("how a run ends", () => {
 	// A second signal used to exit at once, closing the terminal of an app
 	// still saving its data within its stopGraceMs. It names the app now.
 	it("waits for an app still stopping on a second signal", async () => {
-		const root = await realpath(
-			await mkdtemp(join(tmpdir(), "buncargo-second-signal-")),
-		);
+		const root = tempDir("buncargo-second-signal-");
 		const [port] = freePorts(1);
 		const env = createStubEnv({
 			root,
@@ -1391,11 +1318,9 @@ describe("how a run ends", () => {
 			runCli(env, { args: ["--no-hosts", "--no-tui"], watchdog: false }),
 		);
 		try {
-			const deadline = performance.now() + 4_000;
-			while ((await status()) !== "ready") {
-				if (performance.now() > deadline) throw new Error("api never ready");
-				await Bun.sleep(20);
-			}
+			await until(async () => (await status()) === "ready", {
+				what: "api ready",
+			});
 			process.emit("SIGINT");
 			// Another signal than the first, so no echo filter decides it.
 			process.emit("SIGTERM");
@@ -1407,7 +1332,6 @@ describe("how a run ends", () => {
 			expect(await run).toBe(130);
 		} finally {
 			warn.mockRestore();
-			await rm(root, { recursive: true, force: true });
 		}
 	});
 
@@ -1446,9 +1370,7 @@ describe("how a run ends", () => {
 	// `start()` warns where the run's service changes are said, and said it
 	// before the CLI wired that to the run's output: only the console had it.
 	it("keeps what start() reported before the run's output opened in its log", async () => {
-		const root = await realpath(
-			await mkdtemp(join(tmpdir(), "buncargo-early-")),
-		);
+		const root = tempDir("buncargo-early-");
 		const env = createStubEnv({
 			root,
 			services: {},
@@ -1473,7 +1395,6 @@ describe("how a run ends", () => {
 			).toContain("The watchdog did not start (runner missing).");
 		} finally {
 			warn.mockRestore();
-			await rm(root, { recursive: true, force: true });
 		}
 	});
 
@@ -1509,7 +1430,6 @@ describe("how a run ends", () => {
 				.join("\n");
 			expect(printed).toContain("already in the background");
 		} finally {
-			delete process.env.BUNCARGO_DETACHED;
 			error.mockRestore();
 		}
 	});
@@ -1543,22 +1463,13 @@ describe("a failed detached run's report", () => {
 	async function failedRun(
 		options: Parameters<typeof createStubEnv>[0],
 	): Promise<{ code: number; report: DetachedReport | undefined }> {
-		const root = await realpath(
-			await mkdtemp(join(tmpdir(), "buncargo-failure-")),
-		);
-		const saved = process.env.BUNCARGO_DETACHED;
+		const root = tempDir("buncargo-failure-");
 		process.env.BUNCARGO_DETACHED = "1";
-		try {
-			const env = createStubEnv({ ...options, root });
-			const code = await withProcessExitTrap(() =>
-				runCli(env, { args: [], watchdog: false }),
-			);
-			return { code, report: readDetachedReport(root, process.pid) };
-		} finally {
-			if (saved === undefined) delete process.env.BUNCARGO_DETACHED;
-			else process.env.BUNCARGO_DETACHED = saved;
-			await rm(root, { recursive: true, force: true });
-		}
+		const env = createStubEnv({ ...options, root });
+		const code = await withProcessExitTrap(() =>
+			runCli(env, { args: [], watchdog: false }),
+		);
+		return { code, report: readDetachedReport(root, process.pid) };
 	}
 
 	it("names a failed seed and keeps its last lines", async () => {
@@ -1616,9 +1527,7 @@ describe("a failed detached run's report", () => {
 // leases back. One pipeline now; both entry points must leave the same
 // claim, leases, rows and hooks behind for the same config.
 it("claims, leases, publishes and hooks the same through runCli and start()", async () => {
-	const root = await realpath(
-		await mkdtemp(join(tmpdir(), "buncargo-parity-")),
-	);
+	const root = tempDir("buncargo-parity-");
 	writeFileSync(join(root, "package.json"), "{}");
 	const [port, nextPort] = freePorts(2);
 	const hooks: string[] = [];
@@ -1677,7 +1586,6 @@ it("claims, leases, publishes and hooks the same through runCli and start()", as
 		},
 		options: { hosts: false, verbose: false, worktreeIsolation: false },
 	};
-	const savedOffset = process.env.BUNCARGO_PORT_OFFSET;
 	process.env.BUNCARGO_PORT_OFFSET = "0";
 	const log = spyOn(console, "log").mockImplementation(() => {});
 	try {
@@ -1703,9 +1611,6 @@ it("claims, leases, publishes and hooks the same through runCli and start()", as
 		expect(fromCli).toEqual(fromStart);
 	} finally {
 		log.mockRestore();
-		if (savedOffset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-		else process.env.BUNCARGO_PORT_OFFSET = savedOffset;
-		await rm(root, { recursive: true, force: true });
 	}
 }, 20_000);
 

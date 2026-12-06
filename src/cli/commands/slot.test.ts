@@ -1,42 +1,19 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { describe, expect, it } from "bun:test";
+import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { NOT_CI, useTempDirs } from "../../core/test-env.testing";
+import { runCli } from "../cli.testing";
 
-const cli = resolve(import.meta.dir, "../bin.ts");
-const homes: string[] = [];
-
-afterEach(() => {
-	for (const home of homes.splice(0)) {
-		rmSync(home, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 /** The CLI in a scratch home, outside CI, so it takes a real slot. */
 function runSlot(args: string[], env: Record<string, string> = {}) {
-	const home = mkdtempSync(join(tmpdir(), "buncargo-slot-home-"));
-	homes.push(home);
-	const childEnv: Record<string, string | undefined> = {
-		...process.env,
-		HOME: home,
-		...env,
-	};
-	for (const name of [
-		"CI",
-		"GITHUB_ACTIONS",
-		"GITLAB_CI",
-		"CIRCLECI",
-		"JENKINS_URL",
-	]) {
-		delete childEnv[name];
-	}
-	const result = Bun.spawnSync([process.execPath, cli, "slot", ...args], {
-		cwd: tmpdir(),
-		env: childEnv,
-		stdout: "pipe",
-		stderr: "pipe",
+	const home = tempDir("buncargo-slot-home-");
+	const result = runCli(tmpdir(), ["slot", ...args], {
+		env: { ...NOT_CI, HOME: home, ...env },
 	});
-	return { ...result, home, stdout: result.stdout.toString() };
+	return { ...result, home };
 }
 
 describe("buncargo slot", () => {

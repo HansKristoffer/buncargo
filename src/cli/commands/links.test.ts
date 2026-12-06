@@ -7,25 +7,11 @@ import {
 	retireProjectRuns,
 } from "../../core/run-registry";
 import { freePorts, useTempHome } from "../../core/test-env.testing";
+import { runCli } from "../cli.testing";
 import type { EnvJson, LinksJson, StatusJson } from "../json-documents";
 
 const home = useTempHome();
-const BIN = join(import.meta.dir, "..", "bin.ts");
 const PKG_ROOT = join(import.meta.dir, "..", "..", "..");
-
-function runCliCommand(cwd: string, args: string[]) {
-	const result = Bun.spawnSync([process.execPath, BIN, ...args], {
-		cwd,
-		env: { ...process.env },
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	return {
-		exitCode: result.exitCode,
-		stdout: result.stdout.toString(),
-		stderr: result.stderr.toString(),
-	};
-}
 
 function writeConsumerConfig(root: string, apiPort: number): void {
 	const entry = join(PKG_ROOT, "src", "index.ts");
@@ -67,18 +53,14 @@ describe("buncargo links CLI", () => {
 		writeConsumerConfig(consumerRoot, apiPort);
 
 		// 1. Not running yet: links --json shows not-running, --check exits 1.
-		const notRunning = runCliCommand(consumerRoot, [
-			"links",
-			"--json",
-			"--check",
-		]);
+		const notRunning = runCli(consumerRoot, ["links", "--json", "--check"]);
 		expect(notRunning.exitCode).toBe(1);
 		const notRunningDoc = JSON.parse(notRunning.stdout) as LinksJson;
 		expect(notRunningDoc.links[0]?.status).toBe("not-running");
 		expect(notRunningDoc.errors[0]).toContain('Required link "backend"');
 
 		// Cloud profile disables the link -> --check exits 0.
-		const cloudCheck = runCliCommand(consumerRoot, [
+		const cloudCheck = runCli(consumerRoot, [
 			"links",
 			"--json",
 			"--check",
@@ -132,18 +114,14 @@ describe("buncargo links CLI", () => {
 		});
 
 		try {
-			const ambiguous = runCliCommand(consumerRoot, [
-				"links",
-				"--json",
-				"--check",
-			]);
+			const ambiguous = runCli(consumerRoot, ["links", "--json", "--check"]);
 			expect(ambiguous.exitCode).toBe(1);
 			const ambiguousDoc = JSON.parse(ambiguous.stdout) as LinksJson;
 			expect(ambiguousDoc.links[0]?.status).toBe("ambiguous");
 			expect(ambiguousDoc.links[0]?.candidates).toHaveLength(2);
 
 			// 3. Pin backend to backendB -> links --check exits 0 and env/status see backendB.
-			const pinned = runCliCommand(consumerRoot, [
+			const pinned = runCli(consumerRoot, [
 				"links",
 				"pin",
 				"backend",
@@ -151,11 +129,7 @@ describe("buncargo links CLI", () => {
 			]);
 			expect(pinned.exitCode).toBe(0);
 
-			const linked = runCliCommand(consumerRoot, [
-				"links",
-				"--json",
-				"--check",
-			]);
+			const linked = runCli(consumerRoot, ["links", "--json", "--check"]);
 			expect(linked.exitCode).toBe(0);
 			const linkedDoc = JSON.parse(linked.stdout) as LinksJson;
 			expect(linkedDoc.links[0]?.status).toBe("linked");
@@ -164,7 +138,7 @@ describe("buncargo links CLI", () => {
 			expect(linkedDoc.links[0]?.link?.env).toEqual({ BACKEND_TAG: "from-b" });
 
 			// `buncargo env --get links.backend.urls.core` and `NEXT_PUBLIC_BB_CORE_URL`
-			const gotUrl = runCliCommand(consumerRoot, [
+			const gotUrl = runCli(consumerRoot, [
 				"env",
 				"--get",
 				"links.backend.urls.core",
@@ -172,7 +146,7 @@ describe("buncargo links CLI", () => {
 			expect(gotUrl.exitCode).toBe(0);
 			expect(gotUrl.stdout.trim()).toBe(`http://localhost:${corePortB}`);
 
-			const envAll = runCliCommand(consumerRoot, ["env"]);
+			const envAll = runCli(consumerRoot, ["env"]);
 			expect(envAll.exitCode).toBe(0);
 			const envDoc = JSON.parse(envAll.stdout) as EnvJson;
 			expect(envDoc.vars.NEXT_PUBLIC_BB_CORE_URL).toBe(
@@ -181,7 +155,7 @@ describe("buncargo links CLI", () => {
 			expect(envDoc.links.backend?.env.BACKEND_TAG).toBe("from-b");
 
 			// `buncargo status --json` includes links
-			const statusRes = runCliCommand(consumerRoot, ["status", "--json"]);
+			const statusRes = runCli(consumerRoot, ["status", "--json"]);
 			expect(statusRes.exitCode).toBe(0);
 			const statusDoc = JSON.parse(statusRes.stdout) as StatusJson;
 			expect(statusDoc.links[0]?.status).toBe("linked");
@@ -189,11 +163,10 @@ describe("buncargo links CLI", () => {
 
 			// 4. Reject unknown link name, self-pin, and a live checkout of another project
 			expect(
-				runCliCommand(consumerRoot, ["links", "pin", "nope", backendA])
-					.exitCode,
+				runCli(consumerRoot, ["links", "pin", "nope", backendA]).exitCode,
 			).toBe(1);
 			expect(
-				runCliCommand(consumerRoot, ["links", "pin", "backend", consumerRoot])
+				runCli(consumerRoot, ["links", "pin", "backend", consumerRoot])
 					.exitCode,
 			).toBe(1);
 
@@ -210,7 +183,7 @@ describe("buncargo links CLI", () => {
 				apps: [],
 			});
 			try {
-				const wrongPin = runCliCommand(consumerRoot, [
+				const wrongPin = runCli(consumerRoot, [
 					"links",
 					"pin",
 					"backend",
@@ -230,23 +203,15 @@ describe("buncargo links CLI", () => {
 			}
 
 			// 5. Unpin rejects unknown link names to catch typos
-			const typoUnpin = runCliCommand(consumerRoot, [
-				"links",
-				"unpin",
-				"backnd",
-			]);
+			const typoUnpin = runCli(consumerRoot, ["links", "unpin", "backnd"]);
 			expect(typoUnpin.exitCode).toBe(1);
 			expect(typoUnpin.stderr + typoUnpin.stdout).toContain("Unknown link");
 
 			// 6. Unpin returns to ambiguous state
-			const unpinned = runCliCommand(consumerRoot, [
-				"links",
-				"unpin",
-				"backend",
-			]);
+			const unpinned = runCli(consumerRoot, ["links", "unpin", "backend"]);
 			expect(unpinned.exitCode).toBe(0);
 			const afterUnpin = JSON.parse(
-				runCliCommand(consumerRoot, ["links", "--json"]).stdout,
+				runCli(consumerRoot, ["links", "--json"]).stdout,
 			) as LinksJson;
 			expect(afterUnpin.links[0]?.status).toBe("ambiguous");
 		} finally {

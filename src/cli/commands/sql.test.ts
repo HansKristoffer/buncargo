@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { describe, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { execAsync } from "../../core/process";
+import { join } from "node:path";
+import { fakeBinary, useTempDirs } from "../../core/test-env.testing";
 import { loadDevEnv } from "../../loader";
+import { runCli } from "../cli.testing";
 import { parseArgs } from "../command-spec";
 import { CliError } from "../errors";
 import {
@@ -22,7 +23,6 @@ function runSql(argv: string[], deps: SqlDeps): Promise<number> {
 	return runParsedSql(parsed, deps);
 }
 
-const cli = resolve(import.meta.dir, "../bin.ts");
 const credentials = { user: "app", password: "secret", database: "appdb" };
 const psql = ["env", "PGPASSWORD=secret", "psql", "-X", "-U", "app", "-d"];
 
@@ -47,7 +47,7 @@ describe("sqlClientCommand", () => {
 		);
 	});
 
-	it("runs an UPDATE or several statements plain under --json, and says why", () => {
+	it("runs an UPDATE plain under --json, and says why", () => {
 		const update = sqlClientCommand("postgres", credentials, {
 			input: { kind: "query", text: "update users set name = 'x'" },
 			json: true,
@@ -59,13 +59,6 @@ describe("sqlClientCommand", () => {
 		]);
 		expect(update.command).not.toContain("-A");
 		expect(update.plainReason).toContain("not a SELECT or WITH");
-
-		const two = sqlClientCommand("postgres", credentials, {
-			input: { kind: "query", text: "select 1; select 2" },
-			json: true,
-		});
-		expect(two.command.at(-1)).toBe("select 1; select 2");
-		expect(two.plainReason).toContain("more than one statement");
 	});
 
 	it("feeds a script on stdin and passes client arguments through", () => {
@@ -185,16 +178,10 @@ describe("scratch databases", () => {
 });
 
 describe("runSql", () => {
-	const roots: string[] = [];
-	afterEach(() => {
-		for (const root of roots.splice(0)) {
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
+	const tempDir = useTempDirs();
 
 	function fixture(services = "{postgres:{port:5432,database:'app'}}"): string {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-sql-")));
-		roots.push(root);
+		const root = tempDir("buncargo-sql-");
 		writeFileSync(join(root, "package.json"), "{}");
 		writeFileSync(
 			join(root, "dev.config.ts"),
@@ -404,6 +391,7 @@ describe("runSql", () => {
 		]);
 		expect(recorded.warned).toHaveLength(2);
 		expect(recorded.warned[0]).toContain("ran as plain SQL");
+		expect(recorded.warned[1]).toContain("has more than one statement");
 	});
 
 	it("shows errors of a wrapped query in the user's own lines", async () => {
@@ -437,22 +425,20 @@ describe("runSql", () => {
 		expect(unnamed?.slice(0, 2)).toEqual(["exec", "clickhouse"]);
 	});
 
-	it("leaves stdout to the client, byte for byte", async () => {
+	it("leaves stdout to the client, byte for byte", () => {
 		const root = fixture();
-		const docker = join(root, "docker");
 		// `ps` finds the container; `exec` is the client printing its rows.
-		writeFileSync(
-			docker,
-			"#!/bin/sh\ncase \"$1\" in\n  ps) echo f00 ;;\n  exec) printf ' ?column? \\n----------\\n        1\\n' ;;\nesac\n",
-			{ mode: 0o755 },
-		);
-
-		const result = await execAsync(
-			[process.execPath, cli, "sql", "-c", "select 1"],
+		const docker = fakeBinary(
 			root,
-			{ BUNCARGO_CONTAINER_BINARY: docker },
+			"docker",
+			"case \"$1\" in\n  ps) echo f00 ;;\n  exec) printf ' ?column? \\n----------\\n        1\\n' ;;\nesac\n",
 		);
 
+		const result = runCli(root, ["sql", "-c", "select 1"], {
+			env: { BUNCARGO_CONTAINER_BINARY: docker },
+		});
+
+		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toBe(" ?column? \n----------\n        1\n");
 	});
 });

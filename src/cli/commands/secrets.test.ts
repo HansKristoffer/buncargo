@@ -1,19 +1,15 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { CI_ENV_VARS } from "../../core/runtime-flags";
+import { beforeEach, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { startFakeInfisical } from "../../core/secrets/fake-infisical.testing";
+import { NOT_CI, useTempDirs } from "../../core/test-env.testing";
+import { runCli, spawnCli } from "../cli.testing";
 
-const cli = resolve(import.meta.dir, "../bin.ts");
+const tempDir = useTempDirs();
 let dir: string;
 
 beforeEach(() => {
-	dir = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-secrets-cli-")));
-});
-afterEach(() => {
-	rmSync(dir, { recursive: true, force: true });
+	dir = tempDir("buncargo-secrets-cli-");
 });
 
 /** `buncargo secrets ls` in a project with `config`, under its own HOME. */
@@ -22,17 +18,33 @@ function secretsLs(config: string, args: string[]) {
 		join(dir, "dev.config.ts"),
 		`export default { projectPrefix: "secrets", services: {}, ${config} };`,
 	);
-	const env: Record<string, string | undefined> = {
-		...process.env,
-		HOME: join(dir, "home"),
-	};
-	for (const name of CI_ENV_VARS) delete env[name];
-	const result = spawnSync(process.execPath, [cli, "secrets", "ls", ...args], {
-		cwd: dir,
-		env,
-		encoding: "utf-8",
+	const result = runCli(dir, ["secrets", "ls", ...args], {
+		env: { ...NOT_CI, HOME: join(dir, "home") },
 	});
-	return { code: result.status, stderr: result.stderr };
+	return { code: result.exitCode, stderr: result.stderr };
+}
+
+/** `buncargo secrets <args>` against a fake Infisical, without blocking it. */
+async function secretsAgainst(
+	infisical: ReturnType<typeof startFakeInfisical>,
+	args: string[],
+	exported: Record<string, string> = {},
+) {
+	const result = await spawnCli(dir, ["secrets", ...args], {
+		env: {
+			...NOT_CI,
+			...exported,
+			HOME: infisical.home,
+			BUNCARGO_INFISICAL_PATH: infisical.cliPath,
+			INFISICAL_CLIENT_ID: undefined,
+			INFISICAL_CLIENT_SECRET: undefined,
+		},
+	});
+	return {
+		code: result.exitCode,
+		stdout: Bun.stripANSI(result.stdout),
+		stderr: Bun.stripANSI(result.stderr),
+	};
 }
 
 const apps = `apps: { api: { port: 3000, devCommand: "true" }, web: { port: 3001, devCommand: "true", secrets: false } }`;
@@ -58,7 +70,7 @@ it("names the config change that gives an app a scope", () => {
 	);
 });
 
-/** `secrets ls --app=api` against a fake Infisical, without blocking it. */
+/** `secrets ls --app=api` against a fake Infisical requiring `required`. */
 async function secretsLsAgainst(
 	infisical: ReturnType<typeof startFakeInfisical>,
 	required: string[],
@@ -68,25 +80,12 @@ async function secretsLsAgainst(
 		join(dir, "dev.config.ts"),
 		`export default { projectPrefix: "secrets", services: {}, secrets: { projectId: "p1", siteUrl: ${JSON.stringify(infisical.siteUrl)} }, apps: { api: { port: 3000, devCommand: "true", secrets: { required: ${JSON.stringify(required)} } } } };`,
 	);
-	const env: Record<string, string | undefined> = {
-		...process.env,
-		...exported,
-		HOME: infisical.home,
-		BUNCARGO_INFISICAL_PATH: infisical.cliPath,
-	};
-	for (const name of CI_ENV_VARS) delete env[name];
-	delete env.INFISICAL_CLIENT_ID;
-	delete env.INFISICAL_CLIENT_SECRET;
-	const proc = Bun.spawn(
-		[process.execPath, cli, "secrets", "ls", "--app=api"],
-		{ cwd: dir, env, stdout: "pipe", stderr: "pipe" },
+	const { code, stdout, stderr } = await secretsAgainst(
+		infisical,
+		["ls", "--app=api"],
+		exported,
 	);
-	const [stdout, stderr, code] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
-	return { code, output: Bun.stripANSI(stdout + stderr) };
+	return { code, output: stdout + stderr };
 }
 
 // `dev` refuses on a key that is empty everywhere and starts with one only
@@ -151,35 +150,8 @@ it("lists layered scopes and honors --profile in secrets ls and secrets check", 
 		};`,
 	);
 
-	const runCli = async (args: string[]) => {
-		const env: Record<string, string | undefined> = {
-			...process.env,
-			HOME: infisical.home,
-			BUNCARGO_INFISICAL_PATH: infisical.cliPath,
-		};
-		for (const name of CI_ENV_VARS) delete env[name];
-		delete env.INFISICAL_CLIENT_ID;
-		delete env.INFISICAL_CLIENT_SECRET;
-		const proc = Bun.spawn([process.execPath, cli, "secrets", ...args], {
-			cwd: dir,
-			env,
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		const [stdout, stderr, code] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
-			proc.exited,
-		]);
-		return {
-			code,
-			stdout: Bun.stripANSI(stdout),
-			stderr: Bun.stripANSI(stderr),
-		};
-	};
-
 	try {
-		const localLs = await runCli(["ls", "--app=backend"]);
+		const localLs = await secretsAgainst(infisical, ["ls", "--app=backend"]);
 		expect(localLs.code).toBe(0);
 		expect(localLs.stdout).toContain("p1 local/backend");
 		expect(localLs.stdout).toContain("p1 prod/functions");
@@ -187,14 +159,22 @@ it("lists layered scopes and honors --profile in secrets ls and secrets check", 
 		expect(localLs.stdout).toMatch(/UNLEASH_A\s+infisical/);
 		expect(localLs.stdout).not.toContain("PROD_BLOCKED");
 
-		const devLs = await runCli(["ls", "--app=backend", "--profile=dev"]);
+		const devLs = await secretsAgainst(infisical, [
+			"ls",
+			"--app=backend",
+			"--profile=dev",
+		]);
 		expect(devLs.code).toBe(0);
 		expect(devLs.stdout).toContain("p1 dev/backend");
 		expect(devLs.stdout).toContain("p1 prod/functions");
 		expect(devLs.stdout).toMatch(/DEV_ONLY\s+infisical/);
 		expect(devLs.stdout).not.toContain("LOCAL_ONLY");
 
-		const devCheck = await runCli(["check", "--json", "--profile=dev"]);
+		const devCheck = await secretsAgainst(infisical, [
+			"check",
+			"--json",
+			"--profile=dev",
+		]);
 		expect(devCheck.code).toBe(0);
 		const checkJson = JSON.parse(devCheck.stdout) as {
 			ok: boolean;
@@ -212,7 +192,11 @@ it("lists layered scopes and honors --profile in secrets ls and secrets check", 
 			),
 		).toBe(true);
 
-		const offlineCheck = await runCli(["check", "--json", "--profile=offline"]);
+		const offlineCheck = await secretsAgainst(infisical, [
+			"check",
+			"--json",
+			"--profile=offline",
+		]);
 		expect(offlineCheck.code).toBe(0);
 		expect(JSON.parse(offlineCheck.stdout).scopes).toEqual([]);
 	} finally {

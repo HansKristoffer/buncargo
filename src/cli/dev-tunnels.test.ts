@@ -1,13 +1,11 @@
 import { expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
 	buildRunEntry,
 	loadRuns,
 	publishRun,
 	retireRuns,
 } from "../core/run-registry";
+import { useTempDirs } from "../core/test-env.testing";
 import {
 	type PublicTunnel,
 	resolveExposeTargets,
@@ -15,6 +13,8 @@ import {
 } from "../core/tunnel";
 import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
 import { createTunnelCoordinator } from "./dev-tunnels";
+
+const tempDir = useTempDirs();
 
 /** An environment with one exposable `db` service and no apps. */
 function dbEnvironment(overrides: object = {}) {
@@ -197,7 +197,7 @@ it("keeps the URLs apps printed when its tunnels open and close", async () => {
 });
 
 it("inherits a reused app's tunnel URL from the live run serving it, on its port only", async () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-tunnel-reuse-"));
+	const root = tempDir("buncargo-tunnel-reuse-");
 	const publicUrls: Record<string, string> = {};
 	const env = {
 		sessionId: "tunnel-reuser",
@@ -314,6 +314,5 @@ it("inherits a reused app's tunnel URL from the live run serving it, on its port
 				["tunnel-owner", "tunnel-reuser"].includes(run.sessionId),
 			),
 		);
-		rmSync(root, { recursive: true, force: true });
 	}
 });

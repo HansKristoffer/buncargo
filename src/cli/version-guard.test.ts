@@ -1,14 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "../core/test-env.testing";
 import { lockfileStamp, writeInstallStamp } from "./install-stamp";
 import {
 	decideInstall,
@@ -17,17 +10,11 @@ import {
 	refreshesStaleInstall,
 } from "./version-guard";
 
-const dirs: string[] = [];
-
-afterEach(() => {
-	for (const dir of dirs.splice(0))
-		rmSync(dir, { recursive: true, force: true });
-});
+const tempDir = useTempDirs();
 
 /** A repository whose package.json lists buncargo, and a CLI running from elsewhere. */
 function project(installed?: { version: string; bin?: boolean }) {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-guard-"));
-	dirs.push(root);
+	const root = tempDir("buncargo-guard-");
 	mkdirSync(join(root, ".git"));
 	writeFileSync(
 		join(root, "package.json"),
@@ -96,8 +83,7 @@ describe("decideVersionGuard", () => {
 	});
 
 	it("names the workspace root's package manager for a sub-package that lists buncargo", () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-guard-pnpm-"));
-		dirs.push(root);
+		const root = tempDir("buncargo-guard-pnpm-");
 		mkdirSync(join(root, ".git"));
 		writeFileSync(join(root, "package.json"), JSON.stringify({ name: "mono" }));
 		writeFileSync(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
@@ -130,8 +116,7 @@ describe("decideVersionGuard", () => {
 	});
 
 	it("runs anywhere that is not a buncargo project", () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-guard-"));
-		dirs.push(root);
+		const root = tempDir("buncargo-guard-");
 		mkdirSync(join(root, ".git"));
 		writeFileSync(join(root, "package.json"), JSON.stringify({ name: "x" }));
 		expect(
@@ -148,8 +133,7 @@ describe("decideInstall", () => {
 
 	/** A monorepo root with bun.lock; buncargo is listed by one workspace. */
 	function monorepo() {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-install-"));
-		dirs.push(root);
+		const root = tempDir("buncargo-install-");
 		mkdirSync(join(root, ".git"));
 		writeFileSync(join(root, "package.json"), JSON.stringify({ name: "mono" }));
 		writeFileSync(join(root, "bun.lock"), "{}");
@@ -228,8 +212,7 @@ describe("decideInstall", () => {
 	});
 
 	it("detects missing or stale node_modules for pnpm-lock.yaml repos", () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-pnpm-install-"));
-		dirs.push(root);
+		const root = tempDir("buncargo-pnpm-install-");
 		mkdirSync(join(root, ".git"));
 		writeFileSync(
 			join(root, "package.json"),
