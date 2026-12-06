@@ -1,3 +1,5 @@
+import { appClosure, appDependents } from "../../planning";
+
 /** What ordering reads off an app: a resolved one or one as written. */
 interface OrderedApp {
 	needsPublicUrls?: boolean;
@@ -34,57 +36,34 @@ export function planSpawnOrder<TApp extends OrderedApp>(
 	defer: boolean,
 	barrierApps?: readonly string[],
 ): SpawnOrder<TApp> {
-	const late = new Set<string>(
-		defer
-			? Object.entries(apps)
-					.filter(([, app]) => app.needsPublicUrls)
-					.map(([name]) => name)
-			: [],
-	);
-	// Anything that starts after a late app is late too, transitively.
-	let changed = late.size > 0;
-	while (changed) {
-		changed = false;
-		for (const [name, app] of Object.entries(apps)) {
-			if (late.has(name)) continue;
-			if (app.startAfter?.some((dependency) => late.has(dependency))) {
-				late.add(name);
-				changed = true;
-			}
-		}
-	}
+	// Late: the `needsPublicUrls` apps, and anything that starts after one,
+	// transitively.
+	const late = defer
+		? appDependents(
+				apps,
+				(app) => app.needsPublicUrls === true,
+				(app) => app.startAfter,
+			)
+		: new Set<string>();
 
 	// Barrier prerequisites: every named barrier app in `apps` plus anything
 	// they `startAfter` (transitively), so the barrier never waits on an app
-	// sitting in a later phase.
-	for (const name of barrierApps ?? []) {
-		if (name in apps && late.has(name)) {
+	// sitting in a later phase. Lateness passes to dependents, so a late
+	// prerequisite makes its barrier app late too.
+	const barrierRoots = (barrierApps ?? []).filter((name) => name in apps);
+	for (const name of barrierRoots) {
+		if (late.has(name)) {
 			// Validation rejects this; reaching here means a caller skipped it.
 			throw new Error(
 				`Barrier app "${name}" waits for public URLs (needsPublicUrls) and cannot run before wave 1`,
 			);
 		}
 	}
-	const preBarrier = new Set<string>(
-		(barrierApps ?? []).filter((name) => name in apps),
+	const preBarrier = new Set(
+		appClosure(apps, barrierRoots, (app) =>
+			app.startAfter?.filter((dependency) => dependency in apps),
+		),
 	);
-	let addedPrereq = preBarrier.size > 0;
-	while (addedPrereq) {
-		addedPrereq = false;
-		for (const name of [...preBarrier]) {
-			for (const dep of apps[name]?.startAfter ?? []) {
-				if (dep in apps && !preBarrier.has(dep)) {
-					if (late.has(dep)) {
-						throw new Error(
-							`Barrier app "${name}" starts after "${dep}", which waits for public URLs (needsPublicUrls)`,
-						);
-					}
-					preBarrier.add(dep);
-					addedPrereq = true;
-				}
-			}
-		}
-	}
 
 	const pick = (predicate: (name: string) => boolean): Record<string, TApp> =>
 		Object.fromEntries(
