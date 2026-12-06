@@ -76,8 +76,8 @@ export function createAppleContainerCli(
 /**
  * Apple phrases "no such container" (or volume) several ways depending on
  * the subcommand. A missing image is not one: read as a missing container, a
- * `start` that failed for its image fell through to a `run` that collides
- * with the container still there.
+ * `start` that failed for its image would fall through to a `run` that
+ * collides with the container still there.
  */
 export function isMissingResourceMessage(message: string): boolean {
 	const missing =

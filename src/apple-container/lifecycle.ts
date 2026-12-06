@@ -382,8 +382,7 @@ export async function appleStopByIds(
 		timeoutMs: 60_000,
 	});
 
-	// Same reason as in `appleDown`: reporting success over a failed stop tells
-	// the caller the ports are free when they are not.
+	// As in `appleDown`: a failed stop must not read as freed ports.
 	if (!result.ok && !isMissingResourceMessage(result.stderr)) {
 		failed(result, `stop containers ${ids.join(", ")}`);
 	}
