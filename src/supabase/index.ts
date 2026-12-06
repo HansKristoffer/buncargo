@@ -238,7 +238,6 @@ function typesUpToDate(output: string, stamp: string, inputs: string): boolean {
 	return contentHash(readFileSync(output, "utf8")) === recorded.written;
 }
 
-/** The keys of {@link SUPABASE_SERVICES}. */
 type SupabaseServiceKey =
 	(typeof SUPABASE_SERVICES)[keyof typeof SUPABASE_SERVICES];
 
