@@ -62,8 +62,9 @@ export interface DevRunClaimApi {
 	 * The containers are gone, so there is nothing to hold: this session's
 	 * entry goes, and so does any finished session for the same checkout
 	 * whose containers were all on this runtime (`heldOnlyOn`). Releasing
-	 * instead left entries for a later sweep to find empty. `containersDown`
-	 * says whether the teardown downed this runtime's containers at all.
+	 * instead would leave entries for a later sweep to find empty.
+	 * `containersDown` says whether the teardown downed this runtime's
+	 * containers at all.
 	 */
 	retireRun(options: { containersDown: boolean }): Promise<void>;
 	/**
@@ -227,8 +228,8 @@ export function createRunClaimApi(
 	}
 
 	// The hold of the last claim. A later claim that names none (a `start()`
-	// after a `stop()`) keeps it: resolving that afresh dropped a hold the
-	// first claim asked for, which kept the containers forever.
+	// after a `stop()`) keeps it: resolving it afresh would drop the hold the
+	// first claim asked for and keep the containers forever.
 	let lastHold: RunHold | undefined;
 	let lastProduction = false;
 

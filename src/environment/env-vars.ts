@@ -483,7 +483,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 	/**
 	 * {@link exec} without the unallocated-ports refusal, for an integration
 	 * stack's `down`: it stops this checkout's stack by its project name and
-	 * reaches no port, and refusing left the stack running.
+	 * reaches no port, and refusing would leave the stack running.
 	 */
 	async function execTeardown(
 		cmd: string | readonly string[],

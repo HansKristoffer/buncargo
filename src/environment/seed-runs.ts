@@ -147,7 +147,7 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 		}
 	}
 
-	/** Running the seed against an app that failed fails it, as it always did. */
+	/** A seed against an app that failed would fail, so it fails without running. */
 	function throwIfFailed(): void {
 		const [app] = [...failed].filter((name) => down.has(name));
 		if (app === undefined) return;
