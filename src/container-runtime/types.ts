@@ -114,9 +114,9 @@ export interface ServiceDiagnosis {
 /**
  * What a runtime knows about one of a project's service containers.
  *
- * Read in a single call for the whole project, because the questions a startup
- * asks (is everything up, and was it created from this config) used to cost
- * one runtime invocation per service each.
+ * Read in a single call for the whole project, so the questions a startup asks
+ * (is everything up, and was it created from this config) cost one runtime
+ * invocation, not one per service.
  */
 export interface ServiceRuntimeState {
 	/** Compose service name, from the `buncargo.service` label. */

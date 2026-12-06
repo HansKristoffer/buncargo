@@ -35,8 +35,8 @@ function compareCodePoint(a: string, b: string): number {
 }
 
 /**
- * AWS Signature Version 4 headers for a single S3 request to MinIO.
- * Pure, dependency-free, and tested directly against a local HTTP server.
+ * AWS Signature Version 4 headers for a single S3 request to MinIO. Pure and
+ * dependency-free.
  */
 export function signS3Request(input: {
 	method: "PUT" | "DELETE";

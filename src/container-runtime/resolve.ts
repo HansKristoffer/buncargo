@@ -146,9 +146,8 @@ export function resolveContainerRuntime(
  * Every backend that could run containers on this machine right now.
  *
  * `binary` applies only to `runtime` (by default the one
- * `BUNCARGO_CONTAINER_RUNTIME` selects), because it names one backend's
- * executable: applying it to both would probe for Apple's `container` by
- * running a pinned `docker`, and report the wrong one down.
+ * `BUNCARGO_CONTAINER_RUNTIME` selects): applied to both, it would probe for
+ * Apple's `container` by running a pinned `docker`.
  */
 export function availableContainerRuntimes(
 	options: ContainerRuntimeCandidateOptions = {},
@@ -180,9 +179,8 @@ export type ContainerRuntimeCandidateOptions =
  * Every backend this machine could have, without asking whether it is up.
  *
  * For a caller that is about to list anyway: a listing that fails already
- * means "not available", so probing first spent a process on every runtime
- * for an answer the listing gives for free. The sweep runs on a timer for as
- * long as anything is running, which is where that adds up.
+ * means "not available", so probing first would spend a process per runtime
+ * for nothing. The sweep runs on a timer, which is where that adds up.
  */
 export function containerRuntimeCandidates(
 	options: ContainerRuntimeCandidateOptions = {},
