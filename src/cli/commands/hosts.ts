@@ -4,12 +4,13 @@ import {
 	loadHostRoutes,
 	OUTDATED_DAEMON_MESSAGE,
 	pruneHostRoutes,
-	RELOAD_STALL_MS,
 	readHostsDaemonHealth,
+	reloadAge,
 	runHostsDaemon,
 	runHostsInstall,
 	runHostsUninstall,
 	syncHostsFile,
+	unservedHostnames,
 } from "../../core/hosts";
 import {
 	getCaPath,
@@ -167,9 +168,9 @@ async function printHostsStatus(): Promise<void> {
 		log.line(`  ${OUTDATED_DAEMON_MESSAGE}`);
 	} else if (health) {
 		log.line(`  protocol: ${health.protocol}`);
-		const ageMs = Date.now() - health.lastReloadAt;
-		const stale = ageMs > RELOAD_STALL_MS ? "  (stale)" : "";
-		log.line(`  refreshed: ${Math.round(ageMs / 1000)}s ago${stale}`);
+		const age = reloadAge(health);
+		const stale = age.stalled ? "  (stale)" : "";
+		log.line(`  refreshed: ${age.seconds}s ago${stale}`);
 		// Routes the previous leaf misses show below as not served; this is why.
 		if (health.bindError) {
 			log.line(`  certificate: cannot load the new one (${health.bindError})`);
@@ -215,17 +216,20 @@ async function printHostsStatus(): Promise<void> {
 	// Marked per route rather than summarized: the registry and the daemon
 	// disagreeing is invisible from either side alone, and it is the difference
 	// between a working named URL and a 404 from our own proxy.
-	const served =
-		health && !health.outdated ? new Set(health.hostnames) : undefined;
+	const unserved = new Set(
+		unservedHostnames(
+			health,
+			routes.map((route) => route.hostname),
+		),
+	);
 	for (const route of routes) {
 		const owner = route.kind === "app" ? `pid ${route.pid}` : "static";
-		const unserved =
-			served && !served.has(route.hostname)
-				? "  ← not served by the daemon"
-				: "";
+		const mark = unserved.has(route.hostname)
+			? "  ← not served by the daemon"
+			: "";
 
 		log.line(
-			`  ${route.hostname} → :${route.port}  (${route.kind}:${route.name}, ${owner})${unserved}`,
+			`  ${route.hostname} → :${route.port}  (${route.kind}:${route.name}, ${owner})${mark}`,
 		);
 	}
 }

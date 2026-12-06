@@ -1,9 +1,11 @@
 export { machineMkcert, syncCertificateForRoutes } from "./certificates";
-export { RELOAD_STALL_MS, runHostsDaemon } from "./daemon";
+export { runHostsDaemon } from "./daemon";
 export {
 	describeLoopbackHijack,
 	OUTDATED_DAEMON_MESSAGE,
 	readHostsDaemonHealth,
+	reloadAge,
+	unservedHostnames,
 	waitForDaemonRoutes,
 } from "./daemon-client";
 export { syncHostsFile } from "./hosts-file";

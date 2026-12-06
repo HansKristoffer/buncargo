@@ -24,8 +24,9 @@ import {
 	loadHostRoutes,
 	OUTDATED_DAEMON_MESSAGE,
 	type ProxyHealth,
-	RELOAD_STALL_MS,
 	readHostsDaemonHealth,
+	reloadAge,
+	unservedHostnames,
 } from "../../../core/hosts";
 import { isCaTrusted } from "../../../core/hosts/mkcert";
 import { hasDeclinedHosts } from "../../../core/hosts/onboarding";
@@ -824,20 +825,20 @@ function reportDaemonRouteGap(
 		return;
 	}
 
-	const served = new Set(health.hostnames);
-	const missing = registered
-		.map((route) => route.hostname)
-		.filter((hostname) => !served.has(hostname));
+	const missing = unservedHostnames(
+		health,
+		registered.map((route) => route.hostname),
+	);
 	if (missing.length > 0) {
 		report.issue(
 			`Named-hosts daemon is not serving ${missing.join(", ")}, which the registry lists. Run \`buncargo doctor --fix\`.`,
 		);
 	}
 
-	const ageMs = Date.now() - health.lastReloadAt;
-	if (ageMs > RELOAD_STALL_MS) {
+	const age = reloadAge(health);
+	if (age.stalled) {
 		report.issue(
-			`Named-hosts daemon has not refreshed its routes in ${Math.round(ageMs / 1000)}s. Run \`buncargo hosts install\` to restart it.`,
+			`Named-hosts daemon has not refreshed its routes in ${age.seconds}s. Run \`buncargo hosts install\` to restart it.`,
 		);
 	}
 }
