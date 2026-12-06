@@ -1,16 +1,11 @@
 import { isDefined, isRecord, safeJsonParse, toArray } from "hanzio";
-import {
-	type ContainerState,
-	isContainerServing,
-	parseContainerState,
-} from "../container-runtime/container-state";
+import { parseContainerState } from "../container-runtime/container-state";
 import type {
 	ContainerLogsRequest,
 	RuntimeContainer,
 } from "../container-runtime/types";
 import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
 import type { AppleCliResult, AppleContainerCli } from "./cli";
-import { containerNameFor } from "./run-plan";
 
 /**
  * Reading Apple `container` inventory.
@@ -21,16 +16,7 @@ import { containerNameFor } from "./run-plan";
  * rather than against a fixed schema.
  */
 
-export interface AppleContainerRecord {
-	id: string;
-	state: string;
-	labels: Record<string, string>;
-	ports: PublishedPort[];
-	/** The container's IPv4 address on Apple's network, while it runs. */
-	address?: string;
-}
-
-export interface PublishedPort {
+interface PublishedPort {
 	hostAddress?: string;
 	hostPort: number;
 	containerPort?: number;
@@ -144,10 +130,14 @@ function readAddress(source: Record<string, unknown>): string | undefined {
 	return undefined;
 }
 
-/** `parseContainerRecords`, or undefined for output that is not JSON at all. */
-function tryParseContainerRecords(
+/**
+ * Every container in `container ls --format json` output, or undefined for
+ * output that is not JSON at all: that is no inventory, and read as empty,
+ * `up` would collide with every container that is there.
+ */
+export function parseAppleContainers(
 	stdout: string,
-): AppleContainerRecord[] | undefined {
+): RuntimeContainer[] | undefined {
 	const trimmed = stdout.trim();
 	if (!trimmed) return [];
 
@@ -158,40 +148,22 @@ function tryParseContainerRecords(
 		.filter(isRecord)
 		.flatMap((entry) => {
 			const id = readId(entry);
-			if (!id) return [];
-
-			const address = readAddress(entry);
-
-			return [
-				{
-					id,
-					state: readState(entry),
-					labels: readLabels(entry),
-					ports: readPorts(entry),
-					...(address ? { address } : {}),
-				},
-			];
+			return id ? [toRuntimeContainer(id, entry)] : [];
 		});
 }
 
-/** Records from `container ls --format json`; output that is not JSON reads as none. */
-export function parseContainerRecords(stdout: string): AppleContainerRecord[] {
-	return tryParseContainerRecords(stdout) ?? [];
-}
-
-/**
- * One `container ls --all`: what is there, or that it could not be asked.
- * Kept apart because callers act on the difference: "nothing there" lets the
- * watch report a removed container and `up` create one, while "could not
- * ask" must change nothing.
- */
-export type AppleListing =
-	| { listed: true; records: AppleContainerRecord[] }
-	| { listed: false; error: string };
-
 export const LIST_ARGS = ["ls", "--all", "--format", "json"];
 
-export function readContainerListing(result: AppleCliResult): AppleListing {
+/**
+ * One `container ls --all`, or why it could not be asked. Callers act on the
+ * difference: "nothing there" lets the watch report a removed container and
+ * `up` create one, while "could not ask" must change nothing.
+ */
+export function readContainerListing(
+	result: AppleCliResult,
+):
+	| { listed: true; containers: RuntimeContainer[] }
+	| { listed: false; error: string } {
 	if (!result.ok) {
 		return {
 			listed: false,
@@ -199,17 +171,12 @@ export function readContainerListing(result: AppleCliResult): AppleListing {
 		};
 	}
 
-	const records = tryParseContainerRecords(result.stdout);
-	if (!records) {
+	const containers = parseAppleContainers(result.stdout);
+	if (!containers) {
 		return { listed: false, error: "container ls printed something not JSON" };
 	}
 
-	return { listed: true, records };
-}
-
-/** The records, or none where the runtime could not answer. */
-function recordsOrNone(listing: AppleListing): AppleContainerRecord[] {
-	return listing.listed ? listing.records : [];
+	return { listed: true, containers };
 }
 
 export function formatPublishedPorts(ports: PublishedPort[]): string {
@@ -223,14 +190,16 @@ export function formatPublishedPorts(ports: PublishedPort[]): string {
 		.join(", ");
 }
 
-/** The record's state in buncargo's words; see `container-state.ts`. */
-export function recordState(record: AppleContainerRecord): ContainerState {
-	return parseContainerState(record.state);
-}
-
-/** A record in buncargo's words, as every runtime-neutral reader takes it. */
-function toRuntimeContainer(record: AppleContainerRecord): RuntimeContainer {
-	const label = (name: string) => record.labels[name] || undefined;
+/** One listed container in buncargo's words, as every runtime-neutral reader takes it. */
+function toRuntimeContainer(
+	id: string,
+	entry: Record<string, unknown>,
+): RuntimeContainer {
+	const state = readState(entry);
+	const ports = readPorts(entry);
+	const address = readAddress(entry);
+	const all = readLabels(entry);
+	const label = (name: string) => all[name] || undefined;
 
 	const labels = {
 		// Apple has no Compose: its project label is the project both ways.
@@ -241,7 +210,7 @@ function toRuntimeContainer(record: AppleContainerRecord): RuntimeContainer {
 		service: label(BUNCARGO_LABELS.service),
 		serviceHash: label(BUNCARGO_LABELS.serviceHash),
 	};
-	const published = record.ports.flatMap((port) =>
+	const published = ports.flatMap((port) =>
 		Array.from({ length: port.count ?? 1 }, (_, offset) => ({
 			host: port.hostPort + offset,
 			target:
@@ -255,17 +224,17 @@ function toRuntimeContainer(record: AppleContainerRecord): RuntimeContainer {
 	);
 
 	return {
-		id: record.id,
-		name: record.id,
-		state: recordState(record),
-		runtimeState: record.state,
-		status: record.state,
+		id,
+		name: id,
+		state: parseContainerState(state),
+		runtimeState: state,
+		status: state,
 		ports: published.map(({ host }) => host),
 		...(targetPorts.length > 0
 			? { targetPorts: Object.fromEntries(targetPorts) }
 			: {}),
-		...(record.address ? { address: record.address } : {}),
-		portsText: formatPublishedPorts(record.ports),
+		...(address ? { address } : {}),
+		portsText: formatPublishedPorts(ports),
 		labels: Object.fromEntries(
 			Object.entries(labels).filter(([, value]) => value !== undefined),
 		),
@@ -277,35 +246,12 @@ export async function appleContainers(
 	cli: AppleContainerCli,
 	signal?: AbortSignal,
 ): Promise<RuntimeContainer[]> {
-	const listing = await listContainerRecordsAsync(cli, signal);
+	const listing = readContainerListing(
+		await cli.runAsync(LIST_ARGS, { signal, timeoutMs: 10_000 }),
+	);
 	if (!listing.listed) throw new Error(listing.error);
 
-	return listing.records.map(toRuntimeContainer);
-}
-
-async function listContainerRecordsAsync(
-	cli: AppleContainerCli,
-	signal?: AbortSignal,
-	timeoutMs = 10000,
-): Promise<AppleListing> {
-	return readContainerListing(
-		await cli.runAsync(LIST_ARGS, { signal, timeoutMs }),
-	);
-}
-
-/** Whether the service's container is running, for an interactive exec. */
-export async function isAppleServiceRunning(
-	cli: AppleContainerCli,
-	projectName: string,
-	serviceName: string,
-	signal?: AbortSignal,
-): Promise<boolean> {
-	const name = containerNameFor(projectName, serviceName);
-	const listing = await listContainerRecordsAsync(cli, signal);
-	const record = recordsOrNone(listing).find(
-		(candidate) => candidate.id === name,
-	);
-	return record !== undefined && isContainerServing(recordState(record));
+	return listing.containers;
 }
 
 /** `container logs` of one container, or empty when Apple won't say. */

@@ -1,3 +1,5 @@
+import { isContainerServing } from "../container-runtime/container-state";
+import { serviceContainerOf } from "../container-runtime/containers";
 import { containerRuntimeDisplayName } from "../container-runtime/names";
 import type {
 	ContainerRuntimeAdapter,
@@ -12,11 +14,7 @@ import {
 	isAppleContainerSupported,
 } from "./preflight";
 import { containerNameFor } from "./run-plan";
-import {
-	appleContainerLogs,
-	appleContainers,
-	isAppleServiceRunning,
-} from "./status";
+import { appleContainerLogs, appleContainers } from "./status";
 import { listAppleVolumes, removeAppleVolumes } from "./volumes";
 
 export interface AppleContainerAdapterOptions {
@@ -100,22 +98,21 @@ export function appleContainerRuntimeAdapter(
 		},
 
 		async execArgv(request) {
-			// Apple names the container itself, so the lookup only confirms it
-			// runs; otherwise the caller would print Apple's own "not found".
-			const isRunning = await isAppleServiceRunning(
-				cli,
+			// Only a running container: otherwise the caller would print
+			// Apple's own "not found". A listing that fails finds none.
+			const container = serviceContainerOf(
+				await appleContainers(cli, request.signal).catch(() => []),
 				request.projectName,
 				request.serviceName,
-				request.signal,
 			);
-			if (!isRunning) return undefined;
+			if (!container || !isContainerServing(container.state)) return undefined;
 
 			return [
 				options.binary ?? APPLE_CONTAINER_COMMAND,
 				"exec",
 				"-i",
 				...(request.tty ? ["-t"] : []),
-				containerNameFor(request.projectName, request.serviceName),
+				container.id,
 				...request.command,
 			];
 		},

@@ -5,6 +5,7 @@ import {
 import type {
 	ContainerDownRequest,
 	ContainerUpRequest,
+	RuntimeContainer,
 } from "../container-runtime/types";
 import { remainingTime } from "../core/deadline";
 import {
@@ -13,7 +14,6 @@ import {
 	type PortOwnerSnapshot,
 } from "../core/process";
 import { formatDone, formatStep, formatWarn } from "../core/style";
-import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
 import type { AppleCliResult, AppleContainerCli } from "./cli";
 import {
 	isAlreadyExistsMessage,
@@ -26,13 +26,7 @@ import {
 	type ContainerRunPlan,
 	projectVolumeNames,
 } from "./run-plan";
-import type { AppleContainerRecord } from "./status";
-import {
-	appleContainers,
-	LIST_ARGS,
-	readContainerListing,
-	recordState,
-} from "./status";
+import { appleContainers, LIST_ARGS, readContainerListing } from "./status";
 
 /**
  * Run one `container` argv against the operation's shared deadline; `stream`
@@ -143,13 +137,13 @@ async function pullIfMissing(
 async function startService(
 	run: AppleRun,
 	plan: ContainerRunPlan,
-	existing: AppleContainerRecord | undefined,
+	existing: RuntimeContainer | undefined,
 	verbose: boolean,
 	ownersOf: PortOwnerLookup,
 ): Promise<void> {
 	if (existing) {
-		const state = recordState(existing);
-		if (existing.labels[BUNCARGO_LABELS.serviceHash] === plan.configHash) {
+		const { state } = existing;
+		if (existing.labels.serviceHash === plan.configHash) {
 			if (isContainerServing(state)) return;
 			const started = await run(["start", plan.containerName]);
 			if (started.ok) return;
@@ -242,7 +236,7 @@ async function up(
 	const listing = readContainerListing(inventory);
 	if (!listing.listed) failed(inventory, "read container inventory");
 	const existing = new Map(
-		listing.records.map((record) => [record.id, record]),
+		listing.containers.map((container) => [container.id, container]),
 	);
 
 	for (const service of plan.services) {
@@ -296,8 +290,8 @@ async function down(
 	// Answered, but not with JSON: nothing here says the project is empty.
 	if (!listing.listed) failed(inventory, "read container inventory");
 
-	const records = listing.records.filter(
-		(record) => record.labels[BUNCARGO_LABELS.project] === request.projectName,
+	const records = listing.containers.filter(
+		(container) => container.labels.project === request.projectName,
 	);
 
 	if (records.length === 0 && !removeVolumes) {
@@ -322,13 +316,12 @@ async function down(
 		// graceful stop first: a container whose state Apple did not say may
 		// be a database that is running.
 		const running = records
-			.filter((record) => isContainerServing(recordState(record)))
+			.filter((record) => isContainerServing(record.state))
 			.map((record) => record.id);
 		const unsure = records
-			.filter((record) => {
-				const state = recordState(record);
-				return !isContainerServing(state) && !isContainerStopped(state);
-			})
+			.filter(
+				({ state }) => !isContainerServing(state) && !isContainerStopped(state),
+			)
 			.map((record) => record.id);
 
 		// Reporting "Containers stopped" over a failed stop would send the caller
