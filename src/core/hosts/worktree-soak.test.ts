@@ -6,10 +6,9 @@ import { useTempHome } from "../test-env.testing";
 import {
 	certificateFingerprint,
 	certificateServes,
-	machineMkcert,
 	readCertificatePair,
-	syncCertificateForRoutes,
-} from "./certificates";
+} from "./certificate-inspect";
+import { machineMkcert, syncCertificateForRoutes } from "./certificates";
 import { createHostsReloader } from "./daemon";
 import { waitForDaemonRoutes } from "./daemon-client";
 import { resolvedMkcertPath } from "./mkcert";

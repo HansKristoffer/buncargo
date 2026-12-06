@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { useTempHome } from "../test-env.testing";
 import { ensureMkcert, mintCert } from "./mkcert";
+import { getCertPath } from "./paths";
 
 const runHostsIntegration =
 	process.env.BUNCARGO_TEST_HOSTS === "1" ||
@@ -30,13 +31,12 @@ describe.skipIf(!runHostsIntegration)("hosts mkcert integration", () => {
 			const mkcert = await ensureMkcert();
 			expect(mkcert.length).toBeGreaterThan(0);
 
-			const minted = mintCert(
-				["api.serpier.localhost", "web.serpier.localhost"],
-				{ mkcertPath: mkcert, timeoutMs: 30_000 },
-			);
-			expect(minted.minted).toBe(true);
+			mintCert(["api.serpier.localhost", "web.serpier.localhost"], {
+				mkcertPath: mkcert,
+				timeoutMs: 30_000,
+			});
 
-			const pem = await Bun.file(minted.certPath).text();
+			const pem = await Bun.file(getCertPath()).text();
 			const cert = new X509Certificate(pem);
 			expect(cert.checkHost("api.serpier.localhost")).toBeTruthy();
 			expect(cert.checkHost("web.serpier.localhost")).toBeTruthy();

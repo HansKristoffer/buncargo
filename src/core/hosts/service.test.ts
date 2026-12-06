@@ -14,11 +14,11 @@ import {
 	isHostsServiceInstalled,
 	missingServiceTargets,
 	readHostsServiceManifest,
-	SYSTEMD_UNIT,
 	toHostsUserMessage,
 	uninstallHostsService,
 	writeHostsServiceManifest,
 } from "./service";
+import { SYSTEMD_UNIT } from "./service-files";
 
 const user = {
 	user: "kristoffer",
@@ -49,7 +49,6 @@ function recordingRunner(
 	const calls: RecordedCall[] = [];
 	const files = new Map<string, string>(options.files);
 	const runner: PrivilegedRunner = {
-		isRoot: () => false,
 		authorize() {
 			calls.push({ command: "authorize", args: [] });
 		},

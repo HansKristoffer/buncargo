@@ -33,8 +33,6 @@ import {
  * skip setup and silently fall back to `localhost:port`.
  */
 
-export { SYSTEMD_UNIT } from "./service-files";
-
 /**
  * The manifest's format. A later format keeps every field below and reads as
  * this one, so a project on an older buncargo still sees what is installed

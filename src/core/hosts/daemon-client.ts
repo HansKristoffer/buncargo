@@ -50,7 +50,37 @@ export async function isHostsDaemonHealthy(port?: number): Promise<boolean> {
 export async function isHostsDaemonWedged(): Promise<boolean> {
 	const health = await readHostsDaemonHealth();
 	if (!health || health.outdated) return true;
-	return Date.now() - health.lastReloadAt > RELOAD_STALL_MS;
+	return reloadAge(health).stalled;
+}
+
+/**
+ * How long ago the daemon last finished a reload, and whether that is long
+ * enough to read as a loop that has stopped ({@link RELOAD_STALL_MS}).
+ */
+export function reloadAge(health: { lastReloadAt: number }): {
+	seconds: number;
+	stalled: boolean;
+} {
+	const ageMs = Date.now() - health.lastReloadAt;
+	return {
+		seconds: Math.round(ageMs / 1000),
+		stalled: ageMs > RELOAD_STALL_MS,
+	};
+}
+
+/**
+ * Of `hostnames`, the ones the registry lists and a current daemon does not
+ * serve; none when it is down or outdated. Both halves look fine on their
+ * own, and only the browser sees the 404, so `hosts status` and `doctor` ask
+ * this.
+ */
+export function unservedHostnames(
+	health: ProxyHealth | undefined,
+	hostnames: readonly string[],
+): string[] {
+	if (!health || health.outdated) return [];
+	const served = new Set(health.hostnames);
+	return hostnames.filter((hostname) => !served.has(hostname));
 }
 
 /**
@@ -245,6 +275,9 @@ async function pollHealthy(
 	}
 }
 
+/** Whether the daemon answers, and if not, what to do about it. */
+export type DaemonStart = { ok: true } | { ok: false; message: string };
+
 /**
  * Confirm the machine's `:443` proxy is up, or say what to do about it.
  *
@@ -262,7 +295,7 @@ async function pollHealthy(
 export async function ensureHostsDaemonRunning(
 	probe: HostsDaemonProbe,
 	options: { timeoutMs?: number } = {},
-): Promise<{ ok: boolean; message?: string }> {
+): Promise<DaemonStart> {
 	if (await probe.healthy()) {
 		return { ok: true };
 	}

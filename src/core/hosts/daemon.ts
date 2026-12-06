@@ -77,7 +77,7 @@ export const RELOAD_STALL_MS = 45_000;
  * exits, so a buffered `console.error` would sit in memory forever and the log
  * would stay empty exactly when it is needed.
  */
-function logDaemonError(message: string): void {
+export function logDaemonError(message: string): void {
 	try {
 		writeSync(2, `${message}\n`);
 	} catch {
@@ -187,8 +187,6 @@ export type HostsReloadReason =
 	"startup" | "poll" | "refresh" | "recovery" | "manual";
 
 export interface HostsReloaderDeps {
-	/** Optional diagnostics; never printed on the ordinary reload path. */
-	onReload?: (event: { reason: HostsReloadReason; count: number }) => void;
 	/**
 	 * Read and prune the route table. Returning the same array reference as the
 	 * previous call signals the route list is unchanged (callers must return a
@@ -239,8 +237,6 @@ export interface HostsReloader {
 	 */
 	refresh: () => Promise<void>;
 	stop: () => void;
-	/** Whether a listener is currently bound. */
-	isBound: () => boolean;
 	/**
 	 * What the proxy reports: the hostnames the bound listener answers for, the
 	 * last refresh time, and why a rebind is failing.
@@ -260,7 +256,6 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 	let inFlight: Promise<void> | undefined;
 	let queuedRefresh: Promise<void> | undefined;
 	let stopped = false;
-	let reloadCount = 0;
 	let lastHostKey = "";
 	let lastSyncedHostKey: string | undefined;
 	let lastHostsSyncAt = Number.NEGATIVE_INFINITY;
@@ -361,8 +356,6 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 
 	async function performReload(reason: HostsReloadReason): Promise<void> {
 		if (stopped) return;
-		reloadCount += 1;
-		deps.onReload?.({ reason, count: reloadCount });
 		// Load before clearing, so a registry that could not be read leaves the
 		// previous map serving. An unreadable file is not a file with no routes,
 		// and clearing first would 404 every named URL on the machine.
@@ -555,7 +548,6 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 			proxy?.stop();
 			proxy = undefined;
 		},
-		isBound: () => proxy !== undefined,
 		routes,
 	};
 }

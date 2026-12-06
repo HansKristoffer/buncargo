@@ -1,13 +1,8 @@
 import { execFileSync } from "node:child_process";
-import {
-	mkdtempSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { writeFileAtomicSync } from "../registry-file";
 
 /**
  * Running the handful of root operations named hosts needs: writing a unit
@@ -22,8 +17,6 @@ interface PrivilegedRunOptions {
 }
 
 export interface PrivilegedRunner {
-	/** Already root (a service context), so `sudo` is unnecessary. */
-	isRoot: () => boolean;
 	/** Prime credentials up front so later calls do not re-prompt mid-install. */
 	authorize: () => void;
 	run: (
@@ -78,7 +71,6 @@ export function createPrivilegedRunner(deps: {
 	};
 
 	return {
-		isRoot,
 		authorize() {
 			if (isRoot()) return;
 			exec("sudo", ["-v"], { stdio: "inherit" });
@@ -88,22 +80,15 @@ export function createPrivilegedRunner(deps: {
 			// Lands by a rename from a sibling: a reader sees the old file or the
 			// new one, never a truncated one. `/etc/hosts` goes through here, and
 			// every name resolution on the machine reads it.
+			if (isRoot()) {
+				writeFileAtomicSync(path, contents, { mode: 0o644 });
+				return;
+			}
+
 			const sibling = join(
 				dirname(path),
 				`.${basename(path)}.buncargo-${process.pid}.tmp`,
 			);
-
-			if (isRoot()) {
-				try {
-					writeFileSync(sibling, contents, { mode: 0o644 });
-					renameSync(sibling, path);
-				} catch (error) {
-					rmSync(sibling, { force: true });
-					throw error;
-				}
-				return;
-			}
-
 			// Stage inside a 0700 directory. A predictable path in a shared /tmp
 			// would let a local user plant a symlink and steer what root copies
 			// into a file it later executes. The sibling sits in a root-owned

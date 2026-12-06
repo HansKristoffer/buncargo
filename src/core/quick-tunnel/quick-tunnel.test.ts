@@ -69,7 +69,7 @@ async function startLocalServerAndTunnel(): Promise<{
 
 	const tunnel = await startQuickTunnel({ url: localUrl });
 
-	const publicUrl = await tunnel.getURL();
+	const publicUrl = tunnel.url;
 	expect(publicUrl).toMatch(/^https:\/\//);
 	expect(publicUrl).toMatch(/cloudflare/i);
 

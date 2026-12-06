@@ -19,10 +19,9 @@ import {
 	describeCertificateGap,
 	describeCertificateShortfall,
 	hostnamesForCertificate,
-	type MkcertSource,
 	readCertificatePair,
-	syncCertificateForRoutes,
-} from "./certificates";
+} from "./certificate-inspect";
+import { type MkcertSource, syncCertificateForRoutes } from "./certificates";
 import { getCertPath, getKeyPath } from "./paths";
 
 // Each test mints into, and reads from, a home of its own.

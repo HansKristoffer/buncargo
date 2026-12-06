@@ -11,6 +11,7 @@ import { hostsMode } from "../runtime-flags";
 import { getCertNamesPath } from "./cert-names";
 import { machineMkcert, syncCertificateForRoutes } from "./certificates";
 import {
+	type DaemonStart,
 	ensureHostsDaemonRunning,
 	hostsDaemonProbe,
 	isHostsDaemonHealthy,
@@ -191,7 +192,7 @@ export interface HostsInstallDeps {
 	installService: (options: { force: boolean | undefined }) => {
 		kept?: string;
 	};
-	waitForDaemon: () => Promise<{ ok: boolean; message?: string }>;
+	waitForDaemon: () => Promise<DaemonStart>;
 }
 
 /** Put named hosts on this machine; returns notes such as a newer service kept. */
@@ -217,9 +218,7 @@ export async function installHosts(
 	}
 
 	const ready = await deps.waitForDaemon();
-	if (!ready.ok) {
-		throw new Error(ready.message ?? "Named-hosts daemon failed to start");
-	}
+	if (!ready.ok) throw new Error(ready.message);
 
 	return notes;
 }
@@ -448,11 +447,7 @@ export async function ensureHostsReady(input: {
 
 	const ready = await ensureHostsDaemonRunning(hostsDaemonProbe());
 	if (!ready.ok) {
-		return {
-			ok: false,
-			reason: "failed",
-			message: ready.message ?? "Named-hosts daemon is not running.",
-		};
+		return { ok: false, reason: "failed", message: ready.message };
 	}
 
 	return { ok: true, caPath: getCaPath(resolvedMkcertPath()) };
@@ -568,12 +563,7 @@ export async function doctorFixHosts(
 		const ready = await ensureHostsDaemonRunning(hostsDaemonProbe(), {
 			timeoutMs: SERVICE_START_TIMEOUT_MS,
 		});
-		if (!ready.ok) {
-			issues.push({
-				kind: "daemon",
-				message: ready.message ?? "Named-hosts daemon is not running.",
-			});
-		}
+		if (!ready.ok) issues.push({ kind: "daemon", message: ready.message });
 	} catch (error) {
 		issues.push({ kind: "other", message: toHostsUserMessage(error) });
 	}

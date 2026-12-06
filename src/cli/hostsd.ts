@@ -10,18 +10,13 @@
  * Keep the import graph here as narrow as the daemon needs.
  */
 
-import { writeSync } from "node:fs";
-import { runHostsDaemon } from "../core/hosts/daemon";
+import { logDaemonError, runHostsDaemon } from "../core/hosts/daemon";
 
 runHostsDaemon({ service: true }).catch((error: unknown) => {
 	const message =
 		error instanceof Error ? error.stack || error.message : String(error);
-	// Straight to fd 2: Bun buffers stderr when it is a file, and the service
-	// log is exactly that, so a buffered write would be lost on exit.
-	try {
-		writeSync(2, `[buncargo hosts] daemon exited: ${message}\n`);
-	} catch {
-		console.error(message);
-	}
+	// Unbuffered: the service log is a file, and a buffered write would be
+	// lost on the exit below.
+	logDaemonError(`[buncargo hosts] daemon exited: ${message}`);
 	process.exit(1);
 });

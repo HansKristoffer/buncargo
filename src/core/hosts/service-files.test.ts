@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { HOSTS_SERVICE_LOG } from "./paths";
 import {
 	buildLaunchdPlist,
 	buildSystemdUnit,
-	HOSTS_SERVICE_LOG,
 	hostsServiceLogHint,
 	LAUNCHD_LABEL,
 	privilegedDaemonEnv,
