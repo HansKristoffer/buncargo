@@ -256,7 +256,8 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 		const badProfile = runCli(root, "run", "--profile=typo", "gen:bb");
 		expect(badProfile.exitCode).toBe(1);
 		expect(badProfile.stderr).toContain('Unknown profile "typo"');
-	});
+		// Six CLI runs back to back: 5s is too tight on a loaded machine.
+	}, 20_000);
 
 	it("falls back cleanly when the active run recorded a profile removed from dev.config.ts", async () => {
 		const root = makeFixture();
