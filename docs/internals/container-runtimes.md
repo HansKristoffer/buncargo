@@ -9,14 +9,18 @@ Three layers, kept apart:
 - `src/docker/` and `src/apple-container/` are the backends.
 
 The sweep and volume pruning live in `container-runtime/` too; see
-[run registry and sweep](./run-registry-and-sweep.md).
+[run registry and sweep](./run-registry-and-sweep.md). Every removal of a volume by name (`prune`,
+`gc`, the sweep's opt-in settling) goes through `removeVolumesOf` in `prune.ts`, the only caller
+of the adapter's `removeVolumes`, which records it in the removal log; `removeListedVolumes`
+is the confirmed-listing path `prune` and `gc` share (lock, decide again, remove).
 
 ## Compose generation
 
 - `interpolate.ts` is Compose's own `${VAR}` substitution and the fingerprints built on it. It
   lives here rather than with one backend because it is Compose semantics: `docker compose`
   interpolates the file itself and the Apple backend has to reproduce it, so a second copy would be
-  a second thing to keep in step.
+  a second thing to keep in step. `BUNCARGO_LABELS` beside it names the labels the model writes
+  and both backends read back.
 - `computeDevIdentity` leaves the worktree name out of the project name when the directory already
   carries it.
 - `serviceFingerprint` and `buncargo.service-hash` govern reuse per service, independent of
@@ -64,11 +68,19 @@ The sweep and volume pruning live in `container-runtime/` too; see
   a stopped runtime runs no containers. Each backend reads that off its own failed teardown or
   listing and only then probes, so a normal teardown pays no extra process. `removeVolumes` is the
   exception and fails, naming how to start the runtime: `dev --reset` reporting success over
-  volumes it never removed is a reset that did not happen. For the same reason Docker's `down`
-  fails, after removing the containers, when no compose file names the volumes. It finds that
-  file from the checkout, never from the caller's working directory.
-- `inventory.ts` backs the machine-wide commands (`ls`, `doctor`, `dev --down --all`). Those have no
-  project config in scope, so they ask every available runtime rather than one.
+  volumes it never removed is a reset that did not happen. Docker's `down` resolves the compose
+  file from the checkout, never from the caller's working directory; without one it removes the
+  volumes by Compose's project label after the containers, and fails naming any it kept.
+- The machine-wide readers (`ls`, `doctor`, `gc`, `dev --down --all`, the sweep) have no project
+  config in scope, so they ask every runtime rather than one, through `readRuntimes`
+  (`containers.ts`). It returns the runtimes whose listing failed apart from the containers and
+  volumes of the ones that answered, so silence is never read as empty: the sweep skips such a
+  runtime, `claim-states` and a volume inventory refuse. `listBuncargoContainers` (public) is it
+  with the failures dropped.
+- `runtime-cli.ts` executes both backends' binaries, as argv, with one result: `ok`, `exit`,
+  `notFound` or `timedOut`. A synchronous probe that was signalled or ended without a status
+  reads as timed out, never as an answer. `docker/binary.ts` and Apple's injectable `cli.ts` sit
+  on it.
 - Assigned ports (`withSuffix(…, { ports: "assigned" })`, what `buncargo ci` asks for) render each
   generated binding as `127.0.0.1::5432` and read the host port back from the listing
   `ensureServicesRunning` already makes after `up` (Docker's `targetPorts`, parsed from
@@ -113,20 +125,22 @@ The sweep and volume pruning live in `container-runtime/` too; see
   records (state, exit code, health, labels, numeric ports, and Apple's address and target ports).
   Service states, port owners, the inventory, a service's diagnosis and Apple's tcp probe are
   projections of it in `container-runtime/containers.ts`, so Docker has one `docker ps` format and
-  one parser. A warm start lists once inside the project lock and takes states and port owners from that reading;
+  one parser (`prune --project`'s Compose-project containers are a projection of it too). A warm
+  start lists once inside the project lock and takes states and port owners from that reading;
   only a listing that fails calls `ensureRunning`, since a listing that answers proves the daemon
-  is up. It used to be a `docker version` and two listings of the same containers.
+  is up.
 - The synchronous port-owner lookups in `core/process/port-owner.ts` (`getPortOwner`, a snapshot
   without `containers`, `isPortInUse`) ask Docker alone, through `docker/port-lookup.ts`: the port
-  has no blocking listing. Anything that names a runtime reads it through the async snapshot.
+  has no blocking listing. The async snapshot asks the runtime it is given, or a default Docker
+  adapter, through `containerPortOwners`.
 
 ## Docker backend
 
-- Split by concern: `status.ts` (container and daemon checks), `lifecycle.ts` (up/down/start),
-  `compose-command.ts` (`docker compose` argument building), `containers.ts` (the one `docker ps`
-  listing and its parser), `logs.ts`, `inventory.ts` (`docker stop`) and `port-lookup.ts` (the
-  blocking owner map for the synchronous lookups). `adapter.ts` is a factory binding them to the
-  port, taking the same `{ binary }` as Apple's.
+- Split by concern: `preflight.ts` (daemon checks, auto-start, `assertDockerRunning`),
+  `lifecycle.ts` (`docker compose` up/down), `containers.ts` (the one `docker ps` listing and its
+  parser), `logs.ts`, `exec.ts`, `volumes.ts`, `project-resources.ts` (`prune --project`) and
+  `port-lookup.ts` (the blocking owner map for the synchronous lookups). `adapter.ts` is a factory
+  binding them to the port, taking the same `{ binary }` as Apple's.
 - `binary.ts` is the one place the `docker` command name is spelled. Every command builder goes
   through it, so `docker.binary` reaches all of them rather than only the ones somebody
   remembered.
@@ -188,8 +202,7 @@ command prefix.
 - Each container carries a `buncargo.service-hash` label, so `up` can tell "mine and still matching"
   (start it) from "config changed underneath it" (recreate) rather than throwing away a warm data
   volume on every run. It is the fingerprint `ensureServicesRunning` compares, computed by the plan:
-  a second hash that disagreed with it recreated containers nothing had changed. (Older containers
-  also carry an equal `buncargo.config-hash`, which nothing reads.)
+  a second hash that disagreed with it recreated containers nothing had changed.
 - Apple has no Compose to hand interpolation to, so the plan refuses a value whose `$` forms
   `interpolate` does not understand (`findUninterpolable`) rather than passing it on as text.
 - New named volumes are created at 256G. Apple formats each as a sparse ext4 image, and formatting
@@ -203,11 +216,13 @@ command prefix.
 - Recreating a running container stops it before `delete --force`, which kills. `run` is retried
   once when Apple reports the container it is creating as not found, a transient seen after a
   delete of the same name.
-- `cli.ts` is the only place the binary is executed, and is injectable so `lifecycle.ts` and
-  `status.ts` are tested without the runtime installed.
-- `status.ts` reads `container ls --all --format json` once and filters client-side: Apple's `ls`
-  has no `--filter`. Its JSON shape has moved between releases, so each field is read defensively
-  rather than against a fixed schema.
+- `cli.ts` is the backend's handle on the binary (run through `runtime-cli.ts`), and is
+  injectable so `lifecycle.ts` and `status.ts` are tested without the runtime installed.
+- `status.ts` reads `container ls --all --format json` once, straight into `RuntimeContainer`
+  records, and everything (`up`, `down`, `execArgv`, the runtime-neutral readers) filters those
+  client-side: Apple's `ls` has no `--filter`. Its JSON shape has moved between releases, so each
+  field is read defensively rather than against a fixed schema. Output that is not JSON is no
+  listing, never an empty one.
 - `preflight.ts` auto-starts via `container system start` but never passes
   `--enable-kernel-install`: with it, a first run would install a kernel without asking; without
   it, the command prompts and would hang a non-interactive spawn. A start that stops there is
