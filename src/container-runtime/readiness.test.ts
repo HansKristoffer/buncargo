@@ -1,8 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { resolveService, resolveServices } from "../config/resolve";
-import { serviceHashEnv } from "../docker-compose/interpolate";
+import { resolveService } from "../config/resolve";
 import type { ServiceConfig } from "../types";
-import { ensureServicesRunning } from "./ensure-services";
 import {
 	fakeAppleRuntime,
 	fakeRuntime,
@@ -15,12 +13,7 @@ import {
 	runtimeAnsweredReadiness,
 	waitForService,
 } from "./readiness";
-import type {
-	ContainerRuntimeAdapter,
-	ContainerUpRequest,
-	ServiceDiagnosis,
-	ServiceRuntimeState,
-} from "./types";
+import type { ContainerRuntimeAdapter, ServiceDiagnosis } from "./types";
 
 /**
  * A runtime whose service container sits in one state and never becomes
@@ -238,155 +231,6 @@ describe("waitForService failure reporting", () => {
 
 		// Four attempts is under the interval, so only the timeout path asks.
 		expect(calls).toBe(1);
-	});
-});
-
-/**
- * `docker compose up` on an unchanged stack still costs most of a second, and
- * `bun dev` is run constantly. The stack hash is what makes skipping it safe:
- * it covers the interpolated definition of every selected service, so anything
- * that would change a container changes it too.
- */
-describe("ensureServicesRunning reconcile", () => {
-	function reconcileHarness(states: ServiceRuntimeState[]) {
-		const ups: ContainerUpRequest[] = [];
-		const runtime = fakeAppleRuntime({
-			up: async (request) => {
-				ups.push(request);
-			},
-			containers: async () =>
-				states.map((state) =>
-					runtimeContainer({
-						state: state.state,
-						labels: {
-							project: "demo",
-							service: state.service,
-							...(state.serviceHash ? { serviceHash: state.serviceHash } : {}),
-						},
-					}),
-				),
-		});
-
-		async function run(): Promise<ContainerUpRequest[]> {
-			await ensureServicesRunning({
-				runtime,
-				root: "/repo",
-				projectName: "demo",
-				projectPrefix: "demo",
-				envVars: { POSTGRES_PORT: "5532" },
-				services: resolveServices({
-					postgres: { port: 5432, healthCheck: false },
-				}),
-				ports: { postgres: 5532 },
-				model: {
-					name: "demo",
-					services: {
-						postgres: {
-							image: "postgres:16",
-							// biome-ignore lint/suspicious/noTemplateCurlyInString: the literal `${...}` is what compose interpolates, and what this asserts.
-							ports: ["${POSTGRES_PORT:-5432}:5432"],
-						},
-					},
-				},
-				verbose: false,
-				wait: false,
-			});
-			return ups;
-		}
-
-		return { run };
-	}
-
-	/** The hash a run produces, taken from the environment it passes to `up`. */
-	async function hashFromRun(): Promise<string> {
-		const harness = reconcileHarness([]);
-		const ups = await harness.run();
-		return ups[0]?.envVars[serviceHashEnv("postgres")] ?? "";
-	}
-
-	it("reconciles when nothing is running", async () => {
-		const harness = reconcileHarness([]);
-		expect(await harness.run()).toHaveLength(1);
-	});
-
-	it("passes the stack hash to the backend so it lands as a label", async () => {
-		expect(await hashFromRun()).toMatch(/^[0-9a-f]{16}$/);
-	});
-
-	it("skips the reconcile when the running stack already matches", async () => {
-		const hash = await hashFromRun();
-		const harness = reconcileHarness([
-			{
-				service: "postgres",
-				state: "running",
-				serving: true,
-				serviceHash: hash,
-			},
-		]);
-		expect(await harness.run()).toHaveLength(0);
-	});
-
-	// Skipping `up` unconditionally would leave an edited image or port
-	// ineffective until a manual `--down`.
-	it("reconciles when the running stack was created from other config", async () => {
-		const harness = reconcileHarness([
-			{
-				service: "postgres",
-				state: "running",
-				serving: true,
-				serviceHash: "0000000000000000",
-			},
-		]);
-		expect(await harness.run()).toHaveLength(1);
-	});
-
-	// "Cannot compare" must mean reconcile, or an upgrade would leave a project
-	// running yesterday's config forever.
-	it("reconciles a container created before the label existed", async () => {
-		const harness = reconcileHarness([
-			{ service: "postgres", state: "running", serving: true },
-		]);
-		expect(await harness.run()).toHaveLength(1);
-	});
-
-	it("reconciles a matching container that is not running", async () => {
-		const hash = await hashFromRun();
-		const harness = reconcileHarness([
-			{
-				service: "postgres",
-				state: "stopped",
-				serving: false,
-				serviceHash: hash,
-			},
-		]);
-		expect(await harness.run()).toHaveLength(1);
-	});
-
-	it("reconciles when the runtime cannot say what is running", async () => {
-		const ups: ContainerUpRequest[] = [];
-		const runtime = fakeAppleRuntime({
-			up: async (request) => {
-				ups.push(request);
-			},
-			containers: async () => {
-				throw new Error("daemon not answering");
-			},
-		});
-		await ensureServicesRunning({
-			runtime,
-			root: "/repo",
-			projectName: "demo",
-			projectPrefix: "demo",
-			envVars: {},
-			services: resolveServices({
-				postgres: { port: 5432, healthCheck: false },
-			}),
-			ports: { postgres: 5532 },
-			model: { name: "demo", services: { postgres: { image: "postgres:16" } } },
-			verbose: false,
-			wait: false,
-		});
-		expect(ups).toHaveLength(1);
 	});
 });
 

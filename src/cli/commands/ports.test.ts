@@ -1,13 +1,6 @@
 import { afterEach, beforeEach, expect, it, setSystemTime } from "bun:test";
-import {
-	mkdirSync,
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	FULL_RANGE_BASE_PORT,
 	fillPortRange,
@@ -19,26 +12,29 @@ import {
 } from "../../core/offset-claims";
 import { allocatePortBlock } from "../../core/port-allocation";
 import { buildRunEntry, publishRun } from "../../core/run-registry";
-import { CI_ENV_VARS } from "../../core/runtime-flags";
-import { useTempHome } from "../../core/test-env.testing";
+import {
+	NOT_CI,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+} from "../../core/test-env.testing";
+import { spawnCli } from "../cli.testing";
 import { runCommand } from "../command-spec";
 import { parsePinnedOffset, portsCommand } from "./ports";
 
 const handlePorts = (args: string[]) => runCommand(portsCommand, args);
 
-const CLI = resolve(import.meta.dir, "../bin.ts");
-
 // The claims and the run registry live under HOME: each test's own.
 // Releasing a claim asks no container runtime anything.
 useTempHome();
-const originalOffset = process.env.BUNCARGO_PORT_OFFSET;
+useEnv({ BUNCARGO_PORT_OFFSET: undefined });
+const tempDir = useTempDirs();
 const stdinTTY = process.stdin.isTTY;
 let dir: string;
 let stale: string;
 let other: string;
 beforeEach(() => {
-	dir = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-ports-release-")));
-	delete process.env.BUNCARGO_PORT_OFFSET;
+	dir = tempDir("buncargo-ports-release-");
 	process.stdin.isTTY = false;
 	stale = join(dir, "old-worktree");
 	other = join(dir, "other");
@@ -67,10 +63,7 @@ beforeEach(() => {
 	});
 });
 afterEach(() => {
-	if (originalOffset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-	else process.env.BUNCARGO_PORT_OFFSET = originalOffset;
 	process.stdin.isTTY = stdinTTY;
-	rmSync(dir, { recursive: true, force: true });
 });
 
 const claimedNames = () =>
@@ -197,22 +190,7 @@ function unallocatedCheckout() {
 		join(checkout, "dev.config.ts"),
 		`export default { projectPrefix: "fresh", services: { postgres: { port: ${FULL_RANGE_BASE_PORT} } } };`,
 	);
-	const cli = async (...args: string[]) => {
-		const env: Record<string, string | undefined> = { ...process.env };
-		for (const name of CI_ENV_VARS) delete env[name];
-		const proc = Bun.spawn([process.execPath, CLI, ...args], {
-			cwd: checkout,
-			env,
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		const [stdout, stderr, code] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
-			proc.exited,
-		]);
-		return { stdout, stderr, code };
-	};
+	const cli = (...args: string[]) => spawnCli(checkout, args, { env: NOT_CI });
 	return { checkout, cli };
 }
 
@@ -224,10 +202,10 @@ it("answers status --json and ports in a checkout with no block while every bloc
 		cli("ports"),
 	]);
 
-	expect(status.code).toBe(0);
+	expect(status.exitCode).toBe(0);
 	expect(JSON.parse(status.stdout).portOffsetProvenance).toBe("unallocated");
 	expect(status.stderr).toContain(`${checkout} has no port block yet`);
-	expect(ports.code).toBe(0);
+	expect(ports.exitCode).toBe(0);
 	expect(ports.stdout).toContain("fresh-fresh: offset");
 	expect(ports.stdout).toContain("(unallocated)");
 	expect(ports.stdout).toContain(`${join(dir, "holder-1")} (30d ago, idle)`);
@@ -238,7 +216,7 @@ it("pins a block for a checkout that has none while every block is claimed", asy
 
 	const pin = await cli("ports", "pin", "9100");
 
-	expect(pin.code).toBe(0);
+	expect(pin.exitCode).toBe(0);
 	const pinned = await cli("status", "--json");
 	expect(JSON.parse(pinned.stdout)).toMatchObject({
 		portOffset: 9100,

@@ -1,0 +1,40 @@
+// `knip --production` over code that ships: tests and their `*.testing.ts`
+// helpers are left out, and an export its own file uses is fine. What it
+// reports is production code that only tests reach (`bun run lint`).
+{
+	"$schema": "https://unpkg.com/knip@6/schema.json",
+	"ignoreExportsUsedInFile": true,
+	"entry": [
+		"src/index.ts!",
+		"src/api/index.ts!",
+		"src/{vite,next,client,runtime,expo,shopify,supabase,firebase}/index.ts!",
+		"src/cli/bin.ts!",
+		"src/cli/hostsd.ts!",
+		"src/cli/connectd.ts!",
+		"src/core/watchdog-runner.ts!",
+		"scripts/*.{ts,js,cjs}!",
+		"!scripts/*.test.ts!",
+		"server/connect/main.ts!",
+		"example/**/*.ts!"
+	],
+	"project": [
+		"src/**/*.ts!",
+		"!src/**/*.test.ts!",
+		"!src/**/*.testing.ts!",
+		"scripts/**/*.{ts,js,cjs}!",
+		"!scripts/**/*.test.ts!",
+		"server/connect/**/*.ts!",
+		"example/**/*.ts!"
+	],
+	"ignoreBinaries": ["netstat"],
+	"ignoreIssues": {
+		// `resetFirstRunPrompt`: a test forgets the module's one-prompt latch.
+		"src/core/prompt.ts": ["exports"],
+		// `clearScopeSecretsCache`: a test forgets the process-wide secrets
+		// cache, which a run fills exactly once.
+		"src/core/secrets/fetch.ts": ["exports"],
+		// `shapeKeys`: the fixture test proves runs.v2.json names every key the
+		// run guard accepts.
+		"src/core/json-shape.ts": ["exports"]
+	}
+}

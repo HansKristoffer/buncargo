@@ -1,21 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
-	realpathSync,
 	rmSync,
 	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CI_ENV_VARS } from "../runtime-flags";
-import { useTempHome } from "../test-env.testing";
+import { NOT_CI, useEnv, useTempDirs, useTempHome } from "../test-env.testing";
 import {
 	type CheckoutFileSpec,
 	checkoutFileErrors,
@@ -58,16 +54,10 @@ interface Repo {
 }
 
 useTempHome();
-
-const temps: string[] = [];
-afterEach(() => {
-	for (const dir of temps.splice(0))
-		rmSync(dir, { recursive: true, force: true });
-});
+const tempDir = useTempDirs();
 
 function makeRepo(): Repo {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-files-")));
-	temps.push(dir);
+	const dir = tempDir("buncargo-files-");
 	const root = join(dir, "app");
 	mkdirSync(root);
 	git(root, "init", "-q", "-b", "main");
@@ -636,19 +626,7 @@ describe("dotenvKeyDiff", () => {
 
 describe("syncConfiguredCheckoutFiles", () => {
 	// The store is read from HOME, on a developer's machine rather than CI's.
-	const savedCi = new Map<string, string | undefined>();
-	beforeEach(() => {
-		for (const name of CI_ENV_VARS) {
-			savedCi.set(name, process.env[name]);
-			delete process.env[name];
-		}
-	});
-	afterEach(() => {
-		for (const [name, value] of savedCi) {
-			if (value === undefined) delete process.env[name];
-			else process.env[name] = value;
-		}
-	});
+	useEnv(NOT_CI);
 
 	it("copies a required envFiles entry before it is read", async () => {
 		const repo = makeRepo();

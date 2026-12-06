@@ -1,16 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import {
-	mkdirSync,
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	symlinkSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { GitCheckout } from "../core/git-checkouts";
+import { useTempDirs } from "../core/test-env.testing";
 import { type ProjectPruneInput, planProjectPrune } from "./project-prune";
 import type { ComposeProjectContainer } from "./types";
+
+const tempDir = useTempDirs();
 
 const main: GitCheckout = {
 	root: "/code/shopify-app-template",
@@ -243,25 +239,21 @@ describe("planProjectPrune", () => {
 	});
 
 	it("keeps a dev stack started from a symlink whose name reads as a checkout's ci stack (round 1 F2)", () => {
-		const base = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-alias-")));
-		try {
-			mkdirSync(join(base, "main"));
-			symlinkSync(join(base, "main"), join(base, "main-ci"));
-			const result = plan({
-				checkouts: [{ root: join(base, "main"), worktree: null, exists: true }],
-				containers: [
-					container("dev", "shopify-app-main-ci", {
-						root: join(base, "main-ci"),
-					}),
-				],
-				volumes: ["shopify-app-main-ci"],
-			});
-			expect(result.remove).toEqual([]);
-			expect(result.kept.map((stack) => stack.projectName)).toEqual([
-				"shopify-app-main-ci",
-			]);
-		} finally {
-			rmSync(base, { recursive: true, force: true });
-		}
+		const base = tempDir("buncargo-alias-");
+		mkdirSync(join(base, "main"));
+		symlinkSync(join(base, "main"), join(base, "main-ci"));
+		const result = plan({
+			checkouts: [{ root: join(base, "main"), worktree: null, exists: true }],
+			containers: [
+				container("dev", "shopify-app-main-ci", {
+					root: join(base, "main-ci"),
+				}),
+			],
+			volumes: ["shopify-app-main-ci"],
+		});
+		expect(result.remove).toEqual([]);
+		expect(result.kept.map((stack) => stack.projectName)).toEqual([
+			"shopify-app-main-ci",
+		]);
 	});
 });

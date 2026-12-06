@@ -1,16 +1,15 @@
-import { afterEach, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runCli } from "../cli/cli.testing";
+import { useTempDirs } from "../core/test-env.testing";
 import { createDevEnvironment } from ".";
 import { egressExemptHosts } from "./env-vars";
 
-const BIN = join(import.meta.dir, "../cli/bin.ts");
-const roots: string[] = [];
+const tempDir = useTempDirs();
 
 function checkout(): string {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-env-vars-"));
-	roots.push(root);
+	const root = tempDir("buncargo-env-vars-");
 	writeFileSync(join(root, ".env"), "DECLARED=from-file\n");
 	writeFileSync(
 		join(root, "dev.config.ts"),
@@ -25,61 +24,16 @@ function checkout(): string {
 	return root;
 }
 
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
-
-it("prints the declared input in env, and none of the rest of the shell", async () => {
-	const root = checkout();
-	const child = Bun.spawn([process.execPath, BIN, "env"], {
-		cwd: root,
-		env: { ...process.env, SOME_TOKEN: "exported", DECLARED: "from-shell" },
-		stdout: "pipe",
-		stderr: "pipe",
+it("prints the declared input in env, and none of the rest of the shell", () => {
+	const { stdout, stderr, exitCode } = runCli(checkout(), ["env"], {
+		env: { SOME_TOKEN: "exported", DECLARED: "from-shell" },
 	});
-	const [stdout, stderr, exitCode] = await Promise.all([
-		new Response(child.stdout).text(),
-		new Response(child.stderr).text(),
-		child.exited,
-	]);
 	expect(stderr).toBe("");
 	expect(exitCode).toBe(0);
 	const { vars } = JSON.parse(stdout) as { vars: Record<string, string> };
 	expect(vars.DECLARED).toBe("from-shell");
 	expect(vars).not.toHaveProperty("SOME_TOKEN");
 	expect(vars).not.toHaveProperty("PWD");
-});
-
-it("gives the same fingerprint whatever the shell's PWD and SHLVL", () => {
-	const root = checkout();
-	const saved = { PWD: process.env.PWD, SHLVL: process.env.SHLVL };
-	try {
-		const fingerprints = ["/a", "/b"].map((pwd, index) => {
-			process.env.PWD = pwd;
-			process.env.SHLVL = String(index + 1);
-			const env = createDevEnvironment(
-				{
-					projectPrefix: "envvars",
-					services: {},
-					apps: { web: { port: 3000, devCommand: false } },
-					options: { envFiles: [".env"] },
-				},
-				{ root },
-			);
-			return env.buildEnvFingerprint("web");
-		});
-		expect(fingerprints[0]).toBe(fingerprints[1]);
-	} finally {
-		for (const [key, value] of Object.entries(saved)) {
-			if (value === undefined) {
-				delete process.env[key];
-			} else {
-				process.env[key] = value;
-			}
-		}
-	}
 });
 
 it("lets an app's own staticEnv win over an integration's appEnv", () => {

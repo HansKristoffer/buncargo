@@ -113,7 +113,6 @@ export function destructivePrismaAction(
 
 /**
  * Create a Prisma runner from config (used internally by createDevEnvironment).
- * @internal
  */
 export function createPrismaRunner<
 	TServices extends Record<string, ServiceConfig>,

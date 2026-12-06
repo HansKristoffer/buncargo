@@ -1,19 +1,23 @@
-import {
-	chmodSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { afterEach } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removeTempDir } from "../core/test-env.testing";
 import { DOCKER_LIST_ARGS } from "./containers";
 
-/** What the fake prints for one command, keyed by its first argument. */
+/**
+ * What the fake does for a command. A reply's key is the command's first
+ * argument, then any later words it must contain in order (`"compose down"`,
+ * `"volume rm"`); the matching key with the most words wins.
+ */
 export interface FakeDockerReply {
 	stdout?: string;
 	stderr?: string;
 	exitCode?: number;
+	/** Answer only after this long, as a slow or hung daemon does. */
+	delayMs?: number;
+	/** Exit 1 silently for this many matching runs first, then answer. */
+	failFirst?: number;
 }
 
 /** One container line in the listing's format, for the fake's `ps` reply. */
@@ -50,7 +54,8 @@ export function dockerListLine(container: {
 /**
  * A `docker` binary that answers from `replies` and records every argv it
  * was run with, for counting forks. A command with no reply exits 0 silently.
- * The listing's format is checked, so a fake cannot drift from the parser.
+ * A `ps` without a more specific reply must be the listing's: its format is
+ * checked, so a fake cannot drift from the parser.
  */
 export function fakeDocker(replies: Record<string, FakeDockerReply> = {}) {
 	const root = mkdtempSync(join(tmpdir(), "buncargo fake docker "));
@@ -68,13 +73,29 @@ const args = process.argv.slice(2);
 const hashes = Object.fromEntries(
 	Object.entries(process.env).filter(([key]) => key.startsWith("BUNCARGO_SERVICE_HASH_")),
 );
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, hashes }) + "\\n");
+const replies = JSON.parse(readFileSync(${JSON.stringify(repliesFile)}, "utf8"));
+const matches = (key) => {
+	const [first, ...rest] = key.split(" ");
+	let at = 1;
+	for (const word of rest) if ((at = args.indexOf(word, at) + 1) === 0) return false;
+	return first === args[0];
+};
+const key = Object.keys(replies)
+	.filter(matches)
+	.sort((a, b) => b.split(" ").length - a.split(" ").length)[0];
+let earlier = [];
+try {
+	earlier = readFileSync(${JSON.stringify(log)}, "utf8").split("\\n").filter(Boolean).map((line) => JSON.parse(line));
+} catch {}
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, hashes, key, pid: process.pid }) + "\\n");
 const listArgs = ${JSON.stringify(DOCKER_LIST_ARGS)};
-if (args[0] === "ps" && JSON.stringify(args) !== JSON.stringify(listArgs)) {
+if (args[0] === "ps" && (key ?? "ps") === "ps" && JSON.stringify(args) !== JSON.stringify(listArgs)) {
 	console.error("fake docker: unexpected ps " + JSON.stringify(args));
 	process.exit(64);
 }
-const reply = JSON.parse(readFileSync(${JSON.stringify(repliesFile)}, "utf8"))[args[0]] ?? {};
+const reply = (key && replies[key]) ?? {};
+if (earlier.filter((record) => record.key === key).length < (reply.failFirst ?? 0)) process.exit(1);
+if (reply.delayMs) await Bun.sleep(reply.delayMs);
 if (reply.stdout) process.stdout.write(reply.stdout);
 if (reply.stderr) process.stderr.write(reply.stderr);
 process.exit(reply.exitCode ?? 0);
@@ -89,6 +110,7 @@ process.exit(reply.exitCode ?? 0);
 	const records = (): {
 		args: string[];
 		hashes: Record<string, string>;
+		pid: number;
 	}[] => {
 		try {
 			return readFileSync(log, "utf8")
@@ -107,6 +129,14 @@ process.exit(reply.exitCode ?? 0);
 		calls(): string[][] {
 			return records().map((record) => record.args);
 		},
+		/** The pid of the last run of `command`, which throws if it never ran. */
+		pidOf(command: string): number {
+			const pid = records().findLast(
+				(record) => record.args[0] === command,
+			)?.pid;
+			if (pid === undefined) throw new Error(`fake docker: no ${command} ran`);
+			return pid;
+		},
 		/** The service hashes the last `compose up` was given, by env name. */
 		upHashes(): Record<string, string> {
 			return (
@@ -118,7 +148,23 @@ process.exit(reply.exitCode ?? 0);
 			writeFileSync(log, "");
 		},
 		remove() {
-			rmSync(root, { recursive: true, force: true });
+			removeTempDir(root);
 		},
+	};
+}
+
+/**
+ * {@link fakeDocker} for the calling scope: every fake it makes is removed
+ * after each test.
+ */
+export function useFakeDocker(): typeof fakeDocker {
+	const fakes: ReturnType<typeof fakeDocker>[] = [];
+	afterEach(() => {
+		for (const fake of fakes.splice(0)) fake.remove();
+	});
+	return (replies) => {
+		const fake = fakeDocker(replies);
+		fakes.push(fake);
+		return fake;
 	};
 }

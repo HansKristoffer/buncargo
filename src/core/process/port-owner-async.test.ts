@@ -1,6 +1,5 @@
 import { expect, it } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	fakeRuntime,
@@ -8,8 +7,11 @@ import {
 } from "../../container-runtime/fake-runtime.testing";
 import { dockerRuntimeAdapter } from "../../docker/adapter";
 import { shellQuote } from "../shell-quote";
+import { fakeBinary, until, useTempDirs } from "../test-env.testing";
 import { createPortOwnerSnapshotAsync } from "./port-owner";
 import { emptyListenerSnapshot } from "./port-snapshot";
+
+const tempDir = useTempDirs();
 
 it("prefers the selected backend and resolves independent backends concurrently", async () => {
 	let started = 0;
@@ -57,18 +59,18 @@ it("resolves supplied cwd data for a process-held port", async () => {
 });
 
 it("cancels an in-flight container listing without blocking the event loop", async () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo async inventory "));
+	const root = tempDir("buncargo async inventory ");
 	const binary = join(root, "docker");
 	const script = join(root, "slow.ts");
 	writeFileSync(
 		script,
 		"await Bun.write('started', 'yes'); await Bun.sleep(60000);",
 	);
-	writeFileSync(
-		binary,
-		`#!/bin/sh\ncd ${shellQuote(root)}\nexec ${shellQuote(process.execPath)} ${shellQuote(script)}\n`,
+	fakeBinary(
+		root,
+		"docker",
+		`cd ${shellQuote(root)}\nexec ${shellQuote(process.execPath)} ${shellQuote(script)}\n`,
 	);
-	chmodSync(binary, 0o700);
 	const controller = new AbortController();
 	try {
 		const reading = createPortOwnerSnapshotAsync({
@@ -81,16 +83,13 @@ it("cancels an in-flight container listing without blocking the event loop", asy
 			() => undefined,
 			(error) => error,
 		);
-		const deadline = performance.now() + 3000;
-		while (!(await Bun.file(join(root, "started")).exists())) {
-			if (performance.now() > deadline)
-				throw new Error("inventory never started");
-			await Bun.sleep(10);
-		}
+		await until(() => Bun.file(join(root, "started")).exists(), {
+			what: "the inventory to start",
+			timeoutMs: 3_000,
+		});
 		controller.abort(new Error("cancel inventory"));
 		expect(await settled).toMatchObject({ message: "cancel inventory" });
 	} finally {
 		controller.abort();
-		rmSync(root, { recursive: true, force: true });
 	}
 });

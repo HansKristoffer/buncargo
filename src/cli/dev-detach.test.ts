@@ -2,19 +2,22 @@ import { describe, expect, it } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
-	realpathSync,
-	rmSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import type { RunEntry } from "../core/run-registry";
-import { freePorts, useTempHome } from "../core/test-env.testing";
+import {
+	envWith,
+	freePorts,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+} from "../core/test-env.testing";
 import { standInForWatchdog } from "../core/watchdog.testing";
+import { CLI, spawnCli } from "./cli.testing";
 import { WAIT_EXIT } from "./commands/wait";
 import {
 	detachedArgv,
@@ -27,6 +30,8 @@ import {
 	unreportedApps,
 } from "./dev-detach";
 import type { DetachedResultJson } from "./json-documents";
+
+const tempDir = useTempDirs();
 
 describe("detachedArgv", () => {
 	it("re-runs the same invocation without --detach", () => {
@@ -95,6 +100,7 @@ describe("settledRun", () => {
 
 describe("runDetached", () => {
 	useTempHome();
+	useEnv({ BUNCARGO_SYSTEMD_SCOPE: "0" });
 
 	/**
 	 * `runDetached` over a stand-in for the re-run `dev`: a script that prints
@@ -111,10 +117,8 @@ describe("runDetached", () => {
 			again?: string;
 		} = {},
 	) {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-detach-")));
+		const root = tempDir("buncargo-detach-");
 		options.before?.(root);
-		const savedScope = process.env.BUNCARGO_SYSTEMD_SCOPE;
-		process.env.BUNCARGO_SYSTEMD_SCOPE = "0";
 		const printed: string[] = [];
 		const realLog = console.log;
 		const realError = console.error;
@@ -139,12 +143,6 @@ describe("runDetached", () => {
 		} finally {
 			console.log = realLog;
 			console.error = realError;
-			if (savedScope === undefined) {
-				delete process.env.BUNCARGO_SYSTEMD_SCOPE;
-			} else {
-				process.env.BUNCARGO_SYSTEMD_SCOPE = savedScope;
-			}
-			rmSync(root, { recursive: true, force: true });
 		}
 	}
 
@@ -221,7 +219,7 @@ describe("pruneDetachedFiles", () => {
 	}
 
 	function logsDir() {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-prune-")));
+		const root = tempDir("buncargo-prune-");
 		const logs = join(root, ".buncargo", "logs");
 		mkdirSync(logs, { recursive: true });
 		return { root, logs };
@@ -239,52 +237,40 @@ describe("pruneDetachedFiles", () => {
 	// lost it to a second `dev --detach` pruning in between.
 	it("keeps a dead run's report for a minute, for its parent to read", async () => {
 		const { root, logs } = logsDir();
-		try {
-			const now = Date.now();
-			const pid = await deadPid();
-			const fresh = file(logs, `detached-report-${pid}.json`, now - 1_000);
-			pruneDetachedFiles(root, now);
-			expect(existsSync(fresh)).toBe(true);
-			pruneDetachedFiles(root, now + 60_000);
-			expect(existsSync(fresh)).toBe(false);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const now = Date.now();
+		const pid = await deadPid();
+		const fresh = file(logs, `detached-report-${pid}.json`, now - 1_000);
+		pruneDetachedFiles(root, now);
+		expect(existsSync(fresh)).toBe(true);
+		pruneDetachedFiles(root, now + 60_000);
+		expect(existsSync(fresh)).toBe(false);
 	});
 
 	it("keeps a live run's report however old", async () => {
 		const { root, logs } = logsDir();
-		try {
-			const now = Date.now();
-			const live = file(
-				logs,
-				`detached-report-${process.pid}.json`,
-				now - 3_600_000,
-			);
-			pruneDetachedFiles(root, now);
-			expect(existsSync(live)).toBe(true);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const now = Date.now();
+		const live = file(
+			logs,
+			`detached-report-${process.pid}.json`,
+			now - 3_600_000,
+		);
+		pruneDetachedFiles(root, now);
+		expect(existsSync(live)).toBe(true);
 	});
 
 	// Each run's log is its own; the newest ended one stays, as the log of the
 	// run before did.
 	it("keeps the newest ended run's log and drops the older ones", async () => {
 		const { root, logs } = logsDir();
-		try {
-			const now = Date.now();
-			const [older, newer] = [await deadPid(), await deadPid()];
-			const olderLog = file(logs, `detached-${older}.log`, now - 7_200_000);
-			const newerLog = file(logs, `detached-${newer}.log`, now - 3_600_000);
-			const live = file(logs, `detached-${process.pid}.log`, now - 9_000_000);
-			pruneDetachedFiles(root, now);
-			expect(existsSync(olderLog)).toBe(false);
-			expect(existsSync(newerLog)).toBe(true);
-			expect(existsSync(live)).toBe(true);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const now = Date.now();
+		const [older, newer] = [await deadPid(), await deadPid()];
+		const olderLog = file(logs, `detached-${older}.log`, now - 7_200_000);
+		const newerLog = file(logs, `detached-${newer}.log`, now - 3_600_000);
+		const live = file(logs, `detached-${process.pid}.log`, now - 9_000_000);
+		pruneDetachedFiles(root, now);
+		expect(existsSync(olderLog)).toBe(false);
+		expect(existsSync(newerLog)).toBe(true);
+		expect(existsSync(live)).toBe(true);
 	});
 });
 
@@ -323,13 +309,12 @@ async function detachInProcess(
 		waitSeed?: boolean;
 	} = {},
 ) {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-detach-")));
-	try {
-		const detach = join(import.meta.dir, "dev-detach.ts");
-		writeFileSync(join(root, "run.ts"), script(root));
-		writeFileSync(
-			join(root, "parent.ts"),
-			`import { runDetached } from ${JSON.stringify(detach)};
+	const root = tempDir("buncargo-detach-");
+	const detach = join(import.meta.dir, "dev-detach.ts");
+	writeFileSync(join(root, "run.ts"), script(root));
+	writeFileSync(
+		join(root, "parent.ts"),
+		`import { runDetached } from ${JSON.stringify(detach)};
 process.exitCode = await runDetached({
 	root: ${JSON.stringify(root)},
 	keep: false,
@@ -340,36 +325,32 @@ process.exitCode = await runDetached({
 	waitSeed: ${options.waitSeed === true},
 });
 `,
-		);
-		// Not `spawnSync`: it blocks the whole test process while the run comes
-		// up, and other files running in it then miss their 5 s timeouts.
-		const child = Bun.spawn([process.execPath, join(root, "parent.ts")], {
-			cwd: root,
-			env: {
-				...process.env,
-				HOME: join(root, "home"),
-				BUNCARGO_SYSTEMD_SCOPE: "0",
-				NO_COLOR: "1",
-			},
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		const [stdout, stderr, code] = await Promise.all([
-			new Response(child.stdout).text(),
-			new Response(child.stderr).text(),
-			child.exited,
-		]);
-		return {
-			code,
-			stdout: Bun.stripANSI(stdout),
-			stderr: Bun.stripANSI(stderr)
-				.trimEnd()
-				.split("\n")
-				.map((line) => line.trim()),
-		};
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
+	);
+	// Not `spawnSync`: it blocks the whole test process while the run comes
+	// up, and other files running in it then miss their 5 s timeouts.
+	const child = Bun.spawn([process.execPath, join(root, "parent.ts")], {
+		cwd: root,
+		env: envWith({
+			HOME: join(root, "home"),
+			BUNCARGO_SYSTEMD_SCOPE: "0",
+			NO_COLOR: "1",
+		}),
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	const [stdout, stderr, code] = await Promise.all([
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+		child.exited,
+	]);
+	return {
+		code,
+		stdout: Bun.stripANSI(stdout),
+		stderr: Bun.stripANSI(stderr)
+			.trimEnd()
+			.split("\n")
+			.map((line) => line.trim()),
+	};
 }
 
 it(
@@ -729,7 +710,7 @@ setTimeout(() => {}, 30_000);
 // apps, and the background run built it again: twice the config load and
 // port reads on every `dev --detach`.
 it("loads the config once, in the background run", async () => {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-detach-")));
+	const root = tempDir("buncargo-detach-");
 	const loads = join(root, "loads");
 	const [port] = freePorts(1);
 	writeFileSync(join(root, "package.json"), "{}");
@@ -750,25 +731,22 @@ appendFileSync(${JSON.stringify(loads)}, \`\${process.pid}\\n\`);
 export default ${JSON.stringify(config)};`,
 	);
 	await standInForWatchdog(root);
-	const cli = [process.execPath, resolve(import.meta.dir, "bin.ts")];
 	const env = {
-		...process.env,
 		HOME: root,
 		CI: "1",
 		BUNCARGO_PORT_OFFSET: "0",
 		BUNCARGO_HOSTS: "0",
 		BUNCARGO_SYSTEMD_SCOPE: "0",
 	};
-	const run = (args: string[]) =>
-		Bun.spawn([...cli, ...args], {
+	try {
+		// Spawned by hand: the test compares the loader's pid with this one.
+		const detach = Bun.spawn([...CLI, "dev", "--detach"], {
 			cwd: root,
-			env,
+			env: envWith(env),
 			stdin: "ignore",
 			stdout: "pipe",
 			stderr: "pipe",
 		});
-	try {
-		const detach = run(["dev", "--detach"]);
 		const [stdout, stderr, exitCode] = await Promise.all([
 			new Response(detach.stdout).text(),
 			new Response(detach.stderr).text(),
@@ -779,22 +757,17 @@ export default ${JSON.stringify(config)};`,
 		expect(loaders).toHaveLength(1);
 		expect(loaders[0]).not.toBe(String(detach.pid));
 	} finally {
-		await run(["stop", "--all"]).exited;
-		rmSync(root, { recursive: true, force: true });
+		await spawnCli(root, ["stop", "--all"], { env });
 	}
 }, 60_000);
 
 describe("readDetachedReport", () => {
 	const report = (document: unknown) => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-report-"));
-		try {
-			const path = detachedReportPath(root, 4242);
-			mkdirSync(dirname(path), { recursive: true });
-			writeFileSync(path, JSON.stringify(document));
-			return readDetachedReport(root, 4242);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const root = tempDir("buncargo-report-");
+		const path = detachedReportPath(root, 4242);
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, JSON.stringify(document));
+		return readDetachedReport(root, 4242);
 	};
 	const lists = { setupHints: [], failures: [], hostsWarnings: [] };
 

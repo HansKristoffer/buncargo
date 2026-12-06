@@ -1,19 +1,16 @@
-import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, expect, it, spyOn } from "bun:test";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { readLeases } from "../core/leases";
-import { useTempHome } from "../core/test-env.testing";
+import { useTempDirs, useTempHome } from "../core/test-env.testing";
 import type { AppConfig } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
 
 useTempHome();
+const tempDir = useTempDirs();
 let scratch: string;
 beforeEach(() => {
-	scratch = mkdtempSync(join(tmpdir(), "buncargo-start-leases-"));
-});
-afterEach(() => {
-	rmSync(scratch, { recursive: true, force: true });
+	scratch = tempDir("buncargo-start-leases-");
 });
 
 const KEY = "shopify-app:library-test";

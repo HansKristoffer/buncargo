@@ -1,17 +1,11 @@
 import { expect, it } from "bun:test";
 import type { EventEmitter } from "node:events";
-import {
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveApp } from "../../config/resolve";
 import { readProcessIdentityAsync } from "../process-identity";
 import { shellQuote } from "../shell-quote";
+import { until, useTempDirs } from "../test-env.testing";
 import { AppLogs } from "./app-logs";
 import { spawnManagedApp } from "./app-process";
 import { isProcessAlive } from "./lifecycle";
@@ -19,13 +13,7 @@ import { PtyApp } from "./pty-app";
 import { printStream, RunOutput } from "./run-output";
 import { terminateProcessGroup } from "./terminate";
 
-async function until(condition: () => boolean, what: string, ms = 10_000) {
-	const deadline = performance.now() + ms;
-	while (!condition()) {
-		if (performance.now() > deadline) throw new Error(`Timed out on ${what}`);
-		await Bun.sleep(20);
-	}
-}
+const tempDir = useTempDirs();
 
 /**
  * `devCommand` as the attached app of a stream-mode run started from a real
@@ -87,7 +75,7 @@ app.once("exit", async () => {
 }
 
 it("passes attached arguments literally, including shell syntax and empty values", async () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo literal args "));
+	const root = tempDir("buncargo literal args ");
 	const script = join(root, "record args.ts");
 	writeFileSync(
 		script,
@@ -104,74 +92,66 @@ it("passes attached arguments literally, including shell syntax and empty values
 		"a\\b",
 		"--flag=value",
 	];
-	try {
-		const child = spawnManagedApp(
-			"web",
-			resolveApp({
-				port: 3000,
-				devCommand: `${shellQuote(process.execPath)} ${shellQuote(script)}`,
-			}),
-			root,
-			{},
-			{
-				attached: true,
-				extraArgs: args,
-				productionBuild: false,
-				waitForExit: true,
-				output: new RunOutput({ terminals: "pipe" }),
-			},
-		) as EventEmitter;
-		const code = await new Promise((resolve, reject) => {
-			child.once("exit", resolve);
-			child.once("error", reject);
-		});
-		expect(code).toBe(0);
-		expect(JSON.parse(readFileSync(join(root, "args.json"), "utf8"))).toEqual(
-			args,
-		);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
+	const child = spawnManagedApp(
+		"web",
+		resolveApp({
+			port: 3000,
+			devCommand: `${shellQuote(process.execPath)} ${shellQuote(script)}`,
+		}),
+		root,
+		{},
+		{
+			attached: true,
+			extraArgs: args,
+			productionBuild: false,
+			waitForExit: true,
+			output: new RunOutput({ terminals: "pipe" }),
+		},
+	) as EventEmitter;
+	const code = await new Promise((resolve, reject) => {
+		child.once("exit", resolve);
+		child.once("error", reject);
+	});
+	expect(code).toBe(0);
+	expect(JSON.parse(readFileSync(join(root, "args.json"), "utf8"))).toEqual(
+		args,
+	);
 });
 
 it("gives an attached app without a terminal one of its own: printed once, logged", async () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo attached log "));
-	try {
-		const logs = new AppLogs(root, "attached");
-		const output = new RunOutput({ terminals: "pipe", logs });
-		let printed = "";
-		printStream(output, {
-			width: 3,
-			write: (text) => {
-				printed += text;
-			},
-		});
-		const child = spawnManagedApp(
-			"web",
-			resolveApp({ port: 3000, devCommand: "echo hello from web" }),
-			root,
-			{},
-			{
-				attached: true,
-				extraArgs: [],
-				productionBuild: false,
-				waitForExit: true,
-				output,
-			},
-		) as EventEmitter;
-		await new Promise((resolve) => child.once("exit", resolve));
-		// close() waits for every screen to flush before it writes the logs.
-		await output.close();
-		expect(readFileSync(logs.file("web"), "utf8")).toContain("hello from web");
-		// Through the screen and the stream printer, never also raw.
-		expect(printed.split("hello from web")).toHaveLength(2);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
+	const root = tempDir("buncargo attached log ");
+	const logs = new AppLogs(root, "attached");
+	const output = new RunOutput({ terminals: "pipe", logs });
+	let printed = "";
+	printStream(output, {
+		width: 3,
+		write: (text) => {
+			printed += text;
+		},
+	});
+	const child = spawnManagedApp(
+		"web",
+		resolveApp({ port: 3000, devCommand: "echo hello from web" }),
+		root,
+		{},
+		{
+			attached: true,
+			extraArgs: [],
+			productionBuild: false,
+			waitForExit: true,
+			output,
+		},
+	) as EventEmitter;
+	await new Promise((resolve) => child.once("exit", resolve));
+	// close() waits for every screen to flush before it writes the logs.
+	await output.close();
+	expect(readFileSync(logs.file("web"), "utf8")).toContain("hello from web");
+	// Through the screen and the stream printer, never also raw.
+	expect(printed.split("hello from web")).toHaveLength(2);
 });
 
 it("stops everything an attached app on a real terminal started, even what ignores the hangup", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "buncargo attached stop "));
+	const dir = tempDir("buncargo attached stop ");
 	const serverPid = join(dir, "server.pid");
 	// The shell stays as the parent, as with `bun run dev`: the server is a
 	// grandchild that only the app's process group reaches. Write the pid file
@@ -182,7 +162,7 @@ it("stops everything an attached app on a real terminal started, even what ignor
 	try {
 		await until(
 			() => existsSync(serverPid) && existsSync(join(dir, "app.pid")),
-			"the server to start",
+			{ what: "the server to start", timeoutMs: 10_000 },
 		);
 		server = Number(readFileSync(serverPid, "utf8").trim());
 		const app = Number(readFileSync(join(dir, "app.pid"), "utf8").trim());
@@ -196,29 +176,33 @@ it("stops everything an attached app on a real terminal started, even what ignor
 		// before launchd finishes reaping a signalled grandchild (`sleep 60` would
 		// still stay alive for the full 60s if the group signal had missed it).
 		const serverToCheck = server;
-		await until(
-			() => !isProcessAlive(serverToCheck),
-			"the server to exit",
-			2_000,
-		);
+		await until(() => !isProcessAlive(serverToCheck), {
+			what: "the server to exit",
+			timeoutMs: 2_000,
+		});
 		expect(isProcessAlive(server)).toBe(false);
 	} finally {
 		if (server !== undefined && server > 1 && isProcessAlive(server))
 			process.kill(server, "SIGKILL");
 		terminal.close();
-		rmSync(dir, { recursive: true, force: true });
 	}
 }, 20_000);
 
 it("passes the terminal through to an attached app: keys in, output out once, logged, and the terminal given back", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "buncargo attached keys "));
+	const dir = tempDir("buncargo attached keys ");
 	const devCommand = `printf 'ready\\n'; IFS= read -r line; printf 'got:%s\\n' "$line"`;
 	const terminal = attachedInTerminal(dir, devCommand);
 	const result = join(dir, "result.json");
 	try {
-		await until(() => terminal.printed().includes("ready"), "the prompt");
+		await until(() => terminal.printed().includes("ready"), {
+			what: "the prompt",
+			timeoutMs: 10_000,
+		});
 		terminal.pty.write("typed\r");
-		await until(() => existsSync(result), "the app to exit");
+		await until(() => existsSync(result), {
+			what: "the app to exit",
+			timeoutMs: 10_000,
+		});
 
 		expect(terminal.printed().split("got:typed")).toHaveLength(2);
 		const { lines, rawAfterExit } = JSON.parse(readFileSync(result, "utf8"));
@@ -226,6 +210,5 @@ it("passes the terminal through to an attached app: keys in, output out once, lo
 		expect(rawAfterExit).toBe(false);
 	} finally {
 		terminal.close();
-		rmSync(dir, { recursive: true, force: true });
 	}
 }, 20_000);

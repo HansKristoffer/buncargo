@@ -1,17 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { beforeEach, describe, expect, it } from "bun:test";
 import {
 	chmodSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
-	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveServices } from "../config/resolve";
+import { useTempDirs } from "../core/test-env.testing";
 import {
 	buildEnvFileUpdates,
 	isReplaceableEnvValue,
@@ -164,14 +162,11 @@ describe("buildEnvFileUpdates", () => {
 });
 
 describe("syncEnvFiles", () => {
+	const tempDir = useTempDirs();
 	let root: string;
 
 	beforeEach(() => {
-		root = mkdtempSync(join(tmpdir(), "buncargo-envfile-"));
-	});
-
-	afterEach(() => {
-		rmSync(root, { recursive: true, force: true });
+		root = tempDir("buncargo-envfile-");
 	});
 
 	const base = {

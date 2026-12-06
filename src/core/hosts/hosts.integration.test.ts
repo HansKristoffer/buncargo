@@ -9,25 +9,18 @@
 
 import { describe, expect, it } from "bun:test";
 import { X509Certificate } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { useTempHome } from "../test-env.testing";
+import { optedIn, useEnv, useTempDirs, useTempHome } from "../test-env.testing";
 import { ensureMkcert, mintCert } from "./mkcert";
 import { getCertPath } from "./paths";
 
-const runHostsIntegration =
-	process.env.BUNCARGO_TEST_HOSTS === "1" ||
-	process.env.BUNCARGO_TEST_HOSTS === "true";
+describe.skipIf(!optedIn("BUNCARGO_TEST_HOSTS"))(
+	"hosts mkcert integration",
+	() => {
+		useTempHome();
+		const tempDir = useTempDirs();
+		useEnv(() => ({ CAROOT: tempDir("buncargo-hosts-caroot-") }));
 
-describe.skipIf(!runHostsIntegration)("hosts mkcert integration", () => {
-	useTempHome();
-
-	it("resolves mkcert and mints a leaf covering every hostname", async () => {
-		const previousCaroot = process.env.CAROOT;
-		const caroot = mkdtempSync(join(tmpdir(), "buncargo-hosts-caroot-"));
-		process.env.CAROOT = caroot;
-		try {
+		it("resolves mkcert and mints a leaf covering every hostname", async () => {
 			const mkcert = await ensureMkcert();
 			expect(mkcert.length).toBeGreaterThan(0);
 
@@ -40,10 +33,6 @@ describe.skipIf(!runHostsIntegration)("hosts mkcert integration", () => {
 			const cert = new X509Certificate(pem);
 			expect(cert.checkHost("api.serpier.localhost")).toBeTruthy();
 			expect(cert.checkHost("web.serpier.localhost")).toBeTruthy();
-		} finally {
-			if (previousCaroot === undefined) delete process.env.CAROOT;
-			else process.env.CAROOT = previousCaroot;
-			rmSync(caroot, { recursive: true, force: true });
-		}
-	}, 120_000);
-});
+		}, 120_000);
+	},
+);

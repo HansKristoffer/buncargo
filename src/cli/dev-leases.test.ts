@@ -1,13 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { resolveApps } from "../config/resolve";
 import type { SkippedLeaseApp } from "../core/app-leases";
 import { readLeases } from "../core/leases";
 import { publishCurrentRun, type RunSource } from "../core/run-publish";
 import { patchRun } from "../core/run-registry";
-import { useTempHome } from "../core/test-env.testing";
+import { useTempDirs, useTempHome } from "../core/test-env.testing";
 import { acquireStartLeases } from "../environment/app-leases";
 import type { ResolvedApp } from "../types";
 import { cliLeasePolicy, leaseSkipLines } from "./dev-leases";
@@ -15,12 +12,10 @@ import { CliError } from "./errors";
 import type { TakeoverDecision } from "./takeover";
 
 useTempHome();
+const tempDir = useTempDirs();
 let root: string;
 beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "buncargo-dev-leases-"));
-});
-afterEach(() => {
-	rmSync(root, { recursive: true, force: true });
+	root = tempDir("buncargo-dev-leases-");
 });
 
 const apps = resolveApps({

@@ -1,8 +1,8 @@
-import { afterEach, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveService } from "../config/resolve";
+import { useTempDirs } from "../core/test-env.testing";
 import type { ServiceConfig } from "../types";
 import {
 	databaseHealthCheck,
@@ -10,18 +10,12 @@ import {
 	installedPrismaMajor,
 } from "./prisma";
 
-const dirs: string[] = [];
-afterEach(() => {
-	for (const dir of dirs.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 // migrate-check picks its `migrate diff` flags by this: Prisma 7 renamed and
 // removed the ones 6 needs.
 function project(): string {
-	const dir = mkdtempSync(join(tmpdir(), "buncargo-prisma-"));
-	dirs.push(dir);
+	const dir = tempDir("buncargo-prisma-");
 	writeFileSync(join(dir, "package.json"), "{}");
 	return dir;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readProcessIdentityAsync } from "../process-identity";
-import { freePorts } from "../test-env.testing";
+import { freePorts, until } from "../test-env.testing";
 import { AppSupervision, type SupervisedApp } from "./app-supervision";
 import { isProcessAlive } from "./lifecycle";
 import { canBindPort } from "./port-owner";
@@ -138,12 +138,13 @@ async function spawnEmulators(port: number) {
 		stopAgain?.(data.toString());
 	});
 
-	const deadline = performance.now() + 10_000;
-	while (canBindPort(port) || !/jvm \d+/.test(output)) {
-		if (performance.now() > deadline) throw new Error("JVM never listened");
-		await Bun.sleep(20);
-	}
-	const jvm = Number(/jvm (\d+)/.exec(output)?.[1]);
+	const jvm = await until(
+		() => {
+			const jvm = /jvm (\d+)/.exec(output)?.[1];
+			return !canBindPort(port) && jvm !== undefined && Number(jvm);
+		},
+		{ what: "the JVM to listen", timeoutMs: 10_000 },
+	);
 	return { child, jvm, output: () => output };
 }
 

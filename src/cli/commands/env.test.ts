@@ -1,14 +1,19 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	pidRouteOwners,
 	routesFromPlan,
 	upsertHostRoutes,
 } from "../../core/hosts/registry";
-import { CI_ENV_VARS } from "../../core/runtime-flags";
+import {
+	type EnvOverrides,
+	NOT_CI,
+	useTempDirs,
+	withEnv,
+} from "../../core/test-env.testing";
 import { createDevEnvironment } from "../../environment";
+import { runCli } from "../cli.testing";
 import type { EnvJson } from "../json-documents";
 import { formatEnvDotValue, formatEnvExports, getEnvDotPath } from "./env";
 
@@ -50,11 +55,20 @@ describe("formatEnvExports", () => {
 });
 
 describe("buncargo env", () => {
+	const tempDir = useTempDirs();
+	/** A developer's machine with its own HOME, on the config's own ports. */
+	const developer = (root: string): EnvOverrides => ({
+		...NOT_CI,
+		BUNCARGO_HOSTS: undefined,
+		HOME: join(root, "home"),
+		BUNCARGO_PORT_OFFSET: "0",
+	});
+
 	// During a daemon restart, or with one hostname unserved, `env`, `url`
 	// and `open` printed localhost for every app while the run's apps held
 	// their https URLs.
 	it("prints the EnvJson document, naming each app whose route a live run serves, and only those", async () => {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-env-")));
+		const root = tempDir("buncargo-env-");
 		const config = {
 			projectPrefix: "liveurls",
 			services: {},
@@ -69,15 +83,7 @@ describe("buncargo env", () => {
 			join(root, "dev.config.ts"),
 			`export default ${JSON.stringify(config)};`,
 		);
-		const env: Record<string, string | undefined> = {
-			...process.env,
-			HOME: join(root, "home"),
-			BUNCARGO_PORT_OFFSET: "0",
-		};
-		for (const name of [...CI_ENV_VARS, "BUNCARGO_HOSTS"]) delete env[name];
-		const saved = process.env;
-		process.env = env;
-		try {
+		await withEnv(developer(root), async () => {
 			// This test process stands in for the run serving web's route.
 			const plan = createDevEnvironment(config, { root }).hosts?.plan ?? [];
 			await upsertHostRoutes(
@@ -87,54 +93,40 @@ describe("buncargo env", () => {
 				),
 				{ owners: pidRouteOwners },
 			);
-		} finally {
-			process.env = saved;
-		}
+		});
 
-		try {
-			const child = Bun.spawn(
-				[process.execPath, resolve(import.meta.dir, "../bin.ts"), "env"],
-				{ cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-			);
-			const [stdout, stderr, exitCode] = await Promise.all([
-				new Response(child.stdout).text(),
-				new Response(child.stderr).text(),
-				child.exited,
-			]);
-			expect({ exitCode, stderr }).toMatchObject({ exitCode: 0 });
-			const document = JSON.parse(stdout) as EnvJson;
-			// EnvJson is a contract scripts parse: a key may be added, never dropped.
-			expect(Object.keys(document).sort()).toEqual([
-				"captured",
-				"details",
-				"hosts",
-				"isWorktree",
-				"links",
-				"localIp",
-				"loopbackUrls",
-				"overrides",
-				"portOffset",
-				"portOffsetProvenance",
-				"ports",
-				"projectName",
-				"root",
-				"urls",
-				"vars",
-			]);
-			const { urls } = document;
-			expect(urls.web).toMatch(
-				/^https:\/\/(?:[a-z0-9-]+\.)?web\.liveurls\.localhost$/,
-			);
-			expect(urls.api).toBe("http://localhost:3000");
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const { exitCode, stdout, stderr } = runCli(root, ["env"], {
+			env: developer(root),
+		});
+		expect({ exitCode, stderr }).toMatchObject({ exitCode: 0 });
+		const document = JSON.parse(stdout) as EnvJson;
+		// EnvJson is a contract scripts parse: a key may be added, never dropped.
+		expect(Object.keys(document).sort()).toEqual([
+			"captured",
+			"details",
+			"hosts",
+			"isWorktree",
+			"links",
+			"localIp",
+			"loopbackUrls",
+			"overrides",
+			"portOffset",
+			"portOffsetProvenance",
+			"ports",
+			"projectName",
+			"root",
+			"urls",
+			"vars",
+		]);
+		const { urls } = document;
+		expect(urls.web).toMatch(
+			/^https:\/\/(?:[a-z0-9-]+\.)?web\.liveurls\.localhost$/,
+		);
+		expect(urls.api).toBe("http://localhost:3000");
 	});
 
-	it("applies default and --profile env overrides", async () => {
-		const root = realpathSync(
-			mkdtempSync(join(tmpdir(), "buncargo-env-prof-")),
-		);
+	it("applies default and --profile env overrides", () => {
+		const root = tempDir("buncargo-env-prof-");
 		writeFileSync(join(root, "package.json"), "{}");
 		writeFileSync(
 			join(root, "dev.config.ts"),
@@ -159,47 +151,21 @@ describe("buncargo env", () => {
 				options: { hosts: false, worktreeIsolation: false },
 			};`,
 		);
-		const env: Record<string, string | undefined> = {
-			...process.env,
-			HOME: join(root, "home"),
-			BUNCARGO_PORT_OFFSET: "0",
-		};
-		for (const name of [...CI_ENV_VARS, "BUNCARGO_HOSTS"]) delete env[name];
+		const runEnv = (args: string[]) =>
+			runCli(root, ["env", ...args], { env: developer(root) });
 
-		const runEnv = async (args: string[]) => {
-			const child = Bun.spawn(
-				[
-					process.execPath,
-					resolve(import.meta.dir, "../bin.ts"),
-					"env",
-					...args,
-				],
-				{ cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-			);
-			const [stdout, stderr, exitCode] = await Promise.all([
-				new Response(child.stdout).text(),
-				new Response(child.stderr).text(),
-				child.exited,
-			]);
-			return { exitCode, stdout, stderr };
-		};
+		const def = runEnv([]);
+		expect(def.exitCode).toBe(0);
+		const defJson = JSON.parse(def.stdout) as EnvJson;
+		expect(defJson.vars.ACTIVE_PROFILE).toBe("local");
+		expect(defJson.vars.FIREBASE_PROJECT_ID).toBe("demo-prof");
+		expect(defJson.vars.FIRESTORE_EMULATOR_HOST).toBe("127.0.0.1:8080");
 
-		try {
-			const def = await runEnv([]);
-			expect(def.exitCode).toBe(0);
-			const defJson = JSON.parse(def.stdout) as EnvJson;
-			expect(defJson.vars.ACTIVE_PROFILE).toBe("local");
-			expect(defJson.vars.FIREBASE_PROJECT_ID).toBe("demo-prof");
-			expect(defJson.vars.FIRESTORE_EMULATOR_HOST).toBe("127.0.0.1:8080");
-
-			const cloud = await runEnv(["--profile=dev"]);
-			expect(cloud.exitCode).toBe(0);
-			const cloudJson = JSON.parse(cloud.stdout) as EnvJson;
-			expect(cloudJson.vars.ACTIVE_PROFILE).toBe("cloud-3000");
-			expect(cloudJson.vars.FIREBASE_PROJECT_ID).toBe("prof-dev");
-			expect(cloudJson.vars.FIRESTORE_EMULATOR_HOST).toBeUndefined();
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const cloud = runEnv(["--profile=dev"]);
+		expect(cloud.exitCode).toBe(0);
+		const cloudJson = JSON.parse(cloud.stdout) as EnvJson;
+		expect(cloudJson.vars.ACTIVE_PROFILE).toBe("cloud-3000");
+		expect(cloudJson.vars.FIREBASE_PROJECT_ID).toBe("prof-dev");
+		expect(cloudJson.vars.FIRESTORE_EMULATOR_HOST).toBeUndefined();
 	});
 });

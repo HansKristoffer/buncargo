@@ -2,15 +2,13 @@ import { afterEach, describe, expect, it } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
-	realpathSync,
 	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkoutPresence } from "./checkout-presence";
 import {
@@ -23,11 +21,10 @@ import {
 	socketListening,
 	tempDirInUse,
 } from "./checkout-temp-dirs";
-import { removeTempDir, useTempHome } from "./test-env.testing";
+import { useTempDirs, useTempHome } from "./test-env.testing";
 
 useTempHome();
 
-const made: string[] = [];
 const servers: Server[] = [];
 
 afterEach(async () => {
@@ -36,14 +33,11 @@ afterEach(async () => {
 			.splice(0)
 			.map((server) => new Promise<void>((done) => server.close(() => done()))),
 	);
-	for (const dir of made.splice(0)) removeTempDir(dir);
 });
+// Registered after the servers' cleanup, so their sockets close before their dirs go.
+const tempDir = useTempDirs();
 
-function scratch(): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bc-tempdirs-")));
-	made.push(dir);
-	return dir;
-}
+const scratch = () => tempDir("bc-tempdirs-");
 
 function dir(overrides: Partial<CheckoutTempDir> = {}): CheckoutTempDir {
 	return {
@@ -333,17 +327,21 @@ describe("tempDirInUse probes", () => {
 });
 
 describe("cleanCheckoutTempDirs", () => {
-	it("cleans only deleted checkouts' folders, reading runs once and probing no live one", async () => {
+	it("cleans only deleted checkouts' folders without a live run, reading runs once and probing no live one", async () => {
 		const base = scratch();
 		const live = join(base, "live-checkout");
 		mkdirSync(live);
 		const gone = join(base, "gone-checkout");
+		// Deleted, but its run is still live.
+		const goneRunning = join(base, "gone-running-checkout");
 		const goneDirs = [join(base, "bcfb-aaaaaaaa"), join(base, "bcfb-cccccccc")];
 		const liveDir = join(base, "bcfb-bbbbbbbb");
+		const liveRunDir = join(base, "bcfb-dddddddd");
 		for (const [path, root] of [
 			[goneDirs[0], gone],
 			[goneDirs[1], gone],
 			[liveDir, live],
+			[liveRunDir, goneRunning],
 		] as const) {
 			mkdirSync(path);
 			markCheckoutTempDir({ path, root, owner: "firebase", pidFiles: [] });
@@ -362,7 +360,7 @@ describe("cleanCheckoutTempDirs", () => {
 			checkoutPresence,
 			liveRoot: async () => {
 				runReads += 1;
-				return () => false;
+				return (root: string) => root === goneRunning;
 			},
 			probes: {
 				isAlive: () => false,
@@ -388,6 +386,7 @@ describe("cleanCheckoutTempDirs", () => {
 		expect(done.every((item) => item.removed)).toBe(true);
 		expect(goneDirs.some((path) => existsSync(path))).toBe(false);
 		expect(existsSync(liveDir)).toBe(true);
+		expect(existsSync(liveRunDir)).toBe(true);
 		expect(probed).toEqual([]);
 	});
 
@@ -413,29 +412,5 @@ describe("cleanCheckoutTempDirs", () => {
 		});
 
 		expect(items).toEqual([]);
-	});
-
-	it("keeps a deleted checkout's folder while its run is live", async () => {
-		const base = scratch();
-		const folder = join(base, "bcfb-dddddddd");
-		mkdirSync(folder);
-		const gone = join(base, "gone");
-		markCheckoutTempDir({
-			path: folder,
-			root: gone,
-			owner: "firebase",
-			pidFiles: [],
-		});
-
-		const items = await cleanCheckoutTempDirs({
-			tempParents: [base],
-			dryRun: false,
-			checkoutPresence,
-			liveRoot: async () => (root) => root === gone,
-			probes: { isAlive: () => false, listening: socketListening },
-		});
-
-		expect(items).toEqual([]);
-		expect(existsSync(folder)).toBe(true);
 	});
 });

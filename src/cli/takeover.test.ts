@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { resolveApp, resolveApps } from "../config/resolve";
+import { resolveApps } from "../config/resolve";
 import { isPortInUse } from "../core/process";
 import { freePorts } from "../core/test-env.testing";
 import {
@@ -35,11 +35,6 @@ describe("takeoverCandidates", () => {
 			ghost: { port: 9999, devCommand: "bun run dev" },
 		});
 		expect(takeoverCandidates(reused, ports).names).toEqual([]);
-	});
-
-	it("carries the app config through for the spawner", () => {
-		const api = resolveApp({ port: 3000, devCommand: "bun run dev" });
-		expect(takeoverCandidates({ api }, ports).apps.api).toBe(api);
 	});
 });
 

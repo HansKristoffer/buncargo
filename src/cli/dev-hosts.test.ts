@@ -1,14 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import {
-	mkdirSync,
-	mkdtempSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import {
 	getRoutesPath,
 	loadHostRoutes,
@@ -16,7 +9,7 @@ import {
 	upsertHostRoutes,
 } from "../core/hosts";
 import { pidRouteOwners } from "../core/hosts/registry";
-import { useTempHome } from "../core/test-env.testing";
+import { useTempDirs, useTempHome } from "../core/test-env.testing";
 import { lookupOnPath } from "../core/tool-binary";
 import type { HostsRuntime } from "../types";
 import {
@@ -27,12 +20,10 @@ import {
 
 // The routes registry lives in ~/.buncargo: each test starts with none.
 useTempHome();
+const tempDir = useTempDirs();
 let root = "";
 beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "buncargo-reclaim-"));
-});
-afterEach(() => {
-	rmSync(root, { recursive: true, force: true });
+	root = tempDir("buncargo-reclaim-");
 });
 
 const hosts = (active: boolean): HostsRuntime => ({
@@ -220,40 +211,36 @@ describe("activateNamedHosts", () => {
 	});
 
 	it("serves the rest of the plan when another checkout holds one hostname", async () => {
-		const elsewhere = mkdtempSync(join(tmpdir(), "buncargo-other-checkout-"));
-		try {
-			await upsertHostRoutes(
-				[
-					{
-						hostname: "web.fixture.localhost",
-						port: 4100,
-						kind: "app",
-						name: "web",
-						root: elsewhere,
-						pid: process.ppid,
-					},
-				],
-				{ owners: pidRouteOwners },
-			);
-			const { env, switches } = loopbackEnv();
+		const elsewhere = tempDir("buncargo-other-checkout-");
+		await upsertHostRoutes(
+			[
+				{
+					hostname: "web.fixture.localhost",
+					port: 4100,
+					kind: "app",
+					name: "web",
+					root: elsewhere,
+					pid: process.ppid,
+				},
+			],
+			{ owners: pidRouteOwners },
+		);
+		const { env, switches } = loopbackEnv();
 
-			const warnings = await activateNamedHosts(
-				env,
-				{ enabled: true },
-				readyMachine(),
-			);
+		const warnings = await activateNamedHosts(
+			env,
+			{ enabled: true },
+			readyMachine(),
+		);
 
-			expect(namedHostsFallbacks(warnings.join("\n"))).toEqual([
-				expect.stringContaining(
-					`web.fixture.localhost is already registered by ${elsewhere}`,
-				),
-			]);
-			expect(switches).toEqual([
-				{ active: true, hostnames: ["api.fixture.localhost"] },
-			]);
-		} finally {
-			rmSync(elsewhere, { recursive: true, force: true });
-		}
+		expect(namedHostsFallbacks(warnings.join("\n"))).toEqual([
+			expect.stringContaining(
+				`web.fixture.localhost is already registered by ${elsewhere}`,
+			),
+		]);
+		expect(switches).toEqual([
+			{ active: true, hostnames: ["api.fixture.localhost"] },
+		]);
 	});
 });
 

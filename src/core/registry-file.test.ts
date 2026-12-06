@@ -1,13 +1,11 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import {
 	existsSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
 	defineListRegistry,
@@ -17,18 +15,9 @@ import {
 	writeJsonDocument,
 	writeJsonDocumentSync,
 } from "./registry-file";
-import { removeTempDir } from "./test-env.testing";
+import { useTempDirs } from "./test-env.testing";
 
-const dirs: string[] = [];
-afterEach(() => {
-	for (const dir of dirs.splice(0)) removeTempDir(dir);
-});
-
-function tempDir(): string {
-	const dir = mkdtempSync(join(tmpdir(), "buncargo-registry-"));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = useTempDirs();
 
 interface Entry {
 	name: string;
@@ -48,7 +37,7 @@ const registry = defineListRegistry<Entry>({
 });
 
 function tempFile(name = "state.json"): string {
-	return join(tempDir(), name);
+	return join(tempDir("buncargo-registry-"), name);
 }
 
 describe("readJsonDocumentSync", () => {
@@ -74,7 +63,12 @@ describe("readJsonDocumentSync", () => {
 	});
 
 	it("creates parent directories on write", () => {
-		const path = join(tempDir(), "nested", "deep", "state.json");
+		const path = join(
+			tempDir("buncargo-registry-"),
+			"nested",
+			"deep",
+			"state.json",
+		);
 		writeJsonDocumentSync(path, { ok: true });
 		expect(readJsonDocumentSync(path, (value) => value)).toEqual({ ok: true });
 	});
@@ -206,7 +200,7 @@ describe("defineListRegistry", () => {
 		});
 
 		it("surfaces an unreadable directory rather than an empty list", async () => {
-			const dir = tempDir();
+			const dir = tempDir("buncargo-registry-");
 			// A directory in place of the file: readFile fails with EISDIR, the
 			// stand-in here for the EACCES a root-written state file produces.
 			await expect(registry.read(dir, { strict: true })).rejects.toThrow(

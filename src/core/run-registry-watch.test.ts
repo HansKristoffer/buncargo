@@ -1,14 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { buildRunEntry, patchRun, publishRun } from "./run-registry";
 import {
 	type RegistryWatchDeps,
 	watchCheckoutRuns,
 	watchRegistryFiles,
 } from "./run-registry-watch";
-import { useTempHome } from "./test-env.testing";
+import { useTempDirs, useTempHome } from "./test-env.testing";
 
 /** A clock that only moves when told, timers on it, and scripted watchers. */
 function fakeDeps(unwatchable: readonly string[] = []) {
@@ -128,11 +125,11 @@ describe("watchRegistryFiles", () => {
 
 describe("watchCheckoutRuns", () => {
 	useTempHome();
+	const tempDir = useTempDirs();
 	let root: string;
 	beforeEach(() => {
-		root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-watch-root-")));
+		root = tempDir("buncargo-watch-root-");
 	});
-	afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 	async function publish(pid: number) {
 		await publishRun({

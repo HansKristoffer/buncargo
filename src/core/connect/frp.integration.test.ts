@@ -1,26 +1,25 @@
 import { expect, test } from "bun:test";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { connect, createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConnectionDirectory } from "../../../server/connect/directory";
 import { frpHook } from "../../../server/connect/http";
 import { Store } from "../../../server/connect/store";
 import { abortableSleep } from "../deadline";
-import { frpTestsEnabled } from "../runtime-flags";
+import { optedIn, useTempDirs } from "../test-env.testing";
 import { installFrp } from "./binary";
 import { newCredential } from "./credentials";
 import { type Frpc, freePort, runningProxies, startFrpc } from "./frpc";
 import { createGate } from "./gate";
 
-const integration = frpTestsEnabled() ? test : test.skip;
+const tempDir = useTempDirs();
 
-integration.each([false, true])(
+test.skipIf(!optedIn("BUNCARGO_TEST_FRP")).each([false, true])(
 	"real frps (compression=%s): TLS, HTTP/SSE/WebSocket, private TCP and revocation",
 	async (useCompression) => {
-		const dir = await mkdtemp(join(tmpdir(), "bc-frp-integration-"));
+		const dir = tempDir("bc-frp-integration-");
 		const key = join(dir, "key.pem");
 		const cert = join(dir, "cert.pem");
 		const openssl = Bun.spawn(
@@ -331,7 +330,6 @@ integration.each([false, true])(
 			frps.kill();
 			await frps.exited;
 			store.close();
-			await rm(dir, { recursive: true, force: true });
 		}
 	},
 	60000,

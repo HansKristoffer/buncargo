@@ -1,16 +1,13 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import {
 	chmodSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
-	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { removeTempDir } from "../test-env.testing";
+import { useTempDirs } from "../test-env.testing";
 import {
 	applyHostsBlock,
 	buildHostsBlock,
@@ -81,28 +78,21 @@ describe("hosts file block", () => {
 	});
 });
 
+const tempDir = useTempDirs();
+
+/** A hosts file of its own, readable by everyone like the real one. */
+function hostsFile(contents = "127.0.0.1 localhost\n"): string {
+	const path = join(tempDir("buncargo-hostsfile-"), "hosts");
+	writeFileSync(path, contents, { mode: 0o644 });
+	return path;
+}
+
 /**
  * Every name resolution on the machine reads this file, including the
  * `localhost` entry the system itself depends on, so it must never be
  * observable half-written.
  */
 describe("syncHostsFile", () => {
-	const dirs: string[] = [];
-
-	afterEach(() => {
-		for (const dir of dirs.splice(0)) {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	function hostsFile(contents = "127.0.0.1 localhost\n"): string {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-hostsfile-"));
-		dirs.push(dir);
-		const path = join(dir, "hosts");
-		writeFileSync(path, contents, { mode: 0o644 });
-		return path;
-	}
-
 	it("writes the managed block and leaves existing entries alone", () => {
 		const path = hostsFile();
 		syncHostsFile(["web.demo.localhost"], path);
@@ -143,21 +133,6 @@ describe("syncHostsFile", () => {
 });
 
 describe("cleanHostsFileAsRoot", () => {
-	const dirs: string[] = [];
-	afterEach(() => {
-		for (const dir of dirs.splice(0)) {
-			removeTempDir(dir);
-		}
-	});
-
-	function hostsFile(contents: string): string {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-hostsfile-"));
-		dirs.push(dir);
-		const path = join(dir, "hosts");
-		writeFileSync(path, contents, { mode: 0o644 });
-		return path;
-	}
-
 	const withBlock = applyHostsBlock("127.0.0.1 localhost\n", ["a.localhost"]);
 
 	it("cleans the file directly when it can", () => {

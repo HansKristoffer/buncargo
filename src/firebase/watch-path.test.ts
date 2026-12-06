@@ -1,14 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	lstatSync,
-	mkdirSync,
-	mkdtempSync,
-	readlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { lstatSync, mkdirSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { removeTempDir } from "../core/test-env.testing";
+import { useTempDirs } from "../core/test-env.testing";
 import {
 	ensureProjectLink,
 	isIgnoredByFirebaseWatch,
@@ -102,11 +95,10 @@ describe("planFunctionsWatch", () => {
 });
 
 describe("ensureProjectLink", () => {
-	let dir = "";
-	afterEach(() => removeTempDir(dir));
+	const tempDir = useTempDirs();
 
 	it("makes the link, keeps a right one, and replaces one that points elsewhere", () => {
-		dir = mkdtempSync(join(tmpdir(), "buncargo-project-link-"));
+		const dir = tempDir("buncargo-project-link-");
 		const project = join(dir, "project-real");
 		const other = join(dir, "other");
 		mkdirSync(project);
@@ -127,7 +119,7 @@ describe("ensureProjectLink", () => {
 	});
 
 	it("throws when the link cannot be made", () => {
-		dir = mkdtempSync(join(tmpdir(), "buncargo-project-link-"));
+		const dir = tempDir("buncargo-project-link-");
 		const file = join(dir, "a-file");
 		writeFileSync(file, "");
 		// Its parent is a file.

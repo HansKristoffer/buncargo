@@ -30,7 +30,7 @@ describe("startup timing", () => {
 			counters: { subprocesses: 2 },
 		});
 	});
-	it("does not invoke logging when disabled", async () => {
+	it("hands back what it measured and records nothing when disabled", async () => {
 		const timer = createNoopPhaseTimer();
 		expect(await timer.measure("work", async () => 42)).toBe(42);
 		expect(timer.phases()).toEqual([]);

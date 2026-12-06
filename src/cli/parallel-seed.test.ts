@@ -1,9 +1,11 @@
 import { expect, it } from "bun:test";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { listRunLogDirs } from "../core/process/app-logs";
+import { envWith, NOT_CI, until } from "../core/test-env.testing";
 import { standInForWatchdog } from "../core/watchdog.testing";
 import { parallelSeedFixture } from "../environment/parallel-seed.testing";
+import { CLI } from "./cli.testing";
 
 it.each([
 	[false, false],
@@ -16,29 +18,18 @@ it.each([
 		const fixture = await parallelSeedFixture({ beforeApps: false, failSeed });
 		await standInForWatchdog(fixture.root);
 
-		const child = Bun.spawn(
-			[
-				process.execPath,
-				resolve(import.meta.dir, "bin.ts"),
-				"dev",
-				"--no-hosts",
-				"--timing-json",
-			],
-			{
-				cwd: fixture.root,
-				env: {
-					...process.env,
-					HOME: fixture.root,
-					BUNCARGO_PORT_OFFSET: "0",
-					CI: "false",
-					NO_COLOR: color ? "" : "1",
-					FORCE_COLOR: color ? "1" : "",
-					DOCKER_HOST: "unix:///nonexistent-buncargo-test.sock",
-				},
-				stdout: "pipe",
-				stderr: "pipe",
-			},
-		);
+		const child = Bun.spawn([...CLI, "dev", "--no-hosts", "--timing-json"], {
+			cwd: fixture.root,
+			env: envWith({
+				...NOT_CI,
+				HOME: fixture.root,
+				BUNCARGO_PORT_OFFSET: "0",
+				NO_COLOR: color ? "" : "1",
+				FORCE_COLOR: color ? "1" : "",
+			}),
+			stdout: "pipe",
+			stderr: "pipe",
+		});
 
 		let output = "";
 		const reading = (async () => {
@@ -52,7 +43,6 @@ it.each([
 		const errors = new Response(child.stderr).text();
 
 		try {
-			const deadline = Date.now() + 10000;
 			if (failSeed) {
 				const exit = await Promise.race([
 					child.exited,
@@ -66,19 +56,16 @@ it.each([
 				).rejects.toThrow();
 				expect(await errors).toContain("The seed failed with exit code 17");
 			} else {
-				while (
-					!output.includes('"type":"buncargo.startup"') &&
-					Date.now() < deadline
-				) {
-					await Bun.sleep(20);
-				}
-				expect(output).toContain('"type":"buncargo.startup"');
+				await until(() => output.includes('"type":"buncargo.startup"'), {
+					what: "the startup report",
+					timeoutMs: 10_000,
+				});
 				expect(
 					await Bun.file(join(fixture.root, "seed-finished")).exists(),
 				).toBe(true);
 				expect(stripVTControlCharacters(output)).toMatch(/seed\s+seed output/);
 				// Stream mode writes the seed to the run's logs, as the TUI does.
-				expect(await seedLog(fixture.root, deadline)).toContain("seed output");
+				expect(await seedLog(fixture.root)).toContain("seed output");
 				// Both start concurrently, so either may log its first line first;
 				// what overlap guarantees is that `app` runs before `seed end`.
 				const events = (await Bun.file(join(fixture.root, "events")).text())
@@ -118,15 +105,15 @@ it.each([
  * The run's `seed.log`, once its buffered write has landed. The file exists
  * before its first line does: an append creates it, then writes.
  */
-async function seedLog(root: string, deadline: number): Promise<string> {
-	let text = "";
-	while (Date.now() < deadline) {
-		const [dir] = listRunLogDirs(root);
-		const file = dir ? Bun.file(join(dir, "seed.log")) : undefined;
-		if (file && (await file.exists())) text = await file.text();
-
-		if (text) return text;
-		await Bun.sleep(20);
-	}
-	return text;
+function seedLog(root: string): Promise<string> {
+	return until(
+		async () => {
+			const [dir] = listRunLogDirs(root);
+			const file = dir ? Bun.file(join(dir, "seed.log")) : undefined;
+			return file && (await file.exists())
+				? (await file.text()) || false
+				: false;
+		},
+		{ what: "the seed log", timeoutMs: 10_000 },
+	);
 }

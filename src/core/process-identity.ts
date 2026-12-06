@@ -3,7 +3,6 @@ import { execAsync } from "./process/exec";
 import { isProcessAlive } from "./process/lifecycle";
 import {
 	birthFromStat,
-	createProcessIdentityCache,
 	encodeBirths,
 	isLivePid,
 	parsePsBirths,
@@ -12,7 +11,7 @@ import {
 } from "./process-identity-sync";
 import { recordStartupMetric } from "./startup-metrics";
 
-export { createProcessIdentityCache, readProcessIdentities };
+export { readProcessIdentities };
 
 async function linuxBirthAsync(
 	pid: number,

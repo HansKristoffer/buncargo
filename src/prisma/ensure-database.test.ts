@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
 	claimOffset,
@@ -8,7 +7,8 @@ import {
 	readOffsetClaims,
 } from "../core/offset-claims";
 import { PORT_OFFSET_STEP } from "../core/port-allocation";
-import { useTempHome } from "../core/test-env.testing";
+import { useEnv, useTempDirs, useTempHome } from "../core/test-env.testing";
+import { dockerListLine, fakeDocker } from "../docker/fake-docker.testing";
 import { createDevEnvironment } from "../environment/create-dev-environment";
 
 // `buncargo prisma` starts the database outside a run. A CI runner's checkout
@@ -16,39 +16,38 @@ import { createDevEnvironment } from "../environment/create-dev-environment";
 // `~/.buncargo` this one cannot see, published the same Postgres port.
 
 useTempHome();
-const originalOffset = process.env.BUNCARGO_PORT_OFFSET;
+useEnv({ BUNCARGO_PORT_OFFSET: undefined });
+const tempDir = useTempDirs();
 let scratch: string;
+let docker: ReturnType<typeof fakeDocker>;
 beforeEach(() => {
-	scratch = mkdtempSync(join(tmpdir(), "buncargo-prisma-ports-"));
-	delete process.env.BUNCARGO_PORT_OFFSET;
+	scratch = tempDir("buncargo-prisma-ports-");
+	docker = fakeDocker();
 });
-afterEach(() => {
-	if (originalOffset === undefined) {
-		delete process.env.BUNCARGO_PORT_OFFSET;
-	} else {
-		process.env.BUNCARGO_PORT_OFFSET = originalOffset;
-	}
-	rmSync(scratch, { recursive: true, force: true });
-});
+afterEach(() => docker.remove());
 
 const BASE_PORT = 15432;
 
 /**
- * A `docker` that lists one container publishing `port` for `project`, and
- * fails everything else past `version`: a start stops at `compose up`, after
- * the allocation and the port preflight.
+ * The `docker` listing one container publishing `port` for `project`, whose
+ * `compose` fails: a start stops at `compose up`, after the allocation and
+ * the port preflight.
  */
-function fakeDocker(container?: { port: number; project: string }): string {
-	const docker = join(scratch, "docker");
-	const ps = container
-		? `printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' f00 ${container.project}-postgres-1 running Up '0.0.0.0:${container.port}->5432/tcp' ${container.project}`
-		: "true";
-	writeFileSync(
-		docker,
-		`#!/bin/sh\ncase "$1" in\n  ps) ${ps} ;;\n  version) echo 27.0.0 ;;\n  *) exit 1 ;;\nesac\n`,
-		{ mode: 0o700 },
-	);
-	return docker;
+function listing(container?: { port: number; project: string }): string {
+	docker.setReplies({
+		ps: {
+			stdout: container
+				? `${dockerListLine({
+						id: "f00",
+						name: `${container.project}-postgres-1`,
+						ports: `0.0.0.0:${container.port}->5432/tcp`,
+						composeProject: container.project,
+					})}\n`
+				: "",
+		},
+		compose: { exitCode: 1 },
+	});
+	return docker.binary;
 }
 
 function checkout(container?: { port: number; project: string }) {
@@ -61,7 +60,7 @@ function checkout(container?: { port: number; project: string }) {
 			// A run's selection then differs from the database's alone.
 			apps: { web: { port: BASE_PORT - 2000, devCommand: false } },
 			prisma: {},
-			docker: { runtime: "docker", binary: fakeDocker(container) },
+			docker: { runtime: "docker", binary: listing(container) },
 			options: { verbose: false },
 		},
 		{ root },
@@ -120,8 +119,8 @@ it("leaves an allocation already made where it is", async () => {
 	await env.prepareStartAsync();
 	const offset = env.portOffset;
 
-	// Rewrites the stub `docker` the environment already points at.
-	fakeDocker({ port: BASE_PORT + offset, project: "bliss-t3-ae4f38ef" });
+	// Changes what the `docker` the environment already points at lists.
+	listing({ port: BASE_PORT + offset, project: "bliss-t3-ae4f38ef" });
 
 	await expect(prisma.ensureDatabase()).rejects.toThrow(
 		`port ${BASE_PORT + offset} held by container bliss-t3-ae4f38ef-postgres-1`,

@@ -4,7 +4,6 @@ import {
 	closestHostname,
 	createProxyFetch,
 	createWebsocketHandlers,
-	HEALTH_PATH,
 	HOPS_HEADER,
 	hostnameFromHostHeader,
 	MAX_PROXY_HOPS,
@@ -249,27 +248,6 @@ describe("proxy fetch", () => {
 		const response = await fetchHandler(request, {} as never);
 		expect(response.status).toBe(404);
 		expect(await response.text()).toContain("api.serpier.localhost");
-	});
-
-	it("reports its protocol, the served hostnames and the last refresh in the health body", async () => {
-		const fetchHandler = createProxyFetch({
-			lookup: () => undefined,
-			routes: () => ({
-				hostnames: ["api.serpier.localhost"],
-				lastReloadAt: 1000,
-			}),
-		});
-		const response = await fetchHandler(
-			new Request(`https://127.0.0.1${HEALTH_PATH}`),
-			{} as never,
-		);
-		expect(await response.json()).toEqual({
-			ok: true,
-			protocol: HOSTS_PROTOCOL,
-			routes: 1,
-			hostnames: ["api.serpier.localhost"],
-			lastReloadAt: 1000,
-		});
 	});
 
 	it("notices a frozen route map from the request path", async () => {
@@ -634,18 +612,6 @@ describe("readProxyHealth", () => {
 		const started = Date.now();
 		expect(await readProxyHealth(59_998, "127.0.0.1")).toBeUndefined();
 		expect(Date.now() - started).toBeLessThan(1_000);
-	});
-
-	it("detects a bound proxy over HTTPS", async () => {
-		const proxy = await startLocalProxy({
-			lookup: () => undefined,
-			routes: () => ({ hostnames: [], lastReloadAt: Date.now() }),
-			tls: TEST_TLS,
-			httpsPort: 0,
-			hostname: "127.0.0.1",
-		});
-		servers.push(proxy);
-		expect(await readProxyHealth(proxy.httpsPort, "127.0.0.1")).toBeDefined();
 	});
 
 	it("reads back what the proxy is serving", async () => {

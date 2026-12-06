@@ -1,23 +1,16 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CI_ENV_VARS } from "../core/runtime-flags";
 import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
-import { freePorts } from "../core/test-env.testing";
+import { freePorts, NOT_CI, useTempDirs } from "../core/test-env.testing";
 import { standInForWatchdog } from "../core/watchdog.testing";
+import { spawnCli } from "./cli.testing";
 import type { SecretsCheckJson } from "./json-documents";
 
 // An expired Infisical session, end to end through the real CLI: the run stops
 // with the login to run instead of waiting on the CLI's login flow.
 
-const BIN = join(import.meta.dir, "bin.ts");
+const tempDir = useTempDirs();
 const cleanups: (() => void)[] = [];
 
 afterEach(() => {
@@ -28,8 +21,7 @@ async function project(login: "prompt" | "hang" | undefined) {
 	const infisical = startFakeInfisical(login ? { cliLogin: login } : {});
 	cleanups.push(() => infisical.stop());
 	infisical.projects.p1 = { secrets: { API_KEY: "never-printed" } };
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-session-")));
-	cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+	const root = tempDir("buncargo-session-");
 	const [apiPort] = freePorts(1);
 
 	writeFileSync(
@@ -52,29 +44,18 @@ async function project(login: "prompt" | "hang" | undefined) {
 	await standInForWatchdog(root);
 
 	// A developer's machine: CI and an exported token only warn.
-	const env: Record<string, string | undefined> = {
-		...process.env,
+	const env = {
+		...NOT_CI,
+		INFISICAL_TOKEN: undefined,
 		HOME: root,
 		NO_COLOR: "1",
 		BUNCARGO_HOSTS: "0",
 		BUNCARGO_SYSTEMD_SCOPE: "0",
 		BUNCARGO_INFISICAL_PATH: infisical.cliPath,
 	};
-	for (const name of [...CI_ENV_VARS, "INFISICAL_TOKEN"]) delete env[name];
 
 	const run = async (...args: string[]) => {
-		const child = Bun.spawn([process.execPath, BIN, ...args], {
-			cwd: root,
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-			env,
-		});
-		const [stdout, stderr, exitCode] = await Promise.all([
-			new Response(child.stdout).text(),
-			new Response(child.stderr).text(),
-			child.exited,
-		]);
+		const { stdout, stderr, exitCode } = await spawnCli(root, args, { env });
 		const detachedLog = Bun.file(
 			join(root, ".buncargo", "logs", "detached.log"),
 		);

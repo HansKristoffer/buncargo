@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isProcessAlive } from "../core/process";
+import { removeTempDir, until } from "../core/test-env.testing";
 import { loadTypecheckConfig } from "../loader/config-settings";
 import { runWorkspaceTypecheck } from "./typecheck";
 
@@ -66,19 +67,8 @@ function writeEventWorkspace(
 	);
 }
 
-async function waitFor(condition: () => boolean, timeoutMs = 5_000) {
-	const deadline = Date.now() + timeoutMs;
-	while (!condition()) {
-		if (Date.now() > deadline) throw new Error("condition not met in time");
-		await Bun.sleep(10);
-	}
-}
-
 afterEach(() => {
-	while (created.length > 0) {
-		const dir = created.pop();
-		if (dir) rmSync(dir, { recursive: true, force: true });
-	}
+	for (const dir of created.splice(0)) removeTempDir(dir);
 });
 
 describe("runWorkspaceTypecheck pool", () => {
@@ -166,13 +156,15 @@ describe("runWorkspaceTypecheck pool", () => {
 			concurrency: 1,
 			signal: controller.signal,
 		});
-		await waitFor(() => readPids().length === 2);
+		await until(() => readPids().length === 2, { what: "both checks" });
 		controller.abort(new Error("interrupted"));
 
 		await expect(run).rejects.toThrow("interrupted");
 		const pids = readPids();
 		expect(pids).toHaveLength(2);
-		await waitFor(() => pids.every((pid) => !isProcessAlive(pid)));
+		await until(() => pids.every((pid) => !isProcessAlive(pid)), {
+			what: "the checks to exit",
+		});
 	});
 
 	it("fails loudly when --only names an unknown workspace", async () => {
@@ -508,7 +500,9 @@ describe("typecheck bail", () => {
 		expect(more).toEqual([]);
 		const pids = (event ?? "").split(" ").slice(1).map(Number);
 		expect(pids).toHaveLength(2);
-		await waitFor(() => pids.every((pid) => !isProcessAlive(pid)));
+		await until(() => pids.every((pid) => !isProcessAlive(pid)), {
+			what: "the checks to exit",
+		});
 	});
 
 	it("checks every workspace past a failure without it", async () => {

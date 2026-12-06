@@ -1,27 +1,20 @@
-import { afterAll, beforeAll, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeAll, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { useTempHome } from "../core/test-env.testing";
+import { useEnv, useTempDirs, useTempHome } from "../core/test-env.testing";
 import type { DevConfig } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
 import { internalsOf } from "./internals";
 
 useTempHome("all");
-const savedOffset = process.env.BUNCARGO_PORT_OFFSET;
+// No probing: the apps never bind.
+useEnv({ BUNCARGO_PORT_OFFSET: "100" }, "all");
+const tempDir = useTempDirs("all");
 let root = "";
 
 beforeAll(() => {
-	root = mkdtempSync(join(tmpdir(), "buncargo-hook-selection-"));
+	root = tempDir("buncargo-hook-selection-");
 	writeFileSync(join(root, "package.json"), "{}");
-	// No probing: the apps never bind.
-	process.env.BUNCARGO_PORT_OFFSET = "100";
-});
-
-afterAll(() => {
-	if (savedOffset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-	else process.env.BUNCARGO_PORT_OFFSET = savedOffset;
-	rmSync(root, { recursive: true, force: true });
 });
 
 function config(hooks: DevConfig["hooks"]): DevConfig {

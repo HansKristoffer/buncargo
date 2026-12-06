@@ -10,12 +10,19 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	claimOffset,
+	describeOffsetClaimOverlap,
 	getOffsetClaimsPath,
+	markOffsetClaimsReclaimed,
+	type OffsetClaim,
 	offsetClaimHoldsBlock,
 	offsetClaimKey,
+	overlappingOffsetClaims,
 	readAllOffsetClaims,
+	readHeldOffsetClaims,
+	readOffsetClaims,
 	releaseSuffixedClaimsOf,
 	retireOffsetClaimsIfUnchanged,
+	sharedProjectNameClaims,
 	withOffsetClaimsLock,
 } from "./offset-claims";
 import {
@@ -240,5 +247,101 @@ describe("claimOffset", () => {
 		expect(readAllOffsetClaims()[root]?.throwaway).toBe(true);
 		claim(false);
 		expect(readAllOffsetClaims()[root]).not.toHaveProperty("throwaway");
+	});
+});
+
+describe("claims that collide", () => {
+	const checkout = (prefix: string) => mkdtempSync(join(home(), prefix));
+
+	/** A claim that gave its block up: a full range reclaimed it, or its run was torn down. */
+	async function releasedClaim(
+		root: string,
+		projectName: string,
+		offset: number,
+		ports: number[],
+	): Promise<void> {
+		withOffsetClaimsLock(() =>
+			claimOffset({ root, offset, ports, projectName }),
+		);
+		const claim = readAllOffsetClaims()[root];
+		if (!claim) throw new Error("claimed");
+		await markOffsetClaimsReclaimed(
+			{ [root]: claim },
+			new Date().toISOString(),
+		);
+	}
+
+	it("reports claims whose blocks overlap through different offsets, and leaves out one that gave its block up", async () => {
+		const api = checkout("overlap-api-");
+		const admin = checkout("overlap-admin-");
+		const older = checkout("overlap-older-");
+		const apart = checkout("overlap-apart-");
+		withOffsetClaimsLock(() => {
+			// api 3000 at 1100 and admin 4000 at 100 are both 4100.
+			claimOffset({
+				root: api,
+				offset: 1100,
+				ports: [4100, 6532],
+				projectName: "lullu-api",
+			});
+			claimOffset({
+				root: admin,
+				offset: 100,
+				ports: [4100],
+				projectName: "lullu-admin",
+			});
+			claimOffset({
+				root: apart,
+				offset: 2500,
+				ports: [7932],
+				projectName: "lullu-apart",
+			});
+		});
+		// Its block went to others; it overlaps nobody.
+		await releasedClaim(older, "lullu-older", 1200, [6532]);
+
+		expect(
+			overlappingOffsetClaims(readHeldOffsetClaims()).map(
+				describeOffsetClaimOverlap,
+			),
+		).toEqual([
+			`${api} (offset 1100) and ${admin} (offset 100) both claim port 4100`,
+		]);
+	});
+
+	it("reports two claims on one offset even when they share no port", () => {
+		const at = (offset: number, projectName: string): OffsetClaim => ({
+			offset,
+			ports: [],
+			projectName,
+			updatedAt: "",
+			usedAt: "",
+		});
+		expect(
+			overlappingOffsetClaims({
+				"/a": at(300, "a"),
+				"/b": at(300, "b"),
+				"/c": at(400, "c"),
+			}).map(describeOffsetClaimOverlap),
+		).toEqual(["/a and /b both claim offset 300"]);
+	});
+
+	it("lists the project names more than one existing checkout claims", () => {
+		const first = checkout("shared-a-");
+		const second = checkout("shared-b-");
+		const claim = (
+			root: string,
+			offset: number,
+			projectName: string,
+			suffix?: string,
+		) => claimOffset({ root, offset, ports: [], projectName, suffix });
+		withOffsetClaimsLock(() => {
+			claim(first, 100, "lullu-x");
+			claim(second, 200, "lullu-x");
+			claim(second, 300, "lullu-x-ci", "ci");
+		});
+		expect(sharedProjectNameClaims(readOffsetClaims())).toEqual(
+			new Map([["lullu-x", [first, second]]]),
+		);
 	});
 });

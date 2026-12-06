@@ -1,23 +1,22 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawnCli } from "../cli/cli.testing";
 import { isProcessAlive } from "../core/process/lifecycle";
-import { CI_ENV_VARS } from "../core/runtime-flags";
-import { freePorts, useTempHome } from "../core/test-env.testing";
+import {
+	envWith,
+	freePorts,
+	NOT_CI,
+	until,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+} from "../core/test-env.testing";
 import { createDevEnvironment } from "./create-dev-environment";
 import { SeedFailedError } from "./seed-startup";
 
 useTempHome();
-
-const CLI_BIN = resolve(import.meta.dir, "../cli/bin.ts");
+useEnv({ BUNCARGO_PORT_OFFSET: "0" });
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -25,6 +24,9 @@ afterEach(async () => {
 		await fn();
 	}
 });
+
+// After the cleanups above: the runs end before their checkouts go.
+const tempDir = useTempDirs();
 
 /**
  * Write a mock emulator server that prints `EMULATOR_READY` once listening,
@@ -121,10 +123,16 @@ console.log("plantr: seeded");
 }
 
 function makeDir(prefix: string): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+	const dir = tempDir(prefix);
 	writeFileSync(join(dir, "package.json"), "{}");
-	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 	return dir;
+}
+
+/** `buncargo dev --seed` in `dir`, on a developer's machine of its own. */
+function devSeed(dir: string) {
+	return spawnCli(dir, ["dev", "--seed"], {
+		env: { ...NOT_CI, BUNCARGO_HOSTS: undefined, HOME: join(dir, "home") },
+	});
 }
 
 describe("post-app seeding (seed.afterApps)", () => {
@@ -170,13 +178,6 @@ describe("post-app seeding (seed.afterApps)", () => {
 		);
 		cleanups.push(() => env.stop());
 
-		const savedOffset = process.env.BUNCARGO_PORT_OFFSET;
-		process.env.BUNCARGO_PORT_OFFSET = "0";
-		cleanups.push(() => {
-			if (savedOffset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-			else process.env.BUNCARGO_PORT_OFFSET = savedOffset;
-		});
-
 		const pids = await env.start({ watchdog: false, productionBuild: false });
 		expect(pids?.emulator).toBeGreaterThan(0);
 		expect(pids?.app).toBeGreaterThan(0);
@@ -196,13 +197,6 @@ describe("post-app seeding (seed.afterApps)", () => {
 		writeEmulatorScript(dir, exportMarker);
 		writeAppScript(dir, bootFile);
 		writeSeedScript(dir, { gateFile, startedFile });
-
-		const savedOffset = process.env.BUNCARGO_PORT_OFFSET;
-		process.env.BUNCARGO_PORT_OFFSET = "0";
-		cleanups.push(() => {
-			if (savedOffset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-			else process.env.BUNCARGO_PORT_OFFSET = savedOffset;
-		});
 
 		const env = createDevEnvironment(
 			{
@@ -236,15 +230,10 @@ describe("post-app seeding (seed.afterApps)", () => {
 		const starting = env.start({ watchdog: false, productionBuild: false });
 		// Wait until BOTH the seed started (after emulator ready) AND `app` booted
 		// while the seed is still gated, proving overlap.
-		const deadline = Date.now() + 10_000;
-		while (
-			(!existsSync(startedFile) || !existsSync(bootFile)) &&
-			Date.now() < deadline
-		) {
-			await Bun.sleep(20);
-		}
-		expect(existsSync(startedFile)).toBe(true);
-		expect(existsSync(bootFile)).toBe(true);
+		await until(() => existsSync(startedFile) && existsSync(bootFile), {
+			what: "the seed to start and app to boot",
+			timeoutMs: 10_000,
+		});
 		// `app` booted before the seed finished.
 		expect(readFileSync(bootFile, "utf8")).toBe("empty");
 
@@ -264,13 +253,6 @@ describe("post-app seeding (seed.afterApps)", () => {
 		writeEmulatorScript(dir, exportMarker);
 		writeAppScript(dir, bootFile);
 		writeSeedScript(dir, { fail: true });
-
-		const savedOffset = process.env.BUNCARGO_PORT_OFFSET;
-		process.env.BUNCARGO_PORT_OFFSET = "0";
-		cleanups.push(() => {
-			if (savedOffset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-			else process.env.BUNCARGO_PORT_OFFSET = savedOffset;
-		});
 
 		const env = createDevEnvironment(
 			{
@@ -345,26 +327,7 @@ describe("post-app seeding (seed.afterApps)", () => {
 			};`,
 		);
 
-		const childEnv: Record<string, string | undefined> = {
-			...process.env,
-			HOME: join(dir, "home"),
-			BUNCARGO_PORT_OFFSET: "0",
-		};
-		for (const name of [...CI_ENV_VARS, "BUNCARGO_HOSTS"])
-			delete childEnv[name];
-
-		const proc = Bun.spawn([process.execPath, CLI_BIN, "dev", "--seed"], {
-			cwd: dir,
-			env: childEnv,
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		const [stdout, stderr, exitCode] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
-			proc.exited,
-		]);
+		const { stdout, stderr, exitCode } = await devSeed(dir);
 
 		expect({ exitCode, stderr }).toMatchObject({ exitCode: 0 });
 		expect(Bun.stripANSI(stdout)).toContain("Seeding complete");
@@ -411,7 +374,7 @@ describe("post-app seeding (seed.afterApps)", () => {
 		// Start the emulator independently first (simulating an already-running `buncargo dev`).
 		const preExisting = Bun.spawn([process.execPath, emuPath], {
 			cwd: dir,
-			env: { ...process.env, PORT: String(emuPort) },
+			env: envWith({ PORT: String(emuPort) }),
 			stdin: "ignore",
 			stdout: "pipe",
 			stderr: "pipe",
@@ -424,37 +387,16 @@ describe("post-app seeding (seed.afterApps)", () => {
 		});
 
 		// Wait until the pre-existing emulator answers HTTP.
-		const deadline = Date.now() + 5_000;
-		while (Date.now() < deadline) {
-			try {
-				const res = await fetch(`http://127.0.0.1:${emuPort}/state`);
-				if (res.ok) break;
-			} catch {
-				// Not listening yet.
-			}
-			await Bun.sleep(20);
-		}
+		await until(
+			() =>
+				fetch(`http://127.0.0.1:${emuPort}/state`).then(
+					(res) => res.ok,
+					() => false,
+				),
+			{ what: "the pre-existing emulator", timeoutMs: 10_000 },
+		);
 
-		const childEnv: Record<string, string | undefined> = {
-			...process.env,
-			HOME: join(dir, "home"),
-			BUNCARGO_PORT_OFFSET: "0",
-		};
-		for (const name of [...CI_ENV_VARS, "BUNCARGO_HOSTS"])
-			delete childEnv[name];
-
-		const proc = Bun.spawn([process.execPath, CLI_BIN, "dev", "--seed"], {
-			cwd: dir,
-			env: childEnv,
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		const [stdout, stderr, exitCode] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
-			proc.exited,
-		]);
+		const { stdout, stderr, exitCode } = await devSeed(dir);
 
 		expect({ exitCode, stderr }).toMatchObject({ exitCode: 0 });
 		expect(Bun.stripANSI(stdout)).toContain("Seeding complete");

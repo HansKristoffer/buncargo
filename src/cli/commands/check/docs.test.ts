@@ -1,19 +1,13 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "../../../core/test-env.testing";
 import { docPathsConfig, findDocProblems, formatDocProblem } from "./docs";
 
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 function docs(files: Record<string, string>) {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-docs-"));
-	roots.push(root);
+	const root = tempDir("buncargo-docs-");
 	mkdirSync(join(root, "docs"));
 	for (const [file, text] of Object.entries(files)) {
 		writeFileSync(join(root, file), text);

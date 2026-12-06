@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "../core/test-env.testing";
 import {
 	changedFilesSince,
 	selectChangedWorkspaces,
@@ -87,12 +87,7 @@ describe("selectChangedWorkspaces", () => {
 });
 
 describe("changedFilesSince", () => {
-	const repos: string[] = [];
-	afterEach(() => {
-		for (const dir of repos.splice(0)) {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+	const tempDir = useTempDirs();
 
 	function git(cwd: string, ...args: string[]) {
 		const result = Bun.spawnSync(["git", ...args], { cwd, stderr: "pipe" });
@@ -105,8 +100,7 @@ describe("changedFilesSince", () => {
 	}
 
 	it("lists committed, uncommitted, untracked and deleted files since the merge base", () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-changed-"));
-		repos.push(root);
+		const root = tempDir("buncargo-changed-");
 		git(root, "init", "-q", "-b", "main");
 		git(root, "config", "user.email", "test@example.com");
 		git(root, "config", "user.name", "test");

@@ -1,18 +1,15 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import {
-	chmodSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
-	rmSync,
 	statSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runChecks } from "../cli/checks";
 import { validateConfig } from "../config";
+import { fakeBinary, useTempDirs, withEnv } from "../core/test-env.testing";
 import type { AnyDevEnvironment, IntegrationConfig } from "../types";
 import {
 	parseShopifyAppConfig,
@@ -32,14 +29,9 @@ import { mergeLinkedConfig, setDevStoreUrl, setTopLevelKey } from "./link";
 import { ensureShopifyLogin } from "./login";
 import { patchWebDirectories, renderShopifyWebToml } from "./web";
 
-const roots: string[] = [];
+const tempDir = useTempDirs();
 const cwd = process.cwd();
-afterEach(() => {
-	process.chdir(cwd);
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+afterEach(() => process.chdir(cwd));
 
 const TOML = `client_id = "0123456789abcdef0123456789abcdef"
 name = "shop"
@@ -68,8 +60,7 @@ subpath = "prints"
 `;
 
 function repo(files: Record<string, string>): string {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-shopify-"));
-	roots.push(root);
+	const root = tempDir("buncargo-shopify-");
 	writeFileSync(
 		join(root, "package.json"),
 		JSON.stringify({ workspaces: ["extensions/*"] }),
@@ -197,10 +188,9 @@ describe("shopify checks", () => {
 describe("shopify CLI runs", () => {
 	/** A checkout whose own `shopify` runs `script`. */
 	const withFakeShopify = (script: string) => {
-		const root = repo({
-			"node_modules/.bin/shopify": `#!/bin/sh\n${script}\n`,
-		});
-		chmodSync(join(root, "node_modules/.bin/shopify"), 0o755);
+		const root = repo({});
+		mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
+		fakeBinary(join(root, "node_modules/.bin"), "shopify", `${script}\n`);
 		return root;
 	};
 
@@ -218,12 +208,9 @@ describe("shopify CLI runs", () => {
 			`printf %s "$BUNCARGO_TEST_SHOPIFY_TOKEN" > "$(dirname "$0")/seen"`,
 		);
 		// Set after this process started, the way a config's dotenv import does.
-		process.env.BUNCARGO_TEST_SHOPIFY_TOKEN = "from-config";
-		try {
-			shopifyLogin(root);
-		} finally {
-			delete process.env.BUNCARGO_TEST_SHOPIFY_TOKEN;
-		}
+		withEnv({ BUNCARGO_TEST_SHOPIFY_TOKEN: "from-config" }, () =>
+			shopifyLogin(root),
+		);
 		expect(readFileSync(join(root, "node_modules/.bin/seen"), "utf8")).toBe(
 			"from-config",
 		);
@@ -233,14 +220,7 @@ describe("shopify CLI runs", () => {
 		const root = withFakeShopify(
 			`printf %s "\${BUNCARGO_CONNECT_TOKENS-unset}" > "$(dirname "$0")/seen"`,
 		);
-		const saved = process.env.BUNCARGO_CONNECT_TOKENS;
-		process.env.BUNCARGO_CONNECT_TOKENS = "secret";
-		try {
-			shopifyLogin(root);
-		} finally {
-			if (saved === undefined) delete process.env.BUNCARGO_CONNECT_TOKENS;
-			else process.env.BUNCARGO_CONNECT_TOKENS = saved;
-		}
+		withEnv({ BUNCARGO_CONNECT_TOKENS: "secret" }, () => shopifyLogin(root));
 		expect(readFileSync(join(root, "node_modules/.bin/seen"), "utf8")).toBe(
 			"unset",
 		);
@@ -277,8 +257,7 @@ describe("shopify() theme asset nudge", () => {
 describe("shopify()", () => {
 	it("reads the app toml from the checkout it is given, not the working directory", () => {
 		const root = repo({ "shopify.app.toml": TOML });
-		process.chdir(mkdtempSync(join(tmpdir(), "buncargo-elsewhere-")));
-		roots.push(process.cwd());
+		process.chdir(tempDir("buncargo-elsewhere-"));
 		const base: IntegrationConfig = {
 			projectPrefix: "shop",
 			services: {},
@@ -461,9 +440,9 @@ describe("Shopify session", () => {
 		// A session whose expiry does not parse is not trusted unasked.
 		const garbled = repo({
 			"session.json": store("not a date"),
-			"node_modules/.bin/shopify": "#!/bin/sh\nexit 1\n",
+			"node_modules/.bin/shopify": "",
 		});
-		chmodSync(join(garbled, "node_modules/.bin/shopify"), 0o755);
+		fakeBinary(join(garbled, "node_modules/.bin"), "shopify", "exit 1\n");
 		expect(() =>
 			ensureShopifyLogin({
 				root: garbled,

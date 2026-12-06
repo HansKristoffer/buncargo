@@ -1,13 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	mkdirSync,
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	describePass,
@@ -20,13 +12,9 @@ import {
 	reusedSummary,
 	treeFingerprint,
 } from "./check-passes";
+import { useTempDirs } from "./test-env.testing";
 
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0)) {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 function git(root: string, ...args: string[]) {
 	const result = Bun.spawnSync(
@@ -36,15 +24,9 @@ function git(root: string, ...args: string[]) {
 	if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 }
 
-function tempDir(): string {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-passes-")));
-	roots.push(root);
-	return root;
-}
-
 /** A repository with one commit: `a.ts` and a `.gitignore` for `ignored/`. */
 function repo(): string {
-	const root = tempDir();
+	const root = tempDir("buncargo-passes-");
 	writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
 	writeFileSync(join(root, ".gitignore"), "ignored/\n");
 	git(root, "init", "-q");
@@ -118,7 +100,7 @@ describe("treeFingerprint", () => {
 	});
 
 	it("is undefined where nothing can be compared: no repository, no commit, a nested repository", () => {
-		const plain = tempDir();
+		const plain = tempDir("buncargo-passes-");
 		expect(treeFingerprint(plain)).toBeUndefined();
 
 		git(plain, "init", "-q");
@@ -139,7 +121,7 @@ describe("recorded passes", () => {
 	const at = 1_800_000_000_000;
 
 	it("stand in for a run on the same tree, until they expire", async () => {
-		const root = tempDir();
+		const root = tempDir("buncargo-passes-");
 		await recordPasses(root, [key], { tree: "t1", at, by: "buncargo check" });
 		const passes = await readPasses(root);
 
@@ -154,7 +136,7 @@ describe("recorded passes", () => {
 	});
 
 	it("are kept per command and working directory", async () => {
-		const root = tempDir();
+		const root = tempDir("buncargo-passes-");
 		await recordPasses(root, [key], { tree: "t1", at, by: "buncargo check" });
 		const passes = await readPasses(root);
 		const elsewhere = passKey(["sh", "-c", "bun run gen --check"], "apps/api");
@@ -165,7 +147,7 @@ describe("recorded passes", () => {
 	});
 
 	it("keep the latest pass of a command and drop the expired ones", async () => {
-		const root = tempDir();
+		const root = tempDir("buncargo-passes-");
 		const pass = { tree: "t1", by: "buncargo check" };
 		await recordPasses(root, ["old"], { ...pass, at });
 		await recordPasses(root, [key], { ...pass, at: at + 1_000 });
@@ -181,7 +163,7 @@ describe("recorded passes", () => {
 	});
 
 	it("read as none from a file that is not theirs", async () => {
-		const root = tempDir();
+		const root = tempDir("buncargo-passes-");
 		mkdirSync(join(root, ".buncargo"));
 		writeFileSync(
 			join(root, ".buncargo", "check-passes.json"),

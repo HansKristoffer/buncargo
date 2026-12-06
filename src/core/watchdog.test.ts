@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { isProcessAlive } from "./process/lifecycle";
 import { readProcessIdentity } from "./process-identity";
 import { publishRun } from "./run-registry";
 import { runEntry } from "./run-registry.testing";
-import { useTempHome } from "./test-env.testing";
+import { envWith, until, useEnv, useTempHome } from "./test-env.testing";
 import { buncargoVersion } from "./version";
 import {
 	ensureWatchdog,
@@ -24,29 +24,19 @@ const getWatchdogPidAsync = async () =>
 
 // One home for the file: the watchdog a test starts is what later tests find.
 const home = useTempHome("all");
-const isolated = ["DOCKER_HOST", "DOCKER_CONTEXT"] as const;
-const saved = Object.fromEntries(
-	isolated.map((key) => [key, process.env[key]]),
+// The runner sweeps as soon as it starts, inherits this environment, and
+// with an empty registry reads every stack it can list as unowned. It
+// finds the failing `docker` the test preload puts first on PATH; an
+// empty PATH is no substitute, since Bun then falls back to /usr/bin and
+// finds the real one. The dead DOCKER_HOST holds even for a runner that
+// outlives the preload's stub directory.
+useEnv(
+	{
+		DOCKER_HOST: "unix:///nonexistent/buncargo-watchdog-test.sock",
+		DOCKER_CONTEXT: undefined,
+	},
+	"all",
 );
-
-beforeAll(() => {
-	// The runner sweeps as soon as it starts, inherits this environment, and
-	// with an empty registry reads every stack it can list as unowned. It
-	// finds the failing `docker` the test preload puts first on PATH; an
-	// empty PATH is no substitute, since Bun then falls back to /usr/bin and
-	// finds the real one. The dead DOCKER_HOST holds even for a runner that
-	// outlives the preload's stub directory.
-	process.env.DOCKER_HOST = "unix:///nonexistent/buncargo-watchdog-test.sock";
-	delete process.env.DOCKER_CONTEXT;
-});
-
-afterAll(() => {
-	for (const key of isolated) {
-		const value = saved[key];
-		if (value === undefined) delete process.env[key];
-		else process.env[key] = value;
-	}
-});
 
 /**
  * Give the runner a reason to stay alive.
@@ -215,7 +205,7 @@ describe("the watchdog runner", () => {
 
 		const runner = Bun.spawn([process.execPath, resolveWatchdogRunnerPath()], {
 			cwd: home(),
-			env: { ...process.env, BUNCARGO_WATCHDOG_PARENT: `${parent.pid}:` },
+			env: envWith({ BUNCARGO_WATCHDOG_PARENT: `${parent.pid}:` }),
 			stdio: ["ignore", "pipe", "inherit"],
 		});
 		const exited = await Promise.race([
@@ -287,13 +277,13 @@ await withFileLock(lockFile, async () => {
 		],
 		{ stdio: ["ignore", "ignore", "inherit"] },
 	);
-	const deadline = Date.now() + 10_000;
-	while (!existsSync(ready)) {
-		if (stub.exitCode !== null || Date.now() > deadline) {
-			throw new Error("The stub runner did not start");
-		}
-		await Bun.sleep(10);
-	}
+	await until(
+		() => {
+			if (stub.exitCode !== null) throw new Error("The stub runner exited");
+			return existsSync(ready);
+		},
+		{ what: "the stub runner to start", timeoutMs: 10_000 },
+	);
 	return stub;
 }
 
@@ -302,42 +292,40 @@ describe("ensureWatchdog and an older watchdog", () => {
 	// runner lock is no later test's business.
 	useTempHome();
 
-	for (const version of ["12.4.0", undefined]) {
-		it(`replaces a watchdog of ${version ?? "no recorded version"} with this buncargo's`, async () => {
-			// An older runner sweeps every checkout on the machine with its own
-			// rules for as long as it lives, whichever worktree started it.
-			await claimSomething();
-			const stub = await startStubRunner(version);
-			try {
-				await ensureWatchdog({ verbose: false });
-				expect(await stub.exited).toBe(0);
-				const pid = await getWatchdogPidAsync();
-				expect(pid).not.toBeNull();
-				expect(pid).not.toBe(stub.pid);
-				expect(
-					JSON.parse(readFileSync(getWatchdogPidFile(), "utf8")).version,
-				).toBe(buncargoVersion());
-			} finally {
-				stub.kill();
-				await stub.exited;
-				await stopWatchdog();
-			}
-		});
-	}
+	// Which versions are older is isOutdatedWatchdog's, tested above; these
+	// read the version from a runner's pid file, one that recorded none too.
+	it("replaces a watchdog that recorded no version with this buncargo's", async () => {
+		// An older runner sweeps every checkout on the machine with its own
+		// rules for as long as it lives, whichever worktree started it.
+		await claimSomething();
+		const stub = await startStubRunner(undefined);
+		try {
+			await ensureWatchdog({ verbose: false });
+			expect(await stub.exited).toBe(0);
+			const pid = await getWatchdogPidAsync();
+			expect(pid).not.toBeNull();
+			expect(pid).not.toBe(stub.pid);
+			expect(
+				JSON.parse(readFileSync(getWatchdogPidFile(), "utf8")).version,
+			).toBe(buncargoVersion());
+		} finally {
+			stub.kill();
+			await stub.exited;
+			await stopWatchdog();
+		}
+	});
 
-	for (const version of [buncargoVersion(), "999.0.0"]) {
-		it(`leaves a watchdog of ${version === "999.0.0" ? "a newer" : "the same"} buncargo running`, async () => {
-			const stub = await startStubRunner(version);
-			try {
-				await ensureWatchdog({ verbose: false });
-				expect(stub.exitCode).toBeNull();
-				expect(await getWatchdogPidAsync()).toBe(stub.pid);
-			} finally {
-				stub.kill();
-				await stub.exited;
-			}
-		});
-	}
+	it("leaves a watchdog of the same buncargo running", async () => {
+		const stub = await startStubRunner(buncargoVersion());
+		try {
+			await ensureWatchdog({ verbose: false });
+			expect(stub.exitCode).toBeNull();
+			expect(await getWatchdogPidAsync()).toBe(stub.pid);
+		} finally {
+			stub.kill();
+			await stub.exited;
+		}
+	});
 
 	it("kills an outdated watchdog that does not exit on SIGTERM, and replaces it", async () => {
 		// A runner stuck in a synchronous call never handles SIGTERM. It was

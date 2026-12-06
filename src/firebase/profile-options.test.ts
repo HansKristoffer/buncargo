@@ -1,17 +1,17 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeAll, describe, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { useTempHome } from "../core/test-env.testing";
+import { useTempDirs, useTempHome } from "../core/test-env.testing";
 import { createDevEnvironment } from "../environment";
 import type { DevConfig } from "../types";
 import { firebase } from "./index";
 
 useTempHome("all");
+const tempDir = useTempDirs("all");
 let root = "";
 
 beforeAll(() => {
-	root = mkdtempSync(join(tmpdir(), "buncargo-firebase-profile-"));
+	root = tempDir("buncargo-firebase-profile-");
 	writeFileSync(join(root, "package.json"), "{}");
 	writeFileSync(
 		join(root, "firebase.json"),
@@ -25,10 +25,6 @@ beforeAll(() => {
 			},
 		}),
 	);
-});
-
-afterAll(() => {
-	rmSync(root, { recursive: true, force: true });
 });
 
 describe("profiles.<name>.integrations: { firebase: { ... } }", () => {

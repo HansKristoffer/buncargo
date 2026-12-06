@@ -2,7 +2,6 @@ export {
 	appClosure,
 	appDependents,
 	assertOnlyAppNames,
-	buildStartPlan,
 	findCycle,
 	getComposeServiceName,
 	planStart,

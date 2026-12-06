@@ -1,26 +1,15 @@
 /** Unit tests must not depend on or mutate the developer's container daemons or state. */
 import { afterAll } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { readProcessIdentity } from "../src/core/process-identity";
-import { removeTempDir } from "../src/core/test-env.testing";
+import {
+	fakeBinary,
+	REAL_MACHINE_SUITES,
+	removeTempDir,
+} from "../src/core/test-env.testing";
 import { stopWatchdog } from "../src/core/watchdog.testing";
-
-/**
- * The opt-in suites that run against the real machine on purpose
- * (docs/testing.md). They read the real home (a cached mkcert, a CLI's login)
- * and move `HOME` themselves where they write state.
- */
-const REAL_MACHINE_SUITES = [
-	"BUNCARGO_TEST_APPLE_CONTAINER",
-	"BUNCARGO_TEST_CLOUDFLARED_SMOKE",
-	"BUNCARGO_TEST_FRP",
-	"BUNCARGO_TEST_HOSTS",
-	"BUNCARGO_TEST_HOSTS_SOAK",
-	"BUNCARGO_TEST_PROXY_IDLE",
-	"BUNCARGO_TEST_SHOPIFY_CLI",
-] as const;
 
 // A shell's flags (`BUNCARGO_HOSTS=0`, `BUNCARGO_URL_HOST`, …) change what
 // the code under test does, so the run starts with none of them. Only the
@@ -62,7 +51,7 @@ const tempParents = mkdtempSync(
 	join(process.platform === "win32" ? tmpdir() : "/tmp", "bc-test-tmp-"),
 );
 process.env.BUNCARGO_TEMP_PARENTS = tempParents;
-afterAll(() => rmSync(tempParents, { recursive: true, force: true }));
+afterAll(() => removeTempDir(tempParents));
 
 // Every watchdog a test starts, under any HOME, exits once this run has
 // ended: a temporary HOME alone does not keep a sweep off the machine's
@@ -104,14 +93,12 @@ if (
 		tailscale: "",
 	};
 	for (const [name, say] of Object.entries(stubs)) {
-		const path = join(directory, name);
-		writeFileSync(path, `#!/bin/sh\n${say}exit 1\n`, { mode: 0o700 });
-		chmodSync(path, 0o700);
+		fakeBinary(directory, name, `${say}exit 1\n`);
 	}
 
 	process.env.PATH = `${directory}${delimiter}${process.env.PATH ?? ""}`;
 	// A global `afterAll`: Bun runs no `exit` handler of a test preload.
-	afterAll(() => rmSync(directory, { recursive: true, force: true }));
+	afterAll(() => removeTempDir(directory));
 
 	// The stubs go when the run ends, but a watchdog a test's run
 	// started may outlive it, with an isolated HOME whose registry names no

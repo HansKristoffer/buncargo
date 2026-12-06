@@ -1,12 +1,7 @@
-import {
-	chmodSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeBinary, removeTempDir } from "../test-env.testing";
 
 /**
  * A stand-in Infisical for tests: an HTTP server with the three endpoints
@@ -67,6 +62,8 @@ export interface FakeInfisical {
 	rotateSession(): void;
 	/** Revoke the CLI's session token while the CLI keeps handing it out. */
 	revokeSession(): void;
+	/** Sign the CLI in, as `infisical login` does: a `cliFails` CLI hands out a session from now on. */
+	signIn(): void;
 	/** Secrets per project; `imports` are listed as imported folders. */
 	projects: Record<
 		string,
@@ -113,7 +110,7 @@ export function startFakeInfisical(
 	const log = join(dir, "cli.log");
 	const releaseFile = join(dir, "released");
 	const tokenFile = join(dir, "session");
-	const cliPath = join(dir, "infisical");
+	const signedOut = join(dir, "signed-out");
 	const organization = options.cliOrganization ?? "org-a";
 	let session = 0;
 	const revoked = new Set<string>();
@@ -122,15 +119,16 @@ export function startFakeInfisical(
 		options.cliLogin === "prompt"
 			? 'echo "No valid login session found, triggering login flow" >&2\n'
 			: "";
-	writeFileSync(
-		cliPath,
+	if (options.cliFails) writeFileSync(signedOut, "");
+	const cliPath = fakeBinary(
+		dir,
+		"infisical",
 		options.cliLogin
-			? `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\n${loginFlow}exec sleep 30\n`
-			: options.cliFails
-				? `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\necho "secret-looking stderr" >&2\nexit 1\n`
-				: `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\n${options.holdCli ? `while [ ! -e ${JSON.stringify(releaseFile)} ]; do sleep 0.01; done\n` : ""}cat ${JSON.stringify(tokenFile)}\n`,
+			? `echo "$@" >> ${JSON.stringify(log)}\n${loginFlow}exec sleep 30\n`
+			: `echo "$@" >> ${JSON.stringify(log)}
+if [ -e ${JSON.stringify(signedOut)} ]; then echo "secret-looking stderr" >&2; exit 1; fi
+${options.holdCli ? `while [ ! -e ${JSON.stringify(releaseFile)} ]; do sleep 0.01; done\n` : ""}cat ${JSON.stringify(tokenFile)}\n`,
 	);
-	chmodSync(cliPath, 0o755);
 
 	const gate = Promise.withResolvers<void>();
 	const release = () => {
@@ -228,6 +226,9 @@ export function startFakeInfisical(
 		revokeSession: () => {
 			revoked.add(sessionToken(organization, session));
 		},
+		signIn: () => {
+			rmSync(signedOut, { force: true });
+		},
 		cliCalls: () => {
 			try {
 				return readFileSync(log, "utf8").trim().split("\n").filter(Boolean);
@@ -238,7 +239,7 @@ export function startFakeInfisical(
 		stop: () => {
 			release();
 			server.stop(true);
-			rmSync(dir, { recursive: true, force: true });
+			removeTempDir(dir);
 		},
 	};
 }

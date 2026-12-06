@@ -1,18 +1,13 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "../core/test-env.testing";
 import { discoverApps, isDiscoveredApp } from "./discover-apps";
 
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0))
-		rmSync(root, { recursive: true, force: true });
-});
+const tempDir = useTempDirs();
 
 function repo(workspaces: Record<string, Record<string, string>>): string {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-discover-"));
-	roots.push(root);
+	const root = tempDir("buncargo-discover-");
 	for (const [dir, scripts] of Object.entries(workspaces)) {
 		mkdirSync(join(root, dir), { recursive: true });
 		writeFileSync(join(root, dir, "package.json"), JSON.stringify({ scripts }));

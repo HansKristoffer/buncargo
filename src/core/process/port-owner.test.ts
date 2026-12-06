@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import { describePortConflict } from "../port-allocation";
 import { externalStackProjectName } from "../ports";
+import { until } from "../test-env.testing";
 import { isProcessAlive } from "./lifecycle";
 import {
 	busySubset,
@@ -305,11 +306,11 @@ describe("signalProcessTree", () => {
 		expect(child.pid).toBeDefined();
 		if (!child.pid) throw new Error("expected pid");
 		signalProcessTree(child.pid, "SIGTERM");
-		const started = Date.now();
-		while (Date.now() - started < 2000 && isProcessAlive(child.pid)) {
-			await Bun.sleep(50);
-		}
-		expect(isProcessAlive(child.pid)).toBe(false);
+		const pid = child.pid;
+		await until(() => !isProcessAlive(pid), {
+			what: "the child to exit",
+			timeoutMs: 2_000,
+		});
 	});
 });
 

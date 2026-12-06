@@ -1,24 +1,25 @@
 import { expect, it } from "bun:test";
 import { getEventListeners } from "node:events";
-import {
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isProcessAlive } from "../core/process/lifecycle";
 import { shellQuote } from "../core/shell-quote";
-import { freePorts, useTempHome } from "../core/test-env.testing";
+import {
+	freePorts,
+	until,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+} from "../core/test-env.testing";
 import { clearDevEnvCache, loadDevEnv } from "../loader";
 import { createDevEnvironment } from "./create-dev-environment";
 
 useTempHome("all");
+useEnv({ BUNCARGO_PORT_OFFSET: undefined });
+const tempDir = useTempDirs();
 
 it("does not retain cancellation listeners across preparation-only starts", async () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo preparation listeners "));
+	const root = tempDir("buncargo preparation listeners ");
 	const caller = new AbortController();
 	const env = createDevEnvironment(
 		{
@@ -40,17 +41,15 @@ it("does not retain cancellation listeners across preparation-only starts", asyn
 		}
 	} finally {
 		await env.stop({ verbose: false });
-		rmSync(root, { recursive: true, force: true });
 	}
 });
 
 it("runs independent same-checkout sessions and stops only the session's own apps", async () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo sessions "));
+	const root = tempDir("buncargo sessions ");
 	writeFileSync(join(root, "package.json"), '{"name":"sessions"}');
 	// Ports the OS just handed out, as they are: a hashed block can land on a
 	// port another project on the machine holds.
 	const [one, two] = freePorts(2);
-	const savedOffset = process.env.BUNCARGO_PORT_OFFSET;
 	process.env.BUNCARGO_PORT_OFFSET = "0";
 	writeFileSync(
 		join(root, "dev.config.ts"),
@@ -83,14 +82,11 @@ it("runs independent same-checkout sessions and stops only the session's own app
 			second.stop({ verbose: false }),
 		]);
 		clearDevEnvCache();
-		if (savedOffset === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
-		else process.env.BUNCARGO_PORT_OFFSET = savedOffset;
-		rmSync(root, { recursive: true, force: true });
 	}
 });
 
 it("rejects overlapping starts on one mutable environment before changing its selection", async () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo start guard "));
+	const root = tempDir("buncargo start guard ");
 	const controller = new AbortController();
 	let entered!: () => void;
 	const hookEntered = new Promise<void>((resolve) => {
@@ -130,14 +126,13 @@ it("rejects overlapping starts on one mutable environment before changing its se
 		expect(await first).toMatchObject({ message: "cancel first start" });
 	} finally {
 		controller.abort();
-		rmSync(root, { recursive: true, force: true });
 	}
 });
 
 it.each(["start", "startServers"] as const)(
 	"stop cancels a pending %s hook before any app can spawn",
 	async (method) => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo stop startup "));
+		const root = tempDir("buncargo stop startup ");
 		let entered!: () => void;
 		const hookEntered = new Promise<void>((resolve) => {
 			entered = resolve;
@@ -170,13 +165,12 @@ it.each(["start", "startServers"] as const)(
 			});
 		} finally {
 			await env.stop({ verbose: false });
-			rmSync(root, { recursive: true, force: true });
 		}
 	},
 );
 
 it("stops the replacement worker after a capture restart in a library session", async () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo library restart "));
+	const root = tempDir("buncargo library restart ");
 	const command = (file: string) =>
 		`${shellQuote(process.execPath)} ${shellQuote(join(root, file))}`;
 	writeFileSync(
@@ -217,18 +211,20 @@ it("stops the replacement worker after a capture restart in a library session", 
 			productionBuild: false,
 			watchdog: false,
 		});
-		const deadline = performance.now() + 3000;
-		while (pids().length < 1 && performance.now() < deadline)
-			await Bun.sleep(10);
+		await until(() => pids().length >= 1, {
+			what: "the dependent worker",
+			timeoutMs: 3000,
+		});
 		expect(pids()).toHaveLength(1);
 		writeFileSync(join(root, "trigger"), "yes");
-		while (pids().length < 2 && performance.now() < deadline)
-			await Bun.sleep(10);
+		await until(() => pids().length >= 2, {
+			what: "the restarted dependent worker",
+			timeoutMs: 3000,
+		});
 		expect(pids()).toHaveLength(2);
 		await env.stop({ verbose: false });
 		for (const pid of pids()) expect(isProcessAlive(pid)).toBe(false);
 	} finally {
 		await env.stop({ verbose: false });
-		rmSync(root, { recursive: true, force: true });
 	}
 });

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { useTempDirs } from "../test-env.testing";
 import { AppLogs, listRunLogDirs } from "./app-logs";
 import { MAX_LINE_CHARS } from "./line-splitter";
 import {
@@ -13,85 +13,67 @@ import {
 	RunOutput,
 } from "./run-output";
 
+const tempDir = useTempDirs();
+
 const plain = (text: string) => Bun.stripANSI(text);
 
 describe("RunOutput", () => {
 	it("writes plain lines and run events to the app's log file", async () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-run-output-"));
-		try {
-			const logs = new AppLogs(root, "session-1234");
-			const output = new RunOutput({ terminals: "pipe", logs });
-			output.line("api", "\u001b[32mlistening\u001b[0m on 3000");
-			output.line("api", "   ");
-			output.state("api", { state: "failed", detail: "exit 1" });
-			await output.close();
-			const lines = readFileSync(logs.file("api"), "utf8").trim().split("\n");
-			expect(lines.map((line) => line.slice(25))).toEqual([
-				"listening on 3000",
-				"[buncargo] failed (exit 1)",
-			]);
-			expect(listRunLogDirs(root)).toEqual([logs.dir]);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const root = tempDir("buncargo-run-output-");
+		const logs = new AppLogs(root, "session-1234");
+		const output = new RunOutput({ terminals: "pipe", logs });
+		output.line("api", "\u001b[32mlistening\u001b[0m on 3000");
+		output.line("api", "   ");
+		output.state("api", { state: "failed", detail: "exit 1" });
+		await output.close();
+		const lines = readFileSync(logs.file("api"), "utf8").trim().split("\n");
+		expect(lines.map((line) => line.slice(25))).toEqual([
+			"listening on 3000",
+			"[buncargo] failed (exit 1)",
+		]);
+		expect(listRunLogDirs(root)).toEqual([logs.dir]);
 	});
 
 	it("prints and logs an app's last words on close", async () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-run-output-close-"));
-		try {
-			const logs = new AppLogs(root, "session-close");
-			const output = new RunOutput({ terminals: "pipe", logs });
-			let printed = "";
-			printStream(output, {
-				width: 3,
-				write: (text) => {
-					printed += text;
-				},
-			});
-			output.screen("api").write("a\r\nlast");
-			await output.close();
-			expect(plain(printed)).toContain("last");
-			expect(readFileSync(logs.file("api"), "utf8")).toContain("last");
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const root = tempDir("buncargo-run-output-close-");
+		const logs = new AppLogs(root, "session-close");
+		const output = new RunOutput({ terminals: "pipe", logs });
+		let printed = "";
+		printStream(output, {
+			width: 3,
+			write: (text) => {
+				printed += text;
+			},
+		});
+		output.screen("api").write("a\r\nlast");
+		await output.close();
+		expect(plain(printed)).toContain("last");
+		expect(readFileSync(logs.file("api"), "utf8")).toContain("last");
 	});
 
 	it("keeps only the last ten runs' logs, and every live run's", async () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-run-logs-"));
-		try {
-			const ended = Bun.spawn(["true"]);
-			await ended.exited;
-			const started = (index: number) =>
-				new AppLogs(
-					root,
-					`s${index}`,
-					new Date(Date.UTC(2026, 0, 1, 0, index)),
-				);
-			// s0 is this live process's; the others' runs have ended.
-			started(0);
-			for (let index = 1; index < 12; index++)
-				writeFileSync(join(started(index).dir, "owner.pid"), String(ended.pid));
-			started(12);
-			const dirs = listRunLogDirs(root);
-			expect(dirs).toHaveLength(11);
-			expect(dirs[0]).toEndWith("-s0");
-			expect(dirs[1]).toEndWith("-s3");
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const root = tempDir("buncargo-run-logs-");
+		const ended = Bun.spawn(["true"]);
+		await ended.exited;
+		const started = (index: number) =>
+			new AppLogs(root, `s${index}`, new Date(Date.UTC(2026, 0, 1, 0, index)));
+		// s0 is this live process's; the others' runs have ended.
+		started(0);
+		for (let index = 1; index < 12; index++)
+			writeFileSync(join(started(index).dir, "owner.pid"), String(ended.pid));
+		started(12);
+		const dirs = listRunLogDirs(root);
+		expect(dirs).toHaveLength(11);
+		expect(dirs[0]).toEndWith("-s0");
+		expect(dirs[1]).toEndWith("-s3");
 	});
 
 	it("orders runs started within the same second by start time", () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-run-logs-ms-"));
-		try {
-			const at = (ms: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, 0, ms));
-			new AppLogs(root, "zzzz-older", at(100));
-			const newer = new AppLogs(root, "aaaa-newer", at(900));
-			expect(listRunLogDirs(root).at(-1)).toBe(newer.dir);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const root = tempDir("buncargo-run-logs-ms-");
+		const at = (ms: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, 0, ms));
+		new AppLogs(root, "zzzz-older", at(100));
+		const newer = new AppLogs(root, "aaaa-newer", at(900));
+		expect(listRunLogDirs(root).at(-1)).toBe(newer.dir);
 	});
 
 	it("prints a stopped non-essential app with its errors and how to restart it", () => {

@@ -1,700 +1,1022 @@
 import { describe, expect, it } from "bun:test";
-import { getEnvVar } from "../core/utils";
 import { service } from "../docker-compose/services";
-import type {
-	AnyDevConfig,
-	AppConfig,
-	ComputedPublicUrls,
-	DevConfig,
-	EnvValues,
-	ServiceConfig,
-} from "../types";
-import { defineDevConfig, mergeConfigs, validateConfig } from ".";
+import type { AppConfig, DevConfig, ServiceConfig } from "../types";
+import { assertValidConfig, validateConfig } from ".";
+import { defineDevConfig } from "./define-config";
+import { mergeConfigs } from "./merge-configs";
 
-function createValidConfig(): DevConfig<
-	{ postgres: ServiceConfig },
-	{ api: AppConfig }
-> {
-	return {
-		projectPrefix: "myapp",
-		services: {
-			postgres: { port: 5432 },
+const valid = {
+	projectPrefix: "myapp",
+	services: { postgres: { port: 5432 } },
+	apps: { api: { port: 3000, devCommand: "bun run dev" } },
+};
+
+const PREFIX_RULE =
+	"projectPrefix must start with a letter and contain only lowercase letters, numbers, and hyphens";
+const PORT_RULE = "must be an integer between 1 and 65535";
+const HOST_RULE =
+	'must be "127.0.0.1", "0.0.0.0" or "::": named URLs reach an app only on IPv4 loopback or a wildcard bind';
+const webhookSecretApp = {
+	port: 3000,
+	devCommand: "bun dev",
+	restartOn: ["links.unknownLink"],
+	captures: {
+		webhookSecret: {
+			pattern: /secret=(\S+)/,
+			as: "value",
+			env: "WEBHOOK_SECRET",
+			secret: true,
 		},
-		apps: {
-			api: { port: 3000, devCommand: "bun run dev" },
+	},
+};
+
+/**
+ * Every validation error a config reports, as one patch over {@link valid}
+ * and the exact list `validateConfig` returns for it (`[]`: accepted).
+ */
+const cases: [
+	name: string,
+	patch: Record<string, unknown>,
+	errors: string[],
+][] = [
+	["the valid fixture", {}, []],
+
+	// projectPrefix
+	[
+		"a missing projectPrefix",
+		{ projectPrefix: "" },
+		["projectPrefix is required"],
+	],
+	[
+		"a projectPrefix starting with a number",
+		{ projectPrefix: "1myapp" },
+		[PREFIX_RULE],
+	],
+	["an uppercase projectPrefix", { projectPrefix: "MyApp" }, [PREFIX_RULE]],
+	[
+		"a projectPrefix with an underscore",
+		{ projectPrefix: "my_app" },
+		[PREFIX_RULE],
+	],
+	[
+		"a projectPrefix of letters, numbers and hyphens",
+		{ projectPrefix: "my-app-123" },
+		[],
+	],
+
+	// services
+	["empty services", { services: {} }, []],
+	[
+		"missing services, before checking references",
+		{ services: undefined, apps: undefined },
+		["services must be an object (use {} for app-only configurations)"],
+	],
+	[
+		"missing services, with a seed requiring one",
+		{
+			services: undefined,
+			apps: undefined,
+			seed: { command: "bun run seed", requiredServices: ["db"] },
 		},
-	};
-}
+		["services must be an object (use {} for app-only configurations)"],
+	],
+	["a service without a host port", { services: { postgres: {} } }, []],
+	[
+		"service port 0",
+		{ services: { postgres: { port: 0 } } },
+		[`services.postgres.port ${PORT_RULE}`],
+	],
+	[
+		"service port 65536",
+		{ services: { postgres: { port: 65536 } } },
+		[`services.postgres.port ${PORT_RULE}`],
+	],
+	[
+		"two services deriving one env alias",
+		{
+			services: {
+				primary: service.custom({
+					port: 5432,
+					env: { DATABASE_URL: "url" },
+					docker: { image: "postgres:16-alpine" },
+				}),
+				replica: service.custom({
+					port: 5433,
+					env: { DATABASE_URL: "url" },
+					docker: { image: "postgres:16-alpine" },
+				}),
+			},
+		},
+		[
+			'Derived env var "DATABASE_URL" is declared by multiple services (primary, replica). Rename one of them or use explicit service.env mappings.',
+		],
+	],
+	[
+		"service env from an unconfigured secondaryPort",
+		{
+			services: {
+				clickhouse: service.custom({
+					port: 8123,
+					env: { CLICKHOUSE_TCP_PORT: "secondaryPort" },
+					docker: { image: "clickhouse/clickhouse-server:24-alpine" },
+				}),
+			},
+		},
+		[
+			'Service "clickhouse" declares env "CLICKHOUSE_TCP_PORT" from secondaryPort but no secondaryPort is configured.',
+		],
+	],
+	[
+		"an out-of-range secondaryPort, once",
+		{ services: { postgres: { port: 5432, secondaryPort: 70000 } } },
+		[`services.postgres.secondaryPort ${PORT_RULE}`],
+	],
+	[
+		"an unknown depends_on of a required service, once",
+		{
+			services: {
+				postgres: {
+					port: 5432,
+					docker: { image: "postgres:17", depends_on: ["cache"] },
+				},
+			},
+			apps: {
+				api: {
+					port: 3000,
+					devCommand: "bun run dev",
+					requiredServices: ["postgres"],
+				},
+			},
+		},
+		['Service "postgres" depends on unknown Compose service "cache"'],
+	],
+	[
+		"raw Compose extensions",
+		{
+			services: {
+				postgres: {
+					port: 5432,
+					docker: { image: "postgres", "x-vendor": { arbitrary: true } },
+				},
+			},
+		},
+		[],
+	],
+	[
+		"nested shapes of the wrong type, with field paths",
+		{
+			services: { postgres: null },
+			apps: { web: { port: 3000, requiredApps: 1 } },
+			seed: false,
+			migrations: [null],
+		},
+		[
+			"services.postgres must be an object",
+			"apps.web.requiredApps must be an array of nonempty strings",
+			"seed must be an object",
+			"migrations.0 must be an object",
+		],
+	],
+
+	// apps
+	[
+		"an app without a devCommand",
+		{ apps: { api: { port: 3000 } } },
+		['App "api" must have a devCommand'],
+	],
+	[
+		"an app without a port",
+		{ apps: { api: { devCommand: "bun run dev" } } },
+		[`apps.api.port ${PORT_RULE}`],
+	],
+	...[Number.NaN, Number.POSITIVE_INFINITY, -1, 0, 1.5, 65536, "3000"].map(
+		(port): (typeof cases)[number] => [
+			`app port ${String(port)}`,
+			{ apps: { web: { port, devCommand: false } } },
+			[`apps.web.port ${PORT_RULE}`],
+		],
+	),
+	[
+		"an app requiring an unknown service",
+		{
+			apps: {
+				api: {
+					port: 3000,
+					devCommand: "bun run dev",
+					requiredServices: ["redis"],
+				},
+			},
+		},
+		['App "api" requires unknown service "redis"'],
+	],
+	[
+		"an app requiring an unknown app",
+		{
+			apps: {
+				expo: { port: 8081, devCommand: "bun run expo", requiredApps: ["api"] },
+			},
+		},
+		['App "expo" requires unknown app "api"'],
+	],
+	[
+		"devCommand: false and healthEndpoint: false",
+		{
+			apps: { metro: { port: 8081, devCommand: false, healthEndpoint: false } },
+		},
+		[],
+	],
+	[
+		"two interactive apps",
+		{
+			apps: {
+				api: { port: 3000, devCommand: "bun run api", interactive: true },
+				expo: { port: 8081, devCommand: "bun run expo", interactive: true },
+			},
+		},
+		["Only one app may set interactive: true. Found: api, expo"],
+	],
+	[
+		"a requiredApps cycle",
+		{
+			apps: {
+				api: { port: 3000, devCommand: "bun run api", requiredApps: ["expo"] },
+				expo: { port: 8081, devCommand: "bun run expo", requiredApps: ["api"] },
+			},
+		},
+		["Circular requiredApps dependency: api -> expo -> api"],
+	],
+	[
+		"startAfter an unknown app",
+		{
+			apps: {
+				api: { port: 3000, devCommand: "bun run dev", startAfter: ["web"] },
+			},
+		},
+		['App "api" starts after unknown app "web"'],
+	],
+	[
+		"startAfter itself",
+		{
+			apps: {
+				api: { port: 3000, devCommand: "bun run dev", startAfter: ["api"] },
+			},
+		},
+		["Circular startAfter dependency: api -> api"],
+	],
+	[
+		"a startAfter cycle",
+		{
+			apps: {
+				api: { port: 3000, devCommand: "bun run dev", startAfter: ["web"] },
+				web: { port: 3001, devCommand: "bun run dev", startAfter: ["api"] },
+			},
+		},
+		["Circular startAfter dependency: api -> web -> api"],
+	],
+	["no apps", { apps: undefined }, []],
+	[
+		"a top-level env overlay",
+		{
+			env: (_ports: unknown, urls: { postgres: string }) => ({
+				VITE_API_URL: urls.postgres,
+			}),
+		},
+		[],
+	],
+	[
+		"staticEnv",
+		{
+			apps: {
+				api: {
+					port: 3000,
+					devCommand: "bun run dev",
+					staticEnv: { SECRETS_ENV: "dev" },
+				},
+			},
+		},
+		[],
+	],
+	[
+		"a secondary port another app uses",
+		{
+			services: { postgres: { port: 5432, secondaryPort: 3000 } },
+			apps: { postgresSecondary: { port: 3000, devCommand: false } },
+		},
+		[
+			"apps.postgresSecondary conflicts with services.postgres.secondaryPort in the computed ports/URLs namespace",
+			"apps.postgresSecondary.port duplicates port 3000 used by services.postgres.secondaryPort",
+		],
+	],
+	[
+		"an app named like a service",
+		{ apps: { postgres: { port: 3000, devCommand: false } } },
+		[
+			"apps.postgres conflicts with services.postgres in the computed ports/URLs namespace",
+		],
+	],
+	...[Number.NaN, Number.POSITIVE_INFINITY, -1, 0, "100"].map(
+		(healthTimeout): (typeof cases)[number] => [
+			`health timeout ${String(healthTimeout)}`,
+			{ apps: { web: { port: 3000, devCommand: false, healthTimeout } } },
+			[
+				"apps.web.healthTimeout must be a finite positive duration in milliseconds",
+			],
+		],
+	),
+	...[Number.NaN, -1, 0, "60000"].map((stopGraceMs): (typeof cases)[number] => [
+		`stop grace ${String(stopGraceMs)}`,
+		{ apps: { web: { port: 3000, devCommand: false, stopGraceMs } } },
+		["apps.web.stopGraceMs must be a finite positive duration in milliseconds"],
+	]),
+	[
+		"extra ports overlapping another port or on a worker",
+		{
+			apps: {
+				web: { port: 3000, devCommand: "next dev" },
+				emulators: { port: 4000, extraPorts: [9099, 5432], devCommand: "x" },
+				jobs: { kind: "worker", extraPorts: [9300], devCommand: "x" },
+			},
+		},
+		[
+			"apps.emulators.extraPorts[1] duplicates port 5432 used by services.postgres.port",
+			'Worker "jobs" cannot set extraPorts',
+		],
+	],
+	[
+		"a worker without a devCommand",
+		{ apps: { jobs: { kind: "worker" } } },
+		['App "jobs" must have a devCommand'],
+	],
+	[
+		"a worker with devCommand: false",
+		{ apps: { jobs: { kind: "worker", devCommand: false } } },
+		['Worker "jobs" requires a devCommand'],
+	],
+	[
+		"app hosts that named URLs cannot reach",
+		{
+			apps: {
+				admin: { port: 3000, devCommand: "next dev", host: "127.0.0.1" },
+				all: { port: 3001, devCommand: "x", host: "::" },
+				v6: { port: 3002, devCommand: "x", host: "::1" },
+				lan: { port: 3003, devCommand: "x", host: "192.168.1.20" },
+				jobs: { kind: "worker", host: "127.0.0.1", devCommand: "x" },
+			},
+		},
+		[
+			`apps.v6.host ${HOST_RULE}`,
+			`apps.lan.host ${HOST_RULE}`,
+			'Worker "jobs" cannot set host',
+		],
+	],
+
+	// service and app keys
+	[
+		"two service keys that spell one env name",
+		{
+			services: {
+				"my-db": service.postgres({ port: 5432 }),
+				my_db: service.postgres({ port: 5433 }),
+			},
+			apps: { "web-admin": { port: 3000, devCommand: "bun run dev" } },
+		},
+		[
+			"services.my-db and services.my_db share the env name MY_DB (MY_DB_PORT, MY_DB_URL): rename one of them",
+		],
+	],
+	[
+		"a service and an app whose keys differ only by a hyphen",
+		{
+			services: { web_admin: { port: 5432, docker: { image: "nginx:1" } } },
+			apps: { "web-admin": { port: 3000, devCommand: "bun run dev" } },
+		},
+		[
+			"services.web_admin and apps.web-admin share the env name WEB_ADMIN (WEB_ADMIN_PORT, WEB_ADMIN_URL): rename one of them",
+		],
+	],
+
+	// docker
+	[
+		"an absolute docker.generatedFile",
+		{ docker: { generatedFile: "/tmp/docker-compose.yml" } },
+		["docker.generatedFile must be a relative path inside the repo."],
+	],
+	[
+		"a docker.generatedFile outside the repo",
+		{ docker: { generatedFile: "../docker-compose.yml" } },
+		["docker.generatedFile cannot point outside the repository root."],
+	],
+	...(["docker", "apple", "auto"] as const).map(
+		(runtime): (typeof cases)[number] => [
+			`docker.runtime "${runtime}"`,
+			{ docker: { runtime } },
+			[],
+		],
+	),
+	[
+		"an unknown docker.runtime",
+		{ docker: { runtime: "podman" } },
+		['docker.runtime "podman" is invalid. Use "docker", "apple", "auto".'],
+	],
+	[
+		"a relative docker.binary",
+		{ docker: { binary: "bin/container" } },
+		["docker.binary must be an absolute path to a runtime binary."],
+	],
+	[
+		"a non-preset service without a docker definition",
+		{ services: { nats: { port: 4222 } } },
+		[
+			'Service "nats" needs docker: a preset (docker: service.postgres(), or a key named after one: postgres, redis, clickhouse, mailpit, typesense, minio) or a raw Compose definition.',
+		],
+	],
+	[
+		"two services with one compose name",
+		{
+			services: {
+				postgres: { port: 5432, serviceName: "database" },
+				shadow: {
+					port: 5433,
+					serviceName: "database",
+					docker: { image: "postgres:16-alpine" },
+				},
+			},
+		},
+		[
+			'Duplicate compose service name "database". Use unique serviceName values.',
+		],
+	],
+
+	// prisma
+	[
+		"an unknown prisma.service",
+		{ prisma: { service: "redis" } },
+		['prisma.service "redis" must match a configured service key'],
+	],
+	[
+		"an absolute prisma.cwd",
+		{ prisma: { cwd: "/tmp/prisma" } },
+		["prisma.cwd must be a relative path inside the repo."],
+	],
+	[
+		"a prisma.cwd outside the repo",
+		{ prisma: { cwd: "../prisma" } },
+		["prisma.cwd cannot point outside the repository root."],
+	],
+
+	// options
+	[
+		"a whitespace envFile path",
+		{ options: { envFile: { path: "   " } } },
+		["options.envFile.path must be a nonempty path"],
+	],
+	[
+		"one envFile target listed twice",
+		{ options: { envFile: ["apps/web/.env", { path: "./apps/web/.env" }] } },
+		['options.envFile lists "./apps/web/.env" twice'],
+	],
+	["hosts: true", { options: { hosts: true } }, []],
+	[
+		"an unknown primaryApp",
+		{ options: { hosts: true, primaryApp: "web" } },
+		['options.primaryApp "web" must match a configured app key'],
+	],
+	[
+		"a primaryApp with no apps",
+		{ apps: undefined, options: { primaryApp: "web", hosts: true } },
+		['options.primaryApp "web" must match a configured app key'],
+	],
+	[
+		"an invalid hosts.tld",
+		{ options: { hosts: { tld: "-bad" } } },
+		[
+			'hosts.tld "-bad" is not a valid DNS name. Each label must be lowercase letters, digits, and interior hyphens.',
+		],
+	],
+
+	// checks, tasks and profiles
+	[
+		"well-formed checks, tasks, profiles and preflight",
+		{
+			setupChecks: [{ name: "types", check: () => true, fix: "bun codegen" }],
+			tasks: {
+				"shop:seed": {
+					command: "bun scripts/seed.ts",
+					app: "api",
+					cwd: "scripts",
+					requiredServices: ["postgres"],
+				},
+			},
+			profiles: { default: { apps: ["api"] } },
+			preflight: [{ name: "login", apps: ["api"], run: () => {} }],
+		},
+		[],
+	],
+	[
+		"malformed checks, tasks and profiles",
+		{
+			setupChecks: [{ name: "", check: "yes" }],
+			tasks: { "bad name": { command: "" } },
+			profiles: { empty: { apps: [] } },
+		},
+		[
+			"setupChecks.0.name must be a nonempty string",
+			"setupChecks.0.check must be a function",
+			"tasks.bad name has an invalid name",
+			"tasks.bad name.command must be a nonempty string",
+			'profiles.empty.apps must be "all" or a nonempty array of app names',
+		],
+	],
+	[
+		"typecheck include and exclude lists",
+		{ typecheck: { include: ["scripts", "tools/*"], exclude: ["legacy"] } },
+		[],
+	],
+	[
+		"malformed typecheck settings",
+		{
+			typecheck: {
+				include: ["/abs/scripts", "../sibling", ""],
+				exclude: "legacy",
+				workspaces: ["x"],
+			},
+		},
+		[
+			"typecheck.workspaces is not an option (include, exclude, concurrency, groups, scripts)",
+			"typecheck.include must be an array of paths or globs relative to the root",
+			"typecheck.exclude must be an array of paths or globs relative to the root",
+		],
+	],
+	[
+		"typecheck includes outside the root",
+		{ typecheck: { include: ["/abs/scripts", "a/../../b"] } },
+		[
+			'typecheck.include: "/abs/scripts" must be relative to the root and stay inside it',
+			'typecheck.include: "a/../../b" must be relative to the root and stay inside it',
+		],
+	],
+	[
+		"typecheck groups, check gates and predeploy settings",
+		{
+			typecheck: {
+				concurrency: 2,
+				groups: {
+					web: { only: ["web"], rootConfig: false },
+					rest: { exclude: ["apps/web"] },
+				},
+			},
+			check: {
+				gates: [
+					{
+						name: "i18n",
+						command: "bun run i18n:check",
+						when: ["**/locales/**"],
+					},
+					{ name: "codegen", command: "bun run gen --check", staged: false },
+				],
+				testCommand: "bun test --isolate",
+				testExclude: ["**/e2e/**"],
+				format: ["**/*.{ts,tsx,vue}"],
+				docs: {
+					paths: {
+						exempt: [{ file: "**", path: "docs/adr", reason: "later" }],
+					},
+				},
+			},
+			predeploy: {
+				environmentVars: ["APP_ENV"],
+				seed: "bun run seed --allow-remote",
+				retry: { attempts: 3, delayMs: 1000 },
+				afterMigrate: () => {},
+			},
+		},
+		[],
+	],
+	[
+		"malformed check and predeploy settings",
+		{
+			typecheck: { concurrency: 0, groups: { web: { only: "web" } } },
+			check: {
+				gates: [{ name: "", command: "x", when: ["/abs"] }],
+				tests: true,
+				format: "**/*.ts",
+				docs: { paths: { exempt: [{ file: "a.md" }] } },
+			},
+			predeploy: {
+				seed: false,
+				retry: { attempts: -1 },
+				afterSeed: "bun seed",
+			},
+		},
+		[
+			"typecheck.concurrency must be a positive integer",
+			"typecheck.groups.web.only must be an array of workspaces",
+			"check.tests is not an option (gates, testCommand, testExclude, testAlso, testDeferred, docs, format)",
+			"check.format must be a boolean or a nonempty array of globs",
+			"check.docs.paths.exempt.0.reason must be a nonempty string",
+			"check.gates.0.name must be a nonempty string",
+			'check.gates.0.when: "/abs" must be relative to the root and stay inside it',
+			"predeploy.seed must be true or a nonempty command",
+			"predeploy.afterSeed must be a function",
+			"predeploy.retry.attempts must be a positive integer",
+		],
+	],
+	[
+		"tasks and profiles naming unknown apps and services",
+		{
+			tasks: {
+				seed: {
+					command: "x",
+					app: "web",
+					requiredServices: ["redis"],
+					cwd: "../outside",
+				},
+			},
+			profiles: { full: { apps: ["api", "web"] } },
+		},
+		[
+			'tasks.seed.app "web" must match a configured app key',
+			'tasks.seed requires unknown service "redis"',
+			"tasks.seed.cwd cannot point outside the repository root.",
+			'profiles.full includes unknown app "web"',
+		],
+	],
+	[
+		"a preflight step naming an unknown app",
+		{ preflight: [{ name: "login", apps: ["api", "web"], run: () => {} }] },
+		['preflight "login" includes unknown app "web" (configured apps: api)'],
+	],
+	[
+		"a preflight step whose apps is not an array",
+		{ preflight: [{ name: "login", apps: "api", run: () => {} }] },
+		["preflight must be an array of { name, apps?, run }"],
+	],
+	[
+		"profiles with env and secrets overrides and optional apps",
+		{
+			secrets: { projectId: "p1", environment: "local" },
+			profiles: {
+				local: {
+					apps: ["api"],
+					env: { MODE: "local" },
+					secrets: { environment: "local" },
+				},
+				cloud: {
+					env: () => ({ MODE: "cloud", EMULATOR: undefined }),
+					secrets: [
+						{ environment: "dev", path: "/backend" },
+						{ environment: "prod", path: "/functions", only: ["UNLEASH_A"] },
+					],
+				},
+				offline: { secrets: false },
+				// The base config with nothing overridden.
+				plain: {},
+				described: { description: "every app" },
+			},
+		},
+		[],
+	],
+	[
+		"profiles with a malformed env or secrets override",
+		{ profiles: { badEnv: { env: { X: true } }, badSecrets: { secrets: [] } } },
+		[
+			"profiles.badEnv.env.X must be a string or finite number",
+			"profiles.badSecrets.secrets must be a nonempty array of secret scopes",
+		],
+	],
+	[
+		"unknown keys and wrong types in captures, watch, secrets, tasks and profiles",
+		{
+			services: {},
+			secrets: { projectId: "p", only: "API_KEY" },
+			apps: {
+				web: {
+					port: 3000,
+					devCommand: "bun run dev",
+					captures: {
+						token: {
+							pattern: /t: (\S+)/,
+							as: "value",
+							secret: "yes",
+							envv: "X",
+						},
+					},
+					watch: { paths: ["src"], debounce: 100 },
+					secrets: { exclude: [""] },
+				},
+			},
+			tasks: { gen: { command: "bun gen", requiredService: ["db"] } },
+			profiles: { full: { apps: ["web"], app: "web" } },
+		},
+		[
+			"apps.web.secrets.exclude must be an array of secret names",
+			"apps.web.watch.debounce is not an option (paths, ignore, debounceMs)",
+			"apps.web.captures.token.envv is not an option (pattern, as, label, env, secret)",
+			"apps.web.captures.token.secret must be a boolean",
+			"secrets.only must be an array of secret names",
+			"tasks.gen.requiredService is not an option (command, description, app, egressGuard, cwd, requiredServices, onAppReady, watch)",
+			"profiles.full.app is not an option (apps, description, env, secrets, links, egressGuard, tasks, integrations)",
+		],
+	],
+	[
+		"reactive tasks with empty triggers",
+		{
+			services: {},
+			tasks: {
+				emptyTrigger: { command: "bun gen", onAppReady: [] },
+				badWatch: { command: "bun gen", watch: { paths: [] } },
+			},
+		},
+		[
+			"tasks.emptyTrigger.onAppReady must be a nonempty array of app names",
+			"tasks.badWatch.watch.paths must be a nonempty array of paths",
+		],
+	],
+	[
+		"reactive tasks naming unknown or port-only apps, or colliding with an app, a service or a log",
+		{
+			services: { postgres: service.postgres() },
+			apps: {
+				api: { port: 3000, devCommand: "bun run dev" },
+				portOnly: { port: 3001, devCommand: false },
+			},
+			tasks: {
+				unknownApp: { command: "bun gen", onAppReady: ["missing"] },
+				portOnlyDep: { command: "bun gen", onAppReady: ["portOnly"] },
+				api: { command: "bun gen", onAppReady: ["api"] },
+				postgres: { command: "bun gen", watch: { paths: ["src"] } },
+				seed: { command: "bun gen", watch: { paths: ["src"] } },
+			},
+		},
+		[
+			'tasks.unknownApp.onAppReady includes unknown app "missing"',
+			'tasks.portOnlyDep.onAppReady references port-only app "portOnly" (devCommand: false), which buncargo does not spawn',
+			'Reactive task "api" shares a name with apps.api; rename the task so its TUI pane and log file stay distinct.',
+			'Reactive task "postgres" shares a name with services.postgres; rename the task so its TUI pane and log file stay distinct.',
+			'Reactive task "seed" uses a reserved log name; rename the task.',
+		],
+	],
+	[
+		"a task's egressGuard that is not a boolean",
+		{ tasks: { typo: { command: "x", egressGuard: "yes" } } },
+		["tasks.typo.egressGuard must be a boolean"],
+	],
+	[
+		"a task behind an egressGuard the config lacks",
+		{ tasks: { parity: { command: "bun parity", egressGuard: true } } },
+		[
+			"tasks.parity.egressGuard needs a top-level egressGuard to run behind; add egressGuard: { allow: [...] } to dev.config.ts",
+		],
+	],
+	[
+		"a task behind the config's egressGuard",
+		{
+			egressGuard: { allow: [] },
+			tasks: { parity: { command: "bun parity", egressGuard: true } },
+		},
+		[],
+	],
+
+	// secrets and seeding
+	[
+		"layered secrets scopes and seed.afterApps",
+		{
+			secrets: [
+				{ projectId: "p1", environment: "dev", path: "/shared" },
+				{ environment: "prod", path: "/flags", only: ["FLAG_A"] },
+			],
+			apps: {
+				api: {
+					port: 3000,
+					devCommand: "bun dev",
+					secrets: [
+						{ path: "/api" },
+						{ environment: "prod", path: "/functions", only: ["UNLEASH"] },
+					],
+				},
+			},
+			migrations: [
+				{
+					name: "m1",
+					command: "bun migrate",
+					secrets: [{ path: "/m1" }, { environment: "prod", only: ["K"] }],
+				},
+			],
+			seed: {
+				command: "bun seed",
+				afterApps: ["api"],
+				secrets: [{ path: "/seed" }, { environment: "prod", only: ["K"] }],
+			},
+		},
+		[],
+	],
+	[
+		"app secrets without a projectId, and seed.afterApps naming an unknown app",
+		{
+			apps: {
+				api: { port: 3000, devCommand: "bun dev", secrets: [{ path: "/api" }] },
+			},
+			seed: { command: "bun seed", afterApps: ["missing"] },
+		},
+		[
+			'App "api" sets secrets without a projectId. Set apps.api.secrets.projectId, or secrets.projectId for every app.',
+			"seed.afterApps must name configured apps",
+		],
+	],
+	[
+		"seed.afterApps naming a non-essential app or one waiting for public URLs",
+		{
+			apps: {
+				optional: { port: 3000, devCommand: "bun dev", essential: false },
+				tunnelled: { port: 3001, devCommand: "bun dev", needsPublicUrls: true },
+				afterTunnel: {
+					port: 3002,
+					devCommand: "bun dev",
+					startAfter: ["tunnelled"],
+				},
+			},
+			seed: { command: "bun seed", afterApps: ["optional", "afterTunnel"] },
+		},
+		[
+			'seed.afterApps cannot include "optional" because apps.optional.essential is false',
+			'seed.afterApps cannot include "afterTunnel" because it waits for public URLs (needsPublicUrls); set seed.beforeApps: false or remove needsPublicUrls',
+		],
+	],
+	[
+		"a non-blocking seed.afterApps waiting on a needsPublicUrls app",
+		{
+			apps: {
+				tunnelled: { port: 3001, devCommand: "bun dev", needsPublicUrls: true },
+			},
+			seed: {
+				command: "bun seed",
+				afterApps: ["tunnelled"],
+				beforeApps: false,
+			},
+		},
+		[],
+	],
+	[
+		"secrets: false over an app's incomplete scope",
+		{
+			services: {},
+			secrets: false,
+			apps: { api: { port: 3000, devCommand: "true", secrets: {} } },
+		},
+		[],
+	],
+	[
+		"an app's secrets: false",
+		{
+			services: {},
+			apps: { api: { port: 3000, devCommand: "true", secrets: false } },
+		},
+		[],
+	],
+
+	// actions
+	...(
+		[
+			[
+				"an action key that opens one of the app's captures",
+				[{ key: "p", label: "preview", open: "previewUrl" }],
+				[],
+			],
+			[
+				"action keys that are built in, duplicated or open an unknown capture",
+				[
+					{ key: "o", label: "open", open: "previewUrl" },
+					{ key: "p", label: "preview", open: "previewUrl" },
+					{ key: "p", label: "again", open: "nope" },
+				],
+				[
+					`apps.shopify.actions[0].key "o" is one of buncargo's own keys (o e r l q j k)`,
+					`apps.shopify.actions[2].key "p" is declared twice`,
+					`apps.shopify.actions[2].open "nope" is not one of apps.shopify.captures`,
+				],
+			],
+		] as const
+	).map(([name, actions, errors]): (typeof cases)[number] => [
+		name,
+		{
+			services: {},
+			apps: {
+				shopify: {
+					kind: "worker",
+					devCommand: "shopify app dev",
+					captures: { previewUrl: { pattern: /Preview: (\S+)/, as: "value" } },
+					actions,
+				},
+			},
+		},
+		[...errors],
+	]),
+
+	// links and exportEnv
+	[
+		"links with sibling paths, profile link overrides and exportEnv",
+		{
+			services: {},
+			links: {
+				backend: {
+					project: "kanpla-backend",
+					path: "../backend",
+					required: false,
+					apps: ["core", "emails"],
+					services: ["postgres"],
+					onChange: "restart",
+					profile: "local",
+				},
+			},
+			apps: {
+				api: {
+					port: 3000,
+					devCommand: "bun dev",
+					restartOn: ["links.backend"],
+				},
+			},
+			exportEnv: ["NEXT_PUBLIC_FIREBASE_CONFIG"],
+			profiles: {
+				cloud: { links: { backend: false } },
+				full: {
+					links: {
+						backend: {
+							required: true,
+							apps: ["core"],
+							onChange: "ignore",
+							profile: "full",
+						},
+					},
+				},
+			},
+		},
+		[],
+	],
+	[
+		"invalid link fields",
+		{
+			services: {},
+			links: {
+				bad: {
+					project: "Bad_Prefix",
+					path: "",
+					onChange: "bogus",
+					profile: "",
+					unknown: true,
+				},
+			},
+			apps: { api: webhookSecretApp },
+			exportEnv: ["WEBHOOK_SECRET"],
+			profiles: { cloud: { links: { missing: false } } },
+		},
+		[
+			"links.bad.unknown is not an option (project, path, required, apps, services, onChange, profile)",
+			"links.bad.project must start with a letter and contain only lowercase letters, numbers, and hyphens",
+			"links.bad.path must be a nonempty string",
+			'links.bad.onChange must be "restart" or "ignore"',
+			"links.bad.profile must be a nonempty string",
+		],
+	],
+	[
+		"unknown profile links and restartOn links, and an exported secret capture",
+		{
+			services: {},
+			links: { backend: { project: "kanpla-backend" } },
+			apps: { api: webhookSecretApp },
+			exportEnv: ["WEBHOOK_SECRET"],
+			profiles: { cloud: { links: { missing: false } } },
+		},
+		[
+			'apps.api.restartOn "links.unknownLink" references unknown link "unknownLink"',
+			'profiles.cloud.links includes unknown link "missing"',
+			'exportEnv cannot include "WEBHOOK_SECRET" because capture "api.webhookSecret" is marked secret',
+		],
+	],
+];
 
 describe("validateConfig", () => {
-	describe("projectPrefix validation", () => {
-		it("returns error when projectPrefix is missing", () => {
-			const config = createValidConfig();
-			config.projectPrefix = "";
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain("projectPrefix is required");
-		});
-
-		it("returns error when projectPrefix starts with number", () => {
-			const config = createValidConfig();
-			config.projectPrefix = "1myapp";
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				"projectPrefix must start with a letter and contain only lowercase letters, numbers, and hyphens",
-			);
-		});
-
-		it("returns error when projectPrefix contains uppercase", () => {
-			const config = createValidConfig();
-			config.projectPrefix = "MyApp";
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				"projectPrefix must start with a letter and contain only lowercase letters, numbers, and hyphens",
-			);
-		});
-
-		it("returns error when projectPrefix contains special characters", () => {
-			const config = createValidConfig();
-			config.projectPrefix = "my_app";
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				"projectPrefix must start with a letter and contain only lowercase letters, numbers, and hyphens",
-			);
-		});
-
-		it("accepts valid projectPrefix with letters, numbers, and hyphens", () => {
-			const config = createValidConfig();
-			config.projectPrefix = "my-app-123";
-
-			const errors = validateConfig(config);
-
-			expect(errors).not.toContain(
-				"projectPrefix must start with a letter and contain only lowercase letters, numbers, and hyphens",
-			);
-		});
+	it.each(cases)("%s", (_name, patch, errors) => {
+		expect(validateConfig({ ...valid, ...patch })).toEqual(errors);
 	});
 
-	describe("services validation", () => {
-		it("accepts empty services", () => {
-			expect(
-				validateConfig({
-					projectPrefix: "marketing",
-					services: {},
-					apps: { web: { port: 3000, devCommand: "bun run dev" } },
-				}),
-			).toEqual([]);
-		});
-
-		it("reports missing services as one error before checking references", () => {
-			const missing = [
-				"services must be an object (use {} for app-only configurations)",
-			];
-
-			expect(validateConfig({ projectPrefix: "myapp" })).toEqual(missing);
-			expect(
-				validateConfig({
-					projectPrefix: "myapp",
-					seed: { command: "bun run seed", requiredServices: ["db"] },
-				}),
-			).toEqual(missing);
-		});
-
-		it("accepts a service without a host port", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: {},
-				},
-			} as unknown as DevConfig<
-				Record<string, ServiceConfig>,
-				Record<string, AppConfig>
-			>;
-
-			const errors = validateConfig(config);
-
-			expect(errors).toEqual([]);
-		});
-
-		it("returns error when service port is 0", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 0 },
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				"services.postgres.port must be an integer between 1 and 65535",
-			);
-		});
-
-		it("returns error when service port exceeds 65535", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 65536 },
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				"services.postgres.port must be an integer between 1 and 65535",
-			);
-		});
-
-		it("accepts valid service port", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toHaveLength(0);
-		});
-
-		it("returns error for duplicate derived env aliases", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					primary: service.custom({
-						port: 5432,
-						env: {
-							DATABASE_URL: "url",
-						},
-						docker: {
-							image: "postgres:16-alpine",
-						},
-					}),
-					replica: service.custom({
-						port: 5433,
-						env: {
-							DATABASE_URL: "url",
-						},
-						docker: {
-							image: "postgres:16-alpine",
-						},
-					}),
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				'Derived env var "DATABASE_URL" is declared by multiple services (primary, replica). Rename one of them or use explicit service.env mappings.',
-			);
-		});
-
-		it("returns error when service env uses secondaryPort without configuring it", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					clickhouse: service.custom({
-						port: 8123,
-						env: {
-							CLICKHOUSE_TCP_PORT: "secondaryPort",
-						},
-						docker: {
-							image: "clickhouse/clickhouse-server:24-alpine",
-						},
-					}),
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				'Service "clickhouse" declares env "CLICKHOUSE_TCP_PORT" from secondaryPort but no secondaryPort is configured.',
-			);
-		});
-
-		it("reports an out-of-range secondaryPort once", () => {
-			expect(
-				validateConfig({
-					projectPrefix: "myapp",
-					services: { postgres: { port: 5432, secondaryPort: 70000 } },
-				}),
-			).toEqual([
-				"services.postgres.secondaryPort must be an integer between 1 and 65535",
-			]);
-		});
-
-		it("reports an unknown depends_on once when an app requires the service", () => {
-			expect(
-				validateConfig({
-					projectPrefix: "myapp",
-					services: {
-						postgres: {
-							port: 5432,
-							docker: { image: "postgres:17", depends_on: ["cache"] },
-						},
-					},
-					apps: {
-						api: {
-							port: 3000,
-							devCommand: "bun run dev",
-							requiredServices: ["postgres"],
-						},
-					},
-				}),
-			).toEqual([
-				'Service "postgres" depends on unknown Compose service "cache"',
-			]);
-		});
-	});
-
-	describe("apps validation", () => {
-		it("returns error when app has no devCommand", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-				apps: {
-					api: { port: 3000 },
-				},
-			} as unknown as DevConfig<
-				Record<string, ServiceConfig>,
-				Record<string, AppConfig>
-			>;
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain('App "api" must have a devCommand');
-		});
-
-		it("returns error when app has no port", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-				apps: {
-					api: { devCommand: "bun run dev" },
-				},
-			} as unknown as DevConfig<
-				Record<string, ServiceConfig>,
-				Record<string, AppConfig>
-			>;
-
-			const errors = validateConfig(config);
-
-			expect(errors).toEqual([
-				"apps.api.port must be an integer between 1 and 65535",
-			]);
-		});
-
-		it("accepts valid app config", () => {
-			const config = createValidConfig();
-
-			const errors = validateConfig(config);
-
-			expect(errors).toHaveLength(0);
-		});
-
-		it("returns error when app requires an unknown service", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-				apps: {
-					api: {
-						port: 3000,
-						devCommand: "bun run dev",
-						requiredServices: ["redis"],
-					},
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toEqual(['App "api" requires unknown service "redis"']);
-		});
-
-		it("returns error when app requires an unknown app", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-				apps: {
-					expo: {
-						port: 8081,
-						devCommand: "bun run expo",
-						requiredApps: ["api"],
-					},
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toEqual(['App "expo" requires unknown app "api"']);
-		});
-
-		it("accepts devCommand: false and healthEndpoint: false", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-				apps: {
-					metro: {
-						port: 8081,
-						devCommand: false as const,
-						healthEndpoint: false as const,
-					},
-				},
-			};
-
-			expect(validateConfig(config)).toHaveLength(0);
-		});
-
-		it("returns error when more than one app is interactive", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-				apps: {
-					api: {
-						port: 3000,
-						devCommand: "bun run api",
-						interactive: true,
-					},
-					expo: {
-						port: 8081,
-						devCommand: "bun run expo",
-						interactive: true,
-					},
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				"Only one app may set interactive: true. Found: api, expo",
-			);
-		});
-
-		it("returns error when requiredApps contain a cycle", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-				apps: {
-					api: {
-						port: 3000,
-						devCommand: "bun run api",
-						requiredApps: ["expo"],
-					},
-					expo: {
-						port: 8081,
-						devCommand: "bun run expo",
-						requiredApps: ["api"],
-					},
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toEqual([
-				"Circular requiredApps dependency: api -> expo -> api",
-			]);
-		});
-
-		it("reports each startAfter problem once", () => {
-			const withStartAfter = (apps: Record<string, string[]>) =>
-				validateConfig({
-					projectPrefix: "myapp",
-					services: {},
-					apps: Object.fromEntries(
-						Object.entries(apps).map(([name, startAfter], index) => [
-							name,
-							{ port: 3000 + index, devCommand: "bun run dev", startAfter },
-						]),
-					),
-				});
-
-			expect(withStartAfter({ api: ["web"] })).toEqual([
-				'App "api" starts after unknown app "web"',
-			]);
-			expect(withStartAfter({ api: ["api"] })).toEqual([
-				"Circular startAfter dependency: api -> api",
-			]);
-			expect(withStartAfter({ api: ["web"], web: ["api"] })).toEqual([
-				"Circular startAfter dependency: api -> web -> api",
-			]);
-		});
-	});
-
-	describe("valid config", () => {
-		it("accepts config without apps", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toHaveLength(0);
-		});
-
-		it("accepts a top-level env overlay", () => {
-			const config = defineDevConfig({
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-				apps: {
-					web: { port: 5173, devCommand: "bun run dev" },
-				},
-				env: (_ports, urls) => ({
-					VITE_API_URL: urls.postgres,
-				}),
-			});
-
-			expect(validateConfig(config)).toEqual([]);
-		});
-
-		it("accepts staticEnv", () => {
-			const config = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432 },
-				},
-				apps: {
-					api: {
-						port: 3000,
-						devCommand: "bun run dev",
-						staticEnv: { SECRETS_ENV: "dev" },
-					},
-				},
-			} as unknown as DevConfig<
-				Record<string, ServiceConfig>,
-				Record<string, AppConfig>
-			>;
-
-			expect(validateConfig(config)).toEqual([]);
-		});
-	});
-
-	describe("docker generation validation", () => {
-		it("returns error when generatedFile is absolute", () => {
-			const config = createValidConfig();
-			config.docker = { generatedFile: "/tmp/docker-compose.yml" };
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				"docker.generatedFile must be a relative path inside the repo.",
-			);
-		});
-
-		it("returns error when generatedFile points outside repo", () => {
-			const config = createValidConfig();
-			config.docker = { generatedFile: "../docker-compose.yml" };
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				"docker.generatedFile cannot point outside the repository root.",
-			);
-		});
-
-		it("accepts every valid docker.runtime", () => {
-			for (const runtime of ["docker", "apple", "auto"] as const) {
-				const config = createValidConfig();
-				config.docker = { runtime };
-				expect(validateConfig(config)).toEqual([]);
-			}
-		});
-
-		it("returns error for an unknown docker.runtime", () => {
-			const config = createValidConfig();
-			config.docker = {
-				runtime: "podman" as unknown as "docker",
-			};
-
-			expect(validateConfig(config)).toContain(
-				'docker.runtime "podman" is invalid. Use "docker", "apple", "auto".',
-			);
-		});
-
-		it("returns error when docker.binary is relative", () => {
-			const config = createValidConfig();
-			config.docker = { binary: "bin/container" };
-
-			expect(validateConfig(config)).toContain(
-				"docker.binary must be an absolute path to a runtime binary.",
-			);
-		});
-
-		it("returns error for non-built-in service without docker definition", () => {
-			const config: DevConfig<
-				{ nats: ServiceConfig },
-				Record<string, never>
-			> = {
-				projectPrefix: "myapp",
-				services: {
-					nats: { port: 4222 },
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				'Service "nats" needs docker: a preset (docker: service.postgres(), or a key named after one: postgres, redis, clickhouse, mailpit, typesense, minio) or a raw Compose definition.',
-			);
-		});
-
-		it("returns error for duplicate compose service names", () => {
-			const config: DevConfig<
-				{ postgres: ServiceConfig; shadow: ServiceConfig },
-				Record<string, never>
-			> = {
-				projectPrefix: "myapp",
-				services: {
-					postgres: { port: 5432, serviceName: "database" },
-					shadow: {
-						port: 5433,
-						serviceName: "database",
-						docker: { image: "postgres:16-alpine" },
-					},
-				},
-			};
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				'Duplicate compose service name "database". Use unique serviceName values.',
-			);
-		});
-	});
-
-	describe("prisma validation", () => {
-		it("returns error when prisma.service is unknown", () => {
-			// A typed config rejects this at compile time; the runtime guard covers
-			// configs loaded from disk, whose service keys are only known as strings.
-			const config = createValidConfig() as AnyDevConfig;
-			config.prisma = { service: "redis" };
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				'prisma.service "redis" must match a configured service key',
-			);
-		});
-
-		it("returns error when prisma.cwd is absolute", () => {
-			const config = createValidConfig();
-			config.prisma = { cwd: "/tmp/prisma" };
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				"prisma.cwd must be a relative path inside the repo.",
-			);
-		});
-
-		it("returns error when prisma.cwd points outside the repo", () => {
-			const config = createValidConfig();
-			config.prisma = { cwd: "../prisma" };
-
-			const errors = validateConfig(config);
-
-			expect(errors).toContain(
-				"prisma.cwd cannot point outside the repository root.",
-			);
-		});
-	});
-
-	describe("options.envFile validation", () => {
-		it("rejects empty/whitespace envFile paths and duplicate targets", () => {
-			const emptyPath = createValidConfig();
-			emptyPath.options = { envFile: { path: "   " } };
-			expect(validateConfig(emptyPath)).toContain(
-				"options.envFile.path must be a nonempty path",
-			);
-
-			const dupes = createValidConfig();
-			dupes.options = {
-				envFile: ["apps/web/.env", { path: "./apps/web/.env" }],
-			};
-			expect(validateConfig(dupes)).toContain(
-				'options.envFile lists "./apps/web/.env" twice',
-			);
-		});
-	});
+	it.each([null, undefined, [], 4, "config"].map((input) => [input]))(
+		"rejects outer shape %j",
+		(input) => {
+			expect(() => assertValidConfig(input)).toThrow("Invalid dev config:");
+		},
+	);
 });
 
 describe("mergeConfigs", () => {
-	it("merges projectPrefix from override", () => {
-		const base = createValidConfig();
-		const override = { projectPrefix: "newapp" };
-
-		const result = mergeConfigs(base, override);
-
-		expect(result.projectPrefix).toBe("newapp");
-	});
-
-	it("deep merges services", () => {
-		const base = createValidConfig();
-		const override = {
-			services: {
-				redis: { port: 6379 },
-			},
-		};
-
-		const result = mergeConfigs(base, override);
-
-		expect(result.services.postgres).toEqual({ port: 5432 });
-		expect(result.services.redis).toEqual({ port: 6379 });
-	});
-
-	it("deep merges apps", () => {
-		const base = createValidConfig();
-		const override = {
-			apps: {
-				web: { port: 5173, devCommand: "bun run dev:web" },
-			},
-		};
-
-		const result = mergeConfigs(base, override);
-
-		expect(result.apps?.api).toEqual({ port: 3000, devCommand: "bun run dev" });
-		expect(result.apps?.web).toEqual({
-			port: 5173,
-			devCommand: "bun run dev:web",
-		});
-	});
-
-	it("preserves app dependency metadata when merging apps", () => {
+	it("merges each group key by key, the override winning a key both set", () => {
+		const hook1 = async () => {};
+		const hook2 = async () => {};
 		const base: DevConfig<
 			Record<string, ServiceConfig>,
 			Record<string, AppConfig>
 		> = {
 			projectPrefix: "deps",
-			services: {
-				postgres: { port: 5432 },
-				redis: { port: 6379 },
-			},
+			services: { postgres: { port: 5432 }, redis: { port: 6379 } },
 			apps: {
 				api: {
 					port: 3000,
@@ -702,77 +1024,36 @@ describe("mergeConfigs", () => {
 					requiredServices: ["postgres", "redis"],
 				},
 			},
-		};
-		const override: Partial<
-			DevConfig<Record<string, ServiceConfig>, Record<string, AppConfig>>
-		> = {
-			apps: {
-				expo: {
-					port: 8081,
-					devCommand: "bun run expo",
-					requiredApps: ["api"],
-				},
-			},
-		};
-
-		const result = mergeConfigs(base, override);
-
-		expect(result.apps?.api.requiredServices).toEqual(["postgres", "redis"]);
-		expect(result.apps?.expo.requiredApps).toEqual(["api"]);
-	});
-
-	it("deep merges hooks", () => {
-		const hook1 = async () => {};
-		const hook2 = async () => {};
-
-		const base: DevConfig<
-			{ postgres: ServiceConfig },
-			Record<string, never>
-		> = {
-			projectPrefix: "myapp",
-			services: { postgres: { port: 5432 } },
 			hooks: { afterContainersReady: hook1 },
-		};
-		const override = {
-			hooks: { beforeServers: hook2 },
-		};
-
-		const result = mergeConfigs(base, override);
-
-		expect(result.hooks?.afterContainersReady).toBe(hook1);
-		expect(result.hooks?.beforeServers).toBe(hook2);
-	});
-
-	it("deep merges options", () => {
-		const base: DevConfig<
-			{ postgres: ServiceConfig },
-			Record<string, never>
-		> = {
-			projectPrefix: "myapp",
-			services: { postgres: { port: 5432 } },
 			options: { worktreeIsolation: true, verbose: true },
 		};
-		const override = {
+
+		const result = mergeConfigs(base, {
+			projectPrefix: "newapp",
+			services: { postgres: { port: 5433 }, cache: { port: 6380 } },
+			apps: {
+				expo: { port: 8081, devCommand: "bun run expo", requiredApps: ["api"] },
+			},
+			hooks: { beforeServers: hook2 },
 			options: { verbose: false },
-		};
+		});
 
-		const result = mergeConfigs(base, override);
-
+		expect(result.projectPrefix).toBe("newapp");
+		expect(result.services).toEqual({
+			postgres: { port: 5433 },
+			redis: { port: 6379 },
+			cache: { port: 6380 },
+		});
+		expect(result.apps?.api).toEqual(base.apps?.api);
+		expect(result.apps?.expo).toEqual({
+			port: 8081,
+			devCommand: "bun run expo",
+			requiredApps: ["api"],
+		});
+		expect(result.hooks?.afterContainersReady).toBe(hook1);
+		expect(result.hooks?.beforeServers).toBe(hook2);
 		expect(result.options?.worktreeIsolation).toBe(true);
 		expect(result.options?.verbose).toBe(false);
-	});
-
-	it("override takes precedence for conflicting values", () => {
-		const base = createValidConfig();
-		const override = {
-			services: {
-				postgres: { port: 5433 },
-			},
-		};
-
-		const result = mergeConfigs(base, override);
-
-		expect(result.services.postgres.port).toBe(5433);
 	});
 
 	it("composes the shared env builders instead of replacing", () => {
@@ -819,777 +1100,8 @@ describe("mergeConfigs", () => {
 		expect(result.options).toBeUndefined();
 		expect(result.docker).toBeUndefined();
 	});
-});
 
-describe("app envVars publicUrls typing", () => {
-	it("infers publicUrls keys from expose:true services/apps", () => {
-		const config = defineDevConfig({
-			projectPrefix: "typed",
-			services: {
-				postgres: {
-					port: 5432,
-					expose: true,
-					docker: {
-						image: "postgres:16-alpine",
-					},
-				},
-			},
-			apps: {
-				api: {
-					port: 3000,
-					devCommand: "bun run dev",
-					expose: true,
-					envVars: (_ports, _urls, { publicUrls }) => {
-						const maybeApi: string | undefined = publicUrls.api;
-						const maybePostgres: string | undefined = publicUrls.postgres;
-						return {
-							PUBLIC_API_URL: maybeApi ?? "",
-							PUBLIC_POSTGRES_URL: maybePostgres ?? "",
-						};
-					},
-				},
-			},
-		});
-
-		expect(config.projectPrefix).toBe("typed");
-	});
-
-	it("omits services/apps that did not opt into expose", () => {
-		const config = defineDevConfig({
-			projectPrefix: "typed",
-			services: {
-				postgres: {
-					port: 5432,
-					docker: {
-						image: "postgres:16-alpine",
-					},
-				},
-			},
-			apps: {
-				api: {
-					port: 3000,
-					devCommand: "bun run dev",
-					expose: true,
-				},
-				web: {
-					port: 5173,
-					devCommand: "bun run dev",
-				},
-			},
-		});
-
-		type PublicUrls = ComputedPublicUrls<
-			typeof config.services,
-			NonNullable<typeof config.apps>
-		>;
-
-		const exposedApi: string | undefined = ({} as PublicUrls).api;
-		expect(exposedApi).toBeUndefined();
-
-		// @ts-expect-error - postgres did not opt into expose
-		void ({} as PublicUrls).postgres;
-		// @ts-expect-error - web did not opt into expose
-		void ({} as PublicUrls).web;
-	});
-
-	it("rejects *_PUBLIC_URL env names for non-exposed keys", () => {
-		const config = defineDevConfig({
-			projectPrefix: "typed",
-			services: {
-				postgres: service.postgres({ database: "typed" }),
-			},
-			apps: {
-				api: {
-					port: 3000,
-					devCommand: "bun run dev",
-					expose: true,
-				},
-				web: {
-					port: 5173,
-					devCommand: "bun run dev",
-				},
-			},
-		});
-
-		const apiPublicUrl: string | number | undefined = getEnvVar(
-			config,
-			"API_PUBLIC_URL",
-		);
-		expect(apiPublicUrl).toBeUndefined();
-
-		// @ts-expect-error - web is not exposed, so WEB_PUBLIC_URL never exists
-		getEnvVar(config, "WEB_PUBLIC_URL");
-	});
-});
-
-describe("getEnvVar typing", () => {
-	it("accepts shared computed env names and declared service env outputs", () => {
-		const config = defineDevConfig({
-			projectPrefix: "typed",
-			services: {
-				postgres: service.postgres({ database: "typed" }),
-				nats: service.custom({
-					port: 4222,
-					env: {
-						NATS_URL: "url",
-					},
-					docker: {
-						image: "nats:2-alpine",
-					},
-				}),
-			},
-			apps: {
-				api: {
-					port: 3000,
-					devCommand: "bun run api",
-				},
-				web: {
-					port: 5173,
-					devCommand: "bun run web",
-				},
-			},
-		});
-
-		const databaseUrl: string | number | undefined = getEnvVar(
-			config,
-			"DATABASE_URL",
-		);
-		const natsUrl: string | number | undefined = getEnvVar(config, "NATS_URL");
-		const apiUrl: string | number | undefined = getEnvVar(config, "API_URL");
-		const webPort: string | number | undefined = getEnvVar(config, "WEB_PORT");
-
-		expect(databaseUrl).toBeDefined();
-		expect(natsUrl).toBeDefined();
-		expect(apiUrl).toBeDefined();
-		expect(webPort).toBeDefined();
-	});
-
-	it("rejects unknown shared env names at compile time", () => {
-		const config = defineDevConfig({
-			projectPrefix: "typed",
-			services: {
-				postgres: service.postgres({ database: "typed" }),
-			},
-			apps: {
-				api: {
-					port: 3000,
-					devCommand: "bun run api",
-				},
-			},
-		});
-
-		// @ts-expect-error - unknown shared env name
-		getEnvVar(config, "MISSING_URL");
-	});
-
-	it("accepts overlay keys inferred from env and rejects unknown ones", () => {
-		const config = defineDevConfig({
-			projectPrefix: "typed",
-			services: {
-				postgres: service.postgres({ database: "typed" }),
-			},
-			apps: {
-				api: {
-					port: 3000,
-					devCommand: "bun run api",
-				},
-				platform: {
-					port: 5173,
-					devCommand: "bun run web",
-				},
-			},
-			env: (ports, urls) => ({
-				VITE_PORT: ports.platform,
-				VITE_API_URL: urls.api,
-			}),
-		});
-
-		const vitePort: number = getEnvVar(config, "VITE_PORT");
-		const viteApiUrl: string = getEnvVar(config, "VITE_API_URL");
-		const caCerts: string | number | undefined = getEnvVar(
-			config,
-			"NODE_EXTRA_CA_CERTS",
-		);
-		const viteHosts: string | number | undefined = getEnvVar(
-			config,
-			"__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS",
-		);
-
-		expect(vitePort).toBeGreaterThan(0);
-		expect(viteApiUrl).toMatch(/^http:\/\//);
-		expect(caCerts).toBeUndefined();
-		expect(viteHosts).toBeUndefined();
-
-		// @ts-expect-error - overlay key was never declared
-		getEnvVar(config, "NOT_A_REAL_VAR");
-	});
-
-	it("does not treat a wide EnvValues overlay as every string", () => {
-		const config = defineDevConfig({
-			projectPrefix: "typed",
-			services: {
-				postgres: service.postgres({ database: "typed" }),
-			},
-			apps: {
-				api: {
-					port: 3000,
-					devCommand: "bun run api",
-				},
-			},
-			env: (ports) =>
-				({
-					VITE_PORT: ports.postgres,
-				}) as EnvValues,
-		});
-
-		const postgresPort: string | number | undefined = getEnvVar(
-			config,
-			"POSTGRES_PORT",
-		);
-		expect(postgresPort).toBeDefined();
-
-		// @ts-expect-error - wide EnvValues must not unlock arbitrary names
-		getEnvVar(config, "VITE_PORT");
-	});
-});
-
-describe("defineDevConfig app dependency typing", () => {
-	it("infers requiredServices and requiredApps from configured keys", () => {
-		const config = defineDevConfig({
-			projectPrefix: "typed",
-			services: {
-				postgres: {
-					port: 5432,
-				},
-				redis: {
-					port: 6379,
-				},
-			},
-			apps: {
-				api: {
-					port: 3000,
-					devCommand: "bun run api",
-					requiredServices: ["postgres"],
-				},
-				expo: {
-					port: 8081,
-					devCommand: "bun run expo",
-					requiredApps: ["api"],
-					requiredServices: ["redis"],
-				},
-			},
-		});
-
-		expect(config.projectPrefix).toBe("typed");
-	});
-
-	// Each rejected config sits in a variable so the error lands on the call's
-	// line: tsc reports a failed overload at the call, `bun check` at the
-	// property, and one directive has to satisfy both.
-	it("rejects unknown requiredApps at compile time", () => {
-		const config = {
-			projectPrefix: "typed",
-			services: { postgres: { port: 5432 } },
-			apps: {
-				api: { port: 3000, devCommand: "bun run api" },
-				web: {
-					port: 5173,
-					devCommand: "bun run web",
-					requiredApps: ["missing"],
-				},
-			},
-		} as const;
-		// @ts-expect-error - "missing" is not a configured app
-		defineDevConfig(config);
-	});
-
-	it("rejects unknown requiredServices at compile time", () => {
-		const config = {
-			projectPrefix: "typed",
-			services: { postgres: { port: 5432 }, redis: { port: 6379 } },
-			apps: {
-				worker: {
-					port: 3001,
-					devCommand: "bun run worker",
-					requiredServices: ["nats"],
-				},
-			},
-		} as const;
-		// @ts-expect-error - "nats" is not a configured service
-		defineDevConfig(config);
-	});
-});
-
-describe("defineDevConfig factory inference", () => {
-	it("keeps app keys when defineDevConfig is returned from a factory", () => {
-		function createConfig(e2e = false) {
-			return defineDevConfig({
-				projectPrefix: "typed",
-				services: {
-					postgres: service.postgres({ database: "typed" }),
-					redis: service.redis(),
-				},
-				apps: {
-					api: {
-						port: 3000,
-						expose: true,
-						devCommand: "bun run api",
-						requiredServices: ["postgres", "redis"],
-					},
-					platform: {
-						port: 5173,
-						expose: true,
-						devCommand: "bun run web",
-						requiredApps: ["api"],
-					},
-					expoApp: {
-						port: 8081,
-						devCommand: "bunx expo start",
-						healthEndpoint: false,
-						expose: true,
-						requiredApps: ["api"],
-						envVars: (_ports, _urls, { publicUrls }) => ({
-							...(publicUrls.expoApp
-								? { EXPO_PACKAGER_PROXY_URL: publicUrls.expoApp }
-								: {}),
-						}),
-					},
-				},
-				env: (ports, urls, { publicUrls, localIp }) => ({
-					VITE_API_URL: publicUrls.api ?? urls.api,
-					VITE_PORT: ports.platform,
-					EXPO_PUBLIC_API_URL:
-						publicUrls.api ?? `http://${localIp}:${ports.api}`,
-					...(e2e ? { E2E_TEST: "true" } : {}),
-				}),
-				options: e2e ? undefined : { hosts: true, primaryApp: "platform" },
-			});
-		}
-
-		const config = createConfig();
-		const apps = config.apps;
-		expect(apps?.api.port).toBe(3000);
-		expect(apps?.expoApp.port).toBe(8081);
-
-		type Apps = NonNullable<typeof config.apps>;
-		type _HasApi = Apps["api"];
-		type _HasExpo = Apps["expoApp"];
-		const apiPort: Apps["api"]["port"] = 3000;
-		expect(apiPort).toBe(3000);
-
-		// @ts-expect-error - "missing" is not a configured app
-		const _missing: Apps["missing"] = apps?.api;
-		void _missing;
-
-		const vitePort: number = getEnvVar(config, "VITE_PORT");
-		const viteApiUrl: string = getEnvVar(config, "VITE_API_URL");
-		expect(vitePort).toBeGreaterThan(0);
-		expect(viteApiUrl).toMatch(/^https?:\/\//);
-
-		// @ts-expect-error - overlay key was never declared
-		getEnvVar(config, "NOT_A_REAL_VAR");
-	});
-});
-
-describe("validateConfig hosts", () => {
-	it("accepts hosts: true", () => {
-		const config = createValidConfig();
-		config.options = { hosts: true };
-		expect(validateConfig(config)).toEqual([]);
-	});
-
-	it("rejects an unknown primaryApp", () => {
-		// A typed config rejects this at compile time; the runtime guard covers
-		// configs loaded from disk, whose app keys are only known as strings.
-		const config = createValidConfig() as AnyDevConfig;
-		config.options = { hosts: true, primaryApp: "web" };
-		expect(validateConfig(config)).toContain(
-			'options.primaryApp "web" must match a configured app key',
-		);
-	});
-
-	it("rejects a primaryApp that is not a configured app key at compile time", () => {
-		const config = createValidConfig();
-		// @ts-expect-error - "web" is not a configured app key
-		config.options = { hosts: { primaryApp: "web" } };
-		expect(config.options).toBeDefined();
-	});
-
-	it("rejects an invalid tld", () => {
-		const config = createValidConfig();
-		config.options = { hosts: { tld: "-bad" } };
-		expect(
-			validateConfig(config).some((error) => error.includes("hosts.tld")),
-		).toBe(true);
-	});
-});
-
-describe("checks, tasks and profiles", () => {
-	const base = {
-		projectPrefix: "shop",
-		services: { postgres: { port: 5432 } },
-		apps: { api: { port: 3000, devCommand: "bun dev" } },
-	};
-
-	it("accepts well-formed entries", () => {
-		expect(
-			validateConfig({
-				...base,
-				setupChecks: [{ name: "types", check: () => true, fix: "bun codegen" }],
-				tasks: {
-					"shop:seed": {
-						command: "bun scripts/seed.ts",
-						app: "api",
-						cwd: "scripts",
-						requiredServices: ["postgres"],
-					},
-				},
-				profiles: { default: { apps: ["api"] } },
-				preflight: [{ name: "login", apps: ["api"], run: () => {} }],
-			}),
-		).toEqual([]);
-	});
-
-	it("reports malformed shapes", () => {
-		expect(
-			validateConfig({
-				...base,
-				setupChecks: [{ name: "", check: "yes" }],
-				tasks: { "bad name": { command: "" } },
-				profiles: { empty: { apps: [] } },
-			}),
-		).toEqual([
-			"setupChecks.0.name must be a nonempty string",
-			"setupChecks.0.check must be a function",
-			"tasks.bad name has an invalid name",
-			"tasks.bad name.command must be a nonempty string",
-			'profiles.empty.apps must be "all" or a nonempty array of app names',
-		]);
-	});
-
-	it("accepts typecheck include and exclude lists", () => {
-		expect(
-			validateConfig({
-				...base,
-				typecheck: { include: ["scripts", "tools/*"], exclude: ["legacy"] },
-			}),
-		).toEqual([]);
-		defineDevConfig({
-			...base,
-			typecheck: { include: ["scripts"] },
-		});
-	});
-
-	it("reports malformed typecheck settings", () => {
-		expect(
-			validateConfig({
-				...base,
-				typecheck: {
-					include: ["/abs/scripts", "../sibling", ""],
-					exclude: "legacy",
-					workspaces: ["x"],
-				},
-			}),
-		).toEqual([
-			"typecheck.workspaces is not an option (include, exclude, concurrency, groups, scripts)",
-			"typecheck.include must be an array of paths or globs relative to the root",
-			"typecheck.exclude must be an array of paths or globs relative to the root",
-		]);
-		expect(
-			validateConfig({
-				...base,
-				typecheck: { include: ["/abs/scripts", "a/../../b"] },
-			}),
-		).toEqual([
-			'typecheck.include: "/abs/scripts" must be relative to the root and stay inside it',
-			'typecheck.include: "a/../../b" must be relative to the root and stay inside it',
-		]);
-	});
-
-	it("accepts typecheck groups, check gates and predeploy settings", () => {
-		expect(
-			validateConfig({
-				...base,
-				typecheck: {
-					concurrency: 2,
-					groups: {
-						web: { only: ["web"], rootConfig: false },
-						rest: { exclude: ["apps/web"] },
-					},
-				},
-				check: {
-					gates: [
-						{
-							name: "i18n",
-							command: "bun run i18n:check",
-							when: ["**/locales/**"],
-						},
-						{ name: "codegen", command: "bun run gen --check", staged: false },
-					],
-					testCommand: "bun test --isolate",
-					testExclude: ["**/e2e/**"],
-					format: ["**/*.{ts,tsx,vue}"],
-					docs: {
-						paths: {
-							exempt: [{ file: "**", path: "docs/adr", reason: "later" }],
-						},
-					},
-				},
-				predeploy: {
-					environmentVars: ["APP_ENV"],
-					seed: "bun run seed --allow-remote",
-					retry: { attempts: 3, delayMs: 1000 },
-					afterMigrate: () => {},
-				},
-			}),
-		).toEqual([]);
-	});
-
-	it("reports malformed check and predeploy settings", () => {
-		expect(
-			validateConfig({
-				...base,
-				typecheck: { concurrency: 0, groups: { web: { only: "web" } } },
-				check: {
-					gates: [{ name: "", command: "x", when: ["/abs"] }],
-					tests: true,
-					format: "**/*.ts",
-					docs: { paths: { exempt: [{ file: "a.md" }] } },
-				},
-				predeploy: {
-					seed: false,
-					retry: { attempts: -1 },
-					afterSeed: "bun seed",
-				},
-			}),
-		).toEqual([
-			"typecheck.concurrency must be a positive integer",
-			"typecheck.groups.web.only must be an array of workspaces",
-			"check.tests is not an option (gates, testCommand, testExclude, testAlso, testDeferred, docs, format)",
-			"check.format must be a boolean or a nonempty array of globs",
-			"check.docs.paths.exempt.0.reason must be a nonempty string",
-			"check.gates.0.name must be a nonempty string",
-			'check.gates.0.when: "/abs" must be relative to the root and stay inside it',
-			"predeploy.seed must be true or a nonempty command",
-			"predeploy.afterSeed must be a function",
-			"predeploy.retry.attempts must be a positive integer",
-		]);
-	});
-
-	it("reports references to unknown apps and services", () => {
-		expect(
-			validateConfig({
-				...base,
-				tasks: {
-					seed: {
-						command: "x",
-						app: "web",
-						requiredServices: ["redis"],
-						cwd: "../outside",
-					},
-				},
-				profiles: { full: { apps: ["api", "web"] } },
-			}),
-		).toEqual([
-			'tasks.seed.app "web" must match a configured app key',
-			'tasks.seed requires unknown service "redis"',
-			"tasks.seed.cwd cannot point outside the repository root.",
-			'profiles.full includes unknown app "web"',
-		]);
-	});
-
-	it("reports a preflight step naming an app that is not configured", () => {
-		expect(
-			validateConfig({
-				...base,
-				preflight: [{ name: "login", apps: ["api", "web"], run: () => {} }],
-			}),
-		).toEqual([
-			'preflight "login" includes unknown app "web" (configured apps: api)',
-		]);
-		expect(
-			validateConfig({
-				...base,
-				preflight: [{ name: "login", apps: "api", run: () => {} }],
-			}),
-		).toEqual(["preflight must be an array of { name, apps?, run }"]);
-	});
-
-	it("types task and profile keys against the config", () => {
-		const withTask = {
-			...base,
-			tasks: { seed: { command: "x", app: "web" } },
-		} as const;
-		// @ts-expect-error - "web" is not a configured app
-		defineDevConfig(withTask);
-		const withProfile = {
-			...base,
-			profiles: { full: { apps: ["web"] } },
-		} as const;
-		// @ts-expect-error - "web" is not a configured app
-		defineDevConfig(withProfile);
-	});
-
-	it("accepts profiles with env and/or secrets overrides and optional apps", () => {
-		expect(
-			validateConfig({
-				...base,
-				secrets: { projectId: "p1", environment: "local" },
-				profiles: {
-					local: {
-						apps: ["api"],
-						env: { MODE: "local" },
-						secrets: { environment: "local" },
-					},
-					cloud: {
-						env: () => ({ MODE: "cloud", EMULATOR: undefined }),
-						secrets: [
-							{ environment: "dev", path: "/backend" },
-							{ environment: "prod", path: "/functions", only: ["UNLEASH_A"] },
-						],
-					},
-					offline: { secrets: false },
-					// The base config with nothing overridden.
-					plain: {},
-					described: { description: "every app" },
-				},
-			}),
-		).toEqual([]);
-
-		expect(
-			validateConfig({
-				...base,
-				profiles: {
-					badEnv: { env: { X: true } },
-					badSecrets: { secrets: [] },
-				},
-			}),
-		).toEqual([
-			"profiles.badEnv.env.X must be a string or finite number",
-			"profiles.badSecrets.secrets must be a nonempty array of secret scopes",
-		]);
-	});
-
-	it("validates layered secrets scopes and seed.afterApps", () => {
-		expect(
-			validateConfig({
-				...base,
-				secrets: [
-					{ projectId: "p1", environment: "dev", path: "/shared" },
-					{ environment: "prod", path: "/flags", only: ["FLAG_A"] },
-				],
-				apps: {
-					api: {
-						port: 3000,
-						devCommand: "bun dev",
-						secrets: [
-							{ path: "/api" },
-							{ environment: "prod", path: "/functions", only: ["UNLEASH"] },
-						],
-					},
-				},
-				migrations: [
-					{
-						name: "m1",
-						command: "bun migrate",
-						secrets: [{ path: "/m1" }, { environment: "prod", only: ["K"] }],
-					},
-				],
-				seed: {
-					command: "bun seed",
-					afterApps: ["api"],
-					secrets: [{ path: "/seed" }, { environment: "prod", only: ["K"] }],
-				},
-			}),
-		).toEqual([]);
-
-		expect(
-			validateConfig({
-				...base,
-				apps: {
-					api: {
-						port: 3000,
-						devCommand: "bun dev",
-						secrets: [{ path: "/api" }],
-					},
-				},
-				seed: {
-					command: "bun seed",
-					afterApps: ["missing"],
-				},
-			}),
-		).toEqual([
-			'App "api" sets secrets without a projectId. Set apps.api.secrets.projectId, or secrets.projectId for every app.',
-			"seed.afterApps must name configured apps",
-		]);
-
-		expect(
-			validateConfig({
-				...base,
-				apps: {
-					optional: { port: 3000, devCommand: "bun dev", essential: false },
-					tunnelled: {
-						port: 3001,
-						devCommand: "bun dev",
-						needsPublicUrls: true,
-					},
-					afterTunnel: {
-						port: 3002,
-						devCommand: "bun dev",
-						startAfter: ["tunnelled"],
-					},
-				},
-				seed: {
-					command: "bun seed",
-					afterApps: ["optional", "afterTunnel"],
-				},
-			}),
-		).toEqual([
-			'seed.afterApps cannot include "optional" because apps.optional.essential is false',
-			'seed.afterApps cannot include "afterTunnel" because it waits for public URLs (needsPublicUrls); set seed.beforeApps: false or remove needsPublicUrls',
-		]);
-
-		// Non-blocking seed.afterApps may wait on a needsPublicUrls app.
-		expect(
-			validateConfig({
-				...base,
-				apps: {
-					tunnelled: {
-						port: 3001,
-						devCommand: "bun dev",
-						needsPublicUrls: true,
-					},
-				},
-				seed: {
-					command: "bun seed",
-					afterApps: ["tunnelled"],
-					beforeApps: false,
-				},
-			}),
-		).toEqual([]);
-	});
-});
-
-describe("disabled secrets", () => {
-	it("accepts app opt-outs and an environment opt-out over incomplete scopes", () => {
-		expect(
-			validateConfig({
-				projectPrefix: "offline",
-				services: {},
-				secrets: false,
-				apps: { api: { port: 3000, devCommand: "true", secrets: {} } },
-			}),
-		).toEqual([]);
-		expect(
-			validateConfig({
-				projectPrefix: "offline",
-				services: {},
-				apps: { api: { port: 3000, devCommand: "true", secrets: false } },
-			}),
-		).toEqual([]);
-	});
-
-	it("keeps a false override and permits explicitly re-enabling a base config", () => {
+	it("keeps a false secrets override and permits explicitly re-enabling a base config", () => {
 		const base = defineDevConfig({
 			projectPrefix: "offline",
 			services: {},
@@ -1602,169 +1114,5 @@ describe("disabled secrets", () => {
 		expect(
 			mergeConfigs(disabled, { secrets: { projectId: "p2" } }).secrets,
 		).toEqual({ projectId: "p2" });
-	});
-});
-
-describe("validateConfig actions", () => {
-	const app = (actions: unknown): AnyDevConfig =>
-		({
-			projectPrefix: "myapp",
-			services: {},
-			apps: {
-				shopify: {
-					kind: "worker",
-					devCommand: "shopify app dev",
-					captures: { previewUrl: { pattern: /Preview: (\S+)/, as: "value" } },
-					actions,
-				},
-			},
-		}) as AnyDevConfig;
-
-	it("accepts a key that opens one of the app's captures", () => {
-		expect(
-			validateConfig(app([{ key: "p", label: "preview", open: "previewUrl" }])),
-		).toEqual([]);
-	});
-
-	it("rejects a built-in key, a duplicate and an unknown capture", () => {
-		const errors = validateConfig(
-			app([
-				{ key: "o", label: "open", open: "previewUrl" },
-				{ key: "p", label: "preview", open: "previewUrl" },
-				{ key: "p", label: "again", open: "nope" },
-			]),
-		);
-		expect(errors).toEqual([
-			`apps.shopify.actions[0].key "o" is one of buncargo's own keys (o e r l q j k)`,
-			`apps.shopify.actions[2].key "p" is declared twice`,
-			`apps.shopify.actions[2].open "nope" is not one of apps.shopify.captures`,
-		]);
-	});
-});
-
-describe("validateConfig links and exportEnv", () => {
-	it("accepts links with sibling relative paths, profile link overrides, and exportEnv", () => {
-		expect(
-			validateConfig({
-				projectPrefix: "kanpla",
-				services: {},
-				links: {
-					backend: {
-						project: "kanpla-backend",
-						path: "../backend",
-						required: false,
-						apps: ["core", "emails"],
-						services: ["postgres"],
-						onChange: "restart",
-						profile: "local",
-					},
-				},
-				apps: {
-					api: {
-						port: 3000,
-						devCommand: "bun dev",
-						restartOn: ["links.backend"],
-					},
-				},
-				exportEnv: ["NEXT_PUBLIC_FIREBASE_CONFIG"],
-				profiles: {
-					cloud: { links: { backend: false } },
-					full: {
-						links: {
-							backend: {
-								required: true,
-								apps: ["core"],
-								onChange: "ignore",
-								profile: "full",
-							},
-						},
-					},
-				},
-			}),
-		).toEqual([]);
-	});
-
-	it("rejects invalid link fields, unknown profile link names, and secret capture exports", () => {
-		const errors = validateConfig({
-			projectPrefix: "kanpla",
-			services: {},
-			links: {
-				bad: {
-					project: "Bad_Prefix",
-					path: "",
-					onChange: "bogus",
-					profile: "",
-					unknown: true,
-				},
-			},
-			apps: {
-				api: {
-					port: 3000,
-					devCommand: "bun dev",
-					restartOn: ["links.unknownLink"],
-					captures: {
-						webhookSecret: {
-							pattern: /secret=(\S+)/,
-							as: "value",
-							env: "WEBHOOK_SECRET",
-							secret: true,
-						},
-					},
-				},
-			},
-			exportEnv: ["WEBHOOK_SECRET"],
-			profiles: {
-				cloud: { links: { missing: false } },
-			},
-		});
-		expect(errors).toContain(
-			"links.bad.unknown is not an option (project, path, required, apps, services, onChange, profile)",
-		);
-		expect(errors).toContain(
-			"links.bad.project must start with a letter and contain only lowercase letters, numbers, and hyphens",
-		);
-		expect(errors).toContain("links.bad.path must be a nonempty string");
-		expect(errors).toContain(
-			'links.bad.onChange must be "restart" or "ignore"',
-		);
-		expect(errors).toContain("links.bad.profile must be a nonempty string");
-	});
-
-	it("rejects unknown profile link references and secret capture exports semantically", () => {
-		const errors = validateConfig({
-			projectPrefix: "kanpla",
-			services: {},
-			links: {
-				backend: { project: "kanpla-backend" },
-			},
-			apps: {
-				api: {
-					port: 3000,
-					devCommand: "bun dev",
-					restartOn: ["links.unknownLink"],
-					captures: {
-						webhookSecret: {
-							pattern: /secret=(\S+)/,
-							as: "value",
-							env: "WEBHOOK_SECRET",
-							secret: true,
-						},
-					},
-				},
-			},
-			exportEnv: ["WEBHOOK_SECRET"],
-			profiles: {
-				cloud: { links: { missing: false } },
-			},
-		});
-		expect(errors).toContain(
-			'profiles.cloud.links includes unknown link "missing"',
-		);
-		expect(errors).toContain(
-			'exportEnv cannot include "WEBHOOK_SECRET" because capture "api.webhookSecret" is marked secret',
-		);
-		expect(errors).toContain(
-			'apps.api.restartOn "links.unknownLink" references unknown link "unknownLink"',
-		);
 	});
 });

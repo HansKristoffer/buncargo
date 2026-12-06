@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { defineDevConfig } from "../config";
+import { defineDevConfig } from "../config/define-config";
 import { NEXT_TELEMETRY_OFF } from "./app";
 import { nextApp, readBuncargoNextOrigins, withBuncargo } from "./index";
 
@@ -164,6 +164,17 @@ describe("nextApp", () => {
 				web: nextApp({ port: 3000, requiredApps: ["api"] }),
 			},
 		});
-		expect(config.apps?.web.devCommand).toContain("next dev");
+		expect(config.apps?.web.requiredApps).toEqual(["api"]);
+		// Compile-time only: never called.
+		const _rejectsUnknownApp = () =>
+			defineDevConfig({
+				projectPrefix: "nextapp",
+				services: {},
+				apps: {
+					api: { port: 4000, devCommand: "bun run dev" },
+					// @ts-expect-error - "nope" is not an app of this config
+					web: nextApp({ port: 3000, requiredApps: ["nope"] }),
+				},
+			});
 	});
 });

@@ -1,28 +1,17 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { describe, expect, it } from "bun:test";
+import { mkdirSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { firebaseCli } from "../firebase/cli";
 import { shopifyCli } from "../shopify/cli";
 import { supabaseCli } from "../supabase/cli";
 import { cliTool, publicEnvCopies } from "./integration-cli";
+import { fakeBinary, useTempDirs, withEnv } from "./test-env.testing";
 
-const dirs: string[] = [];
-function tempDir(): string {
-	const dir = mkdtempSync(join(tmpdir(), "buncargo-integration-cli-"));
-	dirs.push(dir);
-	return dir;
-}
-afterEach(() => {
-	for (const dir of dirs.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
+const tempDir = useTempDirs();
 
 function executable(path: string, script: string): string {
-	mkdirSync(join(path, ".."), { recursive: true });
-	writeFileSync(path, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-	return path;
+	mkdirSync(dirname(path), { recursive: true });
+	return fakeBinary(dirname(path), basename(path), `${script}\n`);
 }
 
 const projectBin = (dir: string, name: string) =>
@@ -30,14 +19,17 @@ const projectBin = (dir: string, name: string) =>
 
 describe("cliTool", () => {
 	it("runs a project's own binary, the first directory's before the next, then PATH's", () => {
-		const path = tempDir();
+		const path = tempDir("buncargo-integration-cli-");
 		const tool = cliTool({
 			name: "tool",
 			versionArgs: ["--version"],
 			tested: { min: "1.0.0", below: "2.0.0" },
 			env: () => ({ PATH: path }),
 		});
-		const [workdir, root] = [tempDir(), tempDir()];
+		const [workdir, root] = [
+			tempDir("buncargo-integration-cli-"),
+			tempDir("buncargo-integration-cli-"),
+		];
 		expect(tool.resolve([workdir, root])).toBe("tool");
 		expect(tool.installed([workdir, root])).toBe(false);
 
@@ -51,7 +43,7 @@ describe("cliTool", () => {
 	});
 
 	it("reads the version with its own arguments and environment", () => {
-		const dir = tempDir();
+		const dir = tempDir("buncargo-integration-cli-");
 		const tool = cliTool({
 			name: "tool",
 			versionArgs: ["version"],
@@ -73,11 +65,9 @@ describe("cliTool", () => {
 	});
 
 	it("finds Shopify's, Supabase's and Firebase's CLIs on PATH", () => {
-		const path = tempDir();
-		const saved = process.env.PATH;
-		process.env.PATH = path;
-		try {
-			const root = tempDir();
+		const path = tempDir("buncargo-integration-cli-");
+		const root = tempDir("buncargo-integration-cli-");
+		withEnv({ PATH: path }, () => {
 			for (const [name, tool] of [
 				["shopify", shopifyCli],
 				["supabase", supabaseCli],
@@ -87,9 +77,7 @@ describe("cliTool", () => {
 				const bin = executable(join(path, name), "");
 				expect(tool.resolve([root])).toBe(bin);
 			}
-		} finally {
-			process.env.PATH = saved;
-		}
+		});
 	});
 });
 

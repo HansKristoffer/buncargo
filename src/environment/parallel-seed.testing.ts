@@ -1,15 +1,14 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shellQuote } from "../core/shell-quote";
+import { freePorts, removeTempDir } from "../core/test-env.testing";
 
 export async function parallelSeedFixture(
 	options: { beforeApps?: boolean; failSeed?: boolean; failApp?: boolean } = {},
 ) {
 	const root = await mkdtemp(join(tmpdir(), "buncargo-parallel-seed-"));
-	const probe = Bun.serve({ port: 0, fetch: () => new Response("ok") });
-	const port = Number(probe.port);
-	probe.stop(true);
+	const [port] = freePorts(1);
 	await Bun.write(
 		join(root, "package.json"),
 		'{"name":"parallel-seed-fixture","private":true}',
@@ -64,6 +63,6 @@ ${options.failSeed ? "process.exit(17);" : 'appendFileSync("events", "seed end\\
 		root,
 		port,
 		config,
-		cleanup: () => rm(root, { recursive: true, force: true }),
+		cleanup: () => removeTempDir(root),
 	};
 }

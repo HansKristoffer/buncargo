@@ -1,23 +1,20 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { beforeEach, expect, it } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { resolveApps, resolveServices } from "../../../config/resolve";
 import { ROUTES_FILENAME } from "../../../core/hosts/paths";
 import type { RunEntry } from "../../../core/run-registry-read";
-import { CI_ENV_VARS } from "../../../core/runtime-flags";
+import {
+	type EnvOverrides,
+	fakeBinary,
+	NOT_CI,
+	useTempDirs,
+} from "../../../core/test-env.testing";
 import {
 	dockerListLine,
 	fakeDocker,
 } from "../../../docker/fake-docker.testing";
+import { spawnCli } from "../../cli.testing";
 import type { StatusJson } from "../../json-documents";
 import {
 	appStatusLines,
@@ -28,48 +25,42 @@ import {
 	startableIn,
 } from "./status";
 
-const cli = resolve(import.meta.dir, "../../bin.ts");
+const tempDir = useTempDirs();
 let dir: string;
 
 beforeEach(() => {
-	dir = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-status-")));
+	dir = tempDir("buncargo-status-");
 	mkdirSync(join(dir, "home", ".buncargo"), { recursive: true });
 	writeFileSync(
 		join(dir, "dev.config.ts"),
 		`export default { projectPrefix: "statusjson", services: {}, apps: { web: { port: 5173, devCommand: "true" } }, options: { hosts: true } };`,
 	);
 });
-afterEach(() => {
-	rmSync(dir, { recursive: true, force: true });
+/** A developer's machine with `dir/home` as HOME. */
+const developer = (env: EnvOverrides = {}): EnvOverrides => ({
+	...NOT_CI,
+	HOME: join(dir, "home"),
+	...env,
 });
 
 /** `buncargo status --json` in `dir` as a child, so the daemon this process serves is not blocked. */
-async function spawnStatusJson(env: Record<string, string | undefined>) {
-	const proc = Bun.spawn([process.execPath, cli, "status", "--json"], {
-		cwd: dir,
-		env,
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	const [stdout, stderr, code] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
-	if (code !== 0) throw new Error(`status exited ${code}: ${stderr}`);
+async function spawnStatusJson(env: EnvOverrides = {}) {
+	const { exitCode, stdout, stderr } = await spawnCli(
+		dir,
+		["status", "--json"],
+		{
+			env: developer(env),
+		},
+	);
+	if (exitCode !== 0) throw new Error(`status exited ${exitCode}: ${stderr}`);
 
 	return stdout;
 }
 
 async function status(): Promise<StatusJson> {
-	const env: Record<string, string | undefined> = {
-		...process.env,
-		HOME: join(dir, "home"),
-	};
-	for (const name of CI_ENV_VARS) delete env[name];
-	delete env.BUNCARGO_HOSTS;
-
-	return JSON.parse(await spawnStatusJson(env)) as StatusJson;
+	return JSON.parse(
+		await spawnStatusJson({ BUNCARGO_HOSTS: undefined }),
+	) as StatusJson;
 }
 
 it("reports named hosts once a live run registered them, with their URLs", async () => {
@@ -409,11 +400,7 @@ async function statusForks(
 	const bin = join(dir, "bin");
 	mkdirSync(bin);
 	const lsofCalls = join(dir, "lsof-calls");
-	writeFileSync(
-		join(bin, "lsof"),
-		`#!/bin/sh\necho "$*" >> '${lsofCalls}'\nexit 1\n`,
-		{ mode: 0o700 },
-	);
+	fakeBinary(bin, "lsof", `echo "$*" >> '${lsofCalls}'\nexit 1\n`);
 	writeFileSync(
 		join(dir, "dev.config.ts"),
 		`export default {
@@ -431,14 +418,10 @@ async function statusForks(
 			},
 		};`,
 	);
-	const env: Record<string, string | undefined> = {
-		...process.env,
-		HOME: join(dir, "home"),
+	const stdout = await spawnStatusJson({
 		PATH: `${bin}:${process.env.PATH}`,
 		...extraEnv,
-	};
-	for (const name of CI_ENV_VARS) delete env[name];
-	const stdout = await spawnStatusJson(env);
+	});
 
 	return {
 		result: JSON.parse(stdout) as {
@@ -515,13 +498,7 @@ it("leaves the container runtime out when the config has no services", async () 
 				apps: { web: { port: 15173, devCommand: "true" } },
 			};`,
 		);
-		const env: Record<string, string | undefined> = {
-			...process.env,
-			HOME: join(dir, "home"),
-		};
-		for (const name of CI_ENV_VARS) delete env[name];
-
-		const json = JSON.parse(await spawnStatusJson(env)) as StatusJson;
+		const json = JSON.parse(await spawnStatusJson()) as StatusJson;
 		// The shape scripts read stays: only `usesContainers` says it is unused.
 		expect(json.usesContainers).toBe(false);
 		expect(json.composeFile).toEndWith(".yml");
@@ -529,16 +506,7 @@ it("leaves the container runtime out when the config has no services", async () 
 		expect(json.containers).toEqual([]);
 		const callsAfterJson = docker.calls().length;
 
-		const plain = Bun.spawn([process.execPath, cli, "status"], {
-			cwd: dir,
-			env,
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		const [stdout] = await Promise.all([
-			new Response(plain.stdout).text(),
-			plain.exited,
-		]);
+		const { stdout } = await spawnCli(dir, ["status"], { env: developer() });
 		expect(stdout).toContain("ports:");
 		expect(stdout).not.toContain("composeFile:");
 		expect(stdout).not.toContain("runtime:");

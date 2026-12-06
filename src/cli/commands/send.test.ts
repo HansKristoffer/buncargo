@@ -1,10 +1,9 @@
-import { afterAll, beforeAll, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeAll, expect, it } from "bun:test";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { RunOutput } from "../../core/process/run-output";
 import { buildRunEntry, publishRun } from "../../core/run-registry";
-import { useTempHome } from "../../core/test-env.testing";
+import { useTempDirs, useTempHome } from "../../core/test-env.testing";
 import { runCommand } from "../command-spec";
 import { sendRefusal } from "../dev-output";
 import { watchSendRequests } from "../restart-requests";
@@ -12,14 +11,11 @@ import { SEND_EXIT, sendCommand } from "./send";
 
 // The registry lives under HOME: each test's own.
 useTempHome();
+const tempDir = useTempDirs("all");
 let dir: string;
 
 beforeAll(() => {
-	dir = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-send-")));
-});
-
-afterAll(() => {
-	rmSync(dir, { recursive: true, force: true });
+	dir = tempDir("buncargo-send-");
 });
 
 // `send` exited 0 whatever became of the keys; an agent was told they were

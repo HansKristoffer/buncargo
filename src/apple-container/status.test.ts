@@ -174,13 +174,9 @@ describe("Apple's project service states", () => {
 		).toEqual([]);
 	});
 
-	it("throws when the runtime cannot answer: an empty project is a removal the watch reports", async () => {
-		await expect(
-			projectServiceStates(listing(stubCli("", false)), "gey-main"),
-		).rejects.toThrow();
-		await expect(
-			projectServiceStates(listing(stubCli("not json")), "gey-main"),
-		).rejects.toThrow(/not JSON/);
+	// A runtime that cannot answer throws instead (`buncargoContainersOn`
+	// above): an empty project is a removal the watch reports.
+	it("reports no services only when the runtime answers with none", async () => {
 		expect(
 			await projectServiceStates(listing(stubCli("[]")), "gey-main"),
 		).toEqual([]);

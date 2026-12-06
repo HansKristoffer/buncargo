@@ -4,11 +4,21 @@ import {
 	lstatSync,
 	mkdtempSync,
 	readdirSync,
+	realpathSync,
 	rmSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pollUntil } from "./deadline";
 import { CI_ENV_VARS } from "./runtime-flags";
+
+// Helpers every test file shares. Not in a `.test.ts` file because Bun would
+// then treat it as a suite with no tests in it.
+
+type Scope = "each" | "all";
+const before = (scope: Scope) => (scope === "each" ? beforeEach : beforeAll);
+const after = (scope: Scope) => (scope === "each" ? afterEach : afterAll);
 
 /**
  * Remove a temporary directory and everything inside it, restoring `0o700` on
@@ -46,47 +56,25 @@ function makeRemovable(path: string): void {
 }
 
 /**
- * Run `body` with every CI signal cleared, then put the environment back.
+ * A maker of temporary directories for the calling scope: each call creates
+ * one under `tmpdir()`, and every one goes after each test, or with `"all"`
+ * after the scope's last test, through {@link removeTempDir}.
  *
- * For tests that assert behaviour buncargo deliberately turns off in CI:
- * named hosts, Docker auto-start. They have to look like a developer's
- * machine, and the interesting assertion is the one CI would otherwise skip.
- *
- * Clearing `CI` by hand is what these tests used to do, and it was wrong on
- * exactly one machine: the GitHub Actions runner, which also sets
- * `GITHUB_ACTIONS`. The list comes from {@link CI_ENV_VARS} so it cannot drift
- * from the detector again.
- *
- * Not in a `.test.ts` file because Bun would then treat it as a suite with no
- * tests in it.
+ * The path is the real one: macOS children see `/private/var/...` for a
+ * `/var/...` temp dir, and a test comparing paths must too.
  */
-export function withoutCiEnv<T>(body: () => T): T {
-	const saved = new Map<string, string | undefined>();
-	for (const name of CI_ENV_VARS) {
-		saved.set(name, process.env[name]);
-		delete process.env[name];
-	}
-
-	const restore = () => {
-		for (const [name, value] of saved) {
-			if (value === undefined) delete process.env[name];
-			else process.env[name] = value;
-		}
+export function useTempDirs(
+	scope: Scope = "each",
+): (prefix?: string) => string {
+	const dirs: string[] = [];
+	after(scope)(() => {
+		for (const dir of dirs.splice(0)) removeTempDir(dir);
+	});
+	return (prefix = "buncargo-test-") => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+		dirs.push(dir);
+		return dir;
 	};
-
-	let result: T;
-	try {
-		result = body();
-	} catch (error) {
-		restore();
-		throw error;
-	}
-	// An async body reads the environment after its first await, so the
-	// signals stay cleared until it settles.
-	if (result instanceof Promise) return result.finally(restore) as T;
-
-	restore();
-	return result;
 }
 
 /**
@@ -103,20 +91,163 @@ export function withoutCiEnv<T>(body: () => T): T {
  * and, once the preload's stubs are gone, the real container runtime: every
  * real stack would look unowned to it. Pass `watchdog: false` as well.
  */
-export function useTempHome(scope: "each" | "all" = "each"): () => string {
-	let saved: string | undefined;
+export function useTempHome(scope: Scope = "each"): () => string {
+	const tempDir = useTempDirs(scope);
 	let home = "";
-	(scope === "each" ? beforeEach : beforeAll)(() => {
-		saved = process.env.HOME;
-		home = mkdtempSync(join(tmpdir(), "buncargo-home-"));
-		process.env.HOME = home;
+	before(scope)(() => {
+		home = tempDir("buncargo-home-");
 	});
-	(scope === "each" ? afterEach : afterAll)(() => {
-		if (saved === undefined) delete process.env.HOME;
-		else process.env.HOME = saved;
-		removeTempDir(home);
-	});
+	useEnv(() => ({ HOME: home }), scope);
 	return () => home;
+}
+
+/** Variables to set, with `undefined` meaning unset. */
+export type EnvOverrides = Record<string, string | undefined>;
+
+/**
+ * Every CI signal unset: spread into overrides to look like a developer's
+ * machine, for behaviour buncargo turns off in CI (named hosts, Docker
+ * auto-start).
+ *
+ * Clearing `CI` alone was wrong on exactly one machine: the GitHub Actions
+ * runner, which also sets `GITHUB_ACTIONS`. The names come from
+ * {@link CI_ENV_VARS}, so they cannot drift from the detector.
+ */
+export const NOT_CI: EnvOverrides = Object.fromEntries(
+	CI_ENV_VARS.map((name) => [name, undefined]),
+);
+
+function setEnv(values: EnvOverrides): void {
+	for (const [name, value] of Object.entries(values)) {
+		if (value === undefined) delete process.env[name];
+		else process.env[name] = value;
+	}
+}
+
+/** Apply `overrides` to `process.env`; the returned function puts it back. */
+function applyEnv(overrides: EnvOverrides): () => void {
+	const saved = Object.fromEntries(
+		Object.keys(overrides).map((name) => [name, process.env[name]]),
+	);
+	setEnv(overrides);
+	return () => setEnv(saved);
+}
+
+/**
+ * `process.env` with `overrides` applied, without touching it: the
+ * environment for a spawned child.
+ */
+export function envWith(overrides: EnvOverrides = {}): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const [name, value] of Object.entries({
+		...process.env,
+		...overrides,
+	})) {
+		if (value !== undefined) env[name] = value;
+	}
+	return env;
+}
+
+/**
+ * Run `body` with `overrides` in `process.env`, then put the environment
+ * back, after an async body settles too: it reads the environment after its
+ * first await.
+ */
+export function withEnv<T>(overrides: EnvOverrides, body: () => T): T {
+	const restore = applyEnv(overrides);
+	let result: T;
+	try {
+		result = body();
+	} catch (error) {
+		restore();
+		throw error;
+	}
+	if (result instanceof Promise) return result.finally(restore) as T;
+
+	restore();
+	return result;
+}
+
+/**
+ * Apply `overrides` to `process.env` before each test of the calling scope
+ * (or once, with `"all"`) and put it back after. A function is read when
+ * applied, for values another hook sets up. A test may also change the
+ * named variables freely: they are restored either way.
+ */
+export function useEnv(
+	overrides: EnvOverrides | (() => EnvOverrides),
+	scope: Scope = "each",
+): void {
+	before(scope)(() => {
+		envRestores.push(
+			applyEnv(typeof overrides === "function" ? overrides() : overrides),
+		);
+	});
+	after(scope)(() => envRestores.pop()?.());
+}
+
+/**
+ * Restores of the {@link useEnv} overrides in force, newest last. Bun runs a
+ * scope's after hooks in registration order, so each pops the newest: two
+ * overrides of one variable then unwind to the value before both.
+ */
+const envRestores: (() => void)[] = [];
+
+/**
+ * Resolve with `check`'s first value other than `undefined` or `false`,
+ * polling every `everyMs`; throw naming `what` after `timeoutMs`.
+ */
+export async function until<T>(
+	check: () => T | undefined | false | Promise<T | undefined | false>,
+	{
+		what = "the condition",
+		timeoutMs = 5_000,
+		everyMs = 20,
+	}: { what?: string; timeoutMs?: number; everyMs?: number } = {},
+): Promise<T> {
+	const value = await pollUntil(check, { timeoutMs, intervalMs: everyMs });
+	if (value === undefined) {
+		throw new Error(`Timed out after ${timeoutMs}ms waiting for ${what}`);
+	}
+	return value;
+}
+
+/**
+ * Write an executable `#!/bin/sh` script `name` with `body` into `dir` and
+ * return its path: a stand-in for a binary a test puts first on `PATH`.
+ */
+export function fakeBinary(dir: string, name: string, body: string): string {
+	const path = join(dir, name);
+	writeFileSync(path, `#!/bin/sh\n${body}`, { mode: 0o755 });
+	chmodSync(path, 0o755);
+	return path;
+}
+
+/**
+ * The opt-in suites that run against the real machine on purpose
+ * (docs/testing.md). The preload keeps the real `HOME` when one is set: they
+ * read it (a cached mkcert, a CLI's login) and move `HOME` themselves where
+ * they write state.
+ */
+export const REAL_MACHINE_SUITES = [
+	"BUNCARGO_TEST_APPLE_CONTAINER",
+	"BUNCARGO_TEST_CLOUDFLARED_SMOKE",
+	"BUNCARGO_TEST_CLOUDFLARED_E2E",
+	"BUNCARGO_TEST_FRP",
+	"BUNCARGO_TEST_HOSTS",
+	"BUNCARGO_TEST_HOSTS_SOAK",
+	"BUNCARGO_TEST_PROXY_IDLE",
+	"BUNCARGO_TEST_SHOPIFY_CLI",
+] as const;
+
+/**
+ * Whether every one of `suites` is switched on (`=1`): the one gate for an
+ * opt-in suite, as `describe.skipIf(!optedIn("BUNCARGO_TEST_…"))`.
+ */
+export function optedIn(
+	...suites: (typeof REAL_MACHINE_SUITES)[number][]
+): boolean {
+	return suites.every((name) => process.env[name] === "1");
 }
 
 /**

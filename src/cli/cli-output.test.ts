@@ -1,8 +1,7 @@
-import { afterAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeAll, describe, expect, it } from "bun:test";
+import { useTempDirs } from "../core/test-env.testing";
 import { buncargoVersion } from "../core/version";
+import { runCli } from "./cli.testing";
 
 /**
  * Pins what each command prints for `--help`, and how the root handles help,
@@ -13,24 +12,21 @@ import { buncargoVersion } from "../core/version";
  * tasks or integration commands to the root help.
  */
 
-const BIN = join(import.meta.dir, "bin.ts");
-// The real path: macOS children see `/private/var/...` for a `/var/...` temp dir.
-const cwd = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-cli-output-")));
+const tempDir = useTempDirs("all");
+let cwd = "";
+beforeAll(() => {
+	cwd = tempDir("buncargo-cli-output-");
+});
 const version = buncargoVersion();
 if (!version) throw new Error("buncargo version not found");
-afterAll(() => rmSync(cwd, { recursive: true, force: true }));
 
 function run(args: string[]): string {
-	const result = Bun.spawnSync([process.execPath, BIN, ...args], {
-		cwd,
-		env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
+	const result = runCli(cwd, args, {
+		env: { NO_COLOR: "1", FORCE_COLOR: "0" },
 	});
 
-	const clean = (text: Buffer) =>
-		text
-			.toString()
-			.replaceAll(`v${version}`, "v<version>")
-			.replaceAll(cwd, "<cwd>");
+	const clean = (text: string) =>
+		text.replaceAll(`v${version}`, "v<version>").replaceAll(cwd, "<cwd>");
 
 	return [
 		`exit ${result.exitCode}`,

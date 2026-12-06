@@ -1,19 +1,5 @@
-import {
-	afterEach,
-	beforeEach,
-	expect,
-	it,
-	setSystemTime,
-	spyOn,
-} from "bun:test";
-import {
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, expect, it, setSystemTime, spyOn } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	buildRunEntry,
@@ -24,7 +10,7 @@ import {
 	type RunSeedEntry,
 } from "../../core/run-registry";
 import { getProjectStateDir } from "../../core/state-paths";
-import { useTempHome } from "../../core/test-env.testing";
+import { useTempDirs, useTempHome } from "../../core/test-env.testing";
 import type { RestartJson } from "../json-documents";
 import {
 	type RestartReply,
@@ -42,10 +28,11 @@ import {
 } from "./restart";
 
 useTempHome();
+const tempDir = useTempDirs();
 let root: string;
 
 beforeEach(async () => {
-	root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-restart-root-")));
+	root = tempDir("buncargo-restart-root-");
 	// This test process stands in for the `dev` run, so the entry is live.
 	await publishRun({
 		...buildRunEntry({
@@ -68,10 +55,6 @@ beforeEach(async () => {
 	await patchRun("restart-session", {
 		apps: [{ name: "api", pid: process.pid, status: "ready" }],
 	});
-});
-
-afterEach(() => {
-	rmSync(root, { recursive: true, force: true });
 });
 
 // The run polls twice a second; a run that takes nothing is waited out quickly.
@@ -107,62 +90,53 @@ async function withRun(
 	}
 }
 
-it("exits 0 once the run answers that it replaced the app", async () => {
-	await withRun(
-		() => ({ status: "began" }),
-		async () => {
-			expect(await restart(["api"])).toBe(RESTART_EXIT.ok);
-			expect(existsSync(request())).toBe(false);
-		},
-	);
-});
-
 // It exited 0 with a warning whatever the run made of the request.
-it("exits 3 when the run refuses, and 1 when the replacement failed", async () => {
-	const answers: RestartReply[] = [
+it.each([
+	["0 once it replaced the app", "api", { status: "began" }, RESTART_EXIT.ok],
+	[
+		"3 when it refuses",
+		"api",
 		{ status: "not-ours", reason: "its process is not this run's" },
+		RESTART_EXIT.refused,
+	],
+	[
+		"1 when the replacement failed",
+		"api",
 		{ status: "failed", reason: "port 7100 is taken" },
-	];
-	await withRun(
-		() => answers.shift() ?? { status: "began" },
-		async () => {
-			expect(await restart(["api"])).toBe(RESTART_EXIT.refused);
-			expect(await restart(["api"])).toBe(RESTART_EXIT.failed);
-		},
-	);
-});
-
-it("exits 2 for an app the run neither started nor left out", async () => {
-	await withRun(
-		(app) => ({
-			status: "not-ours",
-			reason: `this run started no app "${app}"`,
-		}),
-		async () => {
-			expect(await restart(["nope"])).toBe(RESTART_EXIT.notFound);
-		},
-	);
-});
+		RESTART_EXIT.failed,
+	],
+	[
+		"2 for an app it neither started nor left out",
+		"nope",
+		{ status: "not-ours", reason: 'this run started no app "nope"' },
+		RESTART_EXIT.notFound,
+	],
+] satisfies [string, string, RestartReply, number][])(
+	"exits %s, as the run answers",
+	async (_case, app, answer, exit) => {
+		await withRun(
+			() => answer,
+			async () => {
+				expect(await restart([app])).toBe(exit);
+				expect(existsSync(request())).toBe(false);
+			},
+		);
+	},
+);
 
 it("exits 2 when no run of the checkout spawned apps", async () => {
-	const elsewhere = realpathSync(
-		mkdtempSync(join(tmpdir(), "buncargo-restart-other-")),
+	const elsewhere = tempDir("buncargo-restart-other-");
+	const exit = await restartApps(
+		{
+			root: elsewhere,
+			session: undefined,
+			names: ["mobile"],
+			json: false,
+			wait: undefined,
+		},
+		NOBODY,
 	);
-	try {
-		const exit = await restartApps(
-			{
-				root: elsewhere,
-				session: undefined,
-				names: ["mobile"],
-				json: false,
-				wait: undefined,
-			},
-			NOBODY,
-		);
-		expect(exit).toBe(RESTART_EXIT.notFound);
-	} finally {
-		rmSync(elsewhere, { recursive: true, force: true });
-	}
+	expect(exit).toBe(RESTART_EXIT.notFound);
 });
 
 it("asks the run to start an app it left out: 0 once the start began, 3 when it refuses", async () => {

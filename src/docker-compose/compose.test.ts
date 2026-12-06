@@ -1,16 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildAppleRunPlan } from "../apple-container/run-plan";
 import { resolveServices } from "../config/resolve";
+import { useTempDirs } from "../core/test-env.testing";
 import {
 	assignedPortTargets,
 	buildComposeModel,
@@ -19,6 +12,8 @@ import {
 } from "./index";
 import { serviceHashEnv } from "./interpolate";
 import { service } from "./services";
+
+const tempDir = useTempDirs();
 
 describe("buildComposeModel", () => {
 	it("builds built-in postgres/redis/clickhouse services", () => {
@@ -323,51 +318,43 @@ describe("composeToYaml", () => {
 
 describe("writeGeneratedComposeFile", () => {
 	it("writes compose file and returns compose -f path", () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-compose-test-"));
-		try {
-			const composeFile = writeGeneratedComposeFile(
+		const root = tempDir("buncargo-compose-test-");
+		const composeFile = writeGeneratedComposeFile(
+			root,
+			resolveServices({
+				postgres: { port: 5432 },
+			}),
+			{
+				generatedFile: ".buncargo/docker-compose.generated.yml",
+			},
+		);
+
+		expect(composeFile).toBe(".buncargo/docker-compose.generated.yml");
+		expect(
+			existsSync(join(root, ".buncargo/docker-compose.generated.yml")),
+		).toBe(true);
+	});
+
+	it("refuses a different if-missing artifact without overwriting it", () => {
+		const root = tempDir("buncargo-compose-test-");
+		const filePath = join(root, ".buncargo/docker-compose.generated.yml");
+		mkdirSync(join(root, ".buncargo"), { recursive: true });
+		writeFileSync(filePath, "# custom\n", "utf-8");
+
+		expect(() =>
+			writeGeneratedComposeFile(
 				root,
 				resolveServices({
 					postgres: { port: 5432 },
 				}),
 				{
 					generatedFile: ".buncargo/docker-compose.generated.yml",
+					writeStrategy: "if-missing",
 				},
-			);
+			),
+		).toThrow("differs from the current config");
 
-			expect(composeFile).toBe(".buncargo/docker-compose.generated.yml");
-			expect(
-				existsSync(join(root, ".buncargo/docker-compose.generated.yml")),
-			).toBe(true);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
-
-	it("refuses a different if-missing artifact without overwriting it", () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-compose-test-"));
-		try {
-			const filePath = join(root, ".buncargo/docker-compose.generated.yml");
-			mkdirSync(join(root, ".buncargo"), { recursive: true });
-			writeFileSync(filePath, "# custom\n", "utf-8");
-
-			expect(() =>
-				writeGeneratedComposeFile(
-					root,
-					resolveServices({
-						postgres: { port: 5432 },
-					}),
-					{
-						generatedFile: ".buncargo/docker-compose.generated.yml",
-						writeStrategy: "if-missing",
-					},
-				),
-			).toThrow("differs from the current config");
-
-			const content = readFileSync(filePath, "utf-8");
-			expect(content).toBe("# custom\n");
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		const content = readFileSync(filePath, "utf-8");
+		expect(content).toBe("# custom\n");
 	});
 });

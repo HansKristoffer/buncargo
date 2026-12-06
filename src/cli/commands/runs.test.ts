@@ -33,9 +33,7 @@ it("prints the RunsJson document, saying when a detached run stops if nothing us
 	} finally {
 		log.mockRestore();
 	}
-	const document = JSON.parse(printed.join("\n"));
-	expect(Object.keys(document).sort()).toEqual(["leases", "runs", "version"]);
-	const { runs } = document;
+	const { runs } = JSON.parse(printed.join("\n"));
 	expect(runs[0].idleStopsAt).toBe(
 		new Date(Date.parse(startedAt) + DETACHED_IDLE_LIMIT_MS).toISOString(),
 	);

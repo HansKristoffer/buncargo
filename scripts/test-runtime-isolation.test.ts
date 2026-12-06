@@ -1,7 +1,10 @@
 import { expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { useTempDirs } from "../src/core/test-env.testing";
+
+const tempDir = useTempDirs();
 
 // A child that saw the developer's HOME or a reachable Docker would run the
 // sweep against the real machine (AGENTS.md, "The ways to hurt yourself").
@@ -24,51 +27,47 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32")(
 	"gives every file of a parallel run its own HOME and no reachable Docker",
 	async () => {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-isolation-probe-"));
-		try {
-			const probe = `import { test } from "bun:test";
+		const dir = tempDir("buncargo-isolation-probe-");
+		const probe = `import { test } from "bun:test";
 test("probe", () => console.log("PROBE" + JSON.stringify({ home: process.env.HOME, docker: process.env.DOCKER_HOST, binary: Bun.which("docker") })));`;
-			const files = ["a", "b"].map((name) => join(dir, `${name}.probe.ts`));
-			for (const file of files) writeFileSync(file, probe);
+		const files = ["a", "b"].map((name) => join(dir, `${name}.probe.ts`));
+		for (const file of files) writeFileSync(file, probe);
 
-			const run = Bun.spawn(
-				[process.execPath, "test", "--parallel=2", ...files],
-				{
-					cwd: join(import.meta.dir, ".."),
-					stdout: "pipe",
-					stderr: "pipe",
-				},
+		const run = Bun.spawn(
+			[process.execPath, "test", "--parallel=2", ...files],
+			{
+				cwd: join(import.meta.dir, ".."),
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [stdout, stderr] = await Promise.all([
+			new Response(run.stdout).text(),
+			new Response(run.stderr).text(),
+		]);
+
+		expect(await run.exited).toBe(0);
+
+		const seen = `${stdout}${stderr}`
+			.split("\n")
+			.filter((line) => line.startsWith("PROBE"))
+			.map(
+				(line) =>
+					JSON.parse(line.slice("PROBE".length)) as {
+						home: string;
+						docker: string;
+						binary: string;
+					},
 			);
-			const [stdout, stderr] = await Promise.all([
-				new Response(run.stdout).text(),
-				new Response(run.stderr).text(),
-			]);
 
-			expect(await run.exited).toBe(0);
-
-			const seen = `${stdout}${stderr}`
-				.split("\n")
-				.filter((line) => line.startsWith("PROBE"))
-				.map(
-					(line) =>
-						JSON.parse(line.slice("PROBE".length)) as {
-							home: string;
-							docker: string;
-							binary: string;
-						},
-				);
-
-			expect(seen).toHaveLength(2);
-			expect(new Set(seen.map((file) => file.home)).size).toBe(2);
-			for (const file of seen) {
-				expect(file.home).toStartWith(join(tmpdir(), "buncargo-test-home-"));
-				expect(file.docker).toBe("unix:///nonexistent/buncargo-test.sock");
-				expect(file.binary).toStartWith(
-					join(tmpdir(), "buncargo-test-runtimes-"),
-				);
-			}
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
+		expect(seen).toHaveLength(2);
+		expect(new Set(seen.map((file) => file.home)).size).toBe(2);
+		for (const file of seen) {
+			expect(file.home).toStartWith(join(tmpdir(), "buncargo-test-home-"));
+			expect(file.docker).toBe("unix:///nonexistent/buncargo-test.sock");
+			expect(file.binary).toStartWith(
+				join(tmpdir(), "buncargo-test-runtimes-"),
+			);
 		}
 	},
 );

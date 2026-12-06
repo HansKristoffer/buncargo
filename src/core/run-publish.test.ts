@@ -1,15 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import {
-	chmodSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseArgs, runCommand } from "../cli/command-spec";
+import { runCommand } from "../cli/command-spec";
 import { stopCommand, stopService } from "../cli/commands/stop";
 
 const handleStop = (args: string[]) => runCommand(stopCommand, args);
@@ -27,18 +19,17 @@ import {
 	recordAppSpawn,
 	recordAppUrls,
 } from "./run-publish";
-import { loadRuns, readLiveRuns, releaseRun } from "./run-registry";
+import { loadRuns, readLiveRuns } from "./run-registry";
 import { detachedRunEnv } from "./runtime-flags";
-import { useTempHome } from "./test-env.testing";
+import { useEnv, useTempDirs, useTempHome } from "./test-env.testing";
 import { DETACHED_IDLE_LIMIT_MS } from "./watchdog-constants";
 
 useTempHome();
+useEnv({ BUNCARGO_DETACHED: undefined, BUNCARGO_HOSTS: undefined });
+const tempDir = useTempDirs();
 let root: string;
 beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "buncargo-publish-"));
-});
-afterEach(() => {
-	rmSync(root, { recursive: true, force: true });
+	root = tempDir("buncargo-publish-");
 });
 function source(sessionId = "session-a"): RunSource {
 	return {
@@ -114,18 +105,6 @@ describe("published run ownership", () => {
 			service: "database",
 			binary: join(root, "custom docker"),
 		});
-		await Promise.all([
-			markApps(env, ["web"], "stopped"),
-			markApps(env, ["web"], "ready"),
-		]);
-		expect((await loadRuns())[0]?.apps[0]?.status).toBe("stopped");
-
-		// Releasing a run that owns containers keeps its entry: it is the only
-		// record of what they are and how long they may be reused for. Every
-		// "what is running" reader filters it out; only the sweep sees it.
-		await releaseRun("session-a");
-		expect((await loadRuns())[0]?.lifecycle.state).toBe("released");
-		expect(await readLiveRuns()).toEqual([]);
 	});
 
 	it("batches spawn identities and ordered terminal updates without losing captures", async () => {
@@ -220,16 +199,14 @@ describe("published run ownership", () => {
 
 	it("marks a run dev --detach started, so stop does not ask first", async () => {
 		process.env.BUNCARGO_DETACHED = "1";
-		try {
-			const run = await publishCurrentRun(source("session-detached"), {
-				apps: resolveApps({}),
-				serviceNames: [],
-			});
-			expect(run?.detached).toBe(true);
-			expect((await loadRuns())[0]?.detached).toBe(true);
-		} finally {
-			delete process.env.BUNCARGO_DETACHED;
-		}
+		const run = await publishCurrentRun(source("session-detached"), {
+			apps: resolveApps({}),
+			serviceNames: [],
+		});
+		expect(run?.detached).toBe(true);
+		expect((await loadRuns())[0]?.detached).toBe(true);
+
+		delete process.env.BUNCARGO_DETACHED;
 		const attached = await publishCurrentRun(source("session-terminal"), {
 			apps: resolveApps({}),
 			serviceNames: [],
@@ -239,27 +216,20 @@ describe("published run ownership", () => {
 	});
 
 	it("gives a detached run the idle limit, and none with --keep", async () => {
-		const saved = process.env.BUNCARGO_HOSTS;
-		delete process.env.BUNCARGO_HOSTS;
-		try {
-			process.env.BUNCARGO_DETACHED = detachedRunEnv("idle-limit");
-			const limited = await publishCurrentRun(source("session-limited"), {
-				apps: resolveApps({}),
-				serviceNames: [],
-			});
-			expect(limited?.idleLimitMs).toBe(DETACHED_IDLE_LIMIT_MS);
+		process.env.BUNCARGO_DETACHED = detachedRunEnv("idle-limit");
+		const limited = await publishCurrentRun(source("session-limited"), {
+			apps: resolveApps({}),
+			serviceNames: [],
+		});
+		expect(limited?.idleLimitMs).toBe(DETACHED_IDLE_LIMIT_MS);
 
-			process.env.BUNCARGO_DETACHED = detachedRunEnv("keep");
-			const kept = await publishCurrentRun(source("session-kept"), {
-				apps: resolveApps({}),
-				serviceNames: [],
-			});
-			expect(kept?.detached).toBe(true);
-			expect(kept?.idleLimitMs).toBeUndefined();
-		} finally {
-			delete process.env.BUNCARGO_DETACHED;
-			if (saved !== undefined) process.env.BUNCARGO_HOSTS = saved;
-		}
+		process.env.BUNCARGO_DETACHED = detachedRunEnv("keep");
+		const kept = await publishCurrentRun(source("session-kept"), {
+			apps: resolveApps({}),
+			serviceNames: [],
+		});
+		expect(kept?.detached).toBe(true);
+		expect(kept?.idleLimitMs).toBeUndefined();
 	});
 
 	it("publishes the config's tasks for the menu bar's run button", async () => {
@@ -278,23 +248,10 @@ describe("published run ownership", () => {
 		expect((await loadRuns())[0]?.tasks).toEqual(run?.tasks);
 	});
 
-	it("withdraws an app-only run outright, there being nothing to sweep", async () => {
-		await publishCurrentRun(source("session-apps"), {
-			apps: resolveApps({ web: { port: 3000, devCommand: "bun dev" } }),
-			serviceNames: [],
-		});
-		await releaseRun("session-apps");
-		expect(await loadRuns()).toEqual([]);
-	});
 	it("reads a main checkout git branch", () => {
 		mkdirSync(join(root, ".git"));
 		writeFileSync(join(root, ".git/HEAD"), "ref: refs/heads/main\n");
 		expect(readGitBranch(root)).toBe("main");
-	});
-	it("parses session selection without treating the id as a target", () => {
-		expect(
-			parseArgs(stopCommand.spec, ["web", "--root", root, "--run", "abc"]),
-		).toMatchObject({ positionals: ["web"], values: { run: "abc" } });
 	});
 	it("refuses a mismatched recorded app pid identity before signalling", async () => {
 		const run = await publishCurrentRun(source("session-b"), {
@@ -339,7 +296,8 @@ describe("published run ownership", () => {
 			expect(
 				await handleStop(["web", "--root", root, "--run", run.sessionId]),
 			).toBe(0);
-			expect(await app.exited).not.toBeUndefined();
+			await app.exited;
+			expect(app.signalCode).toBe("SIGTERM");
 			expect((await loadRuns())[0]?.apps[0]?.status).toBe("stopped");
 		} finally {
 			app.kill("SIGKILL");

@@ -1,22 +1,21 @@
 import { expect, it, spyOn } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { resolveApps } from "../config/resolve";
 import { RunOutput, type StartReply } from "../core/process/run-output";
 import * as prompt from "../core/prompt";
+import { useTempDirs } from "../core/test-env.testing";
 import { openDevOutput, restartReply } from "./dev-output";
 import { RunTui } from "./tui/run-tui";
 
 // An app's last screen reaches the feed only once `close()` has flushed it:
 // the TUI unsubscribed first and lost it, where stream mode printed it.
+const tempDir = useTempDirs();
 const none = { leftOut: new Set<string>(), reseed: () => undefined };
 const notQueued = () => {
 	throw new Error("queued a request the run could act on");
 };
 
 it("closes the output before the TUI lets go of it", async () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-dev-output-"));
+	const root = tempDir("buncargo-dev-output-");
 	const order: string[] = [];
 	const interactive = spyOn(prompt, "isInteractive").mockReturnValue(true);
 	// Not drawn: this test's terminal is not the TUI's to take.
@@ -50,7 +49,6 @@ it("closes the output before the TUI lets go of it", async () => {
 		start.mockRestore();
 		stop.mockRestore();
 		close.mockRestore();
-		rmSync(root, { recursive: true, force: true });
 	}
 });
 
@@ -204,7 +202,7 @@ it("says the seed reruns after a restart of an app it reseeds", async () => {
 });
 
 it("keeps left-out apps above tasks, wires their actions, and graduates them from pendingLeftOut", async () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-dev-output-"));
+	const root = tempDir("buncargo-dev-output-");
 	const interactive = spyOn(prompt, "isInteractive").mockReturnValue(true);
 	let capturedTuiOptions:
 		| {
@@ -296,6 +294,5 @@ it("keeps left-out apps above tasks, wires their actions, and graduates them fro
 		interactive.mockRestore();
 		start.mockRestore();
 		stop.mockRestore();
-		rmSync(root, { recursive: true, force: true });
 	}
 });

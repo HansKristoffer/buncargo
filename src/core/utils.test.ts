@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { defineDevConfig } from "../config";
+import { defineDevConfig } from "../config/define-config";
 import { applyIntegrations } from "../config/integrations";
 import { resolveApps, resolveServices } from "../config/resolve";
 import { service } from "../docker-compose/services";
@@ -17,7 +17,7 @@ import { computeDevIdentity, findMonorepoRoot } from "./ports";
 import * as registryFile from "./registry-file";
 import { adoptLiveCaptures } from "./run-publish";
 import { buildRunEntry, publishRun } from "./run-registry";
-import { useTempHome, withoutCiEnv } from "./test-env.testing";
+import { NOT_CI, useEnv, useTempHome, withEnv } from "./test-env.testing";
 import { getEnvVar } from "./utils";
 
 // Each test reads and writes the registry and claims of a home of its own.
@@ -42,7 +42,7 @@ async function withServingRun(
 		),
 		{ owners: pidRouteOwners },
 	);
-	withoutCiEnv(check);
+	withEnv(NOT_CI, check);
 }
 
 /** The plan a run of this checkout serves, from the ports `getEnvVar` reports. */
@@ -84,6 +84,8 @@ function planFor(config: HostsTestConfig) {
 }
 
 describe("getEnvVar", () => {
+	useEnv({ BUNCARGO_HOSTS: undefined, BUNCARGO_URL_HOST: undefined });
+
 	it("returns shared computed env values and service-derived aliases", () => {
 		const config = defineDevConfig({
 			projectPrefix: "typed",
@@ -126,9 +128,114 @@ describe("getEnvVar", () => {
 	});
 
 	it("emits named HTTPS URLs when hosts are enabled", async () => {
-		const previousHosts = process.env.BUNCARGO_HOSTS;
-		delete process.env.BUNCARGO_HOSTS;
-		try {
+		const config = defineDevConfig({
+			projectPrefix: "serpier",
+			services: {
+				postgres: service.postgres({ database: "typed" }),
+			},
+			apps: {
+				api: { port: 3000, devCommand: "bun run api" },
+			},
+			options: { hosts: true },
+		});
+		await withServingRun(config, () => {
+			expect(getEnvVar(config, "API_URL")).toMatch(
+				/^https:\/\/(?:[a-z0-9-]+\.)?api\.serpier\.localhost$/,
+			);
+			// Playwright and the Stripe CLI cannot use the named URL, so the
+			// loopback address has to survive the rewrite alongside it.
+			expect(getEnvVar(config, "API_LOOPBACK_URL")).toMatch(
+				/^http:\/\/localhost:\d+$/,
+			);
+			expect(getEnvVar(config, "POSTGRES_LOOPBACK_URL")).toMatch(
+				/^postgresql:\/\/postgres:postgres@localhost:\d+\/typed$/,
+			);
+		});
+	});
+
+	// A takeover that ended took one app's route with it, and every other app
+	// of the run, still on its named URL, read localhost from its own config.
+	it("names each app whose route is live, whatever the others' are", async () => {
+		const config = defineDevConfig({
+			projectPrefix: "serpier",
+			services: {},
+			apps: {
+				api: { port: 3000, devCommand: "bun run api" },
+				web: { port: 5173, devCommand: "bun run web" },
+			},
+			options: { hosts: true },
+		});
+		await withServingRun(config, () => {
+			expect(getEnvVar(config, "WEB_URL")).toMatch(
+				/^https:\/\/(?:[a-z0-9-]+\.)?web\.serpier\.localhost$/,
+			);
+			expect(getEnvVar(config, "API_URL")).toMatch(/^http:\/\/localhost:\d+$/);
+		}, ["web"]);
+	});
+
+	// The plan alone handed a vite.config an https URL while the run was on
+	// localhost:port, or with no run at all; `env` said localhost meanwhile.
+	it("keeps localhost URLs while no run of the checkout serves its named hosts", () => {
+		const config = defineDevConfig({
+			projectPrefix: "serpier",
+			services: {},
+			apps: { api: { port: 3000, devCommand: "bun run api" } },
+			options: { hosts: true },
+		});
+		expect(withEnv(NOT_CI, () => getEnvVar(config, "API_URL"))).toMatch(
+			/^http:\/\/localhost:\d+$/,
+		);
+	});
+
+	it("gives the primary app the bare hostname a run serves it on", async () => {
+		const config = defineDevConfig({
+			projectPrefix: "serpier",
+			services: {},
+			apps: {
+				api: { port: 3000, devCommand: "bun run api" },
+				web: { port: 5173, devCommand: "bun run web" },
+			},
+			options: { hosts: true, primaryApp: "web" },
+		});
+		await withServingRun(config, () => {
+			expect(getEnvVar(config, "WEB_URL")).toMatch(
+				/^https:\/\/(?:[a-z0-9-]+\.)?serpier\.localhost$/,
+			);
+			expect(getEnvVar(config, "WEB_URL")).not.toContain("web.");
+			expect(getEnvVar(config, "API_URL")).toMatch(
+				/^https:\/\/(?:[a-z0-9-]+\.)?api\.serpier\.localhost$/,
+			);
+		});
+	});
+
+	it("sees what the config's integrations add, like a run does", async () => {
+		const config = defineDevConfig({
+			projectPrefix: "serpier",
+			services: {},
+			apps: {
+				api: { port: 3000, devCommand: "bun run api" },
+				web: { port: 5173, devCommand: "bun run web" },
+			},
+			options: { hosts: true },
+			// Shopify's sets its frontend as the primary app this way.
+			integrations: [
+				{
+					name: "primary",
+					config: (config) => ({
+						...config,
+						options: { ...config.options, primaryApp: "web" },
+					}),
+				},
+			],
+		});
+		await withServingRun(config, () => {
+			expect(getEnvVar(config, "WEB_URL")).not.toContain("web.");
+		});
+	});
+
+	it("keeps localhost URLs when BUNCARGO_HOSTS=0", () => {
+		process.env.BUNCARGO_HOSTS = "0";
+		withEnv(NOT_CI, () => {
 			const config = defineDevConfig({
 				projectPrefix: "serpier",
 				services: {
@@ -139,225 +246,60 @@ describe("getEnvVar", () => {
 				},
 				options: { hosts: true },
 			});
-			await withServingRun(config, () => {
-				expect(getEnvVar(config, "API_URL")).toMatch(
-					/^https:\/\/(?:[a-z0-9-]+\.)?api\.serpier\.localhost$/,
-				);
-				// Playwright and the Stripe CLI cannot use the named URL, so the
-				// loopback address has to survive the rewrite alongside it.
-				expect(getEnvVar(config, "API_LOOPBACK_URL")).toMatch(
-					/^http:\/\/localhost:\d+$/,
-				);
-				expect(getEnvVar(config, "POSTGRES_LOOPBACK_URL")).toMatch(
-					/^postgresql:\/\/postgres:postgres@localhost:\d+\/typed$/,
-				);
-			});
-		} finally {
-			if (previousHosts === undefined) delete process.env.BUNCARGO_HOSTS;
-			else process.env.BUNCARGO_HOSTS = previousHosts;
-		}
+			expect(getEnvVar(config, "API_URL")).toMatch(/^http:\/\/localhost:\d+$/);
+		});
 	});
-
-	// A takeover that ended took one app's route with it, and every other app
-	// of the run, still on its named URL, read localhost from its own config.
-	it("names each app whose route is live, whatever the others' are", async () => {
-		const previousHosts = process.env.BUNCARGO_HOSTS;
-		delete process.env.BUNCARGO_HOSTS;
-		try {
-			const config = defineDevConfig({
-				projectPrefix: "serpier",
-				services: {},
-				apps: {
-					api: { port: 3000, devCommand: "bun run api" },
-					web: { port: 5173, devCommand: "bun run web" },
-				},
-				options: { hosts: true },
-			});
-			await withServingRun(config, () => {
-				expect(getEnvVar(config, "WEB_URL")).toMatch(
-					/^https:\/\/(?:[a-z0-9-]+\.)?web\.serpier\.localhost$/,
-				);
-				expect(getEnvVar(config, "API_URL")).toMatch(
-					/^http:\/\/localhost:\d+$/,
-				);
-			}, ["web"]);
-		} finally {
-			if (previousHosts === undefined) delete process.env.BUNCARGO_HOSTS;
-			else process.env.BUNCARGO_HOSTS = previousHosts;
-		}
-	});
-
-	// The plan alone handed a vite.config an https URL while the run was on
-	// localhost:port, or with no run at all; `env` said localhost meanwhile.
-	it("keeps localhost URLs while no run of the checkout serves its named hosts", () => {
-		const previousHosts = process.env.BUNCARGO_HOSTS;
-		delete process.env.BUNCARGO_HOSTS;
-		try {
-			const config = defineDevConfig({
-				projectPrefix: "serpier",
-				services: {},
-				apps: { api: { port: 3000, devCommand: "bun run api" } },
-				options: { hosts: true },
-			});
-			expect(withoutCiEnv(() => getEnvVar(config, "API_URL"))).toMatch(
-				/^http:\/\/localhost:\d+$/,
-			);
-		} finally {
-			if (previousHosts === undefined) delete process.env.BUNCARGO_HOSTS;
-			else process.env.BUNCARGO_HOSTS = previousHosts;
-		}
-	});
-
-	it("gives the primary app the bare hostname a run serves it on", async () => {
-		const previousHosts = process.env.BUNCARGO_HOSTS;
-		delete process.env.BUNCARGO_HOSTS;
-		try {
-			const config = defineDevConfig({
-				projectPrefix: "serpier",
-				services: {},
-				apps: {
-					api: { port: 3000, devCommand: "bun run api" },
-					web: { port: 5173, devCommand: "bun run web" },
-				},
-				options: { hosts: true, primaryApp: "web" },
-			});
-			await withServingRun(config, () => {
-				expect(getEnvVar(config, "WEB_URL")).toMatch(
-					/^https:\/\/(?:[a-z0-9-]+\.)?serpier\.localhost$/,
-				);
-				expect(getEnvVar(config, "WEB_URL")).not.toContain("web.");
-				expect(getEnvVar(config, "API_URL")).toMatch(
-					/^https:\/\/(?:[a-z0-9-]+\.)?api\.serpier\.localhost$/,
-				);
-			});
-		} finally {
-			if (previousHosts === undefined) delete process.env.BUNCARGO_HOSTS;
-			else process.env.BUNCARGO_HOSTS = previousHosts;
-		}
-	});
-
-	it("sees what the config's integrations add, like a run does", async () => {
-		const previousHosts = process.env.BUNCARGO_HOSTS;
-		delete process.env.BUNCARGO_HOSTS;
-		try {
-			const config = defineDevConfig({
-				projectPrefix: "serpier",
-				services: {},
-				apps: {
-					api: { port: 3000, devCommand: "bun run api" },
-					web: { port: 5173, devCommand: "bun run web" },
-				},
-				options: { hosts: true },
-				// Shopify's sets its frontend as the primary app this way.
-				integrations: [
-					{
-						name: "primary",
-						config: (config) => ({
-							...config,
-							options: { ...config.options, primaryApp: "web" },
-						}),
-					},
-				],
-			});
-			await withServingRun(config, () => {
-				expect(getEnvVar(config, "WEB_URL")).not.toContain("web.");
-			});
-		} finally {
-			if (previousHosts === undefined) delete process.env.BUNCARGO_HOSTS;
-			else process.env.BUNCARGO_HOSTS = previousHosts;
-		}
-	});
-
-	it.each([["BUNCARGO_HOSTS", "0"]])(
-		"keeps localhost URLs when %s=%s",
-		(name, value) => {
-			const previousHosts = process.env[name];
-			process.env[name] = value;
-			try {
-				withoutCiEnv(() => {
-					const config = defineDevConfig({
-						projectPrefix: "serpier",
-						services: {
-							postgres: service.postgres({ database: "typed" }),
-						},
-						apps: {
-							api: { port: 3000, devCommand: "bun run api" },
-						},
-						options: { hosts: true },
-					});
-					expect(getEnvVar(config, "API_URL")).toMatch(
-						/^http:\/\/localhost:\d+$/,
-					);
-				});
-			} finally {
-				if (previousHosts === undefined) delete process.env[name];
-				else process.env[name] = previousHosts;
-			}
-		},
-	);
 
 	it("emits the Tailscale URL a live run of the checkout serves, and the plain one before", async () => {
-		const saved = {
-			BUNCARGO_HOSTS: process.env.BUNCARGO_HOSTS,
-			BUNCARGO_URL_HOST: process.env.BUNCARGO_URL_HOST,
-		};
 		process.env.BUNCARGO_HOSTS = "tailscale";
-		delete process.env.BUNCARGO_URL_HOST;
 		const config = defineDevConfig({
 			projectPrefix: "serpier",
 			services: {},
 			apps: { api: { port: 3000, devCommand: "bun run api" } },
 			options: { hosts: true },
 		});
-		try {
-			const port = Number(withoutCiEnv(() => getEnvVar(config, "API_PORT")));
-			expect(withoutCiEnv(() => getEnvVar(config, "API_URL"))).toBe(
-				`http://localhost:${port}`,
-			);
+		const port = Number(withEnv(NOT_CI, () => getEnvVar(config, "API_PORT")));
+		expect(withEnv(NOT_CI, () => getEnvVar(config, "API_URL"))).toBe(
+			`http://localhost:${port}`,
+		);
 
-			const host = "box.tail1234.ts.net";
-			await activateTailscaleServe(
-				{
-					root: findMonorepoRoot(),
-					pid: process.pid,
-					apps: [{ name: "api", port }],
-					blockPorts: [port],
-					takeover: new Set(),
-				},
-				{
-					cli: async (args) => ({
-						exitCode: 0,
-						stderr: "",
-						stdout:
-							args[0] === "status"
-								? JSON.stringify({
-										BackendState: "Running",
-										CertDomains: [host],
-										Self: {
-											DNSName: `${host}.`,
-											TailscaleIPs: ["100.64.0.9"],
-										},
-									})
-								: args[1] === "status"
-									? "{}"
-									: "",
-					}),
-					probe: async () => undefined,
-					ownersAlive: () => () => true,
-				},
-			);
-			expect(withoutCiEnv(() => getEnvVar(config, "API_URL"))).toBe(
-				`https://${host}:${port + 20_000}`,
-			);
-			expect(withoutCiEnv(() => getEnvVar(config, "API_LOOPBACK_URL"))).toBe(
-				`http://localhost:${port}`,
-			);
-		} finally {
-			for (const [name, value] of Object.entries(saved)) {
-				if (value === undefined) delete process.env[name];
-				else process.env[name] = value;
-			}
-		}
+		const host = "box.tail1234.ts.net";
+		await activateTailscaleServe(
+			{
+				root: findMonorepoRoot(),
+				pid: process.pid,
+				apps: [{ name: "api", port }],
+				blockPorts: [port],
+				takeover: new Set(),
+			},
+			{
+				cli: async (args) => ({
+					exitCode: 0,
+					stderr: "",
+					stdout:
+						args[0] === "status"
+							? JSON.stringify({
+									BackendState: "Running",
+									CertDomains: [host],
+									Self: {
+										DNSName: `${host}.`,
+										TailscaleIPs: ["100.64.0.9"],
+									},
+								})
+							: args[1] === "status"
+								? "{}"
+								: "",
+				}),
+				probe: async () => undefined,
+				ownersAlive: () => () => true,
+			},
+		);
+		expect(withEnv(NOT_CI, () => getEnvVar(config, "API_URL"))).toBe(
+			`https://${host}:${port + 20_000}`,
+		);
+		expect(withEnv(NOT_CI, () => getEnvVar(config, "API_LOOPBACK_URL"))).toBe(
+			`http://localhost:${port}`,
+		);
 	});
 });
 

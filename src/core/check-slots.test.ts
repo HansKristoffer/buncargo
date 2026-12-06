@@ -1,13 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type CheckSlotClock,
@@ -19,21 +11,15 @@ import {
 	withCheckSlot,
 } from "./check-slots";
 import { CHECK_SLOT_ENV } from "./runtime-flags";
+import { useTempDirs } from "./test-env.testing";
 
-const dirs: string[] = [];
+const tempDir = useTempDirs();
 
 /** A `HOME` of the test's own, and the slot directory inside it. */
 function slotHome(): { home: string; dir: string } {
-	const home = mkdtempSync(join(tmpdir(), "buncargo-check-slots-"));
-	dirs.push(home);
+	const home = tempDir("buncargo-check-slots-");
 	return { home, dir: join(home, ".buncargo", "check-slots") };
 }
-
-afterEach(() => {
-	for (const dir of dirs.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
 
 /** Time that passes as fast as a waiting check sleeps on it. */
 function fastClock(): CheckSlotClock {

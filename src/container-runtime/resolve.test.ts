@@ -1,14 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	chmodSync,
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fakeBinary, useTempDirs } from "../core/test-env.testing";
 import {
 	containerRuntimeCandidates,
 	containerRuntimeForEnv,
@@ -137,19 +130,16 @@ describe("resolveContainerRuntimeBinary", () => {
 });
 
 describe("containerRuntimeCandidates", () => {
-	const roots: string[] = [];
-	afterEach(() => {
-		for (const root of roots.splice(0))
-			rmSync(root, { recursive: true, force: true });
-	});
+	const tempDir = useTempDirs();
 
 	function recordingBinary() {
-		const root = mkdtempSync(join(tmpdir(), "buncargo-runtime-binary-"));
-		roots.push(root);
-		const binary = join(root, "container");
+		const root = tempDir("buncargo-runtime-binary-");
 		const log = join(root, "calls.log");
-		writeFileSync(binary, `#!/bin/sh\necho "$@" >> '${log}'\nexit 1\n`);
-		chmodSync(binary, 0o700);
+		const binary = fakeBinary(
+			root,
+			"container",
+			`echo "$@" >> '${log}'\nexit 1\n`,
+		);
 		return {
 			binary,
 			calls: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),

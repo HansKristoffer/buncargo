@@ -1,6 +1,5 @@
-import { afterAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { CheckoutPresence } from "./checkout-presence";
 import type { ProxyActivity } from "./hosts/proxy-activity";
@@ -19,6 +18,7 @@ import {
 } from "./run-limits";
 import { type RunEntry, runPhase } from "./run-registry";
 import { runEntry } from "./run-registry.testing";
+import { useTempDirs } from "./test-env.testing";
 import {
 	DELETED_CHECKOUT_SETTLE_MS,
 	DETACHED_IDLE_LIMIT_MS,
@@ -329,7 +329,8 @@ describe("terminateRun", () => {
 				processIdentity: await readProcessIdentityAsync(owner.pid),
 			});
 			expect(await terminateRun(run)).toBe(true);
-			expect(await owner.exited).not.toBeUndefined();
+			await owner.exited;
+			expect(owner.signalCode).toBe("SIGTERM");
 			// Gone now: nothing to signal, and nothing else is.
 			expect(await terminateRun(run)).toBe(false);
 		} finally {
@@ -339,8 +340,7 @@ describe("terminateRun", () => {
 });
 
 describe("noteCheckoutCommand", () => {
-	const dir = mkdtempSync(join(tmpdir(), "buncargo-run-activity-"));
-	afterAll(() => rmSync(dir, { recursive: true, force: true }));
+	const dir = useTempDirs("all")("buncargo-run-activity-");
 
 	it("marks a checkout that has buncargo state, and creates nothing elsewhere", () => {
 		const fresh = join(dir, "fresh");

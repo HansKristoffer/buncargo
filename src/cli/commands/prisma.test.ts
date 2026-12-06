@@ -1,28 +1,21 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { runSync } from "../../core/process/exec";
 import type { RunEntry } from "../../core/run-registry";
-import { CI_ENV_VARS } from "../../core/runtime-flags";
+import {
+	envWith,
+	fakeBinary,
+	NOT_CI,
+	useTempDirs,
+} from "../../core/test-env.testing";
 import { standInForWatchdog } from "../../core/watchdog.testing";
 import { PRISMA_SQUASHED_CHAIN_EXIT } from "../../prisma/migration-chain";
 import type { MigrationRow } from "../../prisma/migrations-applied";
+import { CLI, runCli } from "../cli.testing";
 
 describe("buncargo prisma", () => {
-	const cli = [process.execPath, resolve(import.meta.dir, "../bin.ts")];
-	const roots: string[] = [];
-	afterEach(() => {
-		for (const root of roots.splice(0))
-			rmSync(root, { recursive: true, force: true });
-	});
+	const tempDir = useTempDirs();
 
 	/**
 	 * A checkout whose `docker` answers everything and whose Prisma CLI is a
@@ -32,8 +25,7 @@ describe("buncargo prisma", () => {
 	 * run while the test reads it.
 	 */
 	async function checkout(prismaConfig = "{}") {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "buncargo-prisma-")));
-		roots.push(root);
+		const root = tempDir("buncargo-prisma-");
 		const bin = join(root, "packages/prisma/node_modules/.bin");
 		mkdirSync(bin, { recursive: true });
 		writeFileSync(
@@ -45,15 +37,15 @@ describe("buncargo prisma", () => {
 			`export default {projectPrefix:'prismacli',services:{postgres:{port:5432,healthCheck:false}},apps:{},prisma:${prismaConfig},unsetEnv:['CLAUDECODE']};`,
 		);
 		// One container for the service, so Prisma's scratch database is "created".
-		writeFileSync(
-			join(root, "docker"),
-			`#!/bin/sh\ncase "$*" in\n  "ps "*"{{.ID}}") echo c0ffee ;;\nesac\nexit 0\n`,
-			{ mode: 0o755 },
+		fakeBinary(
+			root,
+			"docker",
+			`case "$*" in\n  "ps "*"{{.ID}}") echo c0ffee ;;\nesac\nexit 0\n`,
 		);
-		writeFileSync(
-			join(bin, "prisma"),
-			`#!/bin/sh\nprintf '%s' "$CLAUDECODE" > "${root}/claudecode"\nprintf '%s' "$DATABASE_URL_DIRECT" > "${root}/direct-url"\ncp "$HOME/.buncargo/runs.json" "${root}/runs.during.json"\nprintf 'CREATE TABLE "user" ();\\n'\nexit "\${STUB_PRISMA_EXIT:-0}"\n`,
-			{ mode: 0o755 },
+		fakeBinary(
+			bin,
+			"prisma",
+			`printf '%s' "$CLAUDECODE" > "${root}/claudecode"\nprintf '%s' "$DATABASE_URL_DIRECT" > "${root}/direct-url"\ncp "$HOME/.buncargo/runs.json" "${root}/runs.during.json"\nprintf 'CREATE TABLE "user" ();\\n'\nexit "\${STUB_PRISMA_EXIT:-0}"\n`,
 		);
 		await standInForWatchdog(join(root, "home"));
 		return root;
@@ -87,35 +79,25 @@ plugin({
 	}
 
 	/** The CLI as an agent runs it: no terminal, not CI. */
-	async function prisma(
+	function prisma(
 		root: string,
 		args: string[],
 		extraEnv: Record<string, string> = {},
 		preload?: string,
 	) {
-		const env: Record<string, string | undefined> = {
-			...process.env,
+		const env = {
+			...NOT_CI,
 			HOME: join(root, "home"),
 			BUNCARGO_CONTAINER_BINARY: join(root, "docker"),
 			CLAUDECODE: "1",
+			...extraEnv,
 		};
-		for (const name of CI_ENV_VARS) delete env[name];
-		Object.assign(env, extraEnv);
-		const [bun, bin] = cli;
-		const argv = preload ? [bun, "--preload", preload, bin] : cli;
-		const child = Bun.spawn([...argv, "prisma", ...args], {
+		if (!preload) return runCli(root, ["prisma", ...args], { env });
+		const [bun = process.execPath, ...bin] = CLI;
+		return runSync([bun, "--preload", preload, ...bin, "prisma", ...args], {
 			cwd: root,
-			env,
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
+			env: envWith(env),
 		});
-		const [stdout, stderr, exitCode] = await Promise.all([
-			new Response(child.stdout).text(),
-			new Response(child.stderr).text(),
-			child.exited,
-		]);
-		return { stdout, stderr, exitCode };
 	}
 
 	const readRuns = (path: string) =>
@@ -124,7 +106,7 @@ plugin({
 	it("claims the database while Prisma runs and releases it after", async () => {
 		const root = await checkout();
 
-		const result = await prisma(root, ["studio"]);
+		const result = prisma(root, ["studio"]);
 
 		expect(result.exitCode).toBe(0);
 		const [during] = readRuns(join(root, "runs.during.json"));
@@ -138,11 +120,7 @@ plugin({
 	});
 
 	it("leaves stdout to Prisma, byte for byte", async () => {
-		const result = await prisma(await checkout(), [
-			"migrate",
-			"diff",
-			"--script",
-		]);
+		const result = prisma(await checkout(), ["migrate", "diff", "--script"]);
 
 		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toBe('CREATE TABLE "user" ();\n');
@@ -151,7 +129,7 @@ plugin({
 	it("keeps the variables Prisma's agent guard reads, despite unsetEnv", async () => {
 		const root = await checkout();
 
-		await prisma(root, ["migrate", "status"]);
+		prisma(root, ["migrate", "status"]);
 
 		expect(readFileSync(join(root, "claudecode"), "utf-8")).toBe("1");
 	});
@@ -159,12 +137,12 @@ plugin({
 	it("refuses migrate reset without a terminal unless --yes", async () => {
 		const root = await checkout();
 
-		const refused = await prisma(root, ["migrate", "reset"]);
+		const refused = prisma(root, ["migrate", "reset"]);
 		expect(refused.exitCode).not.toBe(0);
 		expect(refused.stderr).toContain("Refusing without a terminal");
 		expect(existsSync(join(root, "runs.during.json"))).toBe(false);
 
-		const confirmed = await prisma(root, ["migrate", "reset", "--yes"]);
+		const confirmed = prisma(root, ["migrate", "reset", "--yes"]);
 		expect(confirmed.exitCode).toBe(0);
 		expect(existsSync(join(root, "runs.during.json"))).toBe(true);
 	});
@@ -173,7 +151,7 @@ plugin({
 	it("runs migrate reset in CI without --yes", async () => {
 		const root = await checkout();
 
-		const result = await prisma(root, ["migrate", "reset"], { CI: "true" });
+		const result = prisma(root, ["migrate", "reset"], { CI: "true" });
 
 		expect(result.exitCode).toBe(0);
 		expect(existsSync(join(root, "runs.during.json"))).toBe(true);
@@ -187,7 +165,7 @@ plugin({
 		writeFileSync(join(migrations, "20990101000000_init/migration.sql"), "");
 
 		// `migrate diff --exit-code` exits 2 when the schema has changes.
-		const result = await prisma(root, ["migration", "new", "add_x"], {
+		const result = prisma(root, ["migration", "new", "add_x"], {
 			STUB_PRISMA_EXIT: "2",
 		});
 
@@ -202,7 +180,7 @@ plugin({
 	it("writes nothing when the schema has no changes", async () => {
 		const root = await checkout();
 
-		const result = await prisma(root, ["migration", "new", "add_x"]);
+		const result = prisma(root, ["migration", "new", "add_x"]);
 
 		expect(result.exitCode).toBe(1);
 		expect(result.stderr).toContain("no migration was written");
@@ -216,7 +194,7 @@ plugin({
 	};
 
 	it("warns about an inherited URL to another server, without its credentials", async () => {
-		const warned = await prisma(
+		const warned = prisma(
 			await checkout(),
 			["migrate", "status"],
 			inheritedUrl,
@@ -232,11 +210,7 @@ plugin({
 	it("refuses a destructive command while an inherited URL points at another server", async () => {
 		const root = await checkout();
 
-		const refused = await prisma(
-			root,
-			["migrate", "reset", "--yes"],
-			inheritedUrl,
-		);
+		const refused = prisma(root, ["migrate", "reset", "--yes"], inheritedUrl);
 		expect(refused.exitCode).toBe(1);
 		expect(refused.stderr).toContain("Refusing while DATABASE_URL_DIRECT");
 		expect(refused.stderr).not.toContain("hunter2");
@@ -248,7 +222,7 @@ plugin({
 			'{urlEnvVar:["DATABASE_URL","DATABASE_URL_DIRECT"]}',
 		);
 
-		const result = await prisma(root, ["migrate", "status"], {
+		const result = prisma(root, ["migrate", "status"], {
 			DATABASE_URL_DIRECT:
 				"postgresql://admin:hunter2@db.example.com:6543/prod",
 		});
@@ -278,7 +252,7 @@ plugin({
 			applied("20240201000000_users"),
 		]);
 
-		const result = await prisma(root, ["migrate", "deploy"], {}, preload);
+		const result = prisma(root, ["migrate", "deploy"], {}, preload);
 
 		expect(result.exitCode).toBe(PRISMA_SQUASHED_CHAIN_EXIT);
 		expect(result.stderr).toContain(
@@ -326,7 +300,7 @@ plugin({
 		it("fails on a migration sorting before the newest on the base branch", async () => {
 			const root = await branchAdding("20250201000000_users");
 
-			const result = await prisma(root, ["migration", "check"]);
+			const result = prisma(root, ["migration", "check"]);
 
 			expect(result.exitCode).toBe(1);
 			expect(result.stderr).toContain(
@@ -337,7 +311,7 @@ plugin({
 		it("passes a migration after the newest on the base branch", async () => {
 			const root = await branchAdding("20250401000000_users");
 
-			const result = await prisma(root, ["migration", "check", "--base=main"]);
+			const result = prisma(root, ["migration", "check", "--base=main"]);
 
 			expect(result.exitCode).toBe(0);
 		});
