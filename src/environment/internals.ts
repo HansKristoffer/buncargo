@@ -45,11 +45,8 @@ export interface EnvironmentInternals extends AppPipeline {
 		app: string,
 		captured: CapturedValue,
 	): Promise<readonly string[]>;
-	/** Seed command from config, when present. */
-	readonly seed?: Pick<
-		SeedConfig<AnyServices, AnyApps>,
-		"command" | "cwd" | "beforeApps" | "requiredServices" | "afterApps"
-	>;
+	/** `seed` from config, when present. */
+	readonly seed?: SeedConfig<AnyServices, AnyApps>;
 	/** Active profile name when explicitly selected (undefined for default/none). */
 	readonly activeProfile?: string;
 	/** Rebuild this environment with a named profile's `env`/`secrets` applied. */
