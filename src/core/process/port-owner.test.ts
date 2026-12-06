@@ -11,6 +11,7 @@ import {
 	createPortOwnerSnapshotAsync,
 	currentPortOwner,
 	formatPortOwner,
+	getProcessOnPort,
 	killPortOwner,
 	killPortOwnerFoundBy,
 	type PortOwner,
@@ -454,6 +455,21 @@ describe("bind probe", () => {
 		const probe = (port: number) => (port === 443 ? "unprobeable" : "free");
 		expect(busySubset([443, 3000], probe)).toEqual([443]);
 		expect(busySubset(undefined, probe)).toBeUndefined();
+	});
+
+	it("names the process listening on a port, and none on a free one", () => {
+		const held = Bun.listen({
+			hostname: "127.0.0.1",
+			port: 0,
+			socket: { data() {} },
+		});
+		const port = held.port;
+		try {
+			expect(getProcessOnPort(port)).toBe(process.pid);
+		} finally {
+			held.stop(true);
+		}
+		expect(getProcessOnPort(port)).toBeNull();
 	});
 
 	it("reads a held port's process through both snapshots", async () => {
