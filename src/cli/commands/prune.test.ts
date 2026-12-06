@@ -359,5 +359,19 @@ describe("buncargo prune", () => {
 			`Kept pp-gone_postgres-data: its checkout ${main} still exists.`,
 		);
 		expect(removals()).toEqual(["volume rm pp-vanished_postgres-data"]);
+
+		// Recorded like every other removal, so `status` can say who did it.
+		const events = JSON.parse(
+			readFileSync(join(home(), ".buncargo", "events.json"), "utf-8"),
+		).events;
+		expect(events).toMatchObject([
+			{
+				kind: "volumes",
+				projectName: "pp-vanished",
+				root: vanished,
+				volumes: ["pp-vanished_postgres-data"],
+				by: { command: "buncargo prune" },
+			},
+		]);
 	});
 });

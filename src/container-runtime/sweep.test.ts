@@ -24,7 +24,7 @@ import {
 	readOffsetClaims,
 } from "../core/offset-claims";
 import { readProcessIdentity } from "../core/process-identity";
-import { readRemovals } from "../core/removal-log";
+import { readRemovals, removalActor } from "../core/removal-log";
 import {
 	holdToInherit,
 	LIVE,
@@ -1393,9 +1393,10 @@ describe("settleDeletedCheckouts", () => {
 				runtimes: [runtime],
 				runs: [],
 				stacks: [],
+				containers: options.left ?? [],
 				result,
 				now,
-				swept: async (stack) => void result.swept.push(stack),
+				actor: () => removalActor("buncargo test"),
 				...extra,
 			});
 		return { removed, result, settle };

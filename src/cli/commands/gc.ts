@@ -1,18 +1,16 @@
 import {
 	availableContainerRuntimes,
-	buncargoContainersOn,
 	type ContainerRuntimeAdapter,
-	claimedCheckouts,
 	type GcClaimItem,
 	type GcStackItem,
-	listBuncargoContainers,
+	listVolumesOf,
 	planGc,
-	planVolumePrune,
+	readRuntimes,
+	readVolumeReports,
+	removeListedVolumes,
 	stackLastActivityAt,
 	staleDeletedClaims,
 	sweepOrphanedContainers,
-	type VolumeReport,
-	withProjectLifecycleLock,
 } from "../../container-runtime";
 import { canonicalCheckoutPath } from "../../core/canonical-path";
 import { checkoutPresence } from "../../core/checkout-presence";
@@ -21,18 +19,16 @@ import {
 	socketListening,
 	systemTempParents,
 } from "../../core/checkout-temp-dirs";
-import { FileLockTimeoutError } from "../../core/file-lock";
 import { readProxyActivity } from "../../core/hosts/proxy-activity";
 import {
 	dropDeletedOffsetClaims,
 	type OffsetClaim,
 	offsetClaimRoot,
-	readAllOffsetClaims,
 } from "../../core/offset-claims";
 import { isProcessAlive } from "../../core/process/lifecycle";
-import { askConfirm, isInteractive } from "../../core/prompt";
+import { isInteractive } from "../../core/prompt";
 import { StateFileUnreadableError } from "../../core/registry-file";
-import { recordEvents, removalActor } from "../../core/removal-log";
+import { removalActor } from "../../core/removal-log";
 import { lastCheckoutCommandAt } from "../../core/run-activity";
 import type { RunEntry } from "../../core/run-registry";
 import {
@@ -42,11 +38,15 @@ import {
 } from "../../core/run-registry";
 import { plural } from "../../core/style";
 import { DETACHED_IDLE_LIMIT_MS } from "../../core/watchdog-constants";
-import type { BuncargoContainer, BuncargoVolume } from "../../types";
 import { defineCommand } from "../command-spec";
 import { parseIdleDuration } from "../duration";
 import type { GcJson } from "../json-documents";
 import * as log from "../log";
+import {
+	confirmVolumeRemoval,
+	listProposedVolumes,
+	readClaimsOrSay,
+} from "./prune";
 
 export const gcCommand = defineCommand({
 	spec: {
@@ -116,46 +116,8 @@ interface GcRequest {
 	json: boolean;
 }
 
-function readClaimsStrict(): Record<string, OffsetClaim> | undefined {
-	try {
-		return readAllOffsetClaims({ strict: true });
-	} catch (error) {
-		if (!(error instanceof StateFileUnreadableError)) throw error;
-		log.error(`${error.message}. Nothing was removed.`);
-		return undefined;
-	}
-}
-
-async function listRuntimeInventory(
-	runtimes: readonly ContainerRuntimeAdapter[],
-): Promise<{
-	answered: ContainerRuntimeAdapter[];
-	containers: BuncargoContainer[];
-	volumes: BuncargoVolume[];
-}> {
-	const answered: ContainerRuntimeAdapter[] = [];
-	const containers: BuncargoContainer[] = [];
-	const volumes: BuncargoVolume[] = [];
-
-	for (const runtime of runtimes) {
-		try {
-			const [listedContainers, listedVolumes] = await Promise.all([
-				buncargoContainersOn(runtime),
-				runtime.listVolumes(),
-			]);
-			containers.push(...listedContainers);
-			volumes.push(...listedVolumes);
-			answered.push(runtime);
-		} catch {
-			// A runtime that does not answer is omitted so nothing guesses from silence.
-		}
-	}
-
-	return { answered, containers, volumes };
-}
-
 async function runGc(request: GcRequest): Promise<number> {
-	const claims = readClaimsStrict();
+	const claims = readClaimsOrSay();
 	if (!claims) return 1;
 
 	const runtimes = availableContainerRuntimes();
@@ -184,8 +146,9 @@ async function runDryGc(
 	claims: Record<string, OffsetClaim>,
 ): Promise<number> {
 	const now = Date.now();
-	const { answered, containers, volumes } =
-		await listRuntimeInventory(runtimes);
+	const { answered, containers, volumes } = await readRuntimes(runtimes, {
+		volumes: true,
+	});
 	if (answered.length === 0) {
 		const empty: GcJson = {
 			dryRun: true,
@@ -297,7 +260,7 @@ async function runLiveGc(
 	// `gc` run.
 	let seen: RunsSeen | undefined;
 	if (stacks.length > 0) {
-		const postSweepContainers = await listBuncargoContainers(answered);
+		const postSweepContainers = (await readRuntimes(answered)).containers;
 		const postSweepRuns = await readAllRuns();
 		const postSweepAlive = await runLivenessAsync(postSweepRuns);
 		seen = { runs: postSweepRuns, alive: postSweepAlive };
@@ -314,19 +277,8 @@ async function runLiveGc(
 		await retireRuns(retired).catch(() => {});
 	}
 
-	const volumeInventory = async (): Promise<VolumeReport[] | undefined> => {
-		const listedClaims = readClaimsStrict();
-		if (!listedClaims) return undefined;
-		const listedVolumes = (
-			await Promise.all(answered.map((runtime) => runtime.listVolumes()))
-		).flat();
-		return planVolumePrune({
-			volumes: listedVolumes,
-			containers: await listBuncargoContainers(answered),
-			runs: await readAllRuns(),
-			checkouts: claimedCheckouts(listedClaims),
-		});
-	};
+	const volumeInventory = () =>
+		readVolumeReports(answered, { claims: readClaimsOrSay });
 
 	const reports = await volumeInventory();
 	if (!reports) return 1;
@@ -343,20 +295,8 @@ async function runLiveGc(
 		let shouldRemove = request.yes;
 		const canPrompt = !shouldRemove && !request.json && isInteractive();
 		if (canPrompt) {
-			log.line();
-			log.info(
-				`${plural(proposed.length, "volume")} of deleted checkouts, with no containers and no run:`,
-			);
-			for (const { volume, verdict } of proposed) {
-				log.line(`  ${volume.name}  (${volume.project}: ${verdict.reason})`);
-			}
-			log.line();
-			log.warn("Removing these destroys their data, databases included.");
-			shouldRemove = await askConfirm([
-				`  Remove ${plural(proposed.length, "volume")}? This cannot be undone.`,
-				"",
-				"  y to remove  ·  Enter to keep them",
-			]);
+			listProposedVolumes(proposed);
+			shouldRemove = await confirmVolumeRemoval(proposed);
 		}
 
 		if (!shouldRemove) {
@@ -373,30 +313,40 @@ async function runLiveGc(
 				});
 			}
 		} else {
-			const projects = new Set(proposed.map(({ volume }) => volume.project));
-			for (const project of projects) {
-				const projectReports = proposed.filter(
-					({ volume }) => volume.project === project,
-				);
-				await removeProjectVolumes(
-					answered,
-					projectReports,
-					volumeInventory,
-					actor,
-					volumeResults,
-					failed,
-				);
-			}
+			// A busy lock means a run is starting or stopping the project:
+			// skipped, as the sweep and `prune` do.
+			await removeListedVolumes({
+				runtimes: answered,
+				listed: proposed,
+				inventory: volumeInventory,
+				actor: () => actor,
+				onOutcome: (outcome) => {
+					if (outcome.kind !== "removed" && outcome.kind !== "refused") return;
+					const { volume, root, reason } = outcome;
+					if (outcome.kind === "refused") {
+						failed.push({
+							target: `volume ${volume.name}`,
+							error: outcome.error,
+						});
+					}
+					volumeResults.push({
+						name: volume.name,
+						project: volume.project ?? "",
+						runtime: volume.runtime,
+						root,
+						reason,
+						removed: outcome.kind === "removed",
+					});
+				},
+			});
 		}
 	}
 
-	const freshClaims = readClaimsStrict();
+	const freshClaims = readClaimsOrSay();
 	if (!freshClaims) return 1;
 	const freshRuns = await readAllRuns();
-	const freshContainers = await listBuncargoContainers(answered);
-	const freshVolumes = (
-		await Promise.all(answered.map((runtime) => runtime.listVolumes()))
-	).flat();
+	const freshContainers = (await readRuntimes(answered)).containers;
+	const freshVolumes = await listVolumesOf(answered);
 	const staleClaims: GcClaimItem[] = staleDeletedClaims({
 		claims: freshClaims,
 		checkoutPresence,
@@ -408,7 +358,7 @@ async function runLiveGc(
 
 	// Include deleted claims settled during the sweep pass as well as those
 	// dropped after volume removal.
-	const claimsAfter = readClaimsStrict();
+	const claimsAfter = readClaimsOrSay();
 	if (!claimsAfter) return 1;
 	const prunedClaims: GcClaimItem[] = Object.entries(claimsBefore)
 		.filter(([key, claim]) => {
@@ -434,88 +384,6 @@ async function runLiveGc(
 		failed,
 	};
 	return finishGc(request, document, { seen: seen ?? { runs: freshRuns } });
-}
-
-async function removeProjectVolumes(
-	runtimes: readonly ContainerRuntimeAdapter[],
-	listed: readonly VolumeReport[],
-	inventory: () => Promise<VolumeReport[] | undefined>,
-	actor: ReturnType<typeof removalActor>,
-	results: GcJson["volumes"],
-	failed: GcJson["failed"],
-): Promise<void> {
-	const [first] = listed;
-	if (!first || first.verdict.kind !== "orphaned") return;
-	const project = first.volume.project ?? "";
-	const root = first.verdict.root;
-
-	try {
-		await withProjectLifecycleLock(
-			project,
-			root,
-			async () => {
-				const fresh = await inventory();
-				if (!fresh) return;
-
-				for (const runtime of runtimes) {
-					const matching = listed.filter(
-						({ volume }) => volume.runtime === runtime.name,
-					);
-					const confirmed = matching.filter(({ volume }) => {
-						const now = fresh.find(
-							(report) =>
-								report.volume.name === volume.name &&
-								report.volume.runtime === volume.runtime,
-						);
-						return now?.verdict.kind === "orphaned";
-					});
-					if (confirmed.length === 0) continue;
-
-					const names = confirmed.map(({ volume }) => volume.name);
-					const refused = await runtime.removeVolumes(names);
-					for (const item of refused) {
-						failed.push({ target: `volume ${item.name}`, error: item.error });
-					}
-					const refusedNames = new Set(refused.map((item) => item.name));
-					const removedNames: string[] = [];
-
-					for (const { volume, verdict } of confirmed) {
-						if (verdict.kind !== "orphaned") continue;
-						const removed = !refusedNames.has(volume.name);
-						if (removed) removedNames.push(volume.name);
-						results.push({
-							name: volume.name,
-							project,
-							runtime: volume.runtime,
-							root: verdict.root,
-							reason: verdict.reason,
-							removed,
-						});
-					}
-
-					if (removedNames.length > 0) {
-						await recordEvents([
-							{
-								kind: "volumes",
-								at: new Date().toISOString(),
-								projectName: project,
-								root,
-								runtime: runtime.name,
-								reason: `checkout deleted, removed volumes ${removedNames.join(", ")}`,
-								volumes: removedNames,
-								by: actor,
-							},
-						]);
-					}
-				}
-			},
-			{ timeoutMs: 0 },
-		);
-	} catch (error) {
-		if (!(error instanceof FileLockTimeoutError)) throw error;
-		// Busy lock means a run is starting or stopping this project: skip it,
-		// matching `sweep` and `prune`.
-	}
 }
 
 /** The runs `gc` read, and which of them are live when it asked. */

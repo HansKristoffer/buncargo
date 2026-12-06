@@ -2,7 +2,7 @@ import { typedSwitch } from "hanzio";
 import { manualComposeDownCommand } from "../docker/binary";
 import type { BuncargoContainer, ContainerRuntimeName } from "../types";
 import { isContainerLive, parseContainerState } from "./container-state";
-import { buncargoContainersOn } from "./containers";
+import { readRuntimes } from "./containers";
 import { availableContainerRuntimes } from "./resolve";
 import type { ContainerRuntimeAdapter } from "./types";
 
@@ -27,10 +27,7 @@ export function isContainerUp(container: BuncargoContainer): boolean {
 export async function listBuncargoContainers(
 	runtimes: ContainerRuntimeAdapter[] = availableContainerRuntimes(),
 ): Promise<BuncargoContainer[]> {
-	const listings = await Promise.all(
-		runtimes.map((runtime) => buncargoContainersOn(runtime).catch(() => [])),
-	);
-	return listings.flat();
+	return (await readRuntimes(runtimes)).containers;
 }
 
 /** One project's containers on one runtime: the unit `down` works on. */

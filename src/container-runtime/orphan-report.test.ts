@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import type { OffsetClaim } from "../core/offset-claims";
 import type { RunEntry } from "../core/run-registry";
 import type { BuncargoContainer, BuncargoVolume } from "../types";
-import { fakeRuntime, listedAs } from "./fake-runtime.testing";
+import { fakeRuntime } from "./fake-runtime.testing";
 import {
 	ORPHAN_VOLUME_REPORT_INTERVAL_MS,
 	ORPHAN_VOLUME_REPORT_RETRY_MS,
@@ -55,16 +55,18 @@ function setup(
 	} = {},
 ) {
 	const runtime = fakeRuntime({
-		containers: async () => (options.containers ?? []).map(listedAs),
 		listVolumes: async () => options.volumes ?? [],
 		...options.runtime,
 	});
 	const logged: string[] = [];
+	const snapshot = {
+		containers: options.containers ?? [],
+		runs: options.runs ?? [],
+	};
 	let clock = 0;
 	const report = orphanVolumeReporter({
 		log: (message) => logged.push(message),
 		runtimes: () => [runtime],
-		readRuns: async () => options.runs ?? [],
 		claims: () => options.claims ?? deletedA(),
 		now: () => clock,
 	});
@@ -72,14 +74,15 @@ function setup(
 	return {
 		logged,
 		/** Report one pass at the current time, with `answered` as the runtimes the sweep reached. */
-		report: (answered: ("docker" | "apple")[] = ["docker"]) => report(answered),
+		report: (answered: ("docker" | "apple")[] = ["docker"]) =>
+			report(answered, snapshot),
 		advance: (ms: number) => {
 			clock += ms;
 		},
 		/** Report one pass, with the clock moved past the interval first. */
 		pass: async (answered: "docker" | "none" = "docker") => {
 			clock += ORPHAN_VOLUME_REPORT_INTERVAL_MS;
-			await report(answered === "docker" ? ["docker"] : []);
+			await report(answered === "docker" ? ["docker"] : [], snapshot);
 		},
 	};
 }
@@ -143,11 +146,10 @@ describe("orphanVolumeReporter", () => {
 	it("tries a failed pass again after a short wait, not a whole interval", async () => {
 		let fail = true;
 		const { logged, report, advance } = setup({
-			volumes: [volume("a_db", "a")],
 			runtime: {
-				containers: async () => {
-					if (fail) throw new Error("docker ps failed");
-					return [];
+				listVolumes: async () => {
+					if (fail) throw new Error("docker volume ls failed");
+					return [volume("a_db", "a")];
 				},
 			},
 		});

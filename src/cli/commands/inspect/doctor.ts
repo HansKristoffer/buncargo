@@ -3,14 +3,13 @@ import { describeUnknownProfile } from "../../../config";
 import {
 	buncargoContainersOf,
 	type ContainerRuntimeAdapter,
-	claimedCheckouts,
 	containerRuntimeCandidates,
 	containerRuntimeForEnv,
 	getContainerRuntimeAdapter,
 	orphanedVolumes,
-	planVolumePrune,
 	portOwnersOf,
 	type RuntimeContainer,
+	readVolumeReports,
 	type SweepResult,
 	sweepOrphanedContainers,
 } from "../../../container-runtime";
@@ -612,17 +611,12 @@ export async function prunableVolumesNote(
 	runs: readonly RunEntry[],
 ): Promise<string | undefined> {
 	if (runtimes.length === 0) return undefined;
-	const volumes = (
-		await Promise.all(runtimes.map((runtime) => runtime.listVolumes()))
-	).flat();
-	const orphaned = orphanedVolumes(
-		planVolumePrune({
-			volumes,
-			containers: [...containers],
-			runs: [...runs],
-			checkouts: claimedCheckouts(readAllOffsetClaims()),
-		}),
-	);
+	const reports = await readVolumeReports(runtimes, {
+		claims: () => readAllOffsetClaims(),
+		containers,
+		runs,
+	});
+	const orphaned = orphanedVolumes(reports ?? []);
 	if (orphaned.length === 0) return undefined;
 
 	const size = describeVolumeSize(
