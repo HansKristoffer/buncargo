@@ -375,7 +375,6 @@ export function firebase(
 	const workdirOption = options.workdir;
 	const configFile = options.configFile ?? FIREBASE_CONFIG_FILE;
 	const stopAgainAfterMs = options.stopAgainAfterMs;
-	// firebase-tools ignores a signal within 100 ms of the last one.
 	if (
 		stopAgainAfterMs !== undefined &&
 		stopAgainAfterMs !== false &&
@@ -836,10 +835,7 @@ export function firebase(
 
 		// The hub announces itself in `$TMPDIR/hub-<project id>.json`. With one
 		// shared temp dir, two checkouts on the same project id read each
-		// other's hub, so each gets its own. Demo projects also isolate Google
-		// credentials across `firebase` and sibling apps, optional `javaHeap`
-		// sets the emulators' `-Xmx`, and a broken `JAVA_HOME` is cleared for
-		// `firebase`.
+		// other's hub, so each gets its own.
 		appEnv: (app) => {
 			if (!isActiveForProfile(app.activeApps)) return undefined;
 
@@ -870,15 +866,13 @@ export function firebase(
 
 			Object.assign(env, isolation);
 
-			// A heap the user's JVM options set already wins.
 			const heap = setsJavaHeap(process.env) ? undefined : resolvedJavaHeap;
-			// Built on every spawn: the place a respawn finds the proxy moved,
-			// as no hook runs then. The one write left here: a shim is
-			// rewritten only when its content changed, so `buncargo env`
-			// after a run writes nothing.
-			// The app's own `PATH` beneath the shims: under `node: "project"`
-			// the `node` shim wraps the chosen Node, and the CLI and its
-			// function workers (`process.execPath`) run on it.
+			// Built on every spawn: no hook runs when a respawn finds the proxy
+			// moved. A shim is rewritten only when its content changed, so
+			// `buncargo env` after a run writes nothing. The app's own `PATH`
+			// goes beneath the shims: under `node: "project"` the `node` shim
+			// wraps the chosen Node, which the CLI and its function workers
+			// (`process.execPath`) run on.
 			const shims = firebaseShimPath(
 				tmpDir,
 				app.egressEnv,
@@ -1127,9 +1121,8 @@ export function firebase(
 			return rows;
 		},
 
-		// Only publish emulator hosts to linked checkouts when this run actually
-		// starts or reuses the `firebase` app; a run without it leaves no dead
-		// emulator endpoints in `runs.json`.
+		// A run without the `firebase` app publishes no emulator hosts, so
+		// `runs.json` holds no dead endpoints for linked checkouts.
 		exportEnv: (ctx) => {
 			const state = checkouts.configOf(ctx.root);
 			if (!state) return undefined;

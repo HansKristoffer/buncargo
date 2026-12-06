@@ -33,7 +33,6 @@ function expoIdentity(app: RunAppEntry): ExpoAppIdentity | undefined {
 	};
 }
 
-/** 0 opened · 1 failed · 2 nothing to open. */
 const SIM_EXIT = { ok: 0, failed: 1, notFound: 2 } as const;
 
 const simCommand = defineCommand({

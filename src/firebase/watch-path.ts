@@ -36,7 +36,6 @@ export type FunctionsWatchPlan =
 	| { kind: "link"; link: string; projectDir: string }
 	| { kind: "unfixable"; reason: string };
 
-/** The folder name of the link inside its directory. */
 const LINK_NAME = "project";
 
 /**

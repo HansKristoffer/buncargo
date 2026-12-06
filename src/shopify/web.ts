@@ -5,7 +5,7 @@ import { STATE_DIRNAME } from "../core/state-paths";
  * One owner per process.
  *
  * Shopify CLI starts every `shopify.web.toml` it finds, and an empty
- * `web_directories` means "find them all", so it ran a second API and a
+ * `web_directories` means "find them all", which runs a second API and a
  * second Vite beside buncargo's. Instead the app toml points at one generated
  * web whose fixed `port` is buncargo's frontend, and whose `dev` command only
  * waits for that frontend and holds: the CLI keeps its tunnel and proxy, and

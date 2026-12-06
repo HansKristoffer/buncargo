@@ -138,7 +138,7 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 				);
 			},
 			// Only offered without a valid client_id: re-linking a linked app
-			// is how the toml lost its scopes and webhooks before.
+			// can lose the toml's scopes and webhooks.
 			fix: ({ root }) => {
 				const { path, before } = linkShopifyApp(root, input.config);
 				console.log(describeChange(path, before));
@@ -229,7 +229,7 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 			},
 		},
 		{
-			// The class of bug where the prod config silently lost its webhooks.
+			// Catches a config that silently lost webhooks, scopes or its proxy.
 			name: "Shopify app configs agree on scopes, webhooks and app proxy",
 			fast: false,
 			severity: "warning",

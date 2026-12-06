@@ -7,9 +7,7 @@ import { getProjectStateDir, STATE_DIRNAME } from "../core/state-paths";
 import { findRootConfigFile } from "../loader/find-config-file";
 import { resolveProjectTsc } from "./project-tsc";
 
-/**
- * Result of typechecking the root dev config.
- */
+/** Result of typechecking the root dev config. */
 export interface ConfigTypecheckResult {
 	/** Config file that was checked, relative to the root, or null if none exists */
 	configFile: string | null;

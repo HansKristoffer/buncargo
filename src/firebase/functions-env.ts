@@ -1,12 +1,8 @@
 /**
- * Functions `.env` generation for `buncargo/firebase`: filters Firebase Cloud
- * Functions reserved keys, invalid identifiers, and excluded patterns, then
- * serializes values with single-quote safety for both `firebase-tools` and
- * `npm dotenv`, writing atomically with `0o600` permissions and persisting any
- * pre-existing user `.env` backup on disk so it survives a crash or SIGKILL.
- * Also what a run does with the file: the values it is rendered from (Infisical
- * scopes, the shell, `values`), its write before the servers start, its
- * rewrites, and its removal or restore when the run ends.
+ * The Cloud Functions `.env` of `buncargo/firebase`: rendering it, writing it
+ * with a crash-safe backup of the user's own file, and what a run does with
+ * it (the values it is rendered from, its rewrites, and its removal or
+ * restore when the run ends).
  */
 
 import { createHash } from "node:crypto";
