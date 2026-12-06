@@ -121,7 +121,7 @@ restore), `milestones.ts`, `temp-dir.ts` (the per-checkout temp dir and hub loca
 `firebase()` instance serves every checkout and profile that uses it, so its state is one
 `FirebaseCheckout` per checkout root (`checkout-state.ts`): what `config()` settled, and the
 current run's build `exec`, reload tracker, restart mark, link problem, warning flag and written
-`.env`. `afterServersStop` ends that run (`FirebaseCheckouts.endRun`, one root or all) and keeps the
+`.env`. `afterServersStop` ends that run (`FirebaseCheckouts.endRun` for its root) and keeps the
 config and the tracker, which the app's milestones hold. What it depends on in `firebase-tools`
 (checked against 15.34):
 
@@ -203,9 +203,10 @@ config and the tracker, which the app's milestones hold. What it depends on in `
   `GOOGLE_APPLICATION_CREDENTIALS=""` and points `CLOUDSDK_CONFIG` at an empty `gcloud` directory
   under the checkout's emulator temp dir (created in `hooks.beforeServers`) across the `firebase`
   app, sibling apps, and `exportEnv` so developer `gcloud`/ADC sessions cannot leak into local
-  demo emulators. It also sets `METADATA_SERVER_DETECTION=none` (what firebase-tools gives its own
-  workers): with no credentials to find, Google's auth library would only probe the GCE metadata
-  server, which the egress guard blocks and logs on every start. It cannot hide gcloud's
+  demo emulators. `appEnv`, not `exportEnv`, also sets `METADATA_SERVER_DETECTION=none` (what
+  firebase-tools gives its own workers): with no credentials to find, Google's auth library would
+  only probe the GCE metadata server, which the egress guard blocks and logs on every start. It
+  cannot hide gcloud's
   application default credentials: google-auth-library reads
   `$HOME/.config/gcloud/application_default_credentials.json` whatever `CLOUDSDK_CONFIG` says, and
   the Firebase CLI refreshes them at `oauth2.googleapis.com` on every start, a demo project
