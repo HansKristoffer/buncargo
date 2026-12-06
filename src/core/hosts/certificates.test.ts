@@ -1,18 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import {
-	chmodSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	renameSync,
-	rmSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { withFileLock } from "../file-lock";
-import { useTempHome } from "../test-env.testing";
+import { fakeBinary, useTempHome } from "../test-env.testing";
 import {
 	certificateFingerprint,
 	certificateServes,
@@ -27,20 +23,15 @@ import { getCertPath, getKeyPath } from "./paths";
 // Each test mints into, and reads from, a home of its own.
 const home = useTempHome();
 
-function tempDir(): string {
-	return mkdtempSync(join(tmpdir(), "buncargo-certs-test-"));
-}
-
 /**
  * A stand-in for mkcert that stamps the requested hostnames into both files, so
  * a mint is observable without downloading a real binary.
  */
 function fakeMkcert(dir: string): string {
-	const path = join(dir, "fake-mkcert");
-	writeFileSync(
-		path,
-		`#!/bin/sh
-cert=""
+	return fakeBinary(
+		dir,
+		"fake-mkcert",
+		`cert=""
 key=""
 hosts=""
 while [ $# -gt 0 ]; do
@@ -54,8 +45,6 @@ printf 'gen:%s' "$hosts" > "$cert"
 printf 'gen:%s' "$hosts" > "$key"
 `,
 	);
-	chmodSync(path, 0o755);
-	return path;
 }
 
 /** An installed `mkcert`, which a mint never needs to download. */
@@ -270,30 +259,22 @@ describe("hostnamesForCertificate", () => {
 
 describe("describeCertificateGap", () => {
 	it("names the missing file and the command that creates it", () => {
-		const dir = tempDir();
-		try {
-			const certPath = join(dir, "hosts.pem");
-			const message = describeCertificateGap(["app.localhost"], certPath);
-			expect(message).toContain(certPath);
-			expect(message).toContain("buncargo hosts install");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = home();
+		const certPath = join(dir, "hosts.pem");
+		const message = describeCertificateGap(["app.localhost"], certPath);
+		expect(message).toContain(certPath);
+		expect(message).toContain("buncargo hosts install");
 	});
 
 	// The daemon runs as root under launchd and must not shell out to mkcert,
 	// so a bad certificate is reported rather than fixed in place.
 	it("reports a certificate it cannot read", () => {
-		const dir = tempDir();
-		try {
-			const certPath = join(dir, "hosts.pem");
-			writeFileSync(certPath, "not a certificate");
-			const message = describeCertificateGap(["app.localhost"], certPath);
-			expect(message).toContain("could not be read");
-			expect(message).toContain("buncargo hosts install");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = home();
+		const certPath = join(dir, "hosts.pem");
+		writeFileSync(certPath, "not a certificate");
+		const message = describeCertificateGap(["app.localhost"], certPath);
+		expect(message).toContain("could not be read");
+		expect(message).toContain("buncargo hosts install");
 	});
 });
 
@@ -334,76 +315,57 @@ describe("describeCertificateShortfall", () => {
 
 describe("certificateFingerprint", () => {
 	it("changes when the certificate is reminted, so the daemon rebinds", () => {
-		const dir = tempDir();
-		try {
-			const certPath = join(dir, "hosts.pem");
-			const keyPath = join(dir, "hosts-key.pem");
-			writeFileSync(certPath, "cert");
-			writeFileSync(keyPath, "key");
+		const dir = home();
+		const certPath = join(dir, "hosts.pem");
+		const keyPath = join(dir, "hosts-key.pem");
+		writeFileSync(certPath, "cert");
+		writeFileSync(keyPath, "key");
 
-			const before = certificateFingerprint(certPath, keyPath);
-			writeFileSync(certPath, "a wider cert");
-			const later = new Date(Date.now() + 5_000);
-			utimesSync(certPath, later, later);
+		const before = certificateFingerprint(certPath, keyPath);
+		writeFileSync(certPath, "a wider cert");
+		const later = new Date(Date.now() + 5_000);
+		utimesSync(certPath, later, later);
 
-			expect(certificateFingerprint(certPath, keyPath)).not.toBe(before);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		expect(certificateFingerprint(certPath, keyPath)).not.toBe(before);
 	});
 
 	// A mint lands by rename. Two of one size inside the mtime granularity
 	// looked identical, and the daemon kept the previous leaf.
 	it("changes when a same-size certificate is renamed in at the same mtime", () => {
-		const dir = tempDir();
-		try {
-			const certPath = join(dir, "hosts.pem");
-			const keyPath = join(dir, "hosts-key.pem");
-			writeFileSync(certPath, "cert-a");
-			writeFileSync(keyPath, "key");
-			const stamp = new Date(1_700_000_000_000);
-			utimesSync(certPath, stamp, stamp);
-			const before = certificateFingerprint(certPath, keyPath);
+		const dir = home();
+		const certPath = join(dir, "hosts.pem");
+		const keyPath = join(dir, "hosts-key.pem");
+		writeFileSync(certPath, "cert-a");
+		writeFileSync(keyPath, "key");
+		const stamp = new Date(1_700_000_000_000);
+		utimesSync(certPath, stamp, stamp);
+		const before = certificateFingerprint(certPath, keyPath);
 
-			const pending = join(dir, "hosts.pem.tmp");
-			writeFileSync(pending, "cert-b");
-			utimesSync(pending, stamp, stamp);
-			renameSync(pending, certPath);
+		const pending = join(dir, "hosts.pem.tmp");
+		writeFileSync(pending, "cert-b");
+		utimesSync(pending, stamp, stamp);
+		renameSync(pending, certPath);
 
-			expect(certificateFingerprint(certPath, keyPath)).not.toBe(before);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		expect(certificateFingerprint(certPath, keyPath)).not.toBe(before);
 	});
 
 	it("is stable while nothing changes", () => {
-		const dir = tempDir();
-		try {
-			const certPath = join(dir, "hosts.pem");
-			const keyPath = join(dir, "hosts-key.pem");
-			writeFileSync(certPath, "cert");
-			writeFileSync(keyPath, "key");
+		const dir = home();
+		const certPath = join(dir, "hosts.pem");
+		const keyPath = join(dir, "hosts-key.pem");
+		writeFileSync(certPath, "cert");
+		writeFileSync(keyPath, "key");
 
-			expect(certificateFingerprint(certPath, keyPath)).toBe(
-				certificateFingerprint(certPath, keyPath),
-			);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		expect(certificateFingerprint(certPath, keyPath)).toBe(
+			certificateFingerprint(certPath, keyPath),
+		);
 	});
 
 	it("reports missing files instead of throwing", () => {
-		const dir = tempDir();
-		try {
-			expect(
-				certificateFingerprint(
-					join(dir, "none.pem"),
-					join(dir, "none-key.pem"),
-				),
-			).toBe("missing|missing");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const dir = home();
+		expect(
+			certificateFingerprint(join(dir, "none.pem"), join(dir, "none-key.pem")),
+		).toBe("missing|missing");
 	});
 });
 

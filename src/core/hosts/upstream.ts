@@ -10,7 +10,7 @@
 
 import { isTcpPortOpen } from "../tcp-probe";
 
-export interface UpstreamFamily {
+interface UpstreamFamily {
 	/** Host to hand a socket API. */
 	host: string;
 	/** Authority for a URL, bracketed when IPv6. */
@@ -18,7 +18,7 @@ export interface UpstreamFamily {
 }
 
 /** Preference order: IPv4 first, since most dev servers bind it. */
-export const UPSTREAM_FAMILIES: readonly UpstreamFamily[] = [
+const UPSTREAM_FAMILIES: readonly UpstreamFamily[] = [
 	{ host: "127.0.0.1", authority: "127.0.0.1" },
 	{ host: "::1", authority: "[::1]" },
 ];

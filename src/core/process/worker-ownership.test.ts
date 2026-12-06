@@ -1,21 +1,13 @@
 import { afterEach, expect, it } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineDevConfig } from "../../config/define-config";
 import { resolveApps } from "../../config/resolve";
 import { createDevEnvironment } from "../../environment";
 import { readCurrentProcessIdentity } from "../process-identity";
-import { useTempHome } from "../test-env.testing";
+import { until, useTempDirs, useTempHome } from "../test-env.testing";
 import { AppSupervision } from "./app-supervision";
 import { startDevServers } from "./dev-servers";
 import type { AppChild } from "./pty-app";
@@ -28,16 +20,15 @@ import {
 
 useTempHome("all");
 
+// Registered first, so a test's worker stops before its directory goes.
 const roots: string[] = [];
 afterEach(async () => {
-	for (const root of roots.splice(0)) {
-		await stopWorker(root, "jobs");
-		rmSync(root, { recursive: true, force: true });
-	}
+	for (const root of roots.splice(0)) await stopWorker(root, "jobs");
 });
+const tempDir = useTempDirs();
 
 const fixture = () => {
-	const root = mkdtempSync(join(tmpdir(), "buncargo-worker-"));
+	const root = tempDir("buncargo-worker-");
 	roots.push(root);
 	return root;
 };
@@ -171,11 +162,10 @@ it("cancellation remains attached after library readiness and stop cleans owned 
 		expect(await findWorker(root, "jobs")).toBeDefined();
 		if (cancel) controller.abort();
 		else await env.stop();
-		const deadline = Date.now() + 3000;
-		while (await findWorker(root, "jobs")) {
-			if (Date.now() > deadline) throw new Error("worker survived cleanup");
-			await Bun.sleep(20);
-		}
+		await until(async () => !(await findWorker(root, "jobs")), {
+			what: "the worker to be stopped",
+			timeoutMs: 3_000,
+		});
 	}
 });
 
@@ -316,8 +306,10 @@ it("hands back a non-essential worker that died while its claim was written", as
 	expect(await findWorker(root, "jobs")).toBeUndefined();
 	if (existsSync(registryFile))
 		expect(readFileSync(registryFile, "utf8")).not.toContain('"jobs"');
-	for (let i = 0; i < 40 && alive(real.pid ?? 0); i++) await Bun.sleep(25);
-	expect(real.exitCode !== null || real.signalCode !== null).toBe(true);
+	await until(() => real.exitCode !== null || real.signalCode !== null, {
+		what: "the real worker to exit",
+		timeoutMs: 1_000,
+	});
 });
 
 // macOS reads identities through a `ps` that can time out: a worker it cannot

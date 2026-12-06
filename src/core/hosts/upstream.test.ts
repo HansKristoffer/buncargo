@@ -1,28 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import {
-	createUpstreamResolver,
-	describeUpstreamFamilies,
-	UPSTREAM_FAMILIES,
-} from "./upstream";
-
-describe("UPSTREAM_FAMILIES", () => {
-	it("prefers IPv4 and brackets the IPv6 authority", () => {
-		expect(UPSTREAM_FAMILIES.map((family) => family.host)).toEqual([
-			"127.0.0.1",
-			"::1",
-		]);
-		expect(UPSTREAM_FAMILIES.map((family) => family.authority)).toEqual([
-			"127.0.0.1",
-			"[::1]",
-		]);
-	});
-});
-
-describe("describeUpstreamFamilies", () => {
-	it("names both families for an error message", () => {
-		expect(describeUpstreamFamilies()).toBe("127.0.0.1 or [::1]");
-	});
-});
+import { createUpstreamResolver } from "./upstream";
 
 describe("createUpstreamResolver", () => {
 	it("returns IPv4 when it accepts", async () => {

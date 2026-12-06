@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { freePorts } from "../test-env.testing";
+import { freePorts, until } from "../test-env.testing";
 import { collectProcessTree, createPortOwnerSnapshotAsync } from "./port-owner";
 import {
 	parseProcNetTcp,
@@ -71,15 +71,14 @@ describe("port-snapshot live introspection", () => {
 			},
 		);
 		try {
-			const deadline = Date.now() + 2000;
-			let tree: number[] = [];
-			while (Date.now() < deadline) {
-				tree = collectProcessTree(process.pid);
-				if (child.pid && tree.includes(child.pid)) break;
-				await Bun.sleep(10);
-			}
+			const tree = await until(
+				() => {
+					const tree = collectProcessTree(process.pid);
+					return tree.includes(child.pid ?? -1) && tree;
+				},
+				{ what: "the child in the tree", timeoutMs: 2_000 },
+			);
 			expect(tree).toContain(process.pid);
-			if (child.pid) expect(tree).toContain(child.pid);
 		} finally {
 			child.kill("SIGKILL");
 		}

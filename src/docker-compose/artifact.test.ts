@@ -1,9 +1,9 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Fixture strings exercise Compose interpolation.
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveServices } from "../config/resolve";
+import { useTempDirs } from "../core/test-env.testing";
 import type { ComposeDocument } from "../types";
 import { writeGeneratedComposeFile } from "./generated-file";
 import {
@@ -15,6 +15,8 @@ import {
 	serviceFingerprint,
 } from "./interpolate";
 import { buildComposeModel } from "./model";
+
+const tempDir = useTempDirs();
 
 describe("resolved container artifact", () => {
 	const model: ComposeDocument = {
@@ -93,30 +95,26 @@ describe("resolved container artifact", () => {
 	});
 
 	it("keeps unchanged YAML inode and publishes private complete content", () => {
-		const root = mkdtempSync(join(tmpdir(), "buncargo artifact "));
-		try {
-			const services = { postgres: { port: 5432 } };
-			const path = join(
-				root,
-				writeGeneratedComposeFile(root, resolveServices(services)),
-			);
-			const before = statSync(path);
-			const content = readFileSync(path, "utf8");
+		const root = tempDir("buncargo artifact ");
+		const services = { postgres: { port: 5432 } };
+		const path = join(
+			root,
+			writeGeneratedComposeFile(root, resolveServices(services)),
+		);
+		const before = statSync(path);
+		const content = readFileSync(path, "utf8");
 
-			writeGeneratedComposeFile(root, resolveServices(services));
+		writeGeneratedComposeFile(root, resolveServices(services));
 
-			expect(statSync(path).ino).toBe(before.ino);
-			expect(statSync(path).mtimeMs).toBe(before.mtimeMs);
-			expect(statSync(path).mode & 0o777).toBe(0o600);
+		expect(statSync(path).ino).toBe(before.ino);
+		expect(statSync(path).mtimeMs).toBe(before.mtimeMs);
+		expect(statSync(path).mode & 0o777).toBe(0o600);
 
-			writeGeneratedComposeFile(
-				root,
-				resolveServices({ postgres: { port: 6432 } }),
-			);
-			expect(readFileSync(path, "utf8")).not.toBe(content);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+		writeGeneratedComposeFile(
+			root,
+			resolveServices({ postgres: { port: 6432 } }),
+		);
+		expect(readFileSync(path, "utf8")).not.toBe(content);
 	});
 });
 

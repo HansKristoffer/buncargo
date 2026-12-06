@@ -1,13 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useTempDirs } from "../test-env.testing";
 import {
 	CERTIFICATE_RECHECK_MS,
 	createCachedRoutePruner,
@@ -1085,18 +1079,10 @@ describe("ensureHostsDaemonRunning", () => {
  * the first file anyone opens when named hosts break.
  */
 describe("truncateOversizedLog", () => {
-	const dirs: string[] = [];
-
-	afterEach(() => {
-		for (const dir of dirs.splice(0)) {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+	const tempDir = useTempDirs();
 
 	function logFile(contents: string): string {
-		const dir = mkdtempSync(join(tmpdir(), "buncargo-log-"));
-		dirs.push(dir);
-		const path = join(dir, "buncargo-hosts.log");
+		const path = join(tempDir("buncargo-log-"), "buncargo-hosts.log");
 		writeFileSync(path, contents);
 		return path;
 	}

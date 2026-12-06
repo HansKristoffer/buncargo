@@ -9,10 +9,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { X509Certificate } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { optedIn, useTempHome } from "../test-env.testing";
+import { optedIn, useEnv, useTempDirs, useTempHome } from "../test-env.testing";
 import { ensureMkcert, mintCert } from "./mkcert";
 import { getCertPath } from "./paths";
 
@@ -20,29 +17,22 @@ describe.skipIf(!optedIn("BUNCARGO_TEST_HOSTS"))(
 	"hosts mkcert integration",
 	() => {
 		useTempHome();
+		const tempDir = useTempDirs();
+		useEnv(() => ({ CAROOT: tempDir("buncargo-hosts-caroot-") }));
 
 		it("resolves mkcert and mints a leaf covering every hostname", async () => {
-			const previousCaroot = process.env.CAROOT;
-			const caroot = mkdtempSync(join(tmpdir(), "buncargo-hosts-caroot-"));
-			process.env.CAROOT = caroot;
-			try {
-				const mkcert = await ensureMkcert();
-				expect(mkcert.length).toBeGreaterThan(0);
+			const mkcert = await ensureMkcert();
+			expect(mkcert.length).toBeGreaterThan(0);
 
-				mintCert(["api.serpier.localhost", "web.serpier.localhost"], {
-					mkcertPath: mkcert,
-					timeoutMs: 30_000,
-				});
+			mintCert(["api.serpier.localhost", "web.serpier.localhost"], {
+				mkcertPath: mkcert,
+				timeoutMs: 30_000,
+			});
 
-				const pem = await Bun.file(getCertPath()).text();
-				const cert = new X509Certificate(pem);
-				expect(cert.checkHost("api.serpier.localhost")).toBeTruthy();
-				expect(cert.checkHost("web.serpier.localhost")).toBeTruthy();
-			} finally {
-				if (previousCaroot === undefined) delete process.env.CAROOT;
-				else process.env.CAROOT = previousCaroot;
-				rmSync(caroot, { recursive: true, force: true });
-			}
+			const pem = await Bun.file(getCertPath()).text();
+			const cert = new X509Certificate(pem);
+			expect(cert.checkHost("api.serpier.localhost")).toBeTruthy();
+			expect(cert.checkHost("web.serpier.localhost")).toBeTruthy();
 		}, 120_000);
 	},
 );

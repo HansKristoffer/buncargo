@@ -1,27 +1,26 @@
 import { describe, expect, it } from "bun:test";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appleContainerRuntimeAdapter } from "../apple-container/adapter";
+import { fakeBinary, until, useTempDirs } from "../core/test-env.testing";
 import { dockerRuntimeAdapter } from "../docker/adapter";
 
 /** Real disposable CLIs exercise cancellation across the adapter/executor seam. */
 for (const name of ["docker", "apple"] as const) {
 	describe(`${name} asynchronous runtime operations`, () => {
-		async function fixture() {
-			const root = await mkdtemp(join(tmpdir(), "buncargo-runtime-"));
-			const binary = join(root, "runtime with spaces.ts");
+		const tempDir = useTempDirs();
+
+		function fixture() {
+			const root = tempDir("buncargo-runtime-");
 			const pidFile = join(root, "pid");
 			const quote = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
-			await Bun.write(
-				binary,
-				`#!/bin/sh
-printf '%s' "$$" > ${quote(pidFile)}
+			const binary = fakeBinary(
+				root,
+				"runtime with spaces.ts",
+				`printf '%s' "$$" > ${quote(pidFile)}
 if [ "$1" = "ls" ]; then printf '[]'; exit 0; fi
 exec ${quote(process.execPath)} -e 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'
 `,
 			);
-			await chmod(binary, 0o755);
 			const runtime =
 				name === "docker"
 					? dockerRuntimeAdapter({ binary })
@@ -30,26 +29,22 @@ exec ${quote(process.execPath)} -e 'process.on("SIGTERM", () => {}); setInterval
 		}
 
 		it("bounds an in-container probe and kills the CLI process", async () => {
-			const { root, runtime, pidFile } = await fixture();
-			try {
-				const start = performance.now();
-				const ready = await runtime.exec({
-					projectName: "demo",
-					serviceName: "db",
-					command: ["probe", "literal argument"],
-					timeoutMs: 500,
-				});
-				expect(ready).toBe(false);
-				expect(performance.now() - start).toBeLessThan(1500);
-				const pid = Number(await Bun.file(pidFile).text());
-				expect(() => process.kill(pid, 0)).toThrow();
-			} finally {
-				await rm(root, { recursive: true, force: true });
-			}
+			const { runtime, pidFile } = fixture();
+			const start = performance.now();
+			const ready = await runtime.exec({
+				projectName: "demo",
+				serviceName: "db",
+				command: ["probe", "literal argument"],
+				timeoutMs: 500,
+			});
+			expect(ready).toBe(false);
+			expect(performance.now() - start).toBeLessThan(1500);
+			const pid = Number(await Bun.file(pidFile).text());
+			expect(() => process.kill(pid, 0)).toThrow();
 		});
 
 		it("cancels startup while keeping the event loop responsive", async () => {
-			const { root, runtime, pidFile } = await fixture();
+			const { root, runtime, pidFile } = fixture();
 			const controller = new AbortController();
 			try {
 				const operation = runtime.up({
@@ -67,9 +62,9 @@ exec ${quote(process.execPath)} -e 'process.on("SIGTERM", () => {}); setInterval
 				);
 				// Wait for the disposable CLI to exist before testing cancellation.
 				// A fixed timer can abort during adapter preparation under suite load.
-				const deadline = Date.now() + 4000;
-				while (!(await Bun.file(pidFile).exists()) && Date.now() < deadline)
-					await Bun.sleep(20);
+				await until(() => Bun.file(pidFile).exists(), {
+					what: "the CLI to start",
+				});
 				const pid = Number(await Bun.file(pidFile).text());
 				const start = performance.now();
 				controller.abort(new Error("cancel startup"));
@@ -78,7 +73,6 @@ exec ${quote(process.execPath)} -e 'process.on("SIGTERM", () => {}); setInterval
 				expect(() => process.kill(pid, 0)).toThrow();
 			} finally {
 				controller.abort();
-				await rm(root, { recursive: true, force: true });
 			}
 		});
 	});

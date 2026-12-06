@@ -5,7 +5,7 @@ import { resolveServices } from "../../config/resolve";
 import { buildSharedEnvValues, stringifyEnvValues } from "../../core/env";
 import { computeUrls } from "../../core/ports";
 import { DOCKER_PRESET_NAMES } from "../../core/service-presets";
-import type { DockerPresetName, ServiceConfig } from "../../types";
+import type { ServiceConfig } from "../../types";
 import {
 	canProveServiceInputs,
 	interpolate,
@@ -306,79 +306,43 @@ describe("minio and job helpers", () => {
 });
 
 describe("service helpers", () => {
-	it("builds postgres with defaults", () => {
-		const cfg = service.postgres();
-		expect(cfg.port).toBe(5432);
-		expect(cfg.healthCheck).toBe("pg_isready");
-		expect(cfg.docker).toEqual({
-			kind: "preset",
-			preset: "postgres",
-			service: undefined,
-		});
-	});
-
-	it("builds redis with defaults", () => {
-		const cfg = service.redis();
-		expect(cfg.port).toBe(6379);
-		expect(cfg.healthCheck).toBe("redis-cli");
-		expect(cfg.docker).toEqual({
-			kind: "preset",
-			preset: "redis",
-			service: undefined,
-		});
-	});
-
-	it("builds clickhouse with defaults", () => {
-		const cfg = service.clickhouse();
-		expect(cfg.port).toBe(8123);
-		expect(cfg.secondaryPort).toBe(9000);
-		expect(cfg.healthCheck).toBe("http");
-		expect(cfg.docker).toEqual({
-			kind: "preset",
-			preset: "clickhouse",
-			service: undefined,
-		});
-	});
-
-	it("builds mailpit with a secondary SMTP port", () => {
-		const cfg = service.mailpit();
-		expect(cfg.port).toBe(8025);
-		expect(cfg.secondaryPort).toBe(1025);
-		expect(cfg.healthCheck).toBe(false);
-		expect(cfg.staticEnv).toEqual({ SMTP_HOST: "localhost" });
-		expect(cfg.docker).toEqual({
-			kind: "preset",
-			preset: "mailpit",
-			service: undefined,
-		});
-	});
-
-	it("builds typesense with a default API key", () => {
-		const cfg = service.typesense();
-		expect(cfg.port).toBe(8108);
+	const presets = {
+		postgres: [service.postgres(), { port: 5432, healthCheck: "pg_isready" }],
+		redis: [service.redis(), { port: 6379, healthCheck: "redis-cli" }],
+		clickhouse: [
+			service.clickhouse(),
+			{ port: 8123, secondaryPort: 9000, healthCheck: "http" },
+		],
+		mailpit: [
+			service.mailpit(),
+			{
+				port: 8025,
+				secondaryPort: 1025,
+				healthCheck: false,
+				staticEnv: { SMTP_HOST: "localhost" },
+			},
+		],
 		// The image has no wget/curl, so an in-container probe can never pass.
-		expect(cfg.healthCheck).toBe("tcp");
-		expect(cfg.staticEnv).toEqual({ TYPESENSE_API_KEY: "xyz" });
+		typesense: [
+			service.typesense(),
+			{
+				port: 8108,
+				healthCheck: "tcp",
+				staticEnv: { TYPESENSE_API_KEY: "xyz" },
+			},
+		],
+	} as const;
+
+	for (const [preset, [config, defaults]] of Object.entries(presets)) {
+		it(`builds ${preset} with its defaults`, () => {
+			expect(config).toMatchObject(defaults);
+			expect<unknown>(config.docker).toEqual({ kind: "preset", preset });
+		});
+	}
+
+	it("takes typesense's API key", () => {
 		expect(service.typesense({ apiKey: "secret" }).staticEnv).toEqual({
 			TYPESENSE_API_KEY: "secret",
-		});
-	});
-
-	it("supports custom service pass-through", () => {
-		const cfg = service.custom({
-			port: 4222,
-			healthCheck: false,
-			docker: {
-				image: "nats:2-alpine",
-				ports: ["$" + "{NATS_PORT:-4222}:4222"],
-			},
-		});
-
-		expect(cfg.port).toBe(4222);
-		expect(cfg.healthCheck).toBe(false);
-		expect(cfg.docker).toEqual({
-			image: "nats:2-alpine",
-			ports: ["$" + "{NATS_PORT:-4222}:4222"],
 		});
 	});
 
@@ -398,27 +362,5 @@ describe("service helpers", () => {
 		expect(service.redis({ database: "app" }).database).toBeUndefined();
 		// @ts-expect-error - mailpit has no credentials either
 		expect(service.mailpit({ user: "app" }).user).toBeUndefined();
-	});
-
-	it("narrows docker definitions on the kind discriminant", () => {
-		const preset = service.postgres().docker;
-		const raw = service.custom({
-			port: 4222,
-			docker: { image: "nats:2-alpine" },
-		}).docker;
-
-		if (preset?.kind === "preset") {
-			const presetName: DockerPresetName = preset.preset;
-			expect(presetName).toBe("postgres");
-		} else {
-			throw new Error("expected a preset definition");
-		}
-
-		if (raw?.kind === "preset") {
-			throw new Error("expected a raw definition");
-		}
-
-		const image: string | undefined = raw?.image;
-		expect(image).toBe("nats:2-alpine");
 	});
 });

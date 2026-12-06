@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { NamedHost } from "../../types";
-import { optedIn, useTempHome } from "../test-env.testing";
+import { optedIn, useEnv, useTempHome } from "../test-env.testing";
 import {
 	certificateFingerprint,
 	certificateServes,
@@ -66,22 +66,19 @@ describe.skipIf(!optedIn("BUNCARGO_TEST_HOSTS_SOAK"))(
 	() => {
 		let proxy: LocalProxy | undefined;
 		let stopReloading: (() => void) | undefined;
-		const originalMkcert = process.env.BUNCARGO_MKCERT_PATH;
-		const originalCaroot = process.env.CAROOT;
 
-		beforeAll(() => {
-			// Resolve mkcert before HOME moves, then pin it: the temp home has no
-			// tool cache, and without a real binary nothing is ever reminted — which
-			// is the event that makes the daemon rebind, and the rebind is half of
-			// what this test exists to cover.
+		// Resolve mkcert before HOME moves, then pin it: the temp home has no
+		// tool cache, and without a real binary nothing is ever reminted — which
+		// is the event that makes the daemon rebind, and the rebind is half of
+		// what this test exists to cover.
+		useEnv(() => {
 			const mkcert = resolvedMkcertPath();
-			if (mkcert) process.env.BUNCARGO_MKCERT_PATH = mkcert;
-		});
+			return mkcert ? { BUNCARGO_MKCERT_PATH: mkcert } : {};
+		}, "all");
 		const home = useTempHome("all");
+		useEnv(() => ({ CAROOT: join(home(), "ca") }), "all");
 
 		beforeAll(async () => {
-			process.env.CAROOT = join(home(), "ca");
-
 			// A stand-in for the installed service: the same reloader the daemon
 			// runs, over the same registry and minted certificate, on an
 			// unprivileged port.
@@ -122,13 +119,6 @@ describe.skipIf(!optedIn("BUNCARGO_TEST_HOSTS_SOAK"))(
 		afterAll(() => {
 			stopReloading?.();
 			proxy?.stop();
-			if (originalCaroot === undefined) delete process.env.CAROOT;
-			else process.env.CAROOT = originalCaroot;
-			if (originalMkcert === undefined) {
-				delete process.env.BUNCARGO_MKCERT_PATH;
-			} else {
-				process.env.BUNCARGO_MKCERT_PATH = originalMkcert;
-			}
 		});
 
 		/** One worktree's activation, the same order `activateNamedHosts` uses. */

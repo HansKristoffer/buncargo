@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { fakeDocker } from "./fake-docker.testing";
+import { useFakeDocker } from "./fake-docker.testing";
 import {
 	listDockerVolumes,
 	parseDockerVolumeLine,
 	readDockerVolumeSizes,
 } from "./volumes";
+
+const fakeDocker = useFakeDocker();
 
 describe("listDockerVolumes", () => {
 	it("throws when Docker cannot list, rather than answering none", async () => {
@@ -13,13 +15,9 @@ describe("listDockerVolumes", () => {
 		const fake = fakeDocker({
 			volume: { stderr: "Cannot connect to the Docker daemon", exitCode: 1 },
 		});
-		try {
-			await expect(listDockerVolumes(fake.binary)).rejects.toThrow(
-				"Cannot connect to the Docker daemon",
-			);
-		} finally {
-			fake.remove();
-		}
+		await expect(listDockerVolumes(fake.binary)).rejects.toThrow(
+			"Cannot connect to the Docker daemon",
+		);
 	});
 });
 
@@ -57,29 +55,21 @@ describe("readDockerVolumeSizes", () => {
 			{ Name: "unmeasured", Size: "N/A" },
 		];
 		const fake = fakeDocker({ system: { stdout: JSON.stringify(volumes) } });
-		try {
-			expect(await readDockerVolumeSizes(fake.binary)).toEqual(
-				new Map([
-					["app-a_db", 1_500_000_000],
-					["app-b_db", 2477],
-					["empty", 0],
-				]),
-			);
-		} finally {
-			fake.remove();
-		}
+		expect(await readDockerVolumeSizes(fake.binary)).toEqual(
+			new Map([
+				["app-a_db", 1_500_000_000],
+				["app-b_db", 2477],
+				["empty", 0],
+			]),
+		);
 	});
 
 	it("throws when Docker cannot answer", async () => {
 		const fake = fakeDocker({
 			system: { stderr: "Cannot connect to the Docker daemon", exitCode: 1 },
 		});
-		try {
-			await expect(readDockerVolumeSizes(fake.binary)).rejects.toThrow(
-				"Cannot connect to the Docker daemon",
-			);
-		} finally {
-			fake.remove();
-		}
+		await expect(readDockerVolumeSizes(fake.binary)).rejects.toThrow(
+			"Cannot connect to the Docker daemon",
+		);
 	});
 });

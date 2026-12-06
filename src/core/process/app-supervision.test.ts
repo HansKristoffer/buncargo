@@ -1,9 +1,8 @@
 import { expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { freePorts } from "../test-env.testing";
+import { freePorts, until, useTempDirs } from "../test-env.testing";
 import {
 	AppSupervision,
 	type SupervisedApp,
@@ -11,6 +10,8 @@ import {
 } from "./app-supervision";
 import { isProcessAlive } from "./lifecycle";
 import { canBindPort } from "./port-owner";
+
+const tempDir = useTempDirs();
 
 const workerApp: SupervisedApp = {
 	optional: false,
@@ -78,7 +79,7 @@ it("never respawns a child when stop arrives while it is being retired", async (
 });
 
 it("adopts detached listeners after replacements and warns once per app", async () => {
-	const root = await mkdtemp(join(tmpdir(), "buncargo-restart-detached-"));
+	const root = tempDir("buncargo-restart-detached-");
 	const probe = Bun.serve({ port: 0, fetch: () => new Response("ok") });
 	const port = Number(probe.port);
 	probe.stop(true);
@@ -114,9 +115,7 @@ it("adopts detached listeners after replacements and warns once per app", async 
 		});
 		for (const count of [1, 2]) {
 			await session.restart("web");
-			const deadline = Date.now() + 5000;
-			while (adopted.length < count && Date.now() < deadline)
-				await Bun.sleep(20);
+			await until(() => adopted.length >= count, { what: "the adoption" });
 			expect(adopted).toHaveLength(count);
 			expect(session.pids.web).toBe(adopted[count - 1]);
 			expect((await fetch(`http://localhost:${port}`)).status).toBe(200);
@@ -128,7 +127,6 @@ it("adopts detached listeners after replacements and warns once per app", async 
 		await expect(fetch(`http://localhost:${port}`)).rejects.toThrow();
 	} finally {
 		await session.stop();
-		await rm(root, { recursive: true, force: true });
 	}
 }, 15000);
 
@@ -322,7 +320,7 @@ it("parks an optional app whose replacement failed, and still stops by its pids"
 });
 
 it("stops a detached server whose launcher a restart retires mid-adoption", async () => {
-	const root = await mkdtemp(join(tmpdir(), "buncargo-adopt-restart-"));
+	const root = tempDir("buncargo-adopt-restart-");
 	const probe = Bun.serve({ port: 0, fetch: () => new Response("ok") });
 	const port = Number(probe.port);
 	probe.stop(true);
@@ -360,13 +358,9 @@ it("stops a detached server whose launcher a restart retires mid-adoption", asyn
 		);
 		expect(await restarted).toBe(true);
 		const listener = Number(await Bun.file(marker).text());
-		const deadline = Date.now() + 5000;
-		while (
-			adopted.length === 0 &&
-			isProcessAlive(listener) &&
-			Date.now() < deadline
-		)
-			await Bun.sleep(20);
+		await until(() => adopted.length > 0 || !isProcessAlive(listener), {
+			what: "the listener to be adopted or stopped",
+		});
 		expect(adopted).toEqual([]);
 		expect(isProcessAlive(listener)).toBe(false);
 		expect(session.pids.web).not.toBe(listener);
@@ -379,7 +373,6 @@ it("stops a detached server whose launcher a restart retires mid-adoption", asyn
 			if (listener > 1 && isProcessAlive(listener))
 				process.kill(listener, "SIGKILL");
 		}
-		await rm(root, { recursive: true, force: true });
 	}
 }, 15000);
 
@@ -448,11 +441,10 @@ it("returns from stop once a child still exiting has let go of the app's extra p
 			spawn(process.execPath, ["-e", cli], { detached: true, stdio: "ignore" }),
 			{ probation: false },
 		);
-		const deadline = performance.now() + 10_000;
-		while (canBindPort(extra)) {
-			if (performance.now() > deadline) throw new Error("UI never listened");
-			await Bun.sleep(20);
-		}
+		await until(() => !canBindPort(extra), {
+			what: "the UI to listen",
+			timeoutMs: 10_000,
+		});
 		await session.stop();
 		expect(canBindPort(extra)).toBe(true);
 	} finally {
@@ -504,12 +496,11 @@ setTimeout(() => process.exit(1), 300);
 		await session.register("firebase", cliProcess, { probation: false });
 		await exited;
 
-		const deadline = performance.now() + 10_000;
 		// The notice comes once both the ports and the group are done.
-		while (notices.length === 0) {
-			if (performance.now() > deadline) throw new Error("never cleared");
-			await Bun.sleep(20);
-		}
+		await until(() => notices.length > 0, {
+			what: "the notice",
+			timeoutMs: 10_000,
+		});
 		const workerPid = Number(/worker (\d+)/.exec(output)?.[1]);
 		expect(workerPid).toBeGreaterThan(0);
 		expect(isProcessAlive(workerPid)).toBe(false);
@@ -561,11 +552,10 @@ it("clears after a stopDescendants app stopped with SIGTERM without a notice", a
 		cliProcess.kill("SIGTERM");
 		await exited;
 
-		const deadline = performance.now() + 10_000;
-		while (cleared.length === 0) {
-			if (performance.now() > deadline) throw new Error("never cleared");
-			await Bun.sleep(20);
-		}
+		await until(() => cleared.length > 0, {
+			what: "the clearing",
+			timeoutMs: 10_000,
+		});
 		// Waits for the exit's handling, the clearing included.
 		await session.stop();
 		expect(cleared).toEqual([[port, extra]]);
