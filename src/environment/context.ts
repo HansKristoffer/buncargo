@@ -57,6 +57,7 @@ import { planStart, type StartPlan } from "../planning";
 import type {
 	AppConfig,
 	DevEnvironmentTunnelLog,
+	EnvironmentLogSelection,
 	HostsRuntime,
 	LinkInspection,
 	NamedHostsActivation,
@@ -67,11 +68,8 @@ import type {
 	ResolvedLink,
 	ResolvedService,
 	ServiceConfig,
-} from "../types";
-import type {
-	EnvironmentLogSelection,
 	SuffixedEnvironmentOptions,
-} from "../types/environment";
+} from "../types";
 import { logEnvironmentInfo } from "./logging";
 import { allocateReclaiming } from "./port-reclaim";
 import { type StatusOutput, TERMINAL_OUTPUT } from "./status-output";

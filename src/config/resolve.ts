@@ -17,7 +17,6 @@ import type {
 	DockerPresetName,
 	EgressGuardOption,
 	EnvValues,
-	EnvVarsBuilder,
 	LinkConfig,
 	ResolvedApp,
 	ResolvedApps,
@@ -32,6 +31,7 @@ import type {
 	TaskConfig,
 	UrlBuilderFn,
 } from "../types";
+import { composeEnv } from "./merge-configs";
 
 /** Where a service's ports are published unless it sets `bind`: this machine only. */
 const SERVICE_BIND = "127.0.0.1";
@@ -285,28 +285,6 @@ export function resolveApps<TApps extends Record<string, AppConfig>>(
 	return mapValues(apps ?? {}, (app) => resolveApp(app)) as ResolvedApps<TApps>;
 }
 
-type SharedEnvBuilder = EnvVarsBuilder<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->;
-
-function composeProfileEnv(
-	base: ((...args: never[]) => EnvValues) | undefined,
-	override: EnvValues | ((...args: never[]) => EnvValues) | undefined,
-): ((...args: never[]) => EnvValues) | undefined {
-	if (override === undefined) return base;
-	const baseFn = base as SharedEnvBuilder | undefined;
-	const overrideFn: SharedEnvBuilder =
-		typeof override === "function"
-			? (override as SharedEnvBuilder)
-			: () => override;
-	if (!baseFn) return overrideFn;
-	return (ports, urls, ctx) => ({
-		...baseFn(ports, urls, ctx),
-		...overrideFn(ports, urls, ctx),
-	});
-}
-
 /** Message and actionable hint when a requested `--profile` does not exist. */
 export function describeUnknownProfile(
 	name: string,
@@ -398,7 +376,7 @@ export function resolveConfig<
 		activeProfile?.secrets !== undefined
 			? mergeSecretsConfig(config.secrets, activeProfile.secrets)
 			: config.secrets;
-	const effectiveEnv = composeProfileEnv(config.env, activeProfile?.env);
+	const effectiveEnv = composeEnv(config.env, activeProfile?.env);
 	const effectiveLinks = applyProfileLinkOverrides(
 		config.links,
 		activeProfile?.links,

@@ -1984,7 +1984,7 @@ Every variable above is read through [`src/core/runtime-flags.ts`](../src/core/r
 
 ## Configuration reference
 
-The configuration reference covers the main public options; `src/types/all-types.ts` is the complete type contract.
+The configuration reference covers the main public options; `src/types/index.ts` is the complete type contract.
 
 ### `DevConfig`
 
