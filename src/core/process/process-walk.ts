@@ -3,8 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 /**
  * Walking a process tree: the one walk `collectProcessTree` (which signals a
  * tree) and the process table (which reads what a tree is made of) share.
- * Imports nothing but `node:fs`, so `buncargo/firebase`'s config load can
- * reach the table without signal-tree's `execFileSync`.
  */
 
 /** Every row grouped under its parent's pid. */

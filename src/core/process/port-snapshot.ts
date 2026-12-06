@@ -1,7 +1,6 @@
-import { execFile, execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { readFile, readlink } from "node:fs/promises";
-import { recordStartupMetric } from "../startup-metrics";
+import { execAsync, runSync } from "./exec";
 
 /**
  * One reading of every TCP listener on the machine.
@@ -284,20 +283,44 @@ function parseProcessCwds(output: string): Map<number, string> {
 	return cwds;
 }
 
-function runQuietly(command: string, args: string[]): string | undefined {
-	try {
-		recordStartupMetric("subprocesses");
-		return execFileSync(command, args, {
-			timeout: 5000,
-			encoding: "utf-8",
-			stdio: ["pipe", "pipe", "pipe"],
-		});
-	} catch (error) {
-		// `lsof` exits non-zero when nothing matched, having still written what
-		// it found. An empty stdout and a real failure are the same to us.
-		const output = (error as { stdout?: string }).stdout;
-		return typeof output === "string" ? output : undefined;
-	}
+const LSOF_LISTENERS = ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"];
+const LSOF_TIMEOUT_MS = 5000;
+/** `lsof` output past this is cut off, as it always was. */
+const LSOF_MAX_BYTES = 1024 * 1024;
+
+function lsofCwdArgv(pids: readonly number[]): string[] {
+	return ["lsof", "-a", "-p", pids.join(","), "-d", "cwd", "-Fpn"];
+}
+
+/**
+ * What `lsof` printed. It exits non-zero when nothing matched, having still
+ * written what it found: an empty stdout and a real failure are the same to us.
+ */
+function lsofSync(argv: readonly string[]): string {
+	return runSync(argv, {
+		timeoutMs: LSOF_TIMEOUT_MS,
+		maxBufferBytes: LSOF_MAX_BYTES,
+	}).stdout;
+}
+
+/** {@link lsofSync}, cancellable. */
+async function lsofAsync(
+	argv: readonly string[],
+	signal?: AbortSignal,
+): Promise<string> {
+	const result = await execAsync(
+		argv,
+		process.cwd(),
+		{},
+		{
+			timeoutMs: LSOF_TIMEOUT_MS,
+			killGraceMs: 0,
+			maxBufferBytes: LSOF_MAX_BYTES,
+			throwOnError: false,
+			signal,
+		},
+	);
+	return result.stdout;
 }
 
 /** Every TCP listener on this machine (or those on `ports`), in one reading. */
@@ -308,8 +331,7 @@ export function readListenerSnapshot(
 	const linux = readLinuxListeningInodes(ports);
 	if (linux !== undefined) return resolveLinuxInodeOwners(linux);
 
-	const output = runQuietly("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]);
-	return output ? parseListenerSnapshot(output) : emptyListenerSnapshot();
+	return parseListenerSnapshot(lsofSync(LSOF_LISTENERS));
 }
 
 /**
@@ -334,36 +356,7 @@ export function readProcessCwds(pids: number[]): Map<number, string> {
 		return cwds;
 	}
 
-	const output = runQuietly("lsof", [
-		"-a",
-		"-p",
-		pids.join(","),
-		"-d",
-		"cwd",
-		"-Fpn",
-	]);
-	return output ? parseProcessCwds(output) : new Map();
-}
-
-/** Asynchronous inventory reads keep cancellation and other startups responsive. */
-function runQuietlyAsync(
-	command: string,
-	args: string[],
-	signal?: AbortSignal,
-): Promise<string> {
-	signal?.throwIfAborted();
-	recordStartupMetric("subprocesses");
-	return new Promise((resolve, reject) => {
-		execFile(
-			command,
-			args,
-			{ encoding: "utf8", timeout: 5000, signal, killSignal: "SIGKILL" },
-			(_error, stdout) => {
-				if (signal?.aborted) reject(signal.reason);
-				else resolve(stdout ?? "");
-			},
-		);
-	});
+	return parseProcessCwds(lsofSync(lsofCwdArgv(pids)));
 }
 
 export async function readListenerSnapshotAsync(
@@ -379,13 +372,7 @@ export async function readListenerSnapshotAsync(
 		return resolveLinuxInodeOwners(linux);
 	}
 
-	return parseListenerSnapshot(
-		await runQuietlyAsync(
-			"lsof",
-			["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"],
-			signal,
-		),
-	);
+	return parseListenerSnapshot(await lsofAsync(LSOF_LISTENERS, signal));
 }
 
 export async function readProcessCwdsAsync(
@@ -412,11 +399,5 @@ export async function readProcessCwdsAsync(
 		return cwds;
 	}
 
-	return parseProcessCwds(
-		await runQuietlyAsync(
-			"lsof",
-			["-a", "-p", pids.join(","), "-d", "cwd", "-Fpn"],
-			signal,
-		),
-	);
+	return parseProcessCwds(await lsofAsync(lsofCwdArgv(pids), signal));
 }
