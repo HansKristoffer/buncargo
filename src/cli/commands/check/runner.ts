@@ -95,7 +95,6 @@ export function formatVerdict(
 	return lines;
 }
 
-/** Whether the verdict fails the check. */
 export function verdictFails(
 	failures: readonly StepFailure[],
 	deferred?: DeferredTests,
@@ -307,10 +306,7 @@ export function stepRunner(
 			const onTree = passed.filter((pass) => pass.tree === tree);
 			return { keys: onTree.map((pass) => pass.key), tree };
 		},
-		/**
-		 * Resolves to the step's exit code; a command that could not start is
-		 * 127. A failing step with a `fix` runs it and is checked once more.
-		 */
+		/** Resolves to the step's exit code, or 0 for a reused pass. */
 		async run(step: CommandStep): Promise<number> {
 			const key = passKey(step.command, step.cwd);
 			const pass =

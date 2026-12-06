@@ -137,8 +137,8 @@ function sameOutcome(a: CheckResult, b: CheckResult): boolean {
 /**
  * The results of a profile's checks that say something the selected
  * environment's did not: a check only that profile has, or one whose outcome
- * there differs (Kanpla's Node check passes vacuously until its `functions`
- * profile adds the Functions emulator). Each is named with the profile.
+ * there differs (a Node check passes vacuously until a `functions` profile
+ * adds the Functions emulator). Each is named with the profile.
  */
 export function profileOnlyResults(
 	profile: string,
@@ -528,7 +528,7 @@ function checkOffsetClaims(report: DoctorReport): void {
 		);
 	}
 
-	// Claimed before runs refused a shared name: they share one database.
+	// Claims that share a project name share one database.
 	for (const [projectName, holders] of sharedProjectNameClaims(claims)) {
 		report.issue(
 			`Compose project ${projectName} is used by ${holders.join(" and ")}, so they share its containers and volumes. Give one its own projectPrefix and start it once, or release the claims of one that no longer runs under it: \`buncargo ports release --root <path>\`.`,
@@ -802,10 +802,8 @@ async function checkNamedHosts(
 }
 
 /**
- * The registry and the daemon disagreeing is the failure that has no symptom
- * of its own: both halves look fine on their own, and only the browser sees
- * the 404. Naming it here is the difference between a five-minute look and a
- * three-day one.
+ * The registry and the daemon disagreeing has no symptom of its own: both
+ * halves look fine, and only the browser sees the 404.
  */
 function reportDaemonRouteGap(
 	report: DoctorReport,
@@ -837,12 +835,10 @@ function reportDaemonRouteGap(
 }
 
 /**
- * Bring the project's runtime up rather than only reporting that it is down.
- *
- * This is the same preflight `dev` runs, so doctor starts Docker Desktop /
- * OrbStack / Colima or `container system start` the way a real run would, and a
- * failure carries that runtime's own remediation instead of a second copy of it
- * that could drift. Auto-start is off in CI, where it degrades to the message.
+ * Bring the project's runtime up rather than only reporting that it is down,
+ * with the same preflight `dev` runs, so a failure carries that runtime's own
+ * remediation instead of a copy that could drift. Auto-start is off in CI,
+ * where it degrades to the message.
  */
 async function checkSelectedRuntime(
 	report: DoctorReport,
@@ -877,11 +873,8 @@ async function checkSelectedRuntime(
 
 /**
  * Say how many runs are registered, and how many of those have ended and
- * only hold their containers for reuse.
- *
- * A report, not a cleanup: the sweep retires what is finished. It is
- * here because "the menu bar shows a project that is not running" is a
- * support question, and this is where someone looks.
+ * only hold their containers for reuse. A report, not a cleanup: the sweep
+ * retires what is finished.
  */
 async function checkRunRegistry(
 	report: DoctorReport,
@@ -924,10 +917,8 @@ async function checkRunRegistry(
 }
 
 /**
- * Report the menu bar app, and never install it.
- *
- * It is optional, and a `--fix` pass must not start a download nobody asked
- * for.
+ * Report the menu bar app, and never install it: it is optional, and a
+ * `--fix` pass must not start a download nobody asked for.
  */
 function checkMenuBarApp(report: DoctorReport): void {
 	if (!isBarSupported()) return;
@@ -1068,8 +1059,8 @@ async function doctor(
 	if (containers) await checkSelectedRuntime(report, selected, reachable, fix);
 
 	// Repairs run before the checks, so the report describes the machine as
-	// the fix left it: a check ahead of its own repair reported the same
-	// problem as both fixed and broken.
+	// the fix left it; a check ahead of its repair would report one problem as
+	// both fixed and broken.
 	const hostsFix =
 		fix && hostsMode() === "loopback" ? await doctorFixHosts() : undefined;
 	for (const line of hostsFix?.fixed ?? []) report.note(line);

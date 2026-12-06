@@ -10,12 +10,10 @@ import { joinColoredNames } from "../core/style";
 import type { ResolvedApp } from "../types";
 import * as log from "./log";
 
-// Taking over apps another `buncargo dev` is already serving.
-//
-// Without this a second run in a new terminal reports "already running,
-// nothing to start" and exits, leaving the developer to find the other window
-// and Ctrl-C it. Reuse stays the default: taking over stops somebody's running
-// servers, so it happens only on an explicit `y` or `--takeover`.
+// Taking over apps another `buncargo dev` is already serving, so a second run
+// in a new terminal need not send the developer hunting for the first one.
+// Reuse stays the default: taking over stops somebody's running servers, so it
+// happens only on an explicit `y` or `--takeover`.
 
 /**
  * What a `dev` run decided about apps another run serves: nothing, every one

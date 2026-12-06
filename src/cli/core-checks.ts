@@ -150,8 +150,7 @@ function causeKey({ cause, path }: SecretsFailure): string {
 
 /**
  * The Infisical check's detail: each distinct cause once, then the scopes it
- * refused. One login refused for four folders printed the same 400-character
- * refusal four times on one line.
+ * refused, so one login refused for several folders prints its refusal once.
  */
 export function describeSecretsFailures(
 	failures: readonly SecretsFailure[],
@@ -480,11 +479,10 @@ function coreChecks(
 		});
 	}
 
-	// Fast: a few files and one bind probe per stray port. Silent otherwise:
-	// the run falls back to a refused connection minutes later. Not before the
-	// checkout has ever allocated its ports: the block is an unprobed preview
-	// then, and every URL a shared file carries would read as stray. One line
-	// per variable: joined, they made a warning of kilobytes on one line.
+	// Fast: a few files and one bind probe per stray port. Without it the run
+	// meets a refused connection minutes later. Skipped until the checkout has
+	// allocated its ports: an unprobed preview block would make every URL a
+	// shared file carries read as stray. One line per variable.
 	checks.push({
 		name: "Loopback URLs point at this checkout",
 		severity: "warning",

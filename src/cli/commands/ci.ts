@@ -367,9 +367,8 @@ async function runCi(parsed: CiRequest): Promise<number> {
 	const run = () =>
 		runForwardingSignals(async (signal) => {
 			try {
-				// App-only CI (no containers selected): prepare directly over `ciApps`
-				// so app ports (including extraPorts) are probed and `afterApps` seeding
-				// runs in one session with all app/seed output on stderr.
+				// App-only CI (no containers selected): prepared over `ciApps` so
+				// their ports, extraPorts included, are probed.
 				if (services.length === 0 && ciApps.length > 0) {
 					try {
 						const prepared = await pipeline.prepare({
@@ -426,9 +425,6 @@ async function runCi(parsed: CiRequest): Promise<number> {
 
 						if (ciApps.length === 0) return runCommand(signal);
 
-						// Start prerequisite `afterApps` and requested `--apps` in one
-						// session so `afterApps` are seeded before dependent apps spawn
-						// without killing/restarting them, and keep stdout pure.
 						const selected = resolveSelectedApps(env.apps, ciApps);
 						const appNames = Object.keys(selected.apps);
 						const appPrepared: Prepared = {

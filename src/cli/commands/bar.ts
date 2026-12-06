@@ -146,11 +146,8 @@ async function runInstall(fromSource: boolean): Promise<void> {
 }
 
 /**
- * `bar update` is the manual half of the same path `dev` takes automatically.
- *
- * Always passes `minRegistryVersion`, so a release that still cannot read this
- * CLI's registry is refused with a message rather than installed over a working
- * app.
+ * Always passes `minRegistryVersion`, so a release that cannot read this CLI's
+ * registry is refused with a message rather than installed over a working app.
  */
 async function runUpdate(): Promise<void> {
 	const installed = readInstalledBarInfo();
