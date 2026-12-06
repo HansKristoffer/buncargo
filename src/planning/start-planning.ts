@@ -29,7 +29,7 @@ export function assertOnlyAppNames(
 	apps: Readonly<Record<string, unknown>>,
 	onlyApps: readonly string[] | undefined,
 ): void {
-	const unknown = (onlyApps ?? []).filter((name) => !(name in apps));
+	const unknown = (onlyApps ?? []).filter((name) => !Object.hasOwn(apps, name));
 	if (unknown.length > 0) {
 		throw new Error(`Unknown app name(s) in onlyApps: ${unknown.join(", ")}`);
 	}
