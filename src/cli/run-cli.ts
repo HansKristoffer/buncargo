@@ -1010,39 +1010,33 @@ async function runDevFlow<
 				);
 			}
 
-			const claimedPrereqs = await pipeline.claimApps(prepared, {
-				apps: startablePrereqs,
-				reused: prereqClassified.reusedApps,
-				leasePolicy: cliLeasePolicy({
-					takeover: () => initialTakeover(false),
-				}),
-				signal,
-			});
-			const [firstSkip] = claimedPrereqs.skipped;
-			if (firstSkip) {
-				throw new CliError(
-					`--seed cannot start ${firstSkip.app}: ${firstSkip.key} is in use by another run.`,
-					[
-						...describeLeaseRefusal(firstSkip),
-						...leaseTakeoverHints(firstSkip),
-					],
-				);
-			}
-
-			const view = await openDevOutput(env, claimedPrereqs.apps, {
-				tui: "off",
-			});
-			failureContext.output = view.output;
+			let view: Awaited<ReturnType<typeof openDevOutput>> | undefined;
 			let spawnedPids: Record<string, number> = {};
 			try {
-				signal.throwIfAborted();
-				view.start();
-				const pids = await pipeline.spawn(claimedPrereqs, {
+				const pids = await pipeline.seedWithPrerequisites(prepared, {
+					apps: startablePrereqs,
+					reused: prereqClassified.reusedApps,
+					leasePolicy: cliLeasePolicy({
+						takeover: () => initialTakeover(false),
+					}),
 					signal,
-					output: view.output,
-					waitForExit: false,
-					keepOthersOnFailure: false,
-					watch: false,
+					open: async (claimed) => {
+						const [firstSkip] = claimed.skipped;
+						if (firstSkip) {
+							throw new CliError(
+								`--seed cannot start ${firstSkip.app}: ${firstSkip.key} is in use by another run.`,
+								[
+									...describeLeaseRefusal(firstSkip),
+									...leaseTakeoverHints(firstSkip),
+								],
+							);
+						}
+						view = await openDevOutput(env, claimed.apps, { tui: "off" });
+						failureContext.output = view.output;
+						signal.throwIfAborted();
+						view.start();
+						return view.output;
+					},
 					reactiveTasks: false,
 					onAppPhase: (name, life, previous) => {
 						trackRunning(options.runningApps, name, life, previous);
@@ -1061,7 +1055,7 @@ async function runDevFlow<
 				} finally {
 					for (const name of Object.keys(spawnedPids))
 						options.runningApps.delete(name);
-					await view.stop();
+					await view?.stop();
 				}
 			}
 

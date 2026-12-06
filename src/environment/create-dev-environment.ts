@@ -437,6 +437,7 @@ function createEnvironment(
 		secretsSession: lifecycle.secretsSession,
 		claimApps: appPipeline.claimApps,
 		spawn: appPipeline.spawn,
+		seedWithPrerequisites: appPipeline.seedWithPrerequisites,
 		notify: serviceWatch.report,
 		reportTo: (output) => {
 			ctx.output = output;

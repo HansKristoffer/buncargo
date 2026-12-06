@@ -18,6 +18,7 @@ import type {
 } from "../core/process/dev-servers";
 import type { CapturedValue } from "../core/process/output-capture";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
+import type { RunOutput } from "../core/process/run-output";
 import { loadAppSecrets } from "../core/secrets/index";
 import { formatDone, formatStep, formatWarn } from "../core/style";
 import type {
@@ -213,6 +214,19 @@ export interface AppPipelineDeps {
 export interface AppPipeline {
 	claimApps(prepared: Prepared, options?: ClaimAppsOptions): Promise<Claimed>;
 	spawn(claimed: Claimed, options?: SpawnOptions): Promise<DevServerPids>;
+	/**
+	 * Claim, open the output (`open` may refuse the claim by throwing) and
+	 * spawn, for a session that returns once the apps are ready and a
+	 * `seed.afterApps` seed has run: `dev --seed` and `ci --apps`. The apps
+	 * keep running.
+	 */
+	seedWithPrerequisites(
+		prepared: Prepared,
+		options: ClaimAppsOptions &
+			Pick<SpawnOptions, "reactiveTasks" | "onAppPhase"> & {
+				open(claimed: Claimed): RunOutput | Promise<RunOutput>;
+			},
+	): Promise<DevServerPids>;
 }
 
 /**
@@ -621,5 +635,27 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 		}
 	}
 
-	return { claimApps, spawn };
+	async function seedWithPrerequisites(
+		prepared: Prepared,
+		{
+			open,
+			reactiveTasks,
+			onAppPhase,
+			...claim
+		}: Parameters<AppPipeline["seedWithPrerequisites"]>[1],
+	): Promise<DevServerPids> {
+		const claimed = await claimApps(prepared, claim);
+		const output = await open(claimed);
+		return spawn(claimed, {
+			signal: claim.signal,
+			output,
+			waitForExit: false,
+			keepOthersOnFailure: false,
+			watch: false,
+			reactiveTasks,
+			onAppPhase,
+		});
+	}
+
+	return { claimApps, spawn, seedWithPrerequisites };
 }

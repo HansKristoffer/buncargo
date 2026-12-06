@@ -339,14 +339,10 @@ async function runCi(parsed: CiRequest): Promise<number> {
 			...(afterApps.length > 0 ? ["seed"] : []),
 		]);
 		try {
-			const claimed = await pipeline.claimApps(prepared, { signal });
 			try {
-				await pipeline.spawn(claimed, {
+				await pipeline.seedWithPrerequisites(prepared, {
 					signal,
-					output: stderrOut.output,
-					waitForExit: false,
-					keepOthersOnFailure: false,
-					watch: false,
+					open: () => stderrOut.output,
 					reactiveTasks,
 				});
 			} catch (error) {
