@@ -8,9 +8,8 @@ import { formatWarn } from "../style";
  * Restarting an app when its files change, with one recursive watcher per
  * path, so the app's own command needs no `--watch`.
  *
- * `bun --watch` keeps about 3,000 descriptors per reload on macOS; a few
- * watched APIs across checkouts filled the machine's file table and failed
- * typecheckers, simulators and browsers with ENFILE. Here every reload is a
+ * `bun --watch` keeps about 3,000 descriptors per reload on macOS, which across
+ * checkouts exhausts the machine's file table (ENFILE). Here every reload is a
  * fresh process (the supervisor's restart: SIGTERM, wait for the exit, spawn),
  * so nothing accumulates, and the watcher is one FSEvents stream per path.
  */

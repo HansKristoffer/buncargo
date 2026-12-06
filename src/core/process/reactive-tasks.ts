@@ -125,11 +125,7 @@ interface TaskRuntime {
 	triggeredInitialReady: boolean;
 }
 
-/**
- * Coordinates reactive one-shot tasks for one dev session: `onAppReady`
- * triggers (initial + restarts), `watch` file triggers, manual `trigger()`
- * (TUI `r`), single-flight coalescing, and clean cancellation on shutdown.
- */
+/** Runs one dev session's reactive tasks, as described at the top of this module. */
 export class ReactiveTaskRunner {
 	private readonly entries = new Map<string, TaskRuntime>();
 	private readonly readyApps: Set<string>;

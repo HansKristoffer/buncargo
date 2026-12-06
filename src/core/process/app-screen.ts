@@ -16,10 +16,9 @@ function loadXterm(): typeof import("@xterm/headless") {
 }
 
 /**
- * Scrollback each app's virtual screen keeps in interactive TUI mode.
- * Full logs rotate on disk (`.buncargo/logs/<run>/<app>.log`, opened with `l`),
- * so 3,000 rows (~100 screens per app) bounds multi-app TUI heap without
- * losing recent context.
+ * Scrollback each app's virtual screen keeps in the TUI. Full logs rotate on
+ * disk (`.buncargo/logs/<run>/<app>.log`, opened with `l`), so 3,000 rows
+ * (~100 screens per app) bounds TUI heap and keeps recent context.
  */
 const SCREEN_SCROLLBACK = 3_000;
 

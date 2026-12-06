@@ -5,12 +5,10 @@ import { execAsync, runSync } from "./exec";
 /**
  * One reading of every TCP listener on the machine.
  *
- * Asking `lsof` per port is what a dev run used to do: three times per port,
- * plus a `ps` and a second `lsof` for each owner, and every one of those is a
- * fork. On macOS a single `lsof` answers every port at once. On Linux we read
- * `/proc/net/tcp{,6}` and `/proc/<pid>/{fd,comm,cwd}` directly, forking
- * nothing and skipping the `/proc/<pid>/fd` scan altogether when none of the
- * asked ports is listening.
+ * Asking per port costs a fork per port and per owner. On macOS a single
+ * `lsof` answers every port at once. On Linux we read `/proc/net/tcp{,6}` and
+ * `/proc/<pid>/{fd,comm,cwd}` directly, forking nothing and skipping the
+ * `/proc/<pid>/fd` scan altogether when none of the asked ports is listening.
  *
  * Everything here degrades to "nothing found" rather than throwing: a machine
  * without `lsof` or `/proc`, or a sandbox that refuses them, must still be
@@ -142,8 +140,7 @@ export async function readLinuxListeningInodesAsync(
 
 /**
  * Map a set of listening `(port -> socket inodes)` to their owning pids and
- * executable names by scanning `/proc/<pid>/fd`. Skips the scan completely
- * when `inodesByPort` is empty.
+ * executable names by scanning `/proc/<pid>/fd`.
  */
 export function resolveLinuxInodeOwners(
 	inodesByPort: ListeningInodesByPort,
@@ -215,11 +212,9 @@ export function resolveLinuxInodeOwners(
 }
 
 /**
- * Host port from an `lsof` name field.
- *
- * Handles `*:3000`, `127.0.0.1:5432` and `[::1]:5173`; the last colon is the
- * port separator in all three, which is why an IPv6 address does not need
- * unwrapping first.
+ * Host port from an `lsof` name field (`*:3000`, `127.0.0.1:5432`,
+ * `[::1]:5173`): the last colon is the port separator in all three, so an
+ * IPv6 address needs no unwrapping.
  */
 function portFromLsofName(name: string): number | undefined {
 	const colon = name.lastIndexOf(":");
@@ -297,7 +292,7 @@ function parseProcessCwds(output: string): Map<number, string> {
 
 const LSOF_LISTENERS = ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"];
 const LSOF_TIMEOUT_MS = 5000;
-/** `lsof` output past this is cut off, as it always was. */
+/** `lsof` output past this is cut off. */
 const LSOF_MAX_BYTES = 1024 * 1024;
 
 function lsofCwdArgv(pids: readonly number[]): string[] {

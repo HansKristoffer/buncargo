@@ -186,7 +186,6 @@ export function joinWrappedUrls(text: string): string {
 		const lastToken = TRAILING_TOKEN.exec(previous);
 		const trailingUrl = TRAILING_URL.exec(previous);
 
-		// The scheme itself was split across rows: `htt`, then `ps://…`.
 		const splitScheme =
 			lastToken?.[1] &&
 			token &&
@@ -269,13 +268,12 @@ function lastMatch(
  * Raw output as stripped, complete lines, one chunk at a time: returns the
  * lines each chunk completed, each ending in `\n` (`""` when none did).
  *
- * Only whole lines: a URL cut off mid-chunk is still a valid URL, and
- * reporting it would render files and restart apps with it. Raw output is
- * held back while an escape is still open at the chunk's end: stripped
+ * Only whole lines: a URL cut off mid-chunk still parses as a URL. Raw output
+ * is held back while an escape is still open at the chunk's end: stripped
  * half-way, a hyperlink would lose the URL it carries, and a colour code
  * would stay in the line. So is a `\r` ending the chunk, which may be half of
- * a `\r\n`: read alone it is a line break of its own, and the blank line after
- * it would keep a wrapped URL's rows apart.
+ * a `\r\n`: read alone, the blank line after it would keep a wrapped URL's
+ * rows apart.
  */
 export function createStrippedLineFeed(
 	options: {

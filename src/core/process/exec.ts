@@ -30,7 +30,7 @@ export interface CommandResult extends ExecResult {
 
 /**
  * A child's exit as a shell reports it: its code, or 128 plus the signal
- * that killed it. A signalled child has no code, and reading that as 0 made
+ * that killed it. A signalled child has no code; reading that as 0 would make
  * a killed command look like it succeeded.
  */
 export function shellExitCode(
@@ -90,8 +90,8 @@ export function runSync(
 }
 
 /**
- * Execute a shell command asynchronously. With `verbose`, `onOutputLine`
- * takes each line of output instead of the terminal.
+ * Run a command (a shell string, or argv with no shell) asynchronously. With
+ * `verbose`, `onOutputLine` takes each line of output instead of the terminal.
  */
 export async function execAsync(
 	cmd: string | readonly string[],

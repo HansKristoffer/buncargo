@@ -144,11 +144,9 @@ function signalGroup(
 }
 
 /**
- * Waits until nothing of `child` runs, or `ms` has passed.
- *
- * Wakes immediately when a direct child emits `exit` instead of sleeping a
- * full poll tick first, then uses a short progressive poll if other members of
- * its process group outlive the leader (or for an adopted `DetachedApp`).
+ * Waits until nothing of `child` runs, or `ms` has passed. Wakes on a direct
+ * child's `exit` rather than a full poll tick, then polls progressively while
+ * other group members outlive the leader (or for an adopted `DetachedApp`).
  */
 async function waitUntilGone(
 	child: AppChild | DetachedApp,

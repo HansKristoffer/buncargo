@@ -53,23 +53,19 @@ type PortOwnerRuntime = Pick<ContainerRuntimeAdapter, "name" | "containers">;
 
 export interface PortOwnerLookupOptions extends SyncPortOwnerOptions {
 	/**
-	 * Runtime to ask about container-held ports.
-	 *
-	 * Defaults to Docker, which is right for the callers that leave it out: the
-	 * `:443` squatter check and the dev-server ports, where the holder is a
-	 * local process and the container lookup only enriches the message. The
-	 * service ports, where the holder really can be a container on either
-	 * runtime, pass the resolved one. Read through the runtime's async
-	 * listing, so only the async lookups take it.
+	 * Runtime to ask about container-held ports. Defaults to Docker, which
+	 * suits the callers that omit it (the `:443` squatter check, dev-server
+	 * ports): their holder is a local process and the container lookup only
+	 * enriches the message. Service ports, which a container on either runtime
+	 * can hold, pass the resolved one. Only the async lookups take it.
 	 */
 	runtime?: PortOwnerRuntime;
 	/**
 	 * Runtimes to ask when the selected one has no container on the port.
 	 *
-	 * A container left behind by the other backend still holds the port, but to
-	 * the selected runtime it is invisible, so the message degrades to the
-	 * daemon process that owns the socket (`com.docker.backend`) rather than
-	 * "the Docker container from this same project". Passed in rather than
+	 * A container left by the other backend is invisible to the selected
+	 * runtime, so the message would name the daemon that owns the socket
+	 * (`com.docker.backend`) instead of the container. Passed in rather than
 	 * resolved here so `core/` stays below the runtime-resolution layer, and so
 	 * `killPortOwner`'s poll loop does not probe every runtime ten times a
 	 * second for an answer only the startup check reports.
@@ -99,13 +95,10 @@ const BIND_PROBE_HOSTS = ["127.0.0.1", "::1", "0.0.0.0", "::"] as const;
 type BindProbeResult = "free" | "in-use" | "unprobeable";
 
 /**
- * Probe whether `port` can be bound locally across loopback and wildcard
- * addresses.
- *
- * Returns `"in-use"` on `EADDRINUSE`, `"unprobeable"` when binding is denied
- * (`EACCES`/`EPERM`, e.g. privileged ports `< 1024` as a non-root user) or no
- * address bound, and `"free"` only when at least one address bound cleanly and
- * none reported `"in-use"` or `"unprobeable"`.
+ * Probe `port` on loopback and wildcard addresses: `"in-use"` on
+ * `EADDRINUSE`, `"unprobeable"` when binding is denied (`EACCES`/`EPERM`, e.g.
+ * privileged ports `< 1024` as a non-root user) or no address bound, `"free"`
+ * otherwise.
  */
 function probePortBind(port: number): BindProbeResult {
 	let bound = false;
@@ -193,11 +186,11 @@ export async function currentPortOwner(
 /**
  * An owner lookup that also catches the holders it cannot see.
  *
- * The lookup answers from `lsof` and the container runtime. A port it reports
- * free but that will not bind is held by something invisible to this user, and
- * an app given that port drifts to the next one or never answers, which tore
- * down healthy apps along with it. Binding is only tried when the lookup found
- * nothing, so ports our own containers and processes hold are never touched.
+ * A port `lsof` and the container runtime report free but that will not bind
+ * is held by something invisible to this user; an app given that port drifts
+ * to the next one or never answers. Binding is only tried when the lookup
+ * found nothing, so ports our own containers and processes hold are never
+ * touched.
  */
 export function withBindProbe(
 	lookup: (port: number) => PortOwner | null,
@@ -269,11 +262,9 @@ export function mergeContainerOwners(
 /**
  * Answers "who holds this port" for many ports from one reading of the system.
  *
- * A dev run asks the same question in four places (the port allocator, the
- * service preflight, the CLI's app classifier and the spawner) for every
- * service and app port. Each answer used to cost an `lsof`, a `docker ps`, a
- * `ps` and a second `lsof`, so a small config forked about thirty times before
- * the first dev server started.
+ * A dev run asks in four places (the port allocator, the service preflight,
+ * the CLI's app classifier and the spawner) for every service and app port;
+ * reading per answer would fork `lsof`, `docker ps` and `ps` each time.
  *
  * Deliberately a snapshot, not a cache with invalidation: it is created for a
  * phase, used, and thrown away. Anything that changes ownership on purpose,
@@ -593,10 +584,7 @@ export function getPortOwner(
 	}).owner(port);
 }
 
-/**
- * Get the PID of the process using a specific port.
- * Returns null if no process is using the port.
- */
+/** The PID of the process listening on `port`, or null when none is. */
 export function getProcessOnPort(port: number): number | null {
 	return listeningPids(port)[0] ?? null;
 }
@@ -840,9 +828,9 @@ function describeStaleStack(
 }
 
 /**
- * A process name with its open parentheses closed. Linux cuts a process name
- * at 15 characters (`next-server (v16.4.5)` reads `next-server (v1`), which
- * left the line around it one parenthesis short; the cut is marked with `…`.
+ * A process name with its open parentheses closed and the cut marked with
+ * `…`: Linux cuts a process name at 15 characters (`next-server (v16.4.5)`
+ * reads `next-server (v1`).
  */
 function closeParens(command: string): string {
 	let open = 0;
@@ -872,8 +860,8 @@ export function formatPortOwner(
 		const selected = options.runtime;
 		const holder = container.runtime;
 
-		// Checked before the runtime mismatch: its advice, `dev --down` on the
-		// other runtime, stops this checkout's current name, not the old one.
+		// Checked before the runtime mismatch: that advice (`dev --down` on the
+		// other runtime) stops this checkout's current name, not the old one.
 		const stale = options.checkout
 			? staleStackProject(container, options.checkout)
 			: undefined;
@@ -882,10 +870,8 @@ export function formatPortOwner(
 			return `${base}, ${describeStaleStack(stale, staleRuntime)}`;
 		}
 
-		// Name the backend only when it is not the one this run selected.
-		// Saying "on Docker" to someone who only has Docker is noise; saying it
-		// to someone running Apple is the whole answer. The runtime is a product
-		// name rather than an adjective, so it goes after the noun: "Apple
+		// Name the backend only when it is not the one this run selected. The
+		// runtime is a product name, so it goes after the noun: "Apple
 		// container" cannot qualify "container".
 		if (selected !== undefined && holder !== undefined && holder !== selected) {
 			return `${base}, running on ${containerRuntimeDisplayName(holder)} while this project is configured for ${containerRuntimeDisplayName(selected)}. Stop it with \`buncargo dev --down --runtime=${holder}\`, or set docker.runtime to "${holder}".`;

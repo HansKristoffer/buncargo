@@ -585,7 +585,6 @@ export class AppSupervision {
 		child: OwnedChild,
 		exit: { code: number | null; signal: NodeJS.Signals | null },
 	): Promise<void> {
-		// Replaced on purpose (`restartOn`): its exit is not the app's.
 		if (this.replaced.has(child)) {
 			this.live.delete(child);
 			return;
@@ -645,10 +644,10 @@ export class AppSupervision {
 				? `on ${child.signalCode}`
 				: `with ${child.exitCode ?? "no code"}`;
 		try {
-			// The ports first, read now: a start of this checkout soon after
-			// binds them, and only what holds them at the exit is what it left.
-			// Its leader is gone and its servers are the init process's, so the
-			// tree names none of them (no `descendants`); its group still does.
+			// The ports are read now: a start of this checkout soon after binds
+			// them, and only what holds them at the exit is what it left. Its
+			// leader is gone and its servers are reparented to init, so the tree
+			// names none of them (no `descendants`); its group still does.
 			const [freed] = await Promise.all([
 				this.options.clearLeftovers?.(name, ports) ?? [],
 				terminateOwnedProcess(child, LEFTOVER_GRACE_MS),
