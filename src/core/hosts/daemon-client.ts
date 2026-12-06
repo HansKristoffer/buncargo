@@ -16,10 +16,9 @@ import { describePortSquatter } from "./squatter";
 /**
  * Talking to the named-hosts daemon from the CLI side.
  *
- * Deliberately separate from the daemon itself. This reaches for the service
- * manifest and, to name whatever else is holding `:443`, for the container
- * runtimes, none of which belongs in the single file a root launchd job
- * executes.
+ * Deliberately separate from the daemon itself: this reaches for the service
+ * manifest and, to name whatever else holds `:443`, the container runtimes,
+ * none of which belongs in the single file a root launchd job executes.
  */
 
 /**
@@ -141,17 +140,15 @@ export type DaemonRouteCheck = { ok: true } | { ok: false; reason: string };
  *
  * Registering a route only writes a file, and a daemon whose loop has stopped
  * keeps answering health checks with a map that will never contain it.
- * Without this the CLI advertises `https://app.project.localhost` and the
- * browser gets a 404 from our own proxy, the failure this whole check exists
- * to prevent. Each probe asks the daemon to reload first (`?refresh`), so a
- * healthy daemon settles it in one round trip.
+ * Without this the CLI would advertise `https://app.project.localhost` while
+ * the browser gets a 404 from our own proxy. Each probe asks the daemon to
+ * reload first (`?refresh`), so a healthy daemon settles it in one round trip.
  *
  * A probe that does not answer is retried rather than reported. The daemon
  * rebinds its listener whenever the CLI remints the certificate, which is
  * exactly what the first run in a new worktree causes, and that rebind cuts
  * off the probe that asked for it: a single unanswered probe is the normal
- * shape of a healthy startup, and treating it as fatal downgraded that run to
- * `localhost:port` for no reason.
+ * shape of a healthy startup.
  */
 export async function waitForDaemonRoutes(
 	hostnames: string[],
@@ -233,8 +230,8 @@ export const SERVICE_START_TIMEOUT_MS = 15_000;
  *
  * The daemon is briefly down after its own stall exit, while another project
  * reinstalls it, and at login. A run cannot attach later, because its apps'
- * environments are fixed at spawn, so one unanswered probe put it on
- * `localhost:port` for its whole life.
+ * environments are fixed at spawn, so giving up on one unanswered probe would
+ * leave it on `localhost:port` for its whole life.
  */
 export const DAEMON_RESTART_GRACE_MS = 2_000;
 
@@ -281,9 +278,8 @@ export type DaemonStart = { ok: true } | { ok: false; message: string };
 /**
  * Confirm the machine's `:443` proxy is up, or say what to do about it.
  *
- * Never starts one itself. A user-level daemon could not bind `:443` alongside
- * the installed service anyway, and now that the listener sets `SO_REUSEPORT`
- * so a reload can hand over without a gap, a second process would bind
+ * Never starts one itself. The listener sets `SO_REUSEPORT` for a gapless
+ * reload handover, so a second process would bind `:443`
  * *successfully* and the two would answer from separate route maps at random.
  * The service is the only thing that owns this port; every caller here reaches
  * this after `runHostsInstall` has loaded it.

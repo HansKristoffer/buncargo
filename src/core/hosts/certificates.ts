@@ -66,11 +66,9 @@ async function downloadMkcert(mkcert: MkcertSource): Promise<string> {
  * finds the winner's certificate already sufficient and mints nothing.
  *
  * Downloads `mkcert` when a mint is due and none is installed, and throws
- * with an actionable message when even that fails.
- * Most runs need no mint, and pay for no download: a mint that finds no binary
- * releases the lock, downloads, and checks again. Callers on the `buncargo
- * dev` path treat a failure as "fall back to localhost:port", not as a fatal
- * error.
+ * with an actionable message when even that fails. Most runs need no mint and
+ * pay for no download. Callers on the `buncargo dev` path treat a failure as
+ * "fall back to localhost:port", not as a fatal error.
  */
 export async function syncCertificateForRoutes(
 	mkcert: MkcertSource,
@@ -91,10 +89,8 @@ export async function syncCertificateForRoutes(
 		const done = await withFileLock(certPath, async () => {
 			const routes = await loadHostRoutes();
 
-			// Remembered names as well as live routes: a certificate minted from
-			// the registry alone loses a project's names the moment it stops, and
-			// reminting on its next run rebinds the daemon and drops every other
-			// project's websockets.
+			// Remembered names as well as live routes, so a stopped project keeps
+			// its coverage (`cert-names.ts`).
 			const remembered = await rememberCertNames({
 				root: options.root,
 				names: include,
@@ -108,9 +104,9 @@ export async function syncCertificateForRoutes(
 			].sort();
 			const wanted = hostnamesForCertificate(hostnames);
 
-			// Resolving/downloading a tool can take minutes. Release the lock
-			// so the daemon can go on reading the last valid certificate, then
-			// recompute the union, which a concurrent run may have widened.
+			// Downloading can take minutes. Release the lock so the daemon can
+			// go on reading the last valid certificate, then recompute the
+			// union, which a concurrent run may have widened.
 			if (!mkcertPath && certNeedsRenewal(certPath, wanted)) return false;
 
 			mintCert(wanted, { mkcertPath, timeoutMs: MINT_TIMEOUT_MS });
