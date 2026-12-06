@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { isRecord, safeJsonParse } from "hanzio";
@@ -77,38 +76,34 @@ function identities(value: unknown, depth = 0): StoredIdentity[] {
 export function readShopifySession(
 	file = shopifySessionFile(),
 ): ShopifySession | undefined {
-	try {
-		const store = JSON.parse(readFileSync(file, "utf8")) as {
-			sessionStore?: unknown;
-			currentSessionId?: unknown;
-		};
-		if (
-			typeof store.sessionStore !== "string" ||
-			store.sessionStore.length <= 2 ||
-			typeof store.currentSessionId !== "string" ||
-			store.currentSessionId.length === 0
-		) {
-			return undefined;
-		}
-
-		// An unreadable store is still a session: the CLI decides.
-		const parsedStore = safeJsonParse(store.sessionStore);
-		const found = parsedStore.ok ? identities(parsedStore.data) : [];
-		const identity =
-			found.find((entry) => entry.userId === store.currentSessionId) ??
-			found[0];
-		const expiresAt =
-			typeof identity?.expiresAt === "string"
-				? new Date(identity.expiresAt)
-				: undefined;
-
-		return {
-			expiresAt:
-				expiresAt && !Number.isNaN(expiresAt.getTime()) ? expiresAt : undefined,
-		};
-	} catch {
+	const store = readJsonDocumentSync(file, (value) =>
+		isRecord(value) ? value : undefined,
+	);
+	const sessionStore = store?.sessionStore;
+	const currentSessionId = store?.currentSessionId;
+	if (
+		typeof sessionStore !== "string" ||
+		sessionStore.length <= 2 ||
+		typeof currentSessionId !== "string" ||
+		currentSessionId.length === 0
+	) {
 		return undefined;
 	}
+
+	// An unreadable store is still a session: the CLI decides.
+	const parsedStore = safeJsonParse(sessionStore);
+	const found = parsedStore.ok ? identities(parsedStore.data) : [];
+	const identity =
+		found.find((entry) => entry.userId === currentSessionId) ?? found[0];
+	const expiresAt =
+		typeof identity?.expiresAt === "string"
+			? new Date(identity.expiresAt)
+			: undefined;
+
+	return {
+		expiresAt:
+			expiresAt && !Number.isNaN(expiresAt.getTime()) ? expiresAt : undefined,
+	};
 }
 
 /** A minute of slack: a token that expires mid-start is as good as expired. */

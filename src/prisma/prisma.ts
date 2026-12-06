@@ -23,17 +23,19 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	containerRuntimeForEnv,
 	ensureServicesRunning,
 } from "../container-runtime";
 import { agentAwareProcessEnv } from "../core/child-env";
+import { readPackageJson } from "../core/package-manager";
 import { toPortMap } from "../core/ports";
 import { shellExitCode } from "../core/process/exec";
+import { plural } from "../core/style";
 import { getComposeServiceName } from "../planning";
 import type {
 	AppConfig,
@@ -65,7 +67,7 @@ export function installedPrismaMajor(dir: string): number | undefined {
 		const manifest = createRequire(join(dir, "package.json")).resolve(
 			"prisma/package.json",
 		);
-		const { version } = JSON.parse(readFileSync(manifest, "utf8"));
+		const version = readPackageJson(dirname(manifest))?.version;
 		const major = Number.parseInt(String(version), 10);
 		return Number.isFinite(major) ? major : undefined;
 	} catch {
@@ -309,9 +311,9 @@ export function createPrismaRunner<
 		);
 		if (!missing?.length) return false;
 
-		const plural = missing.length === 1 ? "" : "s";
+		const count = plural(missing.length, "migration");
 		console.error(
-			`❌ ${describeDatabaseUrl(url)} applied ${missing.length} migration${plural} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten.`,
+			`❌ ${describeDatabaseUrl(url)} applied ${count} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten.`,
 		);
 		console.error(
 			"   Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes. Ask before running it.",
