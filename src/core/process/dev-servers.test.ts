@@ -32,10 +32,12 @@ const LONG = { timeoutMs: 10_000 };
 
 // Every run a test starts is stopped after it, however it ends, before its
 // temporary directories go (hooks run in the order they are registered).
+// Stopping several apps' process groups outlasts the default hook timeout
+// on a slow runner, so the hook gets the budget the tests themselves have.
 const runs: Record<string, number>[] = [];
 afterEach(async () => {
 	for (const pids of runs.splice(0)) await stopDevServers(pids);
-});
+}, 20_000);
 const tempDir = useTempDirs();
 
 /** {@link startDevServers}, with the run stopped after the test. */
