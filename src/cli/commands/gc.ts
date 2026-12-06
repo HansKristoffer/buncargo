@@ -116,22 +116,30 @@ interface GcRequest {
 	json: boolean;
 }
 
+/** A `GcJson` with nothing in it but `found`, its keys in the document's order. */
+function gcDocument(
+	dryRun: boolean,
+	found: Partial<Omit<GcJson, "dryRun">> = {},
+): GcJson {
+	return {
+		dryRun,
+		stacks: [],
+		volumes: [],
+		claims: [],
+		skippedVolumes: 0,
+		tempDirs: [],
+		failed: [],
+		...found,
+	};
+}
+
 async function runGc(request: GcRequest): Promise<number> {
 	const claims = readClaimsOrSay();
 	if (!claims) return 1;
 
 	const runtimes = availableContainerRuntimes();
 	if (runtimes.length === 0) {
-		const empty: GcJson = {
-			dryRun: request.dryRun,
-			stacks: [],
-			volumes: [],
-			claims: [],
-			skippedVolumes: 0,
-			tempDirs: [],
-			failed: [],
-		};
-		return finishGc(request, empty, {
+		return finishGc(request, gcDocument(request.dryRun), {
 			noRuntime: "No container runtime is running.",
 		});
 	}
@@ -150,16 +158,7 @@ async function runDryGc(
 		volumes: true,
 	});
 	if (answered.length === 0) {
-		const empty: GcJson = {
-			dryRun: true,
-			stacks: [],
-			volumes: [],
-			claims: [],
-			skippedVolumes: 0,
-			tempDirs: [],
-			failed: [],
-		};
-		return finishGc(request, empty, {
+		return finishGc(request, gcDocument(true), {
 			noRuntime: "No container runtime answered.",
 		});
 	}
@@ -185,15 +184,11 @@ async function runDryGc(
 		idleLimitMs: request.idleMs,
 	});
 
-	const document: GcJson = {
-		dryRun: true,
+	const document = gcDocument(true, {
 		stacks: plan.stacks,
 		volumes: plan.volumes.map((volume) => ({ ...volume, removed: false })),
 		claims: plan.claims,
-		skippedVolumes: 0,
-		tempDirs: [],
-		failed: [],
-	};
+	});
 	return finishGc(request, document, { seen: { runs, alive } });
 }
 
@@ -242,15 +237,11 @@ async function runLiveGc(
 	}
 
 	if (answered.length === 0) {
-		const document: GcJson = {
-			dryRun: false,
+		const document = gcDocument(false, {
 			stacks,
 			volumes: volumeResults,
-			claims: [],
-			skippedVolumes: 0,
-			tempDirs: [],
 			failed,
-		};
+		});
 		return finishGc(request, document);
 	}
 
@@ -374,15 +365,13 @@ async function runLiveGc(
 		}))
 		.sort((a, b) => a.offset - b.offset || a.key.localeCompare(b.key));
 
-	const document: GcJson = {
-		dryRun: false,
+	const document = gcDocument(false, {
 		stacks,
 		volumes: volumeResults,
 		claims: prunedClaims,
 		skippedVolumes,
-		tempDirs: [],
 		failed,
-	};
+	});
 	return finishGc(request, document, { seen: seen ?? { runs: freshRuns } });
 }
 
