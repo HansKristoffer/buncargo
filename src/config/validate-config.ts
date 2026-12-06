@@ -1,12 +1,26 @@
 import { getErrorMessage } from "hanzio";
 import type { AnyDevConfig, DevConfigLike } from "../types";
 import { applyIntegrations } from "./integrations";
-import { validateConfigShape } from "./validate-shape";
 import { validateApps } from "./validation/apps";
+import { validateSupplementShapes } from "./validation/config-shapes";
 import { createValidationContext } from "./validation/context";
+import { validateEntryShapes } from "./validation/entry-shapes";
 import { validateReferences } from "./validation/references";
 import { validateRuntimeOptions } from "./validation/runtime-options";
 import { validateServices } from "./validation/services";
+import { createShapeChecks } from "./validation/shape-checks";
+
+/** Validate imported config shapes before any semantic check dereferences them. */
+function validateConfigShape(value: unknown): string[] {
+	const errors: string[] = [];
+	const checks = createShapeChecks(errors);
+	if (!checks.record(value, "config")) return errors;
+	checks.fields(value, "", ["projectPrefix"], "string");
+	checks.fields(value, "", ["env"], "function");
+	validateEntryShapes(value, checks);
+	validateSupplementShapes(value, checks);
+	return errors;
+}
 
 /**
  * Collect every problem with a dev config, in the order they were found.

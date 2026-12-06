@@ -12,10 +12,10 @@ import {
 	OPTIONS_KEYS,
 	PRISMA_KEYS,
 	PROFILE_KEYS,
+	PROFILE_LINK_KEYS,
 	RENAMED_KEYS,
 	SEED_KEYS,
 	TASK_KEYS,
-	unknownKeyErrors,
 } from "./key-tables";
 import type { ShapeChecks } from "./shape-checks";
 
@@ -24,20 +24,20 @@ function validateSectionShapes(
 	value: Record<string, unknown>,
 	checks: ShapeChecks,
 ): void {
-	const { errors, object, record, check, fields } = checks;
+	const { object, record, check, fields, unknownKeys } = checks;
 	for (const key of ["docker", "options", "prisma", "seed", "hooks"]) {
 		if (value[key] !== undefined) record(value[key], key);
 	}
 
 	if (object(value.docker)) {
-		errors.push(...unknownKeyErrors(value.docker, "docker", DOCKER_KEYS));
+		unknownKeys(value.docker, "docker", DOCKER_KEYS);
 		for (const type of ["string", "boolean"] as const)
 			fields(value.docker, "docker.", keysChecked(DOCKER_KEYS, type), type);
 	}
 
 	if (object(value.prisma)) {
 		const { urlEnvVar, generateCheck } = value.prisma;
-		errors.push(...unknownKeyErrors(value.prisma, "prisma", PRISMA_KEYS));
+		unknownKeys(value.prisma, "prisma", PRISMA_KEYS);
 		fields(
 			value.prisma,
 			"prisma.",
@@ -62,7 +62,7 @@ function validateSectionShapes(
 	}
 
 	if (object(value.seed)) {
-		errors.push(...unknownKeyErrors(value.seed, "seed", SEED_KEYS));
+		unknownKeys(value.seed, "seed", SEED_KEYS);
 		for (const type of ["string", "function", "boolean"] as const)
 			fields(value.seed, "seed.", keysChecked(SEED_KEYS, type), type);
 		checks.secretsScope(value.seed.secrets, "seed.secrets");
@@ -193,10 +193,10 @@ function validateEgressGuardShape(
 	path: string,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check, strings, fields } = checks;
+	const { record, check, strings, fields, unknownKeys } = checks;
 	if (value === undefined || typeof value === "boolean") return;
 	if (!record(value, path)) return;
-	errors.push(...unknownKeyErrors(value, path, EGRESS_GUARD_KEYS));
+	unknownKeys(value, path, EGRESS_GUARD_KEYS);
 	fields(value, `${path}.`, ["enabled"], "boolean");
 	check(
 		value.allow,
@@ -252,14 +252,14 @@ function validateTasksShape(
 	pathPrefix: string,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check, strings, fields } = checks;
+	const { errors, record, check, strings, fields, unknownKeys } = checks;
 	const removable = pathPrefix !== "tasks";
 	for (const [name, entry] of Object.entries(tasks)) {
 		const path = `${pathPrefix}.${name}`;
 		if (!ENTRY_NAME.test(name)) errors.push(`${path} has an invalid name`);
 		if (removable && entry === false) continue;
 		if (!record(entry, path)) continue;
-		errors.push(...unknownKeyErrors(entry, path, TASK_KEYS));
+		unknownKeys(entry, path, TASK_KEYS);
 		fields(entry, `${path}.`, ["description"], "string");
 		if (typeof entry.command !== "string" || !entry.command)
 			errors.push(`${path}.command must be a nonempty string`);
@@ -286,11 +286,11 @@ function validateProfileShape(
 	entry: unknown,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, strings, fields } = checks;
+	const { errors, record, strings, fields, unknownKeys } = checks;
 	const path = `profiles.${name}`;
 	if (!ENTRY_NAME.test(name)) errors.push(`${path} has an invalid name`);
 	if (!record(entry, path)) return;
-	errors.push(...unknownKeyErrors(entry, path, PROFILE_KEYS));
+	unknownKeys(entry, path, PROFILE_KEYS);
 	fields(entry, `${path}.`, ["description"], "string");
 
 	const appsValid =
@@ -346,7 +346,16 @@ function validateOptionsShape(
 	value: Record<string, unknown>,
 	checks: ShapeChecks,
 ): void {
-	const { errors, object, record, check, strings, fields, duration } = checks;
+	const {
+		errors,
+		object,
+		record,
+		check,
+		strings,
+		fields,
+		duration,
+		unknownKeys,
+	} = checks;
 	if (!object(value.options)) return;
 
 	const options = value.options;
@@ -368,9 +377,7 @@ function validateOptionsShape(
 			}
 	}
 
-	errors.push(
-		...unknownKeyErrors(options, "options", OPTIONS_KEYS, RENAMED_KEYS.options),
-	);
+	unknownKeys(options, "options", OPTIONS_KEYS, RENAMED_KEYS.options);
 	errors.push(...checkoutFileErrors(options.checkoutFiles));
 	for (const type of ["boolean", "string"] as const)
 		fields(options, "options.", keysChecked(OPTIONS_KEYS, type), type);
@@ -386,13 +393,11 @@ function validateOptionsShape(
 	const hostsOption = options.hosts;
 	if (hostsOption !== undefined && typeof hostsOption !== "boolean") {
 		if (record(hostsOption, "options.hosts")) {
-			errors.push(
-				...unknownKeyErrors(
-					hostsOption,
-					"options.hosts",
-					HOSTS_KEYS,
-					RENAMED_KEYS["options.hosts"],
-				),
+			unknownKeys(
+				hostsOption,
+				"options.hosts",
+				HOSTS_KEYS,
+				RENAMED_KEYS["options.hosts"],
 			);
 			fields(hostsOption, "options.hosts.", ["tld"], "string");
 			check(
@@ -416,7 +421,7 @@ function validateOptionsShape(
 			return entry.trim();
 		}
 		if (!record(entry, path)) return undefined;
-		errors.push(...unknownKeyErrors(entry, path, ENV_FILE_KEYS));
+		unknownKeys(entry, path, ENV_FILE_KEYS);
 		fields(entry, `${path}.`, ["path", "createFrom"], "string");
 		fields(entry, `${path}.`, ["values"], "function");
 		if (typeof entry.path === "string" && entry.path.trim() === "") {
@@ -455,8 +460,38 @@ function validateOptionsShape(
 	}
 }
 
+/** The fields a link and a profile's override of it share. */
+function validateLinkFields(
+	entry: Record<string, unknown>,
+	path: string,
+	checks: ShapeChecks,
+): void {
+	const { errors, check, strings, fields } = checks;
+	fields(entry, `${path}.`, ["required"], "boolean");
+	for (const key of ["apps", "services"])
+		check(
+			entry[key],
+			`${path}.${key}`,
+			strings(entry[key]),
+			"an array of nonempty strings",
+		);
+	check(
+		entry.onChange,
+		`${path}.onChange`,
+		entry.onChange === "restart" || entry.onChange === "ignore",
+		'"restart" or "ignore"',
+	);
+	const { profile } = entry;
+	if (
+		profile !== undefined &&
+		(typeof profile !== "string" || profile.trim() === "")
+	) {
+		errors.push(`${path}.profile must be a nonempty string`);
+	}
+}
+
 function validateLinksShape(value: unknown, checks: ShapeChecks): void {
-	const { errors, record, check, strings, fields } = checks;
+	const { errors, record, unknownKeys } = checks;
 	if (value === undefined || !record(value, "links")) return;
 
 	for (const [name, entry] of Object.entries(value)) {
@@ -465,7 +500,7 @@ function validateLinksShape(value: unknown, checks: ShapeChecks): void {
 			errors.push(`${path} has an invalid name`);
 		}
 		if (!record(entry, path)) continue;
-		errors.push(...unknownKeyErrors(entry, path, LINK_KEYS));
+		unknownKeys(entry, path, LINK_KEYS);
 		if (typeof entry.project !== "string" || !entry.project) {
 			errors.push(`${path}.project must be a nonempty string`);
 		} else if (!/^[a-z][a-z0-9-]*$/.test(entry.project)) {
@@ -478,30 +513,7 @@ function validateLinksShape(value: unknown, checks: ShapeChecks): void {
 				errors.push(`${path}.path must be a nonempty string`);
 			}
 		}
-		fields(entry, `${path}.`, ["required"], "boolean");
-		check(
-			entry.apps,
-			`${path}.apps`,
-			strings(entry.apps),
-			"an array of nonempty strings",
-		);
-		check(
-			entry.services,
-			`${path}.services`,
-			strings(entry.services),
-			"an array of nonempty strings",
-		);
-		check(
-			entry.onChange,
-			`${path}.onChange`,
-			entry.onChange === "restart" || entry.onChange === "ignore",
-			'"restart" or "ignore"',
-		);
-		if (entry.profile !== undefined) {
-			if (typeof entry.profile !== "string" || entry.profile.trim() === "") {
-				errors.push(`${path}.profile must be a nonempty string`);
-			}
-		}
+		validateLinkFields(entry, path, checks);
 	}
 }
 
@@ -510,46 +522,15 @@ function validateProfileLinksShape(
 	path: string,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check, strings, fields } = checks;
+	const { record, unknownKeys } = checks;
 	if (value === undefined || !record(value, path)) return;
 
 	for (const [name, override] of Object.entries(value)) {
 		const entryPath = `${path}.${name}`;
 		if (override === false || override === undefined) continue;
 		if (!record(override, entryPath)) continue;
-		unknownKeys(
-			override,
-			entryPath,
-			["required", "apps", "services", "onChange", "profile"],
-			errors,
-		);
-		fields(override, `${entryPath}.`, ["required"], "boolean");
-		check(
-			override.apps,
-			`${entryPath}.apps`,
-			strings(override.apps),
-			"an array of nonempty strings",
-		);
-		check(
-			override.services,
-			`${entryPath}.services`,
-			strings(override.services),
-			"an array of nonempty strings",
-		);
-		check(
-			override.onChange,
-			`${entryPath}.onChange`,
-			override.onChange === "restart" || override.onChange === "ignore",
-			'"restart" or "ignore"',
-		);
-		if (override.profile !== undefined) {
-			if (
-				typeof override.profile !== "string" ||
-				override.profile.trim() === ""
-			) {
-				errors.push(`${entryPath}.profile must be a nonempty string`);
-			}
-		}
+		unknownKeys(override, entryPath, PROFILE_LINK_KEYS);
+		validateLinkFields(override, entryPath, checks);
 	}
 }
 
@@ -557,10 +538,8 @@ export function validateSupplementShapes(
 	value: Record<string, unknown>,
 	checks: ShapeChecks,
 ): void {
-	const { errors, check, strings, secretsScope } = checks;
-	errors.push(
-		...unknownKeyErrors(value, "config", CONFIG_KEYS, RENAMED_KEYS.config),
-	);
+	const { check, strings, secretsScope, unknownKeys } = checks;
+	unknownKeys(value, "config", CONFIG_KEYS, RENAMED_KEYS.config);
 	secretsScope(value.secrets, "secrets");
 	check(
 		value.unsetEnv,
@@ -610,15 +589,6 @@ function pathList(value: unknown, path: string, checks: ShapeChecks) {
 			);
 }
 
-function unknownKeys(
-	value: Record<string, unknown>,
-	path: string,
-	known: readonly string[],
-	errors: string[],
-) {
-	errors.push(...unknownKeyErrors(value, path, known));
-}
-
 /**
  * `typecheck`: lists of paths inside the root. Shared with `buncargo
  * typecheck`, which reads only this key of the config rather than building a
@@ -628,14 +598,15 @@ export function validateTypecheckShape(
 	value: unknown,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check, strings, fields } = checks;
+	const { errors, record, check, strings, fields, unknownKeys } = checks;
 	if (value === undefined || !record(value, "typecheck")) return;
-	unknownKeys(
-		value,
-		"typecheck",
-		["include", "exclude", "concurrency", "groups", "scripts"],
-		errors,
-	);
+	unknownKeys(value, "typecheck", [
+		"include",
+		"exclude",
+		"concurrency",
+		"groups",
+		"scripts",
+	]);
 	pathList(value.include, "typecheck.include", checks);
 	if (
 		value.scripts !== undefined &&
@@ -654,7 +625,7 @@ export function validateTypecheckShape(
 	for (const [name, group] of Object.entries(value.groups)) {
 		const path = `typecheck.groups.${name}`;
 		if (!record(group, path)) continue;
-		unknownKeys(group, path, ["only", "exclude", "rootConfig"], errors);
+		unknownKeys(group, path, ["only", "exclude", "rootConfig"]);
 		check(
 			group.only,
 			`${path}.only`,
@@ -668,15 +639,15 @@ export function validateTypecheckShape(
 
 /** `check.docs`: a boolean, or `{ paths }` with its exemptions. */
 function validateDocsCheckShape(value: unknown, checks: ShapeChecks): void {
-	const { errors, record, fields } = checks;
+	const { errors, record, fields, unknownKeys } = checks;
 	if (value === undefined || typeof value === "boolean") return;
 	if (!record(value, "check.docs")) return;
-	unknownKeys(value, "check.docs", ["paths"], errors);
+	unknownKeys(value, "check.docs", ["paths"]);
 
 	const paths = value.paths;
 	if (paths === undefined || typeof paths === "boolean") return;
 	if (!record(paths, "check.docs.paths")) return;
-	unknownKeys(paths, "check.docs.paths", ["exempt"], errors);
+	unknownKeys(paths, "check.docs.paths", ["exempt"]);
 	if (paths.exempt === undefined) return;
 	if (!Array.isArray(paths.exempt)) {
 		errors.push("check.docs.paths.exempt must be an array");
@@ -686,7 +657,7 @@ function validateDocsCheckShape(value: unknown, checks: ShapeChecks): void {
 	for (const [index, exemption] of paths.exempt.entries()) {
 		const path = `check.docs.paths.exempt.${index}`;
 		if (!record(exemption, path)) continue;
-		unknownKeys(exemption, path, ["file", "path", "reason"], errors);
+		unknownKeys(exemption, path, ["file", "path", "reason"]);
 		for (const key of ["file", "reason"])
 			if (typeof exemption[key] !== "string" || !exemption[key])
 				errors.push(`${path}.${key} must be a nonempty string`);
@@ -708,7 +679,7 @@ export const BUILT_IN_CHECK_STEPS = [
 ] as const;
 
 function validateGatesShape(value: unknown, checks: ShapeChecks): void {
-	const { errors, record, fields } = checks;
+	const { errors, record, fields, unknownKeys } = checks;
 	if (value === undefined) return;
 	if (!Array.isArray(value)) {
 		errors.push("check.gates must be an array");
@@ -718,12 +689,16 @@ function validateGatesShape(value: unknown, checks: ShapeChecks): void {
 	for (const [index, gate] of value.entries()) {
 		const path = `check.gates.${index}`;
 		if (!record(gate, path)) continue;
-		unknownKeys(
-			gate,
-			path,
-			["name", "command", "cwd", "when", "staged", "rootWide", "fix", "reuse"],
-			errors,
-		);
+		unknownKeys(gate, path, [
+			"name",
+			"command",
+			"cwd",
+			"when",
+			"staged",
+			"rootWide",
+			"fix",
+			"reuse",
+		]);
 		for (const key of ["name", "command"])
 			if (typeof gate[key] !== "string" || !gate[key])
 				errors.push(`${path}.${key} must be a nonempty string`);
@@ -745,7 +720,7 @@ function validateGatesShape(value: unknown, checks: ShapeChecks): void {
 }
 
 function validateTestAlsoShape(value: unknown, checks: ShapeChecks): void {
-	const { errors, record } = checks;
+	const { errors, record, unknownKeys } = checks;
 	if (value === undefined) return;
 	if (!Array.isArray(value)) {
 		errors.push("check.testAlso must be an array");
@@ -754,7 +729,7 @@ function validateTestAlsoShape(value: unknown, checks: ShapeChecks): void {
 	for (const [index, entry] of value.entries()) {
 		const path = `check.testAlso.${index}`;
 		if (!record(entry, path)) continue;
-		unknownKeys(entry, path, ["when", "tests"], errors);
+		unknownKeys(entry, path, ["when", "tests"]);
 		for (const key of ["when", "tests"]) {
 			if (entry[key] === undefined)
 				errors.push(`${path}.${key} must be an array of globs`);
@@ -764,14 +739,9 @@ function validateTestAlsoShape(value: unknown, checks: ShapeChecks): void {
 }
 
 function validateTestDeferredShape(value: unknown, checks: ShapeChecks): void {
-	const { errors, record, fields } = checks;
+	const { errors, record, fields, unknownKeys } = checks;
 	if (value === undefined || !record(value, "check.testDeferred")) return;
-	unknownKeys(
-		value,
-		"check.testDeferred",
-		["files", "command", "strict"],
-		errors,
-	);
+	unknownKeys(value, "check.testDeferred", ["files", "command", "strict"]);
 	if (value.files === undefined)
 		errors.push("check.testDeferred.files must be an array of globs");
 	pathList(value.files, "check.testDeferred.files", checks);
@@ -781,22 +751,17 @@ function validateTestDeferredShape(value: unknown, checks: ShapeChecks): void {
 
 /** `check`; shared with `buncargo check`, which reads only this key. */
 export function validateCheckShape(value: unknown, checks: ShapeChecks): void {
-	const { errors, record, fields } = checks;
+	const { errors, record, fields, unknownKeys } = checks;
 	if (value === undefined || !record(value, "check")) return;
-	unknownKeys(
-		value,
-		"check",
-		[
-			"gates",
-			"testCommand",
-			"testExclude",
-			"testAlso",
-			"testDeferred",
-			"docs",
-			"format",
-		],
-		errors,
-	);
+	unknownKeys(value, "check", [
+		"gates",
+		"testCommand",
+		"testExclude",
+		"testAlso",
+		"testDeferred",
+		"docs",
+		"format",
+	]);
 	fields(value, "check.", ["testCommand"], "string");
 	const format = value.format;
 	if (
@@ -818,16 +783,11 @@ export function validatePredeployShape(
 	value: unknown,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check, strings, fields, duration } = checks;
+	const { record, check, strings, fields, duration, unknownKeys } = checks;
 	if (value === undefined || !record(value, "predeploy")) return;
 	const hooks = ["beforeMigrate", "afterMigrate", "afterSeed", "onFailure"];
 	const names = ["environmentVars", "production", "seedIn"];
-	unknownKeys(
-		value,
-		"predeploy",
-		[...names, "seed", "retry", ...hooks],
-		errors,
-	);
+	unknownKeys(value, "predeploy", [...names, "seed", "retry", ...hooks]);
 	for (const key of names)
 		check(
 			value[key],
@@ -845,12 +805,7 @@ export function validatePredeployShape(
 	fields(value, "predeploy.", hooks, "function");
 	if (value.retry === undefined || value.retry === false) return;
 	if (!record(value.retry, "predeploy.retry")) return;
-	unknownKeys(
-		value.retry,
-		"predeploy.retry",
-		["match", "attempts", "delayMs"],
-		errors,
-	);
+	unknownKeys(value.retry, "predeploy.retry", ["match", "attempts", "delayMs"]);
 	fields(value.retry, "predeploy.retry.", ["match"], "string");
 	check(
 		value.retry.attempts,
