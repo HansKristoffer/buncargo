@@ -8,6 +8,28 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord, typedSwitch } from "hanzio";
+import { readJsonDocumentSync } from "./registry-file";
+
+/** The `package.json` fields buncargo reads; each still needs its own check. */
+export interface PackageJson {
+	readonly name?: unknown;
+	readonly version?: unknown;
+	readonly bin?: unknown;
+	readonly scripts?: unknown;
+	readonly workspaces?: unknown;
+	readonly packageManager?: unknown;
+	readonly dependencies?: unknown;
+	readonly devDependencies?: unknown;
+	readonly optionalDependencies?: unknown;
+	readonly peerDependencies?: unknown;
+}
+
+/** `dir/package.json` as an object, or undefined when missing or unreadable. */
+export function readPackageJson(dir: string): PackageJson | undefined {
+	return readJsonDocumentSync(join(dir, "package.json"), (value) =>
+		isRecord(value) ? value : undefined,
+	);
+}
 
 export type PackageManagerName = "bun" | "pnpm" | "yarn" | "npm";
 

@@ -40,6 +40,7 @@ import {
 	retireRuns,
 	runLivenessAsync,
 } from "../../core/run-registry";
+import { plural } from "../../core/style";
 import { DETACHED_IDLE_LIMIT_MS } from "../../core/watchdog-constants";
 import type { BuncargoContainer, BuncargoVolume } from "../../types";
 import { defineCommand } from "../command-spec";
@@ -663,8 +664,4 @@ function reportGc(document: GcJson, json: boolean): void {
 	if (dryRun) {
 		log.hint("Run without --dry-run (and --yes for volumes) to apply.");
 	}
-}
-
-function plural(n: number, noun: string): string {
-	return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }

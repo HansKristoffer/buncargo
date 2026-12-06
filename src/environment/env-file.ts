@@ -16,7 +16,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { buildSharedEnvValues } from "../core/env";
 import type { PortMap, UrlMap } from "../core/ports";
-import { writeTextFile } from "../core/registry-file";
+import { writeFileAtomic } from "../core/registry-file";
 import type { EnvFileOption, EnvFileOptions, ResolvedService } from "../types";
 
 /** `.env` line: optional `export`, a key, `=`, then the value. */
@@ -219,7 +219,7 @@ async function syncOneEnvFile(
 		return { path, changed, created };
 	}
 
-	await writeTextFile(path, next);
+	await writeFileAtomic(path, next);
 	return { path, changed, created };
 }
 

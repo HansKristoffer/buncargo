@@ -1,4 +1,9 @@
-import { type ChildProcess, execSync, spawn } from "node:child_process";
+import {
+	type ChildProcess,
+	execSync,
+	spawn,
+	spawnSync,
+} from "node:child_process";
 import { constants } from "node:os";
 import { resolve } from "node:path";
 import type { ExecOptions, ExecResult } from "../../types";
@@ -56,6 +61,57 @@ function commandFailure(cmd: string, result: ExecResult): Error {
 	return new Error(
 		`Command failed with exit code ${result.exitCode}: ${cmd}\n${result.stderr}`,
 	);
+}
+
+/** What `runSync` returns; it never throws. */
+export interface RunResult {
+	/** The exit code, 128 plus a killing signal, or 1 when it never started. */
+	exitCode: number;
+	stdout: string;
+	stderr: string;
+	/** Killed at `timeoutMs`: the command did not answer. */
+	timedOut: boolean;
+}
+
+/**
+ * Run a command (argv, no shell) to completion and read what it printed: the
+ * one way buncargo probes a tool synchronously. Counts toward `--timing`'s
+ * subprocesses.
+ */
+export function runSync(
+	argv: readonly string[],
+	options: {
+		cwd?: string;
+		env?: NodeJS.ProcessEnv;
+		timeoutMs?: number;
+		/** Written to stdin; without it stdin is closed. */
+		input?: string;
+		maxBufferBytes?: number;
+	} = {},
+): RunResult {
+	const [command, ...args] = argv;
+	if (!command) throw new Error("Command cannot be empty");
+	recordStartupMetric("subprocesses");
+	const result = spawnSync(command, args, {
+		cwd: options.cwd,
+		env: options.env ?? process.env,
+		input: options.input,
+		encoding: "utf-8",
+		timeout: options.timeoutMs,
+		killSignal: "SIGKILL",
+		maxBuffer: options.maxBufferBytes ?? 64 * 1024 * 1024,
+		stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+	});
+	const error = result.error as NodeJS.ErrnoException | undefined;
+	return {
+		exitCode:
+			error && result.status === null && !result.signal
+				? 1
+				: shellExitCode(result.status, result.signal),
+		stdout: result.stdout ?? "",
+		stderr: result.stderr ?? error?.message ?? "",
+		timedOut: error?.code === "ETIMEDOUT",
+	};
 }
 
 /**

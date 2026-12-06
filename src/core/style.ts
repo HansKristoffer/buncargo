@@ -141,3 +141,12 @@ export function formatPidLine(
 	const pad = " ".repeat(Math.max(0, width - name.length));
 	return `     ${colorizeName(name)}${pad}  ${pc.dim(`PID: ${pid}`)}`;
 }
+
+/** `1 app`, `2 apps`: an English count with its noun. */
+export function plural(
+	count: number,
+	noun: string,
+	pluralNoun = `${noun}s`,
+): string {
+	return `${count} ${count === 1 ? noun : pluralNoun}`;
+}

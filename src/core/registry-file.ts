@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	mkdirSync,
 	readFileSync,
 	renameSync,
@@ -19,8 +20,8 @@ import { getErrorMessage, isRecord, safeJsonParse } from "hanzio";
 
 /**
  * Reading and writing buncargo's persisted state files (`routes.json`,
- * `hosts-service.json`, `offsets.json`), and the text writer the dotenv
- * rewrite shares.
+ * `hosts-service.json`, `offsets.json`), and the atomic file writer every
+ * other replaced-in-place file shares.
  *
  * Every read goes through a validator, so a hand-edited or half-written file
  * degrades to "no state" instead of surfacing as a nonsense value later. Every
@@ -75,26 +76,42 @@ export async function readJsonDocument<T>(
 	}
 }
 
-export function writeTextFileSync(
+interface WriteFileOptions {
+	/** Runs after the rename; a root-run daemon hands the file back to the user here. */
+	afterWrite?: (path: string) => void;
+	/** Exact permission bits, applied past the umask. */
+	mode?: number;
+	/** Mode for a parent directory this write creates. */
+	dirMode?: number;
+}
+
+/**
+ * Write `data` through a unique temp file and a rename, the one way buncargo
+ * replaces a file other processes may be reading. Without `mode` a new file
+ * gets the umask's default.
+ */
+export function writeFileAtomicSync(
 	path: string,
-	text: string,
-	options: { afterWrite?: (path: string) => void; mode?: number } = {},
+	data: string | Uint8Array,
+	options: WriteFileOptions = {},
 ): void {
-	mkdirSync(dirname(path), { recursive: true });
+	mkdirSync(dirname(path), {
+		recursive: true,
+		...(options.dirMode !== undefined ? { mode: options.dirMode } : {}),
+	});
 	const temp = tempPathFor(path);
 	try {
-		writeFileSync(temp, text, {
-			encoding: "utf-8",
+		writeFileSync(temp, data, {
 			...(options.mode !== undefined ? { mode: options.mode } : {}),
 			flag: "wx",
 		});
+		// The umask narrows the mode `writeFileSync` creates with.
+		if (options.mode !== undefined) chmodSync(temp, options.mode);
 		renameSync(temp, path);
 	} catch (error) {
 		rmSync(temp, { force: true });
 		throw error;
 	}
-	// After the rename the file carries the temp file's ownership, so a
-	// root-run daemon has to hand it back to the invoking user here.
 	options.afterWrite?.(path);
 }
 
@@ -103,7 +120,7 @@ export function writeJsonDocumentSync(
 	document: unknown,
 	options: { afterWrite?: (path: string) => void; mode?: number } = {},
 ): void {
-	writeTextFileSync(path, serialize(document), {
+	writeFileAtomicSync(path, serialize(document), {
 		afterWrite: options.afterWrite,
 		mode: options.mode ?? 0o600,
 	});
@@ -114,7 +131,7 @@ export async function writeJsonDocument(
 	document: unknown,
 	options: { afterWrite?: (path: string) => void; mode?: number } = {},
 ): Promise<void> {
-	await writeTextFile(path, serialize(document), {
+	await writeFileAtomic(path, serialize(document), {
 		afterWrite: options.afterWrite,
 		mode: options.mode ?? 0o600,
 	});
@@ -138,10 +155,10 @@ async function existingMode(path: string): Promise<number | undefined> {
  * Write `text` through a temp file and a rename. Without `mode` the file keeps
  * the mode it has (a `0600` dotenv stays `0600`); a new one is `0600`.
  */
-export async function writeTextFile(
+export async function writeFileAtomic(
 	path: string,
 	text: string,
-	options: { afterWrite?: (path: string) => void; mode?: number } = {},
+	options: Omit<WriteFileOptions, "dirMode"> = {},
 ): Promise<void> {
 	await mkdir(dirname(path), { recursive: true });
 	const mode = options.mode ?? (await existingMode(path)) ?? 0o600;
@@ -303,7 +320,7 @@ export function defineListRegistry<T>(options: {
 		const nextRaw = serialize({ version, [key]: entries });
 		if (raw === nextRaw) return;
 
-		await writeTextFile(path, nextRaw, { afterWrite, mode });
+		await writeFileAtomic(path, nextRaw, { afterWrite, mode });
 	}
 
 	return {

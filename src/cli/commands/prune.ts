@@ -23,6 +23,7 @@ import {
 import { askConfirm, isInteractive } from "../../core/prompt";
 import { StateFileUnreadableError } from "../../core/registry-file";
 import { readAllRuns, readLiveRuns } from "../../core/run-registry";
+import { plural } from "../../core/style";
 import { describeSwept } from "../../core/watchdog-loop";
 import { loadDevEnv } from "../../loader";
 import { defineCommand } from "../command-spec";
@@ -422,10 +423,6 @@ async function pruneProject(parsed: {
 	log.done(`Removed ${removed} of ${plural(plan.remove.length, "stack")}`);
 
 	return 0;
-}
-
-function plural(n: number, noun: string): string {
-	return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 /** Like `plural`, and empty for zero, so a list of parts can drop it. */

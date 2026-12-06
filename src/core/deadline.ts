@@ -126,3 +126,24 @@ export function abortableSleep(
 		signal?.addEventListener("abort", onAbort, { once: true });
 	});
 }
+
+/**
+ * Call `check` every `intervalMs` until it returns something other than
+ * `undefined` or `false`, and resolve with that; `undefined` once `timeoutMs`
+ * has passed. An aborted `signal` rejects. The one deadline loop: a caller
+ * that needs to poll writes its condition, not the loop.
+ */
+export async function pollUntil<T>(
+	check: () => T | undefined | false | Promise<T | undefined | false>,
+	options: { timeoutMs: number; intervalMs: number; signal?: AbortSignal },
+): Promise<T | undefined> {
+	const deadline = performance.now() + options.timeoutMs;
+	for (;;) {
+		options.signal?.throwIfAborted();
+		const value = await check();
+		if (value !== undefined && value !== false) return value;
+		const left = remainingTime(deadline);
+		if (left <= 0) return undefined;
+		await abortableSleep(Math.min(options.intervalMs, left), options.signal);
+	}
+}

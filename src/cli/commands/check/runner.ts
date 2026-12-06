@@ -9,6 +9,7 @@ import {
 } from "../../../core/check-passes";
 import { childProcessEnv } from "../../../core/child-env";
 import { shellQuote } from "../../../core/shell-quote";
+import { plural } from "../../../core/style";
 import type { CommandStep, DeferredTests, InlineStep, Step } from "./plan";
 
 const OUTPUT_TAIL_LINES = 80;
@@ -51,10 +52,6 @@ export function rerunCommand(step: {
 /** How to run any step again by hand. */
 export function stepRerun(step: Step): string {
 	return step.kind === "command" ? rerunCommand(step) : step.rerun;
-}
-
-function plural(count: number, noun: string): string {
-	return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 /** What starts the verdict line of a failed `check`. */

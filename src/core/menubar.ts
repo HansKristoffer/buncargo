@@ -11,6 +11,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRecord } from "hanzio";
 import { installConnectBundle } from "./connect/bundle";
+import { pollUntil } from "./deadline";
 import { withFileLock } from "./file-lock";
 import { exec } from "./process/exec";
 import { declineMarker } from "./prompt";
@@ -597,13 +598,11 @@ async function quitBar(): Promise<boolean> {
 
 	run(`osascript -e 'quit app "${BAR_APP_NAME}"'`);
 
-	const deadline = Date.now() + QUIT_TIMEOUT_MS;
-	while (Date.now() < deadline) {
-		if (!isBarRunning()) return true;
-		await Bun.sleep(QUIT_POLL_MS);
-	}
-
-	run(`pkill -x ${BAR_APP_NAME}`);
+	const quit = await pollUntil(() => !isBarRunning(), {
+		timeoutMs: QUIT_TIMEOUT_MS,
+		intervalMs: QUIT_POLL_MS,
+	});
+	if (!quit) run(`pkill -x ${BAR_APP_NAME}`);
 	return true;
 }
 

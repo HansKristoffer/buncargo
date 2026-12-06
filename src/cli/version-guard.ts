@@ -1,6 +1,5 @@
 import {
 	existsSync,
-	readFileSync,
 	realpathSync,
 	type Stats,
 	statSync,
@@ -8,7 +7,12 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { isRecord, typedSwitch } from "hanzio";
-import { detectPackageManager, findLockfile } from "../core/package-manager";
+import {
+	detectPackageManager,
+	findLockfile,
+	type PackageJson,
+	readPackageJson,
+} from "../core/package-manager";
 import {
 	isInstallingCheckout,
 	REEXEC_ENV,
@@ -45,23 +49,6 @@ export type VersionGuard =
 			/** The workspace root that installs it: the nearest directory with a lockfile. */
 			lockfileDir?: string;
 	  };
-
-interface PackageJson {
-	name?: unknown;
-	version?: unknown;
-	bin?: unknown;
-	dependencies?: unknown;
-	devDependencies?: unknown;
-	optionalDependencies?: unknown;
-}
-
-function readPackageJson(path: string): PackageJson | undefined {
-	try {
-		return JSON.parse(readFileSync(path, "utf8")) as PackageJson;
-	} catch {
-		return undefined;
-	}
-}
 
 function listsBuncargo(pkg: PackageJson): boolean {
 	return [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
@@ -179,7 +166,7 @@ export function decideInstall(
 	const checkStale = refreshesStaleInstall(args);
 
 	for (let dir = cwd; ; dir = dirname(dir)) {
-		const project = readPackageJson(join(dir, "package.json"));
+		const project = readPackageJson(dir);
 
 		// buncargo's own repository lists itself; that is not a project using it.
 		if (project && project.name !== "buncargo" && listsBuncargo(project)) {
@@ -209,7 +196,7 @@ export function decideVersionGuard(
 
 	for (let dir = cwd; ; dir = dirname(dir)) {
 		const installed = join(dir, "node_modules", "buncargo");
-		const pkg = readPackageJson(join(installed, "package.json"));
+		const pkg = readPackageJson(installed);
 
 		if (pkg) {
 			const isRunningCopy =
@@ -232,7 +219,7 @@ export function decideVersionGuard(
 		}
 
 		const projectPackage = join(dir, "package.json");
-		const project = readPackageJson(projectPackage);
+		const project = readPackageJson(dir);
 		if (project && project.name !== "buncargo" && listsBuncargo(project)) {
 			declared ??= projectPackage;
 		}
