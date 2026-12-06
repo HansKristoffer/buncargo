@@ -47,12 +47,13 @@ Cross-cutting utilities in `src/core/` that most features touch.
   (`appsToRestartForLinks`), non-secret `exportEnv` allow-list filtering (never persisting
   Infisical secrets or `.env` files), and linked-port collection so `strayLoopbackUrls` and
   `buildEnvFingerprint` recognize linked repos' ports.
-- `link-watch.ts` watches `~/.buncargo` (for atomic `runs.json` renames) and `<root>/.buncargo`
+- `link-watch.ts` watches `~/.buncargo` (for atomic `runs.json` renames, `RUNS_FILENAME`) and `<root>/.buncargo`
   (for `links.json` pin changes) once startup waves settle, debouncing rapid writes and firing
   only when a link's `linkReadyFingerprint` transitions.
 - `package-manager.ts` is the single owner for detecting a checkout's package manager (`bun`,
   `pnpm`, `yarn`, `npm`) from lockfiles (`bun.lock`, `bun.lockb`, `pnpm-lock.yaml`, `yarn.lock`,
-  `package-lock.json`), `pnpm-workspace.yaml`, or `package.json#packageManager`, returning
+  `package-lock.json`), `pnpm-workspace.yaml` (read with `Bun.YAML`), or
+  `package.json#packageManager` (through `readPackageJson`, the one `package.json` reader), returning
   frozen-install, dev-add, script-run and binary-exec (`execArgs`, never downloading) commands so
   non-Bun and rootless repos work across
   `version-guard`, `checkout-install`, `core-checks`, `typecheck` and integration setup checks.
