@@ -44,7 +44,12 @@ import {
 	type StartupTiming,
 } from "../core/timing";
 import { seedWaitVerdict } from "./commands/wait";
-import { DETACH_ONLY_FLAGS } from "./dev-flags";
+import {
+	DETACH_ONLY_FLAGS,
+	type DevArgs,
+	detachedTiming,
+	ignoredFlagWarnings,
+} from "./dev-flags";
 import type { DetachedResultJson } from "./json-documents";
 import * as log from "./log";
 import {
@@ -258,6 +263,21 @@ export function recordDetachedReport(
 	}
 }
 
+type ReportList = "failures" | "hostsWarnings" | "linkWarnings";
+
+/** Add `items` to one of this run's report lists ({@link recordDetachedReport}). */
+export function appendDetachedReport<K extends ReportList>(
+	root: string,
+	key: K,
+	items: NonNullable<DetachedReport[K]>,
+): void {
+	if (items.length === 0) return;
+	recordDetachedReport(root, (report) => ({
+		...report,
+		[key]: [...(report[key] ?? []), ...items],
+	}));
+}
+
 /**
  * Argv for the background run: this same invocation without the flags only
  * `dev --detach` reads ({@link DETACH_ONLY_FLAGS}), so a script wrapping
@@ -326,7 +346,7 @@ export function unreportedApps(
 const DETACH_EXIT = { ok: 0, failed: 1, timeout: 2 } as const;
 
 /** How long `dev --detach` waits for apps to settle before exiting 2. */
-export const DETACH_TIMEOUT_MS = 10 * 60_000;
+const DETACH_TIMEOUT_MS = 10 * 60_000;
 
 function readLog(path: string): string {
 	try {
@@ -411,6 +431,26 @@ export async function runDetached(input: {
 	}
 
 	return exitCode;
+}
+
+/**
+ * `dev --detach` as its flags ask: the warnings for flags it ignores, then
+ * {@link runDetached} for the checkout at `root`.
+ */
+export function detachDev(
+	root: string,
+	values: DevArgs["values"],
+): Promise<number> {
+	for (const warning of ignoredFlagWarnings(values)) log.warn(warning);
+	return runDetached({
+		root,
+		keep: values.keep,
+		json: values.json,
+		argv: process.argv,
+		timeoutMs: DETACH_TIMEOUT_MS,
+		timing: detachedTiming(values),
+		waitSeed: values["wait-seed"],
+	});
 }
 
 /**
