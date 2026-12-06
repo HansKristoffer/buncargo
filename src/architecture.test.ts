@@ -352,3 +352,51 @@ describe("architecture", () => {
 		expect(forbidden).toEqual([]);
 	});
 });
+
+/** The text between the parenthesis at `open` and the one that closes it. */
+function parenthesized(source: string, open: number): string {
+	let depth = 0;
+	for (let index = open; index < source.length; index++) {
+		if (source[index] === "(") depth++;
+		if (source[index] === ")") depth--;
+		if (depth === 0) return source.slice(open + 1, index);
+	}
+	return source.slice(open + 1);
+}
+
+/** AGENTS.md's guardrails for live machine state, where a grep can hold them. */
+describe("guardrails", () => {
+	it("never kills processes by pattern or by name across the machine", () => {
+		// `pkill -f` and `killall` reach every matching process of the user,
+		// including the developer's own dev stacks beside this checkout. Stop
+		// the pids a run captured, or go through `buncargo stop`.
+		const bulkKill = /\bkillall\b|\bpkill["'`,\s]+-f\b/;
+		const offenders = allTypeScriptFiles()
+			.filter((file) => file !== "src/architecture.test.ts")
+			.filter((file) => bulkKill.test(readFileSync(join(ROOT, file), "utf8")));
+
+		expect(offenders).toEqual([]);
+	});
+
+	it("starts a library environment in a test with watchdog: false", () => {
+		// Otherwise each start() spawns the machine-wide watchdog, a process the
+		// test never stops (CODING_STANDARDS.md, "Tests pin behaviour").
+		const call =
+			/(?:^|[=(,;?:]|\bawait|\breturn)\s*(?:\w+\.)?(?:env|environment|session)\.start(?=\()/gm;
+		const offenders = testFiles().flatMap((file) => {
+			// Without comments, so one that names `env.start()` is not a call.
+			const source = transpiler.transformSync(
+				readFileSync(join(ROOT, file), "utf8"),
+			);
+			return [...source.matchAll(call)]
+				.map((match) => {
+					const open = (match.index ?? 0) + match[0].length;
+					return parenthesized(source, open);
+				})
+				.filter((args) => !/\bwatchdog:\s*false\b/.test(args))
+				.map((args) => `${file}: start(${args.replace(/\s+/g, " ")})`);
+		});
+
+		expect(offenders).toEqual([]);
+	});
+});
