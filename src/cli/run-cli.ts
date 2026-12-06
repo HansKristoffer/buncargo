@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { getErrorMessage, startTimer, typedSwitch } from "hanzio";
 import { describeUnknownProfile, profileAppLimit } from "../config";
 import {
@@ -150,13 +149,6 @@ import {
 
 /** `undefined` keeps the process alive; a number is the exit code to use. */
 type DevFlowExit = number | undefined;
-
-function restoreTerminal(): void {
-	if (!process.stdin.isTTY) return;
-	// stty acts on its stdin, so it gets the terminal. A missing stty leaves
-	// the terminal as it is.
-	spawnSync("stty", ["sane"], { stdio: ["inherit", "ignore", "ignore"] });
-}
 
 function logSelectedAppsSummary(
 	classified: ClassifiedCliApps,
@@ -334,7 +326,6 @@ async function runDevCommand<
 		forceExit: (code) => {
 			// After the TUI's own `exit` handler, which leaves its screen.
 			process.once("exit", () => {
-				restoreTerminal();
 				log.errorNow("Interrupted again: exiting before cleanup finished.", [
 					"The next `buncargo dev` here replaces anything left running; the containers wait out their idle hold.",
 				]);
@@ -499,29 +490,25 @@ async function teardown<
 	connect?: DevConnect,
 ): Promise<void> {
 	await flushRunPatches(env);
-	try {
-		const hosts = releaseNamedHosts(namedHostsOf(env));
-		const results = await Promise.allSettled([
-			tunnels?.stop(),
-			connect?.stop(),
-			hosts,
-			releaseLeases(env.sessionId),
-			// Releases rather than withdraws: a run that owns containers leaves
-			// its entry behind, because that entry is what tells the sweep the
-			// containers may still be reused and for how long. A run with none
-			// is withdrawn outright, there being nothing to come back for.
-			env.releaseRun(),
-		]);
-		for (const result of results) {
-			if (result.status === "rejected") {
-				log.warn(`Cleanup failed: ${String(result.reason)}`);
-			}
+	const hosts = releaseNamedHosts(namedHostsOf(env));
+	const results = await Promise.allSettled([
+		tunnels?.stop(),
+		connect?.stop(),
+		hosts,
+		releaseLeases(env.sessionId),
+		// Releases rather than withdraws: a run that owns containers leaves
+		// its entry behind, because that entry is what tells the sweep the
+		// containers may still be reused and for how long. A run with none
+		// is withdrawn outright, there being nothing to come back for.
+		env.releaseRun(),
+	]);
+	for (const result of results) {
+		if (result.status === "rejected") {
+			log.warn(`Cleanup failed: ${String(result.reason)}`);
 		}
-
-		for (const warning of await hosts.catch(() => [])) log.warn(warning);
-	} finally {
-		restoreTerminal();
 	}
+
+	for (const warning of await hosts.catch(() => [])) log.warn(warning);
 }
 
 /** Ask, or refuse without a terminal, before `--reset` or `--down --all`. */

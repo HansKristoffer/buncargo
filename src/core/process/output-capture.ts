@@ -277,14 +277,26 @@ function lastMatch(
  * a `\r\n`: read alone it is a line break of its own, and the blank line after
  * it would keep a wrapped URL's rows apart.
  */
-export function createStrippedLineFeed(): (chunk: string) => string {
+export function createStrippedLineFeed(
+	options: {
+		/**
+		 * Read a `\r` ending the chunk as a line end now, as a scanner that acts
+		 * on the line (a milestone, `stopAgain`) must: the app may print nothing
+		 * after it. A blank line where it was half a `\r\n` costs it nothing.
+		 */
+		endLineAtCarriageReturn?: boolean;
+	} = {},
+): (chunk: string) => string {
 	let partial = "";
 	let held = "";
 
 	return (chunk) => {
 		const raw = `${held}${chunk}`;
 		const open = openEscapeAt(raw);
-		const cut = open === -1 && raw.endsWith("\r") ? raw.length - 1 : open;
+		const cut =
+			open === -1 && raw.endsWith("\r") && !options.endLineAtCarriageReturn
+				? raw.length - 1
+				: open;
 		held = cut === -1 ? "" : raw.slice(cut).slice(-TAIL_BYTES);
 		const text = `${partial}${stripTerminalOutput(cut === -1 ? raw : raw.slice(0, cut))}`;
 		const end = text.lastIndexOf("\n") + 1;

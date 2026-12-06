@@ -1,5 +1,5 @@
 import { isRecord } from "hanzio";
-import { defaultBaseRef, git } from "../core/git";
+import { git } from "../core/git";
 import { CONFIG_FILES } from "../loader/find-config-file";
 import { workspaceManifests } from "./workspaces";
 
@@ -122,15 +122,18 @@ function gitLines(root: string, args: string[]): string[] {
  * removed export breaks its importers. Paths are relative to `root`.
  */
 export function changedFilesSince(root: string, ref?: string): string[] {
-	const baseRef = ref ?? defaultBaseRef(root);
-	if (!baseRef) {
-		throw new Error(
-			"--changed: no origin/HEAD, origin/main or main to compare against. Pass --changed=<ref>.",
-		);
-	}
-	const base = gitLines(root, ["merge-base", "HEAD", baseRef])[0];
+	// Not defaultBaseRef: that picks the first ref that exists, and a shallow
+	// clone's origin/HEAD can exist without sharing a merge base with HEAD.
+	const candidates = ref ? [ref] : ["origin/HEAD", "origin/main", "main"];
+	const base = candidates
+		.map((candidate) => gitLines(root, ["merge-base", "HEAD", candidate])[0])
+		.find(Boolean);
 	if (!base) {
-		throw new Error(`--changed: no merge base between HEAD and "${baseRef}".`);
+		throw new Error(
+			ref
+				? `--changed: no merge base between HEAD and "${ref}".`
+				: "--changed: no origin/HEAD, origin/main or main to compare against. Pass --changed=<ref>.",
+		);
 	}
 
 	// --no-renames: a rename lists only its new path, and the workspace the

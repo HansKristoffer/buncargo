@@ -208,13 +208,9 @@ export function withBindProbe(
 }
 
 /** The processes listening on `port`, read fresh; containers are not asked. */
+/** The pids listening on `port`, read directly: no bind probe can miss one. */
 function listeningPids(port: number): number[] {
-	const owner = createPortOwnerSnapshot({
-		ports: [port],
-		skipContainers: true,
-		includeCwd: false,
-	}).owner(port);
-	return owner?.kind === "process" ? owner.pids : [];
+	return readListenerSnapshot([port]).pidsByPort.get(port) ?? [];
 }
 
 /** The runtimes a lookup asks, the selected one (Docker by default) first. */

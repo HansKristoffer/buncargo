@@ -222,10 +222,7 @@ async function runPrisma({
 	}
 
 	const { prisma } = env;
-	if (request.kind === "prisma" && args.length === 0) {
-		console.log(formatCommandHelp(prismaCommand));
-		return 0;
-	}
+	if (request.kind === "prisma" && args.length === 0) return prisma.run(args);
 	if (request.kind === "migration check") {
 		return checkMigrationChain(env.root, prisma, request.base);
 	}

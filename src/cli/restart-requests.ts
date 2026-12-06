@@ -436,14 +436,18 @@ export function watchSendRequests(
 				const request = parseRequest(line);
 				if (!request || typeof request.text !== "string") continue;
 
-				const refusal = send(request.app, request.text);
-				if (request.id === undefined) continue;
+				try {
+					const refusal = send(request.app, request.text);
+					if (request.id === undefined) continue;
 
-				const reply: SendReply =
-					refusal === undefined
-						? { delivered: true }
-						: { delivered: false, reason: refusal };
-				writeReply(root, sessionId, "send", request.id, reply);
+					const reply: SendReply =
+						refusal === undefined
+							? { delivered: true }
+							: { delivered: false, reason: refusal };
+					writeReply(root, sessionId, "send", request.id, reply);
+				} catch {
+					// A failed write loses this request, not the run.
+				}
 			}
 		},
 		// Always ready: a send the run cannot deliver is answered with why.

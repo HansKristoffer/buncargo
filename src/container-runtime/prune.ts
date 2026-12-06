@@ -132,9 +132,10 @@ export function claimedCheckouts(
 /**
  * Every volume of `runtimes`, decided against what is standing now: the
  * containers and runs the caller already read, else a fresh listing and
- * `runs.json`, and the claims read last, after the listings. Throws when a
- * runtime cannot list either, so a daemon that did not answer never makes a
- * project look container-less. Undefined when `claims` could not be read.
+ * `runs.json`, and the claims read last, after the listings. A runtime whose
+ * containers could not be listed reports none of its volumes: a daemon that
+ * did not answer never makes a project look container-less. Undefined when
+ * `claims` could not be read.
  */
 export async function readVolumeReports(
 	runtimes: readonly ContainerRuntimeAdapter[],
@@ -145,11 +146,17 @@ export async function readVolumeReports(
 		deletedFor?: VolumeState["deletedFor"];
 	},
 ): Promise<VolumeReport[] | undefined> {
+	const unanswered = new Set<string>();
 	const [volumes, containers, runs] = await Promise.all([
 		listVolumesOf(runtimes),
 		evidence.containers ??
 			Promise.all(
-				runtimes.map((runtime) => buncargoContainersOn(runtime)),
+				runtimes.map((runtime) =>
+					buncargoContainersOn(runtime).catch(() => {
+						unanswered.add(runtime.name);
+						return [];
+					}),
+				),
 			).then((listings) => listings.flat()),
 		evidence.runs ?? readAllRuns(),
 	]);
@@ -157,7 +164,7 @@ export async function readVolumeReports(
 	if (!claims) return undefined;
 
 	return planVolumePrune({
-		volumes,
+		volumes: volumes.filter((volume) => !unanswered.has(volume.runtime)),
 		containers,
 		runs,
 		checkouts: claimedCheckouts(claims),
