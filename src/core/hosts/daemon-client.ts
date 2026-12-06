@@ -289,10 +289,13 @@ async function pollHealthy(
  * ({@link DAEMON_RESTART_GRACE_MS} unless given) to come back: `KeepAlive`
  * restarts it within that.
  */
+/** Whether the daemon answers, and if not, what to do about it. */
+export type DaemonStart = { ok: true } | { ok: false; message: string };
+
 export async function ensureHostsDaemonRunning(
 	probe: HostsDaemonProbe,
 	options: { timeoutMs?: number } = {},
-): Promise<{ ok: boolean; message?: string }> {
+): Promise<DaemonStart> {
 	if (await probe.healthy()) {
 		return { ok: true };
 	}
