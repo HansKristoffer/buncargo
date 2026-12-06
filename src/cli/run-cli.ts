@@ -15,7 +15,7 @@ import {
 import { releaseLeases } from "../core/leases";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import type { AppLife } from "../core/process/app-lifecycle";
-import { stopDevServers } from "../core/process/dev-servers";
+import { startableApps, stopDevServers } from "../core/process/dev-servers";
 import { runSync } from "../core/process/exec";
 import { stripTerminalOutput } from "../core/process/output-capture";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
@@ -997,11 +997,7 @@ async function runDevFlow<
 				]);
 			}
 
-			const startablePrereqs = Object.fromEntries(
-				Object.entries(prereqClassified.startApps).filter(
-					([, app]) => app.devCommand !== false,
-				),
-			);
+			const startablePrereqs = startableApps(prereqClassified.startApps, false);
 			if (Object.keys(startablePrereqs).length === 0) {
 				const outcome = await timer.measure("seed", () =>
 					env.runSeed({ force: true, signal }),
@@ -1049,7 +1045,6 @@ async function runDevFlow<
 					keepOthersOnFailure: false,
 					watch: false,
 					reactiveTasks: false,
-					deferPublicUrlApps: false,
 					onAppPhase: (name, life, previous) => {
 						trackRunning(options.runningApps, name, life, previous);
 					},
@@ -1094,12 +1089,10 @@ async function runDevFlow<
 		return 0;
 	}
 
-	const startableApps = Object.fromEntries(
-		Object.entries(classifiedApps.startApps).filter(
-			([, app]) => app.devCommand !== false,
-		),
-	);
-	classifiedApps = { ...classifiedApps, startApps: startableApps };
+	classifiedApps = {
+		...classifiedApps,
+		startApps: startableApps(classifiedApps.startApps, false),
+	};
 	// Services and no app buncargo runs: the containers are the run. It holds
 	// them until Ctrl-C like any other run, rather than releasing them to the
 	// idle hold the moment they are up.
