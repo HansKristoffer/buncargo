@@ -126,7 +126,6 @@ export async function startFrpc(
 		await (await admin("reload?strictConfig=true")).text();
 	};
 
-	// Wait up to ten seconds for frpc's administration listener.
 	try {
 		const up = await pollUntil(
 			async () => {
