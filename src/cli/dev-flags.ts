@@ -385,20 +385,6 @@ export function assertDevArgs(args: DevArgs): void {
 }
 
 /**
- * `dev`'s argv. Both entry points parse it: `devCommand` before it loads a
- * config, so a typo is not answered with a config error, and `runCli`, which
- * programmatic callers reach directly with their own argv.
- */
-export function parseDevArgs(
-	argv: readonly string[],
-): ParseResult<typeof DEV_SPEC> {
-	const parsed = parseArgs(DEV_SPEC, argv);
-	if (!parsed.help) assertDevArgs(parsed);
-
-	return parsed;
-}
-
-/**
  * What a mode that destroys someone else's state needs before it runs.
  *
  * `--reset` deletes the checkout's volumes and `--down --all` stops every

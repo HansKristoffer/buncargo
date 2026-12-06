@@ -1,13 +1,15 @@
 import { expect, it } from "bun:test";
 import { resolveApps, resolveServices } from "../config/resolve";
 import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
-import { type DevArgs, parseDevArgs } from "./dev-flags";
+import { parseArgs } from "./command-spec";
+import { assertDevArgs, DEV_SPEC, type DevArgs } from "./dev-flags";
 import { CliError } from "./errors";
 import { assertConfiguredApps, validateDevStart } from "./validate-dev-start";
 
 function dev(argv: string[]): DevArgs {
-	const parsed = parseDevArgs(argv);
+	const parsed = parseArgs(DEV_SPEC, argv);
 	if (parsed.help) throw new Error("help");
+	assertDevArgs(parsed);
 	return parsed;
 }
 

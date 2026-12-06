@@ -116,7 +116,7 @@ export interface Command<S extends CommandSpec = CommandSpec> {
 }
 
 /** A command made of subcommands, e.g. `hosts install`. */
-interface CommandGroup {
+export interface CommandGroup {
 	readonly spec: Pick<CommandSpec, "name" | "summary" | "usage">;
 	readonly subcommands: Readonly<Record<string, AnyCommand>>;
 	/** What runs when no subcommand is named. */
