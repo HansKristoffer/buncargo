@@ -117,7 +117,8 @@ type AnyConfig = Omit<
 
 type EnvSnapshot = Readonly<Record<string, string | undefined>>;
 
-function sameEnv(a: EnvSnapshot, b: EnvSnapshot): boolean {
+/** Whether two `process.env` snapshots hold the same variables and values. */
+export function sameEnv(a: EnvSnapshot, b: EnvSnapshot): boolean {
 	const keys = Object.keys(a);
 	return (
 		keys.length === Object.keys(b).length &&

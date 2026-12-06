@@ -39,7 +39,8 @@ export function validateApps(
 					] as const)
 						if (app[field] !== undefined)
 							errors.push(`Worker "${name}" cannot set ${field}`);
-					if (typeof app.devCommand !== "string")
+					// No devCommand at all is reported below, as for any app.
+					if (app.devCommand === false)
 						errors.push(`Worker "${name}" requires a devCommand`);
 				},
 				server: () => {
@@ -128,7 +129,7 @@ export function validateApps(
 		const actions = Array.isArray(app.actions) ? app.actions : [];
 		for (const [index, action] of actions.entries()) {
 			const at = `apps.${name}.actions[${index}]`;
-			if (typeof action?.key !== "string" || [...action.key].length !== 1) {
+			if (typeof action.key !== "string" || [...action.key].length !== 1) {
 				errors.push(`${at}.key must be one character`);
 			} else if (isOneOf(BUILT_IN_KEYS, action.key)) {
 				errors.push(
@@ -137,12 +138,12 @@ export function validateApps(
 			} else if (keys.has(action.key)) {
 				errors.push(`${at}.key "${action.key}" is declared twice`);
 			}
-			if (typeof action?.key === "string") keys.add(action.key);
-			if (typeof action?.label !== "string" || !action.label.trim())
+			if (typeof action.key === "string") keys.add(action.key);
+			if (typeof action.label !== "string" || !action.label.trim())
 				errors.push(`${at}.label must be a nonempty string`);
-			if (!app.captures?.[action?.open])
+			if (!app.captures?.[action.open])
 				errors.push(
-					`${at}.open "${String(action?.open)}" is not one of apps.${name}.captures`,
+					`${at}.open "${String(action.open)}" is not one of apps.${name}.captures`,
 				);
 		}
 

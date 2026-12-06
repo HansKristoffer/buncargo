@@ -176,22 +176,19 @@ export type RunClaimContext = Pick<
 	| "runtimeBinary"
 > & {
 	readonly projectSuffix?: string;
-	readonly profile?: string;
 	readonly runtime: Pick<DevEnvContext["runtime"], "name">;
 	readonly config: Pick<
 		DevEnvContext["config"],
 		"projectPrefix" | "options" | "tasks" | "services" | "integrations"
 	>;
-	/** Non-secret shared env vars (`exportEnv`, integrations) published on the run entry. */
-	readonly exportedEnv?: (selection?: {
-		apps?: readonly string[];
-		services?: readonly string[];
-		production?: boolean;
-	}) => Record<string, string>;
 };
+
+/** What the run's entry carries beyond its environment's context. */
+export type RunEntryExtras = Pick<RunSource, "profile" | "exportedEnv">;
 
 export function createRunClaimApi(
 	ctx: RunClaimContext,
+	extras: RunEntryExtras,
 	/** The environment, which the app rows are built from. */
 	source: () => RunSource,
 ): DevRunClaimApi {
@@ -242,7 +239,7 @@ export function createRunClaimApi(
 		production: boolean;
 	}): Record<string, string> | undefined {
 		try {
-			const values = ctx.exportedEnv?.(selection) ?? {};
+			const values = extras.exportedEnv?.(selection) ?? {};
 			return Object.keys(values).length > 0 ? values : undefined;
 		} catch {
 			return undefined;
@@ -361,7 +358,7 @@ export function createRunClaimApi(
 						projectPrefix: ctx.config.projectPrefix,
 						projectName: ctx.projectName,
 						suffix: ctx.projectSuffix,
-						profile: ctx.profile,
+						profile: extras.profile,
 						root: ctx.root,
 						isWorktree: ctx.worktree,
 					},

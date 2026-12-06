@@ -19,6 +19,15 @@ export function createShapeChecks(errors: string[]) {
 		if (input !== undefined && !valid)
 			errors.push(`${path} must be ${expected}`);
 	};
+	/** An error per key of `input` that `table` does not list (see {@link unknownKeyErrors}). */
+	const unknownKeys = (
+		input: Record<string, unknown>,
+		path: string,
+		table: Parameters<typeof unknownKeyErrors>[2],
+		renamed?: Readonly<Record<string, string>>,
+	) => {
+		errors.push(...unknownKeyErrors(input, path, table, renamed));
+	};
 	const strings = (input: unknown): input is string[] =>
 		Array.isArray(input) &&
 		input.every((entry) => typeof entry === "string" && entry.length > 0);
@@ -57,7 +66,7 @@ export function createShapeChecks(errors: string[]) {
 	/** A single `secrets` scope entry. */
 	const secretsScopeEntry = (input: unknown, path: string) => {
 		if (!record(input, path)) return;
-		errors.push(...unknownKeyErrors(input, path, SECRETS_KEYS));
+		unknownKeys(input, path, SECRETS_KEYS);
 		fields(input, `${path}.`, keysChecked(SECRETS_KEYS, "string"), "string");
 		for (const key of ["only", "exclude", "required"])
 			check(
@@ -87,6 +96,7 @@ export function createShapeChecks(errors: string[]) {
 		object: isRecord,
 		record,
 		check,
+		unknownKeys,
 		strings,
 		fields,
 		duration,

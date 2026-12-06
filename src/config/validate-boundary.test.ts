@@ -96,6 +96,15 @@ describe("unknown config boundary", () => {
 		expect(errors).toContain('Worker "jobs" cannot set extraPorts');
 		expect(errors).not.toContain("9099");
 	});
+	it("reports a worker's missing devCommand once", () => {
+		const errors = (devCommand?: false) =>
+			validateConfig({
+				...config(),
+				apps: { jobs: { kind: "worker", devCommand } },
+			});
+		expect(errors()).toEqual(['App "jobs" must have a devCommand']);
+		expect(errors(false)).toEqual(['Worker "jobs" requires a devCommand']);
+	});
 	it("takes an app host only where named URLs still reach the app", () => {
 		const errors = validateConfig({
 			...config(),

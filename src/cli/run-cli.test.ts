@@ -232,6 +232,7 @@ function registerStubInternals(
 			runtime: { name: "docker" },
 			runtimeBinary: undefined,
 		},
+		{},
 		() => env,
 	);
 	Object.assign(env, { sessionId: claim.sessionId });

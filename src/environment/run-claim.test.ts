@@ -113,6 +113,7 @@ describe("createRunClaimApi", () => {
 				runtime: { name: "docker" },
 				runtimeBinary: "docker",
 			},
+			{},
 			() => {
 				throw new Error("a services claim builds no app rows");
 			},
@@ -236,7 +237,7 @@ describe("a claim's lifecycle and its apps", () => {
 			hosts: null,
 			resolvePrimaryApp: () => undefined,
 		});
-		const api = createRunClaimApi(ctx, source);
+		const api = createRunClaimApi(ctx, {}, source);
 		return api;
 	}
 	const worker = (exclusive?: string) =>

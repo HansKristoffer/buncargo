@@ -118,4 +118,4 @@ export type {
 	StartOptions,
 	StopOptions,
 	WithServicesOptions,
-} from "../types/index";
+} from "../types";

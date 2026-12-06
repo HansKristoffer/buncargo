@@ -3,7 +3,7 @@ import {
 	applyIntegrations,
 	applyProfileIntegrations,
 } from "../config/integrations";
-import { resolveConfig } from "../config/resolve";
+import { activeProfileName, resolveConfig } from "../config/resolve";
 import { validateProfileAppRefs } from "../config/validation/references";
 import { labelledCaptures } from "../core/captured-values";
 import { waitForDevServers, waitForServer } from "../core/network";
@@ -36,7 +36,7 @@ import { registerInternals } from "./internals";
 import { createLifecycleApi } from "./lifecycle";
 import { LifecycleCoordinator } from "./lifecycle-coordinator";
 import { createAppPipeline } from "./pipeline";
-import { createRunClaimApi } from "./run-claim";
+import { createRunClaimApi, type RunEntryExtras } from "./run-claim";
 import { createServerHookRunner, createServersApi } from "./servers";
 import { createServiceWatch } from "./service-watch";
 
@@ -147,8 +147,7 @@ function createEnvironment(
 ): DevEnvironment<AnyServices, AnyApps> {
 	const root = preparedBase?.root ?? options.root ?? findMonorepoRoot();
 	const prepared = preparedBase ?? prepareBaseConfig(config, root);
-	const profileName =
-		options.profile ?? (config.profiles?.default ? "default" : undefined);
+	const profileName = activeProfileName(config.profiles, options.profile);
 
 	let resolved: ResolvedDevConfig;
 	if (preResolved && preResolved.profile === profileName) {
@@ -158,7 +157,7 @@ function createEnvironment(
 			? config.profiles?.[profileName]
 			: undefined;
 		let applied = prepared.baseApplied;
-		if (profileOverride?.integrations !== undefined && profileName) {
+		if (profileName && profileOverride?.integrations !== undefined) {
 			const integrated = applyProfileIntegrations(prepared.withProjectSecrets, {
 				root,
 				profile: profileName,
@@ -196,59 +195,35 @@ function createEnvironment(
 	const ctx = createDevEnvContext(resolved, { ...options, root });
 	const envVars = createEnvVarsApi(ctx);
 	// The entry an app run publishes is built from the environment itself.
-	const runClaim = createRunClaimApi(
-		{
-			projectName: ctx.projectName,
-			projectSuffix: ctx.projectSuffix,
-			profile: profileName,
-			root: ctx.root,
-			worktree: ctx.worktree,
-			services: ctx.services,
-			ports: ctx.ports,
-			urls: ctx.urls,
-			loopbackUrls: ctx.loopbackUrls,
-			get selectedServiceKeys() {
-				return ctx.selectedServiceKeys;
-			},
-			get hasSelectedServices() {
-				return ctx.hasSelectedServices;
-			},
-			get runtime() {
-				return ctx.runtime;
-			},
-			get runtimeBinary() {
-				return ctx.runtimeBinary;
-			},
-			config: ctx.config,
-			exportedEnv: (selection) => envVars.exportedEnv(selection),
-		},
-		() => ({
-			sessionId: env.sessionId,
-			containerRuntime: ctx.hasSelectedServices
-				? env.containerRuntime
-				: undefined,
-			containerRuntimeBinary: ctx.hasSelectedServices
-				? env.containerRuntimeBinary
-				: undefined,
-			projectPrefix: env.projectPrefix,
-			projectName: env.projectName,
-			projectSuffix: ctx.projectSuffix,
-			profile: profileName,
-			root: env.root,
-			isWorktree: env.isWorktree,
-			ports: env.ports,
-			urls: env.urls,
-			loopbackUrls: env.loopbackUrls,
-			publicUrls: env.publicUrls,
-			services: env.services,
-			integrations: env.integrations,
-			workspaceId: env.workspaceId,
-			details: env.details,
-			exportedEnv: (selection) => envVars.exportedEnv(selection),
-			hosts: env.hosts,
-			resolvePrimaryApp: env.resolvePrimaryApp,
-		}),
-	);
+	const extras = {
+		profile: profileName,
+		exportedEnv: envVars.exportedEnv,
+	} satisfies RunEntryExtras;
+	const runClaim = createRunClaimApi(ctx, extras, () => ({
+		sessionId: env.sessionId,
+		containerRuntime: ctx.hasSelectedServices
+			? env.containerRuntime
+			: undefined,
+		containerRuntimeBinary: ctx.hasSelectedServices
+			? env.containerRuntimeBinary
+			: undefined,
+		projectPrefix: env.projectPrefix,
+		projectName: env.projectName,
+		...extras,
+		projectSuffix: ctx.projectSuffix,
+		root: env.root,
+		isWorktree: env.isWorktree,
+		ports: env.ports,
+		urls: env.urls,
+		loopbackUrls: env.loopbackUrls,
+		publicUrls: env.publicUrls,
+		services: env.services,
+		integrations: env.integrations,
+		workspaceId: env.workspaceId,
+		details: env.details,
+		hosts: env.hosts,
+		resolvePrimaryApp: env.resolvePrimaryApp,
+	}));
 	const coordinator = new LifecycleCoordinator();
 	const serviceWatch = createServiceWatch(ctx, runClaim.sessionId);
 	const recordCapture = createCaptureRecorder(ctx, envVars);
@@ -468,15 +443,7 @@ function createEnvironment(
 		},
 		renderGeneratedFiles: renderFiles,
 		recordCapture,
-		seed: resolved.seed
-			? {
-					command: resolved.seed.command,
-					cwd: resolved.seed.cwd,
-					beforeApps: resolved.seed.beforeApps,
-					requiredServices: resolved.seed.requiredServices,
-					afterApps: resolved.seed.afterApps,
-				}
-			: undefined,
+		seed: resolved.seed,
 		activeProfile: profileName,
 		withProfile: (profile) =>
 			createEnvironment(
@@ -496,7 +463,7 @@ function createEnvironment(
 			return ctx.activeApps;
 		},
 		inspectLinks: ctx.inspectLinks,
-		exportedEnv: (selection) => envVars.exportedEnv(selection),
+		exportedEnv: envVars.exportedEnv,
 		setNamedHostsActive: ctx.setNamedHostsActive,
 		adoptLivePorts: ctx.adoptLivePorts,
 		ensureComposeFile: ctx.ensureComposeFile,
