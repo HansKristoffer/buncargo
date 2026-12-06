@@ -13,8 +13,11 @@ asks for notification permission the first time; runs already up when the app
 launches stay quiet.
 
 It reads `~/.buncargo/runs.json`, which `buncargo dev` writes and keeps current.
-No Docker call, no config load, no git. The app only reads, and every action
-that changes something shells out to `buncargo stop`.
+No Docker call, no config load, no git. The app only reads; every action that
+changes something runs the CLI that started the run (`stop … --force`,
+`expo sim`, `run <task>`, `connect … --json`), so a worktree on another
+buncargo version acts with its own build. The exact contract is in
+[`docs/internals/run-registry-and-sweep.md`](../docs/internals/run-registry-and-sweep.md).
 
 ## Install and update
 
@@ -45,7 +48,7 @@ When this Mac is on a Tailscale network, the menu also shows the runs on your ot
 
 ## Remote environments
 
-Use the key menu to copy a connection token. Set `BUNCARGO_CONNECT_TOKENS` in the publishing environment, optionally set `BUNCARGO_CONNECT_NAME`, and run `buncargo dev`. See [connection setup](../docs/frp.md).
+Use the key menu to copy a connection token. Set `BUNCARGO_CONNECT_TOKENS` in the publishing environment, optionally set `BUNCARGO_CONNECT_NAME`, and run `buncargo dev`. See [remote services](../docs/reference.md#remote-services).
 
 Discovery refreshes every 10 seconds and when the menu opens. It groups runs by connection name and project, keeps branches and worktrees apart, and reuses the local environment and service row components. Browser actions open public HTTPS links directly. TCP actions ask the CLI to create a private loopback visitor; PostgreSQL and ClickHouse offer TablePlus. Disconnect closes only the local visitor. Revoke removes this receiver's grant, with existing streams closing within 45 seconds.
 
@@ -93,8 +96,16 @@ Sources/BuncargoBar/
   RunRegistry.swift  # runs.json v2 model, supported version, liveness, grouping
   RunStore.swift     # directory watch + 5s poll, published state
   Views.swift        # rows, hover detail panel, status dots
-  Actions.swift      # open/copy/TablePlus, and `buncargo stop` / `buncargo expo sim` invocation
+  TargetViews.swift  # the app and service rows local and remote runs share
+  Actions.swift      # open/copy/TablePlus, and the `stop`, `expo sim` and `run` invocations
+  StopCoordinator.swift # a running `buncargo stop`, owned by the app rather than a view
   Notifications.swift # "workspace started" notifications, Open/Copy actions
+  ConnectionCommand.swift   # which local CLI `connect … --json` runs
+  ConnectionDirectory.swift # the `connect status` document and TCP connections
+  ConnectionStore.swift     # discovery refresh and connect actions
+  RemoteViews.swift  # shared runs from other computers
+  TailnetStore.swift # peers from `tailscale status` and the runs they answer with
+  TailnetViews.swift # runs on other machines of the tailnet
 fixtures/
   runs.v2.json       # schema contract, checked by Swift and TypeScript tests
   runs.v2.lossy.json # entries a reader drops one at a time
@@ -114,9 +125,11 @@ that still cannot decode its registry, so the failure is a clear message rather
 than a broken install, but the menus stay empty in the meantime.
 
 `package.sh` stamps the schema version into `Info.plist` from
-`fixtures/runs.v2.json`, and the smoke test fails if the plist and the Swift
-decoder disagree, so bumping the schema is a three-file change the CI catches:
-`core/run-registry.ts`, the fixture, and `RunRegistry.supportedVersion`.
+`fixtures/runs.v2.json`. Bumping the schema changes `REGISTRY_VERSION` in
+`src/core/run-registry-read.ts`, the fixture and `RunRegistry.supportedVersion`;
+`src/core/run-registry.fixture-keys.test.ts` fails until the fixture's version
+matches the CLI's and the fixture shows every field the CLI's guard accepts, and
+the smoke test fails until the Swift decoder reads the fixture.
 
 Releases happen by merging the Release Please PR (`docs/releasing.md`);
 a squash-merged PR that touches `menubar/` proposes the next `bar-v<version>`,

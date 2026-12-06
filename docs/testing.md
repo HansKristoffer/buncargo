@@ -49,6 +49,24 @@ what makes it a regression test rather than one that always passes.
 `.github/workflows/integration-cloudflared.yml` runs both cloudflared suites on manual dispatch
 only.
 
+## Startup benchmarks
+
+Run `bun run benchmark:startup` for the regression matrix: cold and warm service starts, four concurrent runs, app-only selections, port allocation, workers, preparation, shared-checkout reuse, and cancellation. Results, violations and warnings are saved to `.buncargo/benchmarks/startup.json`, including failed runs. Each scenario in `scripts/startup-budgets.ts` has a contract and a timing budget. The contract fails the run: the phases every sample reports, and a per-platform ceiling on the subprocesses one run forks. Timings over budget only warn, since they move with the load on the machine; the budgets are the numbers in that file. CI takes five samples per worker and applies `--budget-scale=1.5` to the timing budgets. Counters include process identity subprocesses. These measure orchestration overhead with simulated containers; they do not include image pulls or external network providers. The fixture owns its watchdog sentinel and isolates both container binaries.
+
+For smaller regressions, compare with a saved successful run on the same platform and Bun version using `--baseline=path/to/startup.json`. A timing past the default allowance of 25% or 50ms, whichever is larger, warns; `--max-regression-percent` changes the percentage. Explicit `--max-p95` and `--max-cold-p95` override the timing budgets, and `--max-subprocesses` the subprocess ceiling. Capture a baseline on the same machine under similar load.
+
+```sh
+bun scripts/benchmark-startup.ts --scenario=allocation --parallel=4 --apps=2
+bun scripts/benchmark-startup.ts --scenario=reuse --same-checkout --parallel=4
+bun run benchmark:startup --samples=10 --baseline=.buncargo/benchmarks/baseline.json
+```
+
+For reproducible overhead measurements, run `bun run build` followed by `bun scripts/benchmark-startup.ts --samples=10 --parallel=1`. Use `--parallel=5` or `--parallel=20` for contention. The fixture uses real CLI/app processes and a fake runtime; it excludes image pulls, real database readiness, migrations, HTTPS, and external tunnel latency. Reports are generated locally and uploaded as CI artifacts; they are not checked into Git.
+
+## Library session stress
+
+Run `bun run test:stress-sessions` to exercise 200 sessions across four projects in one process. It checks live HTTP apps, workers, startup and ready-session cancellation, process and signal-listener cleanup, file descriptors, worker locks, registry claims, and bounded memory growth after warmup. `--sessions=1000 --concurrency=8` increases the workload; `--max-heap-growth-mib` and `--max-rss-growth-mib` set memory ceilings. The harness isolates its home directory and container binaries, and CI runs it on macOS and Linux.
+
 ## Never
 
 - Run the sweep, the watchdog or `dev --down --all` against an isolated `HOME` while the real
