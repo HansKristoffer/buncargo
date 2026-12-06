@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	accessSync,
 	constants,
@@ -10,14 +11,14 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRecord } from "hanzio";
+import { childProcessEnv } from "./child-env";
 import { installConnectBundle } from "./connect/bundle";
 import { pollUntil } from "./deadline";
 import { withFileLock } from "./file-lock";
-import { exec } from "./process/exec";
+import { runSync } from "./process/exec";
 import { declineMarker } from "./prompt";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
 import { barOfferOptedOut, isCI } from "./runtime-flags";
-import { shellQuote } from "./shell-quote";
 import { chownToInvokingUser, stateFilePath } from "./state-paths";
 import { downloadToolAsset, type ToolFetch } from "./tool-install";
 
@@ -439,9 +440,7 @@ async function applyRelease(
 		await downloadBarRelease(release, zipPath, { signal: options.signal });
 
 		const extracted = join(workspace, "extracted");
-		const unzip = run(
-			`ditto -x -k ${shellQuote(zipPath)} ${shellQuote(extracted)}`,
-		);
+		const unzip = run(["ditto", "-x", "-k", zipPath, extracted]);
 		if (unzip.exitCode !== 0) {
 			throw new Error(unzip.stderr.trim() || "could not expand the archive");
 		}
@@ -481,7 +480,7 @@ async function applyRelease(
 
 		// The bundle is ad-hoc signed, so Gatekeeper would otherwise refuse a
 		// download the user did not open through Finder themselves.
-		run(`xattr -dr com.apple.quarantine ${shellQuote(target)}`);
+		run(["xattr", "-dr", "com.apple.quarantine", target]);
 
 		writeBarManifest(target, release.version, discoveryScript);
 		barDecline.clear();
@@ -499,7 +498,7 @@ export type BundleCopy = (
 ) => { ok: true } | { ok: false; error: string };
 
 const dittoCopy: BundleCopy = (from, to) => {
-	const copy = run(`ditto ${shellQuote(from)} ${shellQuote(to)}`);
+	const copy = run(["ditto", from, to]);
 	return copy.exitCode === 0
 		? { ok: true }
 		: { ok: false, error: copy.stderr.trim() };
@@ -559,8 +558,11 @@ export async function installBarFromSource(
 		if (!existsSync(script)) {
 			throw new Error(`No menubar sources at ${script}.`);
 		}
-		const result = run(`bash ${shellQuote(script)}`, { verbose: true });
-		if (result.exitCode !== 0) {
+		const build = spawnSync("bash", [script], {
+			env: childProcessEnv(),
+			stdio: "inherit",
+		});
+		if (build.status !== 0) {
 			throw new Error("Building the app from source failed.");
 		}
 		const path = findInstalledBar();
@@ -576,11 +578,11 @@ export async function installBarFromSource(
 export function openBar(path?: string): void {
 	const bundle = path ?? findInstalledBar();
 	if (!bundle) throw new Error(`${BAR_APP_NAME} is not installed.`);
-	run(`open ${shellQuote(bundle)}`);
+	run(["open", bundle]);
 }
 
 export function isBarRunning(): boolean {
-	return run(`pgrep -x ${BAR_APP_NAME}`).exitCode === 0;
+	return run(["pgrep", "-x", BAR_APP_NAME]).exitCode === 0;
 }
 
 /**
@@ -596,13 +598,13 @@ export function isBarRunning(): boolean {
 async function quitBar(): Promise<boolean> {
 	if (!isBarRunning()) return false;
 
-	run(`osascript -e 'quit app "${BAR_APP_NAME}"'`);
+	run(["osascript", "-e", `quit app "${BAR_APP_NAME}"`]);
 
 	const quit = await pollUntil(() => !isBarRunning(), {
 		timeoutMs: QUIT_TIMEOUT_MS,
 		intervalMs: QUIT_POLL_MS,
 	});
-	if (!quit) run(`pkill -x ${BAR_APP_NAME}`);
+	if (!quit) run(["pkill", "-x", BAR_APP_NAME]);
 	return true;
 }
 
@@ -633,15 +635,7 @@ export function removeInstalledBars(folders: BarFolders): boolean {
 	return copies.length > 0;
 }
 
-/** `exec` with the arguments this module never varies. */
-function run(command: string, options: { verbose?: boolean } = {}) {
-	return exec(
-		command,
-		process.cwd(),
-		{},
-		{
-			throwOnError: false,
-			verbose: options.verbose ?? false,
-		},
-	);
+/** A macOS tool run to completion, in the environment of a child buncargo starts. */
+function run(argv: readonly string[]) {
+	return runSync(argv, { env: childProcessEnv() });
 }

@@ -1,9 +1,4 @@
-import {
-	type ChildProcess,
-	execSync,
-	spawn,
-	spawnSync,
-} from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { constants } from "node:os";
 import { resolve } from "node:path";
 import type { ExecOptions, ExecResult } from "../../types";
@@ -112,54 +107,6 @@ export function runSync(
 		stderr: result.stderr ?? error?.message ?? "",
 		timedOut: error?.code === "ETIMEDOUT",
 	};
-}
-
-/**
- * Execute a shell command with environment variables.
- */
-export function exec(
-	cmd: string,
-	root: string,
-	envVars: Record<string, string>,
-	options: ExecOptions & UnsetEnvOption = {},
-): ExecResult {
-	const { cwd, verbose = false, env = {}, throwOnError = true } = options;
-
-	try {
-		options.signal?.throwIfAborted();
-
-		recordStartupMetric("subprocesses");
-		const stdout = execSync(cmd, {
-			timeout: options.timeoutMs,
-			cwd: cwd ? resolve(root, cwd) : root,
-			env: resolveCommandEnv(envVars, env, options.unsetEnv),
-			encoding: "utf-8",
-			stdio: verbose ? "inherit" : ["pipe", "pipe", "pipe"],
-		});
-
-		return {
-			exitCode: 0,
-			stdout: typeof stdout === "string" ? stdout : "",
-			stderr: "",
-		};
-	} catch (error) {
-		const execError = error as {
-			status?: number;
-			stdout?: string;
-			stderr?: string;
-		};
-		const result: ExecResult = {
-			exitCode: execError.status ?? 1,
-			stdout: execError.stdout ?? "",
-			stderr: execError.stderr ?? "",
-		};
-
-		if (throwOnError) {
-			throw commandFailure(cmd, result);
-		}
-
-		return result;
-	}
 }
 
 /**
