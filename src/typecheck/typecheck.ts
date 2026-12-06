@@ -36,13 +36,14 @@ import {
 import { readTypecheckTimings, writeTypecheckTimings } from "./timings";
 import { workspaceManifests, workspacePatterns } from "./workspaces";
 
-/**
- * Options for running workspace typechecks.
- */
+/** Options for {@link runWorkspaceTypecheck}. */
 export interface WorkspaceTypecheckOptions {
 	/** Root directory to search from (defaults to cwd) */
 	root?: string;
-	/** Glob patterns for workspaces to check (defaults to apps/*, packages/*, modules) */
+	/**
+	 * Glob patterns for workspaces to check (defaults to `package.json`
+	 * `workspaces`, then `pnpm-workspace.yaml`, then apps/*, packages/*, modules)
+	 */
 	patterns?: string[];
 	/** Maximum concurrent typecheck processes (defaults from CPUs / CI / env) */
 	concurrency?: number;
@@ -94,9 +95,7 @@ export interface WorkspaceTypecheckOptions {
 	slot?: (run: () => Promise<void>) => Promise<void>;
 }
 
-/**
- * Result of a single workspace typecheck.
- */
+/** Result of a single workspace typecheck. */
 export interface WorkspaceTypecheckResult {
 	/** The workspace path, with `#<script>` for a script other than the first. */
 	workspace: string;
@@ -108,9 +107,7 @@ export interface WorkspaceTypecheckResult {
 	reused?: RecordedPass;
 }
 
-/**
- * Overall result of running typechecks across all workspaces.
- */
+/** Overall result of running typechecks across all workspaces. */
 export interface TypecheckResult {
 	success: boolean;
 	totalDuration: number;
@@ -407,7 +404,9 @@ function logRootConfigResult(
 }
 
 /**
- * Run TypeScript typechecks across all workspaces that have a `typecheck` script.
+ * Run TypeScript typechecks across every workspace that defines one of
+ * `scripts` (default `typecheck`), the `include` directories, and the root
+ * dev config.
  *
  * @example
  * ```typescript
@@ -666,7 +665,6 @@ export async function runWorkspaceTypecheck(
 		results.filter((result) => !result.reused),
 	);
 
-	// A tree edited while the checks ran is not the one that passed.
 	if (reuse && tree !== undefined && treeFingerprint(root) === tree) {
 		await recordPasses(root, passedKeys, {
 			tree,

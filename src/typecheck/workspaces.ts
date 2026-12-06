@@ -15,7 +15,6 @@ const DEFAULT_PATTERNS = ["apps/*", "packages/*", "modules"];
  */
 export function workspacePatterns(root: string, override?: string[]): string[] {
 	if (override !== undefined) return override;
-	// A standalone checkout without a package manifest: try pnpm-workspace.yaml.
 	const workspaces = readPackageJson(root)?.workspaces;
 	const declared = isRecord(workspaces) ? workspaces.packages : workspaces;
 	if (Array.isArray(declared) && declared.every(isString)) return declared;

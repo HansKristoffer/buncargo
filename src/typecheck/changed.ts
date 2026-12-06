@@ -9,9 +9,7 @@ import { workspaceManifests } from "./workspaces";
  * A changed file selects the workspace that contains it, and every workspace
  * that depends on that one through its package.json, transitively: a change
  * to a shared package can break an app that only imports it. A change to a
- * root file that shapes every program (a manifest, the lockfile, a root
- * tsconfig, the dev config) selects everything, the root config check
- * included.
+ * {@link isRootWideFile} selects everything, the root config check included.
  */
 
 export interface WorkspaceNode {
