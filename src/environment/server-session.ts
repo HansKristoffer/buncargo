@@ -7,7 +7,7 @@ import {
 	startDevServers,
 } from "../core/process/dev-servers";
 import type { CapturedValue } from "../core/process/output-capture";
-import { ReactiveTaskRunner } from "../core/process/reactive-tasks";
+import { createReactiveTasks } from "../core/process/reactive-tasks";
 import { printStream, RunOutput } from "../core/process/run-output";
 import { prefixWidth } from "../core/style";
 import type { AppReadyTools, ResolvedApp, SeedOutcome } from "../types";
@@ -95,39 +95,29 @@ export async function startServerSession(
 				assertSeedSucceeded(await options.afterAppsSeed.run(signal));
 				if (!options.afterAppsSeed.beforeOtherApps) source.onSeedReady?.();
 			}
-			const reactiveInput = options.reactiveTasks || undefined;
-			const hasReactive =
-				reactiveInput !== undefined &&
-				Object.keys(reactiveInput.tasks).length > 0;
+			const taskNames = options.reactiveTasks
+				? Object.keys(options.reactiveTasks.tasks)
+				: [];
 			const holdController = new AbortController();
-			const holdSignal = anySignal(signal, holdController.signal);
 			const ownOutput =
-				hasReactive && !options.output
+				taskNames.length > 0 && !options.output
 					? new RunOutput({ terminals: "pipe" })
 					: undefined;
 			const stopPrint =
-				ownOutput && reactiveInput
-					? printStream(ownOutput, {
-							width: prefixWidth(Object.keys(reactiveInput.tasks)),
-						})
-					: undefined;
+				ownOutput && printStream(ownOutput, { width: prefixWidth(taskNames) });
 			const taskOutput = options.output ?? ownOutput;
 			const reactive =
-				hasReactive && reactiveInput && taskOutput
-					? new ReactiveTaskRunner({
-							root: source.root,
-							apps: reactiveInput.apps ?? apps,
-							tasks: reactiveInput.tasks,
-							buildEnv: reactiveInput.buildEnv,
-							output: taskOutput,
-							signal: holdSignal,
-							watch: options.watch,
-							initialReadyApps: reactiveInput.initialReadyApps,
-							unsetEnv: options.unsetEnv,
-							shutdownGraceMs: options.shutdownGraceMs,
-						})
-					: undefined;
-			if (reactive && taskOutput) {
+				taskOutput &&
+				createReactiveTasks(options.reactiveTasks, {
+					root: source.root,
+					apps,
+					output: taskOutput,
+					signal: anySignal(signal, holdController.signal),
+					watch: options.watch,
+					unsetEnv: options.unsetEnv,
+					shutdownGraceMs: options.shutdownGraceMs,
+				});
+			if (reactive) {
 				taskOutput.controls = {
 					restart: (name) =>
 						Promise.resolve(reactive.trigger(name, "requested")),

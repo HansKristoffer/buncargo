@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { anySignal, mapValues, pick, toError, typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
-import type { AppReadyTools, ResolvedApp, TaskConfig } from "../../types";
+import type { AppReadyTools, ResolvedApp } from "../../types";
 import { abortableSleep, abortError } from "../deadline";
 import { readEnvOverrides, warnShadowedSecrets } from "../env-overrides";
 import { waitForDevServers } from "../network";
@@ -52,7 +52,11 @@ import {
 	type PortOwnerSnapshot,
 } from "./port-owner";
 import type { AppChild } from "./pty-app";
-import { ReactiveTaskRunner } from "./reactive-tasks";
+import {
+	createReactiveTasks,
+	type ReactiveTaskRunner,
+	type ReactiveTasksInput,
+} from "./reactive-tasks";
 import { printStream, RunOutput } from "./run-output";
 import { planSpawnOrder } from "./start-order";
 import { watchForStopAgain } from "./stop-again";
@@ -74,19 +78,6 @@ export interface AfterAppsTask {
 	 */
 	beforeOtherApps: boolean;
 	run: (signal: AbortSignal) => Promise<void>;
-}
-
-/** Reactive one-shot tasks (`onAppReady` / `watch`) supervised alongside dev servers. */
-interface ReactiveTasksInput {
-	tasks: Readonly<Record<string, TaskConfig>>;
-	/** Full configured apps map so `task.app` resolves its default `cwd` even when reused. */
-	apps?: Readonly<Record<string, Pick<ResolvedApp, "cwd">>>;
-	buildEnv: (
-		task: TaskConfig,
-		signal: AbortSignal,
-	) => Record<string, string> | Promise<Record<string, string>>;
-	/** Apps already running and healthy before this session spawned (e.g. reused apps). */
-	initialReadyApps?: readonly string[];
 }
 
 export interface StartDevServersOptions {
@@ -680,20 +671,15 @@ export async function startDevServers(
 			output.announce(name, text, { raw: formatWarn(text), level: "warn" }),
 	});
 
-	if (reactiveTasksInput && Object.keys(reactiveTasksInput.tasks).length > 0) {
-		reactiveTasks = new ReactiveTaskRunner({
-			root,
-			apps: reactiveTasksInput.apps ?? apps,
-			tasks: reactiveTasksInput.tasks,
-			buildEnv: reactiveTasksInput.buildEnv,
-			output,
-			signal: supervisor.signal,
-			watch: options.watch,
-			initialReadyApps: reactiveTasksInput.initialReadyApps,
-			unsetEnv: options.unsetEnv,
-			shutdownGraceMs: options.shutdownGraceMs,
-		});
-	}
+	reactiveTasks = createReactiveTasks(reactiveTasksInput, {
+		root,
+		apps,
+		output,
+		signal: supervisor.signal,
+		watch: options.watch,
+		unsetEnv: options.unsetEnv,
+		shutdownGraceMs: options.shutdownGraceMs,
+	});
 
 	if (afterAppsTask && !afterAppsTask.beforeOtherApps) {
 		overlapTask = createDeferredTask(
