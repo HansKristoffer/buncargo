@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execAsync } from "../../core/process";
+import { dockerListLine } from "../../docker/fake-docker.testing";
 
 const cli = [process.execPath, resolve(import.meta.dir, "../bin.ts")];
 
@@ -49,7 +50,7 @@ beforeAll(() => {
 		`#!/bin/sh
 echo "$*" >> "${base}/calls"
 case "$1 $2" in
-  "ps -a") if [ -f "${base}/listing/listed" ] && [ -f "${base}/listing/containers.next" ]; then cat "${base}/listing/containers.next"; else touch "${base}/listing/listed"; cat "${base}/listing/containers"; fi ;;
+  "ps --all") if [ -f "${base}/listing/listed" ] && [ -f "${base}/listing/containers.next" ]; then cat "${base}/listing/containers.next"; else touch "${base}/listing/listed"; cat "${base}/listing/containers"; fi ;;
   "rm "*) grep -qx "$2" "${base}/listing/refuse" 2>/dev/null && { echo "container is restarting" >&2; exit 1; } ;;
   "volume ls") [ -f "${base}/listing/fail" ] && { echo "daemon hung" >&2; exit 1; }
     echo >> "${base}/listing/volume-listings"
@@ -104,6 +105,14 @@ function listing(files: {
 	);
 }
 
+/** A Compose project's container, as Docker's one listing prints it. */
+const container = (
+	id: string,
+	composeProject: string,
+	state: string,
+	root: string,
+) => dockerListLine({ id, composeProject, state, root });
+
 const prune = (cwd: string, ...args: string[]) =>
 	execAsync(
 		[...cli, "prune", "--project", ...args],
@@ -125,10 +134,10 @@ describe("buncargo prune --project", () => {
 	it("removes ci stacks and a deleted worktree's stacks, and keeps dev stacks, running stacks and other projects", async () => {
 		listing({
 			containers: [
-				`c1\tpp-app-ci\texited\t${main}`,
-				`c2\tpp-gone\texited\t${join(base, "gone")}`,
-				`c3\tpp-feature-ci\trunning\t${join(base, "feature")}`,
-				`c4\tpp-feature\texited\t${join(base, "feature")}`,
+				container("c1", "pp-app-ci", "exited", main),
+				container("c2", "pp-gone", "exited", join(base, "gone")),
+				container("c3", "pp-feature-ci", "running", join(base, "feature")),
+				container("c4", "pp-feature", "exited", join(base, "feature")),
 			],
 			volumes: [
 				"pp-app-ci_postgres-data\tpp-app-ci",
@@ -173,8 +182,8 @@ describe("buncargo prune --project", () => {
 
 	it("decides each stack again at removal: a container that started since the listing keeps it", async () => {
 		listing({
-			containers: [`c1\tpp-app-ci\texited\t${main}`],
-			containersNext: [`c1\tpp-app-ci\trunning\t${main}`],
+			containers: [container("c1", "pp-app-ci", "exited", main)],
+			containersNext: [container("c1", "pp-app-ci", "running", main)],
 			volumes: ["pp-app-ci_postgres-data\tpp-app-ci"],
 		});
 		const result = await prune(main, "--yes");
@@ -188,8 +197,8 @@ describe("buncargo prune --project", () => {
 	it("keeps the rest of a stack when Docker refuses one of its containers", async () => {
 		listing({
 			containers: [
-				`c1\tpp-app-ci\texited\t${main}`,
-				`c2\tpp-gone\texited\t${join(base, "gone")}`,
+				container("c1", "pp-app-ci", "exited", main),
+				container("c2", "pp-gone", "exited", join(base, "gone")),
 			],
 			volumes: [
 				"pp-app-ci_postgres-data\tpp-app-ci",
@@ -359,5 +368,19 @@ describe("buncargo prune", () => {
 			`Kept pp-gone_postgres-data: its checkout ${main} still exists.`,
 		);
 		expect(removals()).toEqual(["volume rm pp-vanished_postgres-data"]);
+
+		// Recorded like every other removal, so `status` can say who did it.
+		const events = JSON.parse(
+			readFileSync(join(home(), ".buncargo", "events.json"), "utf-8"),
+		).events;
+		expect(events).toMatchObject([
+			{
+				kind: "volumes",
+				projectName: "pp-vanished",
+				root: vanished,
+				volumes: ["pp-vanished_postgres-data"],
+				by: { command: "buncargo prune" },
+			},
+		]);
 	});
 });

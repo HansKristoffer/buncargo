@@ -4,8 +4,10 @@ export {
 	buncargoContainersOf,
 	buncargoContainersOn,
 	isRuntimeUp,
+	listVolumesOf,
 	portOwnersOf,
 	projectServiceStates,
+	readRuntimes,
 } from "./containers";
 export { ensureServicesRunning } from "./ensure-services";
 export { foreignStackOf } from "./foreign-stack";
@@ -33,9 +35,9 @@ export {
 	planProjectPrune,
 } from "./project-prune";
 export {
-	claimedCheckouts,
 	orphanedVolumes,
-	planVolumePrune,
+	readVolumeReports,
+	removeListedVolumes,
 	type VolumeReport,
 } from "./prune";
 export { waitForAllServices, waitForService } from "./readiness";

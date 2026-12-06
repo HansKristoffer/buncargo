@@ -3,7 +3,7 @@ import {
 	defineDockerService,
 	type PresetServiceSharedOptions,
 } from "./define-docker-service";
-import { composeLiteral, getDefaultPortBindings } from "./shared";
+import { composeLiteral } from "./shared";
 
 export type MinioServiceOptions = PresetServiceSharedOptions & {
 	/** Root user, the S3 access key (default: `minioadmin`) */
@@ -69,7 +69,7 @@ export const minioDockerService = defineDockerService<
 			MINIO_ROOT_PASSWORD: options?.password ?? DEFAULT_CREDENTIAL,
 		},
 	}),
-	build: ({ serviceKey, config }) => {
+	build: ({ serviceKey, config, ports }) => {
 		const user = composeLiteral(
 			String(config.staticEnv?.MINIO_ROOT_USER ?? DEFAULT_CREDENTIAL),
 		);
@@ -85,7 +85,7 @@ export const minioDockerService = defineDockerService<
 				// Fix the console address inside the container so MinIO never picks an
 				// ephemeral console port that can collide with host-mapped services.
 				command: ["server", "/data", "--console-address", ":9001"],
-				ports: getDefaultPortBindings(serviceKey, config, "minio"),
+				ports,
 				volumes: [`${serviceKey}_data:/data`],
 				environment: {
 					MINIO_ROOT_USER: user,

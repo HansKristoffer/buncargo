@@ -9,10 +9,9 @@
  */
 
 import { type OffsetClaim, readAllOffsetClaims } from "../core/offset-claims";
-import { type RunEntry, readAllRuns } from "../core/run-registry";
+import type { RunEntry } from "../core/run-registry";
 import type { BuncargoContainer, ContainerRuntimeName } from "../types";
-import { buncargoContainersOn } from "./containers";
-import { claimedCheckouts, orphanedVolumes, planVolumePrune } from "./prune";
+import { orphanedVolumes, readVolumeReports } from "./prune";
 import { containerRuntimeCandidates } from "./resolve";
 import type { ContainerRuntimeAdapter } from "./types";
 
@@ -29,7 +28,6 @@ export interface OrphanVolumeReportDeps {
 	log: (message: string) => void;
 	/** The runtimes to ask. Defaults to every backend. */
 	runtimes?: () => ContainerRuntimeAdapter[];
-	readRuns?: () => Promise<RunEntry[]>;
 	claims?: () => Record<string, OffsetClaim>;
 	now?: () => number;
 }
@@ -42,10 +40,10 @@ export interface OrphanVolumeReportDeps {
  * `answered` is the runtimes the sweep reached this pass. Only their volumes
  * are judged, and only against their own containers, so a runtime that is not
  * installed or not up neither adds to the report nor hides anything in it.
+ * `snapshot` is what the sweep left standing and the runs it read.
  */
 export function orphanVolumeReporter(deps: OrphanVolumeReportDeps) {
 	const runtimes = deps.runtimes ?? containerRuntimeCandidates;
-	const readRuns = deps.readRuns ?? readAllRuns;
 	const claims = deps.claims ?? readAllOffsetClaims;
 	const now = deps.now ?? Date.now;
 	let nextAt = 0;
@@ -53,9 +51,9 @@ export function orphanVolumeReporter(deps: OrphanVolumeReportDeps) {
 
 	return async function report(
 		answered: readonly ContainerRuntimeName[],
-		snapshot?: {
-			containers?: readonly BuncargoContainer[];
-			runs?: readonly RunEntry[];
+		snapshot: {
+			containers: readonly BuncargoContainer[];
+			runs: readonly RunEntry[];
 		},
 	): Promise<void> {
 		const startedAt = now();
@@ -72,27 +70,8 @@ export function orphanVolumeReporter(deps: OrphanVolumeReportDeps) {
 		nextAt = startedAt + ORPHAN_VOLUME_REPORT_RETRY_MS;
 
 		try {
-			const [containers, volumes, runs] = await Promise.all([
-				snapshot?.containers !== undefined
-					? Promise.resolve([...snapshot.containers])
-					: Promise.all(
-							active.map((runtime) => buncargoContainersOn(runtime)),
-						).then((groups) => groups.flat()),
-				Promise.all(active.map((runtime) => runtime.listVolumes())).then(
-					(groups) => groups.flat(),
-				),
-				snapshot?.runs !== undefined
-					? Promise.resolve([...snapshot.runs])
-					: readRuns(),
-			]);
-			const names = orphanedVolumes(
-				planVolumePrune({
-					volumes,
-					containers,
-					runs,
-					checkouts: claimedCheckouts(claims()),
-				}),
-			).map((volume) => volume.name);
+			const reports = await readVolumeReports(active, { ...snapshot, claims });
+			const names = orphanedVolumes(reports ?? []).map((volume) => volume.name);
 			nextAt = startedAt + ORPHAN_VOLUME_REPORT_INTERVAL_MS;
 
 			const key = names.join("\n");

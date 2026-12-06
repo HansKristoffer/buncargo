@@ -85,8 +85,6 @@ export interface ServiceDiagnosisRequest {
 	projectName: string;
 	serviceName: string;
 	root?: string;
-	/** Lines of container output to collect. Default: 20. */
-	tail?: number;
 }
 
 /** The last output of one container, by the id its listing gave. */

@@ -1,15 +1,15 @@
+import { typedSwitch } from "hanzio";
 import {
 	availableContainerRuntimes,
 	type ContainerRuntimeAdapter,
-	claimedCheckouts,
 	containerRuntimeForEnv,
 	formatSpan,
 	isRuntimeUp,
-	listBuncargoContainers,
 	type ProjectPrunePlan,
 	type ProjectPruneStack,
 	planProjectPrune,
-	planVolumePrune,
+	readVolumeReports,
+	removeListedVolumes,
 	sweepOrphanedContainers,
 	type VolumeReport,
 	withProjectLifecycleLock,
@@ -22,7 +22,8 @@ import {
 } from "../../core/offset-claims";
 import { askConfirm, isInteractive } from "../../core/prompt";
 import { StateFileUnreadableError } from "../../core/registry-file";
-import { readAllRuns, readLiveRuns } from "../../core/run-registry";
+import { removalActor } from "../../core/removal-log";
+import { readLiveRuns } from "../../core/run-registry";
 import { plural } from "../../core/style";
 import { describeSwept } from "../../core/watchdog-loop";
 import { loadDevEnv } from "../../loader";
@@ -145,7 +146,7 @@ async function prune(parsed: PruneRequest): Promise<number> {
 	}
 
 	// Unreadable claims would read as no checkout naming any volume.
-	if (!readClaims()) return 1;
+	if (!readClaimsOrSay()) return 1;
 
 	// Sweeping first is what makes the volume answer meaningful: a project
 	// whose containers are removed here stops counting as in use, and its
@@ -159,21 +160,8 @@ async function prune(parsed: PruneRequest): Promise<number> {
 
 	// Read again before each removal batch, so a claim or run that appeared
 	// since the listing is seen.
-	const inventory = async (): Promise<VolumeReport[] | undefined> => {
-		const volumes = (
-			await Promise.all(runtimes.map((runtime) => runtime.listVolumes()))
-		).flat();
-		const claims = readClaims();
-		if (!claims) return undefined;
-
-		return planVolumePrune({
-			volumes,
-			containers: await listBuncargoContainers(runtimes),
-			runs: await readAllRuns(),
-			checkouts: claimedCheckouts(claims),
-			deletedFor,
-		});
-	};
+	const inventory = () =>
+		readVolumeReports(runtimes, { claims: readClaimsOrSay, deletedFor });
 	const reports = await inventory();
 	if (!reports) return 1;
 
@@ -195,15 +183,7 @@ async function prune(parsed: PruneRequest): Promise<number> {
 		return 0;
 	}
 
-	log.line();
-	log.info(
-		`${plural(proposed.length, "volume")} of deleted checkouts, with no containers and no run:`,
-	);
-	for (const { volume, verdict } of proposed) {
-		log.line(`  ${volume.name}  (${volume.project}: ${verdict.reason})`);
-	}
-	log.line();
-	log.warn("Removing these destroys their data, databases included.");
+	listProposedVolumes(proposed);
 
 	if (parsed.dryRun) {
 		log.hint("Run without --dry-run to remove them.");
@@ -211,13 +191,7 @@ async function prune(parsed: PruneRequest): Promise<number> {
 	}
 
 	if (!parsed.yes) {
-		const accepted =
-			isInteractive() &&
-			(await askConfirm([
-				`  Remove ${plural(proposed.length, "volume")}? This cannot be undone.`,
-				"",
-				"  y to remove  ·  Enter to keep them",
-			]));
+		const accepted = isInteractive() && (await confirmVolumeRemoval(proposed));
 		if (!accepted) {
 			log.info("Kept. Nothing was removed.");
 			return 0;
@@ -225,21 +199,33 @@ async function prune(parsed: PruneRequest): Promise<number> {
 	}
 
 	let removed = 0;
-	const projects = new Set(proposed.map(({ volume }) => volume.project));
-	for (const project of projects) {
-		removed += await removeProjectVolumes(
-			runtimes,
-			proposed.filter(({ volume }) => volume.project === project),
-			inventory,
-		);
-	}
+	await removeListedVolumes({
+		runtimes,
+		listed: proposed,
+		inventory,
+		actor: () => removalActor("buncargo prune"),
+		onOutcome: (outcome) =>
+			typedSwitch(outcome, "kind", {
+				kept: ({ volume, reason }) =>
+					log.info(`Kept ${volume.name}: ${reason}.`),
+				busy: ({ project }) =>
+					log.info(
+						`Kept ${project}'s volumes: a run is starting or stopping it.`,
+					),
+				removed: () => {
+					removed++;
+				},
+				refused: ({ volume, error }) =>
+					log.warn(`Could not remove ${volume.name}: ${error}`),
+			}),
+	});
 	log.done(`Removed ${plural(removed, "volume")}`);
 
 	return 0;
 }
 
 /** Every port claim, or undefined (said) when `offsets.json` cannot be read. */
-function readClaims(): Record<string, OffsetClaim> | undefined {
+export function readClaimsOrSay(): Record<string, OffsetClaim> | undefined {
 	try {
 		return readAllOffsetClaims({ strict: true });
 	} catch (error) {
@@ -249,61 +235,28 @@ function readClaims(): Record<string, OffsetClaim> | undefined {
 	}
 }
 
-/**
- * One project's listed volumes, under the lifecycle lock of the deleted
- * checkout they were proposed for, and decided again from fresh inventories:
- * since the listing, a checkout may have claimed the project, a run may have
- * started, the directory may be back. Only what was listed is removed.
- */
-async function removeProjectVolumes(
-	runtimes: readonly ContainerRuntimeAdapter[],
-	listed: readonly VolumeReport[],
-	inventory: () => Promise<VolumeReport[] | undefined>,
-): Promise<number> {
-	const [first] = listed;
-	if (!first || first.verdict.kind !== "orphaned") return 0;
-
-	const project = first.volume.project ?? "";
-	try {
-		return await withProjectLifecycleLock(
-			project,
-			first.verdict.root,
-			async () => {
-				const fresh = await inventory();
-				if (!fresh) return 0;
-
-				let removed = 0;
-				for (const runtime of runtimes) {
-					const names = listed
-						.filter(({ volume }) => volume.runtime === runtime.name)
-						.flatMap(({ volume }) => {
-							const now = fresh.find(
-								(report) =>
-									report.volume.name === volume.name &&
-									report.volume.runtime === volume.runtime,
-							);
-							if (now?.verdict.kind === "orphaned") return [volume.name];
-							if (now) log.info(`Kept ${volume.name}: ${now.verdict.reason}.`);
-							return [];
-						});
-					if (names.length === 0) continue;
-
-					const failures = await runtime.removeVolumes(names);
-					removed += names.length - failures.length;
-					for (const failure of failures) {
-						log.warn(`Could not remove ${failure.name}: ${failure.error}`);
-					}
-				}
-
-				return removed;
-			},
-			{ timeoutMs: 0 },
-		);
-	} catch (error) {
-		if (!(error instanceof FileLockTimeoutError)) throw error;
-		log.info(`Kept ${project}'s volumes: a run is starting or stopping it.`);
-		return 0;
+/** The deleted checkouts' volumes a removal would destroy, said before asking. */
+export function listProposedVolumes(proposed: readonly VolumeReport[]): void {
+	log.line();
+	log.info(
+		`${plural(proposed.length, "volume")} of deleted checkouts, with no containers and no run:`,
+	);
+	for (const { volume, verdict } of proposed) {
+		log.line(`  ${volume.name}  (${volume.project}: ${verdict.reason})`);
 	}
+	log.line();
+	log.warn("Removing these destroys their data, databases included.");
+}
+
+/** Ask once for every listed volume; Enter keeps them. */
+export function confirmVolumeRemoval(
+	proposed: readonly VolumeReport[],
+): Promise<boolean> {
+	return askConfirm([
+		`  Remove ${plural(proposed.length, "volume")}? This cannot be undone.`,
+		"",
+		"  y to remove  ·  Enter to keep them",
+	]);
 }
 
 /**

@@ -72,21 +72,25 @@ import type {
 	BuncargoVolume,
 	ContainerRuntimeName,
 } from "../types";
-import { keepsUnownedStack, parseContainerState } from "./container-state";
-import { buncargoContainersOn } from "./containers";
+import {
+	isContainerLive,
+	keepsUnownedStack,
+	parseContainerState,
+} from "./container-state";
+import { listVolumesOf, readRuntimes } from "./containers";
 import {
 	type ContainerGroup,
 	groupBuncargoContainers,
 	manualDownCommand,
 } from "./inventory";
 import { withProjectLifecycleLock } from "./project-lock";
-import { claimedCheckouts } from "./prune";
+import { claimedCheckouts, removeVolumesOf, volumeStateOf } from "./prune";
 import {
 	containerRuntimeCandidates,
 	getContainerRuntimeAdapter,
 } from "./resolve";
 import type { ContainerRuntimeAdapter } from "./types";
-import { decideVolume, type VolumeState } from "./volume-decision";
+import { decideVolume } from "./volume-decision";
 
 export interface SweepInput {
 	/**
@@ -261,7 +265,7 @@ export interface SweptStack {
 }
 
 /** Record a removal in the result and in the removal log. */
-type NoteSwept = (stack: SweptStack) => Promise<void>;
+type NoteSwept = (stack: Omit<SweptStack, "volumes">) => Promise<void>;
 
 export interface SweepResult {
 	swept: SweptStack[];
@@ -348,6 +352,72 @@ export function runFor(
 	return candidates.find(alive) ?? candidates[0] ?? null;
 }
 
+/**
+ * The sweep's verdict on one container stack, from what the caller read: the
+ * sweep from fresh reads under the stack's lock, `gc --dry-run` from its one
+ * snapshot. `lastActivityAt` is read only for a stack no run owns.
+ */
+export function stackVerdict(
+	group: ContainerGroup,
+	owner: RunEntry | null,
+	read: {
+		alive: (run: RunEntry) => boolean;
+		claims: Record<string, OffsetClaim>;
+		checkout: CheckoutPresence;
+		lastActivityAt: () => number | undefined;
+		now: number;
+		unownedIdleLimitMs: number;
+	},
+): SweepVerdict {
+	return decideSweep(
+		{
+			// `runFor` finds an owner exactly when a run on record names the stack.
+			known: owner !== null || isKnownStack(group, [], read.claims),
+			checkout: read.checkout,
+			anyRunning: group.containers.some((container) =>
+				keepsUnownedStack(parseContainerState(container.state)),
+			),
+			run: owner,
+			ownerAlive: owner !== null && read.alive(owner),
+			lastActivityAt: owner === null ? read.lastActivityAt() : undefined,
+			now: read.now,
+		},
+		{
+			ownerDeadGraceMs: WATCHDOG_OWNER_DEAD_GRACE_MS,
+			unownedIdleLimitMs: read.unownedIdleLimitMs,
+		},
+	);
+}
+
+/**
+ * The verdict on a run's recorded integration stacks (the Supabase CLI's),
+ * and the run it was decided against. Recorded by a run of this user's, so
+ * known by definition, and counted as running: no listing finds them. The
+ * newest entry speaks for the checkout, as it does for containers.
+ */
+export function integrationStackVerdict(
+	run: RunEntry,
+	runs: readonly RunEntry[],
+	read: {
+		alive: (run: RunEntry) => boolean;
+		checkout: CheckoutPresence;
+		now: number;
+	},
+): { owner: RunEntry | null; verdict: SweepVerdict } {
+	const owner = runFor(run, runs, read.alive);
+	return {
+		owner,
+		verdict: decideSweep({
+			known: true,
+			checkout: read.checkout,
+			anyRunning: true,
+			run: owner,
+			ownerAlive: owner !== null && read.alive(owner),
+			now: read.now,
+		}),
+	};
+}
+
 /** The adapter to tear a group down with: the one that listed it, or the pinned binary. */
 function adapterFor(
 	group: ContainerGroup,
@@ -384,26 +454,11 @@ export async function sweepOrphanedContainers(
 	options: SweepOptions = {},
 ): Promise<SweepResult> {
 	const runtimes = options.runtimes ?? containerRuntimeCandidates();
-	const answered: ContainerRuntimeName[] = [];
-	const containers: BuncargoContainer[] = [];
-	const listings = await Promise.all(
-		runtimes.map(async (runtime) => {
-			try {
-				return {
-					name: runtime.name,
-					containers: await buncargoContainersOn(runtime),
-				};
-			} catch {
-				// Not up, or not installed: it has nothing for us this pass.
-				return undefined;
-			}
-		}),
-	);
-	for (const listing of listings) {
-		if (!listing) continue;
-		containers.push(...listing.containers);
-		answered.push(listing.name);
-	}
+	// A runtime that fails to list is not up, or not installed: it has
+	// nothing for us this pass.
+	const reading = await readRuntimes(runtimes);
+	const { containers } = reading;
+	const answered = reading.answered.map((runtime) => runtime.name);
 
 	// Shared with the rest of a doctor run; read afresh anywhere else.
 	const { runs, alive } = await readRunsAndLiveness();
@@ -443,15 +498,19 @@ export async function sweepOrphanedContainers(
 	// Read on the first removal: naming the actor forks a `ps`, which a sweep
 	// that removes nothing (most `ls`) has no reason to pay for.
 	let actor = options.actor;
+	const getActor = () => {
+		actor ??= removalActor();
+		return actor;
+	};
 	const swept: NoteSwept = async (stack) => {
 		result.swept.push(stack);
-		actor ??= removalActor();
-		const { volumes, ...removed } = stack;
-		const at = new Date().toISOString();
 		await recordEvents([
-			volumes
-				? { kind: "volumes", at, ...removed, volumes, by: actor }
-				: { kind: "containers", at, ...removed, by: actor },
+			{
+				kind: "containers",
+				at: new Date().toISOString(),
+				...stack,
+				by: getActor(),
+			},
 		]);
 	};
 
@@ -488,13 +547,13 @@ export async function sweepOrphanedContainers(
 
 	try {
 		await settleDeletedCheckouts({
-			runtimes: runtimes.filter((runtime) => answered.includes(runtime.name)),
+			runtimes: reading.answered,
 			runs,
 			stacks: result.remaining,
 			containers: result.remaining.flatMap((group) => group.containers),
 			result,
 			now,
-			swept,
+			actor: getActor,
 		});
 	} catch (error) {
 		// A busy claims file: the deleted checkouts are still there next pass.
@@ -504,7 +563,7 @@ export async function sweepOrphanedContainers(
 	const finished = finishedRuns(runs, groups, answered, alive);
 	try {
 		await settleThrowawayClaims({
-			runtimes: runtimes.filter((runtime) => answered.includes(runtime.name)),
+			runtimes: reading.answered,
 			runs,
 			finished,
 			stacks: result.remaining,
@@ -559,9 +618,7 @@ async function settleThrowawayClaims(input: {
 
 	let volumes: BuncargoVolume[];
 	try {
-		volumes = (
-			await Promise.all(runtimes.map((runtime) => runtime.listVolumes()))
-		).flat();
+		volumes = await listVolumesOf(runtimes);
 	} catch {
 		// A runtime that cannot list its volumes may hold the project's.
 		return;
@@ -707,10 +764,11 @@ async function stopStackByLabel(
 		);
 	}
 
-	const ids = (await compose.listComposeProjectResources()).containers
+	const ids = (await compose.containers())
 		.filter(
-			(container) =>
-				container.project === stack.composeProject && container.running,
+			({ labels, state }) =>
+				labels.composeProject === stack.composeProject &&
+				isContainerLive(state),
 		)
 		.map((container) => container.id);
 	await compose.stop(ids);
@@ -766,32 +824,20 @@ async function sweepGroup(
 		isAlive: (run: RunEntry) => boolean,
 		claims: Record<string, OffsetClaim>,
 	) =>
-		decideSweep(
-			{
-				// `runFor` finds an owner exactly when a run on record names the stack.
-				known: owner !== null || isKnownStack(group, [], claims),
-				checkout: checkoutPresence(group.root),
-				anyRunning: group.containers.some((container) =>
-					keepsUnownedStack(parseContainerState(container.state)),
+		stackVerdict(group, owner, {
+			alive: isAlive,
+			claims,
+			checkout: checkoutPresence(group.root),
+			lastActivityAt: () =>
+				stackLastActivityAt(
+					group,
+					claims,
+					getProxyActivity(),
+					lastCheckoutCommandAt(group.root),
 				),
-				run: owner,
-				ownerAlive: owner !== null && isAlive(owner),
-				lastActivityAt:
-					owner === null
-						? stackLastActivityAt(
-								group,
-								claims,
-								getProxyActivity(),
-								lastCheckoutCommandAt(group.root),
-							)
-						: undefined,
-				now,
-			},
-			{
-				ownerDeadGraceMs: WATCHDOG_OWNER_DEAD_GRACE_MS,
-				unownedIdleLimitMs,
-			},
-		);
+			now,
+			unownedIdleLimitMs,
+		});
 	const verdict = decide(run, alive, claims);
 	if (verdict.kind === "foreign") {
 		result.foreign.push(foreignStack(group, verdict.reason));
@@ -872,13 +918,14 @@ export async function settleDeletedCheckouts(input: {
 	runtimes: ContainerRuntimeAdapter[];
 	runs: RunEntry[];
 	stacks: readonly Pick<ContainerGroup, "projectName" | "root">[];
-	/** Surviving containers already listed this pass; avoids a second `docker ps`. */
-	containers?: readonly BuncargoContainer[];
-	result: Pick<SweepResult, "failed">;
+	/** The containers still standing, as this pass listed them. */
+	containers: readonly BuncargoContainer[];
+	result: Pick<SweepResult, "failed" | "swept">;
 	now: number;
-	swept: NoteSwept;
+	/** Who removes, for the removal log; read only when a volume goes. */
+	actor: () => RemovalActor;
 }) {
-	const { runtimes, runs, stacks, result, now, swept } = input;
+	const { runtimes, runs, stacks, containers, result, now, actor } = input;
 	// With no runtime answering, nothing says whether its stack or its
 	// volumes are left.
 	if (runtimes.length === 0) return;
@@ -910,58 +957,37 @@ export async function settleDeletedCheckouts(input: {
 	});
 	if (deleted.length === 0) return;
 
-	let containers: readonly BuncargoContainer[];
-	let listings: {
-		runtime: ContainerRuntimeAdapter;
-		volumes: BuncargoVolume[];
-	}[];
+	let volumes: BuncargoVolume[];
 	try {
-		const [listedContainers, listedVolumes] = await Promise.all([
-			input.containers !== undefined
-				? Promise.resolve(input.containers)
-				: Promise.all(
-						runtimes.map((runtime) => buncargoContainersOn(runtime)),
-					).then((groups) => groups.flat()),
-			Promise.all(
-				runtimes.map(async (runtime) => ({
-					runtime,
-					volumes: await runtime.listVolumes(),
-				})),
-			),
-		]);
-		containers = listedContainers;
-		listings = listedVolumes;
+		volumes = await listVolumesOf(runtimes);
 	} catch {
-		// A runtime that cannot answer could hold the project's containers.
+		// A runtime that cannot answer could hold the project's volumes.
 		return;
 	}
 
 	const prune = pruneDeletedCheckoutVolumes();
-	const state: VolumeState = {
-		containerProjects: new Set(
-			containers.map((container) => container.project),
-		),
-		runs: runs.map((run) => ({
-			projectName: run.projectName,
-			root: run.root,
-			deleted: checkoutDeleted(run.root),
-		})),
+	const state = volumeStateOf({
+		containers,
+		runs,
 		// Read again: the first sightings were stamped just now.
 		checkouts: claimedCheckouts(readAllOffsetClaims()),
 		...(prune
 			? { deletedFor: { ms: DELETED_CHECKOUT_SETTLE_MS, now } }
 			: undefined),
-	};
+	});
 	const settled: string[] = [];
 	for (const {
 		key,
 		root,
 		claim: { projectName },
 	} of deleted) {
-		const decided = listings.map(({ runtime, volumes }) => ({
+		const decided = runtimes.map((runtime) => ({
 			runtime,
 			volumes: volumes
-				.filter((volume) => volume.project === projectName)
+				.filter(
+					(volume) =>
+						volume.runtime === runtime.name && volume.project === projectName,
+				)
 				.map((volume) => ({
 					name: volume.name,
 					decision: decideVolume(volume, state),
@@ -985,7 +1011,11 @@ export async function settleDeletedCheckouts(input: {
 				.map(({ name }) => name);
 			if (ours.length === 0) continue;
 
-			const refused = await runtime.removeVolumes(ours);
+			const { removed, refused } = await removeVolumesOf(runtime, ours, {
+				projectName,
+				root,
+				actor,
+			});
 			for (const { name, error } of refused) {
 				refusedAny = true;
 				result.failed.push({
@@ -995,11 +1025,8 @@ export async function settleDeletedCheckouts(input: {
 				});
 			}
 
-			const removed = ours.filter(
-				(name) => !refused.some((entry) => entry.name === name),
-			);
 			if (removed.length > 0) {
-				await swept({
+				result.swept.push({
 					projectName,
 					root,
 					runtime: runtime.name,
@@ -1032,22 +1059,12 @@ async function sweepStacks(
 	result: SweepResult,
 	swept: NoteSwept,
 ): Promise<void> {
-	// The newest entry speaks for the checkout, as it does for containers.
-	const decide = (runs: RunEntry[], isAlive: (run: RunEntry) => boolean) => {
-		const owner = runFor(run, runs, isAlive);
-		return {
-			owner,
-			verdict: decideSweep({
-				// Recorded by a run of this user's: known by definition.
-				known: true,
-				checkout: checkoutPresence(run.root),
-				anyRunning: true,
-				run: owner,
-				ownerAlive: owner !== null && isAlive(owner),
-				now,
-			}),
-		};
-	};
+	const decide = (runs: RunEntry[], isAlive: (run: RunEntry) => boolean) =>
+		integrationStackVerdict(run, runs, {
+			alive: isAlive,
+			checkout: checkoutPresence(run.root),
+			now,
+		});
 	if (decide(runs, alive).verdict.kind !== "down") return;
 
 	try {

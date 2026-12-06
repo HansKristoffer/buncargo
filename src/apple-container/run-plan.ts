@@ -9,10 +9,10 @@ import type { ComposeDocument } from "../docker-compose";
 // itself and this backend has to reproduce it, so a second copy here is a
 // second thing to keep in step.
 import {
+	BUNCARGO_LABELS,
 	findUninterpolable,
 	interpolateNode,
 	normalizeComposeLabels,
-	SERVICE_HASH_LABEL,
 	serviceFingerprint,
 } from "../docker-compose/interpolate";
 import type { DockerComposeNode, DockerComposeServiceRaw } from "../types";
@@ -25,9 +25,6 @@ import type { DockerComposeNode, DockerComposeServiceRaw } from "../types";
  * argv arrays, which keeps the whole translation unit-testable without a
  * container runtime present.
  */
-
-export const PROJECT_LABEL = "buncargo.project";
-export const SERVICE_LABEL = "buncargo.service";
 
 /**
  * Compose keys dropped without a warning.
@@ -92,7 +89,6 @@ export interface ContainerRunPlan {
 }
 
 export interface AppleRunPlan {
-	projectName: string;
 	services: ContainerRunPlan[];
 	/** Every project-prefixed named volume the plan touches. */
 	volumes: string[];
@@ -181,8 +177,6 @@ function asRecord(
 
 	return record;
 }
-
-export { splitCommandLine };
 
 /**
  * Compose's two `command` / `entrypoint` forms as one argv.
@@ -355,7 +349,7 @@ function buildServicePlan(
 	// Computed here rather than read off the label so a caller that did not
 	// interpolate it gets the same value, not a second hash that disagrees and
 	// recreates the container on the next run.
-	const labels = { ...userLabels, [SERVICE_HASH_LABEL]: configHash };
+	const labels = { ...userLabels, [BUNCARGO_LABELS.serviceHash]: configHash };
 	const namedVolumes: string[] = [];
 	// `--progress none` keeps the pull and boot progress lines out of the
 	// stderr that ends up in an error message.
@@ -493,7 +487,6 @@ export function buildAppleRunPlan(
 	);
 
 	return {
-		projectName,
 		services,
 		volumes,
 		unsupportedKeys: Array.from(unsupportedKeys).sort(),

@@ -3,14 +3,13 @@ import { describeUnknownProfile } from "../../../config";
 import {
 	buncargoContainersOf,
 	type ContainerRuntimeAdapter,
-	claimedCheckouts,
 	containerRuntimeCandidates,
 	containerRuntimeForEnv,
 	getContainerRuntimeAdapter,
 	orphanedVolumes,
-	planVolumePrune,
 	portOwnersOf,
 	type RuntimeContainer,
+	readVolumeReports,
 	type SweepResult,
 	sweepOrphanedContainers,
 } from "../../../container-runtime";
@@ -614,26 +613,19 @@ export async function prunableVolumesNote(
 	runs: readonly RunEntry[],
 ): Promise<string | undefined> {
 	if (runtimes.length === 0) return undefined;
-	const volumes = (
-		await Promise.all(runtimes.map((runtime) => runtime.listVolumes()))
-	).flat();
-	const orphaned = orphanedVolumes(
-		planVolumePrune({
-			volumes,
-			containers: [...containers],
-			runs: [...runs],
-			checkouts: claimedCheckouts(readAllOffsetClaims()),
-		}),
-	);
+	const reports = await readVolumeReports(runtimes, {
+		claims: () => readAllOffsetClaims(),
+		containers,
+		runs,
+	});
+	const orphaned = orphanedVolumes(reports ?? []);
 	if (orphaned.length === 0) return undefined;
 
 	const size = describeVolumeSize(
 		orphaned.map((volume) => volume.name),
 		await readVolumeSizes(runtimes, orphaned),
 	);
-	const count = orphaned.length;
-	const noun = count === 1 ? "volume" : "volumes";
-	return `${count} ${noun} of deleted checkouts (${size}) can be reclaimed. Review them with \`buncargo prune --dry-run\`; removing them destroys their data.`;
+	return `${plural(orphaned.length, "volume")} of deleted checkouts (${size}) can be reclaimed. Review them with \`buncargo prune --dry-run\`; removing them destroys their data.`;
 }
 
 /**

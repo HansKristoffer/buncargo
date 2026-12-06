@@ -5,7 +5,7 @@ import {
 	type RuntimeAvailability,
 } from "../container-runtime/types";
 import { abortableSleep, remainingTime } from "../core/deadline";
-import { execAsync } from "../core/process/exec";
+import { execAsync, runSync } from "../core/process/exec";
 import { isProcessAlive } from "../core/process/lifecycle";
 import { askConfirm, isInteractive } from "../core/prompt";
 import { isCI } from "../core/runtime-flags";
@@ -207,6 +207,15 @@ function dockerBinaryMissingError(
 	);
 }
 
+/**
+ * Ensure Docker is running before attempting compose operations, or throw
+ * naming the runtime behind `docker` and what to do about it.
+ */
+export function assertDockerRunning(binary?: string): void {
+	const daemon = dockerDaemonState(binary);
+	if (daemon.state !== "up") throw dockerUnavailableError(daemon, binary);
+}
+
 /** Why Docker cannot be used and what to do, for a caller that does not wait for it. */
 export function dockerUnavailableError(
 	daemon: Exclude<DockerDaemonState, { state: "up" }>,
@@ -289,20 +298,10 @@ export function parseDockerDesktopPids(
 	return pids;
 }
 
-/**
- * `ps` with these arguments, or undefined when it fails or cannot be spawned
- * (spawning throws when it is not on `PATH`): only failure paths ask.
- */
+/** `ps` with these arguments, or undefined when it fails: only failure paths ask. */
 function readPs(args: string[]): string | undefined {
-	try {
-		const result = Bun.spawnSync(["ps", ...args], {
-			stdout: "pipe",
-			stderr: "ignore",
-		});
-		return result.success ? result.stdout.toString() : undefined;
-	} catch {
-		return undefined;
-	}
+	const result = runSync(["ps", ...args]);
+	return result.exitCode === 0 ? result.stdout : undefined;
 }
 
 /** Docker Desktop processes of this user still running; only asked once the daemon failed. */

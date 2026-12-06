@@ -24,7 +24,7 @@ import {
 	readOffsetClaims,
 } from "../core/offset-claims";
 import { readProcessIdentity } from "../core/process-identity";
-import { readRemovals } from "../core/removal-log";
+import { readRemovals, removalActor } from "../core/removal-log";
 import {
 	holdToInherit,
 	LIVE,
@@ -42,6 +42,7 @@ import {
 	fakeAppleRuntime,
 	fakeRuntime,
 	listedAs,
+	runtimeContainer,
 } from "./fake-runtime.testing";
 import { withProjectLifecycleLock } from "./project-lock";
 import {
@@ -50,7 +51,7 @@ import {
 	settleDeletedCheckouts,
 	sweepOrphanedContainers,
 } from "./sweep";
-import type { ComposeProjectResources, ContainerDownRequest } from "./types";
+import type { ContainerDownRequest, RuntimeContainer } from "./types";
 
 // Each test's runs, claims and routes start empty.
 const home = useTempHome();
@@ -1232,10 +1233,10 @@ describe("sweepOrphanedContainers, for a deleted checkout's integration stack", 
 		});
 
 	/** Docker as far as the label fallback needs it, recording what it is asked. */
-	function dockerWithStack(resources: ComposeProjectResources) {
+	function dockerWithStack(containers: RuntimeContainer[]) {
 		const asked = { stopped: [] as string[], volumes: [] as string[] };
 		const runtime = fakeRuntime({
-			listComposeProjectResources: async () => resources,
+			containers: async () => containers,
 			stop: async (ids: string[]) => {
 				asked.stopped.push(...ids);
 			},
@@ -1269,15 +1270,18 @@ describe("sweepOrphanedContainers, for a deleted checkout's integration stack", 
 	});
 
 	it("stops its containers by Compose project when no CLI is left, keeping volumes", async () => {
-		const { runtime, asked } = dockerWithStack({
-			containers: [
-				{ id: "api", project: "demo-stack", running: true, root: "" },
-				{ id: "exited", project: "demo-stack", running: false, root: "" },
-				{ id: "neighbour", project: "other", running: true, root: "" },
-			],
-			volumes: [{ name: "demo-stack_db", project: "demo-stack" }],
-			networks: [],
-		});
+		const { runtime, asked } = dockerWithStack([
+			runtimeContainer({ id: "api", labels: { composeProject: "demo-stack" } }),
+			runtimeContainer({
+				id: "exited",
+				state: "exited",
+				labels: { composeProject: "demo-stack" },
+			}),
+			runtimeContainer({
+				id: "neighbour",
+				labels: { composeProject: "other" },
+			}),
+		]);
 		await publishRun(
 			deletedRun({ down: [missingCli, "stop"], composeProject: "demo-stack" }),
 		);
@@ -1290,11 +1294,7 @@ describe("sweepOrphanedContainers, for a deleted checkout's integration stack", 
 	});
 
 	it("keeps the entry, and reports it, when nothing records the containers' project", async () => {
-		const { runtime, asked } = dockerWithStack({
-			containers: [],
-			volumes: [],
-			networks: [],
-		});
+		const { runtime, asked } = dockerWithStack([]);
 		await publishRun(deletedRun({ down: [missingCli, "stop"] }));
 		const result = await sweepOrphanedContainers({ runtimes: [runtime] });
 		expect(asked.stopped).toEqual([]);
@@ -1393,9 +1393,10 @@ describe("settleDeletedCheckouts", () => {
 				runtimes: [runtime],
 				runs: [],
 				stacks: [],
+				containers: options.left ?? [],
 				result,
 				now,
-				swept: async (stack) => void result.swept.push(stack),
+				actor: () => removalActor("buncargo test"),
 				...extra,
 			});
 		return { removed, result, settle };

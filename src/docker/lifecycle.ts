@@ -5,7 +5,6 @@ import { createPortOwnerSnapshotAsync, formatPortOwner } from "../core/process";
 import { formatDone, formatStep } from "../core/style";
 import { dockerRuntimeAdapter } from "./adapter";
 import { type DockerRunResult, runDockerAsync } from "./binary";
-import { getComposeArgs } from "./compose-command";
 import {
 	type DockerDaemonState,
 	dockerDaemonState,
@@ -19,7 +18,6 @@ export interface StartContainersOptions {
 	signal?: AbortSignal;
 	timeoutMs?: number;
 	verbose?: boolean;
-	wait?: boolean;
 	composeFile?: string;
 	services?: string[];
 	binary?: string;
@@ -32,6 +30,20 @@ export interface StopContainersOptions {
 	removeVolumes?: boolean;
 	composeFile?: string;
 	binary?: string;
+}
+
+/**
+ * The `docker compose` prefix as argv, the binary excluded. The project is
+ * required: without `-p`, Compose acts on whatever project the working
+ * directory resolves to, which for `down` is somebody else's stack.
+ */
+function composeArgs(projectName: string, composeFile?: string): string[] {
+	return [
+		"compose",
+		...(composeFile ? ["-f", composeFile] : []),
+		"-p",
+		projectName,
+	];
 }
 
 /**
@@ -84,7 +96,11 @@ async function translateComposeFailure(
 	);
 }
 
-/** Start Docker Compose containers. */
+/**
+ * Start Docker Compose containers. No `--wait`: callers poll readiness against
+ * the published ports, the same on both backends, and Compose's wait would be
+ * a second, weaker copy of it.
+ */
 export async function startContainers(
 	root: string,
 	projectName: string,
@@ -93,7 +109,6 @@ export async function startContainers(
 ): Promise<void> {
 	const {
 		verbose = true,
-		wait = true,
 		composeFile,
 		services = [],
 		binary,
@@ -106,10 +121,9 @@ export async function startContainers(
 	const result = await runDockerAsync(
 		binary,
 		[
-			...getComposeArgs({ projectName, composeFile }),
+			...composeArgs(projectName, composeFile),
 			"up",
 			"-d",
-			...(wait ? ["--wait"] : []),
 			...(options.noDeps ? ["--no-deps"] : []),
 			...services,
 		],
@@ -173,7 +187,7 @@ export async function stopContainers(
 	const result = await runDockerAsync(
 		binary,
 		[
-			...getComposeArgs({ projectName, composeFile: file }),
+			...composeArgs(projectName, file),
 			"down",
 			...(removeVolumes && file ? ["-v"] : []),
 		],

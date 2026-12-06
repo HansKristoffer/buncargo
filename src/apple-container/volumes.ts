@@ -1,6 +1,6 @@
 import { isRecord, safeJsonParse, toArray } from "hanzio";
 import type { BuncargoVolume } from "../types";
-import { type AppleContainerCli, runAppleAsync } from "./cli";
+import type { AppleContainerCli } from "./cli";
 
 /**
  * Apple `container` volumes, for `buncargo prune`.
@@ -40,7 +40,7 @@ function parseAppleVolumeNames(stdout: string): string[] {
 export async function listAppleVolumes(
 	cli: AppleContainerCli,
 ): Promise<BuncargoVolume[]> {
-	const result = await runAppleAsync(cli, ["volume", "ls", "--format", "json"]);
+	const result = await cli.runAsync(["volume", "ls", "--format", "json"]);
 	if (!result.ok) {
 		throw new Error(
 			result.stderr.trim() || `container volume ls exited ${result.exitCode}`,
@@ -59,7 +59,7 @@ export async function removeAppleVolumes(
 ): Promise<{ name: string; error: string }[]> {
 	const failures: { name: string; error: string }[] = [];
 	for (const name of names) {
-		const result = await runAppleAsync(cli, ["volume", "delete", name]);
+		const result = await cli.runAsync(["volume", "delete", name]);
 		if (!result.ok) {
 			failures.push({
 				name,
