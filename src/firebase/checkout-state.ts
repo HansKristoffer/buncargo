@@ -97,7 +97,6 @@ export class FirebaseCheckouts {
 		return this.#byRoot.get(root)?.config;
 	}
 
-	/** Every checkout with state. */
 	all(): IterableIterator<FirebaseCheckout> {
 		return this.#byRoot.values();
 	}

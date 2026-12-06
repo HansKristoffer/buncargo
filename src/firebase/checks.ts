@@ -423,7 +423,6 @@ export function firebaseChecks(state: {
 						manager.execDisplay("firebase", setupArgs(download.name)),
 					)
 					.join(" && ");
-				// Behind a blocking guard the CLI's own first download is refused.
 				const guarded =
 					egressGuard?.enabled &&
 					egressGuard.mode === "block" &&
