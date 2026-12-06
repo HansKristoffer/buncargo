@@ -37,10 +37,7 @@ interface PlanExposeInput {
 	reusedAppNames: Set<string>;
 }
 
-export interface DevTunnelCoordinator<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
-> {
+export interface DevTunnelCoordinator {
 	/**
 	 * Resolve `--expose` into the tunnels this run must open, inheriting public
 	 * URLs from reused apps. Throws `CliError` on an unusable selection.
@@ -62,7 +59,7 @@ export function createTunnelCoordinator<
 	env: DevEnvironment<TServices, TApps>,
 	tunnelApi: TunnelApi,
 	options: { exposeRequested: boolean; signal?: AbortSignal },
-): DevTunnelCoordinator<TServices, TApps> {
+): DevTunnelCoordinator {
 	const combinedTunnelLogs: DevEnvironmentTunnelLog[] = [];
 	const inheritedPublicUrls: Record<string, string> = {};
 	let pendingTargets: PublicExposeTarget[] = [];

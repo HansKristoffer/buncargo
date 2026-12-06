@@ -379,12 +379,7 @@ async function runDevCommand<
 				);
 
 	let activeEnv = env as unknown as AnyDevEnvironment;
-	let tunnels:
-		| DevTunnelCoordinator<
-				Record<string, ServiceConfig>,
-				Record<string, AppConfig>
-		  >
-		| undefined;
+	let tunnels: DevTunnelCoordinator | undefined;
 	let connect: DevConnect | undefined;
 	let exitCode: DevFlowExit;
 	let failure: RunFailure | undefined;
@@ -499,7 +494,7 @@ async function teardown<
 	TApps extends Record<string, AppConfig>,
 >(
 	env: DevEnvironment<TServices, TApps>,
-	tunnels: DevTunnelCoordinator<TServices, TApps> | undefined,
+	tunnels: DevTunnelCoordinator | undefined,
 	connect?: DevConnect,
 ): Promise<void> {
 	await flushRunPatches(env);
@@ -609,7 +604,7 @@ async function runDevFlow<
 >(
 	env: DevEnvironment<TServices, TApps>,
 	args: DevArgs,
-	tunnels: DevTunnelCoordinator<TServices, TApps>,
+	tunnels: DevTunnelCoordinator,
 	options: {
 		watchdog: boolean;
 		timer: PhaseTimer;
