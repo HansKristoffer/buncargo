@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { safeJsonParse } from "hanzio";
+import { isRecord, safeJsonParse } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { cliTool } from "../core/integration-cli";
+import { readJsonDocumentSync } from "../core/registry-file";
 
 /**
  * The Shopify CLI as buncargo drives it: which binary, which version, and
@@ -137,14 +138,12 @@ export function isShopifySessionCurrent(
 
 /** Whether `.shopify/project.json` records this app: how CLIs before 4.8 linked. */
 export function isShopifyAppLinked(root: string, clientId: string): boolean {
-	try {
-		const project = JSON.parse(
-			readFileSync(join(root, ".shopify", "project.json"), "utf8"),
-		) as Record<string, unknown>;
-		return typeof project[clientId] === "object" && project[clientId] !== null;
-	} catch {
-		return false;
-	}
+	const project = readJsonDocumentSync(
+		join(root, ".shopify", "project.json"),
+		(value) => (isRecord(value) ? value : undefined),
+	);
+	const entry = project?.[clientId];
+	return typeof entry === "object" && entry !== null;
 }
 
 /**

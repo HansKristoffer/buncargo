@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { must, promiseTimeout } from "hanzio";
+import { must } from "hanzio";
+import { pollUntil } from "../core/deadline";
 import { isTcpPortOpen } from "../core/network";
+import { runSync } from "../core/process/exec";
 
 /**
  * Expo apps, and the iOS simulator that shows one per checkout.
@@ -69,15 +71,13 @@ function listDevices(): SimulatorDevice[] {
 
 /** The device Simulator.app last showed, which is where the development build tends to live. */
 function lastUsedDeviceUdid(): string | undefined {
-	try {
-		return execFileSync(
-			"defaults",
-			["read", "com.apple.iphonesimulator", "CurrentDeviceUDID"],
-			{ encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] },
-		).trim();
-	} catch {
-		return undefined;
-	}
+	const result = runSync([
+		"defaults",
+		"read",
+		"com.apple.iphonesimulator",
+		"CurrentDeviceUDID",
+	]);
+	return result.exitCode === 0 ? result.stdout.trim() : undefined;
 }
 
 export function pickSourceDevice(
@@ -145,17 +145,15 @@ export async function openExpoSimulator(
 		{ stdio: "ignore" },
 	);
 
-	const deadline = Date.now() + METRO_WAIT_MS;
-	let announced = false;
-	while (!(await isTcpPortOpen(input.port))) {
-		if (!announced) {
-			log(`Waiting for Metro on :${input.port}`);
-			announced = true;
-		}
-		if (Date.now() > deadline) {
+	if (!(await isTcpPortOpen(input.port))) {
+		log(`Waiting for Metro on :${input.port}`);
+		const open = await pollUntil(() => isTcpPortOpen(input.port), {
+			timeoutMs: METRO_WAIT_MS,
+			intervalMs: 500,
+		});
+		if (!open) {
 			throw new Error(`Metro did not start listening on :${input.port}.`);
 		}
-		await promiseTimeout(500);
 	}
 
 	const url = chooseLaunchUrl({

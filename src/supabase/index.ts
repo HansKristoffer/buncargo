@@ -6,6 +6,7 @@ import { DEFAULT_HTTP_SERVICE_NAMES } from "../core/hosts/plan";
 import { publicEnvCopies } from "../core/integration-cli";
 import { externalStackProjectName } from "../core/ports";
 import { configuredPrimaryApp, resolvePrimaryApp } from "../core/primary-app";
+import { readJsonDocumentSync } from "../core/registry-file";
 import { isCI } from "../core/runtime-flags";
 import { shellQuote } from "../core/shell-quote";
 import { projectStateFilePath } from "../core/state-paths";
@@ -218,24 +219,18 @@ function contentHash(text: string): string {
 	return createHash("sha256").update(text).digest("hex");
 }
 
-/** An unreadable stamp, or one in another shape, is none. */
-function readTypesStamp(stamp: string): TypesStamp | undefined {
-	try {
-		const recorded: unknown = JSON.parse(readFileSync(stamp, "utf8"));
-		if (!isRecord(recorded)) return undefined;
-
-		const { inputs, written } = recorded;
-		return typeof inputs === "string" && typeof written === "string"
-			? { inputs, written }
-			: undefined;
-	} catch {
-		return undefined;
-	}
-}
-
 /** Whether `output` is what was generated for these inputs, untouched since. */
 function typesUpToDate(output: string, stamp: string, inputs: string): boolean {
-	const recorded = readTypesStamp(stamp);
+	// An unreadable stamp, or one in another shape, is none.
+	const recorded = readJsonDocumentSync(
+		stamp,
+		(value): TypesStamp | undefined =>
+			isRecord(value) &&
+			typeof value.inputs === "string" &&
+			typeof value.written === "string"
+				? { inputs: value.inputs, written: value.written }
+				: undefined,
+	);
 	if (!recorded || recorded.inputs !== inputs || !existsSync(output)) {
 		return false;
 	}
