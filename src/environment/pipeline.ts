@@ -1,4 +1,4 @@
-import { anySignal, mapValues, startTimer } from "hanzio";
+import { anySignal, getErrorMessage, mapValues, startTimer } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime";
 import type { SkippedLeaseApp } from "../core/app-leases";
 import {
@@ -550,8 +550,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 									})
 									.catch((error: unknown) => {
 										if (watchSignal.aborted) return;
-										const message =
-											error instanceof Error ? error.message : String(error);
+										const message = getErrorMessage(error);
 										console.warn(
 											formatWarn(`Reactive link reload failed: ${message}`),
 										);
