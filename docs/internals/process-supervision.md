@@ -2,8 +2,10 @@
 
 `src/core/process/` holds, by concern:
 
-- **Commands run to completion:** `exec.ts` is the one way to run a command and read what it
-  printed (`runSync`, `execAsync`); both count toward `--timing`'s subprocesses.
+- **Commands run to completion:** `exec.ts` (`runSync`, `execAsync`) is how a command is run and
+  read; both count toward `--timing`'s subprocesses. The exceptions spawn directly on purpose:
+  interactive `stdio: "inherit"` children, streaming children, and leaf modules every config load
+  imports (`gitignore.ts`), where `exec.ts`'s graph would cost each load.
 - **Starting apps:** `dev-servers.ts` (waves, port preparation, readiness, captures, restarts, late
   starts) drives `app-process.ts` (one spawn: the `$SHELL`, pipes or `pty-app.ts`), with
   `start-order.ts`, `worker-ownership.ts` and `reactive-tasks.ts`.

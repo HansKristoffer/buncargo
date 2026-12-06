@@ -69,11 +69,7 @@ export function applyInfisicalProjectConfig<
 		migrations?: { secrets?: SecretsScopeInput | false }[];
 		profiles?: Record<string, { secrets?: SecretsScopeInput | false }>;
 	},
->(
-	config: T,
-	root: string,
-	readProjectId: () => string | undefined = () => readInfisicalProjectId(root),
-): T {
+>(config: T, readProjectId: () => string | undefined): T {
 	if (!hasAnySecretsField(config)) return config;
 	const projectId = readProjectId();
 	if (!projectId) return config;

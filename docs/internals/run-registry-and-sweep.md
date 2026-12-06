@@ -18,8 +18,8 @@ config: `run`, `exec` and `env` (the active run's profile and ports), sibling lo
 - A file an older buncargo wrote reads as empty, strict readers included, and the next write
   replaces it, keeping its bytes in `runs.json.recovery-*`. Reading it as unreadable would fail every
   sweep, `ls` and `stop` after an upgrade until some run published.
-- New fields are optional, and a new state is a field, never a new status value: older CLIs and
-  BuncargoBar drop an entry with a status they do not know. A service's `problem` and a run's
+- New fields are optional, and a new state is a field, never a new status value: older CLIs drop
+  an entry with a status they do not know, and BuncargoBar shows it as `starting`. A service's `problem` and a run's
   `seed`/`seedPlanned` are fields for that reason.
 - A publish reads `runs.json` once (`ListRegistry.update`) and prunes under the lock with
   `kill(pid, 0)` alone, because a start publishes a dozen times and must not fork `ps` each time. A
@@ -176,8 +176,9 @@ the target, because BuncargoBar calls it from any checkout.
 - Containers are found by label, so teardown needs no config, and the Docker backend passes `-f`
   only when the compose file still exists and never requires the checkout as `cwd`: a deleted
   worktree's stack must still come down. Only `removeVolumes` needs the model.
-- `buncargo gc` (`container-runtime/gc.ts`) composes `decideSweep`, `planVolumePrune` and
-  `staleDeletedClaims`, then the temp folders below; it adds no rule of its own.
+- `buncargo gc` (`container-runtime/gc.ts`) composes `decideSweep`, the volume decision
+  (`volumeStateOf` and `decideVolume` in `container-runtime/prune.ts`) and `staleDeletedClaims`,
+  then the temp folders below; it adds no rule of its own.
 
 Running the sweep outside unit-test stubs needs both `HOME` and the container runtime isolated; see
 AGENTS.md guardrail 1 and [testing](../testing.md). Docker Desktop finds its Compose plugin through
@@ -193,8 +194,9 @@ recorded on our side: `core/removal-log.ts` writes `~/.buncargo/events.json` (ne
 `run-stopped` (the watchdog's [detached-run limits](#detached-runs-that-end)).
 
 - Every volume removal by name goes through `removeVolumesOf` (`container-runtime/prune.ts`):
-  `prune`, `gc` and the sweep's opt-in settling all record there, so no path deletes a volume
-  unrecorded.
+  `prune`, `gc` and the sweep's opt-in settling all record there, and the architecture test rejects
+  another caller. `dev --reset` is the exception: its Compose `down -v` (and Apple's equivalent)
+  removes the checkout's own volumes on that explicit, confirmed request.
 - Recording never throws: a removal that happened must not read as failed.
 - Each actor carries its parent process's name, since BuncargoBar's Stop and a terminal both run
   `buncargo stop`.

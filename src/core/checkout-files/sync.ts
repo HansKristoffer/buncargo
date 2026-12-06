@@ -14,7 +14,6 @@ import {
 	typedSwitchGroup,
 } from "hanzio";
 import { git } from "../git";
-import { runSync } from "../process/exec";
 import {
 	readJsonDocumentSync,
 	writeFileAtomicSync,
@@ -292,8 +291,7 @@ export function gitignoreRefusals(
 	const refusals = new Map<string, string>();
 	if (paths.length === 0) return refusals;
 	// Exit 1: none of them is ignored.
-	const ignored = runSync(["git", "check-ignore", "--stdin", "-z"], {
-		cwd: root,
+	const ignored = git(root, ["check-ignore", "--stdin", "-z"], {
 		input: `${paths.join("\0")}\0`,
 	});
 	if (ignored.exitCode !== 0 && ignored.exitCode !== 1) {

@@ -108,7 +108,7 @@ function prepareBaseConfig(
 		return projectId ?? undefined;
 	};
 	const applyProjectSecrets = (target: DevConfig<AnyServices, AnyApps>) =>
-		applyInfisicalProjectConfig(target, root, getProjectId);
+		applyInfisicalProjectConfig(target, getProjectId);
 	const withProjectSecrets = applyProjectSecrets(config);
 	const integrated = applyIntegrations(withProjectSecrets, { root });
 	const baseApplied =
@@ -147,11 +147,7 @@ function createEnvironment(
 				root,
 				profile: profileName,
 			});
-			applied = applyInfisicalProjectConfig(
-				integrated,
-				root,
-				prepared.projectId,
-			);
+			applied = applyInfisicalProjectConfig(integrated, prepared.projectId);
 			// Every profile was validated against the base config's
 			// integrations in `prepareBaseConfig`. Held to this profile's
 			// instead (none, under `integrations: false`), the other profiles'

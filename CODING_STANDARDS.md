@@ -17,8 +17,13 @@ of these anywhere else has written a second owner: flag it and name the first.
 | The env-name stem of a service or app key | `envName` in `src/core/ports.ts` |
 | Where state files live | `src/core/state-paths.ts` |
 | A child process's environment | `src/core/child-env.ts` |
+| Running a command to completion and reading what it printed | `runSync` / `execAsync` in `src/core/process/exec.ts` (both count toward `--timing`) |
+| Asking git something | `git` in `src/core/git.ts` |
+| Waiting until a condition holds, with a deadline | `pollUntil` in `src/core/deadline.ts` (tests: `until` in `src/core/test-env.testing.ts`) |
+| A count with its noun in output (`2 apps`) | `plural` in `src/core/style.ts` |
+| Replacing a file other processes may read | `writeFileAtomicSync` / `writeFileAtomic` in `src/core/registry-file.ts` |
 | Asking the user | `src/core/prompt.ts` |
-| The `docker` binary | `src/docker/binary.ts` |
+| The `docker` binary | `src/docker/binary.ts`, over the runner both runtimes share (`src/container-runtime/runtime-cli.ts`) |
 | The `tailscale` binary | `src/core/hosts/tailscale-cli.ts` |
 | The Tailscale Serve entries buncargo adds | `src/core/hosts/tailscale-serve.ts` |
 | buncargo's package root and version | `src/core/version.ts` |
@@ -43,6 +48,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Whether a checkout's named URLs are live | `liveNamedHosts` in `src/core/hosts/registry.ts` |
 | A container's state (running, paused, …) and whether it is live or serving | `src/container-runtime/container-state.ts` |
 | What the sweep removes | `decideSweep` in `src/container-runtime/sweep.ts` |
+| Removing volumes (and recording it) | `removeVolumesOf` in `src/container-runtime/prune.ts`; the architecture test rejects any other `.removeVolumes(` caller |
 | Which detached runs the watchdog stops | `decideRunLimit` in `src/core/run-limits.ts` |
 | Which local ports have an established connection (the idle limit's evidence) | `readConnectionActivity` in `src/core/run-limits.ts` |
 | Runs the watchdog stopped, and why | `src/core/removal-log.ts` (`kind: "run-stopped"`) |

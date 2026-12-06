@@ -290,7 +290,11 @@ function parseProcessCwds(output: string): Map<number, string> {
 	return cwds;
 }
 
-const LSOF_LISTENERS = ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"];
+/** `lsof` for the TCP listeners on `ports`, or on every port. */
+function lsofListenersArgv(ports?: readonly number[]): string[] {
+	const tcp = ports ? `-iTCP:${ports.join(",")}` : "-iTCP";
+	return ["lsof", "-nP", tcp, "-sTCP:LISTEN", "-Fpcn"];
+}
 const LSOF_TIMEOUT_MS = 5000;
 /** `lsof` output past this is cut off. */
 const LSOF_MAX_BYTES = 1024 * 1024;
@@ -327,6 +331,8 @@ async function lsofAsync(
 			signal,
 		},
 	);
+	// Resolved, not rejected, on abort: a cut-off reading is no snapshot.
+	signal?.throwIfAborted();
 	return result.stdout;
 }
 
@@ -338,7 +344,7 @@ export function readListenerSnapshot(
 	const linux = readLinuxListeningInodes(ports);
 	if (linux !== undefined) return resolveLinuxInodeOwners(linux);
 
-	return parseListenerSnapshot(lsofSync(LSOF_LISTENERS));
+	return parseListenerSnapshot(lsofSync(lsofListenersArgv(ports)));
 }
 
 /**
@@ -379,7 +385,9 @@ export async function readListenerSnapshotAsync(
 		return resolveLinuxInodeOwners(linux);
 	}
 
-	return parseListenerSnapshot(await lsofAsync(LSOF_LISTENERS, signal));
+	return parseListenerSnapshot(
+		await lsofAsync(lsofListenersArgv(ports), signal),
+	);
 }
 
 export async function readProcessCwdsAsync(

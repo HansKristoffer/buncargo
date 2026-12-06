@@ -990,8 +990,9 @@ describe("layered scopes", () => {
 		);
 
 		expect(readInfisicalProjectId(dir)).toBe("ws-from-file");
+		const readDir = () => readInfisicalProjectId(dir);
 
-		const plain = applyInfisicalProjectConfig({ apps: { api: {} } }, dir);
+		const plain = applyInfisicalProjectConfig({ apps: { api: {} } }, readDir);
 		expect(plain).toEqual({ apps: { api: {} } });
 
 		const configured = applyInfisicalProjectConfig(
@@ -1001,7 +1002,7 @@ describe("layered scopes", () => {
 					api: { secrets: { path: "/api" } as SecretsScopeConfig },
 				},
 			},
-			dir,
+			readDir,
 		);
 		expect(configured.secrets).toEqual({
 			projectId: "ws-from-file",
@@ -1021,7 +1022,7 @@ describe("layered scopes", () => {
 					},
 				},
 			},
-			dir,
+			readDir,
 		);
 		expect(appOnly.secrets).toBeUndefined();
 		expect(appOnly.apps?.api.secrets).toEqual({
@@ -1041,7 +1042,7 @@ describe("layered scopes", () => {
 					cloud: { secrets: { environment: "staging" } as SecretsScopeConfig },
 				},
 			},
-			dir,
+			readDir,
 		);
 		expect(disabled.secrets).toBe(false);
 		expect(disabled.apps?.api.secrets).toEqual({ path: "/api" });

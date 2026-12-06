@@ -62,8 +62,7 @@ well-known such key (`ELASTIC_CLOUD_ID`).
 - A read is lenient by default. A strict read (`readJsonDocumentStrictSync`, a list registry's
   `strict`) treats only a missing file as "no state yet"; an unreadable one is state we cannot see,
   so the daemon fails rather than serve nothing, and a read-modify-write of `offsets.json` refuses
-  rather than replace other checkouts' claims. A newer version always throws. `isMissingFile` is the
-  one `ENOENT` check.
+  rather than replace other checkouts' claims. A newer version always throws.
 - `file-lock.ts` uses kernel flock on a persistent `.lock.v2` inode. Never unlink that inode or steal
   a live holder: death releases the lock, and acquisition times out with an error, never running
   unlocked. Bun FFI loads lazily; Windows needs WSL.

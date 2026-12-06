@@ -10,13 +10,14 @@ export function git(
 	root: string,
 	args: readonly string[],
 	options: { input?: string; maxBufferBytes?: number } = {},
-): { ok: boolean; stdout: string; stderr: string } {
+): { ok: boolean; exitCode: number; stdout: string; stderr: string } {
 	const result = runSync(["git", "--no-optional-locks", ...args], {
 		cwd: root,
 		...options,
 	});
 	return {
 		ok: result.exitCode === 0,
+		exitCode: result.exitCode,
 		stdout: result.stdout,
 		stderr: result.stderr,
 	};
