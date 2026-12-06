@@ -4,8 +4,8 @@
 
 - **Commands run to completion:** `exec.ts`, the one way to run a command and read what it
   printed: `runSync` (argv, never throws) and `execAsync` (argv or a shell string, cancellable,
-  `throwOnError: false` for probes). Both count toward `--timing`'s subprocesses. `build.ts` runs
-  `buildCommand`s through it.
+  `throwOnError: false` for probes). Both count toward `--timing`'s subprocesses. The production build
+  (`buildCommand`s, `environment/pipeline.ts`) runs through it.
 - **Starting apps:** `dev-servers.ts` (waves, port preparation, readiness, captures, restarts,
   late starts), the single-app spawn it drives (`app-process.ts`: the `$SHELL`, pipes or a
   pseudo-terminal (`pty-app.ts`), the attached app's terminal, prebuild), `start-order.ts`

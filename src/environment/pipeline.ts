@@ -11,11 +11,11 @@ import {
 import { watchLinks } from "../core/link-watch";
 import { appsToRestartForLinks, hasReactiveLinks } from "../core/links";
 import type { PortOwnerSnapshot } from "../core/process";
-import { buildApps } from "../core/process/build";
 import type {
 	SessionControls,
 	StartDevServersOptions,
 } from "../core/process/dev-servers";
+import { execAsync } from "../core/process/exec";
 import type { CapturedValue } from "../core/process/output-capture";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import type { RunOutput } from "../core/process/run-output";
@@ -627,11 +627,20 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 				learnEgressHosts(name, env);
 				return env;
 			});
-			await buildApps(apps, deps.root, buildEnv, {
-				verbose,
-				signal,
-				unsetEnv: deps.unsetEnv,
-			});
+			for (const [name, app] of Object.entries(apps)) {
+				signal.throwIfAborted();
+				if (!app.buildCommand) continue;
+
+				if (verbose) console.log(`🔨 Building ${name}...`);
+				await execAsync(app.buildCommand, deps.root, buildEnv[name], {
+					cwd: app.cwd,
+					verbose,
+					signal,
+					timeoutMs: 600_000,
+					unsetEnv: deps.unsetEnv,
+				});
+			}
+			if (verbose) console.log("✓ Build complete");
 		}
 	}
 
