@@ -1,64 +1,37 @@
-import { execFileSync } from "node:child_process";
+import { runSync } from "./exec";
 import {
 	childrenByParent,
 	linuxChildPids,
 	walkDescendants,
 } from "./process-walk";
 
-function parsePids(output: string): number[] {
-	return output
-		.split(/\r?\n/)
-		.map((line) => Number.parseInt(line.trim(), 10))
-		.filter((pid) => Number.isInteger(pid) && pid > 0);
+/** `ppid -> direct child pids` from one `ps`; empty when `ps` cannot run. */
+function psChildrenMap(): Map<number, number[]> {
+	const { exitCode, stdout } = runSync(["ps", "-eo", "pid=,ppid="]);
+	const lines = exitCode === 0 ? stdout.split(/\r?\n/) : [];
+	const rows = lines.flatMap((line) => {
+		const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+		const valid = Number.isInteger(pid) && pid > 0 && Number.isInteger(ppid);
+		return valid ? [{ pid, ppid }] : [];
+	});
+	const byParent = childrenByParent(rows);
+	return new Map(
+		[...byParent].map(([ppid, children]) => [
+			ppid,
+			children.map((child) => child.pid),
+		]),
+	);
 }
 
-/** Build `ppid -> direct child pids` with one `ps` call instead of recursive `pgrep` forks. */
-function psChildrenMap(): Map<number, number[]> | undefined {
-	try {
-		const output = execFileSync("ps", ["-eo", "pid=,ppid="], {
-			encoding: "utf-8",
-			stdio: ["pipe", "pipe", "pipe"],
-		});
-		const rows = output.split(/\r?\n/).flatMap((line) => {
-			const [pid, ppid] = line.trim().split(/\s+/).map(Number);
-			const valid = Number.isInteger(pid) && pid > 0 && Number.isInteger(ppid);
-			return valid ? [{ pid, ppid }] : [];
-		});
-		const byParent = childrenByParent(rows);
-		return new Map(
-			[...byParent].map(([ppid, children]) => [
-				ppid,
-				children.map((child) => child.pid),
-			]),
-		);
-	} catch {
-		return undefined;
-	}
-}
-
-function pgrepChildren(pid: number): number[] {
-	try {
-		const output = execFileSync("pgrep", ["-P", String(pid)], {
-			encoding: "utf-8",
-			stdio: ["pipe", "pipe", "pipe"],
-		});
-		return parsePids(output);
-	} catch {
-		// `pgrep` exits non-zero when the process has no children.
-		return [];
-	}
-}
-
-/** `pid` and every process below it: from `/proc`, else one `ps`, else `pgrep` per process. */
+/** `pid` and every process below it: from `/proc`, else from one `ps`. */
 export function collectProcessTree(pid: number): number[] {
-	let psChildren: Map<number, number[]> | null | undefined;
+	let psChildren: Map<number, number[]> | undefined;
 	const childrenOf = (current: number): number[] => {
 		const linuxChildren = linuxChildPids(current);
 		if (linuxChildren !== undefined) return linuxChildren;
 
-		psChildren ??= psChildrenMap() ?? null;
-		if (psChildren !== null) return psChildren.get(current) ?? [];
-		return pgrepChildren(current);
+		psChildren ??= psChildrenMap();
+		return psChildren.get(current) ?? [];
 	};
 	return [pid, ...walkDescendants(pid, childrenOf, (child) => child)];
 }

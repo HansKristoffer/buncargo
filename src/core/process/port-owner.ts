@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { promiseTimeout, typedSwitch } from "hanzio";
@@ -207,34 +206,14 @@ export function withBindProbe(
 		lookup(port) ?? (canBind(port) ? null : { kind: "unidentified" });
 }
 
-function parsePids(output: string): number[] {
-	const pids = new Set<number>();
-	for (const line of output.split("\n")) {
-		const pid = Number.parseInt(line.trim(), 10);
-		if (!Number.isNaN(pid) && pid > 0) {
-			pids.add(pid);
-		}
-	}
-	return Array.from(pids);
-}
-
-function getListeningPids(port: number): number[] {
-	if (process.platform === "linux") {
-		return readListenerSnapshot([port]).pidsByPort.get(port) ?? [];
-	}
-	try {
-		const output = execFileSync(
-			"lsof",
-			["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"],
-			{
-				encoding: "utf-8",
-				stdio: ["pipe", "pipe", "pipe"],
-			},
-		);
-		return parsePids(output);
-	} catch {
-		return [];
-	}
+/** The processes listening on `port`, read fresh; containers are not asked. */
+function listeningPids(port: number): number[] {
+	const owner = createPortOwnerSnapshot({
+		ports: [port],
+		skipContainers: true,
+		includeCwd: false,
+	}).owner(port);
+	return owner?.kind === "process" ? owner.pids : [];
 }
 
 /** The runtimes a lookup asks, the selected one (Docker by default) first. */
@@ -620,7 +599,7 @@ export function getPortOwner(
  * Returns null if no process is using the port.
  */
 export function getProcessOnPort(port: number): number | null {
-	return getListeningPids(port)[0] ?? null;
+	return listeningPids(port)[0] ?? null;
 }
 
 /**
@@ -705,23 +684,19 @@ export async function killPortOwnerFoundBy(
 		signalProcessTree(pid, "SIGTERM");
 	}
 
+	// A port this user cannot bind (`:443`) is released once nothing listens.
 	const isReleased = () => {
 		const probe = probePortBind(port);
 		if (probe === "free") return true;
 		if (probe === "in-use") return false;
-		return getListeningPids(port).length === 0;
+		return listeningPids(port).length === 0;
 	};
-	const waitReleased = async (budgetMs: number): Promise<boolean> => {
-		if (budgetMs <= 0) return isReleased();
-		const deadline = Date.now() + budgetMs;
-		let delayMs = 10;
-		for (;;) {
-			const remaining = deadline - Date.now();
-			if (remaining <= 0) return isReleased();
-			await promiseTimeout(Math.min(delayMs, remaining));
-			if (isReleased()) return true;
-			delayMs = Math.min(100, delayMs * 2);
-		}
+	const waitReleased = async (timeoutMs: number) => {
+		const held = await waitForPortsReleased([port], {
+			timeoutMs,
+			canBind: isReleased,
+		});
+		return held.length === 0;
 	};
 
 	if (await waitReleased(timeout)) {
@@ -735,7 +710,7 @@ export async function killPortOwnerFoundBy(
 
 	// Only a listener that is still the process asked to stop: an unrelated
 	// one may have taken the port since.
-	for (const pid of getListeningPids(port)) {
+	for (const pid of listeningPids(port)) {
 		const identity = originalIdentities.get(pid);
 		const isSameProcess =
 			identity && (await matchesProcessIdentityAsync(pid, identity));
