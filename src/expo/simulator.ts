@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { must, promiseTimeout } from "hanzio";
-import { isTcpPortOpen } from "../core/network";
+import { isTcpPortOpen } from "../core/tcp-probe";
 
 /**
  * Expo apps, and the iOS simulator that shows one per checkout.

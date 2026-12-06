@@ -13,8 +13,6 @@ import {
 	scheduleLog,
 } from "./style";
 
-export { isTcpPortOpen } from "./tcp-probe";
-
 /**
  * Gets the local IP address of the machine for mobile device connectivity.
  * Prefers IPv4 addresses on non-internal interfaces, unless `BUNCARGO_LOCAL_IP`

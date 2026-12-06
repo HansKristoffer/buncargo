@@ -2,8 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ResolvedLinkConfig } from "../types";
+import { applyProfileLinkOverrides } from "./link-config";
 import {
-	applyProfileLinkOverrides,
 	linkedPortsOf,
 	linkReadyFingerprint,
 	linkStartupIssues,

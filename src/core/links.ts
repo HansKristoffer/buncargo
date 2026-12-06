@@ -2,9 +2,9 @@
  * Cross-repo linking: resolves another buncargo repo's live run from
  * `~/.buncargo/runs.json` and per-checkout pins in `<root>/.buncargo/links.json`.
  *
- * Pure decisions live in `applyProfileLinkOverrides`, `resolveLinks`,
- * `linkStartupIssues`, `linkedPortsOf` and `pickExportedEnv`; the edge helpers
- * read `links.json` and `runs.json` and pass them in.
+ * Pure decisions live in `resolveLinks`, `linkStartupIssues`, `linkedPortsOf`
+ * and `pickExportedEnv` (profile overrides in `link-config.ts`); the edge
+ * helpers read `links.json` and `runs.json` and pass them in.
  */
 
 import { resolve } from "node:path";
@@ -25,8 +25,6 @@ import { readJsonDocumentSync, writeJsonDocument } from "./registry-file";
 import { type RunEntry, readLiveRuns, readLiveRunsSync } from "./run-registry";
 import { shellQuote } from "./shell-quote";
 import { projectStateFilePath } from "./state-paths";
-
-export { applyProfileLinkOverrides } from "./link-config";
 
 const LINKS_FILENAME = "links.json";
 
@@ -202,6 +200,15 @@ export interface LinkResolution {
 	readonly links: Readonly<Record<string, ResolvedLink | undefined>>;
 }
 
+const NO_LINKS: LinkResolution = { inspections: [], links: {} };
+
+/** Whether a config declares any link: without one, nothing is read. */
+function hasLinks(
+	links: Readonly<Record<string, ResolvedLinkConfig>> | undefined,
+): links is Readonly<Record<string, ResolvedLinkConfig>> {
+	return links !== undefined && Object.keys(links).length > 0;
+}
+
 /**
  * Pure link resolution for one checkout against the machine's live runs and
  * this checkout's pins.
@@ -224,9 +231,7 @@ export function resolveLinks(input: {
 	canonicalize: (path: string) => string;
 }): LinkResolution {
 	const specs = input.links;
-	if (!specs || Object.keys(specs).length === 0) {
-		return { inspections: [], links: {} };
-	}
+	if (!hasLinks(specs)) return NO_LINKS;
 
 	const { canonicalize } = input;
 	const ownRoot = canonicalize(input.root);
@@ -242,6 +247,29 @@ export function resolveLinks(input: {
 			: undefined;
 		const rawPin = input.pins[name];
 		const pinnedRoot = rawPin ? canonicalize(rawPin) : undefined;
+		const linked = (
+			group: LiveCheckoutGroup,
+			source:
+				| { source: "pinned"; pinnedRoot: string; pinMissing: false }
+				| { source: "auto" },
+		) => {
+			const { missingApps, missingServices } = missingEndpoints(group, spec);
+			const complete = missingApps.length === 0 && missingServices.length === 0;
+			resolvedMap[name] = group.link;
+			inspections.push({
+				name,
+				project: spec.project,
+				status: complete ? "linked" : "missing-endpoints",
+				required,
+				...source,
+				...(configuredPath ? { configuredPath } : {}),
+				targetRoot: group.root,
+				link: group.link,
+				missingApps,
+				missingServices,
+				candidates: [],
+			});
+		};
 
 		if (spec.disabled) {
 			resolvedMap[name] = undefined;
@@ -289,24 +317,7 @@ export function resolveLinks(input: {
 				continue;
 			}
 
-			const { missingApps, missingServices } = missingEndpoints(group, spec);
-			const complete = missingApps.length === 0 && missingServices.length === 0;
-			resolvedMap[name] = group.link;
-			inspections.push({
-				name,
-				project: spec.project,
-				status: complete ? "linked" : "missing-endpoints",
-				required,
-				source: "pinned",
-				pinnedRoot,
-				pinMissing: false,
-				...(configuredPath ? { configuredPath } : {}),
-				targetRoot: group.root,
-				link: group.link,
-				missingApps,
-				missingServices,
-				candidates: [],
-			});
+			linked(group, { source: "pinned", pinnedRoot, pinMissing: false });
 			continue;
 		}
 
@@ -318,24 +329,7 @@ export function resolveLinks(input: {
 			.sort((a, b) => a.root.localeCompare(b.root));
 
 		if (matching.length === 1) {
-			const [group] = matching;
-			if (!group) continue;
-			const { missingApps, missingServices } = missingEndpoints(group, spec);
-			const complete = missingApps.length === 0 && missingServices.length === 0;
-			resolvedMap[name] = group.link;
-			inspections.push({
-				name,
-				project: spec.project,
-				status: complete ? "linked" : "missing-endpoints",
-				required,
-				source: "auto",
-				...(configuredPath ? { configuredPath } : {}),
-				targetRoot: group.root,
-				link: group.link,
-				missingApps,
-				missingServices,
-				candidates: [],
-			});
+			linked(matching[0], { source: "auto" });
 			continue;
 		}
 
@@ -518,9 +512,7 @@ export function resolveLinksFromRuns(
 	links: Readonly<Record<string, ResolvedLinkConfig>> | undefined,
 	liveRuns: readonly RunEntry[],
 ): LinkResolution {
-	if (!links || Object.keys(links).length === 0) {
-		return { inspections: [], links: {} };
-	}
+	if (!hasLinks(links)) return NO_LINKS;
 	return resolveLinks({
 		root,
 		links,
@@ -536,9 +528,7 @@ export function resolveLiveLinksSync(
 	root: string,
 	links: Readonly<Record<string, ResolvedLinkConfig>> | undefined,
 ): LinkResolution {
-	if (!links || Object.keys(links).length === 0) {
-		return { inspections: [], links: {} };
-	}
+	if (!hasLinks(links)) return NO_LINKS;
 	return resolveLinksFromRuns(root, links, readLiveRunsSync());
 }
 
@@ -547,11 +537,8 @@ export async function resolveLiveLinksAsync(
 	root: string,
 	links: Readonly<Record<string, ResolvedLinkConfig>> | undefined,
 ): Promise<LinkResolution> {
-	if (!links || Object.keys(links).length === 0) {
-		return { inspections: [], links: {} };
-	}
-	const liveRuns = await readLiveRuns();
-	return resolveLinksFromRuns(root, links, liveRuns);
+	if (!hasLinks(links)) return NO_LINKS;
+	return resolveLinksFromRuns(root, links, await readLiveRuns());
 }
 
 function sortedRecord<T>(

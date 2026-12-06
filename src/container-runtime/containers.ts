@@ -1,5 +1,5 @@
 import { remainingTime, withDeadline } from "../core/deadline";
-import { isTcpPortOpen } from "../core/network";
+import { isTcpPortOpen } from "../core/tcp-probe";
 import type {
 	BuncargoContainer,
 	ContainerRuntimeName,

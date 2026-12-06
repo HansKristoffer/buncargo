@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveApps } from "../../config/resolve";
-import { isTcpPortOpen } from "../network";
+import { isTcpPortOpen } from "../tcp-probe";
 import { freePorts } from "../test-env.testing";
 import { startDevServers } from "./dev-servers";
 import {

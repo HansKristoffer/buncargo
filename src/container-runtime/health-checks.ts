@@ -1,6 +1,6 @@
 import { typedSwitch } from "hanzio";
 import { withDeadline } from "../core/deadline";
-import { isTcpPortOpen } from "../core/network";
+import { isTcpPortOpen } from "../core/tcp-probe";
 import type { BuiltInHealthCheck, HealthCheckFn } from "../types";
 import { probeContainerPort } from "./containers";
 import type { ContainerRuntimeAdapter } from "./types";

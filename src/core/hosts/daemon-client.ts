@@ -1,5 +1,5 @@
 import { promiseTimeout } from "hanzio";
-import { isTcpPortOpen } from "../network";
+import { isTcpPortOpen } from "../tcp-probe";
 import { RELOAD_STALL_MS } from "./daemon";
 import { readDaemonPid } from "./daemon-pid";
 import { HOSTS_HTTPS_PORT, MIN_HOSTS_PROTOCOL } from "./protocol";
