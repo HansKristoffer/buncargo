@@ -1,4 +1,5 @@
 import { shellQuote } from "../core/shell-quote";
+import { STATE_DIRNAME } from "../core/state-paths";
 
 /**
  * One owner per process.
@@ -11,7 +12,8 @@ import { shellQuote } from "../core/shell-quote";
  * buncargo keeps every process.
  */
 
-export const SHOPIFY_WEB_DIR = ".buncargo/shopify/web";
+/** Root-relative with `/`: it is written into the app toml as is. */
+export const SHOPIFY_WEB_DIR = `${STATE_DIRNAME}/shopify/web`;
 
 export function renderShopifyWebToml(input: {
 	frontend: string;
