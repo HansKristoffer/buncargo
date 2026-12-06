@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { childProcessEnv } from "./child-env";
+import { runSync } from "./process/exec";
 import { lookupOnPath } from "./tool-binary";
 import { isVersionInRange, parseVersion } from "./version";
 
@@ -61,20 +62,12 @@ export function cliTool(options: {
 		resolve: (dirs) => find(dirs) ?? name,
 		installed: (dirs) => find(dirs) !== undefined,
 		version(bin, cwd) {
-			try {
-				const result = Bun.spawnSync([bin, ...versionArgs], {
-					cwd,
-					stdout: "pipe",
-					stderr: "ignore",
-					env: env(),
-					timeout: VERSION_TIMEOUT_MS,
-				});
-
-				if (result.exitCode !== 0) return undefined;
-				return parseVersion(result.stdout.toString());
-			} catch {
-				return undefined;
-			}
+			const result = runSync([bin, ...versionArgs], {
+				cwd,
+				env: env(),
+				timeoutMs: VERSION_TIMEOUT_MS,
+			});
+			return result.exitCode === 0 ? parseVersion(result.stdout) : undefined;
 		},
 		isTested: (version) => isVersionInRange(version, tested.min, tested.below),
 		env,

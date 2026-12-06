@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { git } from "./git";
 import { sharedRead } from "./read-scope";
 
 /**
@@ -39,12 +40,7 @@ export function isGitIgnored(
 	const asked = options.directory && !path.endsWith("/") ? `${path}/` : path;
 	// Once per doctor run: each profile that changes an integration asks again.
 	return sharedRead(`git-check-ignore:${root}\0${asked}`, () => {
-		const result = Bun.spawnSync(["git", "check-ignore", "-q", asked], {
-			cwd: root,
-			stdout: "ignore",
-			stderr: "ignore",
-		});
-		return result.exitCode === 0;
+		return git(root, ["check-ignore", "-q", asked]).ok;
 	});
 }
 

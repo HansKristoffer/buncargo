@@ -2,6 +2,7 @@ import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { isString } from "hanzio";
 import { withFileLock } from "./file-lock";
+import { git } from "./git";
 import {
 	type Guarded,
 	isFiniteNumber,
@@ -52,16 +53,6 @@ const isPassesFile = object({
 /** The latest pass of each command, by {@link passKey}. */
 export type RecordedPasses = Readonly<Record<string, RecordedPass>>;
 
-function git(root: string, args: string[]): string | undefined {
-	// --no-optional-locks: a pre-commit hook runs this while git holds the index.
-	const result = Bun.spawnSync(["git", "--no-optional-locks", ...args], {
-		cwd: root,
-		stdout: "pipe",
-		stderr: "ignore",
-	});
-	return result.exitCode === 0 ? result.stdout.toString() : undefined;
-}
-
 /** What a changed path holds now, or undefined when that cannot be told. */
 function pathContent(path: string): string | undefined {
 	let stats: ReturnType<typeof lstatSync>;
@@ -89,7 +80,7 @@ function pathContent(path: string): string | undefined {
  */
 export function treeFingerprint(root: string): string | undefined {
 	const revisions = git(root, ["rev-parse", "--show-toplevel", "HEAD^{tree}"]);
-	const [top, headTree] = revisions?.split("\n") ?? [];
+	const [top, headTree] = revisions.ok ? revisions.stdout.split("\n") : [];
 	if (!top || !headTree) return undefined;
 
 	const status = git(top, [
@@ -99,11 +90,11 @@ export function treeFingerprint(root: string): string | undefined {
 		"--no-renames",
 		"--untracked-files=all",
 	]);
-	if (status === undefined) return undefined;
+	if (!status.ok) return undefined;
 
 	// Each entry is `XY <path>`; the two status letters are how far the change
 	// is staged, which the files on disk do not depend on.
-	const changedPaths = status
+	const changedPaths = status.stdout
 		.split("\0")
 		.filter(Boolean)
 		.map((entry) => entry.slice(3));

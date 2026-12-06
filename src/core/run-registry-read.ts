@@ -406,12 +406,6 @@ function readParsedRunsCached(path: string): RunEntry[] {
 }
 
 /**
- * Every live run on this machine, read synchronously and leniently (an
- * unreadable registry reads as none), for `getEnvVar`, cross-repo link
- * resolution, and `lookupRunningApp` / `lookupRunningService`. Process identity
- * is read once per process for the runs it has not seen.
- */
-/**
  * Runs grouped by canonical checkout root, each group oldest first, so a
  * merge over it lets the newest win. Suffixed runs (`buncargo ci`,
  * `withSuffix()`) are throwaway and left out: their ports never stand for a
@@ -432,6 +426,12 @@ export function groupRunsByCheckout(
 	return byRoot;
 }
 
+/**
+ * Every live run on this machine, read synchronously and leniently (an
+ * unreadable registry reads as none), for `getEnvVar`, cross-repo link
+ * resolution, and `lookupRunningApp` / `lookupRunningService`. Process identity
+ * is read once per process for the runs it has not seen.
+ */
 export function readLiveRunsSync(): RunEntry[] {
 	const runs = readParsedRunsCached(getRunsPath()).filter(
 		(run) => run.lifecycle.state !== "released",
