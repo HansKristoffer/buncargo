@@ -8,9 +8,7 @@ import type {
 import type { LinkConfig, ResolvedLinks } from "./links";
 import type { ServiceConfig } from "./service";
 
-/**
- * Execution options for the exec helper.
- */
+/** Execution options for the exec helper. */
 export interface ExecOptions {
 	/** Select an app overlay and its default working directory. */
 	app?: string;
@@ -40,18 +38,14 @@ export interface ExecOptions {
 	throwOnError?: boolean;
 }
 
-/**
- * Result of a command run through `exec`/`execAsync`.
- */
+/** Result of a command run through `exec`/`execAsync`. */
 export interface ExecResult {
 	exitCode: number;
 	stdout: string;
 	stderr: string;
 }
 
-/**
- * Context passed to hooks for executing commands and accessing environment.
- */
+/** Context passed to hooks for executing commands and accessing environment. */
 export interface HookContext<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -116,9 +110,7 @@ export interface CaptureEvent {
 	value: string;
 }
 
-/**
- * Lifecycle hooks for customizing the dev environment.
- */
+/** Lifecycle hooks for customizing the dev environment. */
 export interface DevHooks<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,

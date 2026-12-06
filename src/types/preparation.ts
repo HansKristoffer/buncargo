@@ -4,9 +4,7 @@ import type { DevEnvironment } from "./environment";
 import type { ExecResult, HookContext } from "./hooks";
 import type { ServiceConfig } from "./service";
 
-/**
- * Configuration for Prisma integration.
- */
+/** Prisma settings (`prisma`). */
 export interface PrismaConfig<
 	TServices extends Record<string, ServiceConfig> = Record<
 		string,
@@ -55,9 +53,7 @@ export interface PrismaConfig<
 		| ((ctx: HookContext<TServices, TApps>) => boolean | Promise<boolean>);
 }
 
-/**
- * Prisma runner interface available on dev.prisma when prisma is configured.
- */
+/** `env.prisma`, when `prisma` is configured. */
 export interface PrismaRunner {
 	/**
 	 * Run a prisma command with the correct environment. Returns exit code:
@@ -132,9 +128,7 @@ export type PrismaNewMigrationResult =
 	| { status: "unchanged" }
 	| { status: "failed"; exitCode: number };
 
-/**
- * Configuration for a migration command to run after containers are ready.
- */
+/** A migration command, run once the containers are ready. */
 export interface MigrationConfig {
 	/** Run only when all prerequisites are selected. Unset runs with any selected service. */
 	requiredServices?: readonly string[];
@@ -148,15 +142,12 @@ export interface MigrationConfig {
 	secrets?: SecretsScopeInput | false;
 }
 
-/**
- * Helper functions available in the seed check function.
- */
+/** Helpers `seed.check` receives. */
 export interface SeedCheckHelpers<
 	TServices extends Record<string, ServiceConfig>,
 > {
 	/**
-	 * Check if a database table is empty.
-	 * Returns true if the table has 0 rows (needs seeding), false otherwise.
+	 * Whether a database table has 0 rows (needs seeding).
 	 *
 	 * @param tableName - The table name to check (e.g., 'User')
 	 * @param service - The database service name. Default: prisma.service or 'postgres'
@@ -169,26 +160,20 @@ export interface SeedCheckHelpers<
 	 * }
 	 * ```
 	 */
-	// Method syntax, not a function-typed property: `service` is keyed on the
-	// config, so under `strictFunctionTypes` a property would make this helper
-	// invariant in `TServices`, and a `check` callback written inside a
-	// conditional spread is contextually typed against the widened default
-	// instantiation before `TServices` is inferred. Bivariant parameters keep
-	// the two mutually assignable.
+	// Method syntax, not a function-typed property: under `strictFunctionTypes`
+	// a property would make this invariant in `TServices`, and a `check` inside
+	// a conditional spread is typed against the widened default before
+	// `TServices` is inferred. Bivariant parameters keep the two assignable.
 	checkTable(tableName: string, service?: keyof TServices): Promise<boolean>;
 }
 
-/**
- * Context passed to the seed check function.
- */
+/** What `seed.check` receives. */
 export type SeedCheckContext<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
 > = HookContext<TServices, TApps> & SeedCheckHelpers<TServices>;
 
-/**
- * Configuration for database seeding.
- */
+/** Database seeding (`seed`). */
 export interface SeedConfig<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -216,11 +201,9 @@ export interface SeedConfig<
 	/** Infisical scope (or layered scopes) for the seeder. Default: the config-level `secrets`. `false`: none. */
 	secrets?: SecretsScopeInput | false;
 	/**
-	 * Check function to determine if seeding is needed.
-	 * Return true to run the seed command, false to skip.
-	 * If not provided, seeding always runs.
-	 *
-	 * Receives hook context plus helper functions like `checkTable`.
+	 * Whether seeding is needed: true runs `command`, false skips it. Unset:
+	 * seeding always runs. Receives the hook context plus helpers like
+	 * `checkTable`.
 	 *
 	 * @example
 	 * ```typescript
@@ -238,9 +221,7 @@ export interface SeedConfig<
 	forceExit?: boolean;
 }
 
-/**
- * Options for {@link DevEnvironment.runSeed}.
- */
+/** Options for {@link DevEnvironment.runSeed}. */
 export interface SeedRunOptions {
 	/** Prefix seed output when running alongside app logs. */
 	prefixOutput?: boolean;
@@ -257,7 +238,7 @@ export interface SeedRunOptions {
 }
 
 /**
- * Result of the single seed path.
+ * What a seed run (`start()` or {@link DevEnvironment.runSeed}) did.
  *
  * `not-configured` means no `seed` block exists; `not-needed` means
  * `seed.check` returned false.

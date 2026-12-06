@@ -87,16 +87,14 @@ export interface OpenPublicTunnelsResult<
 	close: () => Promise<void>;
 }
 
-/**
- * The main dev environment interface returned by createDevEnvironment().
- */
+/** The dev environment `createDevEnvironment()` returns. */
 export interface DevEnvironment<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
 	TEnv extends EnvValues = EnvValues,
 	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
 > {
-	/** Docker project name (includes suffix if set) */
+	/** Container project name (includes the suffix, if set) */
 	readonly projectName: string;
 	/** The configured `projectPrefix`, before the directory and worktree suffixes. */
 	readonly projectPrefix: string;
@@ -178,7 +176,7 @@ export interface DevEnvironment<
 	stop(options?: StopOptions): Promise<void>;
 	/**
 	 * Start these services for a command, run it, then release them to the
-	 * idle hold (or stop them, with `after: "stop"`), however it ends. The
+	 * idle hold (or stop them, with `after: { stop }`), however it ends. The
 	 * run is claimed before the first container, with `options.claim`'s hold.
 	 */
 	withServices<T>(

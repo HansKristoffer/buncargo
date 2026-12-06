@@ -8,9 +8,7 @@ import type {
 import type { LinkConfig } from "./links";
 import type { ServiceConfig } from "./service";
 
-/**
- * Configuration for an application (e.g., api, web).
- */
+/** Configuration for an application (e.g., api, web). */
 export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	/** Eligible for a public tunnel with `dev --expose`. */
 	expose?: boolean;
@@ -18,9 +16,9 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	exposeProtocol?: "http" | "tcp";
 	/** Command to start the dev server. Set to false to reserve/tunnel the port without starting a process. */
 	devCommand: string | false;
-	/** Command to start production server (optional) */
+	/** Command to start the production server. */
 	prodCommand?: string;
-	/** Command to build for production (optional) */
+	/** Command to build for production. */
 	buildCommand?: string;
 	/** Working directory relative to monorepo root */
 	cwd?: string;
@@ -57,8 +55,8 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 * its group and keep their ports (the Firebase emulators' JVMs). Recorded
 	 * from when it is asked to stop, and stopped once it is down; one left by
 	 * a process that died on its own is cleared from the app's `extraPorts`
-	 * before the next spawn. Leave it off for a tool
-	 * whose daemon is meant to outlive the app (Nx, Gradle). Default: false.
+	 * before the next spawn. Leave it off for a tool whose daemon is meant to
+	 * outlive the app (Nx, Gradle). Default: false.
 	 */
 	stopDescendants?: boolean;
 	/**
@@ -108,9 +106,8 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 * app, and runs again after each restart. Requested over loopback; each
 	 * answer is a step on the app's row ("warmed /login in 11.2s"), and
 	 * `buncargo wait --app=<app> --warmed` returns once every path has one.
-	 * An HTML request
-	 * compiles a server route and the app shell: a client-side route's
-	 * chunks compile only when a browser loads them.
+	 * An HTML request compiles a server route and the app shell: a client-side
+	 * route's chunks compile only when a browser loads them.
 	 */
 	warm?: readonly string[];
 	/**

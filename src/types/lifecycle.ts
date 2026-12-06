@@ -2,9 +2,7 @@ import type { AppConfig } from "./app";
 import type { SeedOutcome } from "./preparation";
 import type { ServiceConfig } from "./service";
 
-/**
- * Options for starting the dev environment.
- */
+/** Options for {@link DevEnvironment.start}. */
 export interface StartOptions<
 	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
 	TServices extends Record<string, ServiceConfig> = Record<
@@ -28,7 +26,7 @@ export interface StartOptions<
 	signal?: AbortSignal;
 	/** Preparation mode; containers skips migrations, generation and seeding. */
 	prepare?: "all" | "containers" | "migrate";
-	/** Report completed startup phases without coupling the library to CLI output. */
+	/** Called as each startup phase completes, with its duration. */
 	onPhase?: (name: string, durationMs: number) => void;
 	/**
 	 * The seed. `"auto"` (default) runs it when `seed.check` says so, beside
@@ -79,9 +77,7 @@ export interface StartOptions<
 	watchdog?: boolean;
 }
 
-/**
- * Options for stopping the dev environment.
- */
+/** Options for {@link DevEnvironment.stop}. */
 export interface StopOptions {
 	signal?: AbortSignal;
 	/** Print output to console. Default: true */
@@ -115,8 +111,8 @@ export interface WithServicesOptions extends Pick<
 	prepare?: "containers" | "all";
 	/**
 	 * What happens to the services once the command ends. `"release"`
-	 * (default) hands them to the claim's idle hold; `"stop"` tears them
-	 * down, as {@link StopOptions} `removeVolumes` says.
+	 * (default) hands them to the claim's idle hold; `{ stop }` tears them
+	 * down, removing volumes as its `removeVolumes` says.
 	 */
 	after?: "release" | { stop: Pick<StopOptions, "removeVolumes"> };
 }

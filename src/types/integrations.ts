@@ -196,9 +196,7 @@ export interface IntegrationCommand {
 export interface BuncargoIntegration<
 	TAdds extends IntegrationAdds = Record<never, never>,
 > {
-	/**
-	 * Type-only: carries `TAdds` to `defineDevConfig`. Never set at runtime.
-	 */
+	/** Type-only: carries `TAdds` to `defineDevConfig`. Never set at runtime. */
 	readonly "~adds"?: TAdds;
 	/** Also its CLI namespace: `buncargo <name> <command>`. */
 	name: string;
