@@ -18,11 +18,8 @@ import { buildRunEntry, publishRun, retireRuns } from "../core/run-registry";
 import { CI_ENV_VARS } from "../core/runtime-flags";
 import { InfisicalLoginError } from "../core/secrets/errors";
 import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
-import {
-	clearScopeSecretsCache,
-	loadScopeSecrets,
-	resolveScopes,
-} from "../core/secrets/index";
+import { clearScopeSecretsCache } from "../core/secrets/fetch";
+import { loadScopeSecrets, resolveScopes } from "../core/secrets/index";
 import { useTempHome } from "../core/test-env.testing";
 import { planStart } from "../planning";
 import type { ResolvedApp } from "../types";

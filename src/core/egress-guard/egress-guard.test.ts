@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createDevEnvironment, internalsOf } from "../../environment";
 import { rememberNodeVersion } from "../node-installs";
 import { startFakeInfisical } from "../secrets/fake-infisical.testing";
-import { clearScopeSecretsCache } from "../secrets/index";
+import { clearScopeSecretsCache } from "../secrets/fetch";
 import { freePorts, useTempHome } from "../test-env.testing";
 import {
 	type BlockedEgressEvent,

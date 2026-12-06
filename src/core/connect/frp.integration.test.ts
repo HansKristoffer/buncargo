@@ -9,15 +9,13 @@ import { ConnectionDirectory } from "../../../server/connect/directory";
 import { frpHook } from "../../../server/connect/http";
 import { Store } from "../../../server/connect/store";
 import { abortableSleep } from "../deadline";
-import { frpTestsEnabled } from "../runtime-flags";
+import { optedIn } from "../test-env.testing";
 import { installFrp } from "./binary";
 import { newCredential } from "./credentials";
 import { type Frpc, freePort, runningProxies, startFrpc } from "./frpc";
 import { createGate } from "./gate";
 
-const integration = frpTestsEnabled() ? test : test.skip;
-
-integration.each([false, true])(
+test.skipIf(!optedIn("BUNCARGO_TEST_FRP")).each([false, true])(
 	"real frps (compression=%s): TLS, HTTP/SSE/WebSocket, private TCP and revocation",
 	async (useCompression) => {
 		const dir = await mkdtemp(join(tmpdir(), "bc-frp-integration-"));

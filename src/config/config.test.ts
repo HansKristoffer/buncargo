@@ -9,7 +9,9 @@ import type {
 	EnvValues,
 	ServiceConfig,
 } from "../types";
-import { defineDevConfig, mergeConfigs, validateConfig } from ".";
+import { validateConfig } from ".";
+import { defineDevConfig } from "./define-config";
+import { mergeConfigs } from "./merge-configs";
 
 function createValidConfig(): DevConfig<
 	{ postgres: ServiceConfig },

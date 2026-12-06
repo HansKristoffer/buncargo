@@ -7,7 +7,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { defineDevConfig } from "../config";
+import { defineDevConfig } from "../config/define-config";
 import { updateEnvOverrides } from "../core/env-overrides";
 import { updateLinkPins } from "../core/links";
 import { loadRuns } from "../core/run-registry";

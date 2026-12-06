@@ -9,22 +9,24 @@ import {
 	type FakeInfisical,
 	startFakeInfisical,
 } from "./fake-infisical.testing";
+import { clearScopeSecretsCache } from "./fetch";
 import {
 	applyInfisicalProjectConfig,
-	applySecretDefaults,
-	clearScopeSecretsCache,
 	describeSecretsError,
 	ensureSecretsSession,
 	type InfisicalScope,
 	loadAppSecrets,
 	loadScopeSecrets,
-	matchesSecretPattern,
-	mergeSecretsConfig,
 	missingRequiredSecrets,
 	readInfisicalProjectId,
 	requiredSecretKeys,
 	resolveScopes,
 } from "./index";
+import {
+	applySecretDefaults,
+	matchesSecretPattern,
+	mergeSecretsConfig,
+} from "./scope";
 
 let fake: (FakeInfisical & { cliPath: string; home: string }) | undefined;
 const home = useTempHome();

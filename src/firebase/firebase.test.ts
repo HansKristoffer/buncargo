@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineDevConfig } from "../config";
+import { defineDevConfig } from "../config/define-config";
 import { useTempHome } from "../core/test-env.testing";
 import { lookupOnPath } from "../core/tool-binary";
 import { getEnvVar } from "../core/utils";

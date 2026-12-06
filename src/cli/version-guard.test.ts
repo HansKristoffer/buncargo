@@ -2,13 +2,14 @@ import { afterEach, describe, expect, it } from "bun:test";
 import {
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lockfileHash, writeInstallStamp } from "./install-stamp";
+import { lockfileStamp, writeInstallStamp } from "./install-stamp";
 import {
 	decideInstall,
 	decideVersionGuard,
@@ -179,7 +180,7 @@ describe("decideInstall", () => {
 			"bun.lock changed since node_modules was installed",
 		);
 
-		writeInstallStamp(root, lockfileHash(root) ?? "");
+		writeInstallStamp(root, lockfileStamp(root) ?? "");
 		at(join(root, "node_modules"), 60);
 		expect(decideInstall(api, ["dev"])).toBeUndefined();
 	});
@@ -248,7 +249,9 @@ describe("decideInstall", () => {
 			"pnpm-lock.yaml changed since node_modules was installed",
 		);
 
-		writeInstallStamp(root, lockfileHash(root) ?? "");
+		// A hash-only stamp, as CLIs before `mtimeMs:size:hash` wrote it.
+		const lockfile = readFileSync(join(root, "pnpm-lock.yaml"));
+		writeInstallStamp(root, Bun.hash(lockfile).toString());
 		expect(decideInstall(root, ["dev"])).toBeUndefined();
 	});
 });

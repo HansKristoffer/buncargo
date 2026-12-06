@@ -63,6 +63,18 @@ export const CI_ENV_VARS = [
 	"JENKINS_URL",
 ] as const;
 
+/** What each of {@link CI_ENV_VARS} says when it means CI: Jenkins sets a URL. */
+const CI_SIGNALS: Record<
+	(typeof CI_ENV_VARS)[number],
+	(value: string | undefined) => boolean
+> = {
+	CI: (value) => value === "true" || value === "1",
+	GITHUB_ACTIONS: (value) => value === "true",
+	GITLAB_CI: (value) => value === "true",
+	CIRCLECI: (value) => value === "true",
+	JENKINS_URL: (value) => value !== undefined,
+};
+
 /**
  * Detect a CI environment.
  *
@@ -70,14 +82,7 @@ export const CI_ENV_VARS = [
  * readiness timeouts all key off it, so they cannot disagree per provider.
  */
 export function isCI(env: NodeJS.ProcessEnv = process.env): boolean {
-	return (
-		env.CI === "true" ||
-		env.CI === "1" ||
-		env.GITHUB_ACTIONS === "true" ||
-		env.GITLAB_CI === "true" ||
-		env.CIRCLECI === "true" ||
-		env.JENKINS_URL !== undefined
-	);
+	return CI_ENV_VARS.some((name) => CI_SIGNALS[name](env[name]));
 }
 
 /**
@@ -544,10 +549,6 @@ export function connectOrigin(env: NodeJS.ProcessEnv = process.env): string {
 
 /** Named here so `child-env.ts` can withhold it without reading `BUNCARGO_*` itself. */
 export const CONNECT_TOKENS_ENV = "BUNCARGO_CONNECT_TOKENS";
-
-export function frpTestsEnabled(env: NodeJS.ProcessEnv = process.env) {
-	return env.BUNCARGO_TEST_FRP === "1";
-}
 
 /**
  * `BUNCARGO_LINK_<PROJECT_PREFIX>` - pin a sibling project's live run lookup

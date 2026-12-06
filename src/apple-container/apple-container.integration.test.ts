@@ -5,6 +5,7 @@ import {
 	probeContainerPort,
 	projectServiceStates,
 } from "../container-runtime/containers";
+import { optedIn } from "../core/test-env.testing";
 import { buildComposeModel } from "../docker-compose";
 import { appleContainerRuntimeAdapter } from "./adapter";
 import { createAppleContainerCli } from "./cli";
@@ -18,8 +19,7 @@ import { isAppleContainerSupported } from "./preflight";
  * `BUNCARGO_TEST_APPLE_CONTAINER=1` (see `bun run test:integration-apple`).
  */
 const ENABLED =
-	process.env.BUNCARGO_TEST_APPLE_CONTAINER === "1" &&
-	isAppleContainerSupported();
+	optedIn("BUNCARGO_TEST_APPLE_CONTAINER") && isAppleContainerSupported();
 
 const PROJECT = "buncargo-itest";
 const MODEL = buildComposeModel(

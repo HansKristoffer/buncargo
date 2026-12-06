@@ -2,7 +2,8 @@ import { expect, it } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
-import { clearScopeSecretsCache, loadAppSecrets } from "../core/secrets/index";
+import { clearScopeSecretsCache } from "../core/secrets/fetch";
+import { loadAppSecrets } from "../core/secrets/index";
 import { useTempHome } from "../core/test-env.testing";
 import { prefetchSecrets } from "./prefetch-secrets";
 

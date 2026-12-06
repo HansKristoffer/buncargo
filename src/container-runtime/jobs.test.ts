@@ -6,7 +6,7 @@ import {
 	resolveServices,
 } from "../config/resolve";
 import { buildComposeModel } from "../docker-compose";
-import { buildStartPlan } from "../planning";
+import { buildStartPlan } from "../planning/start-planning";
 import type { ServiceConfig } from "../types";
 import { ensureServicesRunning } from "./ensure-services";
 import {

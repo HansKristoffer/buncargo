@@ -10,7 +10,7 @@ import {
 } from "../../container-runtime/fake-runtime.testing";
 import type { AppReadyTools } from "../../types";
 import { startFakeInfisical } from "../secrets/fake-infisical.testing";
-import { clearScopeSecretsCache } from "../secrets/index";
+import { clearScopeSecretsCache } from "../secrets/fetch";
 import { freePorts, useTempHome } from "../test-env.testing";
 import type { AppLife } from "./app-lifecycle";
 import {

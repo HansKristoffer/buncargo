@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { defineDevConfig } from "../config";
+import { defineDevConfig } from "../config/define-config";
 import { NEXT_TELEMETRY_OFF } from "./app";
 import { nextApp, readBuncargoNextOrigins, withBuncargo } from "./index";
 

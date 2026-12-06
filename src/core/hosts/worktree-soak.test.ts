@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { NamedHost } from "../../types";
-import { useTempHome } from "../test-env.testing";
+import { optedIn, useTempHome } from "../test-env.testing";
 import {
 	certificateFingerprint,
 	certificateServes,
@@ -38,9 +38,6 @@ import {
  *     BUNCARGO_TEST_HOSTS_SOAK=1 bun test src/core/hosts/worktree-soak.test.ts
  */
 
-const enabled = process.env.BUNCARGO_TEST_HOSTS_SOAK === "1";
-const describeSoak = enabled ? describe : describe.skip;
-
 /** Worktrees to bring up per round, in parallel. */
 const WORKTREES_PER_ROUND = 4;
 const ROUNDS = 5;
@@ -64,121 +61,124 @@ function planFor(worktree: string): NamedHost[] {
 	];
 }
 
-describeSoak("named hosts under worktree churn", () => {
-	let proxy: LocalProxy | undefined;
-	let stopReloading: (() => void) | undefined;
-	const originalMkcert = process.env.BUNCARGO_MKCERT_PATH;
-	const originalCaroot = process.env.CAROOT;
+describe.skipIf(!optedIn("BUNCARGO_TEST_HOSTS_SOAK"))(
+	"named hosts under worktree churn",
+	() => {
+		let proxy: LocalProxy | undefined;
+		let stopReloading: (() => void) | undefined;
+		const originalMkcert = process.env.BUNCARGO_MKCERT_PATH;
+		const originalCaroot = process.env.CAROOT;
 
-	beforeAll(() => {
-		// Resolve mkcert before HOME moves, then pin it: the temp home has no
-		// tool cache, and without a real binary nothing is ever reminted — which
-		// is the event that makes the daemon rebind, and the rebind is half of
-		// what this test exists to cover.
-		const mkcert = resolvedMkcertPath();
-		if (mkcert) process.env.BUNCARGO_MKCERT_PATH = mkcert;
-	});
-	const home = useTempHome("all");
+		beforeAll(() => {
+			// Resolve mkcert before HOME moves, then pin it: the temp home has no
+			// tool cache, and without a real binary nothing is ever reminted — which
+			// is the event that makes the daemon rebind, and the rebind is half of
+			// what this test exists to cover.
+			const mkcert = resolvedMkcertPath();
+			if (mkcert) process.env.BUNCARGO_MKCERT_PATH = mkcert;
+		});
+		const home = useTempHome("all");
 
-	beforeAll(async () => {
-		process.env.CAROOT = join(home(), "ca");
+		beforeAll(async () => {
+			process.env.CAROOT = join(home(), "ca");
 
-		// A stand-in for the installed service: the same reloader the daemon
-		// runs, over the same registry and minted certificate, on an
-		// unprivileged port.
-		const reloader = createHostsReloader({
-			pruneRoutes: () => pruneHostRoutes(),
-			certificateFingerprint,
-			describeCertificateGap: () => undefined,
-			readCertificatePair,
-			certificateServes,
-			startProxy: async ({ cert, key, ...input }) => {
-				const started = await startLocalProxy({
-					...input,
-					tls: { cert, key },
-					refresh: () => reloader.refresh().catch(() => {}),
-					httpsPort: proxy?.httpsPort ?? 0,
-					hostname: "127.0.0.1",
-				});
-				proxy = started;
-				return started;
-			},
-			log: () => {},
-			now: Date.now,
-			onIdleExit: () => {},
-			onRequest: () => {},
-			service: true,
+			// A stand-in for the installed service: the same reloader the daemon
+			// runs, over the same registry and minted certificate, on an
+			// unprivileged port.
+			const reloader = createHostsReloader({
+				pruneRoutes: () => pruneHostRoutes(),
+				certificateFingerprint,
+				describeCertificateGap: () => undefined,
+				readCertificatePair,
+				certificateServes,
+				startProxy: async ({ cert, key, ...input }) => {
+					const started = await startLocalProxy({
+						...input,
+						tls: { cert, key },
+						refresh: () => reloader.refresh().catch(() => {}),
+						httpsPort: proxy?.httpsPort ?? 0,
+						hostname: "127.0.0.1",
+					});
+					proxy = started;
+					return started;
+				},
+				log: () => {},
+				now: Date.now,
+				onIdleExit: () => {},
+				onRequest: () => {},
+				service: true,
+			});
+
+			await reloader.reload();
+			const timer = setInterval(() => {
+				void reloader.reload().catch(() => {});
+			}, 50);
+			stopReloading = () => {
+				clearInterval(timer);
+				reloader.stop();
+			};
 		});
 
-		await reloader.reload();
-		const timer = setInterval(() => {
-			void reloader.reload().catch(() => {});
-		}, 50);
-		stopReloading = () => {
-			clearInterval(timer);
-			reloader.stop();
-		};
-	});
-
-	afterAll(() => {
-		stopReloading?.();
-		proxy?.stop();
-		if (originalCaroot === undefined) delete process.env.CAROOT;
-		else process.env.CAROOT = originalCaroot;
-		if (originalMkcert === undefined) {
-			delete process.env.BUNCARGO_MKCERT_PATH;
-		} else {
-			process.env.BUNCARGO_MKCERT_PATH = originalMkcert;
-		}
-	});
-
-	/** One worktree's activation, the same order `activateNamedHosts` uses. */
-	async function activate(worktree: string): Promise<boolean> {
-		const plan = planFor(worktree);
-		// A real directory: a checkout that is gone has its remembered
-		// certificate names pruned, which is a different rule from this one.
-		const root = join(home(), "checkouts", worktree);
-		mkdirSync(root, { recursive: true });
-
-		await syncCertificateForRoutes(machineMkcert, {
-			include: certificateHostnames(plan, "localhost"),
-			root,
-		});
-
-		await upsertHostRoutes(routesFromPlan(plan, { root, pid: process.pid }), {
-			owners: pidRouteOwners,
-		});
-
-		await syncCertificateForRoutes(machineMkcert, {
-			include: certificateHostnames(plan, "localhost"),
-			root,
-		});
-		const serving = await waitForDaemonRoutes(
-			plan.map((entry) => entry.hostname),
-			{ port: proxy?.httpsPort },
-		);
-		return serving.ok;
-	}
-
-	it("attaches every hostname, every time, across parallel worktrees", async () => {
-		const failures: string[] = [];
-
-		for (let round = 0; round < ROUNDS; round++) {
-			const worktrees = Array.from(
-				{ length: WORKTREES_PER_ROUND },
-				(_, index) => `t3code-${round}${index}`,
-			);
-			const results = await Promise.all(
-				worktrees.map(async (worktree) => ({
-					worktree,
-					ok: await activate(worktree),
-				})),
-			);
-			for (const result of results) {
-				if (!result.ok) failures.push(result.worktree);
+		afterAll(() => {
+			stopReloading?.();
+			proxy?.stop();
+			if (originalCaroot === undefined) delete process.env.CAROOT;
+			else process.env.CAROOT = originalCaroot;
+			if (originalMkcert === undefined) {
+				delete process.env.BUNCARGO_MKCERT_PATH;
+			} else {
+				process.env.BUNCARGO_MKCERT_PATH = originalMkcert;
 			}
+		});
+
+		/** One worktree's activation, the same order `activateNamedHosts` uses. */
+		async function activate(worktree: string): Promise<boolean> {
+			const plan = planFor(worktree);
+			// A real directory: a checkout that is gone has its remembered
+			// certificate names pruned, which is a different rule from this one.
+			const root = join(home(), "checkouts", worktree);
+			mkdirSync(root, { recursive: true });
+
+			await syncCertificateForRoutes(machineMkcert, {
+				include: certificateHostnames(plan, "localhost"),
+				root,
+			});
+
+			await upsertHostRoutes(routesFromPlan(plan, { root, pid: process.pid }), {
+				owners: pidRouteOwners,
+			});
+
+			await syncCertificateForRoutes(machineMkcert, {
+				include: certificateHostnames(plan, "localhost"),
+				root,
+			});
+			const serving = await waitForDaemonRoutes(
+				plan.map((entry) => entry.hostname),
+				{ port: proxy?.httpsPort },
+			);
+			return serving.ok;
 		}
 
-		expect(failures).toEqual([]);
-	}, 120_000);
-});
+		it("attaches every hostname, every time, across parallel worktrees", async () => {
+			const failures: string[] = [];
+
+			for (let round = 0; round < ROUNDS; round++) {
+				const worktrees = Array.from(
+					{ length: WORKTREES_PER_ROUND },
+					(_, index) => `t3code-${round}${index}`,
+				);
+				const results = await Promise.all(
+					worktrees.map(async (worktree) => ({
+						worktree,
+						ok: await activate(worktree),
+					})),
+				);
+				for (const result of results) {
+					if (!result.ok) failures.push(result.worktree);
+				}
+			}
+
+			expect(failures).toEqual([]);
+		}, 120_000);
+	},
+);

@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { defineDevConfig } from "../config";
+import { defineDevConfig } from "../config/define-config";
 import { applyIntegrations } from "../config/integrations";
 import { resolveApps, resolveServices } from "../config/resolve";
 import { service } from "../docker-compose/services";
@@ -17,7 +17,7 @@ import { computeDevIdentity, findMonorepoRoot } from "./ports";
 import * as registryFile from "./registry-file";
 import { adoptLiveCaptures } from "./run-publish";
 import { buildRunEntry, publishRun } from "./run-registry";
-import { useTempHome, withoutCiEnv } from "./test-env.testing";
+import { NOT_CI, useTempHome, withEnv } from "./test-env.testing";
 import { getEnvVar } from "./utils";
 
 // Each test reads and writes the registry and claims of a home of its own.
@@ -42,7 +42,7 @@ async function withServingRun(
 		),
 		{ owners: pidRouteOwners },
 	);
-	withoutCiEnv(check);
+	withEnv(NOT_CI, check);
 }
 
 /** The plan a run of this checkout serves, from the ports `getEnvVar` reports. */
@@ -199,7 +199,7 @@ describe("getEnvVar", () => {
 				apps: { api: { port: 3000, devCommand: "bun run api" } },
 				options: { hosts: true },
 			});
-			expect(withoutCiEnv(() => getEnvVar(config, "API_URL"))).toMatch(
+			expect(withEnv(NOT_CI, () => getEnvVar(config, "API_URL"))).toMatch(
 				/^http:\/\/localhost:\d+$/,
 			);
 		} finally {
@@ -274,7 +274,7 @@ describe("getEnvVar", () => {
 			const previousHosts = process.env[name];
 			process.env[name] = value;
 			try {
-				withoutCiEnv(() => {
+				withEnv(NOT_CI, () => {
 					const config = defineDevConfig({
 						projectPrefix: "serpier",
 						services: {
@@ -310,8 +310,8 @@ describe("getEnvVar", () => {
 			options: { hosts: true },
 		});
 		try {
-			const port = Number(withoutCiEnv(() => getEnvVar(config, "API_PORT")));
-			expect(withoutCiEnv(() => getEnvVar(config, "API_URL"))).toBe(
+			const port = Number(withEnv(NOT_CI, () => getEnvVar(config, "API_PORT")));
+			expect(withEnv(NOT_CI, () => getEnvVar(config, "API_URL"))).toBe(
 				`http://localhost:${port}`,
 			);
 
@@ -346,10 +346,10 @@ describe("getEnvVar", () => {
 					ownersAlive: () => () => true,
 				},
 			);
-			expect(withoutCiEnv(() => getEnvVar(config, "API_URL"))).toBe(
+			expect(withEnv(NOT_CI, () => getEnvVar(config, "API_URL"))).toBe(
 				`https://${host}:${port + 20_000}`,
 			);
-			expect(withoutCiEnv(() => getEnvVar(config, "API_LOOPBACK_URL"))).toBe(
+			expect(withEnv(NOT_CI, () => getEnvVar(config, "API_LOOPBACK_URL"))).toBe(
 				`http://localhost:${port}`,
 			);
 		} finally {

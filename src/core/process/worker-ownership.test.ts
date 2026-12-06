@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineDevConfig } from "../../config";
+import { defineDevConfig } from "../../config/define-config";
 import { resolveApps } from "../../config/resolve";
 import { createDevEnvironment } from "../../environment";
 import { readCurrentProcessIdentity } from "../process-identity";

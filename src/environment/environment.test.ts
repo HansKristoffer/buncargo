@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineDevConfig } from "../config";
+import { defineDevConfig } from "../config/define-config";
 import { getProjectName } from "../core/ports";
 import { CI_ENV_VARS } from "../core/runtime-flags";
 import { freePorts } from "../core/test-env.testing";

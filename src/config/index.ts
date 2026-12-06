@@ -1,5 +1,3 @@
-export { defineDevConfig } from "./define-config";
-export { mergeConfigs } from "./merge-configs";
 export {
 	applyProfileTasks,
 	describeUnknownProfile,

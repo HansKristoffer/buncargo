@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { resolveServices } from "../config/resolve";
-import { freePorts, withoutCiEnv } from "../core/test-env.testing";
+import { freePorts, NOT_CI, withEnv } from "../core/test-env.testing";
 import { dockerRuntimeAdapter } from "../docker/adapter";
 import { dockerListLine, fakeDocker } from "../docker/fake-docker.testing";
 import { serviceHashEnv } from "../docker-compose/interpolate";
@@ -65,7 +65,7 @@ describe("ensureServicesRunning against Docker", () => {
 		fakes.push(docker);
 
 		// Outside CI: there Docker's preflight waits out its 90 s start window.
-		await withoutCiEnv(() =>
+		await withEnv(NOT_CI, () =>
 			expect(
 				ensureServicesRunning({
 					runtime: dockerRuntimeAdapter({ binary: docker.binary }),

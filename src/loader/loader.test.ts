@@ -10,8 +10,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineDevConfig } from "../config";
-import { storeDir, writeStoreEntries } from "../core/checkout-files";
+import { defineDevConfig } from "../config/define-config";
+import { storeDir } from "../core/checkout-files";
+import { writeStoreEntries } from "../core/checkout-files/store";
 import { offsetClaimsOf } from "../core/offset-claims";
 import { CI_ENV_VARS } from "../core/runtime-flags";
 import { useTempHome } from "../core/test-env.testing";

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { defineDevConfig, mergeConfigs } from "../config";
+import { defineDevConfig } from "../config/define-config";
+import { mergeConfigs } from "../config/merge-configs";
 import { getEnvVar } from "../core/utils";
 import { service } from "../docker-compose/services";
 import { createDevEnvironment } from "../environment";

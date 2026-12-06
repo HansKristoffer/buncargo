@@ -7,7 +7,7 @@ export {
 	checkoutFileErrors,
 	checkoutFileSpecs,
 } from "./spec";
-export { storeDir, writeStoreEntries } from "./store";
+export { storeDir } from "./store";
 export {
 	dotenvKeyDiff,
 	gitignoreRefusals,

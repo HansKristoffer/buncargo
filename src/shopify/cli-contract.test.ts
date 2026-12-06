@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createOutputCaptureScanner } from "../core/process/output-capture";
+import { optedIn } from "../core/test-env.testing";
 import { SHOPIFY_CAPTURES } from "./index";
 
 /**
@@ -21,7 +22,6 @@ import { SHOPIFY_CAPTURES } from "./index";
  * match. Opt-in (downloads the CLI): `BUNCARGO_TEST_SHOPIFY_CLI=1`.
  */
 const VERSIONS = ["3.93.1", "4.8.2"];
-const enabled = process.env.BUNCARGO_TEST_SHOPIFY_CLI === "1";
 
 function bundle(version: string): string {
 	const dir = mkdtempSync(join(tmpdir(), `buncargo-shopify-cli-${version}-`));
@@ -122,32 +122,35 @@ describe("Shopify captures in a narrow pane", () => {
 	}
 });
 
-describe.skipIf(!enabled)("Shopify CLI contract", () => {
-	for (const version of VERSIONS) {
-		it(`holds for ${version}`, () => {
-			const source = bundle(version);
-			expect(source).toMatch(/port:\w+\.number\(\)\.max\(65536\)/);
-			expect(source).toContain('"**/shopify.web.toml"');
-			expect(source).toContain("tunnel-url");
-			expect(source).toContain("Using URL: ${");
-			expect(source).toContain("Ready, watching for changes in your app");
-			expect(source).toContain("Preview URL: ");
-			expect(source).toMatch(/GraphiQL URL( \(Admin API\))?: /);
-			// Links are OSC 8 hyperlinks under a terminal: the captures read their
-			// targets (see the pty test beside this one).
-			expect(source).toContain("\\x1B]8;;");
+describe.skipIf(!optedIn("BUNCARGO_TEST_SHOPIFY_CLI"))(
+	"Shopify CLI contract",
+	() => {
+		for (const version of VERSIONS) {
+			it(`holds for ${version}`, () => {
+				const source = bundle(version);
+				expect(source).toMatch(/port:\w+\.number\(\)\.max\(65536\)/);
+				expect(source).toContain('"**/shopify.web.toml"');
+				expect(source).toContain("tunnel-url");
+				expect(source).toContain("Using URL: ${");
+				expect(source).toContain("Ready, watching for changes in your app");
+				expect(source).toContain("Preview URL: ");
+				expect(source).toMatch(/GraphiQL URL( \(Admin API\))?: /);
+				// Links are OSC 8 hyperlinks under a terminal: the captures read their
+				// targets (see the pty test beside this one).
+				expect(source).toContain("\\x1B]8;;");
 
-			// And the patterns match lines rendered the way the CLI renders them.
-			expect(
-				SHOPIFY_CAPTURES.appUrl?.pattern.exec(
-					"Using URL: https://a.trycloudflare.com",
-				)?.[1],
-			).toBe("https://a.trycloudflare.com");
-			expect(
-				SHOPIFY_CAPTURES.graphiqlUrl?.pattern.exec(
-					"GraphiQL URL (Admin API): http://localhost:3457/graphiql?key=x",
-				)?.[1],
-			).toBe("http://localhost:3457/graphiql?key=x");
-		}, 180_000);
-	}
-});
+				// And the patterns match lines rendered the way the CLI renders them.
+				expect(
+					SHOPIFY_CAPTURES.appUrl?.pattern.exec(
+						"Using URL: https://a.trycloudflare.com",
+					)?.[1],
+				).toBe("https://a.trycloudflare.com");
+				expect(
+					SHOPIFY_CAPTURES.graphiqlUrl?.pattern.exec(
+						"GraphiQL URL (Admin API): http://localhost:3457/graphiql?key=x",
+					)?.[1],
+				).toBe("http://localhost:3457/graphiql?key=x");
+			}, 180_000);
+		}
+	},
+);

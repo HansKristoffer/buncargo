@@ -11,10 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateConfig } from "../config";
 import { resolveServices } from "../config/resolve";
-import {
-	projectLockPath,
-	withProjectLifecycleLock,
-} from "../container-runtime";
+import { withProjectLifecycleLock } from "../container-runtime";
+import { projectLockPath } from "../container-runtime/project-lock";
 import { FileLockTimeoutError } from "../core/file-lock";
 import { externalStackProjectName } from "../core/ports";
 import { loadRuns } from "../core/run-registry";

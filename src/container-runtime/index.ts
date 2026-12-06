@@ -28,7 +28,7 @@ export {
 	CONTAINER_RUNTIME_SELECTIONS,
 	containerRuntimeDisplayName,
 } from "./names";
-export { projectLockPath, withProjectLifecycleLock } from "./project-lock";
+export { withProjectLifecycleLock } from "./project-lock";
 export {
 	type ProjectPrunePlan,
 	type ProjectPruneStack,

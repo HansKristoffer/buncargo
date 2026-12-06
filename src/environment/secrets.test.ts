@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
-import { clearScopeSecretsCache } from "../core/secrets/index";
+import { clearScopeSecretsCache } from "../core/secrets/fetch";
 import { useTempHome } from "../core/test-env.testing";
 import type { AnyDevEnvironment } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";

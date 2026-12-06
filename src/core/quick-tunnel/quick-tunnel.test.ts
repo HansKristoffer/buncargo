@@ -10,17 +10,10 @@
 import { describe, expect, it } from "bun:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { optedIn } from "../test-env.testing";
 import { startQuickTunnel } from "./index";
 
 const execFileAsync = promisify(execFile);
-
-const runCloudflaredSmoke =
-	process.env.BUNCARGO_TEST_CLOUDFLARED_SMOKE === "1" ||
-	process.env.BUNCARGO_TEST_CLOUDFLARED_SMOKE === "true";
-
-const runE2eThroughTunnel =
-	process.env.BUNCARGO_TEST_CLOUDFLARED_E2E === "1" ||
-	process.env.BUNCARGO_TEST_CLOUDFLARED_E2E === "true";
 
 async function curlPublicUrlWhenReady(publicUrl: string): Promise<string> {
 	const maxAttempts = 15;
@@ -77,7 +70,7 @@ async function startLocalServerAndTunnel(): Promise<{
 }
 
 describe("startQuickTunnel (real cloudflared)", () => {
-	it.skipIf(!runCloudflaredSmoke)(
+	it.skipIf(!optedIn("BUNCARGO_TEST_CLOUDFLARED_SMOKE"))(
 		"returns a public https URL (smoke, no request through tunnel)",
 		async () => {
 			let server: ReturnType<typeof Bun.serve> | undefined;
@@ -92,7 +85,12 @@ describe("startQuickTunnel (real cloudflared)", () => {
 		{ timeout: 180_000 },
 	);
 
-	it.skipIf(!runE2eThroughTunnel || !runCloudflaredSmoke)(
+	it.skipIf(
+		!optedIn(
+			"BUNCARGO_TEST_CLOUDFLARED_SMOKE",
+			"BUNCARGO_TEST_CLOUDFLARED_E2E",
+		),
+	)(
 		"routes HTTPS traffic to Bun.serve (e2e)",
 		async () => {
 			let server: ReturnType<typeof Bun.serve> | undefined;

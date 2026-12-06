@@ -34,12 +34,6 @@ function hashFile(lockPath: string): string | undefined {
 	}
 }
 
-/** The hash of `dir`'s lockfile (`bun.lock`, `pnpm-lock.yaml`, ...), or `undefined` without one. */
-export function lockfileHash(dir: string): string | undefined {
-	const found = findLockfile(dir);
-	return found ? hashFile(found.path) : undefined;
-}
-
 /**
  * A file modified within this window is "racily clean" (same millisecond +
  * size as a rewrite), so we hash it rather than trusting `mtimeMs:size`.

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineDevConfig } from "../config";
+import { defineDevConfig } from "../config/define-config";
 import { createDevEnvironment } from "./create-dev-environment";
 
 const originalCwd = process.cwd();

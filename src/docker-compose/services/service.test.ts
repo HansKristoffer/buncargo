@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { defineDevConfig, validateConfig } from "../../config";
+import { validateConfig } from "../../config";
+import { defineDevConfig } from "../../config/define-config";
 import { resolveServices } from "../../config/resolve";
 import { buildSharedEnvValues, stringifyEnvValues } from "../../core/env";
 import { computeUrls } from "../../core/ports";

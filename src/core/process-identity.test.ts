@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import {
 	checkProcessIdentitiesAsync,
-	createProcessIdentityCache,
 	matchesProcessIdentityAsync,
 	processIdentityMatcherAsync,
 	readProcessIdentities,
 	readProcessIdentitiesAsync,
 	readProcessIdentity,
 } from "./process-identity";
+import { createProcessIdentityCache } from "./process-identity-sync";
 import { shellQuote } from "./shell-quote";
 
 describe("asynchronous identity inspection", () => {
