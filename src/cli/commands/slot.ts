@@ -1,10 +1,10 @@
-import { constants } from "node:os";
 import {
 	formatCheckSlotWait,
 	processCheckSlot,
 	withCheckSlot,
 } from "../../core/check-slots";
 import { childProcessEnv } from "../../core/child-env";
+import { shellExitCode } from "../../core/process/exec";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import { argumentsError } from "../errors";
 
@@ -26,9 +26,8 @@ async function runInSlot(command: string[]): Promise<number> {
 
 			try {
 				const exitCode = await child.exited;
-				// Shell semantics for a signalled child: 128 + signal number.
 				return child.signalCode
-					? 128 + (constants.signals[child.signalCode] ?? 0)
+					? shellExitCode(null, child.signalCode)
 					: exitCode;
 			} finally {
 				for (const signal of signals) process.off(signal, forward);

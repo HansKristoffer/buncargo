@@ -69,6 +69,7 @@ import {
 } from "../../../core/run-registry";
 import { type HostsMode, hostsMode } from "../../../core/runtime-flags";
 import { invokingUserIdentity } from "../../../core/state-paths";
+import { plural } from "../../../core/style";
 import { describeSwept } from "../../../core/watchdog-loop";
 import { internalsOf } from "../../../environment";
 import { loadDevEnv } from "../../../loader";
@@ -900,9 +901,7 @@ async function checkRunRegistry(
 		const live = runs.filter(registry.alive);
 		const active = live.length;
 		const held = runs.length - active;
-		report.note(
-			`${active} active run${active === 1 ? "" : "s"}, ${held} held for reuse`,
-		);
+		report.note(`${plural(active, "active run")}, ${held} held for reuse`);
 
 		// A service down under a live run: its apps fail on their next query.
 		// Another checkout's is said, but is not this checkout's failure.

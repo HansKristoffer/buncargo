@@ -2,6 +2,7 @@ import { join, relative } from "node:path";
 import { CommandSignalError, shellExitCode } from "../../core/process/exec";
 import { isInteractive } from "../../core/prompt";
 import { isCI } from "../../core/runtime-flags";
+import { plural } from "../../core/style";
 import { WATCHDOG_IDLE_TIMEOUT_MS } from "../../core/watchdog-constants";
 import type { AnyDevEnvironment, PrismaRunner } from "../../types";
 import {
@@ -303,7 +304,7 @@ async function checkMigrationChain(
 	const problems = migrationChainProblems(local, onBase, base);
 	if (problems.length === 0) {
 		console.error(
-			`✅ ${local.length} migration${local.length === 1 ? "" : "s"} in order with ${base}.`,
+			`✅ ${plural(local.length, "migration")} in order with ${base}.`,
 		);
 		return 0;
 	}

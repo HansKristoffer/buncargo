@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { git } from "../../../core/git";
 import { isGitIgnored } from "../../../core/gitignore";
 import type { CheckConfig, DocPathsCheckConfig } from "../../../types";
 
@@ -25,7 +26,7 @@ const PLACEHOLDER = /[*<>{}$]|\.\.\./;
 // Module paths are often written without their extension.
 const MODULE_SUFFIXES = ["", ".ts", ".tsx", ".js", ".vue", "/index.ts"];
 
-export interface DocProblem {
+interface DocProblem {
 	file: string;
 	line: number;
 	message: string;
@@ -33,11 +34,14 @@ export interface DocProblem {
 
 /** Every Markdown file git sees, tracked or new, relative to `root`. */
 export function markdownFiles(root: string): string[] {
-	const result = Bun.spawnSync(
-		["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.md"],
-		{ cwd: root, stdout: "pipe", stderr: "pipe" },
-	);
-	return result.stdout.toString().split("\n").filter(Boolean);
+	const files = git(root, [
+		"ls-files",
+		"--cached",
+		"--others",
+		"--exclude-standard",
+		"*.md",
+	]);
+	return files.stdout.split("\n").filter(Boolean);
 }
 
 /** A malformed escape (`%zz`) is a broken link, not a crash. */

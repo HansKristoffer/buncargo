@@ -28,6 +28,7 @@ import {
 } from "../../core/loopback-env";
 import { findMonorepoRoot } from "../../core/ports";
 import { askChoice, isInteractive } from "../../core/prompt";
+import { plural } from "../../core/style";
 import { findConfigFile } from "../../loader/find-config-file";
 import {
 	BASE_EXITS,
@@ -534,9 +535,7 @@ async function exportFiles(
 	console.log(JSON.stringify(bundle));
 
 	const count = bundle.files.length;
-	log.hint(
-		`Exported ${count} file${count === 1 ? "" : "s"}; the output holds their values.`,
-	);
+	log.hint(`Exported ${plural(count, "file")}; the output holds their values.`);
 	return 0;
 }
 
