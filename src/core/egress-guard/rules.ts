@@ -235,7 +235,16 @@ interface CompiledAllowRule {
 	readonly port?: number;
 }
 
-/** Pre-parse `allow` entries once for hot-path checks in the egress proxy. */
+/**
+ * Pre-parse `allow` entries once into the check the egress proxy runs per
+ * request: whether an outbound target (`host`, optional `port`) is permitted.
+ * Private and loopback hosts always are.
+ *
+ * Entries in `allow` support:
+ * - exact hostnames (`"app.unleash-hosted.com"`)
+ * - exact `host:port` (`"api.example.com:443"`)
+ * - leading wildcard subdomains (`"*.unleash-hosted.com"`, `"*.example.com:443"`)
+ */
 export function compileAllowRules(
 	allow: readonly string[],
 ): (rawHost: string, port: number | undefined) => boolean {
@@ -285,22 +294,6 @@ export function compileAllowRules(
 
 		return false;
 	};
-}
-
-/**
- * Whether an outbound target (`host`, optional `port`) is permitted by `allow`.
- *
- * Entries in `allow` support:
- * - exact hostnames (`"app.unleash-hosted.com"`)
- * - exact `host:port` (`"api.example.com:443"`)
- * - leading wildcard subdomains (`"*.unleash-hosted.com"`, `"*.example.com:443"`)
- */
-export function isHostAllowed(
-	rawHost: string,
-	port: number | undefined,
-	allow: readonly string[],
-): boolean {
-	return compileAllowRules(allow)(rawHost, port);
 }
 
 /** Default loopback entries bypassed from the egress proxy. */

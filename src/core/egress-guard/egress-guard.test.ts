@@ -11,26 +11,28 @@ import { startFakeInfisical } from "../secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../secrets/index";
 import { freePorts, useTempHome } from "../test-env.testing";
 import {
-	allowedHostsOf,
 	type BlockedEgressEvent,
-	buildNoProxyList,
 	createBlockedEgressReporter,
-	createGuardedEnvLedger,
 	type EgressGuardProxy,
-	egressGuardEnv,
 	formatBlockedEgress,
+	parseConnectAuthority,
+	startEgressGuardProxy,
+} from "./proxy";
+import {
+	allowedHostsOf,
+	buildNoProxyList,
+	compileAllowRules,
+	createGuardedEnvLedger,
+	egressGuardEnv,
 	guardsApp,
 	guardsTask,
 	harmlessEgress,
-	isHostAllowed,
 	isLoopbackHost,
-	parseConnectAuthority,
 	resolveEgressGuard,
-	startEgressGuardProxy,
 	supportsDisableWarning,
 	supportsNodeEnvProxy,
 	withEnvProxyWarningOff,
-} from "./index";
+} from "./rules";
 
 const home = useTempHome();
 const closers: (() => Promise<void>)[] = [];
@@ -199,6 +201,11 @@ describe("egressGuard rules", () => {
 			"*.example.com:8443",
 			"custom.internal:8443",
 		];
+		const isHostAllowed = (
+			host: string,
+			port: number,
+			rules: readonly string[],
+		) => compileAllowRules(rules)(host, port);
 		expect(isHostAllowed("localhost", 8080, [])).toBe(true);
 		expect(isHostAllowed("10.0.0.5", 443, [])).toBe(true);
 		expect(isHostAllowed("172.16.4.2", 443, [])).toBe(true);

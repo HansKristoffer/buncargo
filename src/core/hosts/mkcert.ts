@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { escapeRegExp, typedSwitch } from "hanzio";
+import { runSync } from "../process/exec";
 import { mkcertPathOverride, mkcertVersion } from "../runtime-flags";
 import { chownToInvokingUser, resolveUserHome } from "../state-paths";
 import {
@@ -18,8 +19,6 @@ import {
 } from "../tool-binary";
 import { certNeedsRenewal } from "./certificate-inspect";
 import { getCertPath, getKeyPath } from "./paths";
-
-export { certificateShortfall } from "./certificate-inspect";
 
 const MKCERT_RELEASE_BASE = "https://github.com/FiloSottile/mkcert/releases/";
 
@@ -145,14 +144,8 @@ function caRootFromBinary(mkcertPath?: string): string | undefined {
 	const bin = mkcertPath ?? resolvedMkcertPath();
 	if (!bin) return undefined;
 
-	try {
-		return execFileSync(bin, ["-CAROOT"], {
-			encoding: "utf-8",
-			stdio: ["pipe", "pipe", "pipe"],
-		}).trim();
-	} catch {
-		return undefined;
-	}
+	const result = runSync([bin, "-CAROOT"]);
+	return result.exitCode === 0 ? result.stdout.trim() : undefined;
 }
 
 function getCaRoot(mkcertPath?: string): string | undefined {
@@ -267,13 +260,11 @@ export function isCaTrusted(mkcertPath?: string): boolean {
 export function mintCert(
 	hostnames: string[],
 	options: { mkcertPath: string | undefined; timeoutMs: number },
-): { certPath: string; keyPath: string; minted: boolean } {
+): void {
 	const unique = [...new Set(hostnames)].sort();
 	const certPath = getCertPath();
 	const keyPath = getKeyPath();
-	if (!certNeedsRenewal(certPath, unique)) {
-		return { certPath, keyPath, minted: false };
-	}
+	if (!certNeedsRenewal(certPath, unique)) return;
 
 	const { mkcertPath } = options;
 	if (!mkcertPath) {
@@ -312,8 +303,6 @@ export function mintCert(
 
 	chownToInvokingUser(certPath);
 	chownToInvokingUser(keyPath);
-
-	return { certPath, keyPath, minted: true };
 }
 
 export function installTrust(mkcertPath?: string): void {

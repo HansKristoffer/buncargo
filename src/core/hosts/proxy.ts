@@ -600,7 +600,6 @@ export type ProxyHealth =
 	| {
 			outdated?: false;
 			protocol: number;
-			routeCount: number;
 			hostnames: string[];
 			lastReloadAt: number;
 			bindError?: string;
@@ -612,7 +611,6 @@ function parseProxyHealth(value: unknown): ProxyHealth | undefined {
 
 	const body = value as {
 		protocol?: unknown;
-		routes?: unknown;
 		hostnames?: unknown;
 		lastReloadAt?: unknown;
 		bindError?: unknown;
@@ -631,7 +629,6 @@ function parseProxyHealth(value: unknown): ProxyHealth | undefined {
 
 	return {
 		protocol: body.protocol,
-		routeCount: typeof body.routes === "number" ? body.routes : 0,
 		hostnames: body.hostnames,
 		lastReloadAt: body.lastReloadAt,
 		...(typeof body.bindError === "string"

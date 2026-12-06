@@ -17,7 +17,7 @@ import { withFileLock } from "../file-lock";
 import { type Guard, object, optional } from "../json-shape";
 import { isProcessAlive } from "../process/lifecycle";
 import { readProcessIdentitiesCached } from "../process-identity";
-import { defineListRegistry, readJsonDocumentSync } from "../registry-file";
+import { defineListRegistry } from "../registry-file";
 import type { HostsMode } from "../runtime-flags";
 import { chownToInvokingUser } from "../state-paths";
 import { getTailscaleServePath } from "./paths";
@@ -140,10 +140,8 @@ export function serveOwnersAlive(
 	};
 }
 
-const REGISTRY_VERSION = 1;
-
 const registry = defineListRegistry<TailscaleServeEntry>({
-	version: REGISTRY_VERSION,
+	version: 1,
 	key: "entries",
 	isEntry: isServeEntry,
 	afterWrite: chownToInvokingUser,
@@ -230,31 +228,15 @@ export function servedTailscaleUrls(
 	return urls;
 }
 
-export async function readServedTailscaleUrls(
-	root: string,
-	ports: Readonly<Record<string, number>>,
-): Promise<Record<string, string>> {
-	const entries = await loadTailscaleServeEntries();
-	return servedTailscaleUrls(entries, {
-		root,
-		ports,
-		isAlive: serveOwnersAlive(entries),
-	});
-}
-
-/** {@link readServedTailscaleUrls} for `getEnvVar`, which is synchronous. */
+/**
+ * The served URLs of `root`'s live run (see {@link servedTailscaleUrls}),
+ * read synchronously for `getEnvVar`.
+ */
 export function readServedTailscaleUrlsSync(
 	root: string,
 	ports: Readonly<Record<string, number>>,
 ): Record<string, string> {
-	const entries =
-		readJsonDocumentSync(getTailscaleServePath(), (value) => {
-			const file = value as { version?: unknown; entries?: unknown };
-			return file?.version === REGISTRY_VERSION && Array.isArray(file.entries)
-				? file.entries.filter(isServeEntry)
-				: undefined;
-		}) ?? [];
-
+	const entries = registry.readSync(getTailscaleServePath());
 	return servedTailscaleUrls(entries, {
 		root,
 		ports,

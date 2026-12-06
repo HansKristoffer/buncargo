@@ -662,7 +662,6 @@ describe("readProxyHealth", () => {
 		servers.push(proxy);
 		expect(await readProxyHealth(proxy.httpsPort, "127.0.0.1")).toEqual({
 			protocol: HOSTS_PROTOCOL,
-			routeCount: 1,
 			hostnames: ["api.serpier.localhost"],
 			lastReloadAt: 1234,
 		});
@@ -736,7 +735,6 @@ describe("readProxyHealth", () => {
 		servers.push(newer);
 		expect(await readProxyHealth(newer.port ?? 0, "127.0.0.1")).toEqual({
 			protocol: HOSTS_PROTOCOL + 1,
-			routeCount: 1,
 			hostnames: ["web.demo.localhost"],
 			lastReloadAt: 1234,
 		});

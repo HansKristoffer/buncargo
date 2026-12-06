@@ -11,8 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withFileLock } from "../file-lock";
 import { useTempHome } from "../test-env.testing";
+import { certificateShortfall } from "./certificate-inspect";
 import {
-	certificateShortfall,
 	linuxTrustAnchorPath,
 	mintCert,
 	verifyCertFailureTrust,
