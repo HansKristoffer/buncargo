@@ -6,9 +6,8 @@ import { runSync } from "../../../core/process/exec";
  * How full the machine's open-file table is, and who fills it.
  *
  * ENFILE breaks unrelated tools (typecheckers, simulators, browsers), and the
- * cause is usually a long-lived process in another checkout (`bun --watch`
- * kept thousands of descriptors per reload), so no single run can see it.
- * `doctor` is where someone looks when things fail for no reason.
+ * cause is usually a long-lived process in another checkout, so no single run
+ * can see it; `doctor` can.
  */
 
 /** `parseFileHolders` keeps this many of the biggest holders. */

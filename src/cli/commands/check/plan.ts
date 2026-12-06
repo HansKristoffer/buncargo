@@ -17,7 +17,6 @@ const FILE_CHUNK = 200;
 
 type CheckStepName = (typeof BUILT_IN_CHECK_STEPS)[number];
 
-/** A step that runs a command. */
 export interface CommandStep {
 	kind: "command";
 	/** What `--only`, `--skip` and `--list` call it; chunks share it. */
@@ -61,7 +60,6 @@ export type Step = CommandStep | InlineStep;
 /** Tests the change selects that need services, so `check` lists them instead. */
 export interface DeferredTests {
 	files: string[];
-	/** The command that runs them. */
 	command: string;
 	/** Whether leaving them out fails the check. */
 	strict: boolean;
@@ -338,7 +336,6 @@ export function planCheck(
 			label: gate.name,
 			command: ["sh", "-c", gate.command],
 			cwd: gate.cwd,
-			// Read-only unless `--fix` or `--write` was passed.
 			fix: gate.fix && run.write ? ["sh", "-c", gate.fix] : undefined,
 			...(gate.reuse === false ? { reuse: false as const } : {}),
 		});
