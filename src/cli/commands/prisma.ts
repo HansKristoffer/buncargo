@@ -216,7 +216,10 @@ async function runPrisma({
 	}
 
 	const { prisma } = env;
-	if (request.kind === "prisma" && args.length === 0) return prisma.run(args);
+	if (request.kind === "prisma" && args.length === 0) {
+		console.log(formatCommandHelp(prismaCommand));
+		return 0;
+	}
 	if (request.kind === "migration check") {
 		return checkMigrationChain(env.root, prisma, request.base);
 	}
@@ -274,11 +277,11 @@ async function checkMigrationChain(
 	requestedBase: string | undefined,
 ): Promise<number> {
 	const {
-		defaultBaseRef,
 		listMigrationFolders,
 		migrationChainProblems,
 		migrationFoldersAtRef,
 	} = await import("../../prisma");
+	const { defaultBaseRef } = await import("../../core/git");
 	const dir = join(root, prisma.cwd, prisma.migrations);
 	const local = await listMigrationFolders(dir);
 	if (local.length === 0) {

@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isRecord } from "hanzio";
+import { defaultBaseRef, git } from "../core/git";
 import { CONFIG_FILES } from "../loader/find-config-file";
-import { globPaths } from "./glob";
+import { workspaceManifests } from "./workspaces";
 
 /**
  * `typecheck --changed`: which workspaces a change can break.
@@ -83,46 +83,37 @@ export function selectChangedWorkspaces(
 	};
 }
 
+const keysOf = (value: unknown) => (isRecord(value) ? Object.keys(value) : []);
+
 /** Every package in the workspace patterns, typecheck script or not. */
-export async function readWorkspaceGraph(
+export function readWorkspaceGraph(
 	root: string,
 	patterns: readonly string[],
-): Promise<WorkspaceNode[]> {
-	const manifests = globPaths(
-		patterns.map((pattern) => `${pattern.replace(/\/$/, "")}/package.json`),
-		root,
+): WorkspaceNode[] {
+	// An unreadable manifest has no edges to follow.
+	return workspaceManifests(root, patterns).flatMap(({ path, pkg }) =>
+		pkg
+			? [
+					{
+						path,
+						name: typeof pkg.name === "string" ? pkg.name : undefined,
+						dependencies: [
+							...new Set([
+								...keysOf(pkg.dependencies),
+								...keysOf(pkg.devDependencies),
+								...keysOf(pkg.peerDependencies),
+							]),
+						],
+					},
+				]
+			: [],
 	);
-
-	const nodes: WorkspaceNode[] = [];
-	for (const manifest of manifests) {
-		try {
-			const pkg = JSON.parse(readFileSync(join(root, manifest), "utf8"));
-			nodes.push({
-				path: manifest.replace(/\/package\.json$/, ""),
-				name: typeof pkg.name === "string" ? pkg.name : undefined,
-				dependencies: Object.keys({
-					...pkg.dependencies,
-					...pkg.devDependencies,
-					...pkg.peerDependencies,
-				}),
-			});
-		} catch {
-			// An unreadable manifest has no edges to follow.
-		}
-	}
-	return nodes;
 }
 
-function git(root: string, args: string[]) {
-	const result = Bun.spawnSync(["git", ...args], {
-		cwd: root,
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	return {
-		ok: result.exitCode === 0,
-		lines: result.stdout.toString().split("\n").filter(Boolean),
-	};
+/** The non-empty lines git printed, or none when it failed. */
+function gitLines(root: string, args: string[]): string[] {
+	const result = git(root, args);
+	return result.ok ? result.stdout.split("\n").filter(Boolean) : [];
 }
 
 /**
@@ -131,27 +122,30 @@ function git(root: string, args: string[]) {
  * removed export breaks its importers. Paths are relative to `root`.
  */
 export function changedFilesSince(root: string, ref?: string): string[] {
-	const candidates = ref ? [ref] : ["origin/HEAD", "origin/main", "main"];
-	const base = candidates
-		.map((candidate) => git(root, ["merge-base", "HEAD", candidate]))
-		.find((result) => result.ok)?.lines[0];
-	if (!base) {
+	const baseRef = ref ?? defaultBaseRef(root);
+	if (!baseRef) {
 		throw new Error(
-			ref
-				? `--changed: no merge base between HEAD and "${ref}".`
-				: "--changed: no origin/HEAD, origin/main or main to compare against. Pass --changed=<ref>.",
+			"--changed: no origin/HEAD, origin/main or main to compare against. Pass --changed=<ref>.",
 		);
+	}
+	const base = gitLines(root, ["merge-base", "HEAD", baseRef])[0];
+	if (!base) {
+		throw new Error(`--changed: no merge base between HEAD and "${baseRef}".`);
 	}
 
 	// --no-renames: a rename lists only its new path, and the workspace the
 	// file left can break too.
-	const tracked = git(root, [
+	const tracked = gitLines(root, [
 		"diff",
 		"--name-only",
 		"--relative",
 		"--no-renames",
 		base,
 	]);
-	const untracked = git(root, ["ls-files", "--others", "--exclude-standard"]);
-	return [...new Set([...tracked.lines, ...untracked.lines])];
+	const untracked = gitLines(root, [
+		"ls-files",
+		"--others",
+		"--exclude-standard",
+	]);
+	return [...new Set([...tracked, ...untracked])];
 }

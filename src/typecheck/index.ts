@@ -1,4 +1,6 @@
-export * from "./config-typecheck";
-export * from "./scheduling";
-export * from "./timings";
-export * from "./typecheck";
+export {
+	runWorkspaceTypecheck,
+	type TypecheckResult,
+	type WorkspaceTypecheckOptions,
+	type WorkspaceTypecheckResult,
+} from "./typecheck";

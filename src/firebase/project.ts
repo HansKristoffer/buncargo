@@ -26,7 +26,8 @@ export interface FirebaseProject {
 	defaultProject?: string;
 }
 
-function record(value: unknown): Record<string, unknown> {
+/** `value` when it is an object, else an empty one. */
+export function record(value: unknown): Record<string, unknown> {
 	return isRecord(value) ? value : {};
 }
 

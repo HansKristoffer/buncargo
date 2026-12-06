@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { isRecord } from "hanzio";
+import { readJsonDocumentSync } from "../core/registry-file";
 import type { AppConfig, ExpoAppOptions } from "../types";
 
 /** What `buncargo expo sim` needs, resolved once at publish time into the run registry. */
@@ -33,7 +34,7 @@ export function describeExpoApp(
 		options.scheme ??
 		(typeof declared === "string" ? declared : undefined) ??
 		(typeof app.slug === "string" ? `exp+${app.slug}` : undefined);
-	const bundleId = app.ios?.bundleIdentifier;
+	const bundleId = isRecord(app.ios) ? app.ios.bundleIdentifier : undefined;
 
 	return {
 		...(scheme ? { scheme } : {}),
@@ -42,18 +43,10 @@ export function describeExpoApp(
 	};
 }
 
-interface AppJson {
-	slug?: unknown;
-	scheme?: unknown;
-	ios?: { bundleIdentifier?: unknown };
-}
-
 /** `app.json` only: `app.config.ts` needs evaluating, and the `scheme` option covers that case. */
-function readAppJson(dir: string): AppJson {
-	try {
-		const parsed = JSON.parse(readFileSync(resolve(dir, "app.json"), "utf-8"));
-		return (parsed?.expo ?? parsed ?? {}) as AppJson;
-	} catch {
-		return {};
-	}
+function readAppJson(dir: string): Record<string, unknown> {
+	const app = readJsonDocumentSync(resolve(dir, "app.json"), (parsed) =>
+		isRecord(parsed) ? (parsed.expo ?? parsed) : undefined,
+	);
+	return isRecord(app) ? app : {};
 }

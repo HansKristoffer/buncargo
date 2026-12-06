@@ -3,6 +3,7 @@
  * can reach the same dev server without baking one machine's hostname into it.
  */
 
+import { appNameFromEnv } from "../core/runtime-flags";
 import { tailscaleAddress } from "../core/tailscale";
 import {
 	buildBuncargoViteConfig,
@@ -81,7 +82,7 @@ export function buncargoVite(
 			// Read inside `config`, not at module scope: Vite loads the config file
 			// once per process, and a watched restart should see current values.
 			const env = options.env ?? process.env;
-			const appName = options.app ?? env.BUNCARGO_APP_NAME;
+			const appName = options.app ?? appNameFromEnv(env);
 			const environment = {
 				...readBuncargoViteEnvironment(env, appName),
 				proxy: options.proxy

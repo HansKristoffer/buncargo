@@ -17,3 +17,18 @@ export function git(
 		stderr: result.stderr,
 	};
 }
+
+/**
+ * The branch a change is compared with when none is named: the remote's
+ * default branch, else `origin/main`, else `main`; undefined with none.
+ */
+export function defaultBaseRef(root: string): string | undefined {
+	const remoteHead = git(root, ["rev-parse", "--abbrev-ref", "origin/HEAD"]);
+	const named = remoteHead.stdout.trim();
+	if (remoteHead.ok && named !== "" && named !== "origin/HEAD") return named;
+
+	return ["origin/main", "main"].find(
+		(ref) =>
+			git(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).ok,
+	);
+}

@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
-import { getErrorMessage, startTimer, sumBy } from "hanzio";
+import { getErrorMessage, isRecord, startTimer, sumBy } from "hanzio";
 import {
 	describePass,
 	passKey,
@@ -11,7 +11,12 @@ import {
 	reusedSummary,
 	treeFingerprint,
 } from "../core/check-passes";
-import { detectPackageManager, findLockfile } from "../core/package-manager";
+import {
+	detectPackageManager,
+	findLockfile,
+	type PackageJson,
+	readPackageJson,
+} from "../core/package-manager";
 import { execAsync } from "../core/process";
 import { readWorkspaceGraph, selectChangedWorkspaces } from "./changed";
 import {
@@ -29,7 +34,7 @@ import {
 	sortWorkspacesByExpectedDuration,
 } from "./scheduling";
 import { readTypecheckTimings, writeTypecheckTimings } from "./timings";
-import { workspacePatterns } from "./workspaces";
+import { workspaceManifests, workspacePatterns } from "./workspaces";
 
 /**
  * Options for running workspace typechecks.
@@ -194,19 +199,11 @@ async function runSingleTypecheck(
 
 /** Which of `scripts` the workspace's `package.json` defines, in that order. */
 function presentScripts(
-	root: string,
-	path: string,
+	pkg: PackageJson | undefined,
 	scripts: readonly string[],
 ): string[] {
-	try {
-		const pkgJson = JSON.parse(
-			readFileSync(join(root, path, "package.json"), "utf-8"),
-		) as { scripts?: Record<string, unknown> };
-		return scripts.filter((script) => Boolean(pkgJson.scripts?.[script]));
-	} catch {
-		// No package.json, or an invalid one.
-		return [];
-	}
+	const defined = pkg && isRecord(pkg.scripts) ? pkg.scripts : {};
+	return scripts.filter((script) => Boolean(defined[script]));
 }
 
 /** A config entry failing on its own: no directory, or nothing to run there. */
@@ -248,7 +245,10 @@ async function resolveIncludedWorkspaces(
 		for (const path of directories.sort()) {
 			if (seen.has(path)) continue;
 			seen.add(path);
-			const present = presentScripts(root, path, scripts);
+			const present = presentScripts(
+				readPackageJson(join(root, path)),
+				scripts,
+			);
 			if (present.length > 0) {
 				workspaces.push(...scriptJobs(path, present, scripts, runScriptArgs));
 			} else if (existsSync(join(root, path, "tsconfig.json"))) {
@@ -312,11 +312,6 @@ async function discoverWorkspaces(
 		scripts: readonly string[];
 	},
 ): Promise<{ workspaces: Workspace[]; problems: IncludeProblem[] }> {
-	const matches = globPaths(
-		patterns.map((pattern) => `${pattern.replace(/\/$/, "")}/package.json`),
-		root,
-	);
-
 	const rootManager = detectPackageManager(root);
 	const workspaceManagers = new Map<
 		string,
@@ -335,14 +330,13 @@ async function discoverWorkspaces(
 	};
 	const seen = new Set<string>();
 	const candidates: Workspace[] = [];
-	for (const match of matches) {
-		const pkgPath = match.replace("/package.json", "");
-		if (seen.has(pkgPath)) continue;
-		seen.add(pkgPath);
+	for (const { path, pkg } of workspaceManifests(root, patterns)) {
+		if (seen.has(path)) continue;
+		seen.add(path);
 		candidates.push(
 			...scriptJobs(
-				pkgPath,
-				presentScripts(root, pkgPath, selection.scripts),
+				path,
+				presentScripts(pkg, selection.scripts),
 				selection.scripts,
 				runScriptArgs,
 			),
@@ -503,7 +497,7 @@ export async function runWorkspaceTypecheck(
 	if (changedFiles) {
 		const selection = selectChangedWorkspaces(
 			changedFiles,
-			await readWorkspaceGraph(root, patterns),
+			readWorkspaceGraph(root, patterns),
 			workspaces.map((workspace) => workspace.path),
 		);
 		if (selection.kind === "workspaces") {

@@ -111,6 +111,7 @@ describe("writeFunctionsEnvFile", () => {
 		const handle = writeFunctionsEnvFile(
 			target,
 			`${BUNCARGO_FUNCTIONS_ENV_HEADER}\nFOO='bar'\n`,
+			join(dir, "backup"),
 		);
 		expect(existsSync(target)).toBe(true);
 		expect(statSync(target).mode & 0o777).toBe(0o600);
@@ -131,6 +132,7 @@ describe("writeFunctionsEnvFile", () => {
 		const handle = writeFunctionsEnvFile(
 			target,
 			`${BUNCARGO_FUNCTIONS_ENV_HEADER}\nFOO='bar'\n`,
+			join(dir, "backup"),
 		);
 		expect(readFileSync(target, "utf8")).toContain("FOO='bar'");
 		expect(statSync(target).mode & 0o777).toBe(0o600);
@@ -152,7 +154,7 @@ describe("writeFunctionsEnvFile", () => {
 		writeFunctionsEnvFile(
 			target,
 			`${BUNCARGO_FUNCTIONS_ENV_HEADER}\nRUN='first'\n`,
-			{ backupDir },
+			backupDir,
 		);
 		expect(readFileSync(target, "utf8")).toContain("RUN='first'");
 
@@ -160,7 +162,7 @@ describe("writeFunctionsEnvFile", () => {
 		const second = writeFunctionsEnvFile(
 			target,
 			`${BUNCARGO_FUNCTIONS_ENV_HEADER}\nRUN='second'\n`,
-			{ backupDir },
+			backupDir,
 		);
 		expect(readFileSync(target, "utf8")).toContain("RUN='second'");
 

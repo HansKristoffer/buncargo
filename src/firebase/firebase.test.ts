@@ -1324,6 +1324,8 @@ describe("Cloud Functions run on the Node they ask for", () => {
 			}),
 		);
 		const entry = firebaseChecks({
+			configFile: "firebase.json",
+			appName: "firebase",
 			project: () => readFirebaseProject(root),
 			workdir: () => root,
 			emulators: () => ["functions"],
@@ -1441,6 +1443,8 @@ describe("Java version parsing and evaluation", () => {
 describe("firebase checks", () => {
 	const check = (name: string, emulators = selectEmulators({})) => {
 		const found = firebaseChecks({
+			configFile: "firebase.json",
+			appName: "firebase",
 			project: () => readFirebaseProject(root),
 			workdir: () => root,
 			emulators: () => emulators,
@@ -1487,6 +1491,8 @@ describe("firebase checks", () => {
 
 		const runCheck = () => {
 			const entry = firebaseChecks({
+				configFile: "firebase.json",
+				appName: "firebase",
 				project: () => readFirebaseProject(caseRoot),
 				workdir: () => caseRoot,
 				emulators: () => ["firestore"],
@@ -1554,6 +1560,8 @@ describe("firebase checks", () => {
 
 	it("offers to gitignore the data directory", async () => {
 		const gitignored = firebaseChecks({
+			configFile: "firebase.json",
+			appName: "firebase",
 			project: () => readFirebaseProject(root),
 			workdir: () => root,
 			emulators: () => [],
@@ -1569,6 +1577,8 @@ describe("firebase checks", () => {
 
 	it("sees a `dir/` pattern as ignoring a data directory that does not exist yet", async () => {
 		const gitignored = firebaseChecks({
+			configFile: "firebase.json",
+			appName: "firebase",
 			project: () => readFirebaseProject(root),
 			workdir: () => root,
 			emulators: () => [],
@@ -1607,6 +1617,7 @@ describe("firebase checks", () => {
 		chmodSync(join(bin, "firebase"), 0o755);
 		writeFileSync(join(cache, "cloud-firestore-emulator-v1.19.7.jar"), "");
 		const downloads = firebaseChecks({
+			configFile: "firebase.json",
 			project: () => readFirebaseProject(root),
 			workdir: () => caseRoot,
 			emulators: () => ["auth", "firestore", "pubsub", "storage"],
@@ -1675,6 +1686,7 @@ describe("firebase checks", () => {
 		process.env.PATH = join(caseRoot, "no-bin");
 		try {
 			const checks = firebaseChecks({
+				configFile: "firebase.json",
 				project: () => readFirebaseProject(caseRoot),
 				workdir: () => caseRoot,
 				emulators: () => ["firestore", "pubsub"],
@@ -1927,6 +1939,8 @@ describe("functionsBuild watch.paths check", () => {
 		try {
 			mkdirSync(join(root, "libs"));
 			const entry = firebaseChecks({
+				configFile: "firebase.json",
+				appName: "firebase",
 				project: () => readFirebaseProject(root),
 				workdir: () => root,
 				emulators: () => ["functions"],

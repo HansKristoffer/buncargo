@@ -1,13 +1,13 @@
-import { join } from "node:path";
+import { isRecord } from "hanzio";
 import {
 	type JsonValidator,
 	readJsonDocument,
 	writeJsonDocument,
 } from "../core/registry-file";
-import { STATE_DIRNAME } from "../core/state-paths";
+import { projectStateFilePath } from "../core/state-paths";
 
 const TYPECHECK_TIMINGS_VERSION = 1;
-const TYPECHECK_TIMINGS_FILE = join(STATE_DIRNAME, "typecheck-timings.json");
+const TYPECHECK_TIMINGS_FILE = "typecheck-timings.json";
 
 interface TypecheckTimingsFile {
 	version: typeof TYPECHECK_TIMINGS_VERSION;
@@ -15,13 +15,11 @@ interface TypecheckTimingsFile {
 }
 
 const validateTimings: JsonValidator<TypecheckTimingsFile> = (value) => {
-	if (typeof value !== "object" || value === null) return undefined;
-	const file = value as Record<string, unknown>;
-	if (file.version !== TYPECHECK_TIMINGS_VERSION) return undefined;
-	const raw = file.timings;
-	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+	if (!isRecord(value) || value.version !== TYPECHECK_TIMINGS_VERSION) {
 		return undefined;
 	}
+	const raw = value.timings;
+	if (!isRecord(raw)) return undefined;
 	const timings: Record<string, number> = {};
 	for (const [path, duration] of Object.entries(raw)) {
 		if (
@@ -39,7 +37,7 @@ export async function readTypecheckTimings(
 	root: string,
 ): Promise<Record<string, number>> {
 	const parsed = await readJsonDocument(
-		join(root, TYPECHECK_TIMINGS_FILE),
+		projectStateFilePath(root, TYPECHECK_TIMINGS_FILE),
 		validateTimings,
 	);
 	return parsed?.timings ?? {};
@@ -58,7 +56,7 @@ export async function writeTypecheckTimings(
 	for (const result of results) {
 		timings[result.workspace] = result.duration;
 	}
-	await writeJsonDocument(join(root, TYPECHECK_TIMINGS_FILE), {
+	await writeJsonDocument(projectStateFilePath(root, TYPECHECK_TIMINGS_FILE), {
 		version: TYPECHECK_TIMINGS_VERSION,
 		timings,
 	} satisfies TypecheckTimingsFile);

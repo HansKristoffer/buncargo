@@ -38,9 +38,8 @@ function formatKb(kb: number): string {
 /** The warning for `workers`, or `true` at or under the threshold. */
 export function functionsWorkersOutcome(
 	workers: FunctionsWorkers,
-	warnAt = FUNCTIONS_WORKER_WARN_AT,
 ): CheckOutcome {
-	if (workers.count <= warnAt) return true;
+	if (workers.count <= FUNCTIONS_WORKER_WARN_AT) return true;
 	return {
 		ok: false,
 		severity: "warning",

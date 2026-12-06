@@ -2,7 +2,8 @@
  * Idempotent Pub/Sub topic provisioning against the Firebase Pub/Sub emulator.
  */
 
-import { anySignal } from "hanzio";
+import { anySignal, getErrorMessage } from "hanzio";
+import { urlHost } from "./emulators";
 
 /** Per-request timeout when provisioning topics against the local Pub/Sub emulator. */
 const TOPIC_REQUEST_TIMEOUT_MS = 15_000;
@@ -18,10 +19,6 @@ export interface EnsurePubsubTopicsInput {
 	readonly fetchImpl?: typeof fetch;
 }
 
-function formatHostForUrl(host: string): string {
-	return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-}
-
 /**
  * Create every topic in `topics` on the Pub/Sub emulator via its REST API.
  * HTTP 200, 201 and 409 (`ALREADY_EXISTS`) all succeed idempotently.
@@ -35,8 +32,8 @@ export async function ensurePubsubTopics(
 	if (unique.length === 0) return;
 
 	const doFetch = input.fetchImpl ?? fetch;
-	const urlHost = formatHostForUrl(input.host);
-	const baseUrl = `http://${urlHost}:${input.port}/v1/projects/${encodeURIComponent(input.projectId)}/topics`;
+	const host = urlHost(input.host);
+	const baseUrl = `http://${host}:${input.port}/v1/projects/${encodeURIComponent(input.projectId)}/topics`;
 
 	const provisionOne = async (topic: string): Promise<void> => {
 		input.signal?.throwIfAborted();
@@ -55,9 +52,8 @@ export async function ensurePubsubTopics(
 			});
 		} catch (error) {
 			input.signal?.throwIfAborted();
-			const detail = error instanceof Error ? error.message : String(error);
 			throw new Error(
-				`Could not create Pub/Sub topic "${topic}" on emulator ${urlHost}:${input.port}: ${detail}`,
+				`Could not create Pub/Sub topic "${topic}" on emulator ${host}:${input.port}: ${getErrorMessage(error)}`,
 			);
 		}
 

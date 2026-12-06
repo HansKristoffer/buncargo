@@ -156,9 +156,6 @@ describe("architecture", () => {
 		// is captured at import time.
 		const allowed: Record<string, string> = {
 			"src/core/runtime-flags.ts": "the single reader",
-			"src/vite/index.ts":
-				"loaded by users' vite.config.ts; its import graph is pinned below",
-			"src/vite/resolve.ts": "the same plugin's environment reading",
 		};
 		const read = /\benv(?:\.|\[["'])(BUNCARGO_\w+|CI)\b(?!["']?\]?\s*=[^=])/g;
 		// A name held in a constant escapes `read`: `env[NAME]` is a read too.
@@ -314,12 +311,16 @@ describe("architecture", () => {
 				"src/vite/index.ts",
 				"src/vite/resolve.ts",
 				"src/core/tailscale.ts",
+				"src/core/runtime-flags.ts",
+				"src/core/connect/origin.ts",
 			],
 			"src/next/index.ts": [
 				"src/next/index.ts",
 				"src/next/app.ts",
 				"src/vite/resolve.ts",
 				"src/core/tailscale.ts",
+				"src/core/runtime-flags.ts",
+				"src/core/connect/origin.ts",
 			],
 			"src/client/index.ts": ["src/client/index.ts"],
 			"src/runtime/index.ts": [

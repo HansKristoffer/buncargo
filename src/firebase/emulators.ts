@@ -7,7 +7,7 @@
 
 import { isRecord, recordFromKeys } from "hanzio";
 import { isLoopbackBind } from "../core/ports";
-import { functionsCodebases } from "./project";
+import { functionsCodebases, record } from "./project";
 
 /** Emulators `emulators:start --only` can name. */
 export type FirebaseEmulator =
@@ -62,10 +62,6 @@ export const FIREBASE_DEFAULT_PORTS = {
 const APP_SERVING: readonly FirebaseEmulator[] = ["hosting", "apphosting"];
 
 type Json = Record<string, unknown>;
-
-function record(value: unknown): Json {
-	return isRecord(value) ? value : {};
-}
 
 function emulatorsBlock(raw: Json): Json {
 	return record(raw.emulators);
@@ -273,10 +269,13 @@ export function inspectorAddress(raw: Json, port: number): string {
 			? "127.0.0.1"
 			: listen === "::" || listen === "[::]"
 				? "[::1]"
-				: listen.includes(":") && !listen.startsWith("[")
-					? `[${listen}]`
-					: listen;
+				: urlHost(listen);
 	return `${connectable}:${port}`;
+}
+
+/** `host` as a URL's host: an IPv6 address in brackets. */
+export function urlHost(host: string): string {
+	return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
 }
 
 /**
