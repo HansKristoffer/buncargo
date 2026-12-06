@@ -530,10 +530,9 @@ export type AnyDevConfig = Omit<
 /**
  * Constraint for generics that accept "some concrete config type".
  *
- * {@link AnyDevConfig} cannot serve as that bound: `env`, `hooks` and `seed`
- * receive the config's *own* computed ports and urls, so a concrete config is
- * not assignable to the widened one. This shape only pins down the parts that
- * are invariant across configs.
+ * Pins down only the parts that are invariant across configs, so any config
+ * meets it; {@link DevEnvironmentFor} recovers the rest of the type by
+ * inference.
  */
 export type DevConfigLike = {
 	projectPrefix: string;
