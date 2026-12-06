@@ -6,8 +6,6 @@ import {
 	DEV_EXITS,
 	DEV_JSON,
 	DEV_SPEC,
-	detachedTiming,
-	ignoredFlagWarnings,
 	requestedApps,
 	timingRequested,
 } from "../dev-flags";
@@ -32,20 +30,8 @@ export const devCommand = defineCommand({
 				);
 			}
 
-			for (const warning of ignoredFlagWarnings(parsed.values)) {
-				log.warn(warning);
-			}
-
-			const { DETACH_TIMEOUT_MS, runDetached } = await import("../dev-detach");
-			return runDetached({
-				root,
-				keep: parsed.values.keep,
-				json: parsed.values.json,
-				argv: process.argv,
-				timeoutMs: DETACH_TIMEOUT_MS,
-				timing: detachedTiming(parsed.values),
-				waitSeed: parsed.values["wait-seed"],
-			});
+			const { detachDev } = await import("../dev-detach");
+			return detachDev(root, parsed.values);
 		}
 
 		const timer = timingRequested(parsed.values)

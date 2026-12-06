@@ -30,7 +30,6 @@ import { formatDuration } from "../core/run-limits";
 import {
 	type RunAppEntry,
 	type RunEntry,
-	type RunSeedEntry,
 	readAllRuns,
 } from "../core/run-registry";
 import {
@@ -45,11 +44,17 @@ import {
 	type StartupTiming,
 } from "../core/timing";
 import { seedWaitVerdict } from "./commands/wait";
-import { DETACH_ONLY_FLAGS } from "./dev-flags";
+import {
+	DETACH_ONLY_FLAGS,
+	type DevArgs,
+	detachedTiming,
+	ignoredFlagWarnings,
+} from "./dev-flags";
 import type { DetachedResultJson } from "./json-documents";
 import * as log from "./log";
 import {
 	describeAppFailure,
+	describeSeedFailure,
 	formatRunFailure,
 	type RunFailure,
 } from "./run-failure";
@@ -258,6 +263,21 @@ export function recordDetachedReport(
 	}
 }
 
+type ReportList = "failures" | "hostsWarnings" | "linkWarnings";
+
+/** Add `items` to one of this run's report lists ({@link recordDetachedReport}). */
+export function appendDetachedReport<K extends ReportList>(
+	root: string,
+	key: K,
+	items: NonNullable<DetachedReport[K]>,
+): void {
+	if (items.length === 0) return;
+	recordDetachedReport(root, (report) => ({
+		...report,
+		[key]: [...(report[key] ?? []), ...items],
+	}));
+}
+
 /**
  * Argv for the background run: this same invocation without the flags only
  * `dev --detach` reads ({@link DETACH_ONLY_FLAGS}), so a script wrapping
@@ -304,7 +324,7 @@ export function settledRun(run: RunEntry, expectApps: boolean): boolean {
  * own (an `essential: false` one that exited) never gets a report, so the
  * wait ends.
  */
-export const REPORT_GRACE_MS = 2_000;
+const REPORT_GRACE_MS = 2_000;
 
 /** The down apps of a settled run whose failure is not in the report yet. */
 export function unreportedApps(
@@ -323,10 +343,10 @@ export function unreportedApps(
  * not come up, 2 still starting at the timeout (the run keeps going), as
  * `buncargo wait` exits.
  */
-export const DETACH_EXIT = { ok: 0, failed: 1, timeout: 2 } as const;
+const DETACH_EXIT = { ok: 0, failed: 1, timeout: 2 } as const;
 
 /** How long `dev --detach` waits for apps to settle before exiting 2. */
-export const DETACH_TIMEOUT_MS = 10 * 60_000;
+const DETACH_TIMEOUT_MS = 10 * 60_000;
 
 function readLog(path: string): string {
 	try {
@@ -411,6 +431,26 @@ export async function runDetached(input: {
 	}
 
 	return exitCode;
+}
+
+/**
+ * `dev --detach` as its flags ask: the warnings for flags it ignores, then
+ * {@link runDetached} for the checkout at `root`.
+ */
+export function detachDev(
+	root: string,
+	values: DevArgs["values"],
+): Promise<number> {
+	for (const warning of ignoredFlagWarnings(values)) log.warn(warning);
+	return runDetached({
+		root,
+		keep: values.keep,
+		json: values.json,
+		argv: process.argv,
+		timeoutMs: DETACH_TIMEOUT_MS,
+		timing: detachedTiming(values),
+		waitSeed: values["wait-seed"],
+	});
 }
 
 /**
@@ -510,6 +550,19 @@ async function startAndWait(input: {
 		idleLimitMs: null,
 	};
 
+	/** The outcome, with the warnings the run reported. */
+	const outcome = (
+		kind: DetachedOutcome["outcome"],
+		report: DetachedReport | undefined,
+		rest: Pick<DetachedOutcome, "failures"> & Partial<DetachedOutcome>,
+	): DetachedOutcome => ({
+		...base,
+		outcome: kind,
+		hostsWarnings: report?.hostsWarnings ?? [],
+		linkWarnings: report?.linkWarnings ?? [],
+		...rest,
+	});
+
 	const deadline = Date.now() + timeoutMs;
 	try {
 		for (;;) {
@@ -518,16 +571,12 @@ async function startAndWait(input: {
 				const report = readDetachedReport(root, child.pid);
 				// The cause last, where `| tail` reads it.
 				const failure = report?.failures.at(-1);
-				return {
-					...base,
-					outcome: exited === 0 ? "finished" : "failed",
-					hostsWarnings: report?.hostsWarnings ?? [],
-					linkWarnings: report?.linkWarnings ?? [],
+				return outcome(exited === 0 ? "finished" : "failed", report, {
 					failures: exited === 0 || !failure ? [] : [failure],
 					...startupOf(report),
 					exited,
 					output: tail(logPath),
-				};
+				});
 			}
 
 			// The child is our own direct process and still running (`exited === undefined`),
@@ -578,6 +627,10 @@ async function startAndWait(input: {
 				url: app.openUrl ?? null,
 			}));
 			const seedFailed = input.waitSeed === true && seed === "failed";
+			const seedFields = {
+				...(run ? seedOf(run) : {}),
+				...(seed === "pending" ? { seedPending: true } : {}),
+			};
 
 			if (
 				run &&
@@ -586,45 +639,48 @@ async function startAndWait(input: {
 				!awaitingSeed &&
 				!awaitingTiming
 			) {
-				return {
-					...base,
-					apps,
-					// What the run recorded: Tailscale mode records no limit, whatever
-					// `--keep` said.
-					idleLimitMs: run.idleLimitMs ?? null,
-					outcome: down.length === 0 && !seedFailed ? "up" : "failed",
-					hostsWarnings: report?.hostsWarnings ?? [],
-					linkWarnings: report?.linkWarnings ?? [],
-					failures: [
-						...down.map(
-							(app) =>
-								report?.failures.find((failure) => failure.step === app.name) ??
-								describeAppFailure({
-									app: app.name,
-									reason: app.status,
-									tail: [],
-									setupHints: report?.setupHints ?? [],
-								}),
+				const failures = down.map(
+					(app) =>
+						report?.failures.find((failure) => failure.step === app.name) ??
+						describeAppFailure({
+							app: app.name,
+							reason: app.status,
+							tail: [],
+							setupHints: report?.setupHints ?? [],
+						}),
+				);
+				if (seedFailed && run.seed) {
+					const cause = `The seed failed: \`${run.seed.command}\`. The apps keep running.`;
+					failures.push(
+						describeSeedFailure(
+							cause,
+							[],
+							[],
+							["`buncargo logs seed` has its whole output"],
 						),
-						...(seedFailed && run.seed ? [seedFailure(run.seed)] : []),
-					],
-					...seedOf(run),
-					...(seed === "pending" ? { seedPending: true } : {}),
-					...startupOf(report),
-				};
+					);
+				}
+				return outcome(
+					down.length === 0 && !seedFailed ? "up" : "failed",
+					report,
+					{
+						apps,
+						// What the run recorded: Tailscale mode records no limit, whatever
+						// `--keep` said.
+						idleLimitMs: run.idleLimitMs ?? null,
+						failures,
+						...seedFields,
+						...startupOf(report),
+					},
+				);
 			}
 
 			if (remaining <= 0) {
-				return {
-					...base,
+				return outcome("timeout", report, {
 					apps,
-					outcome: "timeout",
-					hostsWarnings: report?.hostsWarnings ?? [],
-					linkWarnings: report?.linkWarnings ?? [],
 					failures: [],
-					...(run ? seedOf(run) : {}),
-					...(seed === "pending" ? { seedPending: true } : {}),
-				};
+					...seedFields,
+				});
 			}
 
 			// The report grace ends without a write: wake for it too.
@@ -642,20 +698,6 @@ async function startAndWait(input: {
 /** The run's seed for the outcome, when it has one. */
 function seedOf(run: RunEntry): Pick<DetachedResultJson, "seed"> {
 	return run.seed ? { seed: run.seed } : {};
-}
-
-/** A seed that failed under `--wait-seed`, as the outcome's failure. */
-function seedFailure(seed: RunSeedEntry): RunFailure {
-	return {
-		cause: `The seed failed: \`${seed.command}\`. The apps keep running.`,
-		step: "seed",
-		output: [],
-		hints: [],
-		next: [
-			"`buncargo logs seed` has its whole output",
-			"fix it, then `buncargo dev --seed` runs only the seed again",
-		],
-	};
 }
 
 /** The run's breakdown for the outcome, when it recorded one. */

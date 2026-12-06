@@ -11,8 +11,8 @@ import { useTempHome } from "../core/test-env.testing";
 import { acquireStartLeases } from "../environment/app-leases";
 import type { ResolvedApp } from "../types";
 import { cliLeasePolicy, leaseSkipLines } from "./dev-leases";
-import type { TakeoverDecision } from "./dev-takeover";
 import { CliError } from "./errors";
+import type { TakeoverDecision } from "./takeover";
 
 useTempHome();
 let root: string;

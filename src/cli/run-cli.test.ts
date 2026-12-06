@@ -8,6 +8,7 @@ import {
 	spyOn,
 } from "bun:test";
 import { spawn } from "node:child_process";
+import * as fs from "node:fs";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -1477,18 +1478,20 @@ describe("how a run ends", () => {
 	});
 
 	it("refuses --detach=1 rather than reading it as --detach", async () => {
-		const error = spyOn(console, "error").mockImplementation(() => {});
+		// Past Bun's buffer, as `buncargo dev` prints it: the process exits next.
+		const write = spyOn(fs, "writeSync").mockImplementation(() => 0);
 		try {
 			const code = await withProcessExitTrap(() =>
 				runCli(createStubEnv(), { args: ["--detach=1"], watchdog: false }),
 			);
 			expect(code).toBe(1);
-			const printed = error.mock.calls
-				.map((call) => String(call[0]))
+			const printed = write.mock.calls
+				.filter((call) => call[0] === 2)
+				.map((call) => String(call[1]))
 				.join("\n");
 			expect(printed).toContain("--detach takes no value");
 		} finally {
-			error.mockRestore();
+			write.mockRestore();
 		}
 	});
 
@@ -1716,8 +1719,6 @@ describe("the spawn set", () => {
 		const classified = {
 			startApps: { web: apps.web },
 			reusedApps: { api: apps.api },
-			startNames: ["web"],
-			reusedNames: ["api"],
 			inferredReuseNames: ["api"],
 			unhealthy: [
 				{
@@ -1734,8 +1735,6 @@ describe("the spawn set", () => {
 		).toEqual({
 			startApps: { web: apps.web, api: apps.api },
 			reusedApps: {},
-			startNames: ["web", "api"],
-			reusedNames: [],
 			inferredReuseNames: [],
 			unhealthy: [],
 		});

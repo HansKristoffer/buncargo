@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { isRecord } from "hanzio";
 import { containerRuntimeForEnv, isRuntimeUp } from "../container-runtime";
 import {
 	checkoutFileErrors,
@@ -33,7 +34,7 @@ import {
 	resolveProjectNode,
 	satisfiesNodeRequest,
 } from "../core/node-installs";
-import { detectPackageManager } from "../core/package-manager";
+import { detectPackageManager, readPackageJson } from "../core/package-manager";
 import { allocatedExtraPorts } from "../core/port-allocation";
 import { canBindPort } from "../core/process";
 import {
@@ -74,18 +75,14 @@ import { configSecretScopes } from "./secrets-scopes";
 
 /** Whether the root `package.json` declares anything to install. */
 function declaresDependencies(root: string): boolean {
-	try {
-		const manifest = JSON.parse(
-			readFileSync(join(root, "package.json"), "utf8"),
-		) as Record<string, unknown>;
-		return ["dependencies", "devDependencies", "workspaces"].some(
-			(field) =>
-				manifest[field] !== undefined &&
-				Object.keys(manifest[field] as object).length > 0,
-		);
-	} catch {
-		return false;
-	}
+	const manifest = readPackageJson(root);
+	if (!manifest) return false;
+	const { dependencies, devDependencies, workspaces } = manifest;
+	return [dependencies, devDependencies, workspaces].some(
+		(declared) =>
+			(isRecord(declared) || Array.isArray(declared)) &&
+			Object.keys(declared).length > 0,
+	);
 }
 
 /** `node_modules` here or above: module resolution walks up, so a nested project may use its parent's. */

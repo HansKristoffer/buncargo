@@ -21,7 +21,7 @@ import { RunInterrupted } from "../core/process/app-lifecycle";
  */
 
 export const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
-export type RunSignal = keyof typeof SIGNAL_EXIT;
+type RunSignal = keyof typeof SIGNAL_EXIT;
 
 /**
  * The same signal this soon after the one before is that one again, not
@@ -43,7 +43,7 @@ export type InterruptState =
 			warned: boolean;
 	  };
 
-export type SignalDecision =
+type SignalDecision =
 	| { action: "interrupt"; next: InterruptState }
 	| { action: "ignore" }
 	| { action: "warn"; apps: readonly string[]; next: InterruptState }
@@ -89,7 +89,7 @@ export function decideSignal(
 	});
 }
 
-export interface RunInterrupts {
+interface RunInterrupts {
 	/** Aborts with `RunInterrupted` on the first signal. */
 	readonly signal: AbortSignal;
 	/** 128 + the signal once interrupted, else `undefined`. */

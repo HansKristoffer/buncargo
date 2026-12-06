@@ -22,8 +22,6 @@ const REUSE_PROBE_MS = 3000;
 export interface ClassifiedCliApps {
 	startApps: Record<string, ResolvedApp>;
 	reusedApps: Record<string, ResolvedApp>;
-	startNames: string[];
-	reusedNames: string[];
 	inferredReuseNames: string[];
 	/**
 	 * Reused apps whose server, from a sibling run of this checkout, failed its
@@ -38,7 +36,7 @@ export interface ClassifiedCliApps {
 	portOwners?: PortOwnerSnapshot;
 }
 
-export interface UnhealthyApp {
+interface UnhealthyApp {
 	name: string;
 	port: number;
 	url: string;
@@ -57,7 +55,7 @@ interface AppDecision {
 	unhealthy?: UnhealthyApp;
 }
 
-export interface ClassifyCliAppsOptions {
+interface ClassifyCliAppsOptions {
 	signal?: AbortSignal;
 	skipContainers?: boolean;
 	runtime?: ContainerRuntimeAdapter;
@@ -220,8 +218,6 @@ export async function classifyCliApps(
 
 	const startApps: Record<string, ResolvedApp> = {};
 	const reusedApps: Record<string, ResolvedApp> = {};
-	const startNames: string[] = [];
-	const reusedNames: string[] = [];
 	const inferredReuseNames: string[] = [];
 	const unhealthy: UnhealthyApp[] = [];
 	let stoppedLeftover = false;
@@ -294,19 +290,15 @@ export async function classifyCliApps(
 		if (sick) unhealthy.push(sick);
 		if (reuse) {
 			reusedApps[name] = config;
-			reusedNames.push(name);
 			if (inferred) inferredReuseNames.push(name);
 		} else {
 			startApps[name] = config;
-			startNames.push(name);
 		}
 	}
 
 	return {
 		startApps,
 		reusedApps,
-		startNames,
-		reusedNames,
 		inferredReuseNames,
 		unhealthy,
 		portOwners: !options.isPortBusy && !stoppedLeftover ? snapshot : undefined,

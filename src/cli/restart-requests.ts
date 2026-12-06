@@ -2,17 +2,18 @@ import { randomUUID } from "node:crypto";
 import {
 	appendFileSync,
 	existsSync,
-	type FSWatcher,
 	mkdirSync,
 	readFileSync,
 	renameSync,
 	rmdirSync,
 	rmSync,
-	watch,
-	writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { StartReply } from "../core/process/run-output";
+import {
+	readJsonDocumentSync,
+	writeFileAtomicSync,
+} from "../core/registry-file";
 import {
 	type RegistryWaker,
 	watchRegistryFiles,
@@ -101,8 +102,8 @@ function takeRequestLines(file: string, aside: string): string[] {
 
 /**
  * Hand each batch of requests to `handle` as it arrives, until the returned
- * stop. Requests wait in their file until `ready()`: one read before the run
- * can act on it would be lost.
+ * stop, which also drops the answers nobody collected. Requests wait in their
+ * file until `ready()`: one read before the run can act on it would be lost.
  */
 function watchRequests(
 	root: string,
@@ -112,65 +113,39 @@ function watchRequests(
 	ready: () => boolean,
 ): () => void {
 	const file = requestFile(root, sessionId, kind);
-	const dir = dirname(file);
 	const taken = `${file}.taken`;
+	const changes = watchRegistryFiles(
+		[{ dir: dirname(file), name: sessionId }],
+		{ fallbackMs: FALLBACK_POLL_MS },
+	);
 	let stopped = false;
-	let unreadyTimer: ReturnType<typeof setTimeout> | undefined;
-	let watcher: FSWatcher | undefined;
 
-	const scheduleUnreadyRetry = () => {
-		if (stopped || unreadyTimer) return;
-		unreadyTimer = setTimeout(() => {
-			unreadyTimer = undefined;
-			drain();
-		}, UNREADY_RETRY_MS);
-		unreadyTimer.unref?.();
-	};
-
-	const drain = () => {
-		if (stopped || !existsSync(file)) return;
-		if (!ready()) {
-			scheduleUnreadyRetry();
-			return;
-		}
+	/** Hand over what is waiting; when to look again without a change. */
+	const drain = (): number => {
+		if (!existsSync(file)) return Number.POSITIVE_INFINITY;
+		if (!ready()) return Date.now() + UNREADY_RETRY_MS;
 
 		let lines: string[];
 		try {
 			lines = takeRequestLines(file, taken);
 		} catch {
-			return;
+			return Number.POSITIVE_INFINITY;
 		}
-
 		handle(lines);
-		// A request appended while `handle` ran (or just after rename) lands in a
-		// fresh `file`; drain it right away instead of waiting for another event.
-		if (!stopped && existsSync(file)) queueMicrotask(drain);
+		// A request appended while `handle` ran (or just after the rename)
+		// lands in a fresh `file`: look again right away.
+		return 0;
 	};
 
-	try {
-		mkdirSync(dir, { recursive: true });
-		watcher = watch(dir, { persistent: false }, (_event, filename) => {
-			if (!filename || String(filename) === sessionId) drain();
-		});
-		watcher.on("error", () => {
-			// Fallback timer below keeps working if the OS watcher errors out.
-			watcher?.close();
-			watcher = undefined;
-		});
-	} catch {
-		// Unwatchable filesystem: the fallback interval below still delivers requests.
-	}
-
-	const fallback = setInterval(drain, FALLBACK_POLL_MS);
-	fallback.unref?.();
-	queueMicrotask(drain);
+	queueMicrotask(async () => {
+		while (!stopped) await changes.next(drain());
+	});
 
 	return () => {
 		stopped = true;
-		clearInterval(fallback);
-		if (unreadyTimer) clearTimeout(unreadyTimer);
-		watcher?.close();
+		changes.close();
 		rmSync(file, { force: true });
+		rmSync(repliesDir(root, sessionId, kind), { recursive: true, force: true });
 	};
 }
 
@@ -263,12 +238,17 @@ export function watchRestartRequests(
 	restart: (app: string, queued: () => void) => Promise<RestartReply>,
 	ready: () => boolean,
 ): () => void {
-	const stop = watchRequests(
+	return watchRequests(
 		root,
 		sessionId,
 		"restart",
 		(lines) => {
-			const requests = lines.flatMap((line) => parseRequest(line) ?? []);
+			const requests = lines.flatMap((line) => {
+				const request = parseRequest(line);
+				return request?.id === undefined
+					? []
+					: [{ id: request.id, app: request.app }];
+			});
 
 			for (const [app, asked] of Map.groupBy(requests, (entry) => entry.app)) {
 				const queued = () => {
@@ -285,24 +265,18 @@ export function watchRestartRequests(
 		},
 		ready,
 	);
-
-	return () => {
-		stop();
-		rmSync(repliesDir(root, sessionId, "restart"), {
-			recursive: true,
-			force: true,
-		});
-	};
 }
 
-function parseRequest(line: string): { id: string; app: string } | undefined {
+/** A request line; `undefined` for a torn one, whose request is lost, not the run. */
+function parseRequest(
+	line: string,
+): { id: string | undefined; app: string; text: unknown } | undefined {
 	try {
-		const { id, app } = JSON.parse(line) as { id?: unknown; app?: unknown };
-		if (typeof id !== "string" || typeof app !== "string") return undefined;
+		const { id, app, text } = JSON.parse(line) as Record<string, unknown>;
+		if (typeof app !== "string") return undefined;
 
-		return { id, app };
+		return { id: typeof id === "string" ? id : undefined, app, text };
 	} catch {
-		// A torn line: the request is lost, not the run.
 		return undefined;
 	}
 }
@@ -314,7 +288,7 @@ const QUEUED = { status: "queued" } as const;
 const QUEUED_LIVENESS_MS = 1000;
 
 /** How a wait for a restart's answer ended. */
-export interface RestartAnswer {
+interface RestartAnswer {
 	/** `undefined` when none came (see `ended`). */
 	reply: RestartReply | undefined;
 	/** The run marked it queued behind its startup before it answered. */
@@ -387,16 +361,14 @@ export async function awaitRestartReply(
 }
 
 /** A reply file, once there: read, and removed with its queued marker. */
-function readReply<T>(path: string, marker: string): T | undefined {
-	try {
-		const reply = JSON.parse(readFileSync(path, "utf8")) as T;
-		rmSync(path, { force: true });
-		rmSync(marker, { force: true });
-		return reply;
-	} catch {
-		// Not answered yet.
-		return undefined;
-	}
+function readReply<T>(path: string, marker?: string): T | undefined {
+	// The run writes only replies of the kind this request asked for.
+	const reply = readJsonDocumentSync(path, (value) => value as T);
+	if (reply === undefined) return undefined;
+
+	rmSync(path, { force: true });
+	if (marker) rmSync(marker, { force: true });
+	return reply;
 }
 
 /** Ask the run to type `text` into `app`; the id its answer is filed under. */
@@ -415,8 +387,7 @@ export function requestSend(
  * The run's answer to one send: typed, or why not. `send` waits for it, so a
  * key that reached no app is an exit code rather than a line in the run's log.
  */
-export type SendReply =
-	{ delivered: true } | { delivered: false; reason: string };
+type SendReply = { delivered: true } | { delivered: false; reason: string };
 
 const REQUEST_ID = /^[\w-]+$/;
 
@@ -439,12 +410,9 @@ function writeReply(
 	// A request line is not trusted to name a path.
 	if (!REQUEST_ID.test(id)) return;
 	const dir = repliesDir(root, sessionId, kind);
-	const path = join(dir, `${id}${suffix}`);
 
 	try {
-		mkdirSync(dir, { recursive: true });
-		writeFileSync(`${path}.tmp`, JSON.stringify(reply));
-		renameSync(`${path}.tmp`, path);
+		writeFileAtomicSync(join(dir, `${id}${suffix}`), JSON.stringify(reply));
 	} catch {
 		// The request was handled; only the answer is lost, and the command says so.
 	}
@@ -459,75 +427,44 @@ export function watchSendRequests(
 	sessionId: string,
 	send: (app: string, text: string) => string | undefined,
 ): () => void {
-	const stop = watchRequests(
+	return watchRequests(
 		root,
 		sessionId,
 		"send",
 		(lines) => {
 			for (const line of lines) {
-				try {
-					const { id, app, text } = JSON.parse(line) as {
-						id?: unknown;
-						app?: unknown;
-						text?: unknown;
-					};
-					if (typeof app !== "string" || typeof text !== "string") continue;
+				const request = parseRequest(line);
+				if (!request || typeof request.text !== "string") continue;
 
-					const refusal = send(app, text);
-					if (typeof id !== "string") continue;
+				const refusal = send(request.app, request.text);
+				if (request.id === undefined) continue;
 
-					const reply: SendReply =
-						refusal === undefined
-							? { delivered: true }
-							: { delivered: false, reason: refusal };
-					writeReply(root, sessionId, "send", id, reply);
-				} catch {
-					// A torn line: the request is lost, not the run.
-				}
+				const reply: SendReply =
+					refusal === undefined
+						? { delivered: true }
+						: { delivered: false, reason: refusal };
+				writeReply(root, sessionId, "send", request.id, reply);
 			}
 		},
 		// Always ready: a send the run cannot deliver is answered with why.
 		() => true,
 	);
-
-	return () => {
-		stop();
-		rmSync(repliesDir(root, sessionId, "send"), {
-			recursive: true,
-			force: true,
-		});
-	};
 }
 
 /** The run's answer to send request `id`, or `undefined` when none came in time. */
-export function awaitSendReply(
+export async function awaitSendReply(
 	root: string,
 	sessionId: string,
 	id: string,
 	timeoutMs: number,
 ): Promise<SendReply | undefined> {
-	return awaitReply(root, sessionId, "send", id, timeoutMs);
-}
-
-async function awaitReply<T>(
-	root: string,
-	sessionId: string,
-	kind: RequestKind,
-	id: string,
-	timeoutMs: number,
-): Promise<T | undefined> {
-	const path = join(repliesDir(root, sessionId, kind), id);
+	const path = join(repliesDir(root, sessionId, "send"), id);
 	const deadline = Date.now() + timeoutMs;
 	const waker = watchPaths([path]);
 	try {
 		for (;;) {
-			try {
-				const reply = JSON.parse(readFileSync(path, "utf8")) as T;
-				rmSync(path, { force: true });
-				return reply;
-			} catch {
-				// Not answered yet.
-			}
+			const reply = readReply<SendReply>(path);
+			if (reply) return reply;
 			if (Date.now() >= deadline) return undefined;
 			await waker.next(deadline);
 		}

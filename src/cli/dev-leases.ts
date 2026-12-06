@@ -8,9 +8,9 @@ import { askConfirm, isInteractive } from "../core/prompt";
 import { readLiveRuns } from "../core/run-registry";
 import type { LeasePolicy } from "../environment";
 import { STOP_EXIT, stopTarget } from "./commands/stop";
-import { type TakeoverDecision, takesOver } from "./dev-takeover";
 import { CliError } from "./errors";
 import * as log from "./log";
+import { type TakeoverDecision, takesOver } from "./takeover";
 
 async function stopHolder(holder: LeaseEntry): Promise<boolean> {
 	const run = (await readLiveRuns()).find(

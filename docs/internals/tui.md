@@ -17,9 +17,9 @@ last words.
 
 `src/cli/dev-output.ts` decides where a dev run's app output goes: the TUI (a terminal, unless
 `--no-tui`) or stream mode, never both, since two writers on one screen is the garbling the TUI exists to end.
-Both write the log files and answer `buncargo restart` (`restart-requests.ts`: a request file
-watched via `fs.watch` with a 30 s backstop timer that drops to a 2 s poll if `fs.watch` fails, not a signal; SIGUSR2 to a run from an older
-buncargo, which has no handler, would kill it). `view.start()` runs after every prompt and the
+Both write the log files and answer `buncargo restart` and `send` (`restart-requests.ts`: a request
+file the run waits on through `watchRegistryFiles`, with a 2 s fallback tick, not a signal; SIGUSR2
+to a run from an older buncargo, which has no handler, would kill it). `view.start()` runs after every prompt and the
 banner; `view.stop()` runs before teardown so its messages land on the user's own screen.
 
 ## Pseudo-terminals

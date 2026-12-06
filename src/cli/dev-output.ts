@@ -10,6 +10,7 @@ import type {
 	ResolvedApp,
 	ResolvedEgressGuardConfig,
 } from "../types";
+import { startWhenBound } from "./dev-late-start";
 import * as log from "./log";
 import {
 	type RestartReply,
@@ -19,7 +20,7 @@ import {
 import type { RunTui, TuiAction } from "./tui/run-tui";
 
 /** What `runDevFlow` needs of the environment to show a run's output. */
-export interface DevOutputSource {
+interface DevOutputSource {
 	root: string;
 	sessionId: string;
 	urls: object;
@@ -222,20 +223,14 @@ export async function restartReply(
 	}
 
 	if (!output.states.has(app) && leftOut.has(app)) {
-		let start = output.startApp;
-		if (!start) {
-			queued();
-			start = await output.whenStartAppBound();
-		}
-		if (!start) {
-			return {
-				status: "failed",
-				reason:
-					"the run ended before its startup finished; nothing was started",
-			};
-		}
 		try {
-			return await start(app);
+			return (
+				(await startWhenBound(output, app, queued)) ?? {
+					status: "failed",
+					reason:
+						"the run ended before its startup finished; nothing was started",
+				}
+			);
 		} catch (error) {
 			return { status: "failed", reason: getErrorMessage(error) };
 		}

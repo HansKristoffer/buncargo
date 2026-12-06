@@ -8,7 +8,7 @@ import type { LinkInspection, ResolvedLinkConfig } from "../types";
 import { CliError } from "./errors";
 
 /** One missing linked repo scheduled to start via `buncargo dev --with-links`. */
-export interface PlannedLinkStart {
+interface PlannedLinkStart {
 	readonly name: string;
 	readonly project: string;
 	readonly targetRoot: string;
@@ -97,13 +97,13 @@ export function linkedStartEnv(
 	return env;
 }
 
-export interface LinkedStartResult {
+interface LinkedStartResult {
 	readonly target: PlannedLinkStart;
 	readonly exitCode: number;
 	readonly output: string;
 }
 
-export interface StartLinkedOptions {
+interface StartLinkedOptions {
 	readonly signal?: AbortSignal;
 	readonly cli?: CliInvocation;
 	readonly onStart?: (target: PlannedLinkStart) => void;

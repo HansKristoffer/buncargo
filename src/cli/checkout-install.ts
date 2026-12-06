@@ -1,5 +1,6 @@
 import { writeSync } from "node:fs";
 import { relative } from "node:path";
+import { getErrorMessage } from "hanzio";
 import { connectProcessEnv } from "../core/child-env";
 import { withFileLockSync } from "../core/file-lock";
 import {
@@ -64,9 +65,8 @@ export function installCheckout(
 					env: { ...connectProcessEnv(), [INSTALLING_ENV]: "1" },
 				});
 			} catch (error) {
-				const detail = error instanceof Error ? error.message : String(error);
 				throw new CliError(
-					`Could not run \`${manager.frozenInstallDisplay}\` in ${need.dir}: ${detail}`,
+					`Could not run \`${manager.frozenInstallDisplay}\` in ${need.dir}: ${getErrorMessage(error)}`,
 					[
 						`Install ${manager.name} on PATH, then run \`${manager.installCommand}\` in ${need.dir}.`,
 					],
