@@ -100,9 +100,7 @@ export interface DevOptions<
 export type EnvFileOption =
 	boolean | string | EnvFileOptions | readonly (string | EnvFileOptions)[];
 
-/**
- * Options for {@link DevOptions.envFile}.
- */
+/** Options for {@link DevOptions.envFile}. */
 export interface EnvFileOptions {
 	/** Dotenv to sync, relative to the repo root. Default: `.env` */
 	path?: string;
@@ -123,9 +121,7 @@ export interface EnvFileOptions {
 	) => Record<string, string | number | undefined>;
 }
 
-/**
- * Options for named local HTTPS URLs.
- */
+/** Options for named local HTTPS URLs. */
 export interface HostsOptions<
 	TServices extends Record<string, ServiceConfig> = Record<
 		string,
@@ -153,9 +149,7 @@ export type HostsOptionsLike = {
 	services?: readonly string[] | true;
 };
 
-/**
- * One named hostname mapped to a local listen port.
- */
+/** One named hostname mapped to a local listen port. */
 export interface NamedHost {
 	kind: "app" | "service";
 	name: string;
@@ -173,9 +167,7 @@ export interface NamedHost {
 	targetPort: number;
 }
 
-/**
- * Runtime named-hosts state on a {@link DevEnvironment}.
- */
+/** Runtime named-hosts state on a {@link DevEnvironment}. */
 export interface HostsRuntime {
 	plan: NamedHost[];
 	active: boolean;
@@ -327,9 +319,7 @@ export interface EgressGuardConfig {
 /** Egress guard setting on a config or profile (`false` disables an inherited guard). */
 export type EgressGuardOption = boolean | EgressGuardConfig;
 
-/**
- * Main configuration for the dev environment.
- */
+/** Main configuration for the dev environment. */
 export interface DevConfig<
 	TServices extends Record<string, ServiceConfig> = Record<
 		string,
@@ -341,12 +331,12 @@ export interface DevConfig<
 > {
 	/** Prefix for Docker project name (e.g., 'myapp' -> 'myapp-main') */
 	projectPrefix: string;
-	/** Docker Compose services to manage */
+	/** Docker Compose services to manage. */
 	services: TServices;
-	/** Applications to start (optional) */
+	/** Applications to start. */
 	apps?: TApps;
 	/**
-	 * Cross-repo links to other buncargo projects' live runs (optional).
+	 * Cross-repo links to other buncargo projects' live runs.
 	 * Live endpoints and exported non-secret env vars are read from
 	 * `ctx.links.<alias>` in `env`, `apps.<name>.envVars`, hooks and generated
 	 * files. Pin a specific worktree checkout with `buncargo links pin`.
@@ -365,29 +355,29 @@ export interface DevConfig<
 	 * VITE_* aliases, SMTP_HOST). App-only values stay on `apps.<name>.envVars`.
 	 */
 	env?: EnvVarsBuilder<TServices, TApps, TEnv, TLinks>;
-	/** Lifecycle hooks (optional) */
+	/** Lifecycle hooks. */
 	hooks?: DevHooks<TServices, TApps, TLinks>;
-	/** Migrations to run after containers are ready (optional). Runs sequentially. */
+	/** Migrations run in order once containers are ready. */
 	migrations?: MigrationConfig[];
-	/** Seed configuration (optional). Runs after migrations, before servers. */
+	/** Seed configuration. Runs after migrations, before servers. */
 	seed?: SeedConfig<TServices, TApps>;
-	/** Prisma configuration (optional). When set, dev.prisma is available. */
+	/** Prisma configuration. When set, `dev.prisma` is available. */
 	prisma?: PrismaConfig<TServices, TApps>;
-	/** Additional options (optional) */
+	/** Additional options. */
 	options?: DevOptions<TServices, TApps>;
 	/** Scope defaults (single or layered). Set false to disable all buncargo secret fetching for this environment. */
 	secrets?: SecretsScopeInput | false;
 	/**
 	 * Deny-by-default local egress proxy for blocking unintended outbound HTTP,
-	 * HTTPS and gRPC calls while running with dev credentials (optional;
-	 * overridable per profile).
+	 * HTTPS and gRPC calls while running with dev credentials (overridable per
+	 * profile).
 	 */
 	egressGuard?: EgressGuardOption;
 	/**
 	 * Variables removed from every process buncargo starts for the project:
 	 * apps, tasks, `exec`, migrations and the seed. For tools that change
 	 * behaviour when they detect an agent's shell, e.g.
-	 * `["CLAUDECODE", "CODEX_SANDBOX"]` (optional).
+	 * `["CLAUDECODE", "CODEX_SANDBOX"]`.
 	 *
 	 * A tool run through `exec` loses its own agent detection with them. The
 	 * Prisma CLI that `buncargo prisma` runs keeps them: they are what Prisma
@@ -395,8 +385,8 @@ export interface DevConfig<
 	 */
 	unsetEnv?: readonly string[];
 	/**
-	 * Which Node runs the project's processes (optional). Default: the `node`
-	 * first on `PATH`.
+	 * Which Node runs the project's processes. Default: the `node` first on
+	 * `PATH`.
 	 *
 	 * `"project"`: the Node the checkout asks for in `.nvmrc` (else
 	 * `.node-version`: `22`, `v22`, `22.21`, `22.21.0`, `lts/*`,
@@ -407,34 +397,34 @@ export interface DevConfig<
 	 * install command, and leaves `PATH` as it is.
 	 */
 	node?: "project";
-	/** Docker Compose generation options (optional) */
+	/** Docker Compose generation options. */
 	docker?: DockerComposeGenerationOptions;
-	/** Preconditions `buncargo dev` verifies before starting (optional) */
+	/** Preconditions `buncargo dev` verifies before starting. */
 	setupChecks?: readonly SetupCheck[];
-	/** Steps `buncargo dev` runs with the terminal before it starts (optional) */
+	/** Steps `buncargo dev` runs with the terminal before it starts. */
 	preflight?: readonly PreflightStep[];
-	/** Files rendered from the run's ports, URLs and captures (optional) */
+	/** Files rendered from the run's ports, URLs and captures. */
 	generatedFiles?: readonly GeneratedFileConfig[];
 	/**
 	 * Integrations (`buncargo/shopify`, `buncargo/expo`, …), applied in order
-	 * before the config is validated (optional). With `defineDevConfig`, the
+	 * before the config is validated. With `defineDevConfig`, the
 	 * apps and services they add can be named wherever the config's own can.
 	 */
 	integrations?: readonly BuncargoIntegration<IntegrationAdds>[];
-	/** Named scripts for `buncargo run <name>` (optional) */
+	/** Named scripts for `buncargo run <name>`. */
 	tasks?: Record<
 		string,
 		TaskConfig<Extract<keyof TServices, string>, Extract<keyof TApps, string>>
 	>;
-	/** Directories `buncargo typecheck` adds to or leaves out of discovery (optional) */
+	/** Directories `buncargo typecheck` adds to or leaves out of discovery. */
 	typecheck?: TypecheckConfig;
-	/** Gates and test settings for `buncargo check` (optional) */
+	/** Gates and test settings for `buncargo check`. */
 	check?: CheckConfig;
-	/** Hooks and settings for `buncargo predeploy` (optional) */
+	/** Hooks and settings for `buncargo predeploy`. */
 	predeploy?: PredeployConfig;
 	/**
 	 * Named profiles for `buncargo dev --profile=<name>` (app selection, env,
-	 * secrets, tasks, integration and link overrides; optional). A profile
+	 * secrets, tasks, integration and link overrides). A profile
 	 * named `default` is what a bare `buncargo dev` runs; a named one replaces
 	 * it.
 	 */
@@ -540,10 +530,9 @@ export type AnyDevConfig = Omit<
 /**
  * Constraint for generics that accept "some concrete config type".
  *
- * {@link AnyDevConfig} cannot serve as that bound: `env`, `hooks` and `seed`
- * receive the config's *own* computed ports and urls, so a concrete config is
- * not assignable to the widened one. This shape only pins down the parts that
- * are invariant across configs.
+ * Pins down only the parts that are invariant across configs, so any config
+ * meets it; {@link DevEnvironmentFor} recovers the rest of the type by
+ * inference.
  */
 export type DevConfigLike = {
 	projectPrefix: string;

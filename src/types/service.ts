@@ -1,21 +1,15 @@
 import type { EnvValues } from "./config";
 
-/**
- * Health check function signature for custom health checks.
- */
+/** A custom health check. */
 export type HealthCheckFn = (
 	port: number,
 	signal?: AbortSignal,
 ) => Promise<boolean>;
 
-/**
- * Built-in health check types that map to common patterns.
- */
+/** Built-in health checks. */
 export type BuiltInHealthCheck = "pg_isready" | "redis-cli" | "http" | "tcp";
 
-/**
- * URL builder context passed to urlTemplate function.
- */
+/** What a `urlTemplate` function receives. */
 export interface UrlBuilderContext {
 	port: number;
 	secondaryPort?: number;
@@ -23,14 +17,10 @@ export interface UrlBuilderContext {
 	localIp: string;
 }
 
-/**
- * URL builder function receives port info and returns the connection URL.
- */
+/** Builds a service's connection URL from its ports and host. */
 export type UrlBuilderFn = (ctx: UrlBuilderContext) => string;
 
-/**
- * Recursive YAML-safe value used for Docker Compose objects.
- */
+/** A YAML-safe value in a Compose object. */
 export type DockerComposeNode =
 	| string
 	| number
@@ -39,14 +29,10 @@ export type DockerComposeNode =
 	| DockerComposeNode[]
 	| { [key: string]: DockerComposeNode | undefined };
 
-/**
- * Supported sources for service-derived environment variables.
- */
+/** What a service-derived env var holds. */
 export type ServiceEnvValueSource = "url" | "port" | "secondaryPort";
 
-/**
- * Declared env var outputs for a service.
- */
+/** The env vars a service declares, by name. */
 export type ServiceEnvVarMap = Record<string, ServiceEnvValueSource>;
 
 /**
@@ -79,14 +65,10 @@ export interface BuiltInServiceEnvVarMap {
 	};
 }
 
-/**
- * Built-in Docker service presets.
- */
+/** Built-in Docker service presets. */
 export type DockerPresetName = keyof BuiltInServiceEnvVarMap;
 
-/**
- * Docker Compose healthcheck object.
- */
+/** A Compose `healthcheck` object. */
 export interface DockerComposeHealthcheckRaw {
 	test?: string[] | string;
 	interval?: string;
@@ -97,10 +79,7 @@ export interface DockerComposeHealthcheckRaw {
 	[composeKey: string]: DockerComposeNode | undefined;
 }
 
-/**
- * Docker Compose service (raw escape hatch).
- * Includes common fields plus index signature for advanced keys.
- */
+/** A raw Compose service (the escape hatch); any Compose key is accepted. */
 export interface DockerComposeServiceRaw {
 	/**
 	 * Never set. Present so {@link DockerServiceDefinition} is a discriminated
@@ -123,9 +102,7 @@ export interface DockerComposeServiceRaw {
 	[composeKey: string]: DockerComposeNode | undefined;
 }
 
-/**
- * Docker Compose volume object.
- */
+/** A Compose volume object. */
 export interface DockerComposeVolumeRaw {
 	driver?: string;
 	driver_opts?: Record<string, string | number | boolean>;
@@ -152,9 +129,7 @@ export interface ComposeIdentity {
 	worktree?: string | null;
 }
 
-/**
- * Helper-friendly preset service definition.
- */
+/** A preset service, as the `service.<preset>()` helpers return it. */
 export interface DockerPresetServiceDefinition {
 	kind: "preset";
 	preset: DockerPresetName;
@@ -206,8 +181,8 @@ export interface BuncargoContainer {
  * labels of its own here: Compose compares a volume's configuration against
  * the file and prompts "exists but doesn't match configuration in compose
  * file. Recreate (data will be lost)?". That prompt hangs a non-interactive
- * run and offers to destroy a database. Whatever prune knows about a volume, it has to
- * learn without touching the volume's definition.
+ * run and offers to destroy a database. Prune learns what it knows about a
+ * volume without touching its definition.
  */
 export interface BuncargoVolume {
 	name: string;
@@ -251,14 +226,12 @@ export type ContainerRuntimeName = "docker" | "apple";
 /**
  * Runtime selection accepted from config, env and CLI.
  *
- * `"auto"` prefers Apple `container` when its system service answers, and
- * falls back to Docker otherwise.
+ * `"auto"` picks Apple `container` when it is installed (starting its system
+ * service if it is down), and Docker otherwise.
  */
 export type ContainerRuntimeSelection = ContainerRuntimeName | "auto";
 
-/**
- * Docker Compose generation configuration.
- */
+/** Compose generation and container runtime options (`docker`). */
 export interface DockerComposeGenerationOptions {
 	/** Path to generated compose file relative to root. Default: '.buncargo/docker-compose.generated.yml' */
 	generatedFile?: string;
@@ -298,9 +271,7 @@ export interface ResolvedMinioBucket {
 	policy?: MinioBucketPolicy;
 }
 
-/**
- * Configuration for a Docker Compose service (e.g., postgres, redis).
- */
+/** A service's config (e.g. postgres, redis). */
 export interface ServiceConfigBase<
 	TEnv extends ServiceEnvVarMap = ServiceEnvVarMap,
 	TStatic extends EnvValues = EnvValues,

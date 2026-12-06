@@ -129,9 +129,9 @@ function servicesAllRunning(
 /**
  * Whether every selected service is running from exactly this stack.
  *
- * A container with no hash (created before the label existed) is not a
- * match: "cannot compare" has to mean reconcile, or an upgrade would leave a
- * project running yesterday's config forever.
+ * A container with no hash is not a match: "cannot compare" has to mean
+ * reconcile, or an upgrade would leave a project running yesterday's config
+ * forever.
  */
 function stackMatches(
 	states: ServiceRuntimeState[],
@@ -287,17 +287,11 @@ export async function ensureServicesRunning(
 	const upToDate = stackMatches(states, composeServiceNames, hashes, provable);
 
 	// `up` is the only place either backend compares a running container
-	// against the config it was started from, so it cannot be skipped
-	// unconditionally: an edited image, port or env var would then take effect
-	// only after a manual `--down`. The service hashes make the comparison
-	// explicit and cheap. They cover the interpolated definition of every
-	// selected service, so anything that would change a container changes the
-	// hash, and only an exact match skips `up`.
-	//
-	// Skipping matters because `docker compose up` on an unchanged stack still
-	// costs most of a second, on a command a developer or an agent runs
-	// constantly. A container from before the label carries no hash, which
-	// reads as "cannot compare" and reconciles.
+	// against its config, so it cannot be skipped unconditionally: an edited
+	// image, port or env var would take effect only after a manual `--down`.
+	// The hashes cover the interpolated definition of every selected service,
+	// so only an exact match skips `up`, which on an unchanged stack still
+	// costs most of a second.
 	recordStartupMetric(upToDate ? "container reuse" : "container reconcile");
 	if (!upToDate) {
 		const upRequest = {

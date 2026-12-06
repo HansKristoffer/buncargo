@@ -133,10 +133,9 @@ interface DefineDockerServiceInput<
 }
 
 /**
- * Define a docker service preset as single source of truth.
- * The same definition powers:
- * - compose generation (`build`)
- * - typed config helper defaults (`toServiceConfig`)
+ * Define a Docker service preset: one definition drives both Compose
+ * generation (`build`) and the typed config helper's defaults
+ * (`toServiceConfig`).
  */
 export function defineDockerService<
 	TOptions extends PresetServiceSharedOptions = PresetServiceSharedOptions,

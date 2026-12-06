@@ -13,9 +13,6 @@
  * known only from this user's port claims, and a volume is proposed only when
  * a claim names its project and that checkout is confirmed deleted
  * ({@link decideVolume}).
- *
- * Every removal of a volume by name goes through {@link removeVolumesOf}, so
- * each one is recorded in the removal log, whoever made it.
  */
 
 import { checkoutDeleted } from "../core/checkout-presence";

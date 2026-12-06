@@ -13,8 +13,8 @@ export type PostgresServiceConfig = ServiceConfig<{
 }> & { port: number };
 
 /**
- * Postgres 18+ images changed upstream `VOLUME` from `/var/lib/postgresql/data`
- * to `/var/lib/postgresql` and expect `PGDATA` inside a subdirectory when a
+ * Postgres 18+ images declare `VOLUME /var/lib/postgresql` rather than
+ * `/var/lib/postgresql/data`, and expect `PGDATA` inside a subdirectory when a
  * volume is mounted at `/var/lib/postgresql/data`. Existing pg16/pg17 volumes
  * keep their layout untouched so nothing hides an existing database.
  */
@@ -89,9 +89,8 @@ export const postgresDockerService = defineDockerService<
 					POSTGRES_DB: database,
 					// Apple's named volumes are formatted block devices, so the
 					// mount root already holds a `lost+found` and `initdb`
-					// refuses a non-empty data directory; Postgres 18+ images
-					// also require PGDATA in a subdirectory. Docker on pg16/17
-					// keeps the root directory so existing databases stay intact.
+					// refuses a non-empty data directory. Postgres 18+: see
+					// `needsPostgres18Pgdata`.
 					...(needsSubdirPgdata
 						? { PGDATA: "/var/lib/postgresql/data/pgdata" }
 						: {}),

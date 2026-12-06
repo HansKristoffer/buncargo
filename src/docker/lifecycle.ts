@@ -179,8 +179,7 @@ export async function stopContainers(
 	if (verbose) console.log(formatStep("🛑 Stopping containers..."));
 
 	// `composeFile` is relative to the checkout, as compose reads it from
-	// `cwd: root` below; the caller's own cwd can be anywhere (an E2E runner
-	// that changed into a package kept every volume it meant to reset).
+	// `cwd: root` below; the caller's own cwd can be anywhere.
 	const composePath = composeFile ? resolve(root, composeFile) : undefined;
 	const file = composePath && existsSync(composePath) ? composeFile : undefined;
 
@@ -200,10 +199,9 @@ export async function stopContainers(
 		},
 	);
 	if (!result.ok) {
-		// A daemon that is not there has already stopped everything. Probing it
-		// up front cost a `docker info` on every teardown, including each one
-		// the watchdog performs; compose's own failure says the same thing.
-		// A verbose run streamed that failure to the terminal instead of
+		// A daemon that is not there has already stopped everything. Compose's
+		// own failure says so, which saves a probe on every teardown (the
+		// watchdog's included). A verbose run streamed that failure instead of
 		// capturing it, so only then is the probe worth its fork.
 		const captured = result.stderr.trim() !== "" || result.status !== "exit";
 		const daemon = captured
@@ -219,7 +217,6 @@ export async function stopContainers(
 		}
 
 		if (daemon.state === "down") {
-			// A reset that silently kept the volumes would not be one.
 			const keptVolumes = `Docker is not running, so the volumes of ${projectName} were not removed. Start Docker, then run again.`;
 			if (removeVolumes) throw new Error(keptVolumes);
 

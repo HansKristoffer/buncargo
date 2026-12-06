@@ -93,11 +93,7 @@ import type { ContainerRuntimeAdapter } from "./types";
 import { decideVolume, wholeSeconds } from "./volume-decision";
 
 export interface SweepInput {
-	/**
-	 * This user's state names the stack: a run in `runs.json` or a port claim
-	 * in `offsets.json` for its project and checkout. Nothing else is ours to
-	 * remove (see {@link isKnownStack}).
-	 */
+	/** This user's state names the stack ({@link isKnownStack}); nothing else is ours to remove. */
 	known: boolean;
 	/**
 	 * Whether the checkout the containers were started from is still there.
@@ -114,10 +110,8 @@ export interface SweepInput {
 	run: RunEntry | null;
 	ownerAlive: boolean;
 	/**
-	 * When the stack's checkout was last used (port claim `usedAt`, last
-	 * buncargo command, or last proxied request). Used only when no `runs.json`
-	 * entry owns a running known stack (a detached stack that outlived
-	 * `runs.json`).
+	 * When the stack's checkout was last used ({@link stackLastActivityAt}).
+	 * Used only when no `runs.json` entry owns a running known stack.
 	 */
 	lastActivityAt?: number;
 	now: number;
@@ -150,9 +144,8 @@ export function decideSweep(
 	}
 	if (!anyRunning) return { kind: "down", reason: "stopped with no owner" };
 	// Running, known by its port claim, and nothing in `runs.json`: a detached
-	// stack that outlived the registry (crash, upgrade, or recovery). Reap it
-	// once its checkout has been idle past the detached idle limit, keeping
-	// its volumes intact. Unreadable (`unknown`) checkouts are never touched.
+	// stack that outlived the registry (crash, upgrade, or recovery). An
+	// unreadable (`unknown`) checkout is never touched.
 	if (!run) {
 		const { lastActivityAt } = input;
 		const hasActivity =

@@ -46,9 +46,7 @@ export type ComputedPorts<
 	[K in keyof TApps as ForServerApp<TApps[K], K>]: number;
 } & ServicesWithSecondaryPort<TServices>;
 
-/**
- * URLs for every service and app, plus a `<app>Local` LAN URL per app.
- */
+/** URLs for every service and app, plus a `<app>Local` LAN URL per app. */
 export type ComputedUrls<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -257,9 +255,10 @@ export type ComputedEnvVars<
 export type AppHostOnlyEnvVarNames = "BUNCARGO_APP_HOSTNAME";
 
 /**
- * The environment one app's own process receives: the shared surface plus that
- * app's `staticEnv` and `envVars` keys, plus the `PORT`/`HOST`/`BUNCARGO_APP_NAME`
- * trio the spawner always injects.
+ * The environment one app's own process receives: the shared surface, that
+ * app's `staticEnv` and `envVars` keys, and what the spawner injects
+ * (`BUNCARGO_APP_NAME`, the `ASTRO_*_BACKGROUND` flags, and `PORT`/`HOST` for
+ * an app that is not a worker).
  */
 export type AppEnvVars<
 	TServices extends Record<string, ServiceConfig>,

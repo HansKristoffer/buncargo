@@ -123,7 +123,6 @@ export function buncargoContainersOf(
 	});
 }
 
-/** `availability()` said up: the daemon answers. */
 export function isRuntimeUp(
 	runtime: Pick<ContainerRuntimeAdapter, "availability">,
 ): boolean {

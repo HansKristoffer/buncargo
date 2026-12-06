@@ -84,7 +84,7 @@ export function installedDockerRuntime(
  *
  * The context names the daemon the CLI uses, so it wins over which apps are
  * installed: a Mac with OrbStack installed but `desktop-linux` selected runs
- * Docker Desktop, and guessing OrbStack opened the wrong app and skipped
+ * Docker Desktop, and guessing OrbStack would open the wrong app and skip
  * Desktop's hang detection. Installed apps only guess for a context that
  * names nothing (`default`, or one that could not be read). On Linux that
  * context is Docker's own engine whatever else is on PATH: a CI image with
@@ -350,7 +350,7 @@ function youngestUptimeMs(pids: readonly number[]): number | undefined {
 	return ages.length > 0 ? Math.min(...ages) : undefined;
 }
 
-/** A cold Docker Desktop start took about 65 s on a loaded machine; this is well past it. */
+/** A cold Docker Desktop start takes about 65 s on a loaded machine; this is well past it. */
 export const DESKTOP_COLD_START_MS = 150_000;
 
 /**
