@@ -257,6 +257,13 @@ try {
 		`
 import { defineDevConfig, service } from "buncargo";
 import { createDevEnvironment } from "buncargo/api";
+import {
+  type EngineViolation,
+  type ImportGraph,
+  inspectImportGraph,
+  scanEngineSources,
+  verifyEngineFixtures,
+} from "buncargo/engine-checks";
 ${specifiers.map((name, i) => `import * as exported${i} from ${JSON.stringify(name)}; void exported${i};`).join("\n")}
 const config = defineDevConfig({
   projectPrefix: "fixture",
@@ -288,10 +295,20 @@ const invalidWorker: import("buncargo").AppConfig = { kind: "worker", devCommand
 // @ts-expect-error - rerun policy is an explicit consumer decision
 const invalidJob: import("buncargo").ServiceConfig = { kind: "job", docker: { image: "postgres:16" } };
 
+const checkImportGraph: () => Promise<ImportGraph> = () =>
+  inspectImportGraph({ root: process.cwd(), entry: "consumer.ts" });
+const checkScan: () => Promise<EngineViolation[]> = () =>
+  scanEngineSources(process.cwd(), { paths: ["src"] });
+const checkFixtures: () => Promise<string[]> = () =>
+  verifyEngineFixtures(process.cwd(), "fixtures", {});
+
 void legacyPort;
 void invalidWorker;
 void invalidJob;
 void web;
+void checkImportGraph;
+void checkScan;
+void checkFixtures;
 `,
 	);
 

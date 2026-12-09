@@ -57,6 +57,19 @@ function importGraph(
 	return new Set([...seen].map((file) => relative(ROOT, file)));
 }
 
+/** Bare (non-relative) module specifiers imported by `files`, including dynamic imports and `require`. */
+function bareSpecifiers(files: Iterable<string>): string[] {
+	const found: string[] = [];
+	for (const file of files) {
+		const source = readFileSync(join(ROOT, file), "utf8");
+		for (const { path } of transpiler.scanImports(source)) {
+			if (path.startsWith(".")) continue;
+			found.push(`${file}: ${path}`);
+		}
+	}
+	return found;
+}
+
 /** Every test file and test helper under `src/` and `scripts/`, but this one. */
 function testFiles(): string[] {
 	return allTypeScriptFiles().filter(
@@ -311,12 +324,34 @@ describe("architecture", () => {
 		// library (about 360 modules). The environment, the loader and the
 		// CLI are `buncargo/api`.
 		const forbidden = [...importGraph("src/index.ts")].filter((file) =>
-			/^src\/(api|cli|environment|loader|container-runtime|docker|apple-container|typecheck|planning|config\/validation)\//.test(
+			/^src\/(api|cli|environment|loader|container-runtime|docker|apple-container|typecheck|planning|config\/validation|engine-checks)\//.test(
 				file,
 			),
 		);
 
 		expect(forbidden).toEqual([]);
+	});
+
+	it("keeps the authoring entry free of engine-checks and bare typescript imports", () => {
+		// `buncargo/engine-checks` is an opt-in subpath with an optional
+		// TypeScript peer dependency; `src/index.ts` and everything it reaches
+		// must never import `src/engine-checks/*` or bare specifier `typescript`.
+		const graph = importGraph("src/index.ts");
+		const engineCheckFiles = [...graph].filter((file) =>
+			file.startsWith("src/engine-checks/"),
+		);
+		const typescriptImports = bareSpecifiers(graph).filter((entry) =>
+			/: typescript(?:\/|$)/.test(entry),
+		);
+
+		expect(engineCheckFiles).toEqual([]);
+		expect(typescriptImports).toEqual([]);
+
+		// Prove the bare-specifier detector catches `typescript` where it actually lives.
+		const engineChecksTypescript = bareSpecifiers(
+			importGraph("src/engine-checks/index.ts"),
+		).filter((entry) => /: typescript(?:\/|$)/.test(entry));
+		expect(engineChecksTypescript.length).toBeGreaterThan(0);
 	});
 
 	it("keeps the entry points loaded inside users' apps small", () => {

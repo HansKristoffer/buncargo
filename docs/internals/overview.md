@@ -98,6 +98,8 @@ All library source lives under `src/`; tests sit beside the module they test.
 - `expo/`, `shopify/`, `supabase/`, `firebase/`: integrations, published as subpaths.
 - `vite/`, `next/`, `client/`, `runtime/`: small entry points loaded inside users' apps; keep their
   import graphs tiny.
+- `engine-checks/`: opt-in `buncargo/engine-checks` subpath providing import-graph and AST checks
+  over classic TypeScript (5.x/6.x), loaded lazily so `src/index.ts` never pulls in `typescript`.
 - `menubar/` (Swift), `server/` (connect relay), `example/` (configs and playground), `scripts/`
   (CI, benchmarks, package verification).
 

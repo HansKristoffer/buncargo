@@ -29,6 +29,7 @@ Local development environments are fragile: hand-written compose files, scattere
 - **Named HTTPS URLs**: opt-in `https://api.myapp.localhost` via a shared loopback proxy (mkcert + `:443`), or on a remote machine `https://<machine>.ts.net:<port>` through Tailscale Serve with `BUNCARGO_HOSTS=tailscale`
 - **Watchdog**: one sweeper per machine removes containers once their run has ended, their checkout is deleted, or they are left stopped
 - **Run registry + menu bar app**: every active run in `~/.buncargo/runs.json`, surfaced by `buncargo runs` and BuncargoBar
+- **Engine checks**: optional `buncargo/engine-checks` subpath for import-graph (`import type` + dynamic `import()`) and TypeScript AST checks (`no-unlisted-cast`, `no-default-switch`, `capability-owner`, `brand-owner`) wired via `check.gates`. See [engine checks](docs/reference.md#engine-checks)
 - **Works under AI agents**: `dev --detach` returns once the apps are up, `wait`, `logs`, `status --json`, `env --get DATABASE_URL` and `sql` answer what agents otherwise dig out of logs and `docker ps`; `buncargo help agents` is their guide
 
 Buncargo requires Bun 1.4.4 or newer on macOS or Linux (WSL on Windows).
@@ -296,7 +297,7 @@ bunx buncargo stop                     # Stop this checkout's run
 
 ## Documentation
 
-- [CLI, configuration and programmatic API reference](docs/reference.md), including the [Shopify, Supabase, Firebase and Expo integrations](docs/reference.md#integrations)
+- [CLI, configuration and programmatic API reference](docs/reference.md), including the [Shopify, Supabase, Firebase and Expo integrations](docs/reference.md#integrations) and [engine checks](docs/reference.md#engine-checks)
 - [Writing an integration](docs/integrations.md)
 - [Remote sharing](docs/reference.md#remote-services)
 - [Containers, the watchdog and cleanup](docs/reference.md#watchdog)
