@@ -185,6 +185,13 @@ export interface RestartResultJson {
 	hints: string[];
 	/** For `started`: what it starts, it and the `requiredApps` the run had not. */
 	apps?: string[];
+	/** For `restarted` / `started`: the app's URL (`openUrl`), when it has one. */
+	url?: string;
+	/**
+	 * For `started` when additional started apps (e.g. `requiredApps`) have URLs:
+	 * each started app's `openUrl`, in start order.
+	 */
+	urls?: Record<string, string>;
 	/**
 	 * The run was still starting (its seed, a later wave) and acted on the
 	 * request once that was done.

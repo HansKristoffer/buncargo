@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	buildRunEntry,
+	describeRun,
 	loadRuns,
 	patchRun,
 	publishRun,
@@ -653,4 +654,212 @@ it("formats how long after the request a step came", () => {
 	expect(formatElapsed(0)).toBe("+0.0s");
 	expect(formatElapsed(102_450)).toBe("+102.5s");
 	expect(formatElapsed(-5)).toBe("+0.0s");
+});
+
+it("prints and includes the app URL when starting or restarting a server app", async () => {
+	await patchRun("restart-session", {
+		apps: [{ name: "api", openUrl: "https://api.shop.localhost" }],
+	});
+
+	const startedUrl = "http://worker.tail.ts.net:21600";
+	const startFrontend = async (app: string): Promise<RestartReply> => {
+		if (app === "frontend") {
+			const existing = (await loadRuns())[0];
+			if (existing) {
+				await describeRun({
+					...existing,
+					apps: [
+						...existing.apps,
+						{
+							name: "frontend",
+							port: 21600,
+							url: startedUrl,
+							loopbackUrl: "http://localhost:21600",
+							openUrl: startedUrl,
+							status: "starting",
+						},
+					],
+				});
+			}
+			return { status: "started", apps: ["frontend"] };
+		}
+		return { status: "began" };
+	};
+
+	await withRun(startFrontend, async () => {
+		const lines: string[] = [];
+		const spy = spyOn(console, "log").mockImplementation((line) => {
+			lines.push(String(line));
+		});
+		try {
+			expect(await restart(["frontend"])).toBe(RESTART_EXIT.ok);
+			expect(await restart(["api"])).toBe(RESTART_EXIT.ok);
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(lines).toEqual([
+			expect.stringContaining(
+				`Started frontend in the run (pid ${process.pid}).`,
+			),
+			`     ${startedUrl}`,
+			expect.stringContaining("Restarted api."),
+			"     https://api.shop.localhost",
+		]);
+	});
+
+	await withRun(
+		(app) =>
+			app === "frontend"
+				? { status: "started", apps: ["frontend"] }
+				: { status: "began" },
+		async () => {
+			const printed: string[] = [];
+			const spy = spyOn(console, "log").mockImplementation((line) => {
+				printed.push(String(line));
+			});
+			try {
+				const exit = await restartApps(
+					{
+						root,
+						session: undefined,
+						names: ["frontend", "api"],
+						json: true,
+						wait: undefined,
+					},
+					DEV,
+				);
+				expect(exit).toBe(RESTART_EXIT.ok);
+			} finally {
+				spy.mockRestore();
+			}
+			const document: RestartJson = JSON.parse(printed[0] ?? "");
+			expect(document.results[0]?.url).toBe(startedUrl);
+			expect(document.results[0]?.urls).toBeUndefined();
+			expect(document.results[1]?.url).toBe("https://api.shop.localhost");
+		},
+	);
+});
+
+it("prints URLs for each server app on a transitive start and skips portless workers", async () => {
+	const existing = (await loadRuns())[0];
+	if (existing) {
+		await describeRun({
+			...existing,
+			apps: [
+				...existing.apps,
+				{
+					name: "metro",
+					port: 8081,
+					url: "http://localhost:8081",
+					loopbackUrl: "http://localhost:8081",
+					openUrl: "http://localhost:8081",
+					status: "starting",
+				},
+				{
+					name: "mobile",
+					port: 8082,
+					url: "http://localhost:8082",
+					loopbackUrl: "http://localhost:8082",
+					openUrl: "http://localhost:8082",
+					status: "starting",
+				},
+				{
+					name: "jobs",
+					kind: "worker",
+					status: "starting",
+				},
+			],
+		});
+	}
+
+	await withRun(
+		(app) =>
+			app === "mobile"
+				? { status: "started", apps: ["jobs", "metro", "mobile"] }
+				: { status: "started", apps: ["jobs"] },
+		async () => {
+			const lines: string[] = [];
+			const spy = spyOn(console, "log").mockImplementation((line) => {
+				lines.push(String(line));
+			});
+			try {
+				expect(await restart(["mobile"])).toBe(RESTART_EXIT.ok);
+				expect(await restart(["jobs"])).toBe(RESTART_EXIT.ok);
+			} finally {
+				spy.mockRestore();
+			}
+			expect(lines).toEqual([
+				expect.stringContaining("Started jobs, metro, mobile in the run"),
+				"     metro   http://localhost:8081",
+				"     mobile  http://localhost:8082",
+				expect.stringContaining("Started jobs in the run"),
+			]);
+
+			const jsonLines: string[] = [];
+			const jsonSpy = spyOn(console, "log").mockImplementation((line) => {
+				jsonLines.push(String(line));
+			});
+			try {
+				expect(
+					await restartApps(
+						{
+							root,
+							session: undefined,
+							names: ["mobile", "jobs"],
+							json: true,
+							wait: undefined,
+						},
+						DEV,
+					),
+				).toBe(RESTART_EXIT.ok);
+			} finally {
+				jsonSpy.mockRestore();
+			}
+			const document: RestartJson = JSON.parse(jsonLines[0] ?? "");
+			expect(document.results[0]?.url).toBe("http://localhost:8082");
+			expect(document.results[0]?.urls).toEqual({
+				metro: "http://localhost:8081",
+				mobile: "http://localhost:8082",
+			});
+			expect(document.results[1]?.url).toBeUndefined();
+			expect(document.results[1]?.urls).toBeUndefined();
+		},
+	);
+});
+
+it("prints and records a URL that arrives while --wait waits for readiness", async () => {
+	await withRun(
+		() => {
+			setTimeout(() => {
+				void patchRun("restart-session", {
+					apps: [
+						{
+							name: "api",
+							pid: process.pid + 1,
+							status: "ready",
+							openUrl: "https://captured.example.test",
+						},
+					],
+				});
+			}, 15);
+			return { status: "began" };
+		},
+		async () => {
+			const lines: string[] = [];
+			const spy = spyOn(console, "log").mockImplementation((line) => {
+				lines.push(String(line));
+			});
+			try {
+				const exit = await restartApps(
+					{ root, session: undefined, names: ["api"], json: false, wait: 5 },
+					DEV,
+				);
+				expect(exit).toBe(RESTART_EXIT.ok);
+			} finally {
+				spy.mockRestore();
+			}
+			expect(lines).toContain("     https://captured.example.test");
+		},
+	);
 });
