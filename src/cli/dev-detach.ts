@@ -37,7 +37,7 @@ import {
 	runsFile,
 	watchRegistryFiles,
 } from "../core/run-registry-watch";
-import { DETACHED_ENV, detachedRunEnv } from "../core/runtime-flags";
+import { cliName, DETACHED_ENV, detachedRunEnv } from "../core/runtime-flags";
 import {
 	formatStartupTiming,
 	type PhaseTimer,
@@ -119,6 +119,8 @@ export interface DetachedReport {
 	 * recorded once it has planned: only the run loads the config.
 	 */
 	expectApps?: boolean;
+	/** Port offset allocated for the run once `prepareStartAsync` completed. */
+	portOffset?: number;
 	/** The `--timing` breakdown, once the run printed it to its log. */
 	startup?: StartupTiming;
 }
@@ -209,6 +211,7 @@ function validateReport(value: unknown): DetachedReport | undefined {
 		!Array.isArray(value.hostsWarnings) ||
 		!(value.linkWarnings === undefined || Array.isArray(value.linkWarnings)) ||
 		!(value.expectApps === undefined || isBoolean(value.expectApps)) ||
+		!(value.portOffset === undefined || isFiniteNumber(value.portOffset)) ||
 		!(value.startup === undefined || isStartupTiming(value.startup))
 	) {
 		return undefined;
@@ -223,6 +226,7 @@ function validateReport(value: unknown): DetachedReport | undefined {
 			? { linkWarnings: value.linkWarnings.filter(isString) }
 			: {}),
 		...(value.expectApps !== undefined && { expectApps: value.expectApps }),
+		...(value.portOffset !== undefined && { portOffset: value.portOffset }),
 		...(value.startup !== undefined && { startup: value.startup }),
 	};
 }
@@ -419,8 +423,9 @@ export async function runDetached(input: {
 			);
 			for (const line of lines) log.line(line);
 		} else if (input.timing && outcome.seedPending) {
+			const bin = cliName();
 			log.hint(
-				"Startup timing: the run reports it once its seed finishes. `dev --detach --wait-seed --timing` waits for it; `buncargo wait --seed` says how long the seed took.",
+				`Startup timing: the run reports it once its seed finishes. \`dev --detach --wait-seed --timing\` waits for it; \`${bin} wait --seed\` says how long the seed took.`,
 			);
 		}
 	}
@@ -542,6 +547,7 @@ async function startAndWait(input: {
 		pid: child.pid,
 		log: logPath,
 		apps: [] as DetachedResultJson["apps"],
+		services: [] as DetachedResultJson["services"],
 		idleLimitMs: null,
 	};
 
@@ -553,6 +559,7 @@ async function startAndWait(input: {
 	): DetachedOutcome => ({
 		...base,
 		outcome: kind,
+		portOffset: report?.portOffset ?? null,
 		hostsWarnings: report?.hostsWarnings ?? [],
 		linkWarnings: report?.linkWarnings ?? [],
 		...rest,
@@ -618,8 +625,17 @@ async function startAndWait(input: {
 			const apps = (run?.apps ?? []).map((app) => ({
 				name: app.name,
 				status: app.status,
-				url: app.openUrl ?? null,
+				url: app.openUrl || null,
+				loopbackUrl: app.loopbackUrl || null,
 			}));
+			const services = (run?.services ?? []).map((service) => ({
+				name: service.name,
+				status: service.status,
+				url: service.url || null,
+				loopbackUrl: service.loopbackUrl || null,
+			}));
+			const profileField =
+				run?.profile !== undefined ? { profile: run.profile } : {};
 			const seedFailed = input.waitSeed === true && seed === "failed";
 			const seedFields = {
 				...(run ? seedOf(run) : {}),
@@ -650,7 +666,7 @@ async function startAndWait(input: {
 							cause,
 							[],
 							[],
-							["`buncargo logs seed` has its whole output"],
+							[`\`${cliName()} logs seed\` has its whole output`],
 						),
 					);
 				}
@@ -659,6 +675,8 @@ async function startAndWait(input: {
 					report,
 					{
 						apps,
+						services,
+						...profileField,
 						// What the run recorded: Tailscale mode records no limit, whatever
 						// `--keep` said.
 						idleLimitMs: run.idleLimitMs ?? null,
@@ -672,6 +690,8 @@ async function startAndWait(input: {
 			if (remaining <= 0) {
 				return outcome("timeout", report, {
 					apps,
+					services,
+					...profileField,
 					failures: [],
 					...seedFields,
 				});
@@ -742,7 +762,7 @@ function printOutcome(outcome: DetachedOutcome, timeoutMs: number): void {
 				? `The seed is still running after ${seconds}s; the run keeps going (pid ${pid}).`
 				: `Apps still starting after ${seconds}s; the run keeps going (pid ${pid}).`,
 		);
-		log.hint(`Follow it: buncargo logs -f · output: ${logPath}`);
+		log.hint(`Follow it: ${cliName()} logs -f · output: ${logPath}`);
 		return;
 	}
 
@@ -755,11 +775,12 @@ function printOutcome(outcome: DetachedOutcome, timeoutMs: number): void {
 	for (const warning of outcome.linkWarnings) log.warn(warning);
 
 	if (outcome.outcome === "up") {
+		const bin = cliName();
 		const idleLimit = outcome.idleLimitMs;
 		log.success(
 			idleLimit === null
-				? "Running in the background until you stop it with `buncargo stop`."
-				: `Running in the background; it stops after ${formatDuration(idleLimit)} with no request or buncargo command (\`dev --detach --keep\` keeps it). Stop it now with \`buncargo stop\`.`,
+				? `Running in the background until you stop it with \`${bin} stop\`.`
+				: `Running in the background; it stops after ${formatDuration(idleLimit)} with no request or buncargo command (\`dev --detach --keep\` keeps it). Stop it now with \`${bin} stop\`.`,
 		);
 		return;
 	}

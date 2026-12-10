@@ -429,12 +429,79 @@ describe("wait --seed", () => {
 		expect(JSON.parse(result.stdout).outcome).toBe("run-ended");
 	});
 
-	it("refuses --seed with an app's flags, and --json without --seed", async () => {
+	it("refuses --seed with an app's flags, and --json with --hold", async () => {
 		expect(await wait("--seed", "--app=platform").exited).toBe(
 			WAIT_EXIT.failed,
 		);
-		expect(await wait("--app=platform", "--json").exited).toBe(
+		expect(await wait("--app=platform", "--hold", "--json").exited).toBe(
 			WAIT_EXIT.failed,
 		);
 	});
+});
+
+describe("wait --app --json", () => {
+	it("prints WaitAppJson for health, warmed, step and timeout waits", async () => {
+		await patchRun("wait-session", {
+			apps: [{ name: "platform", status: "ready", warm: ["/login"] }],
+			milestones: [
+				{
+					app: "platform",
+					pid: process.pid,
+					text: "warmed /login in 1.2s",
+					at: new Date().toISOString(),
+				},
+			],
+		});
+
+		const health = wait("--app=platform", "--json", "--timeout=5");
+		expect(await health.exited).toBe(WAIT_EXIT.ok);
+		expect(JSON.parse(await new Response(health.stdout).text())).toMatchObject({
+			version: 1,
+			app: "platform",
+			mode: "health",
+			outcome: "ready",
+			exitCode: 0,
+		});
+
+		const warmed = wait("--app=platform", "--warmed", "--json", "--timeout=5");
+		expect(await warmed.exited).toBe(WAIT_EXIT.ok);
+		const warmedDoc = JSON.parse(await new Response(warmed.stdout).text());
+		expect(warmedDoc).toMatchObject({
+			version: 1,
+			app: "platform",
+			mode: "warmed",
+			outcome: "warmed",
+			exitCode: 0,
+			warm: ["/login"],
+		});
+		expect(warmedDoc.steps).toHaveLength(1);
+
+		const step = wait(
+			"--app=platform",
+			"--step=warmed /login",
+			"--since=1m",
+			"--json",
+			"--timeout=5",
+		);
+		expect(await step.exited).toBe(WAIT_EXIT.ok);
+		expect(JSON.parse(await new Response(step.stdout).text())).toMatchObject({
+			version: 1,
+			app: "platform",
+			mode: "step",
+			outcome: "reached",
+			exitCode: 0,
+		});
+
+		const timedOut = wait("--app=missing", "--json", "--timeout=1");
+		expect(await timedOut.exited).toBe(WAIT_EXIT.timeout);
+		expect(
+			JSON.parse(await new Response(timedOut.stdout).text()),
+		).toMatchObject({
+			version: 1,
+			app: "missing",
+			mode: "health",
+			outcome: "timed-out",
+			exitCode: WAIT_EXIT.timeout,
+		});
+	}, 15_000);
 });

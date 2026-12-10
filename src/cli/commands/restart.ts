@@ -12,6 +12,7 @@ import {
 	REGISTRY_FALLBACK_MS,
 	watchCheckoutRuns,
 } from "../../core/run-registry-watch";
+import { cliName } from "../../core/runtime-flags";
 import { defineCommand } from "../command-spec";
 import { runsThatCanStart } from "../dev-late-start";
 import { argumentsError } from "../errors";
@@ -34,6 +35,7 @@ import {
 	pollRuns,
 	validateTimeoutSeconds,
 	waitDeadline,
+	warmVerdict,
 } from "./wait";
 
 /** One meaning each, as `stop` and `send` use them; 4 to 6 only with `--wait`. */
@@ -81,9 +83,19 @@ export function restartExit(result: RestartResultJson): number {
 	const answered = OUTCOME_EXIT[result.outcome];
 	if (answered !== RESTART_EXIT.ok || !result.wait) return answered;
 
-	const { app, seed } = result.wait;
-	if (app === "timed-out" || seed === "timed-out") return RESTART_EXIT.timedOut;
-	if (app !== "ready" || seed === "run-ended") return RESTART_EXIT.notReady;
+	const { app, seed, warmed } = result.wait;
+	if (app === "timed-out" || seed === "timed-out" || warmed === "timed-out") {
+		return RESTART_EXIT.timedOut;
+	}
+	if (
+		app !== "ready" ||
+		seed === "run-ended" ||
+		warmed === "failed" ||
+		warmed === "down" ||
+		warmed === "run-ended"
+	) {
+		return RESTART_EXIT.notReady;
+	}
 	if (seed === "failed") return RESTART_EXIT.seedFailed;
 	return RESTART_EXIT.ok;
 }
@@ -111,6 +123,7 @@ export async function restartApps(
 		names: readonly string[];
 		json: boolean;
 		wait: number | undefined;
+		warmed?: boolean;
 	},
 	timeouts: RestartTimeouts,
 ): Promise<number> {
@@ -146,6 +159,7 @@ export async function restartApps(
 			const wait = await waitForApp(asked.run, name, {
 				before: asked.before,
 				reseed: result.reseed,
+				warmed: input.warmed === true,
 				requestedAt: asked.requestedAt,
 				deadline,
 				fallbackMs: timeouts.fallbackMs,
@@ -219,27 +233,46 @@ function printWait(
 		"run-ended": () => `The run ended before ${name} was ready.`,
 		"timed-out": () => `${name} was not ready ${within}.`,
 	});
+	const bin = cliName();
 	if (wait.app === "ready") {
 		log.success(appLine);
 		if (showUrl && result.url) log.line(`     ${result.url}`);
 	} else {
 		log.error(appLine);
-		log.hint(`Its output: buncargo logs ${name}`);
+		log.hint(`Its output: ${bin} logs ${name}`);
 	}
 
-	if (!wait.seed) return;
-	const seed = result.reseed ?? "the seed";
-	const seedLine = typedSwitch(wait.seed, {
-		succeeded: () => `The seed rerun (${seed}) finished${at("seed-ended")}.`,
-		failed: () => `The seed rerun (${seed}) failed${at("seed-ended")}.`,
-		"run-ended": () =>
-			`The run ended before the seed rerun (${seed}) finished.`,
-		"timed-out": () => `The seed rerun (${seed}) had not finished ${within}.`,
-	});
-	if (wait.seed === "succeeded") log.success(seedLine);
-	else {
-		log.error(seedLine);
-		log.hint("Its output: buncargo logs seed");
+	if (wait.seed) {
+		const seed = result.reseed ?? "the seed";
+		const seedLine = typedSwitch(wait.seed, {
+			succeeded: () => `The seed rerun (${seed}) finished${at("seed-ended")}.`,
+			failed: () => `The seed rerun (${seed}) failed${at("seed-ended")}.`,
+			"run-ended": () =>
+				`The run ended before the seed rerun (${seed}) finished.`,
+			"timed-out": () => `The seed rerun (${seed}) had not finished ${within}.`,
+		});
+		if (wait.seed === "succeeded") log.success(seedLine);
+		else {
+			log.error(seedLine);
+			log.hint(`Its output: ${bin} logs seed`);
+		}
+	}
+
+	if (wait.warmed) {
+		const warmLine = typedSwitch(wait.warmed, {
+			warmed: () => `${name} is warmed${at("warmed")}.`,
+			"no-warm": () => `${name} has no warm list; ready.`,
+			failed: () => `${name} failed to warm.`,
+			down: () => `${name} went down before warming finished.`,
+			"run-ended": () => `The run ended before ${name} finished warming.`,
+			"timed-out": () => `${name} did not finish warming ${within}.`,
+		});
+		if (wait.warmed === "warmed") log.success(warmLine);
+		else if (wait.warmed === "no-warm") log.info(warmLine);
+		else {
+			log.error(warmLine);
+			log.hint(`Its output: ${bin} logs ${name}`);
+		}
 	}
 }
 
@@ -302,13 +335,14 @@ async function restartApp(
 	const listing = runs.find((entry) =>
 		entry.apps.some((app) => app.name === name),
 	);
+	const bin = cliName();
 	const spawning = runsThatCanStart(runs);
 	if (!running && !listing && spawning.length > 1) {
 		return alone(
 			result(
 				"failed",
 				`${name} is not running, and ${spawning.length} runs of ${root} could start it.`,
-				["Pass --run=<session> (from `buncargo runs`)."],
+				[`Pass --run=<session> (from \`${bin} runs\`).`],
 			),
 		);
 	}
@@ -317,7 +351,7 @@ async function restartApp(
 	if (!run) {
 		return alone(
 			result("not-found", `No run of ${root} started "${name}".`, [
-				"`buncargo runs` shows what is active.",
+				`\`${bin} runs\` shows what is active.`,
 			]),
 		);
 	}
@@ -336,9 +370,9 @@ async function restartApp(
 		return alone(
 			result(
 				"refused",
-				`${which} (pid ${run.pid}) takes no restart requests: it is a script's \`start()\`, not \`buncargo dev\`. Nothing was ${done}.`,
+				`${which} (pid ${run.pid}) takes no restart requests: it is a script's \`start()\`, not \`${bin} dev\`. Nothing was ${done}.`,
 				[
-					`Restart it from that script, or stop it (\`buncargo stop ${name}\`) and start it with \`buncargo dev\`.`,
+					`Restart it from that script, or stop it (\`${bin} stop ${name}\`) and start it with \`${bin} dev\`.`,
 				],
 			),
 		);
@@ -381,7 +415,7 @@ async function restartApp(
 				result(
 					"failed",
 					`The run (pid ${run.pid}) ended before its startup finished; ${name} was not started.`,
-					[`Why it ended: buncargo logs --run=${run.sessionId}`],
+					[`Why it ended: ${bin} logs --run=${run.sessionId}`],
 				),
 			);
 		}
@@ -390,7 +424,7 @@ async function restartApp(
 			result(
 				"failed",
 				`The run (pid ${run.pid}) took the request but did not answer within ${waitedSeconds}s; ${name} may still restart.`,
-				[`Check what it did: buncargo logs ${name} -f`],
+				[`Check what it did: ${bin} logs ${name} -f`],
 			),
 		);
 	}
@@ -432,14 +466,14 @@ async function restartApp(
 		},
 		failed: ({ reason }) =>
 			result("failed", `${name} could not be restarted: ${reason}`, [
-				`Its output: buncargo logs ${name}`,
+				`Its output: ${bin} logs ${name}`,
 			]),
 		"not-ours": ({ reason }) => {
 			if (starting) {
 				return result(
 					"not-found",
 					`No run of ${root} started "${name}": ${reason}.`,
-					["`buncargo runs` shows what is active."],
+					[`\`${bin} runs\` shows what is active.`],
 				);
 			}
 			return result("refused", `The run did not restart ${name}: ${reason}.`);
@@ -552,6 +586,7 @@ async function waitForApp(
 	options: {
 		before: number | undefined;
 		reseed: string | undefined;
+		warmed: boolean;
 		requestedAt: string;
 		deadline: number;
 		fallbackMs: number;
@@ -586,20 +621,55 @@ async function waitForApp(
 		);
 		const app = polledApp.kind === "settled" ? polledApp.value : "timed-out";
 		if (app === "ready") steps.add("ready", `${name} is ready`, true);
-		if (app !== "ready" || !options.reseed) return finish({ app });
+		if (app !== "ready" || (!options.reseed && !options.warmed)) {
+			return finish({ app });
+		}
 
-		const polledSeed = await pollRuns(
-			read,
-			(entry) => {
-				if (!entry) return "run-ended";
-				const seed = seedRerunVerdict(entry.seed, options.requestedAt, name);
-				steps.sawSeed(entry.seed, seed);
-				return seed === "pending" ? undefined : seed;
-			},
-			until,
-		);
-		const seed = polledSeed.kind === "settled" ? polledSeed.value : "timed-out";
-		return finish({ app, seed });
+		let seed: WaitResult["seed"];
+		if (options.reseed) {
+			const polledSeed = await pollRuns(
+				read,
+				(entry) => {
+					if (!entry) return "run-ended";
+					const verdict = seedRerunVerdict(
+						entry.seed,
+						options.requestedAt,
+						name,
+					);
+					steps.sawSeed(entry.seed, verdict);
+					return verdict === "pending" ? undefined : verdict;
+				},
+				until,
+			);
+			seed = polledSeed.kind === "settled" ? polledSeed.value : "timed-out";
+		}
+
+		let warmed: WaitResult["warmed"];
+		if (options.warmed && (seed === undefined || seed === "succeeded")) {
+			const seenWarm = new Set<string>();
+			const polledWarm = await pollRuns(
+				read,
+				(entry): NonNullable<WaitResult["warmed"]> | undefined => {
+					if (!entry) return "run-ended";
+					const row = rowAfterRequest(
+						entry.apps.find((item) => item.name === name),
+						seen,
+					);
+					if (row) steps.sawRow(row);
+					const verdict = warmVerdict(row, seenWarm);
+					return verdict.kind === "pending" ? undefined : verdict.kind;
+				},
+				until,
+			);
+			warmed = polledWarm.kind === "settled" ? polledWarm.value : "timed-out";
+			if (warmed === "warmed") steps.add("warmed", `${name} is warmed`, true);
+		}
+
+		return finish({
+			app,
+			...(seed !== undefined ? { seed } : {}),
+			...(warmed !== undefined ? { warmed } : {}),
+		});
 	} finally {
 		runs.close();
 	}
@@ -717,6 +787,11 @@ export const restartCommand = defineCommand({
 				description:
 					"Return once the app is ready (and a seed rerun after it ended), not when it began",
 			},
+			warmed: {
+				kind: "boolean",
+				description:
+					"With --wait: also wait until every path in the app's warm list has compiled",
+			},
 			timeout: {
 				kind: "string",
 				value: "<seconds>",
@@ -771,6 +846,9 @@ export const restartCommand = defineCommand({
 		if (values.timeout !== undefined && !values.wait) {
 			throw argumentsError(["--timeout needs --wait"], "restart");
 		}
+		if (values.warmed && !values.wait) {
+			throw argumentsError(["--warmed needs --wait"], "restart");
+		}
 		return restartApps(
 			{
 				root: values.root ?? findMonorepoRoot(),
@@ -780,6 +858,7 @@ export const restartCommand = defineCommand({
 				wait: values.wait
 					? Number(values.timeout ?? DEFAULT_WAIT_SECONDS)
 					: undefined,
+				warmed: values.warmed,
 			},
 			RESTART_TIMEOUTS,
 		);

@@ -33,11 +33,13 @@ import {
 	recordedContainerRuntimes,
 	retireRuns,
 } from "../../core/run-registry";
+import { cliName } from "../../core/runtime-flags";
 // Not through `environment/index`: `stop` loads no config, and BuncargoBar's
 // buttons run it.
 import { runsKeepingServices } from "../../environment/run-keep";
 import { defineCommand, type Parsed } from "../command-spec";
 import { argumentsError } from "../errors";
+import type { StopJson } from "../json-documents";
 import * as log from "../log";
 
 /**
@@ -72,6 +74,10 @@ const STOP_SPEC = {
 		force: {
 			kind: "boolean",
 			description: "Skip the confirmation for a risky target",
+		},
+		json: {
+			kind: "boolean",
+			description: "One JSON document on stdout",
 		},
 	},
 	args: [
@@ -120,8 +126,90 @@ export const stopCommand = defineCommand({
 		[STOP_EXIT.refused]:
 			"refused: left running (needs a confirmation or --force, or its process could not be identified)",
 	},
+	json: "StopJson (--json)",
 	run: (parsed) => stop(parsed),
 });
+
+interface StopSink {
+	readonly interactive: boolean;
+	info(message: string): void;
+	stopped(target: string, message: string): void;
+	alreadyStopped(target: string, message: string): void;
+	warn(message: string, hints?: readonly string[]): void;
+	refused(target: string, reason: string, hints?: readonly string[]): void;
+	notFound(target: string, message: string, hints?: readonly string[]): void;
+	failed(target: string, error: string, hints?: readonly string[]): void;
+	recordStopped(target: string): void;
+	document(root: string, exitCode: number): StopJson;
+}
+
+function createStopSink(json: boolean): StopSink {
+	const stopped: string[] = [];
+	const alreadyStopped: string[] = [];
+	const refused: { target: string; reason: string }[] = [];
+	const notFound: string[] = [];
+	const failed: { target: string; error: string }[] = [];
+	const warnings: string[] = [];
+
+	return {
+		interactive: !json && isInteractive(),
+		info(message) {
+			if (!json) log.info(message);
+		},
+		stopped(target, message) {
+			stopped.push(target);
+			if (!json) log.done(message);
+		},
+		recordStopped(target) {
+			stopped.push(target);
+		},
+		alreadyStopped(target, message) {
+			alreadyStopped.push(target);
+			if (!json) log.info(message);
+		},
+		warn(message, hints = []) {
+			warnings.push(message);
+			if (!json) {
+				log.warn(message);
+				for (const hint of hints) log.hint(hint);
+			}
+		},
+		refused(target, reason, hints = []) {
+			refused.push({ target, reason });
+			if (!json) {
+				log.error(reason);
+				for (const hint of hints) log.hint(hint);
+			}
+		},
+		notFound(target, message, hints = []) {
+			notFound.push(target);
+			if (!json) {
+				log.error(message);
+				for (const hint of hints) log.hint(hint);
+			}
+		},
+		failed(target, error, hints = []) {
+			failed.push({ target, error });
+			if (!json) {
+				log.error(error);
+				for (const hint of hints) log.hint(hint);
+			}
+		},
+		document(root, exitCode) {
+			return {
+				version: 1,
+				exitCode,
+				root,
+				stopped,
+				alreadyStopped,
+				refused,
+				notFound,
+				failed,
+				warnings,
+			};
+		},
+	};
+}
 
 async function stop({
 	values,
@@ -140,10 +228,19 @@ async function stop({
 	const parsed = {
 		all: values.all || names.length === 0,
 		force: values.force,
+		json: values.json,
 		names,
 	};
 
 	const root = values.root ?? findMonorepoRoot();
+	const sink = createStopSink(parsed.json);
+	const finish = (exitCode: number): number => {
+		if (parsed.json) {
+			log.line(JSON.stringify(sink.document(root, exitCode), null, 2));
+		}
+		return exitCode;
+	};
+	const bin = cliName();
 	const selected = (run: RunEntry) =>
 		!values.run || run.sessionId === values.run;
 	const checkout = await findCheckoutRuns(root);
@@ -165,29 +262,35 @@ async function stop({
 		// Stopping a run that is not there leaves nothing to do; a named target
 		// that matches nothing is a mistake worth an exit code.
 		if (parsed.all) {
-			log.info(`Nothing running for this checkout (${root}).`);
-			if (stoppedByWatchdog) log.info(describeRunStop(stoppedByWatchdog));
-			return STOP_EXIT.ok;
+			sink.info(`Nothing running for this checkout (${root}).`);
+			if (stoppedByWatchdog) sink.info(describeRunStop(stoppedByWatchdog));
+			return finish(STOP_EXIT.ok);
 		}
-		log.error(`No active buncargo run for ${root}.`);
-		if (stoppedByWatchdog) {
-			log.hint(describeRunStop(stoppedByWatchdog));
-			log.hint("Start it again with `buncargo dev --detach`.");
-		} else log.hint("Run `buncargo runs` to see what is active.");
-		return STOP_EXIT.notFound;
+		if (parsed.json) {
+			for (const name of parsed.names) {
+				sink.notFound(name, `No active buncargo run for ${root}.`);
+			}
+		} else {
+			log.error(`No active buncargo run for ${root}.`);
+			if (stoppedByWatchdog) {
+				log.hint(describeRunStop(stoppedByWatchdog));
+				log.hint(`Start it again with \`${bin} dev --detach\`.`);
+			} else log.hint(`Run \`${bin} runs\` to see what is active.`);
+		}
+		return finish(STOP_EXIT.notFound);
 	}
 
-	if (stoppedByWatchdog) log.info(describeRunStop(stoppedByWatchdog));
+	if (stoppedByWatchdog) sink.info(describeRunStop(stoppedByWatchdog));
 
 	if (parsed.all) {
 		let result: number = STOP_EXIT.ok;
 		for (const run of runs) {
-			const code = await stopWholeRun(run, parsed.force);
+			const code = await stopWholeRun(run, parsed.force, sink);
 			if (code !== STOP_EXIT.ok) result = code;
 		}
 		// A run left standing was declined or could not be stopped: its
 		// checkout's other leftovers are not this command's to judge then.
-		if (result !== STOP_EXIT.ok) return result;
+		if (result !== STOP_EXIT.ok) return finish(result);
 		// Read again: a stopped run has retired its own entry, or released it
 		// when another run keeps its containers.
 		const finished =
@@ -196,10 +299,10 @@ async function stop({
 				: (await findCheckoutRuns(root)).held.filter(selected);
 		const byProject = Map.groupBy(finished, (run) => run.projectName);
 		for (const [projectName, entries] of byProject) {
-			const code = await stopHeldProject(root, projectName, entries);
+			const code = await stopHeldProject(root, projectName, entries, sink);
 			if (code !== STOP_EXIT.ok) result = code;
 		}
-		return result;
+		return finish(result);
 	}
 
 	let exitCode: number = STOP_EXIT.ok;
@@ -224,21 +327,22 @@ async function stop({
 			held[0];
 		if (!run) continue;
 
-		const code = await stopTarget(run, name, parsed.force);
+		const code = await stopTarget(run, name, parsed.force, sink);
 		if (code !== STOP_EXIT.ok) exitCode = code;
 	}
 
-	return exitCode;
+	return finish(exitCode);
 }
 
 export async function stopTarget(
 	run: RunEntry,
 	name: string,
 	force: boolean,
+	sink: StopSink = createStopSink(false),
 ): Promise<number> {
 	const app = run.apps.find((entry) => entry.name === name);
 	if (app) {
-		const result = await stopApp(app, force);
+		const result = await stopApp(app, force, sink);
 		if (result === STOP_EXIT.ok) {
 			// Its run saw the exit as unasked (the signal came from here):
 			// stopped is what happened.
@@ -250,17 +354,22 @@ export async function stopTarget(
 	}
 
 	const service = run.services.find((entry) => entry.name === name);
-	if (service) return stopService(run, service);
+	if (service) return stopService(run, service, sink);
 
 	const known = [...run.apps, ...run.services].map((entry) => entry.name);
-	log.error(`"${name}" is not an app or service of this run.`);
-	log.hint(`Known: ${known.join(", ") || "(none)"}`);
+	sink.notFound(name, `"${name}" is not an app or service of this run.`, [
+		`Known: ${known.join(", ") || "(none)"}`,
+	]);
 	return STOP_EXIT.notFound;
 }
 
-async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
+async function stopApp(
+	app: RunAppEntry,
+	force: boolean,
+	sink: StopSink,
+): Promise<number> {
 	if (app.status === "stopped") {
-		log.info(`${app.name} is already stopped.`);
+		sink.alreadyStopped(app.name, `${app.name} is already stopped.`);
 		return STOP_EXIT.ok;
 	}
 
@@ -268,40 +377,44 @@ async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
 	// down, so it cannot be a plain "stop one thing".
 	if (app.attached && !force) {
 		const accepted =
-			isInteractive() &&
+			sink.interactive &&
 			(await confirm({
 				question: `${app.name} holds the terminal. Stopping it stops the whole run.`,
 				yes: "stop the run",
 				no: "leave it running",
 			}));
 		if (!accepted) {
-			log.error(
+			sink.refused(
+				app.name,
 				`${app.name} is the attached app; stopping it stops the whole run.`,
+				["Pass --force to do it anyway."],
 			);
-			log.hint("Pass --force to do it anyway.");
 			return STOP_EXIT.refused;
 		}
 	}
 
 	if (app.pid === undefined) {
-		return stopReusedApp(app, force);
+		return stopReusedApp(app, force, sink);
 	}
 
 	const stopped =
 		app.processIdentity &&
 		(await terminateUnlessUnreadable(
+			app.name,
 			`${app.name}'s process`,
 			app.pid,
 			app.processIdentity,
 			app.stopGraceMs ?? DEFAULT_STOP_GRACE_MS,
 			app.stopDescendants === true,
+			sink,
 		));
 	if (stopped === "refused") return STOP_EXIT.refused;
 	if (!stopped) {
-		log.error(
+		sink.refused(
+			app.name,
 			`${app.name}'s process (pid ${app.pid}) has exited or was replaced; nothing was signalled.`,
+			[`Run \`${cliName()} runs\` to see the current run.`],
 		);
-		log.hint("Run `buncargo runs` to see the current run.");
 		return STOP_EXIT.refused;
 	}
 	// Its group is gone, yet a server it started in a group of its own may
@@ -311,15 +424,17 @@ async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
 		timeoutMs: PORT_RELEASE_WAIT_MS,
 	});
 	if (held.length > 0) {
-		log.warn(
+		const bin = cliName();
+		sink.recordStopped(app.name);
+		sink.warn(
 			`Stopped ${app.name}, but port${held.length === 1 ? "" : "s"} ${held.join(", ")} ${held.length === 1 ? "is" : "are"} still held.`,
-		);
-		log.hint(
-			"`buncargo doctor` names the holder; the next `buncargo dev` stops one of this checkout's.",
+			[
+				`\`${bin} doctor\` names the holder; the next \`${bin} dev\` stops one of this checkout's.`,
+			],
 		);
 		return STOP_EXIT.ok;
 	}
-	log.done(`Stopped ${app.name}`);
+	sink.stopped(app.name, `Stopped ${app.name}`);
 	return STOP_EXIT.ok;
 }
 
@@ -328,11 +443,13 @@ async function stopApp(app: RunAppEntry, force: boolean): Promise<number> {
  * be read: it may still run, so it is neither reported stopped nor gone.
  */
 async function terminateUnlessUnreadable(
+	target: string,
 	what: string,
 	pid: number,
 	identity: string,
 	graceMs: number,
 	descendants = false,
+	sink: StopSink = createStopSink(false),
 ): Promise<boolean | "refused"> {
 	try {
 		return await terminateProcessGroup(pid, identity, graceMs, {
@@ -340,10 +457,9 @@ async function terminateUnlessUnreadable(
 		});
 	} catch (error) {
 		if (!(error instanceof ProcessIdentityUnreadable)) throw error;
-		log.error(`${what}: ${error.message}.`);
-		log.hint(
-			`Check it with \`ps -p ${pid}\` and run \`buncargo stop\` again, or stop pid ${pid} yourself.`,
-		);
+		sink.refused(target, `${what}: ${error.message}.`, [
+			`Check it with \`ps -p ${pid}\` and run \`${cliName()} stop\` again, or stop pid ${pid} yourself.`,
+		]);
 		return "refused";
 	}
 }
@@ -357,24 +473,31 @@ async function terminateUnlessUnreadable(
 async function stopReusedApp(
 	app: RunAppEntry,
 	force: boolean,
+	sink: StopSink,
 ): Promise<number> {
 	if (!force) {
 		const accepted =
-			isInteractive() &&
+			sink.interactive &&
 			(await confirm({
 				question: `${app.name} on port ${app.port} was started by another terminal.`,
 				yes: "stop it anyway",
 				no: "leave it running",
 			}));
 		if (!accepted) {
-			log.error(`${app.name} is served by a process this run did not start.`);
-			log.hint("Pass --force to stop whatever is holding the port.");
+			sink.refused(
+				app.name,
+				`${app.name} is served by a process this run did not start.`,
+				["Pass --force to stop whatever is holding the port."],
+			);
 			return STOP_EXIT.refused;
 		}
 	}
 
 	if (app.port === undefined) {
-		log.error(`Stop ${app.name} from its owning run or use dev --takeover.`);
+		sink.refused(
+			app.name,
+			`Stop ${app.name} from its owning run or use dev --takeover.`,
+		);
 		return STOP_EXIT.refused;
 	}
 	const released = await killPortOwner(app.port, {
@@ -382,10 +505,10 @@ async function stopReusedApp(
 		timeout: app.stopGraceMs,
 	});
 	if (!released) {
-		log.error(`Could not free port ${app.port} for ${app.name}.`);
+		sink.failed(app.name, `Could not free port ${app.port} for ${app.name}.`);
 		return STOP_EXIT.failed;
 	}
-	log.done(`Stopped ${app.name}`);
+	sink.stopped(app.name, `Stopped ${app.name}`);
 	return STOP_EXIT.ok;
 }
 
@@ -399,32 +522,36 @@ async function stopReusedApp(
 export async function stopService(
 	run: RunEntry,
 	service: RunServiceEntry,
+	sink: StopSink = createStopSink(false),
 ): Promise<number> {
 	// Its stack's CLI runs it as part of a whole; one piece cannot be stopped.
 	if (service.stack) {
-		log.error(
+		sink.refused(
+			service.name,
 			`${service.name} is part of the ${service.stack} stack; stop the run to stop it.`,
 		);
 		return STOP_EXIT.refused;
 	}
 	const { withProjectLifecycleLock } = await import("../../container-runtime");
 	return withProjectLifecycleLock(run.projectName, run.root, () =>
-		stopServiceUnlocked(run, service),
+		stopServiceUnlocked(run, service, sink),
 	);
 }
 
 async function stopServiceUnlocked(
 	run: RunEntry,
 	service: RunServiceEntry,
+	sink: StopSink,
 ): Promise<number> {
 	// The entry records which backend started this service and the binary it
 	// was started through. Only that: probing every runtime for the project
 	// reaches containers this entry never recorded.
 	if (!service.container) {
-		log.error(
+		sink.refused(
+			service.name,
 			`${run.projectName}'s entry records no container for ${service.name}; nothing was stopped.`,
+			[`Stop the whole run with \`${cliName()} stop --all\`.`],
 		);
-		log.hint("Stop the whole run with `buncargo stop --all`.");
 		return STOP_EXIT.refused;
 	}
 
@@ -474,10 +601,13 @@ async function stopServiceUnlocked(
 				}),
 			),
 		);
-		log.done(`Stopped ${service.name}`);
+		sink.stopped(service.name, `Stopped ${service.name}`);
 		return STOP_EXIT.ok;
 	} catch (error) {
-		log.error(`Could not stop ${service.name}: ${getErrorMessage(error)}`);
+		sink.failed(
+			service.name,
+			`Could not stop ${service.name}: ${getErrorMessage(error)}`,
+		);
 		return STOP_EXIT.failed;
 	}
 }
@@ -492,25 +622,30 @@ async function stopServiceUnlocked(
  * watchdog's idle hold rather than stopping them itself, and "stop the run"
  * from the menu bar means now.
  */
-async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
+async function stopWholeRun(
+	run: RunEntry,
+	force: boolean,
+	sink: StopSink,
+): Promise<number> {
 	// A detached run has no terminal showing its servers: there is nobody to
 	// warn, and asking would teach agents to pass --force everywhere.
 	if (!force && !run.detached) {
 		const accepted =
-			isInteractive() &&
+			sink.interactive &&
 			(await confirm({
 				question: `Stop ${run.projectName}? This kills dev servers in another terminal.`,
 				yes: "stop it",
 				no: "leave it running",
 			}));
 		if (!accepted) {
-			log.error(`Refusing to stop ${run.projectName} without confirmation.`);
-			// Without a terminal this is an agent's `stop`: the run is the
-			// person's own, so the hint says to leave it rather than name --force.
-			log.hint(
-				isInteractive()
-					? "Pass --force to stop it anyway."
-					: "It runs in someone's terminal: leave it running. Pass --force only when the user asked to stop it.",
+			sink.refused(
+				run.projectName,
+				`Refusing to stop ${run.projectName} without confirmation.`,
+				[
+					sink.interactive
+						? "Pass --force to stop it anyway."
+						: "It runs in someone's terminal: leave it running. Pass --force only when the user asked to stop it.",
+				],
 			);
 			return STOP_EXIT.refused;
 		}
@@ -519,10 +654,13 @@ async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
 	const stopped =
 		run.processIdentity &&
 		(await terminateUnlessUnreadable(
+			run.projectName,
 			`${run.projectName}'s run process`,
 			run.pid,
 			run.processIdentity,
 			runStopGraceMs(run),
+			false,
+			sink,
 		));
 
 	if (stopped === "refused") return STOP_EXIT.refused;
@@ -530,13 +668,17 @@ async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
 		// Ended between the read and the signal: what it left in the hold is
 		// the caller's next step, as for any finished run.
 		if (await runEnded(run)) {
-			log.info(`${run.projectName}'s run had already ended.`);
+			sink.alreadyStopped(
+				run.projectName,
+				`${run.projectName}'s run had already ended.`,
+			);
 			return STOP_EXIT.ok;
 		}
-		log.error(
+		sink.refused(
+			run.projectName,
 			`${run.projectName}'s run process (pid ${run.pid}) has exited or was replaced; nothing was signalled.`,
+			[`Run \`${cliName()} runs\` to see what is active.`],
 		);
-		log.hint("Run `buncargo runs` to see what is active.");
 		return STOP_EXIT.refused;
 	}
 
@@ -547,7 +689,8 @@ async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
 		const { live, held } = await findCheckoutRuns(run.root);
 		const others = runsKeepingServices(live, run);
 		if (others.length > 0) {
-			log.done(
+			sink.stopped(
+				run.projectName,
 				`Stopped ${run.projectName}; services retained for another active run`,
 			);
 			return STOP_EXIT.ok;
@@ -567,13 +710,15 @@ async function stopWholeRun(run: RunEntry, force: boolean): Promise<number> {
 		const ended =
 			held.find((other) => other.sessionId === run.sessionId) ?? run;
 
-		const tornDown = await tearDown(run.root, run.projectName, [
-			ended,
-			...sharing,
-		]);
+		const tornDown = await tearDown(
+			run.root,
+			run.projectName,
+			[ended, ...sharing],
+			sink,
+		);
 		if (!tornDown) return STOP_EXIT.failed;
 
-		log.done(`Stopped ${run.projectName}`);
+		sink.stopped(run.projectName, `Stopped ${run.projectName}`);
 		return STOP_EXIT.ok;
 	});
 }
@@ -594,13 +739,14 @@ async function stopHeldProject(
 	root: string,
 	projectName: string,
 	held: readonly RunEntry[],
+	sink: StopSink,
 ): Promise<number> {
 	const { withProjectLifecycleLock } = await import("../../container-runtime");
 	return withProjectLifecycleLock(projectName, root, async () => {
 		// Read again under the lock: a run may have claimed these since.
 		const fresh = await findCheckoutRuns(root);
 		if (runsKeepingServices(fresh.live, { projectName }).length > 0) {
-			log.info(
+			sink.info(
 				`Kept ${projectName}'s containers: another run in ${root} uses them.`,
 			);
 			return STOP_EXIT.ok;
@@ -614,8 +760,12 @@ async function stopHeldProject(
 				(run.stacks?.length || run.services.some((s) => s.container)),
 		);
 		if (entries.length === 0) return STOP_EXIT.ok;
-		if (!(await tearDown(root, projectName, entries))) return STOP_EXIT.failed;
-		log.done(`Stopped ${projectName}'s containers, left by a finished run`);
+		if (!(await tearDown(root, projectName, entries, sink)))
+			return STOP_EXIT.failed;
+		sink.stopped(
+			projectName,
+			`Stopped ${projectName}'s containers, left by a finished run`,
+		);
 		return STOP_EXIT.ok;
 	});
 }
@@ -629,6 +779,7 @@ async function tearDown(
 	root: string,
 	projectName: string,
 	runs: readonly RunEntry[],
+	sink: StopSink,
 ): Promise<boolean> {
 	// Before the teardown: a claim a new job writes meanwhile is its own.
 	const claims = readAllOffsetClaims();
@@ -649,10 +800,11 @@ async function tearDown(
 			await runStackDowns(run, (stack) => void removed.push(stack.name));
 		}
 	} catch (error) {
-		log.error(
+		sink.failed(
+			projectName,
 			`Could not remove ${projectName}'s containers: ${getErrorMessage(error)}`,
+			[`Fix the runtime and run \`${cliName()} stop --all\` again.`],
 		);
-		log.hint("Fix the runtime and run `buncargo stop --all` again.");
 		return false;
 	} finally {
 		const at = new Date().toISOString();

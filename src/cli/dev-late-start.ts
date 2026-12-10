@@ -4,6 +4,7 @@ import type { PortOwnerSnapshot } from "../core/process";
 import { startableApps } from "../core/process/dev-servers";
 import type { RunOutput, StartReply } from "../core/process/run-output";
 import type { RunEntry } from "../core/run-registry";
+import { cliName } from "../core/runtime-flags";
 import { formatStep, formatWarn } from "../core/style";
 import type { LeasePolicy } from "../environment/app-leases";
 import type { LateStart } from "../environment/pipeline";
@@ -88,7 +89,7 @@ export function devCommandWith(
 	running: Iterable<string>,
 	name: string,
 ): string {
-	return `buncargo dev --apps=${[...running, name].join(",")}`;
+	return `${cliName()} dev --apps=${[...running, name].join(",")}`;
 }
 
 /**
@@ -168,7 +169,7 @@ export async function startLeftOutApp(
 	if (elsewhere.includes(name)) {
 		return {
 			status: "refused",
-			reason: `${name} already runs outside this run, on its port. Use it there, or stop it (buncargo stop ${name}) and start it again here.`,
+			reason: `${name} already runs outside this run, on its port. Use it there, or stop it (${cliName()} stop ${name}) and start it again here.`,
 		};
 	}
 
@@ -227,7 +228,7 @@ export function leftOutNotice(
 	});
 	if (names.length === 0) return undefined;
 
-	return `Not started: ${names.join(", ")}. Start one in this run with r on it, or \`buncargo restart <app>\`.`;
+	return `Not started: ${names.join(", ")}. Start one in this run with r on it, or \`${cliName()} restart <app>\`.`;
 }
 
 /**

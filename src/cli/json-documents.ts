@@ -2,9 +2,10 @@ import type { CheckSlotStatus } from "../core/check-slots";
 import type { FileState } from "../core/checkout-files/sync";
 import type { LeaseEntry } from "../core/leases";
 import type { StrayLoopbackUrl } from "../core/loopback-env";
-import type { RemovalRecord } from "../core/removal-log";
+import type { RemovalRecord, RunStopRecord } from "../core/removal-log";
 import type {
 	REGISTRY_VERSION,
+	RunAppMilestone,
 	RunEntry,
 	RunSeedEntry,
 } from "../core/run-registry";
@@ -45,6 +46,29 @@ export interface WaitSeedJson {
 	seed?: RunEntry["seed"];
 }
 
+/** `buncargo wait --app=<name> --json`: how an app wait ended. */
+export interface WaitAppJson {
+	version: 1;
+	app: string;
+	mode: "health" | "warmed" | "step";
+	outcome:
+		| "ready"
+		| "warmed"
+		| "reached"
+		| "failed"
+		| "stopped"
+		| "step-failed"
+		| "no-warm"
+		| "timed-out"
+		| "interrupted";
+	exitCode: number;
+	message: string;
+	/** Milestones observed while waiting (`--step` or `--warmed`). */
+	steps?: RunAppMilestone[];
+	/** Warm paths configured on the app (`--warmed`). */
+	warm?: string[];
+}
+
 /** `buncargo dev --detach --json`: how the wait for the background run ended. */
 export interface DetachedResultJson {
 	version: 1;
@@ -58,7 +82,22 @@ export interface DetachedResultJson {
 	pid: number;
 	/** The run's own output. */
 	log: string;
-	apps: { name: string; status: string; url: string | null }[];
+	apps: {
+		name: string;
+		status: string;
+		url: string | null;
+		loopbackUrl: string | null;
+	}[];
+	services: {
+		name: string;
+		status: string;
+		url: string | null;
+		loopbackUrl: string | null;
+	}[];
+	/** Port offset allocated for the run; null when unavailable. */
+	portOffset: number | null;
+	/** Active profile name, when one was selected. */
+	profile?: string;
 	/** Why named URLs fell back to `localhost:port`; empty when they did not. */
 	hostsWarnings: string[];
 	/** Warnings about optional cross-repo links (ambiguity, stale or mismatched pins). */
@@ -214,6 +253,8 @@ export interface RestartResultJson {
 	wait?: {
 		app: "ready" | "failed" | "stopped" | "run-ended" | "timed-out";
 		seed?: "succeeded" | "failed" | "run-ended" | "timed-out";
+		warmed?:
+			"warmed" | "failed" | "no-warm" | "down" | "run-ended" | "timed-out";
 		steps?: RestartStepJson[];
 	};
 }
@@ -224,8 +265,15 @@ export interface RestartStepJson {
 	 * `spawned`: its new process (`text` names the pid). `milestone`: a step
 	 * it recorded (`AppConfig.milestones` or an integration's, e.g. Firebase's "functions
 	 * loaded: 122"). `ready`. `seed-started` and `seed-ended`: the seed rerun.
+	 * `warmed`: all warm paths finished compiling (`--warmed`).
 	 */
-	step: "spawned" | "milestone" | "ready" | "seed-started" | "seed-ended";
+	step:
+		| "spawned"
+		| "milestone"
+		| "ready"
+		| "seed-started"
+		| "seed-ended"
+		| "warmed";
 	text: string;
 	/** A `milestone` that went wrong (a reload that failed). */
 	failed?: true;
@@ -339,4 +387,77 @@ export interface GcJson {
 		removed: boolean;
 	}[];
 	failed: { target: string; error: string }[];
+}
+
+/** `buncargo logs --json`: matching app log lines as one document. */
+export interface LogsJson {
+	version: 1;
+	root: string;
+	dir: string;
+	app: string | null;
+	lines: { app: string; time: string; text: string }[];
+}
+
+/** `buncargo ls --json`: every buncargo environment on this machine. */
+export interface LsJson {
+	version: 1;
+	answered: string[];
+	environments: {
+		projectName: string;
+		root: string;
+		worktree: string | null;
+		runtime: string;
+		run:
+			| {
+					state: "active";
+					pid: number;
+					sessionId: string;
+					idle: string | null;
+			  }
+			| {
+					state: "released" | "owner-gone";
+					sessionId: string;
+					description: string;
+			  }
+			| null;
+		foreign: { reason: string; command: string } | null;
+		containers: {
+			service: string;
+			name: string;
+			status: string;
+			ports: string;
+			up: boolean;
+		}[];
+	}[];
+	swept: {
+		projectName: string;
+		root: string;
+		runtime: string;
+		reason: string;
+		description: string;
+	}[];
+	recentStops: (RunStopRecord & { description: string })[];
+	failed: { projectName: string; error: string }[];
+}
+
+/** `buncargo url --json`: known URLs (or the single requested one). */
+export interface UrlJson {
+	version: 1;
+	urls: Record<string, string>;
+	name?: string;
+	url?: string;
+	warnings: string[];
+}
+
+/** `buncargo stop --json`: outcomes of stopping a run, apps or services. */
+export interface StopJson {
+	version: 1;
+	exitCode: number;
+	root: string;
+	stopped: string[];
+	alreadyStopped: string[];
+	refused: { target: string; reason: string }[];
+	notFound: string[];
+	failed: { target: string; error: string }[];
+	warnings: string[];
 }

@@ -30,6 +30,7 @@ import {
 import { WATCHDOG_OWNER_DEAD_GRACE_MS } from "../../../core/watchdog-constants";
 import { describeSwept } from "../../../core/watchdog-loop";
 import { BASE_EXITS, defineCommand } from "../../command-spec";
+import type { LsJson } from "../../json-documents";
 import * as log from "../../log";
 
 /**
@@ -48,11 +49,97 @@ export function describeFinishedRun(run: RunEntry, now: number): string {
 	return `${ended}; held, ${Math.ceil(left / 60_000)}m left`;
 }
 
-async function ls(): Promise<void> {
+/** Build the structured `buncargo ls --json` document from a {@link SweepResult}. */
+export function buildLsJson(
+	result: SweepResult,
+	options: {
+		now: number;
+		proxy: ReturnType<typeof readProxyActivity>;
+		connections: Awaited<ReturnType<typeof readRunConnections>>;
+		recentStops: ReturnType<typeof recentRunStops>;
+	},
+): LsJson {
+	const { now, proxy, connections } = options;
+	const environments: LsJson["environments"] = [];
+	for (const group of result.remaining) {
+		const first = group.containers[0];
+		if (!first) continue;
+		const owners = result.runs.filter(
+			(run) => run.projectName === group.projectName && run.root === group.root,
+		);
+		const live = owners.find((run) => result.liveSessions.has(run.sessionId));
+		const [newest] = owners.sort(newestLifecycleFirst);
+
+		let runInfo: LsJson["environments"][number]["run"] = null;
+		if (live) {
+			const idle = describeIdleState(
+				readIdleState(live, proxy, connections),
+				now,
+			);
+			runInfo = {
+				state: "active",
+				pid: live.pid,
+				sessionId: live.sessionId,
+				idle: idle ?? null,
+			};
+		} else if (newest) {
+			const phase = runPhase(newest, false);
+			runInfo = {
+				state: phase === "released" ? "released" : "owner-gone",
+				sessionId: newest.sessionId,
+				description: describeFinishedRun(newest, now),
+			};
+		}
+
+		const foreign = foreignStackOf(result, group);
+		environments.push({
+			projectName: group.projectName,
+			root: group.root,
+			worktree: first.worktree || null,
+			runtime: group.runtime,
+			run: runInfo,
+			foreign: foreign
+				? { reason: foreign.reason, command: foreign.command }
+				: null,
+			containers: group.containers.map((item) => ({
+				service: item.service || item.name,
+				name: item.name,
+				status: item.status,
+				ports: item.ports,
+				up: isContainerUp(item),
+			})),
+		});
+	}
+
+	return {
+		version: 1,
+		answered: [...result.answered],
+		environments,
+		swept: result.swept.map((stack) => ({
+			projectName: stack.projectName,
+			root: stack.root,
+			runtime: stack.runtime,
+			reason: stack.reason,
+			description: describeSwept(stack),
+		})),
+		recentStops: options.recentStops.map((record) => ({
+			...record,
+			description: describeRunStop(record),
+		})),
+		failed: result.failed.map((failure) => ({
+			projectName: failure.projectName,
+			error: failure.error,
+		})),
+	};
+}
+
+async function ls(options: { json: boolean }): Promise<void> {
 	// Tailscale Serve entries of runs that ended: one file read when there are none.
 	const serve = await sweepTailscaleServe(tailscaleServeDeps());
-	for (const line of serve.removed) log.info(line);
-	for (const line of serve.failures) log.warn(line);
+	if (!options.json) {
+		for (const line of serve.removed) log.info(line);
+		for (const line of serve.failures) log.warn(line);
+	}
 
 	// Sweep first, so what is listed is what is actually still in use. The
 	// sweep lists every runtime anyway, so its listing is the one shown: no
@@ -69,8 +156,26 @@ async function ls(): Promise<void> {
 		);
 	}
 
+	const now = Date.now();
+	const stops = recentRunStops(readRunStops(), result.runs, now);
+	if (options.json) {
+		const proxy = readProxyActivity(now);
+		const connections = await readRunConnections(
+			result.runs.filter((run) => result.liveSessions.has(run.sessionId)),
+			now,
+		);
+		const document = buildLsJson(result, {
+			now,
+			proxy,
+			connections,
+			recentStops: stops,
+		});
+		log.line(JSON.stringify(document, null, 2));
+		return;
+	}
+
 	for (const stack of result.swept) log.info(describeSwept(stack));
-	logRecentRunStops(result);
+	for (const record of stops) log.info(describeRunStop(record));
 	for (const failure of result.failed) {
 		log.warn(`Could not remove ${failure.projectName}: ${failure.error}`);
 	}
@@ -80,7 +185,6 @@ async function ls(): Promise<void> {
 		return;
 	}
 
-	const now = Date.now();
 	const proxy = readProxyActivity(now);
 	const connections = await readRunConnections(
 		result.runs.filter((run) => result.liveSessions.has(run.sessionId)),
@@ -137,17 +241,6 @@ async function ls(): Promise<void> {
 }
 
 /**
- * The detached runs the watchdog stopped lately: "where did my run go" has
- * no other answer once its entry is gone.
- */
-function logRecentRunStops(result: SweepResult): void {
-	const stops = recentRunStops(readRunStops(), result.runs, Date.now());
-	for (const record of stops) {
-		log.info(describeRunStop(record));
-	}
-}
-
-/**
  * Stacks this user's `runs.json` and `offsets.json` do not name are left alone:
  * on a daemon several users share, the stack of another user's run looks
  * unowned from here, however alive it is.
@@ -162,11 +255,14 @@ export const lsCommand = defineCommand({
 	spec: {
 		name: "ls",
 		summary: "List every buncargo environment on this machine",
-		flags: {},
+		flags: {
+			json: { kind: "boolean", description: "One JSON document on stdout" },
+		},
 	},
 	exits: BASE_EXITS,
-	run: async () => {
-		await ls();
+	json: "LsJson (--json)",
+	run: async ({ values }) => {
+		await ls({ json: values.json });
 		return 0;
 	},
 });

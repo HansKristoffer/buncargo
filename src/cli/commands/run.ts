@@ -97,6 +97,7 @@ async function runTask(
 					verbose: true,
 					throwOnError: false,
 					signal,
+					...(task.secrets !== undefined ? { secrets: task.secrets } : {}),
 					...(guard ? { env: guard.env } : {}),
 				});
 			} finally {
@@ -107,9 +108,12 @@ async function runTask(
 
 		// Before the services: an expired Infisical session stops here, not
 		// once they are up. The task's own fetch reuses this token.
-		await ensureSecretsSession(commandSecretScopes(env, task.app), {
-			signal,
-		});
+		await ensureSecretsSession(
+			commandSecretScopes(env, task.app, task.secrets),
+			{
+				signal,
+			},
+		);
 		// The CLI's idle hold, not the library's keep-forever default, so a
 		// task that started a database leaves it on the same timer as a `dev`
 		// run would.

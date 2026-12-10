@@ -95,7 +95,8 @@ const TOPICS: readonly Topic[] = [
   and says what to run next: \`dev --detach; echo $?\` shows it with the
   exit code. Do not run \`dev\` again to find the cause.
   \`dev --detach --json\` prints the same as one JSON document: \`outcome\`,
-  \`apps\` with their URLs, \`failures\`, \`hostsWarnings\` when named
+  \`apps\` with their \`url\` and \`loopbackUrl\`, \`services\` with their URLs,
+  \`portOffset\`, \`profile\`, \`failures\`, \`hostsWarnings\` when named
   URLs fell back to \`localhost:port\`, and \`linkWarnings\` for optional
   cross-repo link warnings. \`dev --detach --timing\` (or \`--timing-json\`)
   prints the startup breakdown without changing when it returns: a run
@@ -115,7 +116,8 @@ const TOPICS: readonly Topic[] = [
   they are up (no \`--detach\`). \`dev --seed\` forces seeding, starting and
   gracefully stopping any \`seed.afterApps\` prerequisites (or reusing running
   ones).
-- \`bunx buncargo stop\` (the same as \`stop --all\`; \`down\` runs it too) stops
+- \`bunx buncargo stop\` (the same as \`stop --all\`; \`down\` runs it too;
+  \`--json\` returns \`StopJson\`) stops
   this checkout's run, and removes the containers an ended run left waiting
   out its idle hold. A run someone started
   in a terminal (not with \`--detach\`) asks first, and without a terminal needs
@@ -134,8 +136,10 @@ const TOPICS: readonly Topic[] = [
   (a script's \`start()\` takes no requests, or the app runs in another
   terminal): nothing was restarted. \`restart <app> --wait\` returns once the
   new process is ready instead (\`--timeout=<seconds>\`, default 120, 0 for
-  ever, counted from the request, a queued one included): 4 when it failed or
-  stopped instead, or the run ended first, 5 when it was not ready in time.
+  ever, counted from the request, a queued one included; add \`--warmed\` to
+  also wait until every path in the app's \`warm\` list has compiled): 4 when
+  it failed, stopped or failed to warm instead, or the run ended first, 5 when
+  it was not ready or warmed in time.
   Restarting an \`ephemeralData\` app in \`seed.afterApps\` (Firebase emulators
   with \`persist: false\`) empties it, so the run reruns the seed once it is
   ready (\`restart\` says so); \`--wait\` waits for that seed too, and exits 6
@@ -172,9 +176,10 @@ const TOPICS: readonly Topic[] = [
   and \`hints\`, for \`started\` the \`apps\` it starts, \`queued: true\` when it
   waited for the run's startup, \`reseed\` (the seed command) when the seed
   reruns, and with \`--wait\` a \`wait\` object: \`app\` (\`ready\`, \`failed\`,
-  \`stopped\`, \`run-ended\`, \`timed-out\`), \`seed\` for the rerun, and
+  \`stopped\`, \`run-ended\`, \`timed-out\`), \`seed\` for the rerun, \`warmed\`
+  when \`--warmed\` was passed, and
   \`steps\` (\`step\`: \`spawned\`, \`milestone\`, \`ready\`, \`seed-started\`,
-  \`seed-ended\`; \`text\`; \`elapsedMs\` from the request; \`failed\` on a step that went wrong). With \`--json\`
+  \`seed-ended\`, \`warmed\`; \`text\`; \`elapsedMs\` from the request; \`failed\` on a step that went wrong). With \`--json\`
   the steps print to stderr as they happen; stdout stays the one document.
 - Stopping usually takes seconds, the Firebase emulators included: they save
   their data first, then get a second SIGTERM that skips the Functions
@@ -203,7 +208,9 @@ const TOPICS: readonly Topic[] = [
 
 - \`bunx buncargo wait --app=<app>\` blocks until the app is healthy (exit 0),
   failed (1), timed out (2) or was interrupted before it was healthy (130,
-  143). With \`--hold\`, a signal after that exits 0. Use it instead of
+  143). With \`--hold\`, a signal after that exits 0; with \`--json\` (without
+  \`--hold\`), prints \`WaitAppJson\` (\`--warmed\` and \`--step\` support
+  \`--json\` too). Use it instead of
   \`sleep\` or \`curl\` loops.
 - \`bunx buncargo wait --app=<app> --step=<regex>\` waits for a step the app
   records from now on (\`--since=30s\` or a timestamp counts earlier ones, the
@@ -224,7 +231,8 @@ const TOPICS: readonly Topic[] = [
 		body: `## Who owns a run and its containers
 
 - A run is one \`buncargo dev\`, or one \`start()\` from a script.
-  \`~/.buncargo/runs.json\` records it with its pid. \`bunx buncargo ls\` lists
+  \`~/.buncargo/runs.json\` records it with its pid. \`bunx buncargo ls\`
+  (alias \`ps\`, \`--json\` returns \`LsJson\`) lists
   the runs of every checkout, \`bunx buncargo status --json\` this one's.
 - \`dev\` in a terminal: when it ends, its containers wait out an idle hold
   (three minutes, or \`options.autoShutdown\`) for the next run, then the
@@ -266,7 +274,8 @@ const TOPICS: readonly Topic[] = [
 		name: "env",
 		body: `## Reading the environment
 
-- \`bunx buncargo url <app>\` prints the URL to open, and \`url <service>\` a
+- \`bunx buncargo url <app>\` prints the URL to open (\`--json\` returns
+  \`UrlJson\`), and \`url <service>\` a
   service's (its connection URL, \`postgres://…\`, when it has no HTTP one).
   When \`BUNCARGO_URL_HOST\` is set, the person is on another machine: hand
   them that URL, not localhost. An app bound to \`127.0.0.1\` (\`nextApp()\`'s
@@ -420,7 +429,8 @@ const TOPICS: readonly Topic[] = [
 		name: "logs",
 		body: `## Logs
 
-- \`bunx buncargo logs <app> --errors\`, \`--since=5m\`, \`-f\`. App output is kept
+- \`bunx buncargo logs <app> --errors\`, \`--since=5m\`, \`--tail=50\` (\`-n 50\`),
+  \`--json\`, \`-f\`. App output is kept
   per run, so it is there after the terminal scrolled or the run ended. It
   reads the live run that runs <app>; \`--run=<sessionId>\` picks another
   (\`bunx buncargo runs --json\` lists them). \`-f\` exits 0 when the run ends.

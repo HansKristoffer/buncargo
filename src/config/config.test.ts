@@ -736,7 +736,7 @@ const cases: [
 			"apps.web.captures.token.envv is not an option (pattern, as, label, env, secret)",
 			"apps.web.captures.token.secret must be a boolean",
 			"secrets.only must be an array of secret names",
-			"tasks.gen.requiredService is not an option (command, description, app, egressGuard, cwd, requiredServices, onAppReady, watch)",
+			"tasks.gen.requiredService is not an option (command, description, app, secrets, egressGuard, cwd, requiredServices, onAppReady, watch)",
 			"profiles.full.app is not an option (apps, description, env, secrets, links, egressGuard, tasks, integrations)",
 		],
 	],
@@ -782,6 +782,18 @@ const cases: [
 		"a task's egressGuard that is not a boolean",
 		{ tasks: { typo: { command: "x", egressGuard: "yes" } } },
 		["tasks.typo.egressGuard must be a boolean"],
+	],
+	[
+		"task secrets override accepts false or a valid scope and rejects invalid shapes",
+		{
+			secrets: { projectId: "p" },
+			tasks: {
+				offline: { command: "x", secrets: false },
+				scoped: { command: "x", secrets: { path: "/cli" } },
+				bad: { command: "x", secrets: { only: "NOPE" } },
+			},
+		},
+		["tasks.bad.secrets.only must be an array of secret names"],
 	],
 	[
 		"a task behind an egressGuard the config lacks",

@@ -101,3 +101,38 @@ it("setup only reports without a terminal, and fixes with --yes", () => {
 	// Idempotent: a ready checkout changes nothing.
 	expect(buncargo(root, "setup").exitCode).toBe(0);
 });
+
+it("skips Infisical when a task declares secrets: false", () => {
+	const root = fixture();
+	writeFileSync(
+		join(root, "dev.config.ts"),
+		`export default {
+			projectPrefix: 'run-nosec',
+			secrets: { projectId: 'proj-1', environment: 'dev', siteUrl: 'http://127.0.0.1:1' },
+			services: {},
+			apps: { api: { port: 3000, devCommand: false, secrets: { path: '/api' } } },
+			tasks: {
+				logins: { command: 'printf offline-ok', app: 'api', secrets: false },
+			},
+		};`,
+	);
+	// Point Infisical at a nonexistent binary: if secrets were touched, this would fail.
+	const result = runCli(root, ["run", "logins"], {
+		env: { ...NOT_CI, BUNCARGO_INFISICAL_PATH: "/bin/false" },
+	});
+	expect(result.exitCode).toBe(0);
+	expect(result.stdout).toBe("offline-ok");
+	expect(result.stderr).toBe("");
+});
+
+it("hints to pass task flags after -- and honors BUNCARGO_CLI_NAME", () => {
+	const root = fixture();
+	const result = runCli(root, ["run", "shop:seed", "--json"], {
+		env: { ...NOT_CI, BUNCARGO_CLI_NAME: "kanpla-buncargo" },
+	});
+	expect(result.exitCode).toBe(1);
+	expect(result.stderr).toContain("Unknown flag: --json");
+	expect(result.stderr).toContain(
+		"Pass task arguments after `--`: kanpla-buncargo run shop:seed -- --json",
+	);
+});

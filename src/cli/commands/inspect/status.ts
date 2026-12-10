@@ -29,6 +29,7 @@ import {
 	type RunSeedEntry,
 	readLiveRuns,
 } from "../../../core/run-registry";
+import { cliName } from "../../../core/runtime-flags";
 import { internalsOf } from "../../../environment";
 import type {
 	AnyDevEnvironment,
@@ -307,7 +308,7 @@ export function startableIn(
 			missingServices: plan.missingServices,
 			command:
 				plan.missingServices.length === 0
-					? `buncargo restart ${name}${runFlag}`
+					? `${cliName()} restart ${name}${runFlag}`
 					: devCommandWith(running, name),
 		};
 	});
@@ -354,7 +355,7 @@ export function seedStatusLine(seed: RunSeedEntry, now: number): string {
 		running: () =>
 			`running for ${formatSeconds(now - Date.parse(seed.startedAt))}`,
 		succeeded: () => `succeeded in ${took}`,
-		failed: () => `failed after ${took}; its output: buncargo logs seed`,
+		failed: () => `failed after ${took}; its output: ${cliName()} logs seed`,
 		"not-needed": () => "not needed (seed.check found data)",
 	});
 	return `seed: ${state} (${seed.command}${rerun})`;
@@ -374,7 +375,7 @@ export function appStatusLines(
 ): string[] {
 	const listed = runs.flatMap((run) => run.apps);
 	if (listed.length === 0) {
-		return ["apps: no live run (start one with `buncargo dev --detach`)"];
+		return [`apps: no live run (start one with \`${cliName()} dev --detach\`)`];
 	}
 
 	const off = new Map<string, StartableAppJson>();
@@ -472,7 +473,7 @@ function formatStatusLink(item: LinkInspection): string {
 			return `${target} (missing: ${missing})`;
 		},
 		ambiguous: () =>
-			`ambiguous (${item.candidates.length} running, run \`buncargo links pin ${item.name} <path>\`)`,
+			`ambiguous (${item.candidates.length} running, run \`${cliName()} links pin ${item.name} <path>\`)`,
 		disabled: () => "disabled (profile)",
 		"not-running": () => {
 			if (item.pinProjectMismatch && item.pinnedRoot) {
@@ -496,7 +497,7 @@ function printStatus(status: StatusJson): void {
 	log.line(`portOffset: ${status.portOffset} (${status.portOffsetProvenance})`);
 	if (status.plannedOffset) {
 		log.warn(
-			`The next \`buncargo dev\` moves this checkout to offset ${status.plannedOffset.offset} (${status.plannedOffset.reason}), so the ports below change by ${status.plannedOffset.offset - status.portOffset}. Start the run before testing against them.`,
+			`The next \`${cliName()} dev\` moves this checkout to offset ${status.plannedOffset.offset} (${status.plannedOffset.reason}), so the ports below change by ${status.plannedOffset.offset - status.portOffset}. Start the run before testing against them.`,
 		);
 	}
 	if (status.usesContainers) {
@@ -553,7 +554,7 @@ function printStatus(status: StatusJson): void {
 	if (status.envOverrides.length > 0) {
 		log.line();
 		log.line(
-			`env overrides (buncargo env set): ${status.envOverrides.join(", ")}`,
+			`env overrides (${cliName()} env set): ${status.envOverrides.join(", ")}`,
 		);
 	}
 

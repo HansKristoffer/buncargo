@@ -1,4 +1,5 @@
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
+import { cliName } from "../core/runtime-flags";
 import { resolvePrismaConfig } from "../prisma/config";
 import { migrationsFor } from "../prisma/migrations-for";
 import type {
@@ -173,11 +174,19 @@ export function planPreparation(
 					new Set(selected),
 				)
 			: {};
-	const taskSecretScopes: (readonly [string, SecretsScopeInput])[] =
-		config.secrets &&
-		Object.values(reactiveTasks).some((task) => task.app === undefined)
-			? [["tasks", config.secrets]]
-			: [];
+	const taskSecretScopes: (readonly [string, SecretsScopeInput])[] = [];
+	let needsConfigTaskSecrets = false;
+	for (const [name, task] of Object.entries(reactiveTasks)) {
+		if (task.secrets === false) continue;
+		if (task.secrets !== undefined) {
+			taskSecretScopes.push([`task:${name}`, task.secrets]);
+		} else if (task.app === undefined && config.secrets) {
+			needsConfigTaskSecrets = true;
+		}
+	}
+	if (needsConfigTaskSecrets && config.secrets) {
+		taskSecretScopes.unshift(["tasks", config.secrets]);
+	}
 	const extraScopes = [...integrationSecretScopes, ...taskSecretScopes];
 
 	return {
@@ -221,8 +230,9 @@ export function seedSkippedLine(
 	missingApps: readonly string[],
 	selectedApps: readonly string[],
 ): string {
+	const bin = cliName();
 	const plural = missingApps.length === 1 ? "" : "s";
 	const names = missingApps.join(", ");
 	const withMissing = [...selectedApps, ...missingApps].join(",");
-	return `Seed skipped: seed.afterApps waits for app${plural} ${names}, which this run does not start. To seed, run \`buncargo dev --seed --apps=${withMissing}\`, or \`buncargo dev --seed\` without --apps or --profile.`;
+	return `Seed skipped: seed.afterApps waits for app${plural} ${names}, which this run does not start. To seed, run \`${bin} dev --seed --apps=${withMissing}\`, or \`${bin} dev --seed\` without --apps or --profile.`;
 }

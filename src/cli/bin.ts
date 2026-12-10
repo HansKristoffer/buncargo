@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { noteCheckoutCommand } from "../core/run-activity";
-import { CONFIG_PATH_ENV } from "../core/runtime-flags";
+import { CONFIG_PATH_ENV, cliName } from "../core/runtime-flags";
 import { findCheckoutRoot } from "../loader/find-config-file";
 import { runCommand } from "./command-spec";
 import {
@@ -41,9 +41,12 @@ async function dispatch(args: readonly string[]): Promise<number> {
 
 	const alias = resolveCommandAlias(first);
 	if (alias) {
-		log.hint(
-			`\`buncargo ${first}\` is \`buncargo ${alias}\`; use \`buncargo ${alias}\`.`,
-		);
+		if (!rest.includes("--json")) {
+			const bin = cliName();
+			log.hint(
+				`\`${bin} ${first}\` is \`${bin} ${alias}\`; use \`${bin} ${alias}\`.`,
+			);
+		}
 		return dispatch([alias, ...rest]);
 	}
 
@@ -54,8 +57,10 @@ async function dispatch(args: readonly string[]): Promise<number> {
 		if (code !== undefined) return code;
 	}
 
+	const bin = cliName();
+	const helpCommand = bin === "buncargo" ? "bunx buncargo help" : `${bin} help`;
 	log.fail(`Unknown command: ${first}`, [
-		'Run "bunx buncargo help" for available commands.',
+		`Run "${helpCommand}" for available commands.`,
 	]);
 }
 

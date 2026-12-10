@@ -9,6 +9,7 @@ import {
 	requiredSecretKeys,
 	resolveScopes,
 } from "../../core/secrets/index";
+import { internalsOf } from "../../environment/internals";
 import { loadDevEnv } from "../../loader";
 import type { SecretsScopeInput } from "../../types";
 import { BASE_EXITS, defineCommand, defineGroup } from "../command-spec";
@@ -233,8 +234,15 @@ function describeFailure(
 
 async function checkSecrets(json: boolean, profile?: string): Promise<number> {
 	const env = await loadDevEnv(profile !== undefined ? { profile } : undefined);
+	const scopes = configSecretScopes({
+		root: env.root,
+		secrets: env.secrets,
+		apps: env.apps,
+		tasks: internalsOf(env).config.tasks,
+		integrations: env.integrations,
+	});
 	const checks = await Promise.all(
-		configSecretScopes(env).map(async (entry): Promise<ScopeCheck> => {
+		scopes.map(async (entry): Promise<ScopeCheck> => {
 			try {
 				const keys = Object.keys(await fetchScopeSecrets(entry.scope)).length;
 				return { ...entry, keys, login: false };

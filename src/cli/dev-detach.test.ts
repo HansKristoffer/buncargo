@@ -407,13 +407,24 @@ setTimeout(() => {}, 30_000);
 			"log",
 			"outcome",
 			"pid",
+			"portOffset",
+			"services",
 			"version",
 		]);
 		expect(document).toMatchObject({
 			version: 1,
 			outcome: "up",
 			exitCode: 0,
-			apps: [{ name: "api", status: "ready", url: "http://localhost:3000" }],
+			portOffset: null,
+			apps: [
+				{
+					name: "api",
+					status: "ready",
+					url: "http://localhost:3000",
+					loopbackUrl: null,
+				},
+			],
+			services: [],
 			hostsWarnings: ["Named URLs unavailable: the daemon is down."],
 			linkWarnings: [],
 			failures: [],
@@ -791,12 +802,86 @@ describe("readDetachedReport", () => {
 				failures: [failure, { cause: "no output" }],
 				hostsWarnings: [null],
 				expectApps: false,
+				portOffset: 120,
 			}),
 		).toEqual({
 			setupHints: ["run bun install"],
 			failures: [failure],
 			hostsWarnings: [],
 			expectApps: false,
+			portOffset: 120,
 		});
 	});
 });
+
+it(
+	"enriches dev --detach --json with loopbackUrl, services, portOffset, and profile",
+	async () => {
+		const detach = join(import.meta.dir, "dev-detach.ts");
+		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
+		const { code, stdout } = await detachInProcess(
+			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
+import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
+const entry = buildRunEntry({
+	sessionId: "enriched",
+	projectPrefix: "stub",
+	projectName: "stub-detach",
+	profile: "minimal",
+	root: ${JSON.stringify(root)},
+	isWorktree: false,
+});
+recordDetachedReport(${JSON.stringify(root)}, (report) => ({
+	...report,
+	expectApps: true,
+	portOffset: 250,
+}));
+await publishRun({
+	...entry,
+	apps: [{
+		name: "api",
+		port: 3250,
+		url: "https://api.stub.localhost",
+		openUrl: "https://api.stub.localhost",
+		loopbackUrl: "http://localhost:3250",
+		status: "ready",
+	}],
+	services: [{
+		name: "postgres",
+		port: 5682,
+		url: "postgresql://localhost:5682/app",
+		loopbackUrl: "postgresql://localhost:5682/app",
+		status: "ready",
+	}],
+});
+setTimeout(() => {}, 30_000);
+`,
+			{ json: true },
+		);
+		const document = JSON.parse(stdout) as DetachedResultJson;
+		process.kill(document.pid, "SIGTERM");
+		expect(code).toBe(0);
+		expect(document).toMatchObject({
+			version: 1,
+			outcome: "up",
+			portOffset: 250,
+			profile: "minimal",
+			apps: [
+				{
+					name: "api",
+					status: "ready",
+					url: "https://api.stub.localhost",
+					loopbackUrl: "http://localhost:3250",
+				},
+			],
+			services: [
+				{
+					name: "postgres",
+					status: "ready",
+					url: "postgresql://localhost:5682/app",
+					loopbackUrl: "postgresql://localhost:5682/app",
+				},
+			],
+		});
+	},
+	SPAWNS_MS,
+);

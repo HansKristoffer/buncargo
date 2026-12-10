@@ -10,11 +10,12 @@ import {
 	REGISTRY_FALLBACK_MS,
 	watchCheckoutRuns,
 } from "../../core/run-registry-watch";
+import { cliName } from "../../core/runtime-flags";
 import { defineCommand } from "../command-spec";
 import { SIGNAL_EXIT } from "../dev-interrupts";
 import { formatSeconds, parseSinceDuration } from "../duration";
 import { argumentsError } from "../errors";
-import type { WaitSeedJson } from "../json-documents";
+import type { WaitAppJson, WaitSeedJson } from "../json-documents";
 import * as log from "../log";
 
 /**
@@ -299,7 +300,7 @@ async function waitForSeed(
 			log.success(message);
 		} else {
 			log.error(message);
-			if (outcome === "failed") log.hint("Its output: buncargo logs seed");
+			if (outcome === "failed") log.hint(`Its output: ${cliName()} logs seed`);
 		}
 		return exitCode;
 	};
@@ -366,14 +367,29 @@ async function findApp(
 	return undefined;
 }
 
+/** Settled outcome of an {@link AppWait}. */
+interface AppWaitSettled {
+	outcome: WaitAppJson["outcome"];
+	exitCode: number;
+	message: string;
+	hint?: string;
+	/** Whether prose mode prints `message` as a success line (otherwise quiet on ok). */
+	printSuccess?: boolean;
+}
+
 /** What one way of waiting for an app makes of its row. */
 interface AppWait {
+	mode: WaitAppJson["mode"];
 	/** Read only rows of the run that spawned the app. */
 	owner: boolean;
 	/** What an interrupted wait was waiting for. */
 	waitingFor: string;
-	/** The exit code once the row settles the wait, said; else `undefined`. */
-	settle: (app: RunAppEntry | undefined) => number | undefined;
+	/** Milestones observed while waiting, in order. */
+	steps: RunAppMilestone[];
+	/** Warm paths last seen on the app (`--warmed`). */
+	warm?: string[];
+	/** The outcome once the row settles the wait; else `undefined`. */
+	settle: (app: RunAppEntry | undefined) => AppWaitSettled | undefined;
 	/** What a wait that timed out with the row there says. */
 	timedOut: (app: RunAppEntry) => string;
 }
@@ -381,14 +397,25 @@ interface AppWait {
 /** `--app` alone: until the app is healthy. */
 function healthWait(name: string, timeoutSeconds: number): AppWait {
 	return {
+		mode: "health",
 		owner: false,
 		waitingFor: name,
+		steps: [],
 		settle: (app) => {
 			const verdict = healthVerdict(app);
 			if (verdict === undefined) return undefined;
-			if (verdict === "ready") return WAIT_EXIT.ok;
-			log.error(`${name} is ${verdict}.`);
-			return WAIT_EXIT.failed;
+			if (verdict === "ready") {
+				return {
+					outcome: "ready",
+					exitCode: WAIT_EXIT.ok,
+					message: `${name} is ready.`,
+				};
+			}
+			return {
+				outcome: verdict,
+				exitCode: WAIT_EXIT.failed,
+				message: `${name} is ${verdict}.`,
+			};
 		},
 		timedOut: () => `${name} did not become healthy within ${timeoutSeconds}s.`,
 	};
@@ -402,27 +429,41 @@ function stepWait(
 	name: string,
 	timeoutSeconds: number,
 	step: { pattern: RegExp; sinceMs: number; startedMs: number },
+	json: boolean,
 ): AppWait {
 	const seen = new Set<string>();
+	const steps: RunAppMilestone[] = [];
 	return {
+		mode: "step",
 		owner: false,
 		waitingFor: name,
+		steps,
 		settle: (app) => {
 			const verdict = stepVerdict(app, { ...step, seen });
 			for (const milestone of verdict.fresh) {
-				log.line(`${name}: ${milestone.text}`);
+				steps.push(milestone);
+				if (!json) log.line(`${name}: ${milestone.text}`);
 			}
 			return typedSwitch(verdict.kind, {
-				reached: () => WAIT_EXIT.ok,
-				failed: () => {
-					log.error(`${name} reported a failed step before ${step.pattern}.`);
-					log.hint(`Its output: buncargo logs ${name}`);
-					return WAIT_EXIT.stepFailed;
-				},
-				down: () => {
-					log.error(`${name} is ${app?.status}.`);
-					return WAIT_EXIT.failed;
-				},
+				reached: () => ({
+					outcome: "reached" as const,
+					exitCode: WAIT_EXIT.ok,
+					message: `${name} reached step matching ${step.pattern}.`,
+				}),
+				failed: () => ({
+					outcome: "step-failed" as const,
+					exitCode: WAIT_EXIT.stepFailed,
+					message: `${name} reported a failed step before ${step.pattern}.`,
+					hint: `Its output: ${cliName()} logs ${name}`,
+				}),
+				down: () => ({
+					outcome:
+						app?.status === "stopped"
+							? ("stopped" as const)
+							: ("failed" as const),
+					exitCode: WAIT_EXIT.failed,
+					message: `${name} is ${app?.status}.`,
+				}),
 				pending: () => undefined,
 			});
 		},
@@ -435,43 +476,61 @@ function stepWait(
  * `--warmed`: until every path of the app's `warm` list was warmed, those
  * warmed before the call included, printing each answer as it is seen.
  */
-function warmedWait(name: string, timeoutSeconds: number): AppWait {
+function warmedWait(
+	name: string,
+	timeoutSeconds: number,
+	json: boolean,
+): AppWait {
 	const seen = new Set<string>();
-	return {
+	const steps: RunAppMilestone[] = [];
+	const wait: AppWait = {
+		mode: "warmed",
 		owner: true,
 		waitingFor: `${name} to warm`,
+		steps,
 		settle: (app) => {
+			if (app?.warm) wait.warm = [...app.warm];
 			const verdict = warmVerdict(app, seen);
 			for (const milestone of verdict.fresh) {
-				log.line(`${name}: ${milestone.text}`);
+				steps.push(milestone);
+				if (!json) log.line(`${name}: ${milestone.text}`);
 			}
 			return typedSwitch(verdict.kind, {
-				warmed: () => {
-					log.success(`${name} warmed ${app?.warm?.join(", ")}.`);
-					return WAIT_EXIT.ok;
-				},
+				warmed: () => ({
+					outcome: "warmed" as const,
+					exitCode: WAIT_EXIT.ok,
+					message: `${name} warmed ${app?.warm?.join(", ")}.`,
+					printSuccess: true,
+				}),
 				failed: () => {
-					const steps = verdict.failed.map((step) => step.text).join("; ");
-					log.error(`${name} did not warm: ${steps}.`);
-					log.hint(`Its output: buncargo logs ${name}`);
-					return WAIT_EXIT.stepFailed;
+					const failedText = verdict.failed.map((step) => step.text).join("; ");
+					return {
+						outcome: "step-failed" as const,
+						exitCode: WAIT_EXIT.stepFailed,
+						message: `${name} did not warm: ${failedText}.`,
+						hint: `Its output: ${cliName()} logs ${name}`,
+					};
 				},
-				"no-warm": () => {
-					log.error(
-						`${name} has no warm list: nothing to wait for. Set \`warm\` on the app in dev.config.ts.`,
-					);
-					return WAIT_EXIT.noSeed;
-				},
-				down: () => {
-					log.error(`${name} is ${app?.status}.`);
-					return WAIT_EXIT.failed;
-				},
+				"no-warm": () => ({
+					outcome: "no-warm" as const,
+					exitCode: WAIT_EXIT.noSeed,
+					message: `${name} has no warm list: nothing to wait for. Set \`warm\` on the app in dev.config.ts.`,
+				}),
+				down: () => ({
+					outcome:
+						app?.status === "stopped"
+							? ("stopped" as const)
+							: ("failed" as const),
+					exitCode: WAIT_EXIT.failed,
+					message: `${name} is ${app?.status}.`,
+				}),
 				pending: () => undefined,
 			});
 		},
 		timedOut: (app) =>
 			`${name} did not finish warming ${app.warm?.join(", ")} within ${timeoutSeconds}s.`,
 	};
+	return wait;
 }
 
 /**
@@ -488,8 +547,30 @@ function waitFor(
 	timeoutSeconds: number,
 	mode: AppWait,
 	hold: boolean,
+	json: boolean,
 ): Promise<number> {
 	const root = findMonorepoRoot();
+	const finish = (settled: AppWaitSettled): number => {
+		if (json) {
+			const document = {
+				version: 1,
+				app: name,
+				mode: mode.mode,
+				outcome: settled.outcome,
+				exitCode: settled.exitCode,
+				message: settled.message,
+				...(mode.steps.length > 0 ? { steps: mode.steps } : {}),
+				...(mode.warm !== undefined ? { warm: mode.warm } : {}),
+			} satisfies WaitAppJson;
+			log.line(JSON.stringify(document, null, 2));
+		} else if (settled.exitCode === WAIT_EXIT.ok) {
+			if (settled.printSuccess) log.success(settled.message);
+		} else {
+			log.error(settled.message);
+			if (settled.hint) log.hint(settled.hint);
+		}
+		return settled.exitCode;
+	};
 	return watchingRuns(root, async (runs, interrupted) => {
 		const read = () => findApp(runs, name, mode.owner);
 		const polled = await pollRuns(read, mode.settle, {
@@ -498,18 +579,23 @@ function waitFor(
 			next: runs.next,
 		});
 		if (polled.kind === "interrupted") {
-			log.error(`Interrupted while waiting for ${mode.waitingFor}.`);
-			return polled.code;
+			return finish({
+				outcome: "interrupted",
+				exitCode: polled.code,
+				message: `Interrupted while waiting for ${mode.waitingFor}.`,
+			});
 		}
 		if (polled.kind === "timed-out") {
-			log.error(
-				polled.last
+			return finish({
+				outcome: "timed-out",
+				exitCode: WAIT_EXIT.timeout,
+				message: polled.last
 					? mode.timedOut(polled.last)
 					: `No buncargo run in ${root} has an app named ${name}.`,
-			);
-			return WAIT_EXIT.timeout;
+			});
 		}
-		if (polled.value !== WAIT_EXIT.ok || !hold) return polled.value;
+		const exitCode = finish(polled.value);
+		if (exitCode !== WAIT_EXIT.ok || !hold) return exitCode;
 
 		// Held until the app or its whole run goes away, or we are told to
 		// stop: the way the Shopify CLI ends the web process it runs, so 0.
@@ -551,7 +637,7 @@ export const waitCommand = defineCommand({
 			},
 			json: {
 				kind: "boolean",
-				description: "With --seed: one JSON document on stdout",
+				description: "One JSON document on stdout",
 			},
 			step: {
 				kind: "string",
@@ -618,6 +704,7 @@ export const waitCommand = defineCommand({
 			"--seed: no run of this checkout, or it ended before its seed did",
 		130: "interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM",
 	},
+	json: "WaitSeedJson (--seed --json) | WaitAppJson (--app --json)",
 	run: ({ values }) => {
 		const timeout = Number(values.timeout ?? DEFAULT_WAIT_SECONDS);
 		if (values.seed) {
@@ -632,9 +719,11 @@ export const waitCommand = defineCommand({
 			}
 			return waitForSeed(timeout, values.json);
 		}
-		if (values.json) throw argumentsError(["--json needs --seed"], "wait");
 		if (values.app === undefined)
 			throw argumentsError(["--app (or --seed) is required"], "wait");
+		if (values.json && values.hold) {
+			throw argumentsError(["--json and --hold do not go together"], "wait");
+		}
 		if (values.warmed) {
 			const others = (["step", "since", "hold"] as const).filter(
 				(flag) => values[flag] !== undefined && values[flag] !== false,
@@ -648,15 +737,16 @@ export const waitCommand = defineCommand({
 			return waitFor(
 				values.app,
 				timeout,
-				warmedWait(values.app, timeout),
+				warmedWait(values.app, timeout, values.json),
 				false,
+				values.json,
 			);
 		}
 		const step = stepOption(values);
 		const mode = step
-			? stepWait(values.app, timeout, step)
+			? stepWait(values.app, timeout, step, values.json)
 			: healthWait(values.app, timeout);
-		return waitFor(values.app, timeout, mode, values.hold);
+		return waitFor(values.app, timeout, mode, values.hold, values.json);
 	},
 });
 

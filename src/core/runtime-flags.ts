@@ -99,6 +99,19 @@ export function barOfferOptedOut(
 	return env.BUNCARGO_BAR === "0";
 }
 
+/**
+ * `BUNCARGO_CLI_NAME` - the wrapper command name shown in user-facing hints
+ * (e.g. `kanpla-buncargo`), defaulting to `"buncargo"`.
+ */
+export function cliName(env: NodeJS.ProcessEnv = process.env): string {
+	const raw = readTrimmed(env, "BUNCARGO_CLI_NAME");
+	if (!raw) return "buncargo";
+	const hasControl = [...raw].some(
+		(c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127,
+	);
+	return hasControl ? "buncargo" : raw;
+}
+
 /** `BUNCARGO_CONFIG` - explicit path to a dev.config.ts/.js file, overriding auto-discovery. */
 export const CONFIG_PATH_ENV = "BUNCARGO_CONFIG";
 

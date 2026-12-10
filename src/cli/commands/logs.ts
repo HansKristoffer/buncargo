@@ -13,10 +13,17 @@ import { findMonorepoRoot } from "../../core/ports";
 import { isSessionLogDir, listRunLogDirs } from "../../core/process/app-logs";
 import { createErrorFilter } from "../../core/process/run-output";
 import { findRunsByRoot, type RunEntry } from "../../core/run-registry";
+import { cliName } from "../../core/runtime-flags";
 import { colorizeName } from "../../core/style";
-import { BASE_EXITS, defineCommand } from "../command-spec";
+import {
+	BASE_EXITS,
+	defineCommand,
+	positiveIntegerValidator,
+} from "../command-spec";
 import { parseSinceDuration } from "../duration";
-import { CliError } from "../errors";
+import { argumentsError, CliError } from "../errors";
+import type { LogsJson } from "../json-documents";
+import * as log from "../log";
 
 const FOLLOW_POLL_MS = 300;
 
@@ -77,17 +84,20 @@ async function readLogs(input: {
 	app: string | undefined;
 	sessionId: string | undefined;
 	since: string | undefined;
+	tail: number | undefined;
 	errorsOnly: boolean;
 	follow: boolean;
+	json: boolean;
 }): Promise<number> {
-	const { root, app, sessionId, since, errorsOnly } = input;
+	const { root, app, sessionId, since, tail, errorsOnly } = input;
 	const runs = await findRunsByRoot(root).catch((): RunEntry[] => []);
 	const dir = pickRunLogDir(listRunLogDirs(root), runs, { app, sessionId });
 
 	if (!dir) {
+		const bin = cliName();
 		const none = sessionId
-			? `No logs of run ${sessionId} in ${root}: \`buncargo runs\` lists the live runs.`
-			: `No logs yet for ${root}: start \`buncargo dev\`.`;
+			? `No logs of run ${sessionId} in ${root}: \`${bin} runs\` lists the live runs.`
+			: `No logs yet for ${root}: start \`${bin} dev\`.`;
 		throw new CliError(none);
 	}
 
@@ -138,9 +148,21 @@ async function readLogs(input: {
 		offsets.set(name, read.size);
 	}
 
-	const printable = lines
+	const filtered = lines
 		.filter(keep)
 		.sort((a, b) => a.time.localeCompare(b.time));
+	const printable = tail !== undefined ? filtered.slice(-tail) : filtered;
+	if (input.json) {
+		const document = {
+			version: 1,
+			root,
+			dir,
+			app: app ?? null,
+			lines: printable,
+		} satisfies LogsJson;
+		log.line(JSON.stringify(document, null, 2));
+		return 0;
+	}
 	for (const line of printable) print(line);
 
 	if (!input.follow) return 0;
@@ -243,6 +265,17 @@ export const logsCommand = defineCommand({
 				kind: "boolean",
 				description: "Only lines that read as errors",
 			},
+			tail: {
+				kind: "string",
+				short: "n",
+				value: "<N>",
+				description: "Only the last N matching lines",
+				validate: positiveIntegerValidator("--tail"),
+			},
+			json: {
+				kind: "boolean",
+				description: "One JSON document on stdout",
+			},
 			root: {
 				kind: "string",
 				value: "<path>",
@@ -265,6 +298,10 @@ export const logsCommand = defineCommand({
 				description: "What went wrong in one app",
 			},
 			{
+				command: "buncargo logs api --tail=50",
+				description: "Last 50 lines of one app",
+			},
+			{
 				command: "buncargo logs api -f --since=5m",
 				description: "Tail one app",
 			},
@@ -275,13 +312,23 @@ export const logsCommand = defineCommand({
 		],
 	},
 	exits: BASE_EXITS,
-	run: ({ values, positionals: [app] }) =>
-		readLogs({
+	json: "LogsJson (--json)",
+	run: ({ values, positionals: [app] }) => {
+		if (values.json && values.follow) {
+			throw argumentsError(["--json and --follow do not go together"], "logs");
+		}
+		return readLogs({
 			root: values.root ?? findMonorepoRoot(),
 			app,
 			sessionId: values.run,
 			since: values.since,
+			tail:
+				values.tail !== undefined
+					? Number.parseInt(values.tail, 10)
+					: undefined,
 			errorsOnly: values.errors,
 			follow: values.follow,
-		}),
+			json: values.json,
+		});
+	},
 });

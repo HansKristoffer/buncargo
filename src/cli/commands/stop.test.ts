@@ -339,3 +339,61 @@ describe("runStopGraceMs", () => {
 		).toBe(70_000);
 	});
 });
+
+describe("buncargo stop --json", () => {
+	it("prints StopJson for empty, stopped, refused, and not-found outcomes", async () => {
+		const empty = await capture("log", () =>
+			handleStop(["--root", root, "--json"]),
+		);
+		expect(empty.code).toBe(0);
+		expect(JSON.parse(empty.text)).toEqual({
+			version: 1,
+			exitCode: 0,
+			root,
+			stopped: [],
+			alreadyStopped: [],
+			refused: [],
+			notFound: [],
+			failed: [],
+			warnings: [],
+		});
+
+		const missing = await capture("log", () =>
+			handleStop(["nope", "--root", root, "--json"]),
+		);
+		expect(missing.code).toBe(2);
+		expect(JSON.parse(missing.text)).toMatchObject({
+			version: 1,
+			exitCode: 2,
+			notFound: ["nope"],
+		});
+
+		const owner = await live("dev", {
+			detached: false,
+			services: held("dev").services,
+		});
+		try {
+			const refused = await capture("log", () =>
+				handleStop(["--root", root, "--json"]),
+			);
+			expect(refused.code).toBe(3);
+			expect(JSON.parse(refused.text)).toMatchObject({
+				version: 1,
+				exitCode: 3,
+				refused: [{ target: "fixture" }],
+			});
+
+			const forced = await capture("log", () =>
+				handleStop(["--root", root, "--force", "--json"]),
+			);
+			expect(forced.code).toBe(0);
+			expect(JSON.parse(forced.text)).toMatchObject({
+				version: 1,
+				exitCode: 0,
+				stopped: ["fixture"],
+			});
+		} finally {
+			owner.kill("SIGKILL");
+		}
+	});
+});

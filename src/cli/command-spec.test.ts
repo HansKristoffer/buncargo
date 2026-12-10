@@ -152,6 +152,42 @@ describe("parseArgs", () => {
 		});
 		expect(parseArgs(prisma, ["--help"])).toEqual({ help: true });
 	});
+
+	it("hints to pass unknown flags after -- on passthrough commands", () => {
+		const runSpec = {
+			name: "run",
+			summary: "Run a task",
+			flags: { profile: { kind: "string", description: "Profile" } },
+			args: [{ name: "<task>", description: "Task" }],
+			passthrough: "Arguments for the task",
+		} as const satisfies CommandSpec;
+		const execSpec = {
+			name: "exec",
+			summary: "Run a command",
+			flags: { app: { kind: "string", description: "App" } },
+			passthrough: "Command to run",
+		} as const satisfies CommandSpec;
+		expect(problems(runSpec, ["logins", "--json"])).toEqual([
+			"Unknown flag: --json",
+			"Pass task arguments after `--`: buncargo run logins -- --json",
+		]);
+		expect(problems(runSpec, ["--profile=lite", "logins", "--json"])).toEqual([
+			"Unknown flag: --json",
+			"Pass task arguments after `--`: buncargo run --profile=lite logins -- --json",
+		]);
+		expect(problems(SPEC, ["api", "web", "--format", "json"])).toEqual([
+			"Unknown flag: --format",
+			"Pass command arguments after `--`: buncargo demo api web -- --format json",
+		]);
+		expect(problems(execSpec, ["--app=api", "node", "--version"])).toEqual([
+			"Unknown flag: --version",
+			"Unexpected argument: node",
+			"Pass command arguments after `--`: buncargo exec --app=api -- node --version",
+		]);
+		// Unknown flag before any positional gives no misleading passthrough hint.
+		expect(problems(runSpec, ["--nope"])).toEqual(["Unknown flag: --nope"]);
+		expect(problems(execSpec, ["--nope"])).toEqual(["Unknown flag: --nope"]);
+	});
 });
 
 describe("runCommand", () => {
