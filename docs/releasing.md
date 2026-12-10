@@ -16,7 +16,7 @@ The workflow explicitly invokes downstream jobs; no workflow listens for the tag
 
 ## Credentials and state
 
-Repository Actions secrets `CONNECT_DEPLOY_KEY` and `CONNECT_KNOWN_HOSTS` provide the dedicated SSH deploy identity and pinned host keys. The Cloudflare DNS token and SQLite encryption key remain on Hetzner under `/etc/buncargo-connect/`. Operating the relay: [connect](internals/connect.md#relay).
+Repository Actions secrets `CONNECT_DEPLOY_KEY` and `CONNECT_KNOWN_HOSTS` provide the dedicated SSH deploy identity and pinned host keys, and optional `CLOUDFLARE_API_TOKEN` syncs `/etc/buncargo-connect/cloudflare.token` on Hetzner before activation (triggering re-activation when rotated). The SQLite encryption key remains on Hetzner under `/etc/buncargo-connect/`. Operating the relay: [connect](internals/connect.md#relay).
 
 Build outputs live under `/opt/buncargo-connect/releases/<commit>`; the current symlink is activated atomically. Persistent database/certificate state is under `/var/lib/buncargo-connect/`. Certificate renewal may reconnect frpc clients. Inspect the three systemd journals and verify `/healthz` when investigating failures.
 
