@@ -200,24 +200,17 @@ function isExistingFile(path: string): boolean {
 }
 
 /**
- * Resolve `segments` beneath `baseDir`, trying an exact lowercase lookup first
- * and falling back to case-insensitive directory matching for case-sensitive
- * filesystems (Linux).
+ * Resolve `segments` beneath `baseDir` by matching actual directory entries
+ * (exact match first, then case-insensitive). Walking entries instead of
+ * short-circuiting on `statSync` returns the real on-disk casing on both
+ * case-sensitive (Linux) and case-insensitive (macOS APFS) filesystems.
  */
 function resolveCaseInsensitive(
 	baseDir: string,
 	segments: readonly string[],
 ): string | undefined {
-	const exact = join(baseDir, ...segments);
-	if (isExistingFile(exact)) return exact;
-
 	let current = baseDir;
 	for (const segment of segments) {
-		const direct = join(current, segment);
-		if (existsSync(direct)) {
-			current = direct;
-			continue;
-		}
 		let entries: string[];
 		try {
 			entries = readdirSync(current);
@@ -225,7 +218,9 @@ function resolveCaseInsensitive(
 			return undefined;
 		}
 		const target = segment.toLowerCase();
-		const match = entries.find((entry) => entry.toLowerCase() === target);
+		const match =
+			entries.find((entry) => entry === segment) ??
+			entries.find((entry) => entry.toLowerCase() === target);
 		if (!match) return undefined;
 		current = join(current, match);
 	}
