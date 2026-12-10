@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.8.0](https://github.com/HansKristoffer/buncargo/compare/v17.7.1...v17.8.0) (2026-12-10)
+
+
+### Features
+
+* **cli:** add external configs, seed.cwd, and hostsd route overlays ([#180](https://github.com/HansKristoffer/buncargo/issues/180)) ([f486c3d](https://github.com/HansKristoffer/buncargo/commit/f486c3d4a0431960ea7c201c49915ae81c2677bb))
+
 ## [17.7.1](https://github.com/HansKristoffer/buncargo/compare/v17.7.0...v17.7.1) (2026-12-06)
 
 
