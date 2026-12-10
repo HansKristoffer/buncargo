@@ -10,6 +10,11 @@ import {
 	StateFileVersionError,
 } from "../registry-file";
 import { chownToInvokingUser } from "../state-paths";
+import {
+	type HostsRouteOverlay,
+	isHostsRouteOverlayField,
+	normalizeAppOverlays,
+} from "./overlay";
 import { getRoutesPath } from "./paths";
 
 const REGISTRY_VERSION = 1;
@@ -31,6 +36,8 @@ export interface AppHostsRoute extends HostsRouteTarget {
 	 * and hold its hostname against the next run of that checkout.
 	 */
 	processIdentity?: string;
+	/** Optional HTML route script overlay(s) served by `hostsd`. */
+	overlay?: HostsRouteOverlay | HostsRouteOverlay[];
 }
 
 /**
@@ -101,7 +108,8 @@ function isHostsRoute(value: unknown): value is HostsRoute {
 		value.kind === "app" &&
 		typeof value.pid === "number" &&
 		(value.processIdentity === undefined ||
-			typeof value.processIdentity === "string")
+			typeof value.processIdentity === "string") &&
+		(value.overlay === undefined || isHostsRouteOverlayField(value.overlay))
 	);
 }
 
@@ -431,6 +439,11 @@ export function routesFromPlan(
 			root: owner.root,
 		};
 		if (entry.kind === "service") return { ...target, kind: "service" };
+		const overlays = normalizeAppOverlays(entry.overlay, owner.root);
+		const overlayField =
+			overlays === undefined
+				? {}
+				: { overlay: overlays.length === 1 ? overlays[0] : overlays };
 		return {
 			...target,
 			kind: "app",
@@ -438,6 +451,7 @@ export function routesFromPlan(
 			...(owner.processIdentity === undefined
 				? {}
 				: { processIdentity: owner.processIdentity }),
+			...overlayField,
 		};
 	});
 }

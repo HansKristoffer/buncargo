@@ -13,6 +13,13 @@ interface FirebaseCheckoutConfig {
 	readonly resolvedProjectId: string;
 	readonly configSecrets: SecretsScopeInput | false | undefined;
 	readonly tmpDir: string;
+	/** True when running from an external config (artifacts stay out of the checkout). */
+	readonly external: boolean;
+	/** Symlink beside the external `firebase.buncargo.json` pointing at the repo's `firebase.json` dir. */
+	readonly externalProjectLink?: {
+		readonly link: string;
+		readonly target: string;
+	};
 	/**
 	 * `inspectFunctions`' base port, set when the integration's own
 	 * `firebase` app was started with the flag and claims the port.

@@ -1,7 +1,6 @@
-import { realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { syncConfiguredCheckoutFiles } from "../core/checkout-files";
-import { findMonorepoRoot } from "../core/ports";
+import { markExternalCheckout } from "../core/state-paths";
 import { sameEnv } from "../core/utils";
 import { createDevEnvironment } from "../environment";
 import type {
@@ -20,7 +19,11 @@ import {
 	setCachedDevEnv,
 	setConfigCacheable,
 } from "./cache";
-import { findConfigFile } from "./find-config-file";
+import { evaluateConfigExport } from "./evaluate-config";
+import {
+	type ResolvedConfigLocation,
+	resolveConfigLocation,
+} from "./find-config-file";
 
 /**
  * Each config's module URL and reload revision. Not part of the environment
@@ -56,6 +59,8 @@ function cachedFor(
 
 interface LoadDevEnvOptions {
 	cwd?: string;
+	/** Explicit config file path (`--config`), taking precedence over `BUNCARGO_CONFIG` and discovery. */
+	configPath?: string;
 	/** Re-import the config entry and rebuild state. Imported dependencies remain cached. */
 	reload?: boolean;
 	/** Create independent session state while reusing the imported config. */
@@ -94,16 +99,19 @@ export async function loadDevEnv<TConfig extends DevConfigLike = AnyDevConfig>(
 	const requested = options?.containerRuntime;
 
 	const cwd = resolve(options?.cwd ?? process.cwd());
-	const foundPath = findConfigFile(cwd);
-	const configPath = foundPath ? realpathSync(foundPath) : null;
+	const location = resolveConfigLocation(cwd, {
+		configPath: options?.configPath,
+	});
 
-	if (!configPath) {
+	if (!location) {
 		throw new Error(
 			"No config file found. Create dev.config.ts with: export default defineDevConfig({ ... })",
 		);
 	}
 
-	const root = realpathSync(findMonorepoRoot(dirname(configPath)));
+	const { configPath, root, external } = location;
+	markExternalCheckout(root, external);
+
 	const shared =
 		!options?.reload && !options?.fresh && isConfigCacheable(configPath);
 	const variables: EnvironmentVariables | undefined = options?.fresh
@@ -112,6 +120,7 @@ export async function loadDevEnv<TConfig extends DevConfigLike = AnyDevConfig>(
 	const identity = JSON.stringify([
 		configPath,
 		root,
+		external,
 		requested ?? null,
 		options?.profile ?? null,
 		options?.onlyApps ?? null,
@@ -126,13 +135,7 @@ export async function loadDevEnv<TConfig extends DevConfigLike = AnyDevConfig>(
 			return (await pending.loading) as DevEnvironmentFor<TConfig>;
 	}
 
-	const loading = importAndBuild(
-		configPath,
-		root,
-		identity,
-		variables,
-		options,
-	);
+	const loading = importAndBuild(location, identity, variables, options);
 	if (!shared || !variables)
 		return (await loading) as DevEnvironmentFor<TConfig>;
 	inflight.set(identity, { loading, variables });
@@ -144,12 +147,12 @@ export async function loadDevEnv<TConfig extends DevConfigLike = AnyDevConfig>(
 }
 
 async function importAndBuild(
-	configPath: string,
-	root: string,
+	location: ResolvedConfigLocation,
 	identity: string,
 	variables: EnvironmentVariables | undefined,
 	options: LoadDevEnvOptions | undefined,
 ): Promise<AnyDevEnvironment> {
+	const { configPath, root, configDir, external } = location;
 	const requested = options?.containerRuntime;
 	// Bun canonicalizes file: URLs before considering their query string.
 	// An absolute path specifier preserves the revision and refreshes the entry.
@@ -192,8 +195,13 @@ async function importAndBuild(
 		if (cached) return cached;
 	}
 
-	const loaded: unknown = mod.default;
-	const envFiles = mod.default?.options?.envFiles;
+	const loaded = evaluateConfigExport(
+		mod.default,
+		{ root, configDir },
+		configPath,
+	);
+	const envFiles = (loaded.options as { envFiles?: unknown } | undefined)
+		?.envFiles;
 	const cacheable = !Array.isArray(envFiles) || envFiles.length === 0;
 	if (isCurrentRevision) setConfigCacheable(configPath, cacheable);
 
@@ -209,13 +217,14 @@ async function importAndBuild(
 	// placeholder signatures so every concrete config stays assignable to it,
 	// which also means it cannot be handed to something that calls them.
 	const env = createDevEnvironment(
-		loaded as DevConfig<
+		loaded as unknown as DevConfig<
 			Record<string, ServiceConfig>,
 			Record<string, AppConfig>
 		>,
 		{
 			containerRuntime: requested,
 			root,
+			externalConfig: external,
 			profile: options?.profile,
 			onlyApps: options?.onlyApps,
 		},

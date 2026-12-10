@@ -14,6 +14,7 @@ import {
 import { readDaemonPid, releaseDaemonPid, writeDaemonPid } from "./daemon-pid";
 import { createThrottledFailureLog } from "./failure-log";
 import { cleanHostsFile, syncHostsFile } from "./hosts-file";
+import type { HostsRouteOverlay } from "./overlay";
 import { getCertPath, getRoutesPath, HOSTS_SERVICE_LOG } from "./paths";
 import { isDnsHostname } from "./plan";
 import { HOSTS_HTTP_PORT, HOSTS_HTTPS_PORT } from "./protocol";
@@ -189,9 +190,14 @@ export interface HostsReloaderDeps {
 	 * previous call signals the route list is unchanged (callers must return a
 	 * new array whenever routes change, never mutate a previously returned array).
 	 */
-	pruneRoutes: (
-		reason?: HostsReloadReason,
-	) => Promise<readonly { hostname: string; port: number; root: string }[]>;
+	pruneRoutes: (reason?: HostsReloadReason) => Promise<
+		readonly {
+			hostname: string;
+			port: number;
+			root: string;
+			overlay?: HostsRouteOverlay | readonly HostsRouteOverlay[];
+		}[]
+	>;
 	/**
 	 * A request was proxied to a route of this checkout: what a detached
 	 * run's idle limit counts (`proxy-activity.ts`).
@@ -248,7 +254,14 @@ export interface HostsReloader {
  * without binding a port, minting a certificate or waiting on real time.
  */
 export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
-	const routeMap = new Map<string, { port: number; root: string }>();
+	const routeMap = new Map<
+		string,
+		{
+			port: number;
+			root: string;
+			overlay?: HostsRouteOverlay | readonly HostsRouteOverlay[];
+		}
+	>();
 	let proxy: LocalProxy | undefined;
 	let inFlight: Promise<void> | undefined;
 	let queuedRefresh: Promise<void> | undefined;
@@ -279,8 +292,11 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 	// and the health path does not, so this is where a request is counted.
 	const lookup: ProxyRouteLookup = (hostname) => {
 		const route = routeMap.get(hostname);
-		if (route) deps.onRequest(route.root);
-		return route?.port;
+		if (!route) return undefined;
+		deps.onRequest(route.root);
+		return route.overlay !== undefined
+			? { port: route.port, overlay: route.overlay }
+			: route.port;
 	};
 
 	const routes = (): ProxyRoutesView => {
@@ -365,7 +381,11 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 			const loaded = servableRoutes(rawLoaded);
 			routeMap.clear();
 			for (const route of loaded) {
-				routeMap.set(route.hostname, { port: route.port, root: route.root });
+				routeMap.set(route.hostname, {
+					port: route.port,
+					root: route.root,
+					...(route.overlay !== undefined ? { overlay: route.overlay } : {}),
+				});
 			}
 			hostnames = [...routeMap.keys()].sort();
 			lastHostnames = hostnames;

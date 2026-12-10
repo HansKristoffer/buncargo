@@ -14,8 +14,12 @@
  * its health body, and what `hosts install` records in the manifest.
  *
  * 2: health carries `protocol` and answers `?refresh` after a reload.
+ * 3: per-route HTML script overlays (`app.overlay` / `/__buncargo/overlay.js`).
  */
-export const HOSTS_PROTOCOL = 2;
+export const HOSTS_PROTOCOL = 3;
+
+/** Earliest daemon protocol that supports `app.overlay`. */
+export const OVERLAY_HOSTS_PROTOCOL = 3;
 
 /**
  * The oldest daemon this CLI can work with. Below it the daemon is stale and

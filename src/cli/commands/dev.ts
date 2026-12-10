@@ -23,7 +23,9 @@ export const devCommand = defineCommand({
 		if (parsed.values.detach && detachedRunMode() === undefined) {
 			const { findCheckoutRoot } =
 				await import("../../loader/find-config-file");
-			const root = findCheckoutRoot(process.cwd());
+			const root = findCheckoutRoot(process.cwd(), {
+				configPath: parsed.values.config,
+			});
 			if (root === undefined) {
 				log.fail(
 					"No config file found. Create dev.config.ts with: export default defineDevConfig({ ... })",
@@ -48,6 +50,7 @@ export const devCommand = defineCommand({
 			// read here rather than inside runCli, which is handed a finished env.
 			const env = await timer.measure("config and ports", async () =>
 				(await import("../../loader")).loadDevEnv({
+					configPath: parsed.values.config,
 					containerRuntime: parsed.values.runtime,
 					profile: parsed.values.profile,
 					onlyApps: requestedApps(parsed),

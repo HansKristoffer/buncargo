@@ -1,4 +1,9 @@
-import type { AppConfig, SecretsScopeInput, TypedAppDefinitions } from "./app";
+import type {
+	AppConfig,
+	AppOverlayConfig,
+	SecretsScopeInput,
+	TypedAppDefinitions,
+} from "./app";
 import type {
 	CheckConfig,
 	GeneratedFileConfig,
@@ -165,6 +170,8 @@ export interface NamedHost {
 	 */
 	baseHostname: string;
 	targetPort: number;
+	/** Resolved HTML route script overlays (`script` is an absolute file path). */
+	overlay?: readonly AppOverlayConfig[];
 }
 
 /** Runtime named-hosts state on a {@link DevEnvironment}. */
@@ -527,14 +534,26 @@ export type AnyDevConfig = Omit<
 	profiles?: Record<string, AnyProfileConfig>;
 };
 
-/**
- * Constraint for generics that accept "some concrete config type".
- *
- * Pins down only the parts that are invariant across configs, so any config
- * meets it; {@link DevEnvironmentFor} recovers the rest of the type by
- * inference.
- */
-export type DevConfigLike = {
+/** Context passed to a config factory (`defineDevConfig((ctx) => ({ ... }))`). */
+export interface DevConfigContext {
+	/** Canonical path of the active checkout / monorepo root. */
+	readonly root: string;
+	/** Directory containing the config file being loaded. */
+	readonly configDir: string;
+}
+
+/** A config factory returning a {@link DevConfigInput}. */
+export type DevConfigFactory<
+	TServices extends Record<string, ServiceConfig> = Record<
+		string,
+		ServiceConfig
+	>,
+	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+	TEnv extends EnvValues = EnvValues,
+	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+> = (ctx: DevConfigContext) => DevConfigInput<TServices, TApps, TEnv, TLinks>;
+
+type DevConfigObjectLike = {
 	projectPrefix: string;
 	services: Record<string, ServiceConfig>;
 	apps?: Record<string, AppConfig>;
@@ -546,3 +565,14 @@ export type DevConfigLike = {
 	 */
 	env?: (...args: never[]) => EnvValues;
 };
+
+/**
+ * Constraint for generics that accept "some concrete config type", either a
+ * plain object or a factory `(ctx) => defineDevConfig({ ... })`.
+ *
+ * Pins down only the parts that are invariant across configs, so any config
+ * meets it; {@link DevEnvironmentFor} recovers the rest of the type by
+ * inference.
+ */
+export type DevConfigLike =
+	DevConfigObjectLike | ((ctx: DevConfigContext) => DevConfigObjectLike);

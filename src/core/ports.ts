@@ -90,13 +90,15 @@ export function asComputedLoopbackUrls<
  * Prefers a `package.json` with `workspaces`, then a directory containing
  * `dev.config.ts` / `dev.config.js` (so rootless multi-package repos resolve
  * from subdirectories even when a package has its own `pnpm-workspace.yaml`),
- * then `pnpm-workspace.yaml`.
+ * then `pnpm-workspace.yaml`, then `.git` (so single-package repos running
+ * with an external config resolve to the repository root from any subdirectory).
  */
 export function findMonorepoRoot(startDir?: string): string {
 	const initial = resolve(startDir ?? process.cwd());
 	let dir = initial;
 	let configDir: string | undefined;
 	let pnpmDir: string | undefined;
+	let gitDir: string | undefined;
 	for (;;) {
 		if (readPackageJson(dir)?.workspaces) return dir;
 		if (
@@ -112,8 +114,11 @@ export function findMonorepoRoot(startDir?: string): string {
 		) {
 			pnpmDir = dir;
 		}
+		if (gitDir === undefined && existsSync(resolve(dir, ".git"))) {
+			gitDir = dir;
+		}
 		const parent = dirname(dir);
-		if (parent === dir) return configDir ?? pnpmDir ?? initial;
+		if (parent === dir) return configDir ?? pnpmDir ?? gitDir ?? initial;
 		dir = parent;
 	}
 }

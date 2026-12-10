@@ -15,6 +15,8 @@ import type {
 	ComputedPorts,
 	ComputedPublicUrls,
 	DevConfig,
+	DevConfigContext,
+	DevEnvironmentFor,
 	EnvValues,
 	PrismaConfig,
 	ServiceConfig,
@@ -871,4 +873,68 @@ function _probeLinksInference() {
 		mergedEmails,
 		badMergedLink,
 	];
+}
+
+// External config factories preserve `ctx` typing, inner callback inference,
+// and `DevEnvironmentFor<typeof factory>` unwrapping, while keeping the
+// returned value callable rather than assignable to `AnyDevConfig`.
+function _probeFactoryConfigs() {
+	const wrappedFactory = defineDevConfig((ctx) => ({
+		projectPrefix: "external",
+		services: { postgres: service.postgres() },
+		apps: {
+			web: {
+				port: 3000,
+				devCommand: "bun dev",
+				overlay: {
+					paths: ["/login"],
+					script: `${ctx.configDir}/overlay.js`,
+				},
+			},
+		},
+		seed: {
+			command: "bun seed.ts",
+			cwd: ctx.root,
+		},
+		env: (ports, urls) => ({
+			WEB_PORT: ports.web,
+			WEB_URL: urls.web,
+			PG_PORT: ports.postgres,
+			ROOT: ctx.root,
+		}),
+	}));
+
+	const evaluated = wrappedFactory({ root: "/repo", configDir: "/cfg" });
+	type _WrappedIsFactory = Expect<
+		Equal<typeof wrappedFactory extends AnyDevConfig ? true : false, false>
+	>;
+	type _EvaluatedIsAny = Expect<
+		Equal<typeof evaluated extends AnyDevConfig ? true : false, true>
+	>;
+	type _WrappedEnv = DevEnvironmentFor<typeof wrappedFactory>;
+	type _WrappedRoot = Expect<Equal<typeof evaluated.projectPrefix, string>>;
+	type _WrappedEnvVars = ReturnType<_WrappedEnv["buildEnvVars"]>;
+	type _WrappedWebUrl = Expect<Equal<_WrappedEnvVars["WEB_URL"], string>>;
+
+	const plainFactory = (ctx: DevConfigContext) =>
+		defineDevConfig({
+			projectPrefix: "external-plain",
+			services: {},
+			apps: {
+				api: { port: 4000, devCommand: "bun api" },
+			},
+			env: (ports) => ({
+				API_PORT: ports.api,
+				CFG_DIR: ctx.configDir,
+			}),
+		});
+
+	type _PlainEnv = DevEnvironmentFor<typeof plainFactory>;
+	type _PlainApiPort = Expect<Equal<_PlainEnv["ports"]["api"], number>>;
+	type _PlainEnvVars = ReturnType<_PlainEnv["buildEnvVars"]>;
+	type _PlainCfgDir = Expect<Equal<_PlainEnvVars["CFG_DIR"], string>>;
+
+	// @ts-expect-error - a factory must be evaluated before `createDevEnvironment`
+	const _bad = createDevEnvironment(wrappedFactory);
+	return [evaluated, plainFactory, _bad];
 }

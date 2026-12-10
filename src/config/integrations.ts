@@ -143,7 +143,7 @@ function withProfileOptions(
  */
 export function applyProfileIntegrations<T extends object>(
 	config: T,
-	options: { root?: string; profile?: string } = {},
+	options: { root?: string; profile?: string; external?: boolean } = {},
 ): T {
 	const input = config as IntegrationConfig & {
 		profiles?: Readonly<
@@ -155,7 +155,10 @@ export function applyProfileIntegrations<T extends object>(
 		? input.profiles?.[profileName]
 		: undefined;
 	if (!profileName || profileOverride?.integrations === undefined) {
-		return applyIntegrations(config, { root: options.root });
+		return applyIntegrations(config, {
+			root: options.root,
+			external: options.external,
+		});
 	}
 	const mergedIntegrations = mergeProfileIntegrations(
 		input.integrations,
@@ -164,7 +167,7 @@ export function applyProfileIntegrations<T extends object>(
 	);
 	return applyIntegrations(
 		{ ...config, integrations: mergedIntegrations },
-		{ root: options.root },
+		{ root: options.root, external: options.external },
 	);
 }
 
@@ -177,7 +180,7 @@ export function applyProfileIntegrations<T extends object>(
  */
 export function applyIntegrations<T extends object>(
 	config: T,
-	options: { root?: string } = {},
+	options: { root?: string; external?: boolean } = {},
 ): T {
 	const input = config as IntegrationConfig;
 	if ((input as { [APPLIED]?: true })[APPLIED]) return config;
@@ -186,7 +189,10 @@ export function applyIntegrations<T extends object>(
 	if (integrations.length === 0) return config;
 
 	let resolved = input;
-	const context = { root: options.root ?? findMonorepoRoot() };
+	const context = {
+		root: options.root ?? findMonorepoRoot(),
+		...(options.external !== undefined ? { external: options.external } : {}),
+	};
 	for (const integration of integrations) {
 		if (!integration.config) continue;
 		try {

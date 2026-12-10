@@ -2,7 +2,7 @@ import { getErrorMessage } from "hanzio";
 import { agentAwareProcessEnv } from "../core/child-env";
 import { buncargoCli, type CliInvocation } from "../core/cli-entry";
 import { EGRESS_GUARD_ENV_KEYS } from "../core/egress-guard/rules";
-import { PORT_OFFSET_ENV } from "../core/runtime-flags";
+import { CONFIG_PATH_ENV, PORT_OFFSET_ENV } from "../core/runtime-flags";
 import { shellQuote } from "../core/shell-quote";
 import type { LinkInspection, ResolvedLinkConfig } from "../types";
 import { CliError } from "./errors";
@@ -75,6 +75,7 @@ export function buildLinkedStartArgv(
  * into a linked repo started by `dev --with-links`.
  */
 const LINKED_CHILD_STRIP_ENV = [
+	CONFIG_PATH_ENV,
 	PORT_OFFSET_ENV,
 	"BUNCARGO_APP_NAME",
 	"BUNCARGO_APP_HOSTNAME",

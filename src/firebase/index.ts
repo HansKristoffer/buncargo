@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { totalmem } from "node:os";
-import { dirname, join, normalize, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { getErrorMessage } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { publicEnvCopies } from "../core/integration-cli";
@@ -14,7 +14,11 @@ import {
 	readInfisicalProjectId,
 } from "../core/secrets/project-config";
 import { shellQuote } from "../core/shell-quote";
-import { projectStateFilePath } from "../core/state-paths";
+import {
+	getProjectStateDir,
+	projectStateFilePath,
+	usesExternalProjectState,
+} from "../core/state-paths";
 import { formatWarn } from "../core/style";
 import type {
 	AppConfig,
@@ -31,6 +35,7 @@ import { firebaseCli } from "./cli";
 import {
 	anchorListenHost,
 	anchorPort,
+	EXTERNAL_FIREBASE_PROJECT_LINK,
 	emulatorEnv,
 	emulatorPorts,
 	FIREBASE_PUBLIC_ENV,
@@ -40,6 +45,7 @@ import {
 	inspectorAddress,
 	inspectorBasePort,
 	nodeCodebaseCount,
+	prefixExternalFirebasePath,
 	selectEmulators,
 	suiteListenHost,
 	suitePorts,
@@ -649,6 +655,7 @@ export function firebase(
 
 		config(config, ctx) {
 			const root = ctx?.root ?? findMonorepoRoot();
+			const external = ctx?.external ?? usesExternalProjectState(root);
 			checkouts.lastRoot = root;
 			const read = readFirebaseProject(workdirOf(root), configFile);
 			const selected = selectEmulators(read.raw, options.emulators);
@@ -661,10 +668,25 @@ export function firebase(
 			const inspector = selected.includes("functions")
 				? inspectorBasePort(options.inspectFunctions)
 				: undefined;
+			const externalFirebaseDir = external
+				? projectStateFilePath(root, "firebase")
+				: undefined;
+			const externalProjectLink = externalFirebaseDir
+				? {
+						link: join(externalFirebaseDir, EXTERNAL_FIREBASE_PROJECT_LINK),
+						target: dirname(read.path),
+					}
+				: undefined;
 			const watchPlan = selected.includes("functions")
 				? planFunctionsWatch({
-						projectDir: resolve(workdirOf(root), dirname(configFile)),
-						sources: functionsSourceDirs(raw),
+						projectDir:
+							externalFirebaseDir ??
+							resolve(workdirOf(root), dirname(configFile)),
+						sources: external
+							? functionsSourceDirs(raw).map((source) =>
+									prefixExternalFirebasePath(source),
+								)
+							: functionsSourceDirs(raw),
 						linkDirs: projectLinkDirs(root),
 						realpath: realpathOfExisting,
 					})
@@ -676,6 +698,8 @@ export function firebase(
 				resolvedProjectId: projectId,
 				configSecrets: config.secrets,
 				tmpDir: emulatorTmpDir(root),
+				external,
+				externalProjectLink,
 				inspectorBase: inspector,
 				watchPlan,
 			};
@@ -703,14 +727,27 @@ export function firebase(
 				);
 			}
 
+			const generatedConfigPath = externalFirebaseDir
+				? join(externalFirebaseDir, FIREBASE_GENERATED_CONFIG_FILE)
+				: normalize(join(workdirOption ?? ".", generatedConfigInWorkdir));
+			const effectiveDataDir =
+				dataDir === undefined
+					? undefined
+					: external && !isAbsolute(dataDir)
+						? resolve(getProjectStateDir(root), dataDir)
+						: dataDir;
+
 			const command = [
 				shellQuote(firebaseCli.resolve([workdirOf(root), root])),
 				"emulators:start",
 				"--config",
-				// Under a hidden folder, through the link `beforeServers` makes.
+				// Under a hidden folder (including `~/.buncargo/external`), through
+				// the non-dot-folder link `beforeServers` makes.
 				watchPlan?.kind === "link"
 					? `"$${FIREBASE_CONFIG_PATH_ENV}"`
-					: shellQuote(generatedConfigInWorkdir),
+					: external
+						? shellQuote(generatedConfigPath)
+						: shellQuote(generatedConfigInWorkdir),
 				"--project",
 				shellQuote(projectId),
 				...(selected.length > 0 ? ["--only", selected.join(",")] : []),
@@ -721,12 +758,12 @@ export function firebase(
 								: `--inspect-functions="$${INSPECTOR_PORT_ENV}"`,
 						]
 					: []),
-				...(dataDir
+				...(effectiveDataDir
 					? [
 							"--import",
-							shellQuote(dataDir),
+							shellQuote(effectiveDataDir),
 							"--export-on-exit",
-							shellQuote(dataDir),
+							shellQuote(effectiveDataDir),
 						]
 					: []),
 			].join(" ");
@@ -793,10 +830,8 @@ export function firebase(
 				generatedFiles: [
 					...(config.generatedFiles ?? []),
 					{
-						path: normalize(
-							join(workdirOption ?? ".", generatedConfigInWorkdir),
-						),
-						gitignore: true,
+						path: generatedConfigPath,
+						gitignore: !external,
 						render: (renderCtx) =>
 							`${JSON.stringify(
 								generatedFirebaseConfig(
@@ -809,6 +844,9 @@ export function firebase(
 									),
 									projectId,
 									listenHost,
+									external
+										? { projectLink: EXTERNAL_FIREBASE_PROJECT_LINK }
+										: undefined,
 								),
 								null,
 								2,
@@ -979,6 +1017,10 @@ export function firebase(
 					mkdirSync(emulatorCloudSdkDir(dir), { recursive: true });
 				}
 				removeStaleHubLocators(dir);
+				const externalLink = checkouts.configOf(ctx.root)?.externalProjectLink;
+				if (externalLink) {
+					ensureProjectLink(externalLink.link, externalLink.target);
+				}
 				await ensureCheckoutLink(ctx.root);
 
 				if (!functionsSelected(ctx.root)) return;
@@ -1081,8 +1123,14 @@ export function firebase(
 					project: projectOf,
 					workdir: workdirOf,
 					emulators: selectedOf,
-					dataDir: () =>
-						dataDir && normalize(join(workdirOption ?? ".", dataDir)),
+					dataDir: (root: string) => {
+						if (!dataDir) return undefined;
+						const isExternal =
+							checkouts.configOf(root)?.external ??
+							usesExternalProjectState(root);
+						if (isExternal || isAbsolute(dataDir)) return undefined;
+						return normalize(join(workdirOption ?? ".", dataDir));
+					},
 					...(options.functionsEnv
 						? {
 								functionsEnvPath: (root: string) =>

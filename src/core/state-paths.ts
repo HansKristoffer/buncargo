@@ -1,8 +1,12 @@
 import { execSync } from "node:child_process";
-import { chownSync, writeSync } from "node:fs";
+import { chownSync, existsSync, realpathSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getErrorMessage } from "hanzio";
+import { canonicalCheckoutPath } from "./canonical-path";
+import { CONFIG_FILENAMES, findMatchingUserConfig } from "./git-remote";
+import { configPathOverride } from "./runtime-flags";
+import { workspaceId } from "./workspace-identity";
 
 /**
  * Where buncargo keeps state on disk, in one place.
@@ -153,9 +157,142 @@ export function stateFilePath(
 	return join(getStateDir(home), filename);
 }
 
-/** `<root>/.buncargo`, per-checkout state, gitignored and disposable. */
+/** `~/.buncargo/configs`, user-level external configs matched by Git remote. */
+export function getUserConfigsDir(home = resolveUserHome()): string {
+	return join(getStateDir(home), "configs");
+}
+
+/** `~/.buncargo/external`, root for per-checkout state of external-config runs. */
+export function getExternalStateRoot(home = resolveUserHome()): string {
+	return join(getStateDir(home), "external");
+}
+
+/** `~/.buncargo/external/<checkout-hash>`, per-checkout state kept outside `root`. */
+export function getExternalProjectStateDir(
+	root: string,
+	home = resolveUserHome(),
+): string {
+	return join(getExternalStateRoot(home), workspaceId(root));
+}
+
+/** Resolve `path` through its nearest existing ancestor so symlinked roots (macOS `/var` -> `/private/var`) match for not-yet-written files. */
+function realpathThroughAncestor(path: string): string {
+	const resolved = resolve(path);
+	try {
+		return realpathSync(resolved);
+	} catch {
+		const parent = dirname(resolved);
+		if (parent === resolved) return resolved;
+		return join(realpathThroughAncestor(parent), relative(parent, resolved));
+	}
+}
+
+/** True when `target` is equal to or inside `parent` (after canonicalizing symlinks). */
+export function isPathInside(parent: string, target: string): boolean {
+	const canonicalParent = realpathThroughAncestor(parent);
+	const canonicalTarget = realpathThroughAncestor(target);
+	const rel = relative(canonicalParent, canonicalTarget);
+	return (
+		rel === "" ||
+		(rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+	);
+}
+
+/** True when `path` lies inside `~/.buncargo/external`. */
+export function isUnderExternalStateDir(
+	path: string,
+	home = resolveUserHome(),
+): boolean {
+	return isPathInside(getExternalStateRoot(home), path);
+}
+
+function hasInRepoConfig(root: string): boolean {
+	return CONFIG_FILENAMES.some((file) => existsSync(join(root, file)));
+}
+
+/**
+ * In-process external-config overrides set when `loadDevEnv` loads a config
+ * with an explicit `configPath` (so library callers that never set
+ * `BUNCARGO_CONFIG` still route project state outside `root`). Keyed by
+ * `<home>\0<canonicalRoot>` so relocating `HOME` isolates every entry.
+ */
+const externalCheckoutOverrides = new Map<string, boolean>();
+
+/** Record whether `root` is using an external config in this process. */
+export function markExternalCheckout(
+	root: string,
+	external: boolean,
+	home = resolveUserHome(),
+): void {
+	const key = `${home}\0${canonicalCheckoutPath(root)}`;
+	externalCheckoutOverrides.set(key, external);
+}
+
+/** Clear in-process external-config registrations (called from `clearDevEnvCache`). */
+export function clearExternalCheckouts(): void {
+	externalCheckoutOverrides.clear();
+}
+
+/**
+ * Whether per-checkout state for `root` belongs in `~/.buncargo/external/<hash>/`
+ * instead of `<root>/.buncargo/`:
+ *
+ * 1. In-process `loadDevEnv({ configPath })` decision recorded via {@link markExternalCheckout}.
+ * 2. Explicit `BUNCARGO_CONFIG` for this checkout (when `process.cwd()` is inside
+ *    `root`, or `root` has neither an in-repo config nor `<root>/.buncargo`).
+ *    Unrelated checkouts inspected by `ls`, `doctor`, `links` or `gc` keep their
+ *    own in-repo state.
+ * 3. In-repo `dev.config.ts` / `dev.config.js` in `root` → in-repo (always wins over `~/.buncargo/configs/`).
+ * 4. Existing `~/.buncargo/external/<hash>/` (with no `<root>/.buncargo`) → external,
+ *    so `stop`, `logs`, `restart`, `wait`, `gc` and the watchdog stay consistent without `--config`.
+ * 5. Matching user-level config under `~/.buncargo/configs/` → external.
+ */
+export function usesExternalProjectState(
+	root: string,
+	env: NodeJS.ProcessEnv = process.env,
+): boolean {
+	const home = resolveUserHome(env);
+	const canonicalRoot = canonicalCheckoutPath(root);
+
+	const recorded = externalCheckoutOverrides.get(`${home}\0${canonicalRoot}`);
+	if (recorded !== undefined) return recorded;
+
+	const envConfig = configPathOverride(env);
+	if (envConfig !== undefined) {
+		const inActiveCheckout = isPathInside(canonicalRoot, process.cwd());
+		const hasLocalRepoState =
+			hasInRepoConfig(canonicalRoot) ||
+			existsSync(join(canonicalRoot, STATE_DIRNAME));
+		if (inActiveCheckout || !hasLocalRepoState) {
+			const resolvedConfig = resolve(envConfig);
+			return !isPathInside(canonicalRoot, resolvedConfig);
+		}
+	}
+
+	if (hasInRepoConfig(canonicalRoot)) return false;
+
+	const externalDir = getExternalProjectStateDir(canonicalRoot, home);
+	if (
+		existsSync(externalDir) &&
+		!existsSync(join(canonicalRoot, STATE_DIRNAME))
+	) {
+		return true;
+	}
+
+	return (
+		findMatchingUserConfig(canonicalRoot, getUserConfigsDir(home)) !== undefined
+	);
+}
+
+/**
+ * Per-checkout state directory: `<root>/.buncargo` for in-repo configs, or
+ * `~/.buncargo/external/<checkout-hash>` when running with an external config
+ * so zero files are created inside `root`.
+ */
 export function getProjectStateDir(root: string): string {
-	return join(root, STATE_DIRNAME);
+	return usesExternalProjectState(root)
+		? getExternalProjectStateDir(root)
+		: join(root, STATE_DIRNAME);
 }
 
 /** A file directly inside {@link getProjectStateDir}. */

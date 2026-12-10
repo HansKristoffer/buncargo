@@ -36,6 +36,8 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Reactive cross-repo link watching (`runs.json` + `.buncargo/links.json`) | `src/core/link-watch.ts` |
 | Ad-hoc sibling-project run lookup (`lookupRunningApp` / `lookupRunningService`) | `src/core/sibling-lookup.ts` |
 | Reading the current Git branch from `.git/HEAD` | `src/core/git-branch.ts` |
+| Parsing Git remote URLs and matching `~/.buncargo/configs/` | `src/core/git-remote.ts` |
+| Per-route `hostsd` HTML script overlays (`app.overlay`) | `src/core/hosts/overlay.ts` |
 | Reactive one-shot codegen tasks (`onAppReady` / `watch`) | `src/core/process/reactive-tasks.ts` |
 | Package manager detection (`bun` / `pnpm` / `yarn` / `npm`) and lockfile/install commands | `src/core/package-manager.ts` |
 | Which Node a checkout asks for, where it is installed (`node: "project"`, nvm/fnm/Volta/mise/asdf) and which `node` is on `PATH` | `src/core/node-installs.ts` |

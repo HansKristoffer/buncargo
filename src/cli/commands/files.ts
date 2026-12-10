@@ -1,5 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
 import { getErrorMessage } from "hanzio";
 import {
 	type CheckoutFileSpec,
@@ -26,10 +25,10 @@ import {
 	loopbackUrlPort,
 	readDotenvFile,
 } from "../../core/loopback-env";
-import { findMonorepoRoot } from "../../core/ports";
 import { askChoice, isInteractive } from "../../core/prompt";
 import { plural } from "../../core/style";
-import { findConfigFile } from "../../loader/find-config-file";
+import { evaluateConfigExport } from "../../loader/evaluate-config";
+import { resolveConfigLocation } from "../../loader/find-config-file";
 import {
 	BASE_EXITS,
 	commaList,
@@ -50,19 +49,21 @@ async function loadCheckoutFiles(): Promise<{
 	root: string;
 	specs: CheckoutFileSpec[];
 }> {
-	const found = findConfigFile(process.cwd());
-	if (!found) {
+	const location = resolveConfigLocation(process.cwd());
+	if (!location) {
 		throw new CliError(
 			"No config file found. Run this inside a checkout with a dev.config.ts.",
 		);
 	}
 
-	const configPath = realpathSync(found);
-	const root = realpathSync(findMonorepoRoot(dirname(configPath)));
-	const mod = (await import(configPath)) as {
-		default?: { options?: { checkoutFiles?: unknown } };
-	};
-	const raw = mod.default?.options?.checkoutFiles;
+	const { configPath, root, configDir } = location;
+	const mod = (await import(configPath)) as { default?: unknown };
+	const evaluated =
+		mod.default !== undefined
+			? evaluateConfigExport(mod.default, { root, configDir }, configPath)
+			: undefined;
+	const raw = (evaluated?.options as { checkoutFiles?: unknown } | undefined)
+		?.checkoutFiles;
 
 	const errors = checkoutFileErrors(raw);
 	if (errors.length > 0) throw new CliError(errors[0] ?? "", errors.slice(1));

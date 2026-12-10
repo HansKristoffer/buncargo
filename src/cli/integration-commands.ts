@@ -1,7 +1,7 @@
-import { dirname } from "node:path";
 import { applyIntegrations } from "../config/integrations";
 import { findMonorepoRoot } from "../core/ports";
-import { findConfigFile } from "../loader/find-config-file";
+import { evaluateConfigExport } from "../loader/evaluate-config";
+import { resolveConfigLocation } from "../loader/find-config-file";
 import type {
 	AnyDevEnvironment,
 	BuncargoIntegration,
@@ -24,15 +24,25 @@ const BUILT_IN: Record<string, () => Promise<BuncargoIntegration>> = {
 export async function readAppliedConfig(): Promise<
 	IntegrationConfig | undefined
 > {
-	const path = findConfigFile(process.cwd());
-	if (!path) return undefined;
+	let location: ReturnType<typeof resolveConfigLocation>;
 	try {
-		const config = (await import(path)).default as
-			IntegrationConfig | undefined;
-		// The config's checkout, as `loadDevEnv` resolves it.
-		return config
-			? applyIntegrations(config, { root: findMonorepoRoot(dirname(path)) })
-			: undefined;
+		location = resolveConfigLocation(process.cwd());
+	} catch {
+		return undefined;
+	}
+	if (!location) return undefined;
+	try {
+		const mod = (await import(location.configPath)) as { default?: unknown };
+		if (mod.default === undefined) return undefined;
+		const config = evaluateConfigExport(
+			mod.default,
+			{ root: location.root, configDir: location.configDir },
+			location.configPath,
+		) as unknown as IntegrationConfig;
+		return applyIntegrations(config, {
+			root: location.root,
+			external: location.external,
+		});
 	} catch {
 		return undefined;
 	}

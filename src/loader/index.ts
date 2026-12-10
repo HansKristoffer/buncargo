@@ -1,3 +1,10 @@
 export { clearDevEnvCache } from "./cache";
-export { findCheckoutRoot, findConfigFile } from "./find-config-file";
+export { evaluateConfigExport } from "./evaluate-config";
+export {
+	findCheckoutRoot,
+	findConfigFile,
+	type ResolveConfigOptions,
+	type ResolvedConfigLocation,
+	resolveConfigLocation,
+} from "./find-config-file";
 export { loadDevEnv } from "./load-dev-env";

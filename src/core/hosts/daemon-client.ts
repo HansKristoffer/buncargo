@@ -133,7 +133,8 @@ const ROUTE_RETRY_MS = 50;
  */
 const REFRESH_PROBE_TIMEOUT_MS = 1000;
 
-export type DaemonRouteCheck = { ok: true } | { ok: false; reason: string };
+export type DaemonRouteCheck =
+	{ ok: true; protocol?: number } | { ok: false; reason: string };
 
 /**
  * Wait until the daemon is actually serving `hostnames`.
@@ -177,7 +178,9 @@ export async function waitForDaemonRoutes(
 			missing = hostnames.filter((hostname) => !served.has(hostname));
 			if (missing.length === 0) {
 				const hijack = await describeLoopbackHijack(options.port);
-				return hijack ? { ok: false, reason: hijack } : { ok: true };
+				return hijack
+					? { ok: false, reason: hijack }
+					: { ok: true, protocol: health.protocol };
 			}
 		}
 

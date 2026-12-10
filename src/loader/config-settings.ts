@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { basename } from "node:path";
 import { getErrorMessage } from "hanzio";
 import {
 	validateCheckShape,
@@ -10,7 +10,8 @@ import {
 	type ShapeChecks,
 } from "../config/validation/shape-checks";
 import type { CheckConfig, TypecheckConfig } from "../types";
-import { findRootConfigFile } from "./find-config-file";
+import { evaluateConfigExport } from "./evaluate-config";
+import { resolveConfigLocation } from "./find-config-file";
 
 export interface RootConfigKey<T> {
 	config?: T;
@@ -35,13 +36,20 @@ async function loadRootConfigKey<T>(
 	validate: (value: unknown, checks: ShapeChecks) => void,
 	whole = false,
 ): Promise<RootConfigKey<T>> {
-	const file = findRootConfigFile(root);
-	if (!file) return { errors: [] };
+	const location = resolveConfigLocation(root, { walkUp: false });
+	if (!location) return { errors: [] };
 
+	const file = basename(location.configPath);
 	let config: Record<string, unknown> | undefined;
 	try {
-		const mod = (await import(join(root, file))) as { default?: unknown };
-		config = mod.default as Record<string, unknown> | undefined;
+		const mod = (await import(location.configPath)) as { default?: unknown };
+		if (mod.default !== undefined) {
+			config = evaluateConfigExport(
+				mod.default,
+				{ root: location.root, configDir: location.configDir },
+				location.configPath,
+			);
+		}
 	} catch (error) {
 		return {
 			warning: `Could not load ${file}, so its ${key} settings are not applied: ${getErrorMessage(error)}`,

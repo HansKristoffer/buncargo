@@ -3,6 +3,7 @@ import {
 	identityRouteOwners,
 	loadHostRoutes,
 	machineMkcert,
+	OVERLAY_HOSTS_PROTOCOL,
 	removeHostRoutes,
 	routesFromPlan,
 	syncCertificateForRoutes,
@@ -167,6 +168,17 @@ export async function activateNamedHosts(
 		const serving = await deps.waitForDaemonRoutes(hostnames);
 		if (!serving.ok) return fallBack(serving.reason);
 
+		const hasOverlay = hosts.plan.some((entry) => entry.overlay?.length);
+		if (
+			hasOverlay &&
+			serving.protocol !== undefined &&
+			serving.protocol < OVERLAY_HOSTS_PROTOCOL
+		) {
+			notes.push(
+				`Installed named-hosts daemon (protocol ${serving.protocol}) does not support app.overlay. Run \`buncargo hosts install\` to update it.`,
+			);
+		}
+
 		options.signal?.throwIfAborted();
 		env.setNamedHostsActive(true, {
 			caPath: result.caPath,
@@ -214,7 +226,16 @@ async function activateTailscaleHosts(
 		env.setNamedHostsActive(Object.keys(result.urls).length > 0, {
 			tailscaleUrls: result.urls,
 		});
-		return [...result.notes, ...result.fallbacks.map(unavailable)];
+		const overlayNote = hosts.plan.some((entry) => entry.overlay?.length)
+			? [
+					"app.overlay only injects scripts through the local hostsd proxy and is ignored in Tailscale mode.",
+				]
+			: [];
+		return [
+			...result.notes,
+			...overlayNote,
+			...result.fallbacks.map(unavailable),
+		];
 	} catch (error) {
 		// The record's lock or file, never Tailscale itself: that degrades
 		// inside. The run goes on with its plain URLs either way.
@@ -235,7 +256,8 @@ function routeOwnedByThisRun(
 		existing.name === wanted.name &&
 		existing.root === wanted.root &&
 		existing.pid === wanted.pid &&
-		existing.processIdentity === wanted.processIdentity
+		existing.processIdentity === wanted.processIdentity &&
+		JSON.stringify(existing.overlay) === JSON.stringify(wanted.overlay)
 	);
 }
 

@@ -178,6 +178,16 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
   before its first ping. Never answer this by shortening the app's keep-alive. Only elapsed time
   proves it, so its test is the opt-in `test:integration-proxy-idle`. The redirect-only `:80`
   listener keeps a 10s timeout.
+- `overlay.ts` implements per-route HTML script overlays (`app.overlay`, `HOSTS_PROTOCOL` 3 while
+  keeping `MIN_HOSTS_PROTOCOL` 2 so apps without overlays never force a daemon upgrade). Matching
+  `GET` requests with `Accept: text/html` strip `Accept-Encoding`, `If-None-Match` and
+  `If-Modified-Since` upstream, inject `<script src="/__buncargo/overlay.js" defer></script>`
+  before `</body>` on uncompressed `text/html` responses (dropping `Transfer-Encoding` and `ETag`
+  and setting the exact `Content-Length`), and serve the script file straight from disk per request
+  with `Cache-Control: no-store`. Because `routes.json` is user-writable while `hostsd` runs as
+  root, `serveOverlayScript` opens with `O_NONBLOCK`, requires an absolute regular file within a
+  5 MiB cap, and verifies ownership by the invoking user when `uid === 0`. Non-matching paths,
+  non-HTML responses and WebSocket upgrades pass through untouched.
 
 ## Tailscale mode
 

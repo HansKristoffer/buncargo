@@ -17,6 +17,7 @@ export {
 	runHostsUninstall,
 } from "./onboarding";
 export { getRoutesPath } from "./paths";
+export { OVERLAY_HOSTS_PROTOCOL } from "./protocol";
 export type { ProxyHealth } from "./proxy";
 export {
 	isRouteLive,

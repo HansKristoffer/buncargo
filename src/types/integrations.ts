@@ -96,6 +96,12 @@ export interface IntegrationConfigContext {
 	 * directory, which is wherever inside the checkout `buncargo` was run.
 	 */
 	root: string;
+	/**
+	 * True when loaded from an external config (outside `root`). Integrations
+	 * should write generated artifacts into `getProjectStateDir(root)` instead
+	 * of modifying `root`.
+	 */
+	external?: boolean;
 }
 
 /** One app, as handed to {@link BuncargoIntegration.appEnv} and `describeApp`. */

@@ -44,6 +44,8 @@ type EnvironmentOptions = {
 	suffix?: string;
 	containerRuntime?: string;
 	root?: string;
+	/** True when loaded from an external config (outside `root`). */
+	externalConfig?: boolean;
 	/** Active profile name (`profiles.<name>`), applying its `env` and `secrets` overrides. */
 	profile?: string;
 	/** Explicit app selection (`buncargo dev <app>...`), overriding `profiles.default.apps` for `activeApps`. */
@@ -89,6 +91,7 @@ export function createDevEnvironment<
 
 interface PreparedConfig {
 	root: string;
+	external: boolean | undefined;
 	/** `.infisical.json`'s project id, read at most once per checkout. */
 	projectId: () => string | undefined;
 	withProjectSecrets: DevConfig<AnyServices, AnyApps>;
@@ -98,6 +101,7 @@ interface PreparedConfig {
 function prepareBaseConfig(
 	config: DevConfig<AnyServices, AnyApps>,
 	root: string,
+	external?: boolean,
 ): PreparedConfig {
 	// Read only when the config or its integrations declare secrets.
 	let projectId: string | null | undefined;
@@ -110,7 +114,7 @@ function prepareBaseConfig(
 	const applyProjectSecrets = (target: DevConfig<AnyServices, AnyApps>) =>
 		applyInfisicalProjectConfig(target, getProjectId);
 	const withProjectSecrets = applyProjectSecrets(config);
-	const integrated = applyIntegrations(withProjectSecrets, { root });
+	const integrated = applyIntegrations(withProjectSecrets, { root, external });
 	const baseApplied =
 		integrated === withProjectSecrets
 			? withProjectSecrets
@@ -118,6 +122,7 @@ function prepareBaseConfig(
 	assertValidConfig(baseApplied);
 	return {
 		root,
+		external,
 		projectId: getProjectId,
 		withProjectSecrets,
 		baseApplied,
@@ -131,7 +136,8 @@ function createEnvironment(
 	preResolved?: { profile?: string; resolved: ResolvedDevConfig },
 ): DevEnvironment<AnyServices, AnyApps> {
 	const root = preparedBase?.root ?? options.root ?? findMonorepoRoot();
-	const prepared = preparedBase ?? prepareBaseConfig(config, root);
+	const external = preparedBase?.external ?? options.externalConfig;
+	const prepared = preparedBase ?? prepareBaseConfig(config, root, external);
 	const profileName = activeProfileName(config.profiles, options.profile);
 
 	let resolved: ResolvedDevConfig;
@@ -146,6 +152,7 @@ function createEnvironment(
 			const integrated = applyProfileIntegrations(prepared.withProjectSecrets, {
 				root,
 				profile: profileName,
+				external,
 			});
 			applied = applyInfisicalProjectConfig(integrated, prepared.projectId);
 			// Every profile was validated against the base config's

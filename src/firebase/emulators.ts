@@ -5,6 +5,7 @@
  * decisions are tested without the CLI.
  */
 
+import { isAbsolute, posix } from "node:path";
 import { isRecord, recordFromKeys } from "hanzio";
 import { isLoopbackBind } from "../core/ports";
 import { functionsCodebases, record } from "./project";
@@ -312,12 +313,135 @@ function normalizeDemoStorage(storage: unknown, projectId: string): unknown {
 }
 
 /**
+ * Symlink placed inside the external Firebase wrapper directory beside
+ * `firebase.buncargo.json`, pointing at the directory that holds the repo's
+ * `firebase.json`.
+ *
+ * `firebase-tools` resolves `firebase.json` paths with
+ * `path.normalize(path.join(projectDir, pathName))` and rejects anything that
+ * traverses outside `projectDir` (`..`). Rewriting relative paths under this
+ * child symlink keeps them strictly inside `projectDir` while leaving zero
+ * files in the target checkout.
+ */
+export const EXTERNAL_FIREBASE_PROJECT_LINK = "project";
+
+/**
+ * Top-level `firebase.json` sections whose relative path fields must be
+ * prefixed with {@link EXTERNAL_FIREBASE_PROJECT_LINK} when the generated
+ * config is written outside the checkout (external config mode).
+ */
+const FIREBASE_RELATIVE_PATH_FIELDS: Readonly<
+	Record<string, readonly string[]>
+> = {
+	firestore: ["rules", "indexes"],
+	functions: ["source"],
+	storage: ["rules"],
+	database: ["rules"],
+	hosting: ["public"],
+	dataconnect: ["source"],
+	apphosting: ["rootDir"],
+};
+
+/**
+ * Prefix one relative `firebase.json` path with `linkName` so it stays
+ * relative inside the external wrapper directory (`"."` -> `"project"`,
+ * `"./apps/functions"` -> `"project/apps/functions"`).
+ */
+export function prefixExternalFirebasePath(
+	value: string,
+	linkName: string = EXTERNAL_FIREBASE_PROJECT_LINK,
+): string {
+	const trimmed = value.trim();
+	if (trimmed === "" || isAbsolute(trimmed)) return value;
+	const normalized = posix.normalize(trimmed.replaceAll("\\", "/"));
+	if (normalized === "..") return value;
+	if (normalized.startsWith("../")) return value;
+	return normalized === "." ? linkName : posix.join(linkName, normalized);
+}
+
+function rewriteRelativePathField(value: unknown, linkName: string): unknown {
+	if (typeof value !== "string") return value;
+	return prefixExternalFirebasePath(value, linkName);
+}
+
+function rewriteSectionPaths(
+	section: string,
+	entry: unknown,
+	fields: readonly string[],
+	linkName: string,
+): unknown {
+	if (Array.isArray(entry)) {
+		return entry.map((item) =>
+			rewriteSectionPaths(section, item, fields, linkName),
+		);
+	}
+	if (!isRecord(entry)) return entry;
+
+	let changed = false;
+	const next: Json = { ...entry };
+	for (const field of fields) {
+		if (!(field in next)) {
+			// `firebase-tools` defaults `functions.source` to `"functions"` relative
+			// to `projectDir`; make it explicit under the project symlink so it does
+			// not look inside the external wrapper dir.
+			if (section === "functions" && field === "source") {
+				next[field] = posix.join(linkName, "functions");
+				changed = true;
+			}
+			continue;
+		}
+		const rewritten = rewriteRelativePathField(next[field], linkName);
+		if (rewritten !== next[field]) {
+			next[field] = rewritten;
+			changed = true;
+		}
+	}
+	return changed ? next : entry;
+}
+
+/**
+ * Rewrite relative file/directory paths in a `firebase.json` object to go
+ * through `linkName` (default `"project"`), keeping every path relative inside
+ * `projectDir` for `firebase-tools`' `Config.path()` check.
+ */
+export function rewriteFirebaseConfigPaths(
+	raw: Json,
+	linkName: string = EXTERNAL_FIREBASE_PROJECT_LINK,
+): Json {
+	let changed = false;
+	const next: Json = { ...raw };
+	for (const [section, fields] of Object.entries(
+		FIREBASE_RELATIVE_PATH_FIELDS,
+	)) {
+		if (!(section in next)) continue;
+		const updated = rewriteSectionPaths(
+			section,
+			next[section],
+			fields,
+			linkName,
+		);
+		if (updated !== next[section]) {
+			next[section] = updated;
+			changed = true;
+		}
+	}
+	return changed ? next : raw;
+}
+
+/**
  * `firebase.json` with this checkout's ports.
  *
  * Every port is written out, because the CLI picks a free one for an unset
  * hub, UI, logging or Eventarc port, and nothing could then tell the apps
  * where it went. Listen hosts `firebase.json` leaves out default to
  * `listenHost` (see {@link suiteListenHost}).
+ *
+ * When `options.projectLink` is given (external configs where
+ * `firebase.buncargo.json` is written outside the checkout), relative paths
+ * (`firestore.rules`, `firestore.indexes`, `functions.source`, `storage.rules`,
+ * etc.) are rewritten beneath that child symlink so `firebase-tools`'
+ * `Config.path()` stays inside `projectDir` without writing any file in the
+ * target checkout.
  */
 export function generatedFirebaseConfig(
 	raw: Json,
@@ -325,6 +449,7 @@ export function generatedFirebaseConfig(
 	ports: FirebaseEmulatorPorts,
 	projectId: string,
 	listenHost = "127.0.0.1",
+	options?: { projectLink?: string },
 ): Json {
 	const block = emulatorsBlock(raw);
 	const emulators: Json = { ...block };
@@ -352,13 +477,17 @@ export function generatedFirebaseConfig(
 		});
 	}
 
-	return {
+	const generated: Json = {
 		...raw,
 		...(raw.storage !== undefined
 			? { storage: normalizeDemoStorage(raw.storage, projectId) }
 			: {}),
 		emulators,
 	};
+
+	return options?.projectLink
+		? rewriteFirebaseConfigPaths(generated, options.projectLink)
+		: generated;
 }
 
 /**

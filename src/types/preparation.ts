@@ -136,7 +136,7 @@ export interface MigrationConfig {
 	name: string;
 	/** Command to run the migration */
 	command: string;
-	/** Working directory relative to monorepo root */
+	/** Working directory (absolute, or relative to monorepo root). */
 	cwd?: string;
 	/** Infisical scope (or layered scopes) for this command. Default: the config-level `secrets`. `false`: none. */
 	secrets?: SecretsScopeInput | false;
@@ -196,7 +196,7 @@ export interface SeedConfig<
 	beforeApps?: boolean;
 	/** Command to run the seeder */
 	command: string;
-	/** Working directory relative to monorepo root */
+	/** Working directory (absolute, or relative to monorepo root). */
 	cwd?: string;
 	/** Infisical scope (or layered scopes) for the seeder. Default: the config-level `secrets`. `false`: none. */
 	secrets?: SecretsScopeInput | false;

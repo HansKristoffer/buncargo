@@ -1,6 +1,7 @@
-import { normalize } from "node:path";
+import { isAbsolute, normalize } from "node:path";
 import { getErrorMessage } from "hanzio";
 import { sanitizeTld } from "../../core/hosts/plan";
+import { isUnderExternalStateDir } from "../../core/state-paths";
 import { appDependents } from "../../planning";
 import { resolvePrismaConfig } from "../../prisma/config";
 import type { AnyDevConfig, TaskConfig } from "../../types";
@@ -265,7 +266,11 @@ export function validateReferences(
 
 	const generatedPaths = new Set<string>();
 	for (const [index, file] of (config.generatedFiles ?? []).entries()) {
-		checkRelativePath(`generatedFiles.${index}.path`, file.path);
+		const isExternalArtifact =
+			isAbsolute(file.path) && isUnderExternalStateDir(file.path);
+		if (!isExternalArtifact) {
+			checkRelativePath(`generatedFiles.${index}.path`, file.path);
+		}
 		const normalized = normalize(file.path);
 		if (generatedPaths.has(normalized)) {
 			errors.push(`generatedFiles lists ${file.path} twice`);

@@ -68,7 +68,7 @@ async function showHelp(): Promise<void> {
 buncargo - Development environment CLI
 
 USAGE:
-  bunx buncargo <command> [options]
+  bunx buncargo [--config <path>] <command> [options]
 
 COMMANDS:
 ${rows.join("\n")}

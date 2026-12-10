@@ -1,8 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getErrorMessage } from "hanzio";
+import { markCheckoutTempDir } from "../core/checkout-temp-dirs";
 import { toPortMap, toUrlMap } from "../core/ports";
 import { writeFileAtomicSync } from "../core/registry-file";
+import {
+	getProjectStateDir,
+	isUnderExternalStateDir,
+} from "../core/state-paths";
 import type { GeneratedFileContext } from "../types";
 import type { DevEnvContext } from "./context";
 import type { DevEnvVarsApi } from "./env-vars";
@@ -74,7 +79,16 @@ export function renderGeneratedFiles(
 			);
 		}
 
-		const changed = writeIfChanged(resolve(ctx.root, file.path), content);
+		const targetPath = resolve(ctx.root, file.path);
+		const changed = writeIfChanged(targetPath, content);
+		if (isUnderExternalStateDir(targetPath)) {
+			markCheckoutTempDir({
+				path: getProjectStateDir(ctx.root),
+				root: ctx.root,
+				owner: "external",
+				pidFiles: [],
+			});
+		}
 		return changed ? [file.path] : [];
 	});
 }

@@ -36,6 +36,7 @@ export function validateApps(
 						"extraPorts",
 						"expose",
 						"healthEndpoint",
+						"overlay",
 					] as const)
 						if (app[field] !== undefined)
 							errors.push(`Worker "${name}" cannot set ${field}`);

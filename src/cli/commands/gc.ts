@@ -36,6 +36,7 @@ import {
 	retireRuns,
 	runLivenessAsync,
 } from "../../core/run-registry";
+import { getExternalStateRoot } from "../../core/state-paths";
 import { plural } from "../../core/style";
 import { DETACHED_IDLE_LIMIT_MS } from "../../core/watchdog-constants";
 import { defineCommand } from "../command-spec";
@@ -405,7 +406,7 @@ async function finishGc(
 	try {
 		const items = await cleanCheckoutTempDirs({
 			dryRun: request.dryRun,
-			tempParents: systemTempParents(),
+			tempParents: [...systemTempParents(), getExternalStateRoot()],
 			checkoutPresence,
 			liveRoot,
 			probes: { isAlive: isProcessAlive, listening: socketListening },

@@ -175,8 +175,27 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	actions?: readonly AppAction[];
 	/** Start this app after public tunnels are open so env sees *_PUBLIC_URL. */
 	needsPublicUrls?: boolean;
+	/**
+	 * Dev-only HTML route script overlay served through `hostsd` (`.localhost`).
+	 * Injects `/__buncargo/overlay.js` into matching `GET` `text/html` responses
+	 * without editing app code. Leaves non-matching paths, non-HTML responses,
+	 * WebSocket upgrades, and loopback URLs untouched.
+	 */
+	overlay?: AppOverlayConfig | readonly AppOverlayConfig[];
 	/** Computed env vars injected only into this app's own processes */
 	envVars?: (...args: never[]) => EnvValues;
+}
+
+/** See {@link AppOptions.overlay}. */
+export interface AppOverlayConfig {
+	/**
+	 * URL pathnames to inject into (e.g. `["/login", "/auth/*"]`).
+	 * Exact paths match that pathname; a trailing `/*` matches the prefix and
+	 * any subpath under it.
+	 */
+	paths: readonly string[];
+	/** Local JS file to serve same-origin at `/__buncargo/overlay.js` (absolute, or relative to checkout root). */
+	script: string;
 }
 
 /** See {@link AppOptions.watch}. */
@@ -328,6 +347,7 @@ export type WorkerAppConfig<TStatic extends EnvValues = EnvValues> =
 		expose?: never;
 		healthEndpoint?: never;
 		warm?: never;
+		overlay?: never;
 	};
 export type AppConfig<TStatic extends EnvValues = EnvValues> =
 	| (AppOptions<TStatic> & { kind?: "server"; port: number })

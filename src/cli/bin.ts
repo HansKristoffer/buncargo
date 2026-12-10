@@ -1,11 +1,18 @@
 #!/usr/bin/env bun
 
-import { basename, dirname } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { noteCheckoutCommand } from "../core/run-activity";
+import { CONFIG_PATH_ENV } from "../core/runtime-flags";
 import { findCheckoutRoot } from "../loader/find-config-file";
 import { runCommand } from "./command-spec";
-import { loadCommand, resolveCommandAlias } from "./commands/registry";
+import {
+	hasCommand,
+	loadCommand,
+	resolveCommandAlias,
+} from "./commands/registry";
+import { extractConfigFlag } from "./config-arg";
 import { toCliError } from "./errors";
 import * as log from "./log";
 import { guardVersion } from "./version-guard";
@@ -65,7 +72,21 @@ async function main(): Promise<void> {
 	const cliDir = dirname(fileURLToPath(import.meta.url));
 	await guardVersion(basename(dirname(cliDir)) === "src");
 
-	const args = process.argv.slice(2);
+	const extracted = extractConfigFlag(process.argv.slice(2), {
+		isBuiltInCommand: hasCommand,
+	});
+	if (extracted.error) log.fail(extracted.error);
+	if (extracted.configPath !== undefined && !extracted.asksForHelp) {
+		const resolvedConfig = resolve(process.cwd(), extracted.configPath);
+		if (!existsSync(resolvedConfig)) {
+			log.fail(`Config file not found (--config): ${resolvedConfig}`);
+		}
+		// Forward to detached runs and in-checkout commands; `dev-links.ts`
+		// strips `BUNCARGO_CONFIG` before spawning a linked repo.
+		process.env[CONFIG_PATH_ENV] = resolvedConfig;
+	}
+
+	const args = extracted.args;
 	const first = args[0];
 
 	// A command in a checkout is the checkout in use: a detached run's idle
@@ -76,7 +97,14 @@ async function main(): Promise<void> {
 		first !== "help" &&
 		first !== "version" &&
 		first !== "gc";
-	const root = usesCheckout ? findCheckoutRoot(process.cwd()) : undefined;
+	let root: string | undefined;
+	if (usesCheckout) {
+		try {
+			root = findCheckoutRoot(process.cwd());
+		} catch {
+			// A missing BUNCARGO_CONFIG is reported by the command itself; `--help` still prints.
+		}
+	}
 	if (root !== undefined) noteCheckoutCommand(root);
 
 	const code = await dispatch(args);
