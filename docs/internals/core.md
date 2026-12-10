@@ -21,7 +21,10 @@ Traps in the cross-cutting modules of `src/core/`. Who owns which concern is the
   version manager's shim, whose answer depends on the directory it runs in.
 - `read-scope.ts`: inside `shareReads` (doctor), each `sharedRead` key is read once across every
   profile's checks. Outside a scope every read is fresh, because a `dev` process lives for hours.
-- `state-paths.ts` owns `~/.buncargo` (machine-wide) and `<root>/.buncargo` (per checkout), plus the
+- `state-paths.ts` owns `~/.buncargo` (machine-wide), `<root>/.buncargo` (per checkout),
+  `~/.buncargo/configs` (repo-matched external configs) and `~/.buncargo/external/<workspaceId>`
+  (per-checkout state when running from an external config so zero files land in `root`; marked
+  with `.buncargo-owner.json` so `buncargo gc` prunes it once the checkout is deleted), plus the
   `sudo`-aware home and chown that keep the first correct when the root daemon writes it. Tests
   relocate state by pointing `HOME` elsewhere, deliberately not through a dedicated override: a
   second mechanism outranking `HOME` leaks between test files that already isolate this way.

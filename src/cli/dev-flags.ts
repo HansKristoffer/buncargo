@@ -54,6 +54,12 @@ export const DEV_SPEC = {
 			description:
 				"Apply a profile's apps, env and secrets overrides (default: the profile named default)",
 		},
+		config: {
+			kind: "string",
+			value: "<path>",
+			description:
+				"Path to a dev.config.ts file (overrides BUNCARGO_CONFIG and auto-discovery)",
+		},
 		attach: {
 			kind: "string",
 			value: "<app>",

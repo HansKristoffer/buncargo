@@ -1,6 +1,7 @@
 import type {
 	AppConfig,
 	AppOptions,
+	AppOverlayConfig,
 	AppWatchConfig,
 	CaptureConfig,
 	DevConfig,
@@ -97,6 +98,7 @@ export const APP_KEYS = {
 	essential: "boolean",
 	actions: "shape",
 	needsPublicUrls: "boolean",
+	overlay: "shape",
 	envVars: "function",
 } as const satisfies Record<
 	keyof AppOptions | keyof Extract<AppConfig, { kind: "worker" }>,
@@ -211,6 +213,11 @@ export const WATCH_KEYS = {
 	ignore: "shape",
 	debounceMs: "shape",
 } as const satisfies Record<keyof AppWatchConfig, FieldCheck>;
+
+export const OVERLAY_KEYS = {
+	paths: "shape",
+	script: "string",
+} as const satisfies Record<keyof AppOverlayConfig, FieldCheck>;
 
 export const TASK_KEYS = {
 	command: "shape",

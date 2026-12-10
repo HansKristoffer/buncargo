@@ -99,6 +99,15 @@ export function barOfferOptedOut(
 	return env.BUNCARGO_BAR === "0";
 }
 
+/** `BUNCARGO_CONFIG` - explicit path to a dev.config.ts/.js file, overriding auto-discovery. */
+export const CONFIG_PATH_ENV = "BUNCARGO_CONFIG";
+
+export function configPathOverride(
+	env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+	return readTrimmed(env, CONFIG_PATH_ENV);
+}
+
 /** `BUNCARGO_PORT_OFFSET` - hard port offset that skips hashing and probing. */
 export const PORT_OFFSET_ENV = "BUNCARGO_PORT_OFFSET";
 

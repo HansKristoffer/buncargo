@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { resolve } from "node:path";
 import { getErrorMessage } from "hanzio";
 import { validateSupplementShapes } from "../../config/validation/config-shapes";
 import { createShapeChecks } from "../../config/validation/shape-checks";
@@ -218,7 +218,7 @@ export async function runPredeploy(
 	const seed = planPredeploySeed(config, inputs.seed, deploy);
 
 	const exec = async (command: string, cwd = ".") => {
-		const result = await io.run(command, join(root, cwd));
+		const result = await io.run(command, resolve(root, cwd));
 		if (result.exitCode === 0) return;
 		const message = `predeploy: \`${command}\` exited ${result.exitCode}.`;
 		throw new CliError(message, ["Its output is above."]);
@@ -302,7 +302,7 @@ async function migrate(
 	for (let attempt = 1; ; attempt++) {
 		const result = await io.run(
 			migration.command,
-			join(root, migration.cwd ?? "."),
+			resolve(root, migration.cwd ?? "."),
 		);
 		if (result.exitCode === 0) return undefined;
 

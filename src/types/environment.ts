@@ -15,6 +15,7 @@ import type {
 	AnyProfileConfig,
 	CheckoutFile,
 	DevConfig,
+	DevConfigContext,
 	DevConfigLike,
 	EnvValues,
 	HostsRuntime,
@@ -387,8 +388,14 @@ export interface AnyDevEnvironment extends Omit<
  * env.urls.api; // typed
  * ```
  */
+type UnwrapDevConfig<TConfig> = TConfig extends (
+	ctx: DevConfigContext,
+) => infer TResult
+	? TResult
+	: TConfig;
+
 export type DevEnvironmentFor<TConfig extends DevConfigLike> =
-	TConfig extends DevConfig<
+	UnwrapDevConfig<TConfig> extends DevConfig<
 		infer TServices,
 		infer TApps,
 		infer TEnv,

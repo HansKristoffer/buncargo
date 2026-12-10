@@ -1,4 +1,10 @@
-import type { HostsOptionsLike, NamedHost, ResolvedService } from "../../types";
+import type {
+	AppOverlayConfig,
+	HostsOptionsLike,
+	NamedHost,
+	ResolvedService,
+} from "../../types";
+import { normalizeAppOverlays } from "./overlay";
 
 const RESERVED_HOST_LABELS = new Set([
 	"dev",
@@ -136,7 +142,16 @@ function joinHostname(labels: string[]): string {
 export function planNamedHosts(input: {
 	projectPrefix: string;
 	worktreeSuffix?: string | null;
-	apps: Readonly<Record<string, { port?: number }>>;
+	root?: string;
+	apps: Readonly<
+		Record<
+			string,
+			{
+				port?: number;
+				overlay?: AppOverlayConfig | readonly AppOverlayConfig[];
+			}
+		>
+	>;
 	services: Readonly<Record<string, ResolvedService>>;
 	ports: Record<string, number>;
 	hosts: boolean | HostsOptionsLike;
@@ -158,6 +173,7 @@ export function planNamedHosts(input: {
 		name: string,
 		baseLabels: string[],
 		targetPort: number,
+		overlay?: readonly AppOverlayConfig[],
 	): NamedHost => ({
 		kind,
 		name,
@@ -167,9 +183,10 @@ export function planNamedHosts(input: {
 		]),
 		baseHostname: joinHostname(baseLabels),
 		targetPort,
+		...(overlay?.length ? { overlay } : {}),
 	});
 
-	for (const name of Object.keys(input.apps)) {
+	for (const [name, app] of Object.entries(input.apps)) {
 		const port = input.ports[name];
 		if (port === undefined) continue;
 
@@ -180,7 +197,8 @@ export function planNamedHosts(input: {
 			projectLabel,
 			...tldLabels,
 		];
-		plan.push(namedHost("app", name, baseLabels, port));
+		const overlay = normalizeAppOverlays(app.overlay, input.root);
+		plan.push(namedHost("app", name, baseLabels, port, overlay));
 	}
 
 	for (const name of selectNamedServiceKeys(input.services, options.services)) {

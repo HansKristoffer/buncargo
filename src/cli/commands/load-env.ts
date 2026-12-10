@@ -75,7 +75,7 @@ export async function loadCommandEnv(options?: {
 	cwd?: string;
 }): Promise<AnyDevEnvironment> {
 	const [
-		{ loadDevEnv },
+		{ findCheckoutRoot, loadDevEnv },
 		{ readLiveNamedUrls },
 		{ adoptLiveCaptures },
 		{ internalsOf },
@@ -87,7 +87,12 @@ export async function loadCommandEnv(options?: {
 	]);
 
 	const cwd = options?.cwd ?? process.cwd();
-	const checkoutRoot = findMonorepoRoot(cwd);
+	let checkoutRoot: string;
+	try {
+		checkoutRoot = findCheckoutRoot(cwd) ?? findMonorepoRoot(cwd);
+	} catch {
+		checkoutRoot = findMonorepoRoot(cwd);
+	}
 
 	let liveRuns: RunEntry[] = [];
 	try {

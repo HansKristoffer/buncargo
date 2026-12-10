@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { getErrorMessage, startTimer } from "hanzio";
 import type { RecordedPass } from "../core/check-passes";
 import { execAsync } from "../core/process";
-import { getProjectStateDir, STATE_DIRNAME } from "../core/state-paths";
+import { STATE_DIRNAME } from "../core/state-paths";
 import { findRootConfigFile } from "../loader/find-config-file";
 import { resolveProjectTsc } from "./project-tsc";
 
@@ -61,7 +61,7 @@ const FALLBACK_COMPILER_OPTIONS = {
  */
 function writeGeneratedTsconfig(root: string, configFile: string): string {
 	const tsconfigPath = join(root, GENERATED_TSCONFIG);
-	mkdirSync(getProjectStateDir(root), { recursive: true });
+	mkdirSync(dirname(tsconfigPath), { recursive: true });
 
 	const hasRootTsconfig = existsSync(join(root, "tsconfig.json"));
 	const tsconfig = {

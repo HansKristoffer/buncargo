@@ -254,6 +254,7 @@ Options:
   --expose[=<targets>]           Expose configured targets via public quick tunnels
   --apps=<apps>                  Run selected apps plus their requiredApps (as <app>...)
   --profile=<name>               Apply a profile's apps, env and secrets overrides (default: the profile named default)
+  --config=<path>                Path to a dev.config.ts file (overrides BUNCARGO_CONFIG and auto-discovery)
   --attach=<app>                 Give one app the TTY (overrides interactive: true)
   --no-watch                     Do not restart apps or re-run watched tasks when their files change
   --with-links                   Start missing linked repos in the background (required links before startup, optional links after)
@@ -1084,7 +1085,7 @@ exports[`buncargo CLI output buncargo 1`] = `
 buncargo - Development environment CLI
 
 USAGE:
-  bunx buncargo <command> [options]
+  bunx buncargo [--config <path>] <command> [options]
 
 COMMANDS:
   setup [options]                           Run the fix of every failing check
@@ -1162,7 +1163,7 @@ exports[`buncargo CLI output buncargo --help 1`] = `
 buncargo - Development environment CLI
 
 USAGE:
-  bunx buncargo <command> [options]
+  bunx buncargo [--config <path>] <command> [options]
 
 COMMANDS:
   setup [options]                           Run the fix of every failing check
@@ -1240,7 +1241,7 @@ exports[`buncargo CLI output buncargo -h 1`] = `
 buncargo - Development environment CLI
 
 USAGE:
-  bunx buncargo <command> [options]
+  bunx buncargo [--config <path>] <command> [options]
 
 COMMANDS:
   setup [options]                           Run the fix of every failing check
@@ -1318,7 +1319,7 @@ exports[`buncargo CLI output buncargo help 1`] = `
 buncargo - Development environment CLI
 
 USAGE:
-  bunx buncargo <command> [options]
+  bunx buncargo [--config <path>] <command> [options]
 
 COMMANDS:
   setup [options]                           Run the fix of every failing check
@@ -1539,7 +1540,7 @@ exports[`buncargo CLI output buncargo --help dev 1`] = `
 buncargo - Development environment CLI
 
 USAGE:
-  bunx buncargo <command> [options]
+  bunx buncargo [--config <path>] <command> [options]
 
 COMMANDS:
   setup [options]                           Run the fix of every failing check

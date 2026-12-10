@@ -592,7 +592,15 @@ const TOPICS: readonly Topic[] = [
   Functions emulator's "requested node version" warning): \`node: "project"\`
   runs the apps, tasks, \`exec\` and the seed on a matching install from nvm, fnm,
   Volta, mise or asdf; ask the user before adding it. \`doctor\` names the Node
-  it chose, or the install command when none matches.`,
+  it chose, or the install command when none matches.
+- Running in a repo without a committed \`dev.config.ts\`: pass \`--config <path>\`
+  or set \`BUNCARGO_CONFIG=<path>\`, or place a repo-matched config under
+  \`~/.buncargo/configs/github.com/<owner>/<repo>/dev.config.ts\` (an in-repo
+  \`dev.config.ts\` always wins over \`~/.buncargo/configs/\`). External configs
+  store per-checkout state under \`~/.buncargo/external/<hash>/\` so the target
+  checkout stays completely clean, support \`defineDevConfig((ctx) => ({ ... }))\`
+  with \`{ root, configDir }\`, and can set \`seed.cwd\` and \`app.overlay\` for
+  external seeders and dev-only HTML route scripts.`,
 	},
 ];
 

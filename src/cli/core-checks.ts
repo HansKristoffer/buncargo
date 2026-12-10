@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isRecord } from "hanzio";
 import { containerRuntimeForEnv, isRuntimeUp } from "../container-runtime";
 import {
@@ -48,6 +48,7 @@ import {
 	infisicalLoginCommand,
 } from "../core/secrets/errors";
 import { describeSecretsError, fetchScopeSecrets } from "../core/secrets/index";
+import { usesExternalProjectState } from "../core/state-paths";
 import {
 	prismaSchemaHash,
 	readGeneratedPrismaHash,
@@ -357,13 +358,15 @@ function coreChecks(
 		});
 	}
 
-	checks.push({
-		name: ".buncargo/ is gitignored",
-		severity: "warning",
-		check: ({ root }) => gitignoreCovers(root, ".buncargo"),
-		fix: ({ root }) => appendToGitignore(root, [".buncargo/"]),
-		fixDescription: "add `.buncargo/` to .gitignore",
-	});
+	if (!usesExternalProjectState(env.root)) {
+		checks.push({
+			name: ".buncargo/ is gitignored",
+			severity: "warning",
+			check: ({ root }) => gitignoreCovers(root, ".buncargo"),
+			fix: ({ root }) => appendToGitignore(root, [".buncargo/"]),
+			fixDescription: "add `.buncargo/` to .gitignore",
+		});
+	}
 
 	if (Object.keys(env.services).length > 0) {
 		checks.push({
@@ -504,7 +507,9 @@ function coreChecks(
 		},
 	});
 
-	const ignored = (env.generatedFiles ?? []).filter((file) => file.gitignore);
+	const ignored = (env.generatedFiles ?? []).filter(
+		(file) => file.gitignore && !isAbsolute(file.path),
+	);
 	if (ignored.length > 0) {
 		checks.push({
 			name: "Generated files are gitignored",

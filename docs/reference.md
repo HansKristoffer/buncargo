@@ -4,6 +4,7 @@
 
 ```bash
 bunx buncargo dev                 # Start containers + selected apps
+bunx buncargo dev --config=path   # Load an explicit external dev.config.ts (or set BUNCARGO_CONFIG)
 bunx buncargo dev api web         # Named apps plus transitive requiredApps (--apps=api,web too)
 bunx buncargo dev --profile=full  # Apply profiles.full (apps, env and secrets overrides)
 bunx buncargo dev --no-tui        # Prefixed lines instead of the terminal UI
@@ -2154,6 +2155,7 @@ Validation rejects a key no section takes, so a misspelt `healthEndpont` fails i
 | `extraPorts` | `number[]` | `[]` | Base ports the app also listens on. Moved by the checkout's offset and claimed and checked with its block; no env vars or URLs. Servers only |
 | `actions` | `{ key, label, open }[]` | `[]` | Keys that open a captured URL from the TUI footer. Unique, and not `o e r l q j k` |
 | `needsPublicUrls` | `boolean` | `false` | Start after tunnels so env sees `*_PUBLIC_URL`. Ignored without `--expose` |
+| `overlay` | `AppOverlayConfig \| readonly AppOverlayConfig[]` | `undefined` | Dev-only HTML route script overlay served through `hostsd` (`.localhost`). Each `{ paths, script }` serves `script` (absolute or root-relative) same-origin at `/__buncargo/overlay.js` (and `/__buncargo/overlay-1.js`, … for arrays) with `Cache-Control: no-store` and injects `<script src="…" defer></script>` before `</body>` on matching `GET` `text/html` routes. Non-matching paths, non-HTML responses, WebSocket upgrades and raw loopback URLs stay untouched. Servers only |
 
 Use `kind: "worker"` for a long-running process without a listener. Workers require a command and reject port, HTTP-health, exposure and Expo options.
 
@@ -2208,7 +2210,7 @@ The automatic Prisma migration step checks migration folders containing `migrati
 | `requiredServices` | `readonly string[]` | any selected service | All listed services must be selected; `[]` permits app-only preparation |
 | `name` | `string` | required | Display name |
 | `command` | `string` | required | Shell command |
-| `cwd` | `string` | repo root | Working directory |
+| `cwd` | `string` | repo root | Working directory (absolute, or relative to repo root); still receives the active checkout's full environment |
 | `secrets` | `SecretsScopeInput \| false` | config-level `secrets` | Infisical scope(s) for this command |
 
 Set `seed.beforeApps: false` to overlap the seed and app startup. `afterServers`, the ready message, and library `start()` completion all wait for the seed as well as app health. A seed failure fails the run and stops its apps; concurrent seed output uses the `seed` app-style prefix. When `seed.afterApps` is set, the seed waits until those prerequisite apps report ready before running `seed.check` and `seed.command`; with `beforeApps: true` (default) remaining apps wait for the seed, while `beforeApps: false` starts them alongside the prerequisite wave and waits for both before readiness. When any selected service has `afterPreparation`, buncargo keeps container-phase seed and apps serial and explains why. `--seed` and other one-shot modes retain their existing order. Startup phase durations can overlap in this mode.
@@ -2220,11 +2222,21 @@ Set `seed.beforeApps: false` to overlap the seed and app startup. `afterServers`
 | `requiredServices` | `readonly string[]` | any selected service (optional when `afterApps` is set) | All listed services must be selected; `[]` permits app-only preparation |
 | `afterApps` | `readonly string[]` | `undefined` | Apps that must report ready before `seed.check` and `seed.command` run (for example `["firebase"]`). A selection that leaves one out skips the seed with a log line; `dev --seed` refuses it. A restart of one with `ephemeralData` reruns the seed; one of any of them while the seed runs stops it and runs it again once they are ready |
 | `command` | `string` | required | Seeder command (`buncargo dev --seed` uses this) |
-| `cwd` | `string` | repo root | Working directory |
+| `cwd` | `string` | repo root | Working directory (absolute, or relative to repo root); still receives the active checkout's full environment |
 | `check` | `(ctx) => Promise<boolean>` | always run | Return `true` to seed. `checkTable(table)` defaults its service to `prisma.service ?? "postgres"` |
 | `forceExit` | `boolean` | `true` for `bun ./file.ts` commands | Exit the seed process after the module finishes, even if sockets/pools are still open |
 | `secrets` | `SecretsScopeInput \| false` | config-level `secrets` | Infisical scope(s) for the seeder |
 | `beforeApps` | `boolean` | `true` | `false` runs the seed alongside apps (or alongside non-prerequisite apps when `afterApps` is set); readiness waits for both |
+
+### External configs
+
+A repository without a committed `dev.config.ts` can still run buncargo with zero files created inside the checkout. Config discovery checks, in order:
+
+1. Explicit `--config <path>` (before or after the command) or `BUNCARGO_CONFIG=<path>` (fails clearly if the file is missing).
+2. In-repo `dev.config.ts` / `dev.config.js` (always wins over `~/.buncargo/configs/`).
+3. User-level config under `~/.buncargo/configs/` matched by the active checkout's Git remote (case-insensitive normalized): `github.com/<owner>/<repo>/dev.config.ts`, `github.com/<owner>/<repo>.ts`, `<owner>/<repo>/dev.config.ts`, or `<owner>/<repo>.ts` (and `.js` equivalents).
+
+When loaded from outside the active checkout, `root` resolves from the active checkout (not the config file's directory), and per-checkout state (compose file, logs, restart requests, `last-command`, and `buncargo/firebase`'s generated `firebase.buncargo.json` and relative `persist` path) lives under `~/.buncargo/external/<checkout-hash>/` instead of `<root>/.buncargo/` (and is pruned by `buncargo gc` once the checkout is deleted). Both `defineDevConfig((ctx) => ({ ... }))` and default-exporting `(ctx) => defineDevConfig({ ... })` receive `{ root, configDir }` alongside the plain object form.
 
 ### `DevHooks` and `HookContext`
 

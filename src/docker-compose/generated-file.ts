@@ -1,6 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
+import { markCheckoutTempDir } from "../core/checkout-temp-dirs";
 import { writeFileAtomicSync } from "../core/registry-file";
+import {
+	getProjectStateDir,
+	isUnderExternalStateDir,
+	projectStateFilePath,
+} from "../core/state-paths";
 import type {
 	ComposeDocument,
 	ContainerRuntimeName,
@@ -10,21 +16,24 @@ import type {
 import { buildComposeModel, type ComposeIdentity } from "./model";
 import { composeToYaml } from "./yaml";
 
-export const DEFAULT_GENERATED_COMPOSE_FILE =
-	".buncargo/docker-compose.generated.yml";
+const GENERATED_COMPOSE_FILENAME = "docker-compose.generated.yml";
+export const DEFAULT_GENERATED_COMPOSE_FILE = `.buncargo/${GENERATED_COMPOSE_FILENAME}`;
 
 export function getGeneratedComposePath(
 	root: string,
 	docker?: DockerComposeGenerationOptions,
 ): { absolutePath: string; composeFileArg: string } {
-	const generatedFile = docker?.generatedFile ?? DEFAULT_GENERATED_COMPOSE_FILE;
-	const absolutePath = isAbsolute(generatedFile)
-		? generatedFile
-		: resolve(root, generatedFile);
+	const generatedFile = docker?.generatedFile;
+	const absolutePath =
+		generatedFile !== undefined
+			? isAbsolute(generatedFile)
+				? generatedFile
+				: resolve(root, generatedFile)
+			: projectStateFilePath(root, GENERATED_COMPOSE_FILENAME);
 
 	const relativePath = relative(root, absolutePath);
 	const composeFileArg =
-		relativePath && !relativePath.startsWith("..")
+		relativePath && !relativePath.startsWith("..") && !isAbsolute(relativePath)
 			? relativePath
 			: absolutePath;
 
@@ -60,6 +69,14 @@ export function writeGeneratedComposeFile(
 	// A temporary file renamed into place: a concurrent run never reads a
 	// half-written file.
 	writeFileAtomicSync(absolutePath, yaml, { mode: 0o600 });
+	if (isUnderExternalStateDir(absolutePath)) {
+		markCheckoutTempDir({
+			path: getProjectStateDir(root),
+			root,
+			owner: "external",
+			pidFiles: [],
+		});
+	}
 
 	return composeFileArg;
 }

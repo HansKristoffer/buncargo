@@ -3,6 +3,8 @@ import type {
 	BuncargoIntegration,
 	ComputedPorts,
 	ComputedUrls,
+	DevConfigContext,
+	DevConfigFactory,
 	DevConfigInput,
 	EnvValues,
 	EnvVarsContext,
@@ -113,10 +115,28 @@ export function defineDevConfig<
 	const TIntegrations extends AnyIntegrations,
 	const TApps extends Record<string, AppConfig> = Record<never, never>,
 	const TLinks extends Record<string, LinkConfig> = Record<never, never>,
+	// Single-signature union (not overloads) keeps `tsc` elaborating property
+	// errors on the inner field instead of the call site. `TFactory` is only
+	// inferred when `config` is callable, so object literals stay `never`.
+	TFactory extends string = never,
 >(
-	config: DefineDevConfigArg<TServices, TApps, TEnv, TIntegrations, TLinks>,
-): DevConfigInput<TServices, TApps, TEnv, TLinks> {
+	config:
+		| DefineDevConfigArg<TServices, TApps, TEnv, TIntegrations, TLinks>
+		| ((ctx: DevConfigContext) => DefineDevConfigArg<
+				TServices,
+				TApps,
+				TEnv,
+				TIntegrations,
+				TLinks
+		  > & {
+				readonly projectPrefix: TFactory;
+		  }),
+): [TFactory] extends [never]
+	? DevConfigInput<TServices, TApps, TEnv, TLinks>
+	: DevConfigFactory<TServices, TApps, TEnv, TLinks> {
 	// The integrations' names are checked here and not carried into the
 	// result: the config's own app and service keys are what its type keeps.
-	return config as DevConfigInput<TServices, TApps, TEnv, TLinks>;
+	return config as unknown as [TFactory] extends [never]
+		? DevConfigInput<TServices, TApps, TEnv, TLinks>
+		: DevConfigFactory<TServices, TApps, TEnv, TLinks>;
 }

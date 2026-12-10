@@ -153,6 +153,7 @@ export function resolveCheckoutView<
 			? planNamedHosts({
 					projectPrefix: config.projectPrefix,
 					worktreeSuffix: identity.worktreeSuffix,
+					root,
 					apps,
 					services,
 					ports: portPlan.ports,

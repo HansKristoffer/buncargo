@@ -43,6 +43,7 @@ import {
 	portOffsetOverride,
 	urlHostOverride,
 } from "../core/runtime-flags";
+import { projectStateFilePath } from "../core/state-paths";
 import type { PublicTunnel } from "../core/tunnel";
 import { workspaceId } from "../core/workspace-identity";
 import {
@@ -225,12 +226,13 @@ export interface DevEnvContext {
  * stack's model, and fail where it is written only when missing.
  */
 function suffixedComposeFile(
+	root: string,
 	generatedFile: string | undefined,
 	suffix: string,
 ): string {
 	const label = suffix.replace(/[^A-Za-z0-9-]/g, "-");
 	if (generatedFile === undefined) {
-		return `.buncargo/docker-compose.${label}.generated.yml`;
+		return projectStateFilePath(root, `docker-compose.${label}.generated.yml`);
 	}
 
 	const extension = extname(generatedFile);
@@ -267,6 +269,7 @@ export function createDevEnvContext(
 		? {
 				...config.docker,
 				generatedFile: suffixedComposeFile(
+					root,
 					config.docker?.generatedFile,
 					suffix,
 				),

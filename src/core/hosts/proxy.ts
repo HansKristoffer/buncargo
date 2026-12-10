@@ -1,5 +1,15 @@
 import type { Server } from "bun";
 import { getErrorMessage } from "hanzio";
+import {
+	acceptsHtml,
+	type HostsRouteOverlay,
+	injectOverlayScripts,
+	isHtmlContentType,
+	matchingOverlayScripts,
+	resolveOverlayScriptFile,
+	routeOverlaysList,
+	serveOverlayScript,
+} from "./overlay";
 import { HOSTS_PROTOCOL, MIN_HOSTS_PROTOCOL } from "./protocol";
 import {
 	createUpstreamResolver,
@@ -41,7 +51,14 @@ export interface ProxyRoutesView {
 const LOOP_MESSAGE =
 	"Loop Detected: request has passed through buncargo too many times.\nAdd changeOrigin: true to your dev server proxy config.\n";
 
-export type ProxyRouteLookup = (hostname: string) => number | undefined;
+interface ProxyRouteTarget {
+	port: number;
+	overlay?: HostsRouteOverlay | readonly HostsRouteOverlay[];
+}
+
+export type ProxyRouteLookup = (
+	hostname: string,
+) => number | ProxyRouteTarget | undefined;
 
 function textResponse(status: number, body: string): Response {
 	return new Response(body, {
@@ -185,8 +202,8 @@ export function createProxyFetch(input: {
 			return textResponse(508, LOOP_MESSAGE);
 		}
 
-		const port = lookup(hostname);
-		if (port === undefined) {
+		const resolvedRoute = lookup(hostname);
+		if (resolvedRoute === undefined) {
 			const hint = closestHostname(hostname, view.hostnames);
 			const isStale = staleAfterMs !== undefined && ageMs > staleAfterMs;
 			const stale = isStale
@@ -196,6 +213,20 @@ export function createProxyFetch(input: {
 				? `No route for ${hostname}. Closest registered hostname: ${hint}\n${stale}`
 				: `No route for ${hostname || "(missing Host)"}\n${stale}`;
 			return textResponse(404, message);
+		}
+
+		const port =
+			typeof resolvedRoute === "number" ? resolvedRoute : resolvedRoute.port;
+		const overlays =
+			typeof resolvedRoute === "number"
+				? undefined
+				: routeOverlaysList(resolvedRoute.overlay);
+
+		if (overlays && (request.method === "GET" || request.method === "HEAD")) {
+			const scriptFile = resolveOverlayScriptFile(url.pathname, overlays);
+			if (scriptFile !== undefined) {
+				return serveOverlayScript(scriptFile, request.method);
+			}
 		}
 
 		if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
@@ -221,8 +252,23 @@ export function createProxyFetch(input: {
 			return textResponse(400, "Malformed WebSocket upgrade request\n");
 		}
 
+		const overlayScripts =
+			overlays &&
+			request.method === "GET" &&
+			acceptsHtml(request.headers.get("accept"))
+				? matchingOverlayScripts(url.pathname, overlays)
+				: [];
+
 		const headers = new Headers(request.headers);
 		for (const header of HOP_BY_HOP_HEADERS) headers.delete(header);
+		if (overlayScripts.length > 0) {
+			// Ask upstream for a fresh, uncompressed HTML body only on matching
+			// overlay routes so injection rewrites the HTML cleanly and never
+			// returns a cached 304 pre-overlay page without touching other routes.
+			headers.delete("accept-encoding");
+			headers.delete("if-none-match");
+			headers.delete("if-modified-since");
+		}
 		headers.set(HOPS_HEADER, String(hops + 1));
 		headers.set("x-forwarded-proto", "https");
 		headers.set("x-forwarded-host", hostname);
@@ -250,7 +296,7 @@ export function createProxyFetch(input: {
 			// sends plaintext labeled gzip, which browsers reject as
 			// ERR_CONTENT_DECODING_FAILED. Leave the compressed bytes and header
 			// paired.
-			return await fetch(target, {
+			const upstreamResponse = await fetch(target, {
 				method: request.method,
 				headers,
 				body:
@@ -261,6 +307,29 @@ export function createProxyFetch(input: {
 				decompress: false,
 				duplex: "half",
 			} as BunFetchRequestInit);
+
+			const canInjectOverlay =
+				overlayScripts.length > 0 &&
+				upstreamResponse.status !== 204 &&
+				upstreamResponse.status !== 304 &&
+				(upstreamResponse.status < 300 || upstreamResponse.status >= 400) &&
+				!upstreamResponse.headers.get("content-encoding") &&
+				isHtmlContentType(upstreamResponse.headers.get("content-type"));
+
+			if (!canInjectOverlay) return upstreamResponse;
+
+			const html = await upstreamResponse.text();
+			const injected = injectOverlayScripts(html, overlayScripts);
+			const body = Buffer.from(injected, "utf8");
+			const responseHeaders = new Headers(upstreamResponse.headers);
+			responseHeaders.delete("transfer-encoding");
+			responseHeaders.delete("etag");
+			responseHeaders.set("content-length", String(body.byteLength));
+			return new Response(body, {
+				status: upstreamResponse.status,
+				statusText: upstreamResponse.statusText,
+				headers: responseHeaders,
+			});
 		} catch (error) {
 			// Re-probe next time: the family we remembered just stopped serving.
 			upstream.forget(port);

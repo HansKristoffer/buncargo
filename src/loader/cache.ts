@@ -1,3 +1,4 @@
+import { clearExternalCheckouts } from "../core/state-paths";
 import type { AnyDevEnvironment } from "../types";
 
 /** Each loaded environment, by the config and load options it was built for. */
@@ -43,6 +44,7 @@ export function isConfigCacheable(configPath: string): boolean {
 export function clearDevEnvCache(): void {
 	environments.clear();
 	uncacheable.clear();
+	clearExternalCheckouts();
 }
 
 /** A re-import changes every cached runtime/read mode for this config. */

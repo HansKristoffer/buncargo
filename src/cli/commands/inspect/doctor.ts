@@ -22,6 +22,7 @@ import {
 	isRouteLive,
 	loadHostRoutes,
 	OUTDATED_DAEMON_MESSAGE,
+	OVERLAY_HOSTS_PROTOCOL,
 	type ProxyHealth,
 	readHostsDaemonHealth,
 	reloadAge,
@@ -752,6 +753,7 @@ async function checkNamedHosts(
 	// What a fix just tried and reported is not said a second time.
 	const reported = new Set(fixed?.issues.map((issue) => issue.kind));
 	const identity = invokingUserIdentity();
+	const hasOverlay = env.hosts.plan.some((entry) => entry.overlay?.length);
 	const other = await namedHostsModeReport(hostsMode(), tailscaleServeDeps(), {
 		name: identity.user,
 		uid: identity.uid,
@@ -761,6 +763,11 @@ async function checkNamedHosts(
 		for (const note of other.notes) report.note(note);
 		for (const warning of other.warnings) report.warn(warning);
 		for (const issue of other.issues) report.issue(issue);
+		if (hasOverlay && hostsMode() === "tailscale") {
+			report.warn(
+				"app.overlay only injects scripts through the local hostsd proxy and is ignored in Tailscale mode.",
+			);
+		}
 		return;
 	}
 	// Every run checks this before anything else, so nothing below reaches it.
@@ -773,6 +780,15 @@ async function checkNamedHosts(
 	const health = await readHostsDaemonHealth();
 	if (health) {
 		report.note("Named-hosts daemon is healthy");
+		if (
+			hasOverlay &&
+			!health.outdated &&
+			health.protocol < OVERLAY_HOSTS_PROTOCOL
+		) {
+			report.warn(
+				`Named-hosts daemon (protocol ${health.protocol}) does not support app.overlay. Run \`buncargo hosts install\` to update it.`,
+			);
+		}
 		const hijack = await describeLoopbackHijack();
 		if (hijack) report.issue(`Named-hosts: ${hijack}`);
 	} else if (!reported.has("daemon") && !reported.has("service")) {

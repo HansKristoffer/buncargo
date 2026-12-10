@@ -46,6 +46,10 @@ const COMMANDS = {
 
 type CliCommandName = keyof typeof COMMANDS;
 
+export function hasCommand(name: string): boolean {
+	return Object.hasOwn(COMMANDS, name) || COMMAND_ALIASES.has(name);
+}
+
 export function loadCommand(name: string): Promise<AnyCommand> | undefined {
 	return Object.hasOwn(COMMANDS, name)
 		? COMMANDS[name as CliCommandName]()

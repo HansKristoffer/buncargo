@@ -103,10 +103,20 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
 
 ### The generated config
 
-- Ports live only in the Firebase config; there is no env override. `--config <file>` makes the
-  file's directory the project directory and joins `functions.source` onto it, so the per-checkout
-  copy (`firebase.buncargo.json`) must sit beside `configFile`, not under `.buncargo/`, and
-  `.firebaserc` is looked up beside `configFile` before `workdir`.
+- Ports live only in the Firebase config; there is no env override. For in-repo configs,
+  `--config <file>` makes the file's directory the project directory and joins `functions.source`
+  onto it, so the per-checkout copy (`firebase.buncargo.json`) sits beside `configFile`, not under
+  `.buncargo/`, and `.firebaserc` is looked up beside `configFile` before `workdir`. When running
+  from an external config (`ctx.external` / `usesExternalProjectState`), `firebase.buncargo.json`
+  lives in `~/.buncargo/external/<workspaceId>/firebase/firebase.buncargo.json` beside a
+  `project` symlink pointing at the directory holding `firebase.json` (and any relative `persist`
+  directory resolves into `~/.buncargo/external/<workspaceId>/`). Relative paths in `firebase.json`
+  (`firestore.rules`, `firestore.indexes`, `functions.source`, `storage.rules`, etc.) are rewritten
+  under `project/…` so `firebase-tools`' `Config.path()` stays inside `projectDir` while leaving
+  zero files in the target checkout, and `watchPlan` still links through a dot-free temp folder for
+  chokidar hot reload. (When `functionsEnv` is configured, `firebase-tools` reads `.env` only from
+  `functions.source`, so buncargo temporarily writes and restores it there on stop, keeping backups
+  in the external state directory.)
 - Every port is written out: an unset hub, UI, logging, Eventarc or Tasks port makes the CLI pick a
   free one. Only selected emulators get an `emulators.<name>` entry (an entry makes it a target)
   and `--only` names them; Eventarc and Tasks only listen beside Functions, so they are safe

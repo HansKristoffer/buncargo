@@ -3,6 +3,7 @@ import {
 	APP_KEYS,
 	CAPTURE_KEYS,
 	keysChecked,
+	OVERLAY_KEYS,
 	RENAMED_KEYS,
 	SERVICE_KEYS,
 	WATCH_KEYS,
@@ -69,6 +70,58 @@ export function validateWatchShape(
 	if (watch.paths === undefined) errors.push(`${path}.paths is required`);
 }
 
+function isValidOverlayPathPattern(value: unknown): value is string {
+	if (typeof value !== "string" || value.length === 0) return false;
+	if (value.includes("?") || value.includes("#")) return false;
+	if (value === "*" || value === "/*") return true;
+	if (!value.startsWith("/")) return false;
+	const star = value.indexOf("*");
+	return star === -1 || (value.endsWith("/*") && star === value.length - 1);
+}
+
+function validateOverlayEntry(
+	entry: unknown,
+	path: string,
+	checks: ShapeChecks,
+): void {
+	const { errors, record, unknownKeys } = checks;
+	if (!record(entry, path)) return;
+
+	unknownKeys(entry, path, OVERLAY_KEYS);
+	const validPaths =
+		Array.isArray(entry.paths) &&
+		entry.paths.length > 0 &&
+		entry.paths.every(isValidOverlayPathPattern);
+	if (!validPaths) {
+		errors.push(
+			`${path}.paths must be a nonempty array of pathnames ("*", "/path", or "/prefix/*")`,
+		);
+	}
+	if (typeof entry.script !== "string" || entry.script.trim() === "") {
+		errors.push(`${path}.script must be a nonempty path string`);
+	}
+}
+
+/** Validate an app `overlay` block (`{ paths, script }` or a nonempty array of them). */
+function validateOverlayShape(
+	overlay: unknown,
+	path: string,
+	checks: ShapeChecks,
+): void {
+	if (overlay === undefined) return;
+	if (Array.isArray(overlay)) {
+		if (overlay.length === 0) {
+			checks.errors.push(`${path} must not be an empty array`);
+			return;
+		}
+		for (const [index, entry] of overlay.entries()) {
+			validateOverlayEntry(entry, `${path}[${index}]`, checks);
+		}
+		return;
+	}
+	validateOverlayEntry(overlay, path, checks);
+}
+
 /** The checks only an app takes: commands, watch, captures, actions and the dependency lists. */
 function validateAppEntry(
 	entry: Record<string, unknown>,
@@ -92,6 +145,7 @@ function validateAppEntry(
 	secretsScope(entry.secrets, `${path}.secrets`);
 
 	validateWatchShape(entry.watch, `${path}.watch`, checks);
+	validateOverlayShape(entry.overlay, `${path}.overlay`, checks);
 
 	check(
 		entry.readyWhen,

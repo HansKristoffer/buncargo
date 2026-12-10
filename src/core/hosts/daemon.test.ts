@@ -22,6 +22,7 @@ import {
 	type HostsDaemonProbe,
 	waitForDaemonRoutes,
 } from "./daemon-client";
+import { HOSTS_PROTOCOL } from "./protocol";
 import {
 	createProxyFetch,
 	HEALTH_PATH,
@@ -504,7 +505,8 @@ describe("createHostsReloader", () => {
 	it("counts a proxied request against its route's checkout, and nothing for an unknown host", async () => {
 		// What a detached run's idle limit reads: a request through the proxy
 		// is the run being used.
-		let lookup: ((hostname: string) => number | undefined) | undefined;
+		let lookup:
+			((hostname: string) => number | { port: number } | undefined) | undefined;
 		const { state, reloader } = reloaderHarness({
 			startProxy: async (input) => {
 				lookup = input.lookup;
@@ -870,7 +872,7 @@ describe("waitForDaemonRoutes", () => {
 	it("passes once the daemon reports the hostnames", async () => {
 		const port = await daemonServing(["web.demo.localhost"]);
 		expect(await waitForDaemonRoutes(["web.demo.localhost"], { port })).toEqual(
-			{ ok: true },
+			{ ok: true, protocol: HOSTS_PROTOCOL },
 		);
 	});
 
@@ -896,7 +898,7 @@ describe("waitForDaemonRoutes", () => {
 				port: proxy.httpsPort,
 				timeoutMs: 0,
 			}),
-		).toEqual({ ok: true });
+		).toEqual({ ok: true, protocol: HOSTS_PROTOCOL });
 	});
 
 	// The failure this exists to prevent: the registry has the route, the
@@ -963,7 +965,7 @@ describe("waitForDaemonRoutes", () => {
 				timeoutMs: 3000,
 				port: previous.port,
 			}),
-		).toEqual({ ok: true });
+		).toEqual({ ok: true, protocol: HOSTS_PROTOCOL });
 		expect(replacement).toBeDefined();
 	});
 
