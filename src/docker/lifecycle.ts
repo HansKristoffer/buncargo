@@ -86,6 +86,7 @@ async function translateComposeFailure(
 		const owners = await createPortOwnerSnapshotAsync({
 			runtime: dockerRuntimeAdapter({ binary }),
 			ports: [port],
+			alwaysReadContainers: true,
 		});
 		throw new Error(
 			formatPortOwner(port, owners.owner(port) ?? { kind: "unidentified" }),

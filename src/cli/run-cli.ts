@@ -52,6 +52,7 @@ import {
 } from "../core/tunnel";
 import { WATCHDOG_IDLE_TIMEOUT_MS } from "../core/watchdog-constants";
 import {
+	type BackgroundServices,
 	type EnvironmentInternals,
 	internalsOf,
 	type PreparedSeed,
@@ -374,6 +375,7 @@ async function runDevCommand<
 	let connect: DevConnect | undefined;
 	let exitCode: DevFlowExit;
 	let failure: RunFailure | undefined;
+	let pendingServices: BackgroundServices | undefined;
 	const failureContext: DevFailureContext = { setupHints: [] };
 	try {
 		const requestedProfile = args.values.profile;
@@ -428,6 +430,9 @@ async function runDevCommand<
 			signal: controller.signal,
 			failureContext,
 			runningApps,
+			setPendingServices: (services) => {
+				pendingServices = services;
+			},
 		});
 		// A run that only held services returns normally from the abort.
 		if (crash) throw crash.error;
@@ -446,6 +451,10 @@ async function runDevCommand<
 			appendDetachedReport(activeEnv.root, "failures", [failure]);
 		}
 	} finally {
+		if (pendingServices) {
+			pendingServices.cancel();
+			await pendingServices.settled();
+		}
 		// A run interrupted before it was ready ends here too; its breakdown
 		// is the one `--timing` was asked for.
 		timer.report();
@@ -601,6 +610,8 @@ async function runDevFlow<
 		failureContext: DevFailureContext;
 		/** Kept to the apps whose processes are running, for the run's signals. */
 		runningApps: Set<string>;
+		/** Track overlapping containers+migrations until `spawn()` takes ownership. */
+		setPendingServices: (services: BackgroundServices | undefined) => void;
 	},
 ): Promise<DevFlowExit> {
 	const { timer, signal, connect, failureContext } = options;
@@ -858,6 +869,7 @@ async function runDevFlow<
 		(problem ? log.warn : log.info)(message);
 	});
 	const prepared = await pipeline.prepare(prepareOptions);
+	options.setPendingServices(prepared.servicesReady);
 	const overlapSeed = prepared.seed.kind === "overlap";
 
 	const runtime = hasServices ? containerRuntimeForEnv(env) : undefined;
@@ -1169,6 +1181,10 @@ async function runDevFlow<
 	}
 
 	if (next === "already-running") {
+		if (prepared.servicesReady) {
+			await withSignal(prepared.servicesReady.promise, signal);
+			options.setPendingServices(undefined);
+		}
 		if (overlapSeed || prepared.seed.kind === "after-apps") {
 			assertSeedSucceeded(
 				await timer.measure("seed", () => env.runSeed({ signal })),
@@ -1286,13 +1302,14 @@ async function runDevFlow<
 		// never for a run already interrupted.
 		signal.throwIfAborted();
 		view.start();
-		// Route progress lines (such as post-app seed status) through RunOutput
-		// while the view is active so they never write raw text over the TUI.
+		// Route progress lines (such as overlapping migrations and post-app seed status)
+		// through RunOutput while the view is active so they never write raw text over the TUI.
 		pipeline.reportTo({
 			log: (line) =>
 				view.output.announce("buncargo", stripTerminalOutput(line).trim(), {
 					raw: line,
 				}),
+			commandLine: (line) => view.output.line("buncargo", line),
 		});
 		// The TUI covers that scrollback: repeat why an app is missing, and why
 		// the URLs are `localhost:port`, in its Overview (events are not
@@ -1337,6 +1354,7 @@ async function runDevFlow<
 				}),
 		};
 
+		options.setPendingServices(undefined);
 		await pipeline.spawn(claimed, {
 			signal,
 			initialPortOwners: wave1PortOwners,

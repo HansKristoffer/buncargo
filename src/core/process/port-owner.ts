@@ -299,6 +299,13 @@ interface SnapshotOptions {
 	 * `/proc/<pid>/fd` is scanned only if a queried port actually listens.
 	 */
 	linuxInodes?: ListeningInodesByPort;
+	/**
+	 * Ask the container runtime even when every port in `ports` bound freely:
+	 * for conflict-diagnosis calls made after a runtime already reported a port
+	 * in use (a restarting container or a hermetic test stub may not hold the
+	 * host socket at the instant of the bind probe).
+	 */
+	alwaysReadContainers?: boolean;
 }
 
 /** Ports in `ports` not already explained by `containers`. */
@@ -490,7 +497,15 @@ export async function createPortOwnerSnapshotAsync(
 		probedPorts?.length === 0;
 
 	if (skipListeners) {
-		const containers = await readContainers();
+		// Every asked port either is already covered by `options.containers` or
+		// bound cleanly on loopback and wildcard addresses: no host process or
+		// published container holds it, so skip `docker ps` / container listings
+		// unless a conflict-diagnosis caller asked for them.
+		const containers =
+			options.containers ??
+			(options.ports !== undefined && !options.alwaysReadContainers
+				? new Map()
+				: await readContainers());
 		return createPortOwnerSnapshot({
 			...options,
 			listeners: emptyListenerSnapshot(),

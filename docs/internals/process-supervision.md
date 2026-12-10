@@ -36,11 +36,16 @@ so `terminate.ts` and `exec.ts` never pull container runtimes into the config-au
 
 ## Ordering
 
-`start-order.ts` turns `startAfter` into layers inside the tunnel phases. A blocking
-`AfterAppsTask` (`seed.afterApps` with `beforeApps !== false`) splits the barrier apps and their
-transitive `startAfter` dependencies into `beforeBarrier` waves, which `dev-servers.ts` awaits
-before running the task and spawning the rest. With `beforeOtherApps: false` every app follows the
-normal waves, and the task starts once its `afterApps` are ready and is joined before `onReady`.
+`start-order.ts` splits apps into tunnel phases (`beforeBarrier`, `beforeTunnels`, `afterTunnels`)
+and builds a per-phase `startAfter` DAG (`planPhaseDag`). Within each phase, `dev-servers.ts`
+(`startPhase`) spawns every ready root together and triggers each downstream dependent the moment
+its own `startAfter` prerequisites become ready rather than waiting for unrelated peers in an
+earlier layer. When `servicesReady` overlaps startup, apps declaring `requiredServices` wait on it
+while service-free apps start immediately. A blocking `AfterAppsTask` (`seed.afterApps` with
+`beforeApps !== false`) splits the barrier apps and their transitive `startAfter` dependencies into
+`beforeBarrier`, which `dev-servers.ts` awaits before running the task and spawning the rest. With
+`beforeOtherApps: false` every app joins the normal phases, and the task starts once its
+`afterApps` are ready and is joined before `onReady`.
 
 ## Output scanners
 
@@ -64,9 +69,11 @@ normal waves, and the task starts once its `afterApps` are ready and is joined b
 - An integration reports what output does not show through `step` (in the tools `appReady` hands
   `onAppReady`); `reportStep` puts it on the app's pane and log, `buncargo.log` and stream mode, and
   records it as a milestone of the app's current pid. `AppConfig.warm` reports the same way: it
-  runs on every `ready`, off the startup path (readiness, waves and `dev --detach` never wait), stops
-  silently once the app's generation moves on, and a failed request is a `failed` step, never the
-  app's failure.
+  runs on `ready`, off the startup path (readiness, phases and `dev --detach` never wait), defers
+  initial warm-up until startup seeding settles when an overlapping or post-app seed is active
+  unless `warmTiming: "immediate"` is set, optionally gates across worktrees with `warmSlot`
+  (`withCheckSlot`), stops silently once the app's generation moves on, and a failed request is a
+  `failed` step, never the app's failure.
 
 ## One lifecycle per app
 

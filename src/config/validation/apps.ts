@@ -36,6 +36,8 @@ export function validateApps(
 						"extraPorts",
 						"expose",
 						"healthEndpoint",
+						"warmTiming",
+						"warmSlot",
 						"overlay",
 					] as const)
 						if (app[field] !== undefined)

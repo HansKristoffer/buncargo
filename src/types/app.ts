@@ -111,6 +111,21 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 */
 	warm?: readonly string[];
 	/**
+	 * When `warm` requests run relative to startup seeding.
+	 * Default: `"after-seed"` when the run has an overlapping or post-app seed
+	 * (`seed.afterApps` or `seed.beforeApps: false`), so warming does not
+	 * compete with the seeder for a cold dev server; `"immediate"` runs as soon
+	 * as the app is ready. Ignored on later restarts, which warm immediately.
+	 */
+	warmTiming?: "immediate" | "after-seed";
+	/**
+	 * Acquire a machine-wide check slot (`~/.buncargo/check-slots/`,
+	 * `BUNCARGO_CHECK_SLOTS`) while warming this app's paths, preventing many
+	 * concurrent worktrees from compiling heavy dev servers simultaneously.
+	 * Default: false.
+	 */
+	warmSlot?: boolean;
+	/**
 	 * Restart this app when one of these values changes after it started:
 	 * `captured.<name>`, `publicUrls.<app>`, or `links.<alias>`.
 	 */
@@ -347,6 +362,8 @@ export type WorkerAppConfig<TStatic extends EnvValues = EnvValues> =
 		expose?: never;
 		healthEndpoint?: never;
 		warm?: never;
+		warmTiming?: never;
+		warmSlot?: never;
 		overlay?: never;
 	};
 export type AppConfig<TStatic extends EnvValues = EnvValues> =

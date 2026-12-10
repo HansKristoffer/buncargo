@@ -274,6 +274,48 @@ describe("minio and job helpers", () => {
 		).toBe("/custom/pgdata");
 	});
 
+	it("adds non-durable fast flags when service.postgres({ fast: true }) is set, respecting explicit docker.command", () => {
+		const plain = render({ postgres: service.postgres() });
+		expect(plain.model.services.postgres?.command).toBeUndefined();
+
+		const fast = render({
+			postgres: service.postgres({
+				fast: true,
+				docker: { image: "postgres:18" },
+			}),
+		});
+		expect(fast.model.services.postgres?.command).toEqual([
+			"postgres",
+			"-c",
+			"fsync=off",
+			"-c",
+			"synchronous_commit=off",
+			"-c",
+			"full_page_writes=off",
+		]);
+		expect(fast.model.services.postgres?.image).toBe("postgres:18");
+		expect(
+			(fast.model.services.postgres?.environment as Record<string, string>)
+				.PGDATA,
+		).toBe("/var/lib/postgresql/data/pgdata");
+		expect(canProveServiceInputs(fast.model, "postgres", fast.env)).toBe(true);
+		expect(serviceFingerprint(fast.model, "postgres", fast.env)).not.toBe(
+			serviceFingerprint(plain.model, "postgres", plain.env),
+		);
+
+		const customCmd = render({
+			postgres: service.postgres({
+				fast: true,
+				docker: { command: ["postgres", "-c", "max_connections=200"] },
+			}),
+		});
+		expect(customCmd.model.services.postgres?.command).toEqual([
+			"postgres",
+			"-c",
+			"max_connections=200",
+		]);
+	});
+
 	it("builds a job a config accepts and a warm start can prove unchanged", () => {
 		// A helper function returning a job is where hand-written ones needed
 		// `as const`: the literal widened to `kind: string`.

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import { getErrorMessage, isString } from "hanzio";
+import { withSignal } from "./deadline";
 import { tryLockDescriptor } from "./file-lock";
 import { type Guard, isFiniteNumber, object } from "./json-shape";
 import { readJsonDocumentSync } from "./registry-file";
@@ -89,6 +90,8 @@ export interface CheckSlotOptions {
 	 * while the check still waits.
 	 */
 	onWait: (wait: CheckSlotWait) => void;
+	/** Abort while waiting for a slot instead of running without one. */
+	signal?: AbortSignal;
 }
 
 /** A command's check: this process's environment and the wall clock. */
@@ -307,9 +310,10 @@ async function acquireSlot(
 	holder: CheckSlotHolder,
 	options: CheckSlotOptions,
 ): Promise<HeldSlot | undefined> {
-	const { clock, onWait } = options;
+	const { clock, onWait, signal } = options;
 
 	try {
+		signal?.throwIfAborted();
 		mkdirSync(dir, { recursive: true });
 
 		let slot = tryAcquire(dir, slots, holder);
@@ -321,7 +325,12 @@ async function acquireSlot(
 			let reportAt = clock.now() + REPEAT_WAIT_MS;
 			const deadline = clock.now() + CHECK_SLOT_WAIT_MS;
 			while (!slot && clock.now() < deadline) {
-				await clock.sleep(Math.min(POLL_MS, deadline - clock.now()));
+				signal?.throwIfAborted();
+				const delay = Math.min(POLL_MS, deadline - clock.now());
+				await (signal
+					? withSignal(clock.sleep(delay), signal)
+					: clock.sleep(delay));
+				signal?.throwIfAborted();
 				slot = tryAcquire(dir, slots, holder);
 				if (!slot && clock.now() >= reportAt) {
 					onWait(waitState(dir, slots, queued));
@@ -340,6 +349,7 @@ async function acquireSlot(
 			`Waited ${minutes}m for a check slot in ${dir}, held by ${holders.join(", ")}; running without one.`,
 		);
 	} catch (error) {
+		if (signal?.aborted) throw error;
 		console.warn(`Running without a check slot: ${getErrorMessage(error)}`);
 	}
 	return undefined;
@@ -355,6 +365,7 @@ export async function withCheckSlot<T>(
 	run: () => Promise<T>,
 	options: CheckSlotOptions,
 ): Promise<T> {
+	options.signal?.throwIfAborted();
 	const { env } = options;
 	const slots = checkSlotCount(env);
 	if (isCI(env) || slots === 0 || heldCheckSlot(env)) return run();

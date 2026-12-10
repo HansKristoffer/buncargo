@@ -91,6 +91,7 @@ function validateListShapes(
 						["name", "command", "cwd"],
 						"string",
 					);
+					fields(migration, `migrations.${index}.`, ["check"], "function");
 					checks.secretsScope(migration.secrets, `migrations.${index}.secrets`);
 				}
 	}

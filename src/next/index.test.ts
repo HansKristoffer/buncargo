@@ -1,7 +1,17 @@
 import { describe, expect, it } from "bun:test";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { defineDevConfig } from "../config/define-config";
-import { NEXT_TELEMETRY_OFF } from "./app";
+import { useTempDirs } from "../core/test-env.testing";
+import {
+	defaultNextConcurrency,
+	NEXT_LOCAL_BIN,
+	NEXT_TELEMETRY_OFF,
+	nextConcurrencyEnv,
+} from "./app";
 import { nextApp, readBuncargoNextOrigins, withBuncargo } from "./index";
+
+const tempDir = useTempDirs();
 
 const DEV = "phase-development-server";
 const context = { defaultConfig: {} };
@@ -97,6 +107,8 @@ describe("withBuncargo", () => {
 });
 
 describe("nextApp", () => {
+	const defaultConcurrency = nextConcurrencyEnv(defaultNextConcurrency());
+
 	it("starts next dev on the app's port and host, ready at its ready line", () => {
 		const app = nextApp({ cwd: "apps/web", port: 3000 });
 		expect(app).toEqual({
@@ -104,25 +116,46 @@ describe("nextApp", () => {
 			port: 3000,
 			host: "127.0.0.1",
 			readyWhen: /Ready in/,
-			devCommand: `${NEXT_TELEMETRY_OFF} next dev --port=$PORT --hostname=$HOST`,
+			devCommand: `${NEXT_TELEMETRY_OFF} ${defaultConcurrency} ${NEXT_LOCAL_BIN} dev --port=$PORT --hostname=$HOST`,
 		});
 	});
 
-	it("takes the way to run Next, more arguments, and the app's own options", () => {
+	it("takes the way to run Next, more arguments, concurrency, and the app's own options", () => {
 		const app = nextApp({
 			port: 4000,
 			next: "pnpm exec next",
 			args: ["--turbopack"],
+			concurrency: 2,
 			host: "0.0.0.0",
 			essential: false,
 		});
 		expect(app.devCommand).toBe(
-			`${NEXT_TELEMETRY_OFF} pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack`,
+			`${NEXT_TELEMETRY_OFF} ${nextConcurrencyEnv(2)} pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack`,
 		);
 		expect(app.host).toBe("0.0.0.0");
 		expect(app.essential).toBe(false);
 		expect(app).not.toHaveProperty("next");
 		expect(app).not.toHaveProperty("args");
+		expect(app).not.toHaveProperty("concurrency");
+
+		const uncapped = nextApp({
+			port: 4000,
+			next: "pnpm exec next",
+			concurrency: false,
+		});
+		expect(uncapped.devCommand).toBe(
+			`${NEXT_TELEMETRY_OFF} pnpm exec next dev --port=$PORT --hostname=$HOST`,
+		);
+		expect(() => nextApp({ port: 4000, concurrency: 0 })).toThrow(RangeError);
+		expect(() => nextApp({ port: 4000, concurrency: 1.5 })).toThrow(RangeError);
+	});
+
+	it("caps default Turbopack worker threads sensibly across core counts", () => {
+		expect(defaultNextConcurrency(1)).toBe(1);
+		expect(defaultNextConcurrency(2)).toBe(2);
+		expect(defaultNextConcurrency(4)).toBe(4);
+		expect(defaultNextConcurrency(16)).toBe(4);
+		expect(defaultNextConcurrency(64)).toBe(4);
 	});
 
 	it("wraps the command it builds, so the config need not rebuild it", () => {
@@ -132,9 +165,67 @@ describe("nextApp", () => {
 			wrap: (dev) => `${dev} | pnpm exec pino-pretty`,
 		});
 		expect(app.devCommand).toBe(
-			`${NEXT_TELEMETRY_OFF} pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty`,
+			`${NEXT_TELEMETRY_OFF} ${defaultConcurrency} pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty`,
 		);
 		expect(app).not.toHaveProperty("wrap");
+	});
+
+	it("resolves ./node_modules/.bin/next directly when executable, else falls back to PATH", async () => {
+		const withLocal = tempDir("buncargo-next-local-");
+		const binDir = join(withLocal, "node_modules", ".bin");
+		mkdirSync(binDir, { recursive: true });
+		const localNext = join(binDir, "next");
+		writeFileSync(localNext, '#!/bin/sh\necho "LOCAL:$*"\n');
+		chmodSync(localNext, 0o755);
+
+		const pathBinDir = tempDir("buncargo-next-path-");
+		const pathNext = join(pathBinDir, "next");
+		writeFileSync(pathNext, '#!/bin/sh\necho "PATH:$*"\n');
+		chmodSync(pathNext, 0o755);
+
+		const { devCommand } = nextApp({ port: 3000 });
+		const runIn = async (cwd: string) => {
+			const child = Bun.spawn(["/bin/sh", "-c", devCommand], {
+				cwd,
+				env: {
+					PATH: `${pathBinDir}:${process.env.PATH ?? ""}`,
+					PORT: "3000",
+					HOST: "127.0.0.1",
+				},
+				stdout: "pipe",
+			});
+			return (await new Response(child.stdout).text()).trim();
+		};
+
+		expect(await runIn(withLocal)).toBe(
+			"LOCAL:dev --port=3000 --hostname=127.0.0.1",
+		);
+		const withoutLocal = tempDir("buncargo-next-fallback-");
+		expect(await runIn(withoutLocal)).toBe(
+			"PATH:dev --port=3000 --hostname=127.0.0.1",
+		);
+	});
+
+	it("sets Turbopack concurrency defaults unless the app's env already sets them", async () => {
+		const { devCommand } = nextApp({
+			port: 1,
+			concurrency: 3,
+			next: `sh -c 'echo "$TURBO_TASKS_AVAILABLE_PARALLELISM,$TOKIO_WORKER_THREADS"' next`,
+		});
+		const run = async (env: Record<string, string>) => {
+			const child = Bun.spawn(["/bin/sh", "-c", devCommand], {
+				env: { PATH: process.env.PATH ?? "", PORT: "1", HOST: "x", ...env },
+				stdout: "pipe",
+			});
+			return (await new Response(child.stdout).text()).trim();
+		};
+		expect(await run({})).toBe("3,3");
+		expect(
+			await run({
+				TURBO_TASKS_AVAILABLE_PARALLELISM: "8",
+				TOKIO_WORKER_THREADS: "6",
+			}),
+		).toBe("8,6");
 	});
 
 	// Behind the egress guard each start logged telemetry.nextjs.org blocked.

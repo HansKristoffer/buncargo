@@ -992,6 +992,68 @@ const cases: [
 			'exportEnv cannot include "WEBHOOK_SECRET" because capture "api.webhookSecret" is marked secret',
 		],
 	],
+	[
+		"warmTiming, warmSlot and migrations[].check options",
+		{
+			apps: {
+				web: {
+					port: 3000,
+					devCommand: "bun dev",
+					warm: ["/login"],
+					warmTiming: "after-seed",
+					warmSlot: true,
+				},
+			},
+			migrations: [
+				{
+					name: "custom",
+					command: "bun migrate",
+					check: () => true,
+				},
+			],
+		},
+		[],
+	],
+	[
+		"invalid warmTiming and non-function migration check",
+		{
+			apps: {
+				web: {
+					port: 3000,
+					devCommand: "bun dev",
+					warmTiming: "later",
+				},
+			},
+			migrations: [
+				{
+					name: "custom",
+					command: "bun migrate",
+					check: "yes",
+				},
+			],
+		},
+		[
+			'apps.web.warmTiming must be "immediate" or "after-seed"',
+			"migrations.0.check must be a function",
+		],
+	],
+	[
+		"warmTiming and warmSlot rejected on worker apps",
+		{
+			apps: {
+				worker: {
+					kind: "worker",
+					devCommand: "bun worker",
+					warmTiming: "immediate",
+					warmSlot: true,
+				},
+			},
+		},
+		[
+			'Worker "worker" cannot set warmTiming',
+			'Worker "worker" cannot set warmSlot',
+		],
+	],
 ];
 
 describe("validateConfig", () => {

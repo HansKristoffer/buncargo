@@ -35,7 +35,13 @@ allocation must read the new block. What `start()` leaves to the CLI is in
 seed decision cannot drift between them (a parity test in `run-cli.test.ts` compares the two).
 
 - `prepare()` (`lifecycle.ts`) claims the run, prepares services and returns a `Prepared`,
-  including the seed's place: run, overlapping the apps, after prerequisite apps, or left out.
+  including the seed's place: run, overlapping the apps, after prerequisite apps, or left out. When
+  `seed.beforeApps === false`, no `afterPreparation` / runtime-assigned services or `beforeServers`
+  hooks apply, and at least one startable app declares no `requiredServices`, `prepare()` syncs
+  dotenv and generated files first and starts containers + migrations + `afterContainersReady` in
+  the background as `Prepared.servicesReady`, so service-free apps spawn immediately while
+  service-requiring apps, seeds and `onReady` wait on it. Early exits and `stop()` cancel and drain
+  `servicesReady`.
 - `claimApps()` and `spawn()` (`pipeline.ts`) take leases through a `LeasePolicy` (the library's
   never asks; `dev`'s asks or takes over), publish rows, then run the session with the
   environment's hooks, health, captures and app-only watchdog.

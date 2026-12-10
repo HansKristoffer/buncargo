@@ -129,7 +129,13 @@ export type PrismaNewMigrationResult =
 	| { status: "failed"; exitCode: number };
 
 /** A migration command, run once the containers are ready. */
-export interface MigrationConfig {
+export interface MigrationConfig<
+	TServices extends Record<string, ServiceConfig> = Record<
+		string,
+		ServiceConfig
+	>,
+	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+> {
 	/** Run only when all prerequisites are selected. Unset runs with any selected service. */
 	requiredServices?: readonly string[];
 	/** Display name for the migration (e.g., 'prisma', 'clickhouse') */
@@ -140,6 +146,13 @@ export interface MigrationConfig {
 	cwd?: string;
 	/** Infisical scope (or layered scopes) for this command. Default: the config-level `secrets`. `false`: none. */
 	secrets?: SecretsScopeInput | false;
+	/**
+	 * Whether this migration needs to run: `true` runs `command`, `false` skips
+	 * it. Unset always runs `command` (or uses the built-in Prisma skip check).
+	 */
+	// Method syntax keeps concrete `MigrationConfig<S, A>` assignable to the
+	// widened default under `strictFunctionTypes`.
+	check?(ctx: HookContext<TServices, TApps>): boolean | Promise<boolean>;
 }
 
 /** Helpers `seed.check` receives. */

@@ -1,4 +1,5 @@
 import { anySignal } from "hanzio";
+import { withSignal } from "../core/deadline";
 import {
 	type AfterAppsTask,
 	loadStartSecrets,
@@ -11,6 +12,7 @@ import { createReactiveTasks } from "../core/process/reactive-tasks";
 import { printStream, RunOutput } from "../core/process/run-output";
 import { prefixWidth } from "../core/style";
 import type { AppReadyTools, ResolvedApp, SeedOutcome } from "../types";
+import type { BackgroundServices } from "./pipeline";
 import { assertSeedSucceeded } from "./seed-startup";
 
 /** Shared lifecycle; callers supply UI, registry and tunnel observers. */
@@ -47,7 +49,7 @@ export interface ServerSessionSource {
 
 type ServerSessionOptions = Omit<
 	StartDevServersOptions,
-	"onCapture" | "afterAppsTask"
+	"onCapture" | "afterAppsTask" | "seedSettled" | "servicesReady"
 > & {
 	onCapture?: (app: string, captured: CapturedValue) => void | Promise<void>;
 	seed?: (signal: AbortSignal) => Promise<SeedOutcome>;
@@ -57,6 +59,8 @@ type ServerSessionOptions = Omit<
 		beforeOtherApps: boolean;
 		run: (signal: AbortSignal) => Promise<SeedOutcome>;
 	};
+	/** Containers and migrations overlapping service-free apps. */
+	servicesReady?: BackgroundServices;
 	/** Keep an empty session alive for tunnels or remote sharing. */
 	stayOpen?: (signal: AbortSignal) => Promise<void>;
 };
@@ -68,8 +72,14 @@ export async function startServerSession(
 ): Promise<Record<string, number>> {
 	options.signal?.throwIfAborted();
 
-	const seed = options.seed
-		? startSeedTask(options.seed, options.signal)
+	const { servicesReady, seed: runSeed } = options;
+	const seed = runSeed
+		? startSeedTask(async (seedSignal) => {
+				if (servicesReady) {
+					await withSignal(servicesReady.promise, seedSignal);
+				}
+				return runSeed(seedSignal);
+			}, options.signal)
 		: undefined;
 
 	// A failing seed aborts this signal, which stops the secrets, `prepare` and the apps.
@@ -78,6 +88,7 @@ export async function startServerSession(
 		await seed?.ready;
 		if (seed) source.onSeedReady?.();
 	};
+	let serversStarted = false;
 
 	try {
 		// A missing required secret refuses before a production build or
@@ -90,6 +101,9 @@ export async function startServerSession(
 		await source.prepare?.(signal);
 
 		if (Object.keys(apps).length === 0 && options.stayOpen) {
+			if (servicesReady) {
+				await withSignal(servicesReady.promise, signal);
+			}
 			await joinSeed();
 			if (options.afterAppsSeed) {
 				assertSeedSucceeded(await options.afterAppsSeed.run(signal));
@@ -127,6 +141,7 @@ export async function startServerSession(
 			}
 			try {
 				await options.onReady?.(signal);
+				serversStarted = true;
 				await options.stayOpen(signal);
 				return {};
 			} finally {
@@ -140,20 +155,26 @@ export async function startServerSession(
 			}
 		}
 
-		let serversStarted = false;
 		try {
 			const beforeHookRan = await source.runHook("before", signal);
 			const freshPortOwners =
 				!beforeHookRan && !options.productionBuild
 					? options.initialPortOwners
 					: undefined;
-			const { afterAppsSeed, ...devServerOptions } = options;
+			const {
+				afterAppsSeed,
+				servicesReady: _bgServices,
+				...devServerOptions
+			} = options;
 			const afterAppsTask: AfterAppsTask | undefined = afterAppsSeed
 				? {
 						label: "seed",
 						apps: afterAppsSeed.apps,
 						beforeOtherApps: afterAppsSeed.beforeOtherApps,
 						run: async (taskSignal) => {
+							if (servicesReady) {
+								await withSignal(servicesReady.promise, taskSignal);
+							}
 							assertSeedSucceeded(await afterAppsSeed.run(taskSignal));
 						},
 					}
@@ -168,6 +189,8 @@ export async function startServerSession(
 					initialPortOwners: freshPortOwners,
 					signal,
 					afterAppsTask,
+					seedSettled: seed?.ready,
+					servicesReady: servicesReady?.promise,
 					onAppReady: async (name, appSignal, watch, tools) => {
 						await source.onAppReady?.(name, appSignal, watch, tools);
 						await options.onAppReady?.(name, appSignal, watch, tools);
@@ -206,10 +229,14 @@ export async function startServerSession(
 			}
 		}
 	} finally {
-		// A start that failed stops a seed still running and waits for it to
-		// end; a start that succeeded has joined the seed already.
+		// A start that failed stops a seed or background services still running
+		// and waits for them to end; a start that succeeded has joined them already.
 		seed?.cancel();
 		if (seed) await Promise.allSettled([seed.ready]);
+		if (!serversStarted && servicesReady) {
+			servicesReady.cancel();
+			await servicesReady.settled();
+		}
 	}
 }
 

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import type { AppConfig } from "../../types";
-import { planSpawnOrder } from "./start-order";
+import {
+	planPhaseDag,
+	planSpawnOrder,
+	transitiveDependents,
+} from "./start-order";
 
 const worker = (extra: Partial<AppConfig> = {}): AppConfig =>
 	({ kind: "worker", devCommand: "x", ...extra }) as AppConfig;
@@ -108,5 +112,25 @@ describe("planSpawnOrder", () => {
 				["firebase"],
 			),
 		).toThrow("needsPublicUrls");
+	});
+});
+
+describe("planPhaseDag", () => {
+	it("maps in-phase dependencies, reverse dependents, and transitive failure closure", () => {
+		const dag = planPhaseDag({
+			slow: worker(),
+			fast: worker(),
+			child: worker({ startAfter: ["fast", "outside"] }),
+			grandchild: worker({ startAfter: ["child"] }),
+		});
+		expect(dag.deps.get("slow")).toEqual([]);
+		expect(dag.deps.get("child")).toEqual(["fast"]);
+		expect(dag.dependents.get("fast")).toEqual(["child"]);
+		expect(dag.dependents.get("slow")).toEqual([]);
+		expect([...transitiveDependents(dag, "fast")]).toEqual([
+			"child",
+			"grandchild",
+		]);
+		expect([...transitiveDependents(dag, "slow")]).toEqual([]);
 	});
 });

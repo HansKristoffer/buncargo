@@ -42,7 +42,9 @@ import { TERMINAL_OUTPUT } from "./status-output";
 useTempHome("all");
 
 function fixture(
-	where: Partial<Pick<LifecycleContext, "root" | "loopbackUrls">> = {},
+	where: Partial<
+		Pick<LifecycleContext, "root" | "loopbackUrls" | "runtime">
+	> = {},
 ) {
 	const events: string[] = [];
 	const services = resolveServices({ db: { port: 5432, healthCheck: false } });
@@ -939,4 +941,154 @@ it("names a squashed chain when the Prisma deploy fails", async () => {
 	} finally {
 		console.error = error;
 	}
+});
+
+it("skips a migration when migrations[].check returns false and runs it when true", async () => {
+	const { ctx, events, lifecycle } = fixture();
+	ctx.config.prisma = undefined;
+	ctx.config.migrations = [
+		{
+			name: "skip-me",
+			command: "migrate-skip",
+			check: async () => {
+				events.push("check-skip");
+				return false;
+			},
+		},
+		{
+			name: "run-me",
+			command: "migrate-run",
+			check: async () => {
+				events.push("check-run");
+				return true;
+			},
+		},
+	];
+	await lifecycle.start({
+		startServers: false,
+		wait: false,
+		verbose: false,
+		watchdog: false,
+	});
+	expect(events).toContain("check-skip");
+	expect(events).toContain("check-run");
+	expect(events).not.toContain("migrate-skip");
+	expect(events).toContain("migrate-run");
+});
+
+it("overlaps containers and migrations with service-free apps when seed.beforeApps is false", async () => {
+	const root = tempDir("buncargo-overlap-services-");
+	const upStarted = Promise.withResolvers<void>();
+	const releaseUp = Promise.withResolvers<void>();
+	const customEvents: string[] = [];
+	const runtime = fakeRuntime({
+		containers: async () => [],
+		up: async () => {
+			customEvents.push("up-start");
+			upStarted.resolve();
+			await releaseUp.promise;
+			customEvents.push("up-done");
+		},
+	});
+	const { ctx, events, lifecycle } = fixture({ root, runtime });
+	ctx.config.prisma = undefined;
+	ctx.config.hooks = undefined;
+	ctx.config.seed = {
+		beforeApps: false,
+		command: "seed-cmd",
+		check: async () => {
+			events.push("seed-check");
+			return false;
+		},
+	};
+	ctx.apps = resolveApps({
+		emulator: {
+			kind: "worker",
+			readyWhen: /emu up/,
+			devCommand: `bun -e ${JSON.stringify('console.log("emu up"); setInterval(() => {}, 60000);')}`,
+		},
+		api: {
+			kind: "worker",
+			requiredServices: ["db"],
+			readyWhen: /api up/,
+			devCommand: `bun -e ${JSON.stringify('console.log("api up"); setInterval(() => {}, 60000);')}`,
+		},
+	});
+
+	const prepared = await lifecycle.prepare({
+		wait: false,
+		verbose: false,
+		watchdog: false,
+		productionBuild: false,
+	});
+	try {
+		// `prepare()` returned while containers are still starting in the background.
+		expect(prepared.servicesReady).toBeDefined();
+		await upStarted.promise;
+		expect(events).toEqual(["claim", "artifact"]);
+		expect(customEvents).toEqual(["up-start"]);
+
+		releaseUp.resolve();
+		await prepared.servicesReady?.promise;
+		expect(customEvents).toEqual(["up-start", "up-done"]);
+		expect(events).toContain("migrate");
+	} finally {
+		releaseUp.resolve();
+		await prepared.servicesReady?.settled();
+	}
+});
+
+it("routes background migration command output through ctx.output.commandLine when verbose", async () => {
+	const root = tempDir("buncargo-bg-output-");
+	const runtime = fakeRuntime({
+		containers: async () => [],
+		up: async () => {},
+	});
+	const { ctx, envVars, lifecycle } = fixture({ root, runtime });
+	ctx.config.prisma = undefined;
+	ctx.config.hooks = undefined;
+	ctx.config.migrations = [{ name: "custom", command: "migrate-custom" }];
+	ctx.config.seed = {
+		beforeApps: false,
+		command: "seed-cmd",
+		check: async () => false,
+	};
+	ctx.apps = resolveApps({
+		emulator: {
+			kind: "worker",
+			readyWhen: /emu up/,
+			devCommand: "true",
+		},
+		api: {
+			kind: "worker",
+			requiredServices: ["db"],
+			readyWhen: /api up/,
+			devCommand: "true",
+		},
+	});
+	const commandLines: string[] = [];
+	const logs: string[] = [];
+	ctx.output = {
+		log: (line) => logs.push(line),
+		commandLine: (line) => commandLines.push(line),
+	};
+	let sawVerbose: boolean | undefined;
+	envVars.exec = async (_cmd, opts) => {
+		sawVerbose = opts?.verbose;
+		if (opts?.verbose && opts.onOutputLine) {
+			opts.onOutputLine("applying migration 001");
+		}
+		return { exitCode: 0, stdout: "applying migration 001\n", stderr: "" };
+	};
+
+	const prepared = await lifecycle.prepare({
+		wait: false,
+		verbose: true,
+		watchdog: false,
+		productionBuild: false,
+	});
+	await prepared.servicesReady?.promise;
+	expect(sawVerbose).toBe(true);
+	expect(commandLines).toEqual(["applying migration 001"]);
+	expect(logs.some((line) => line.includes("Running migrations"))).toBe(true);
 });
