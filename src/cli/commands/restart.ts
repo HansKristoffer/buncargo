@@ -141,6 +141,7 @@ export async function restartApps(
 
 		const answered = OUTCOME_EXIT[result.outcome] === RESTART_EXIT.ok;
 		const waits = answered && !result.wait && input.wait !== undefined;
+		const hadUrl = Boolean(result.url || result.urls);
 		if (waits && asked.run) {
 			const wait = await waitForApp(asked.run, name, {
 				before: asked.before,
@@ -151,9 +152,14 @@ export async function restartApps(
 				onStep: (seen) => step(formatStep(name, seen)),
 			});
 			if (wait) result = { ...result, wait };
+			if (wait?.app === "ready" && !result.url) {
+				const liveRun = await readRun(asked.run);
+				const liveUrl = liveRun?.apps.find((app) => app.name === name)?.openUrl;
+				if (liveUrl) result = { ...result, url: liveUrl };
+			}
 		}
 		if (!input.json && input.wait !== undefined) {
-			printWait(name, result, input.wait);
+			printWait(name, result, input.wait, !hadUrl);
 		}
 		results.push(result);
 
@@ -171,16 +177,32 @@ export async function restartApps(
 function printResult(result: RestartResultJson): void {
 	if (OUTCOME_EXIT[result.outcome] === RESTART_EXIT.ok) {
 		log.success(result.message);
+		printUrls(result);
 	} else {
 		log.error(result.message);
 	}
 	for (const hint of result.hints) log.hint(hint);
 }
 
+function printUrls(result: RestartResultJson): void {
+	if (result.urls) {
+		const entries = Object.entries(result.urls);
+		const width = Math.max(...entries.map(([appName]) => appName.length));
+		for (const [appName, url] of entries) {
+			log.line(`     ${appName.padEnd(width)}  ${url}`);
+		}
+		return;
+	}
+	if (result.url) {
+		log.line(`     ${result.url}`);
+	}
+}
+
 function printWait(
 	name: string,
 	result: RestartResultJson,
 	seconds: number,
+	showUrl: boolean,
 ): void {
 	const wait = result.wait;
 	if (!wait) return;
@@ -197,8 +219,10 @@ function printWait(
 		"run-ended": () => `The run ended before ${name} was ready.`,
 		"timed-out": () => `${name} was not ready ${within}.`,
 	});
-	if (wait.app === "ready") log.success(appLine);
-	else {
+	if (wait.app === "ready") {
+		log.success(appLine);
+		if (showUrl && result.url) log.line(`     ${result.url}`);
+	} else {
 		log.error(appLine);
 		log.hint(`Its output: buncargo logs ${name}`);
 	}
@@ -372,6 +396,10 @@ async function restartApp(
 	}
 
 	const afterStartup = queued ? `, once ${waitedFor} was done` : "";
+	const latestRun =
+		reply.status === "began" || reply.status === "started"
+			? ((await readRun(run)) ?? run)
+			: run;
 	const answered: RestartResultJson = typedSwitch(reply, "status", {
 		began: ({ reseed }) => {
 			const rerun = reseed
@@ -379,6 +407,7 @@ async function restartApp(
 				: "";
 			return {
 				...result("restarted", `Restarted ${name}.${rerun}`),
+				...appUrlFields(latestRun, name, [name]),
 				...(reseed ? { reseed } : {}),
 			};
 		},
@@ -387,12 +416,14 @@ async function restartApp(
 				apps.length === 0
 					? `${name} is already starting`
 					: `Started ${apps.join(", ")}`;
+			const urlApps = apps.length > 0 ? apps : [name];
 			return {
 				...result(
 					"started",
 					`${what} in the run (pid ${run.pid})${afterStartup}.`,
 				),
 				apps: [...apps],
+				...appUrlFields(latestRun, name, urlApps),
 			};
 		},
 		refused: ({ reason }) => {
@@ -417,9 +448,34 @@ async function restartApp(
 
 	return {
 		result: queued ? { ...answered, queued } : answered,
-		run,
+		run: latestRun,
 		before,
 		requestedAt,
+	};
+}
+
+/**
+ * URL fields from the run registry's `openUrl` (the single URL every reader
+ * agrees on). `urls` is included only when it adds info beyond `url` (e.g.
+ * multiple started apps or a dependency app with a URL).
+ */
+function appUrlFields(
+	run: RunEntry,
+	requested: string,
+	appNames: readonly string[],
+): Pick<RestartResultJson, "url" | "urls"> {
+	const entries: [string, string][] = [];
+	for (const appName of appNames) {
+		const url = run.apps.find((app) => app.name === appName)?.openUrl;
+		if (url) entries.push([appName, url]);
+	}
+	const requestedUrl =
+		entries.find(([appName]) => appName === requested)?.[1] ??
+		run.apps.find((app) => app.name === requested)?.openUrl;
+	const hasExtra = entries.some(([appName]) => appName !== requested);
+	return {
+		...(requestedUrl ? { url: requestedUrl } : {}),
+		...(hasExtra ? { urls: Object.fromEntries(entries) } : {}),
 	};
 }
 
