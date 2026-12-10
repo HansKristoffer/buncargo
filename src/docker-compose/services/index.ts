@@ -67,6 +67,7 @@ export type JobServiceOptions<
 	| "healthCheck"
 	| "expose"
 	| "exposeProtocol"
+	| "browsable"
 	| "urlTemplate"
 	| "docker"
 > & {

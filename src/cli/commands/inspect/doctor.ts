@@ -446,7 +446,7 @@ async function checkPortOwnership(
 	const checked: [string, number][] = [
 		...Object.entries(env.ports),
 		...Object.entries(env.apps).flatMap(([name, app]) =>
-			allocatedExtraPorts({ [name]: app }, env.ports).map(
+			allocatedExtraPorts({ [name]: app }, env.ports, env.portMode).map(
 				(port): [string, number] => [name, port],
 			),
 		),
@@ -750,6 +750,7 @@ async function checkNamedHosts(
 	fixed: { issues: HostsFixIssue[] } | undefined,
 ): Promise<void> {
 	if (!env.hosts) return;
+	for (const warning of env.hosts.warnings ?? []) report.warn(warning);
 	// What a fix just tried and reported is not said a second time.
 	const reported = new Set(fixed?.issues.map((issue) => issue.kind));
 	const identity = invokingUserIdentity();

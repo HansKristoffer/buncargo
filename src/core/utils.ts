@@ -8,6 +8,7 @@ import type {
 	GetEnvVarValue,
 	HostsOptionsLike,
 	LinkConfig,
+	PortAllocationMode,
 	ServiceConfig,
 } from "../types";
 import {
@@ -68,6 +69,7 @@ export function getEnvVar<
 		options?: {
 			envFiles?: readonly import("../types").EnvInputFile[];
 			worktreeIsolation?: boolean;
+			portMode?: PortAllocationMode;
 			hosts?: boolean | HostsOptionsLike;
 			primaryApp?: string;
 		};

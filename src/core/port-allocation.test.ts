@@ -14,15 +14,21 @@ import {
 } from "./offset-claims";
 import {
 	type AllocatePortBlockInput,
+	allocatedExtraPorts,
 	allocatePortBlock,
 	type BlockCandidate,
 	buildPortMap,
 	chooseBlock,
 	computeBaseOffset,
+	computeBaseSlab,
+	isSlabClaim,
 	maxPortOffset,
 	PORT_OFFSET_STEP,
 	pinOffset,
 	readPortPlan,
+	SLAB_PORT_MIN,
+	SLAB_STRIDE_BASE,
+	slabStride,
 } from "./port-allocation";
 import type { BlockedOffset } from "./port-exhaustion";
 import type { PortOwner } from "./process";
@@ -914,5 +920,214 @@ describe("pinOffset", () => {
 			claimed: true,
 		});
 		expect(Object.keys(readOffsetClaims())).toEqual([other]);
+	});
+});
+
+describe("slab port mode", () => {
+	const services = {
+		postgres: { port: 5432 },
+		clickhouse: { port: 8123, secondaryPort: 9000 },
+	};
+	const apps = {
+		api: { port: 3000 },
+		firebase: { port: 4000, extraPorts: [9099, 8080, 9150] },
+		web: { port: 3001 },
+	};
+
+	it("packs services, secondary ports, apps, and extraPorts contiguously below 32768", () => {
+		const root = tempDir("buncargo-slab-");
+		const plan = allocate({
+			projectPrefix: "kanpla",
+			projectName: "kanpla-a",
+			root,
+			services,
+			apps,
+			portMode: "slab",
+			getOwner: () => null,
+		});
+
+		const base = computeBaseSlab({ projectPrefix: "kanpla" });
+		expect(plan.portMode).toBe("slab");
+		expect(plan.offset).toBe(base);
+		expect(plan.offset).toBeGreaterThanOrEqual(SLAB_PORT_MIN);
+		expect(plan.offset + SLAB_STRIDE_BASE - 1).toBeLessThan(32768);
+		expect(plan.ports).toEqual({
+			postgres: base,
+			clickhouse: base + 1,
+			clickhouseSecondary: base + 2,
+			api: base + 3,
+			firebase: base + 4,
+			// firebase extraPorts occupy base + 5, base + 6, base + 7
+			web: base + 8,
+		});
+		expect(allocatedExtraPorts(apps, plan.ports, "slab")).toEqual([
+			base + 5,
+			base + 6,
+			base + 7,
+		]);
+		const claim = readOffsetClaims()[root];
+		expect(claim).toBeDefined();
+		expect(claim && isSlabClaim(claim)).toBe(true);
+		expect(claim?.ports).toEqual([
+			base,
+			base + 1,
+			base + 2,
+			base + 3,
+			base + 4,
+			base + 5,
+			base + 6,
+			base + 7,
+			base + 8,
+		]);
+
+		// Subsequent read honors the slab claim without probing.
+		expect(
+			readPortPlan({
+				projectPrefix: "kanpla",
+				projectName: "kanpla-a",
+				root,
+				services,
+				apps,
+				portMode: "slab",
+			}),
+		).toEqual({
+			offset: base,
+			ports: plan.ports,
+			provenance: "claim",
+			portMode: "slab",
+		});
+	});
+
+	it("grows stride in multiples of 32 for stacks with more than 32 ports", () => {
+		expect(slabStride(0)).toBe(32);
+		expect(slabStride(32)).toBe(32);
+		expect(slabStride(33)).toBe(64);
+		expect(slabStride(65)).toBe(96);
+	});
+
+	it("re-allocates cleanly when a checkout switches between offset and slab modes", () => {
+		const root = tempDir("buncargo-mode-switch-");
+		const offsetPlan = allocate({
+			projectPrefix: "switch",
+			projectName: "switch-a",
+			root,
+			services: { postgres: { port: 5432 } },
+			apps: { api: { port: 3000 } },
+			portMode: "offset",
+			getOwner: () => null,
+		});
+		expect(offsetPlan.portMode).toBe("offset");
+		expect(offsetPlan.offset).toBeLessThan(SLAB_PORT_MIN);
+
+		const slabPlan = allocate({
+			projectPrefix: "switch",
+			projectName: "switch-a",
+			root,
+			services: { postgres: { port: 5432 } },
+			apps: { api: { port: 3000 } },
+			portMode: "slab",
+			getOwner: () => null,
+		});
+		expect(slabPlan.portMode).toBe("slab");
+		expect(slabPlan.offset).toBeGreaterThanOrEqual(SLAB_PORT_MIN);
+		expect(slabPlan.ports).toEqual({
+			postgres: slabPlan.offset,
+			api: slabPlan.offset + 1,
+		});
+	});
+
+	it("avoids collisions between slab checkouts and offset checkouts on overlapping ports", () => {
+		const offsetRoot = tempDir("buncargo-mixed-offset-");
+		const slabRoot = tempDir("buncargo-mixed-slab-");
+		const slabBase = computeBaseSlab({ projectPrefix: "mixed" });
+
+		withOffsetClaimsLock(() =>
+			claimOffset({
+				root: offsetRoot,
+				offset: slabBase - 5432,
+				ports: [slabBase],
+				projectName: "other-offset",
+			}),
+		);
+
+		const plan = allocate({
+			projectPrefix: "mixed",
+			projectName: "mixed-slab",
+			root: slabRoot,
+			services: { postgres: { port: 5432 } },
+			portMode: "slab",
+			getOwner: () => null,
+		});
+
+		expect(plan.offset).toBe(slabBase + SLAB_STRIDE_BASE);
+		expect(plan.provenance).toBe("shifted");
+	});
+
+	it("keeps BUNCARGO_PORT_OFFSET shifting base ports even when portMode is slab", () => {
+		const root = tempDir("buncargo-slab-env-");
+		const previous = process.env.BUNCARGO_PORT_OFFSET;
+		process.env.BUNCARGO_PORT_OFFSET = "200";
+		try {
+			const plan = readPortPlan({
+				projectPrefix: "env",
+				projectName: "env-a",
+				root,
+				services: { postgres: { port: 5432 } },
+				apps: { api: { port: 3000 } },
+				portMode: "slab",
+			});
+			expect(plan).toEqual({
+				offset: 200,
+				ports: { postgres: 5632, api: 3200 },
+				provenance: "env",
+				portMode: "offset",
+			});
+		} finally {
+			if (previous === undefined) delete process.env.BUNCARGO_PORT_OFFSET;
+			else process.env.BUNCARGO_PORT_OFFSET = previous;
+		}
+	});
+
+	it("pins a slab base port with pinOffset", () => {
+		const root = tempDir("buncargo-slab-pin-");
+		expect(
+			pinOffset({
+				projectPrefix: "lullu",
+				root,
+				projectName: "lullu-slab",
+				services: { postgres: { port: 5432 } },
+				apps: { api: { port: 3000 } },
+				offset: 15000,
+				portMode: "slab",
+				getOwner: () => null,
+			}),
+		).toEqual({ pinned: { postgres: 15000, api: 15001 } });
+		expect(readOffsetClaims()[root]).toMatchObject({
+			offset: 15000,
+			ports: [15000, 15001],
+			mode: "slab",
+		});
+	});
+
+	it("uses persisted claim.mode over port-containment heuristics so offset claims with wrapped companion ports stay offset", () => {
+		const root = tempDir("buncargo-mode-field-");
+		// Simulate an offset-mode claim whose wrapped Tailscale HTTPS companion
+		// port happens to equal claim.offset (e.g., offset 15000, ports include 15000).
+		withOffsetClaimsLock(() =>
+			claimOffset({
+				root,
+				offset: 15000,
+				ports: [15000, 20432],
+				projectName: "wrapped-offset",
+				mode: "offset",
+			}),
+		);
+		const stored = readOffsetClaims()[root];
+		expect(stored?.mode).toBe("offset");
+		expect(stored && isSlabClaim(stored)).toBe(false);
+
+		// Legacy claims without `mode` still fall back to port containment.
+		expect(isSlabClaim({ offset: 15000, ports: [15000, 15001] })).toBe(true);
+		expect(isSlabClaim({ offset: 200, ports: [5632] })).toBe(false);
 	});
 });

@@ -1,6 +1,10 @@
 import { beforeEach, expect, it, spyOn } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import {
+	type ContainerRuntimeAdapter,
+	gcDeletedOffsetClaims,
+} from "../container-runtime";
 import {
 	FULL_RANGE_BASE_PORT,
 	fillPortRange,
@@ -197,4 +201,88 @@ it("answers a read of a checkout with no block, and refuses to run a command on 
 	await expect(env.exec(["true"])).rejects.toThrow(
 		`${newRoot} has no port block yet`,
 	);
+});
+
+it("auto-GCs deleted checkout claims with no runs, containers, or volumes while preserving claims that still own volumes", async () => {
+	const goneNoVol = join(dir, "gone-clean");
+	const goneWithVol = join(dir, "gone-db");
+	const aliveRoot = join(dir, "alive");
+	mkdirSync(goneNoVol);
+	mkdirSync(goneWithVol);
+	mkdirSync(aliveRoot);
+
+	claimOffset({
+		root: goneNoVol,
+		offset: 100,
+		ports: [5532],
+		projectName: "proj-clean",
+	});
+	claimOffset({
+		root: goneWithVol,
+		offset: 200,
+		ports: [5632],
+		projectName: "proj-with-vol",
+	});
+	claimOffset({
+		root: aliveRoot,
+		offset: 300,
+		ports: [5732],
+		projectName: "proj-alive",
+	});
+
+	rmSync(goneNoVol, { recursive: true, force: true });
+	rmSync(goneWithVol, { recursive: true, force: true });
+
+	const fakeRuntime = {
+		name: "docker",
+		containers: async () => [],
+		listVolumes: async () => [
+			{
+				name: "proj-with-vol_pgdata",
+				project: "proj-with-vol",
+				runtime: "docker",
+			},
+		],
+	} as unknown as ContainerRuntimeAdapter;
+
+	const dropped = await gcDeletedOffsetClaims({ runtimes: [fakeRuntime] });
+	expect(dropped).toEqual([goneNoVol]);
+	expect(Object.keys(readAllOffsetClaims()).sort()).toEqual(
+		[aliveRoot, goneWithVol].sort(),
+	);
+});
+
+it("retries allocation immediately after auto-GC drops stale claims, before reclaiming a live block", async () => {
+	const { roots } = fillPortRange(dir, [2, 30, 10]);
+	const staleKey = join(dir, "deleted-holder");
+	let attempts = 0;
+
+	const result = await allocateReclaiming(
+		() => {
+			attempts++;
+			if (attempts === 1) {
+				// First pass exhausts the range.
+				return allocatePortBlock({
+					claim: true,
+					projectPrefix: "fresh",
+					projectName: "fresh-new",
+					root: newRoot,
+					services,
+					getOwner: () => null,
+				});
+			}
+			// Second pass after GC freed space succeeds without live reclaim.
+			return { offset: 9100 };
+		},
+		undefined,
+		{ gcDeleted: async () => [staleKey] },
+	);
+
+	expect(result).toEqual({ offset: 9100 });
+	expect(attempts).toBe(2);
+	// Every live checkout kept its block untouched.
+	const after = readAllOffsetClaims();
+	for (const root of roots) {
+		expect(after[root]?.reclaimedAt).toBeUndefined();
+	}
 });

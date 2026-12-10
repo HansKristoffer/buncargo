@@ -4,6 +4,7 @@ import {
 	offsetClaimHolder,
 	offsetClaimHoldsBlock,
 	offsetClaimRoot,
+	RECLAIM_IDLE_TTL_MS,
 	RECLAIM_MIN_IDLE_MS,
 } from "./offset-claims";
 import { lastCheckoutCommandAt } from "./run-activity";
@@ -87,23 +88,40 @@ export function claimStates(
 	);
 }
 
-/** Whether a claim may give its block up: idle, and not used in the last {@link RECLAIM_MIN_IDLE_MS}. */
+/**
+ * Reclaim priority tier for an idle claim (lower goes first):
+ * - `0`: deleted checkout (`deletedSeenAt` recorded)
+ * - `1`: abandoned throwaway claim (`ci` / suffixed)
+ * - `2`: idle claim past {@link RECLAIM_IDLE_TTL_MS} (7 days)
+ * - `3`: live idle claim within the idle TTL
+ */
+function reclaimTier(key: string, claim: OffsetClaim, now: number): number {
+	if (claim.deletedSeenAt !== undefined) return 0;
+	if (claim.throwaway === true) return 1;
+	if (now - lastUsedMs(key, claim) >= RECLAIM_IDLE_TTL_MS) return 2;
+	return 3;
+}
+
+/** Whether a claim may give its block up: idle, and not used in the last {@link RECLAIM_MIN_IDLE_MS} (deleted checkouts bypass the grace period). */
 function reclaimable(
 	key: string,
 	claim: OffsetClaim,
 	state: ClaimState | undefined,
 	now: number,
 ): boolean {
-	return (
-		state === "idle" && now - lastUsedMs(key, claim) >= RECLAIM_MIN_IDLE_MS
-	);
+	if (state !== "idle") return false;
+	if (claim.deletedSeenAt !== undefined) return true;
+	return now - lastUsedMs(key, claim) >= RECLAIM_MIN_IDLE_MS;
 }
 
 /**
- * Which claims a full range reclaims, or undefined when none can go: those of
- * the block whose claims are all reclaimable and were used least recently,
- * judged by the most recent of them. Ties go to the scan order, so the choice
- * is the same on every machine with the same claims.
+ * Which claims a full range reclaims, or undefined when none can go: blocks
+ * whose claims are all reclaimable are ranked by priority tier first
+ * (deleted checkouts, then abandoned throwaway runs, then idle-TTL-expired
+ * checkouts >= 7d, then live idle checkouts), and within the same tier by
+ * least recently used (judged by the most recent claim on the block). Ties go
+ * to the scan order, so the choice is the same on every machine with the same
+ * claims.
  */
 export function chooseReclaim(
 	blocked: readonly BlockedOffset[],
@@ -111,7 +129,9 @@ export function chooseReclaim(
 	states: Record<string, ClaimState>,
 	now: number,
 ): { offset: number; keys: string[] } | undefined {
-	let best: { offset: number; keys: string[]; usedAt: number } | undefined;
+	let best:
+		| { offset: number; keys: string[]; tier: number; usedAt: number }
+		| undefined;
 	for (const block of blocked) {
 		const freeable =
 			!block.unusable &&
@@ -120,11 +140,19 @@ export function chooseReclaim(
 				reclaimable(key, claims[key], states[key], now),
 			);
 		if (!freeable) continue;
+		const tier = Math.max(
+			...block.claimKeys.map((key) => reclaimTier(key, claims[key], now)),
+		);
 		const usedAt = Math.max(
 			...block.claimKeys.map((key) => lastUsedMs(key, claims[key])),
 		);
-		if (!best || usedAt < best.usedAt)
-			best = { offset: block.offset, keys: block.claimKeys, usedAt };
+		if (
+			!best ||
+			tier < best.tier ||
+			(tier === best.tier && usedAt < best.usedAt)
+		) {
+			best = { offset: block.offset, keys: block.claimKeys, tier, usedAt };
+		}
 	}
 	return best && { offset: best.offset, keys: best.keys };
 }

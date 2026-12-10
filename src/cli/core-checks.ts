@@ -130,6 +130,7 @@ export function strayLoopbackUrls(
 		extraPorts: allocatedExtraPorts(
 			env.apps,
 			env.ports as Record<string, number>,
+			env.portMode,
 		),
 		allowedPorts: linkedPortsOf(links),
 		isListening: (port) => !canBindPort(port),

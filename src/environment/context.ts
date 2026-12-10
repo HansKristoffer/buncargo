@@ -21,7 +21,7 @@ import {
 	offsetClaimKey,
 	readAllOffsetClaims,
 } from "../core/offset-claims";
-import { allocatePortBlock } from "../core/port-allocation";
+import { allocatePortBlock, slabSlotMap } from "../core/port-allocation";
 import {
 	computeLoopbackUrls,
 	computeUrls,
@@ -62,6 +62,7 @@ import type {
 	HostsRuntime,
 	LinkInspection,
 	NamedHostsActivation,
+	PortAllocationMode,
 	PortOffsetProvenance,
 	ProjectNode,
 	ResolvedApp,
@@ -163,6 +164,7 @@ export interface DevEnvContext {
 	inspectLinks(): readonly LinkInspection[];
 	readonly workspaceId: string;
 	readonly portOffset: number;
+	readonly portMode: PortAllocationMode;
 	readonly portOffsetProvenance: PortOffsetProvenance;
 	readonly composeFile: string;
 	/** The backend that runs the services, resolved once from flag/env/config. */
@@ -301,7 +303,12 @@ export function createDevEnvContext(
 	const portMap = portPlan.ports;
 	const { ports, plainUrls, loopbackUrls } = view;
 	const hostsPlan = view.hostPlan;
-	const hosts = namedHostsRuntime(config.options?.hosts, hostsPlan, undefined);
+	const hosts = namedHostsRuntime(
+		config.options?.hosts,
+		hostsPlan,
+		undefined,
+		view.hostWarnings,
+	);
 	const urls: UrlMap = { ...plainUrls };
 	const publicUrls: UrlMap = {};
 	// Loopback: the plan's hostnames being served, when only some are.
@@ -385,6 +392,7 @@ export function createDevEnvContext(
 			suffix,
 			worktreeName: worktreeSuffix,
 			worktreeIsolation: config.options?.worktreeIsolation,
+			portMode: config.options?.portMode,
 			runtime: selectedRuntime,
 			probeNames: selectedRuntime ? undefined : plan.appNames,
 			companionPorts: tailscaleBlockPorts({
@@ -588,6 +596,9 @@ export function createDevEnvContext(
 		get portOffset() {
 			return portPlan.offset;
 		},
+		get portMode() {
+			return portPlan.portMode;
+		},
 		get portOffsetProvenance() {
 			return portPlan.provenance;
 		},
@@ -633,13 +644,23 @@ export function createDevEnvContext(
 			if (Object.keys(livePorts).length === 0) return;
 			Object.assign(portMap, livePorts);
 
-			// Derive the live run's port offset when every adopted port agrees on
-			// one non-negative shift from its configured base port.
+			// Derive the live run's port offset (or slab base port) when every
+			// adopted port agrees on one non-negative shift.
 			const offsets = new Set<number>();
-			for (const [key, port] of Object.entries(livePorts)) {
-				const base = apps[key]?.port ?? services[key]?.port;
-				if (base !== undefined && port >= base) {
-					offsets.add(port - base);
+			if (portPlan.portMode === "slab") {
+				const { slots } = slabSlotMap(services, apps);
+				for (const [key, port] of Object.entries(livePorts)) {
+					const slot = slots[key];
+					if (slot !== undefined && port >= slot) {
+						offsets.add(port - slot);
+					}
+				}
+			} else {
+				for (const [key, port] of Object.entries(livePorts)) {
+					const base = apps[key]?.port ?? services[key]?.port;
+					if (base !== undefined && port >= base) {
+						offsets.add(port - base);
+					}
 				}
 			}
 			const derivedOffset = offsets.size === 1 ? [...offsets][0] : undefined;

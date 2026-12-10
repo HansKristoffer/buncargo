@@ -11,6 +11,7 @@ import {
 	certificateCovers,
 	certificateHostnames,
 	isHttpService,
+	nonBrowsableHostServiceWarnings,
 	planNamedHosts,
 	sanitizeDnsLabel,
 	sanitizeTld,
@@ -76,6 +77,58 @@ describe("isHttpService", () => {
 				resolveService("docs", { ...custom, exposeProtocol: "http" }),
 			),
 		).toBe(true);
+		expect(
+			isHttpService(
+				resolveService("docs", {
+					...custom,
+					exposeProtocol: "http",
+					urlTemplate: ({ host, port }) => `http://${host}:${port}/ui`,
+				}),
+			),
+		).toBe(true);
+		expect(
+			isHttpService(
+				resolveService("docs", {
+					...custom,
+					browsable: true,
+					urlTemplate: ({ host, port }) => `http://${host}:${port}/ui`,
+				}),
+			),
+		).toBe(true);
+		expect(
+			isHttpService(
+				resolveService("mail", service.mailpit({ browsable: false })),
+			),
+		).toBe(false);
+	});
+});
+
+describe("nonBrowsableHostServiceWarnings", () => {
+	it("warns when options.hosts.services lists a non-browsable or portless service", () => {
+		const services = resolveServices({
+			postgres: { port: 5432 },
+			mailpit: { port: 8025 },
+			worker: { docker: { image: "worker" } },
+			docs: {
+				port: 9000,
+				exposeProtocol: "http",
+				urlTemplate: ({ host, port }) => `http://${host}:${port}/ui`,
+				docker: { image: "docs" },
+			},
+		});
+
+		expect(
+			nonBrowsableHostServiceWarnings(services, {
+				services: ["mailpit", "docs", "postgres", "worker"],
+			}),
+		).toEqual([
+			expect.stringContaining('options.hosts.services includes "postgres"'),
+			expect.stringContaining('options.hosts.services includes "worker"'),
+		]);
+		expect(
+			nonBrowsableHostServiceWarnings(services, { services: true }),
+		).toEqual([]);
+		expect(nonBrowsableHostServiceWarnings(services, true)).toEqual([]);
 	});
 });
 

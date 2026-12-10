@@ -165,10 +165,26 @@ const recordedApps = async () =>
 	(await loadTailscaleServeEntries()).map((item) => item.app);
 
 describe("tailscaleHttpsPort", () => {
-	it("serves an app on its port plus 20000, and not past 65535", () => {
+	it("shifts ports up to 45535 by 20000 and wraps 45536..65535 bijectively into 1024..21023", () => {
 		expect(tailscaleHttpsPort(5173)).toBe(25173);
 		expect(tailscaleHttpsPort(45535)).toBe(65535);
-		expect(tailscaleHttpsPort(45536)).toBeUndefined();
+		expect(tailscaleHttpsPort(45536)).toBe(1024);
+		expect(tailscaleHttpsPort(50000)).toBe(5488);
+		expect(tailscaleHttpsPort(65535)).toBe(21023);
+		expect(tailscaleHttpsPort(0)).toBeUndefined();
+		expect(tailscaleHttpsPort(65536)).toBeUndefined();
+
+		// Full bijection over unprivileged TCP ports 1024..65535 with no fixed points.
+		const seen = new Set<number>();
+		for (let port = 1024; port <= 65535; port++) {
+			const https = tailscaleHttpsPort(port);
+			expect(https).toBeDefined();
+			expect(https).toBeGreaterThanOrEqual(1024);
+			expect(https).toBeLessThanOrEqual(65535);
+			expect(https).not.toBe(port);
+			if (https !== undefined) seen.add(https);
+		}
+		expect(seen.size).toBe(65535 - 1024 + 1);
 	});
 });
 

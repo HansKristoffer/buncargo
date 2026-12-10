@@ -6,6 +6,7 @@ import { childProcessEnv } from "../core/child-env";
 import { publicEnvCopies } from "../core/integration-cli";
 import { findMonorepoRoot } from "../core/ports";
 import {
+	effectivePortMode,
 	FIREBASE_CONFIG_PATH_ENV,
 	urlHostOverride,
 } from "../core/runtime-flags";
@@ -35,11 +36,14 @@ import { firebaseCli } from "./cli";
 import {
 	anchorListenHost,
 	anchorPort,
+	type EmulatorDialOptions,
 	EXTERNAL_FIREBASE_PROJECT_LINK,
 	emulatorEnv,
 	emulatorPorts,
+	emulatorPortsInSlab,
 	FIREBASE_PUBLIC_ENV,
 	type FirebaseEmulator,
+	type FirebaseEmulatorPorts,
 	firebaseWebConfig,
 	generatedFirebaseConfig,
 	inspectorAddress,
@@ -565,11 +569,30 @@ export function firebase(
 		return checkouts.get(root)?.linkProblem;
 	};
 
+	const useSlabPorts = (root: string): boolean =>
+		effectivePortMode(checkouts.configOf(root)?.portMode) === "slab";
+
+	const resolveSuitePorts = (
+		root: string,
+		raw: Record<string, unknown>,
+		selected: readonly FirebaseEmulator[],
+		appPort: number | undefined,
+		dial: EmulatorDialOptions = {},
+	): { ports: FirebaseEmulatorPorts; nextPort?: number } => {
+		if (appPort !== undefined && useSlabPorts(root)) {
+			return emulatorPortsInSlab(raw, selected, appPort, dial);
+		}
+		return {
+			ports: emulatorPorts(raw, selected, suiteOffset(raw, appPort), dial),
+		};
+	};
+
 	const buildEmulatorEnv = (
+		root: string,
 		raw: Record<string, unknown>,
 		selected: readonly FirebaseEmulator[],
 		projectId: string,
-		offset: number,
+		appPort: number | undefined,
 	): Record<string, string> => {
 		const unreachable =
 			(options.unselectedEmulators ??
@@ -581,7 +604,7 @@ export function firebase(
 			...unreachable,
 			...emulatorEnv(
 				selected,
-				emulatorPorts(raw, selected, offset, { listenHost }),
+				resolveSuitePorts(root, raw, selected, appPort, { listenHost }).ports,
 				projectId,
 			),
 		};
@@ -593,10 +616,10 @@ export function firebase(
 					...unreachable,
 					...emulatorEnv(
 						selected,
-						emulatorPorts(raw, selected, offset, {
+						resolveSuitePorts(root, raw, selected, appPort, {
 							listenHost,
 							wildcardHost: browserHost,
-						}),
+						}).ports,
 						projectId,
 					),
 				}
@@ -646,10 +669,15 @@ export function firebase(
 		root: string,
 		appPort: number | undefined,
 	): { port: number; address: string } | undefined => {
-		const inspector = checkouts.configOf(root)?.inspectorBase;
-		if (inspector === undefined) return undefined;
+		const state = checkouts.configOf(root);
+		const inspector = state?.inspectorBase;
+		if (!state || inspector === undefined) return undefined;
 		const raw = projectOf(root).raw;
-		const port = inspector + suiteOffset(raw, appPort);
+		const slabPort =
+			appPort !== undefined && useSlabPorts(root)
+				? emulatorPortsInSlab(raw, state.selected, appPort).nextPort
+				: undefined;
+		const port = slabPort ?? inspector + suiteOffset(raw, appPort);
 		return { port, address: inspectorAddress(raw, port) };
 	};
 
@@ -731,6 +759,7 @@ export function firebase(
 				selected,
 				resolvedProjectId: projectId,
 				configSecrets: config.secrets,
+				portMode: config.options?.portMode,
 				tmpDir: emulatorTmpDir(root),
 				external,
 				externalProjectLink,
@@ -871,11 +900,12 @@ export function firebase(
 								generatedFirebaseConfig(
 									raw,
 									selected,
-									emulatorPorts(
+									resolveSuitePorts(
+										root,
 										raw,
 										selected,
-										suiteOffset(raw, renderCtx.ports[FIREBASE_APP]),
-									),
+										renderCtx.ports[FIREBASE_APP],
+									).ports,
 									projectId,
 									listenHost,
 									external
@@ -893,10 +923,11 @@ export function firebase(
 					}
 					return {
 						...buildEmulatorEnv(
+							root,
 							raw,
 							selected,
 							projectId,
-							suiteOffset(raw, (ports as Record<string, number>)[FIREBASE_APP]),
+							(ports as Record<string, number>)[FIREBASE_APP],
 						),
 						...functionsDiscoveryEnv(selected, envCtx.env),
 						...userEnv?.(ports, urls, envCtx),
@@ -1053,8 +1084,12 @@ export function firebase(
 				return;
 			}
 
-			const offset = suiteOffset(state.project.raw, app.ports[FIREBASE_APP]);
-			const ports = emulatorPorts(state.project.raw, state.selected, offset);
+			const { ports } = resolveSuitePorts(
+				app.root,
+				state.project.raw,
+				state.selected,
+				app.ports[FIREBASE_APP],
+			);
 			const pubsubPort = ports.port.pubsub;
 			const pubsubHost = ports.host.pubsub ?? "127.0.0.1";
 			if (pubsubPort === undefined) return;
@@ -1239,16 +1274,13 @@ export function firebase(
 			if (!state) return undefined;
 			if (!ctx.selectedApps?.includes(FIREBASE_APP)) return undefined;
 
-			const offset = suiteOffset(
-				state.project.raw,
-				(ctx.ports as Record<string, number>)[FIREBASE_APP],
-			);
 			return {
 				...buildEmulatorEnv(
+					ctx.root,
 					state.project.raw,
 					state.selected,
 					state.resolvedProjectId,
-					offset,
+					(ctx.ports as Record<string, number>)[FIREBASE_APP],
 				),
 				// Unlike `appEnv`, without `METADATA_SERVER_DETECTION`.
 				...credentialIsolation(ctx.root),

@@ -1,5 +1,5 @@
 export { assertServiceCapabilities } from "./capabilities";
-export { readClaimStates } from "./claim-states";
+export { gcDeletedOffsetClaims, readClaimStates } from "./claim-states";
 export {
 	buncargoContainersOf,
 	buncargoContainersOn,

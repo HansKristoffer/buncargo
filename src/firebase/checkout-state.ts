@@ -1,4 +1,4 @@
-import type { SecretsScopeInput } from "../types";
+import type { PortAllocationMode, SecretsScopeInput } from "../types";
 import type { FirebaseEmulator } from "./emulators";
 import type { FunctionsBuildExec } from "./functions-build";
 import type { WrittenFunctionsEnv } from "./functions-env";
@@ -12,6 +12,7 @@ interface FirebaseCheckoutConfig {
 	readonly selected: FirebaseEmulator[];
 	readonly resolvedProjectId: string;
 	readonly configSecrets: SecretsScopeInput | false | undefined;
+	readonly portMode?: PortAllocationMode;
 	readonly tmpDir: string;
 	/** True when running from an external config (artifacts stay out of the checkout). */
 	readonly external: boolean;

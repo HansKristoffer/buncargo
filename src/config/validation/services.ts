@@ -49,6 +49,7 @@ export function validateServices(
 				"healthCheck",
 				"expose",
 				"urlTemplate",
+				"browsable",
 			] as const)
 				if (service[field] !== undefined) {
 					errors.push(`Job "${name}" cannot set ${field}`);
@@ -62,7 +63,8 @@ export function validateServices(
 			(service.expose ||
 				service.urlTemplate ||
 				service.healthCheck ||
-				service.secondaryPort !== undefined)
+				service.secondaryPort !== undefined ||
+				service.browsable !== undefined)
 		) {
 			errors.push(
 				`Portless service "${name}" uses process state readiness and cannot expose a host endpoint`,

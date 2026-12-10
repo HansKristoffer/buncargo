@@ -1,7 +1,11 @@
 import { resolve } from "node:path";
 import { anySignal, mapValues, pick, toError, typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
-import type { AppReadyTools, ResolvedApp } from "../../types";
+import type {
+	AppReadyTools,
+	PortAllocationMode,
+	ResolvedApp,
+} from "../../types";
 import {
 	formatCheckSlotWait,
 	processCheckSlot,
@@ -113,6 +117,8 @@ export interface StartDevServersOptions {
 	productionBuild?: boolean;
 	/** Compose/project name used to classify port occupants. */
 	projectName?: string;
+	/** Active port allocation mode, used to resolve app `extraPorts`. */
+	portMode?: PortAllocationMode;
 	/** App that owns the TTY. Others get prefixed pipes. Ignored by the TUI. */
 	attach?: string;
 	/**
@@ -657,7 +663,11 @@ export async function startDevServers(
 		checked: readinessCheck(config) !== "none",
 		attached: name === attachedName,
 		port: config.port === undefined ? undefined : ports[name],
-		extraPorts: allocatedExtraPorts({ [name]: config }, ports),
+		extraPorts: allocatedExtraPorts(
+			{ [name]: config },
+			ports,
+			options.portMode,
+		),
 		graceMs: config.stopGraceMs,
 		stopDescendants: config.stopDescendants,
 		startAfter: config.startAfter,
@@ -801,7 +811,11 @@ export async function startDevServers(
 	const portsOf = (name: string, config: ResolvedApp): AppPorts => ({
 		name,
 		port: ports[name],
-		extraPorts: allocatedExtraPorts({ [name]: config }, ports),
+		extraPorts: allocatedExtraPorts(
+			{ [name]: config },
+			ports,
+			options.portMode,
+		),
 		graceMs: config.stopGraceMs,
 	});
 

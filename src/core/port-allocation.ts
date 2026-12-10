@@ -1,6 +1,10 @@
 import { mapValues } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime/types";
-import type { ContainerRuntimeName, PortOffsetProvenance } from "../types";
+import type {
+	ContainerRuntimeName,
+	PortAllocationMode,
+	PortOffsetProvenance,
+} from "../types";
 import { simpleHash } from "./hash";
 import {
 	claimOffset,
@@ -26,7 +30,7 @@ import {
 	type PortOwner,
 	withBindProbe,
 } from "./process";
-import { portOffsetOverride } from "./runtime-flags";
+import { effectivePortMode, portOffsetOverride } from "./runtime-flags";
 import { formatWarn } from "./style";
 
 export const PORT_OFFSET_STEP = 100;
@@ -47,6 +51,100 @@ const PORT_OFFSET_BUCKETS =
  */
 const EPHEMERAL_PORT_FLOOR = 32768;
 
+/** First base port used by compact contiguous port slabs (`portMode: "slab"`). */
+export const SLAB_PORT_MIN = 10_000;
+
+/** Minimum port count per slab; larger stacks grow in multiples of this stride. */
+export const SLAB_STRIDE_BASE = 32;
+
+/**
+ * Whether a stored claim was allocated in `"slab"` mode rather than `"offset"` mode.
+ * Reads the persisted `claim.mode` when present, falling back to checking whether
+ * `ports` contains `offset` (slab slot 0) for claims written before `mode` was stored.
+ */
+export function isSlabClaim(
+	claim: Pick<OffsetClaim, "offset" | "ports" | "mode">,
+): boolean {
+	if (claim.mode !== undefined) return claim.mode === "slab";
+	return claim.ports.includes(claim.offset);
+}
+
+/**
+ * Deterministic contiguous slot offsets (`0..totalSlots-1`) for every service,
+ * secondary port, app, and app `extraPorts` in `"slab"` mode.
+ */
+export function slabSlotMap(
+	services: Readonly<Record<string, PortedService>>,
+	apps: Readonly<Record<string, PortedApp>> | undefined,
+): { slots: Record<string, number>; totalSlots: number } {
+	const slots: Record<string, number> = {};
+	let nextSlot = 0;
+	for (const [name, config] of Object.entries(services)) {
+		if (config.port !== undefined) slots[name] = nextSlot++;
+		if (config.secondaryPort) slots[`${name}Secondary`] = nextSlot++;
+	}
+	if (apps) {
+		for (const [name, config] of Object.entries(apps)) {
+			if (config.port !== undefined) {
+				slots[name] = nextSlot++;
+				nextSlot += config.extraPorts?.length ?? 0;
+			}
+		}
+	}
+	return { slots, totalSlots: nextSlot };
+}
+
+/** Stride for a slab holding `totalSlots` ports (always a multiple of {@link SLAB_STRIDE_BASE}). */
+export function slabStride(totalSlots: number): number {
+	return Math.max(
+		SLAB_STRIDE_BASE,
+		Math.ceil(totalSlots / SLAB_STRIDE_BASE) * SLAB_STRIDE_BASE,
+	);
+}
+
+function slabBucketCount(stride: number): number {
+	return Math.max(
+		1,
+		Math.floor((EPHEMERAL_PORT_FLOOR - SLAB_PORT_MIN) / stride),
+	);
+}
+
+/** Hashed slab base port in `[SLAB_PORT_MIN, EPHEMERAL_PORT_FLOOR - stride]`. */
+export function computeBaseSlab(options: {
+	projectPrefix: string;
+	worktreeName?: string | null;
+	suffix?: string;
+	worktreeIsolation?: boolean;
+	stride?: number;
+}): number {
+	const {
+		projectPrefix,
+		worktreeName,
+		suffix,
+		worktreeIsolation = true,
+		stride = SLAB_STRIDE_BASE,
+	} = options;
+	const parts = [projectPrefix];
+	if (worktreeIsolation && worktreeName) {
+		parts.push(worktreeName);
+	}
+	if (suffix) {
+		parts.push(suffix);
+	}
+	const count = slabBucketCount(stride);
+	const bucket = simpleHash(parts.join(":")) % count;
+	return SLAB_PORT_MIN + bucket * stride;
+}
+
+function candidateSlabs(hashed: number, max: number, stride: number): number[] {
+	const count = Math.floor((max - SLAB_PORT_MIN) / stride) + 1;
+	const first = Math.floor((hashed - SLAB_PORT_MIN) / stride);
+	return Array.from(
+		{ length: count },
+		(_, index) => SLAB_PORT_MIN + ((first + index) % count) * stride,
+	);
+}
+
 /**
  * The highest offset a search for a free block tries: as far as the config's
  * highest port can go and stay below {@link EPHEMERAL_PORT_FLOOR}, and never
@@ -64,6 +162,7 @@ export interface PortPlan {
 	offset: number;
 	ports: PortMap;
 	provenance: PortOffsetProvenance;
+	portMode: PortAllocationMode;
 }
 
 export function computeBaseOffset(options: {
@@ -153,6 +252,7 @@ function extraPortMap(
 	apps: Readonly<Record<string, PortedApp>> | undefined,
 	ports: Record<string, number>,
 	basePorts: Record<string, number>,
+	portMode: PortAllocationMode = "offset",
 ): Record<string, number> {
 	return Object.fromEntries(
 		Object.entries(apps ?? {}).flatMap(([name, app]) => {
@@ -161,7 +261,7 @@ function extraPortMap(
 			if (port === undefined || base === undefined) return [];
 			return (app.extraPorts ?? []).map((extra, index) => [
 				`${name}#${index}`,
-				extra + port - base,
+				portMode === "slab" ? port + 1 + index : extra + port - base,
 			]);
 		}),
 	);
@@ -174,9 +274,10 @@ function extraPortMap(
 export function allocatedExtraPorts(
 	apps: Readonly<Record<string, PortedApp>>,
 	ports: Readonly<Record<string, number>>,
+	portMode: PortAllocationMode = "offset",
 ): number[] {
 	const basePorts = buildPortMap({}, apps, 0);
-	return Object.values(extraPortMap(apps, { ...ports }, basePorts));
+	return Object.values(extraPortMap(apps, { ...ports }, basePorts, portMode));
 }
 
 /** The app or service an entry of the port map (or {@link extraPortMap}) belongs to. */
@@ -250,6 +351,8 @@ export interface PortPlanInput {
 	suffix?: string;
 	worktreeName?: string | null;
 	worktreeIsolation?: boolean;
+	/** Port allocation strategy (`"offset"` or `"slab"`). Overridden by `BUNCARGO_PORT_MODE`. */
+	portMode?: PortAllocationMode;
 	/**
 	 * Ports outside the map that the block also holds (Tailscale Serve's HTTPS
 	 * ports): claimed with it and checked against other checkouts' claims, so
@@ -345,8 +448,9 @@ function assertPortsInRange(
 	}
 }
 
-/** An environment's ports at any offset, and the blocks it searches. */
+/** An environment's ports at any offset or slab base, and the blocks it searches. */
 function portLayout(input: PortPlanInput) {
+	const mode = effectivePortMode(input.portMode);
 	const basePorts = buildPortMap(input.services, input.apps);
 	assertPortsInRange(
 		basePorts,
@@ -354,11 +458,18 @@ function portLayout(input: PortPlanInput) {
 			`Invalid base port for ${name}: ${port}. Expected an integer in 1..65535.`,
 	);
 
+	const slab =
+		mode === "slab" ? slabSlotMap(input.services, input.apps) : undefined;
+	const step = slab ? slabStride(slab.totalSlots) : PORT_OFFSET_STEP;
+	const minOffset = slab ? SLAB_PORT_MIN : PORT_OFFSET_MIN;
 	const withExtras = (ports: Record<string, number>) => ({
 		...ports,
-		...extraPortMap(input.apps, ports, basePorts),
+		...extraPortMap(input.apps, ports, basePorts, mode),
 	});
-	const at = (offset: number) => shiftPorts(basePorts, offset);
+	const at = (offset: number) =>
+		slab
+			? mapValues(slab.slots, (slot) => offset + slot)
+			: shiftPorts(basePorts, offset);
 	const overflows = (offset: number) =>
 		Object.values(withExtras(at(offset))).some((port) => port > 65535);
 	const candidate = (offset: number): BlockCandidate => {
@@ -371,27 +482,49 @@ function portLayout(input: PortPlanInput) {
 			],
 		};
 	};
-	const hashed = computeBaseOffset({
-		projectPrefix: input.projectPrefix,
-		worktreeName: input.worktreeName ?? null,
-		suffix: input.suffix,
-		worktreeIsolation: input.worktreeIsolation,
-	});
-	const maxOffset = maxPortOffset(Object.values(withExtras(basePorts)));
+	const hashed = slab
+		? computeBaseSlab({
+				projectPrefix: input.projectPrefix,
+				worktreeName: input.worktreeName ?? null,
+				suffix: input.suffix,
+				worktreeIsolation: input.worktreeIsolation,
+				stride: step,
+			})
+		: computeBaseOffset({
+				projectPrefix: input.projectPrefix,
+				worktreeName: input.worktreeName ?? null,
+				suffix: input.suffix,
+				worktreeIsolation: input.worktreeIsolation,
+			});
+	const maxOffset = slab
+		? SLAB_PORT_MIN + (slabBucketCount(step) - 1) * step
+		: maxPortOffset(Object.values(withExtras(basePorts)));
+	const matchesOwnClaim = (claim: OffsetClaim): boolean => {
+		if (claim.ports.length === 0) {
+			return mode === "slab" ? claim.offset >= SLAB_PORT_MIN : true;
+		}
+		return mode === "slab" ? isSlabClaim(claim) : !isSlabClaim(claim);
+	};
 	return {
+		mode,
 		basePorts,
 		withExtras,
 		at,
 		overflows,
 		candidate,
 		hashed,
+		minOffset,
 		maxOffset,
+		step,
+		matchesOwnClaim,
 		claimKey: offsetClaimKey(input.root, input.suffix),
 		provenance: (offset: number): "hash" | "shifted" =>
 			offset === hashed ? "hash" : "shifted",
 		*search(): Generator<BlockCandidate> {
-			for (const offset of candidateOffsets(hashed, maxOffset))
-				yield candidate(offset);
+			const offsets = slab
+				? candidateSlabs(hashed, maxOffset, step)
+				: candidateOffsets(hashed, maxOffset);
+			for (const offset of offsets) yield candidate(offset);
 		},
 	};
 }
@@ -399,14 +532,21 @@ function portLayout(input: PortPlanInput) {
 type PortLayout = ReturnType<typeof portLayout>;
 
 /** `BUNCARGO_PORT_OFFSET`'s block, which nothing probes or claims. */
-function overridePlan(layout: PortLayout, offset: number): PortPlan {
-	const ports = layout.at(offset);
+function overridePlan(
+	input: PortPlanInput,
+	layout: PortLayout,
+	offset: number,
+): PortPlan {
+	const ports = shiftPorts(layout.basePorts, offset);
 	assertPortsInRange(
-		layout.withExtras(ports),
+		{
+			...ports,
+			...extraPortMap(input.apps, ports, layout.basePorts, "offset"),
+		},
 		(name, port) =>
 			`Effective port for ${name} is ${port}; BUNCARGO_PORT_OFFSET must keep every port in 1..65535.`,
 	);
-	return { offset, ports, provenance: "env" };
+	return { offset, ports, provenance: "env", portMode: "offset" };
 }
 
 /** The claims that hold a block, without the asker's own (`key`). */
@@ -430,7 +570,7 @@ function ownClaimedOffset(
 	layout: PortLayout,
 	others: Record<string, OffsetClaim>,
 ): number | undefined {
-	if (!own) return undefined;
+	if (!own || !layout.matchesOwnClaim(own)) return undefined;
 	if (offsetClaimHoldsBlock(own)) return own.offset;
 	return offsetClaimConflict(others, layout.candidate(own.offset)) === undefined
 		? own.offset
@@ -448,7 +588,7 @@ function ownClaimedOffset(
 export function readPortPlan(input: PortPlanInput): PortPlan {
 	const layout = portLayout(input);
 	const envOffset = portOffsetOverride();
-	if (envOffset !== undefined) return overridePlan(layout, envOffset);
+	if (envOffset !== undefined) return overridePlan(input, layout, envOffset);
 
 	const existing = readOffsetClaims();
 	const others = otherClaims(heldOffsetClaims(existing), layout.claimKey);
@@ -465,11 +605,13 @@ export function readPortPlan(input: PortPlanInput): PortPlan {
 			offset: layout.hashed,
 			ports: layout.at(layout.hashed),
 			provenance: "unallocated",
+			portMode: layout.mode,
 		};
 	return {
 		offset: choice.offset,
 		ports: layout.at(choice.offset),
 		provenance: layout.provenance(choice.offset),
+		portMode: layout.mode,
 	};
 }
 
@@ -481,7 +623,12 @@ function claimPlan(layout: PortLayout, offset: number): PortPlan {
 		);
 	}
 
-	return { offset, ports: layout.at(offset), provenance: "claim" };
+	return {
+		offset,
+		ports: layout.at(offset),
+		provenance: "claim",
+		portMode: layout.mode,
+	};
 }
 
 /**
@@ -532,7 +679,7 @@ function allocateBlock(
 	}
 
 	const envOffset = portOffsetOverride();
-	if (envOffset !== undefined) return overridePlan(layout, envOffset);
+	if (envOffset !== undefined) return overridePlan(input, layout, envOffset);
 
 	// Other claims are skipped whether or not their runs are running; only a
 	// claiming run writes its own.
@@ -561,18 +708,30 @@ function allocateBlock(
 				projectName,
 				suffix,
 				throwaway: input.throwaway,
+				mode: layout.mode,
 				existingClaims: allClaims,
 			});
-		return { offset, ports: layout.at(offset), provenance };
+		return {
+			offset,
+			ports: layout.at(offset),
+			provenance,
+			portMode: layout.mode,
+		};
 	};
 
 	// The claim's offset, applied to whatever ports the config has now: an
 	// added service keeps the block. One that gave its block up takes it back
-	// when it is still free.
+	// when it is still free. Claims from another portMode are ignored so mode
+	// switches allocate cleanly in the active mode.
 	const own = existingClaims[layout.claimKey];
+	const usableOwn = own && layout.matchesOwnClaim(own) ? own : undefined;
 	let ignored: string | undefined;
-	if (own) {
-		const choice = chooseBlock([layout.candidate(own.offset)], others, busy);
+	if (usableOwn) {
+		const choice = chooseBlock(
+			[layout.candidate(usableOwn.offset)],
+			others,
+			busy,
+		);
 		if ("offset" in choice) return settle(choice.offset, "claim");
 		const [blocked] = choice.blocked;
 		ignored = blocked?.problem;
@@ -586,8 +745,8 @@ function allocateBlock(
 		if (
 			blocked &&
 			partial &&
-			!layout.overflows(own.offset) &&
-			offsetClaimHoldsBlock(own)
+			!layout.overflows(usableOwn.offset) &&
+			offsetClaimHoldsBlock(usableOwn)
 		) {
 			const nextStep =
 				blocked.claimKeys.length > 0
@@ -603,10 +762,15 @@ function allocateBlock(
 	if ("offset" in choice) {
 		// Moving off a developer's block changes every URL of the checkout:
 		// say why. A throwaway environment's ports are nobody's bookmark.
-		if (own && ignored && !own.throwaway && own.offset !== choice.offset)
+		if (
+			usableOwn &&
+			ignored &&
+			!usableOwn.throwaway &&
+			usableOwn.offset !== choice.offset
+		)
 			console.warn(
 				formatWarn(
-					`Offset ${own.offset} not used: ${ignored}. Using offset ${choice.offset}.`,
+					`Offset ${usableOwn.offset} not used: ${ignored}. Using offset ${choice.offset}.`,
 				),
 			);
 		return settle(choice.offset, layout.provenance(choice.offset));
@@ -617,6 +781,7 @@ function allocateBlock(
 			offset: layout.hashed,
 			ports: layout.at(layout.hashed),
 			provenance: "unallocated",
+			portMode: layout.mode,
 		};
 
 	// Only now, with nothing free, does a claimed block pay for a probe: one a
@@ -627,13 +792,13 @@ function allocateBlock(
 	throw new PortBlockExhaustedError({
 		root,
 		range: {
-			min: PORT_OFFSET_MIN,
+			min: layout.minOffset,
 			max: layout.maxOffset,
 			hashed: layout.hashed,
 		},
 		blocked: choice.blocked,
 		claims,
-		pinnable: pinnableOffsetAbove(layout.maxOffset, (offset) => {
+		pinnable: pinnableOffsetAbove(layout.maxOffset, layout.step, (offset) => {
 			const block = layout.candidate(offset);
 			return block.ports.some((port) => port > 65535)
 				? "overflow"
@@ -684,9 +849,10 @@ function sharedProjectNameRefusal(
  */
 function pinnableOffsetAbove(
 	max: number,
+	step: number,
 	problemAt: (offset: number) => string | undefined,
 ): number | undefined {
-	for (let offset = max + PORT_OFFSET_STEP; ; offset += PORT_OFFSET_STEP) {
+	for (let offset = max + step; ; offset += step) {
 		const problem = problemAt(offset);
 		if (problem === "overflow") return undefined;
 		if (!problem) return offset;
@@ -757,7 +923,13 @@ export function pinOffset(
 	return withOffsetClaimsLock((): PinResult => {
 		const claimedMeanwhile = claimedBy();
 		if (claimedMeanwhile) return claimedMeanwhile;
-		claimOffset({ root, offset, ports: block.ports, projectName });
+		claimOffset({
+			root,
+			offset,
+			ports: block.ports,
+			projectName,
+			mode: layout.mode,
+		});
 		return { pinned: ports };
 	});
 }

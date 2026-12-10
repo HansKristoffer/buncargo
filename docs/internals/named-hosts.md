@@ -196,10 +196,12 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
 `*.localhost` resolves to the viewer. Only `buncargo dev` activates it; `start()` stays on plain
 URLs.
 
-- Each app gets its own HTTPS port, `port + 20000`: Serve cannot share the app's port (the app
-  holds `*:<port>`). It is a pure function of the app port so the allocator claims it with the block
-  (`companionPorts`). It must not be probed: Tailscale's own listener fails the bind probe like a
-  stranger and would move the whole block.
+- Each app gets its own HTTPS port, `port + 20000` for `port <= 45535` and bijectively wrapped into
+  `1024..21023` for `45536..65535`: Serve cannot share the app's port (the app holds `*:<port>`). It
+  is a pure bijective function of the app port (with zero fixed points across `1024..65535`) so the
+  allocator claims it with the block (`companionPorts`) without overflowing at high offsets. It must
+  not be probed: Tailscale's own listener fails the bind probe like a stranger and would move the
+  whole block.
 - `tailscale serve status` lists entries whose listener failed to bind, so readiness is a TLS
   handshake for the MagicDNS name on the HTTPS port (only Tailscale holds that certificate). It
   connects to the Tailscale IP, since a server with `--accept-dns=false` cannot resolve its own

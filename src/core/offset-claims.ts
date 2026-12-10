@@ -60,6 +60,13 @@ const VERSION = 1;
  */
 export const RECLAIM_MIN_IDLE_MS = 3_600_000;
 
+/**
+ * Idle age after which a stopped checkout's claim counts as expired (7 days)
+ * and is reclaimed ahead of recently idle checkouts when every port block is
+ * taken.
+ */
+export const RECLAIM_IDLE_TTL_MS = 7 * 86_400_000;
+
 export interface OffsetClaim {
 	offset: number;
 	/**
@@ -100,6 +107,8 @@ export interface OffsetClaim {
 	 * later pass to find it still gone (see `settleDeletedCheckouts`).
 	 */
 	deletedSeenAt?: string;
+	/** Port allocation mode that produced this claim (`"offset"` or `"slab"`). */
+	mode?: "offset" | "slab";
 }
 
 /**
@@ -171,6 +180,8 @@ function validateClaim(value: unknown): OffsetClaim | undefined {
 		if (isString(field)) claim[key] = field;
 	}
 	if (fields.throwaway === true) claim.throwaway = true;
+	if (fields.mode === "offset" || fields.mode === "slab")
+		claim.mode = fields.mode;
 	return claim;
 }
 
@@ -496,10 +507,12 @@ export function claimOffset(input: {
 	suffix?: string;
 	/** See {@link OffsetClaim.throwaway}. */
 	throwaway?: boolean;
+	/** See {@link OffsetClaim.mode}. */
+	mode?: "offset" | "slab";
 	/** The strict claims the caller already read under the lock. */
 	existingClaims?: Record<string, OffsetClaim>;
 }): void {
-	const { root, offset, projectName, suffix } = input;
+	const { root, offset, projectName, suffix, mode } = input;
 	const throwaway = input.throwaway === true;
 	const ports = [...new Set(input.ports)].sort((a, b) => a - b);
 	const key = offsetClaimKey(root, suffix);
@@ -511,7 +524,8 @@ export function claimOffset(input: {
 		current.projectName === projectName &&
 		current.ports.join() === ports.join() &&
 		current.reclaimedAt === undefined &&
-		(current.throwaway === true) === throwaway;
+		(current.throwaway === true) === throwaway &&
+		current.mode === mode;
 	// Written on every claiming run, even when nothing else changed: a reclaim
 	// that read this claim as idle compares it before marking it
 	// (`markOffsetClaimsReclaimed`), so a run that started in between keeps
@@ -526,6 +540,7 @@ export function claimOffset(input: {
 				usedAt: now,
 				...(suffix ? { root, suffix } : {}),
 				...(throwaway ? { throwaway: true } : {}),
+				...(mode ? { mode } : {}),
 			};
 	writeOffsetClaims(claims);
 }

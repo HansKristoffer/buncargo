@@ -141,6 +141,10 @@ it("pins whole steps only, so a pinned block lines up with allocated ones", () =
 	expect(parsePinnedOffset("2500")).toBe(2500);
 	for (const value of ["2550", "-100", "x", undefined])
 		expect(() => parsePinnedOffset(value)).toThrow("steps of 100");
+
+	expect(parsePinnedOffset("15000", "slab")).toBe(15000);
+	for (const value of ["1023", "65536", "x", undefined])
+		expect(() => parsePinnedOffset(value, "slab")).toThrow("1024 and 65535");
 });
 
 it("takes the checkout only through --root, and --root only for release", async () => {

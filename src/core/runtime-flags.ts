@@ -125,6 +125,33 @@ export function portOffsetOverride(
 	return offset;
 }
 
+/** `BUNCARGO_PORT_MODE` - override `options.portMode` (`"offset"` or `"slab"`). */
+const PORT_MODE_ENV = "BUNCARGO_PORT_MODE";
+
+export function portModeOverride(
+	env: NodeJS.ProcessEnv = process.env,
+): "offset" | "slab" | undefined {
+	const raw = readTrimmed(env, PORT_MODE_ENV);
+	if (raw === undefined) return undefined;
+	if (raw === "offset" || raw === "slab") return raw;
+	throw new Error(
+		`BUNCARGO_PORT_MODE must be "offset" or "slab", received "${raw}"`,
+	);
+}
+
+/**
+ * Effective port allocation mode: `BUNCARGO_PORT_OFFSET` always forces
+ * `"offset"`, otherwise `BUNCARGO_PORT_MODE`, else the configured mode, else
+ * `"offset"`.
+ */
+export function effectivePortMode(
+	configured?: "offset" | "slab",
+	env: NodeJS.ProcessEnv = process.env,
+): "offset" | "slab" {
+	if (portOffsetOverride(env) !== undefined) return "offset";
+	return portModeOverride(env) ?? configured ?? "offset";
+}
+
 /** `BUNCARGO_TIMING=1` - print a per-phase breakdown of `dev` startup. */
 export function isTimingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	return env.BUNCARGO_TIMING === "1" || env.BUNCARGO_TIMING === "true";

@@ -122,6 +122,7 @@ export type {
 	NamedHost,
 	NamedHostsActivation,
 	OverlayEnvVarNames,
+	PortAllocationMode,
 	PredeployConfig,
 	PredeployContext,
 	PredeployFailure,
