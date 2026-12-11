@@ -138,7 +138,7 @@ export interface SidebarNotice {
 interface SidebarLayout {
 	readonly rows: string[];
 	readonly nextOffset: number;
-	/** Map a 0-based pane row (terminal row - 2) to a selection index, or undefined on dividers/blanks/notice. */
+	/** Map a 0-based pane row (terminal row - 3) to a selection index, or undefined on dividers/blanks/notice. */
 	hitAt(paneRow: number): number | undefined;
 	/** Whether a 0-based pane row hits the pinned sidebar notice's action row. */
 	hitAction(paneRow: number): boolean;
@@ -698,6 +698,13 @@ export function renderInfo(
 	const rows = visible.map((line) => fit(line, width));
 	while (rows.length < height) rows.push(" ".repeat(width));
 	return rows;
+}
+
+/** The rule under the header, crossing the sidebar's `│` when there is a sidebar. */
+export function renderHeaderRule(side: number, cols: number): string {
+	if (side === 0) return pc.dim("─".repeat(cols));
+	const main = Math.max(0, cols - side - 1);
+	return pc.dim(`${"─".repeat(side)}┼${"─".repeat(main)}`);
 }
 
 /** Key hints, built-in first, then apps' declared actions by app. */
