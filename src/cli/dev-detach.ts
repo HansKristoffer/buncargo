@@ -2,11 +2,9 @@ import {
 	closeSync,
 	mkdirSync,
 	openSync,
-	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
-	statSync,
 	symlinkSync,
 } from "node:fs";
 import { basename, join } from "node:path";
@@ -19,7 +17,13 @@ import {
 	optional,
 	recordOf,
 } from "../core/json-shape";
-import { logsRoot } from "../core/process/app-logs";
+import {
+	detachedLogPath,
+	detachedReportPath,
+	detachedStartingLogPath,
+	logsRoot,
+	pruneDetachedFiles,
+} from "../core/process/app-logs";
 import { isProcessAlive } from "../core/process/lifecycle";
 import { inOwnUserScope } from "../core/process/user-scope";
 import {
@@ -70,15 +74,6 @@ import {
  * app has settled.
  */
 
-/**
- * Where a detached run's own output goes, one log per run by its pid so no
- * run renames over a log another run still writes; app output is in its run
- * directory.
- */
-export function detachedLogPath(root: string, pid: number): string {
-	return join(logsRoot(root), `detached-${pid}.log`);
-}
-
 /** A link to the newest run's log, the one path docs and agents can name. */
 function newestDetachedLogPath(root: string): string {
 	return join(logsRoot(root), "detached.log");
@@ -126,70 +121,6 @@ export interface DetachedReport {
 	notStarted?: string[];
 	/** The `--timing` breakdown, once the run printed it to its log. */
 	startup?: StartupTiming;
-}
-
-/**
- * One per background run, by its pid: a second `dev --detach` in the same
- * checkout must neither delete nor overwrite the report the first run is
- * still writing.
- */
-export function detachedReportPath(root: string, pid: number): string {
-	return join(logsRoot(root), `detached-report-${pid}.json`);
-}
-
-const REPORT_FILE = /^detached-report-(\d+)\.json$/;
-const LOG_FILE = /^detached-(\d+)\.log$/;
-
-/**
- * How long a run's report and log outlive the run: its parent reads both
- * on each change and only after the run has exited.
- */
-const DETACHED_FILE_GRACE_MS = 60_000;
-
-function modifiedAt(path: string): number | undefined {
-	try {
-		return statSync(path).mtimeMs;
-	} catch {
-		return undefined;
-	}
-}
-
-function runPid(name: string): number | undefined {
-	const pid = Number((REPORT_FILE.exec(name) ?? LOG_FILE.exec(name))?.[1]);
-	return pid > 0 ? pid : undefined;
-}
-
-/**
- * Drop the reports and logs of runs that exited over a minute ago (`now`):
- * their parents have read them. The newest ended run's log stays, for a look
- * at why the run before this one ended. A pid that is alive keeps its files,
- * even when it is reused.
- */
-export function pruneDetachedFiles(root: string, now: number): void {
-	let names: string[] = [];
-	try {
-		names = readdirSync(logsRoot(root));
-	} catch {
-		return;
-	}
-
-	const ended = names.flatMap((name) => {
-		const pid = runPid(name);
-		const candidate = pid !== undefined && !isProcessAlive(pid);
-		const path = join(logsRoot(root), name);
-		const modified = candidate ? modifiedAt(path) : undefined;
-		return modified === undefined ? [] : [{ name, path, modified }];
-	});
-
-	const previousLog = ended
-		.filter((file) => LOG_FILE.test(file.name))
-		.sort((a, b) => b.modified - a.modified)[0];
-
-	for (const file of ended) {
-		const recent = now - file.modified < DETACHED_FILE_GRACE_MS;
-		if (recent || file === previousLog) continue;
-		rmSync(file.path, { force: true });
-	}
 }
 
 const isStartupTiming = object({
@@ -589,10 +520,7 @@ async function startAndWait(input: {
 
 	// Named by this process until the run has a pid; the rename after the
 	// spawn leaves the run's descriptor writing the same file.
-	const startingPath = join(
-		logsRoot(root),
-		`detached-starting-${process.pid}.log`,
-	);
+	const startingPath = detachedStartingLogPath(root, process.pid);
 	const out = openSync(startingPath, "w");
 
 	let child: Bun.Subprocess;
