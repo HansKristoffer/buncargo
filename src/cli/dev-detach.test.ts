@@ -1,7 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import {
+	closeSync,
 	existsSync,
 	mkdirSync,
+	openSync,
 	readdirSync,
 	readFileSync,
 	utimesSync,
@@ -308,6 +310,8 @@ async function detachInProcess(
 		timeoutMs?: number;
 		waitSeed?: boolean;
 		waitWarmed?: boolean;
+		/** Stdout as a regular file, as `> out.json` gives it, instead of a pipe. */
+		stdoutFile?: boolean;
 	} = {},
 ) {
 	const root = tempDir("buncargo-detach-");
@@ -330,21 +334,31 @@ process.exitCode = await runDetached({
 	);
 	// Not `spawnSync`: it blocks the whole test process while the run comes
 	// up, and other files running in it then miss their 5 s timeouts.
-	const child = Bun.spawn([process.execPath, join(root, "parent.ts")], {
-		cwd: root,
-		env: envWith({
-			HOME: join(root, "home"),
-			BUNCARGO_SYSTEMD_SCOPE: "0",
-			NO_COLOR: "1",
-		}),
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	const [stdout, stderr, code] = await Promise.all([
-		new Response(child.stdout).text(),
+	const stdoutPath = join(root, "stdout.out");
+	const stdoutFd = options.stdoutFile ? openSync(stdoutPath, "w") : undefined;
+	let child: Bun.Subprocess<"ignore", "pipe" | number, "pipe">;
+	try {
+		child = Bun.spawn([process.execPath, join(root, "parent.ts")], {
+			cwd: root,
+			env: envWith({
+				HOME: join(root, "home"),
+				BUNCARGO_SYSTEMD_SCOPE: "0",
+				NO_COLOR: "1",
+			}),
+			stdout: stdoutFd ?? "pipe",
+			stderr: "pipe",
+		});
+	} finally {
+		if (stdoutFd !== undefined) closeSync(stdoutFd);
+	}
+	const [piped, stderr, code] = await Promise.all([
+		child.stdout instanceof ReadableStream
+			? new Response(child.stdout).text()
+			: "",
 		new Response(child.stderr).text(),
 		child.exited,
 	]);
+	const stdout = options.stdoutFile ? readFileSync(stdoutPath, "utf8") : piped;
 	return {
 		code,
 		stdout: Bun.stripANSI(stdout),
@@ -382,6 +396,7 @@ it(
 			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
 import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
 const root = ${JSON.stringify(root)};
+for (let line = 0; line < 200; line++) console.log(JSON.stringify({ line, from: "run" }));
 recordDetachedReport(root, (report) => ({
 	...report,
 	expectApps: true,
@@ -432,6 +447,40 @@ setTimeout(() => {}, 30_000);
 			linkWarnings: [],
 			failures: [],
 		});
+	},
+	SPAWNS_MS,
+);
+
+// An agent's `dev --detach --json > boot.out` once failed to parse: a
+// second document's tail followed the first. Two commands had redirected to
+// one shared `/tmp` path, but the run writing to the parent's stdout would
+// do the same, so pin it: the run's own output goes only to its log, and
+// stdout holds one document whatever it is.
+it(
+	"prints exactly one JSON document to a regular file, as `> out.json` gives it",
+	async () => {
+		const detach = join(import.meta.dir, "dev-detach.ts");
+		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
+		const { code, stdout } = await detachInProcess(
+			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
+import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
+const root = ${JSON.stringify(root)};
+for (let line = 0; line < 200; line++) console.log(JSON.stringify({ line, from: "run" }));
+recordDetachedReport(root, (report) => ({ ...report, expectApps: true }));
+await publishRun({
+	...buildRunEntry({ sessionId: "one", projectPrefix: "stub", projectName: "stub-one", root, isWorktree: false }),
+	apps: [{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }],
+});
+setTimeout(() => {}, 30_000);
+`,
+			{ json: true, stdoutFile: true },
+		);
+		// `JSON.parse` throws on anything after the document.
+		const document = JSON.parse(stdout) as DetachedResultJson;
+		process.kill(document.pid, "SIGTERM");
+		expect(code).toBe(0);
+		expect(document.outcome).toBe("up");
+		expect(readFileSync(document.log, "utf8")).toContain('"from":"run"');
 	},
 	SPAWNS_MS,
 );
