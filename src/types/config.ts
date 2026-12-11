@@ -29,6 +29,15 @@ import type { DockerComposeGenerationOptions, ServiceConfig } from "./service";
 import type { ConcreteStringKeys } from "./type-utils";
 
 /**
+ * How ports are allocated for checkouts:
+ * - `"offset"` (default): add a single checkout offset (`100..9000+`) to every configured base port.
+ * - `"slab"`: pack every service, secondary port, app, and app `extraPorts` into a contiguous slab
+ *   starting at `10000` (stride `32`, or a multiple of `32` for larger stacks), avoiding sparse
+ *   base-port collisions and fitting ~711 checkouts below the Linux ephemeral port floor (`32768`).
+ */
+export type PortAllocationMode = "offset" | "slab";
+
+/**
  * Options for the dev environment.
  *
  * App/service keys are checked against the config's own keys. The defaults keep
@@ -44,12 +53,17 @@ export interface DevOptions<
 > {
 	/**
 	 * Enable worktree isolation. When true (default), each worktree gets:
-	 * - unique ports (offset)
+	 * - unique ports (offset or slab)
 	 * - unique Docker Compose project name (separate containers/networks/volumes)
 	 *
 	 * Set to false to intentionally share Docker state across worktrees.
 	 */
 	worktreeIsolation?: boolean;
+	/**
+	 * Port allocation strategy for checkouts. Default: `"offset"`.
+	 * Overridable via `BUNCARGO_PORT_MODE`.
+	 */
+	portMode?: PortAllocationMode;
 	/**
 	 * Auto-shutdown after idle time in ms. Set to false to disable.
 	 * Default: 180000 (3 minutes). Applies to `buncargo dev`; a library
@@ -191,6 +205,8 @@ export interface HostsRuntime {
 	 * Apps missing here keep their plain URL.
 	 */
 	tailscaleUrls: Record<string, string>;
+	/** Configuration warnings about `options.hosts` (e.g. non-browsable services listed). */
+	warnings?: readonly string[];
 }
 
 /** What `setNamedHostsActive` switches `urls` to, besides on or off. */

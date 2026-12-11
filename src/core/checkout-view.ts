@@ -13,6 +13,7 @@ import type {
 	HostsRuntime,
 	NamedHost,
 	NamedHostsActivation,
+	PortAllocationMode,
 	ResolvedApps,
 	ResolvedLink,
 	ResolvedLinkConfig,
@@ -28,7 +29,11 @@ import { buildSharedEnvValues, mergeSharedEnvWithOverlay } from "./env";
 import { type EnvInput, loadEnvInput } from "./env-input";
 import { applyEnvOverrides, readEnvOverrides } from "./env-overrides";
 import { getCaPath } from "./hosts/mkcert";
-import { applyHostPlanToUrls, planNamedHosts } from "./hosts/plan";
+import {
+	applyHostPlanToUrls,
+	nonBrowsableHostServiceWarnings,
+	planNamedHosts,
+} from "./hosts/plan";
 import { readLiveNamedHostsSync } from "./hosts/route-owners";
 import { readServedTailscaleUrlsSync } from "./hosts/tailscale-serve";
 import { getLocalIp } from "./network";
@@ -57,6 +62,7 @@ export interface CheckoutConfig<
 	options?: {
 		envFiles?: readonly EnvInputFile[];
 		worktreeIsolation?: boolean;
+		portMode?: PortAllocationMode;
 		hosts?: boolean | HostsOptionsLike;
 		primaryApp?: string;
 	};
@@ -87,6 +93,8 @@ export interface CheckoutView<
 	readonly loopbackUrls: ComputedLoopbackUrls<TServices, TApps>;
 	/** Empty when the config has no `options.hosts`. */
 	readonly hostPlan: NamedHost[];
+	/** Warnings about services listed in `options.hosts.services` that cannot get a named host. */
+	readonly hostWarnings: string[];
 	readonly inputEnv: EnvInput;
 	/** `buncargo env set` values, applied on top of every computed environment. */
 	readonly envOverrides: Readonly<Record<string, string>>;
@@ -122,6 +130,7 @@ export function resolveCheckoutView<
 		suffix,
 		worktreeName: identity.worktreeSuffix,
 		worktreeIsolation: config.options?.worktreeIsolation,
+		portMode: config.options?.portMode,
 	});
 	const localIp = getLocalIp();
 	const envOverrides = readEnvOverrides(root);
@@ -162,6 +171,7 @@ export function resolveCheckoutView<
 					primaryApp: config.options?.primaryApp,
 				})
 			: [],
+		hostWarnings: nonBrowsableHostServiceWarnings(services, hosts),
 		inputEnv: loadEnvInput(
 			root,
 			config.options?.envFiles,
@@ -207,6 +217,7 @@ export function namedHostsRuntime(
 	hosts: boolean | HostsOptionsLike | undefined,
 	plan: NamedHost[],
 	live: NamedHostsActivation | undefined,
+	warnings?: readonly string[],
 ): HostsRuntime | null {
 	if (!hosts) return null;
 	return {
@@ -216,6 +227,7 @@ export function namedHostsRuntime(
 		mode: hostsMode() === "tailscale" ? "tailscale" : "loopback",
 		caPath: live?.caPath,
 		tailscaleUrls: live?.tailscaleUrls ?? {},
+		...(warnings?.length ? { warnings } : {}),
 	};
 }
 

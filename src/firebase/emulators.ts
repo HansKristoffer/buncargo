@@ -219,6 +219,54 @@ export function emulatorPorts(
 }
 
 /**
+ * Contiguous emulator ports packed directly after `anchor` (`anchor + 1`,
+ * `anchor + 2`, …) in the exact order {@link suitePorts} declares `extraPorts`,
+ * for `portMode: "slab"`. `nextPort` is the slot immediately following the
+ * suite ports (used for `inspectFunctions` when enabled).
+ */
+export function emulatorPortsInSlab(
+	raw: Json,
+	selected: readonly FirebaseEmulator[],
+	anchor: number,
+	dial: EmulatorDialOptions = {},
+): { ports: FirebaseEmulatorPorts; nextPort: number } {
+	const block = emulatorsBlock(raw);
+	const has = (name: FirebaseEmulator) => selected.includes(name);
+	const hasUi = uiEnabled(raw);
+	let next = anchor + 1;
+	const take = () => next++;
+
+	const port = recordFromKeys(selected, () => take());
+	const hub = hasUi ? take() : anchor;
+	const logging = take();
+	const ui = hasUi ? anchor : undefined;
+	const firestoreWebsocket = has("firestore") ? take() : undefined;
+	const eventarc = has("functions") ? take() : undefined;
+	const tasks = has("functions") ? take() : undefined;
+	const dataconnectPostgres = has("dataconnect") ? take() : undefined;
+
+	return {
+		ports: {
+			host: recordFromKeys(selected, (name) =>
+				dialHost(
+					record(block[name]).host ?? dial.listenHost,
+					dial.wildcardHost,
+				),
+			),
+			port,
+			hub,
+			logging,
+			ui,
+			firestoreWebsocket,
+			eventarc,
+			tasks,
+			dataconnectPostgres,
+		},
+		nextPort: next,
+	};
+}
+
+/**
  * Every port the suite listens on except `anchor`, the app's own: what the
  * app declares as `extraPorts`, so the allocator claims and probes them.
  */

@@ -201,3 +201,69 @@ it("counts a buncargo command in the checkout as use, not only the run's start",
 		),
 	).toEqual({ offset: 300, keys: ["/w/older"] });
 });
+
+it("prioritizes deleted checkouts, then throwaway claims, then expired idle-TTL (>= 7d), before live idle blocks", () => {
+	const recentLive = claim(100, 2); // 2d idle (Tier 3)
+	const expiredLive = claim(200, 10); // 10d idle >= 7d TTL (Tier 2)
+	const throwaway: OffsetClaim = {
+		...claim(300, 1),
+		throwaway: true,
+	}; // 1d idle throwaway (Tier 1)
+	const deletedFresh: OffsetClaim = {
+		...claim(400, 0),
+		usedAt: new Date(now - 5 * 60_000).toISOString(),
+		deletedSeenAt: new Date(now - 60_000).toISOString(),
+	}; // deleted checkout even within 1h grace (Tier 0)
+
+	const pool = {
+		"/w/live": recentLive,
+		"/w/expired": expiredLive,
+		"/w/ci": throwaway,
+		"/w/gone": deletedFresh,
+	};
+	const idleStates = {
+		"/w/live": "idle",
+		"/w/expired": "idle",
+		"/w/ci": "idle",
+		"/w/gone": "idle",
+	} as const;
+
+	// Deleted beats throwaway, expired, and live idle.
+	expect(
+		chooseReclaim(
+			[
+				blockedBy(100, "/w/live"),
+				blockedBy(200, "/w/expired"),
+				blockedBy(300, "/w/ci"),
+				blockedBy(400, "/w/gone"),
+			],
+			pool,
+			idleStates,
+			now,
+		),
+	).toEqual({ offset: 400, keys: ["/w/gone"] });
+
+	// Throwaway (1d) beats expired developer checkout (10d).
+	expect(
+		chooseReclaim(
+			[
+				blockedBy(100, "/w/live"),
+				blockedBy(200, "/w/expired"),
+				blockedBy(300, "/w/ci"),
+			],
+			pool,
+			idleStates,
+			now,
+		),
+	).toEqual({ offset: 300, keys: ["/w/ci"] });
+
+	// Expired idle-TTL (10d) beats live idle (2d), even when a block shares a throwaway with a live checkout.
+	expect(
+		chooseReclaim(
+			[blockedBy(300, "/w/ci", "/w/live"), blockedBy(200, "/w/expired")],
+			pool,
+			idleStates,
+			now,
+		),
+	).toEqual({ offset: 200, keys: ["/w/expired"] });
+});

@@ -104,6 +104,7 @@ export async function activateNamedHosts(
 	};
 
 	if (!options.enabled) return fallBack();
+	notes.push(...(hosts.warnings ?? []));
 
 	options.signal?.throwIfAborted();
 	const result = await deps.ensureHostsReady();
@@ -232,6 +233,7 @@ async function activateTailscaleHosts(
 				]
 			: [];
 		return [
+			...(hosts.warnings ?? []),
 			...result.notes,
 			...overlayNote,
 			...result.fallbacks.map(unavailable),

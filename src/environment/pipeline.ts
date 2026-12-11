@@ -24,6 +24,7 @@ import { formatDone, formatStep, formatWarn } from "../core/style";
 import type {
 	AppReadyTools,
 	DevServerPids,
+	PortAllocationMode,
 	ResolvedApp,
 	ResolvedEgressGuardConfig,
 	ResolvedLinkConfig,
@@ -168,6 +169,7 @@ export type LateStart = (
 export interface AppPipelineDeps {
 	readonly root: string;
 	readonly ports: Readonly<Record<string, number>>;
+	readonly portMode?: () => PortAllocationMode;
 	readonly projectName: string;
 	readonly unsetEnv: readonly string[] | undefined;
 	readonly egressGuard: ResolvedEgressGuardConfig | undefined;
@@ -466,6 +468,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 				{
 					root: deps.root,
 					ports: deps.ports,
+					portMode: deps.portMode?.(),
 					// Restarts rebuild env so captures and public URLs are current.
 					appEnv: (name) => deps.appEnv(name, productionBuild),
 					runHook: deps.runHook,

@@ -115,6 +115,35 @@ export function isHttpService(service: ResolvedService): boolean {
 	return service.port !== undefined && service.browsable;
 }
 
+/**
+ * Warnings for services explicitly named in `options.hosts.services` that
+ * cannot receive a named host (no published port or not browsable/HTTP).
+ */
+export function nonBrowsableHostServiceWarnings(
+	services: Readonly<Record<string, ResolvedService>>,
+	hosts: boolean | HostsOptionsLike | undefined,
+): string[] {
+	if (!hosts || typeof hosts !== "object" || !Array.isArray(hosts.services)) {
+		return [];
+	}
+
+	const warnings: string[] = [];
+	for (const name of hosts.services) {
+		const service = services[name];
+		if (!service || isHttpService(service)) continue;
+		if (service.port === undefined) {
+			warnings.push(
+				`options.hosts.services includes "${name}", which has no published port and cannot get a named host.`,
+			);
+		} else {
+			warnings.push(
+				`options.hosts.services includes "${name}", which is not marked as a browsable HTTP service and will not get a named host. Set \`exposeProtocol: "http"\` or \`browsable: true\` on services.${name} if it serves HTTP.`,
+			);
+		}
+	}
+	return warnings;
+}
+
 function selectNamedServiceKeys(
 	services: Readonly<Record<string, ResolvedService>>,
 	selection: readonly string[] | true,

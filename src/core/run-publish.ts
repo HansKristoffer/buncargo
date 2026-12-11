@@ -3,6 +3,7 @@ import type {
 	BuncargoIntegration,
 	ContainerRuntimeName,
 	NamedHost,
+	PortAllocationMode,
 	ResolvedApp,
 	ResolvedService,
 } from "../types";
@@ -66,6 +67,7 @@ export interface RunSource {
 	readonly profile?: string;
 	readonly root: string;
 	readonly isWorktree: boolean;
+	readonly portMode?: PortAllocationMode;
 	readonly ports: object;
 	readonly urls: object;
 	readonly loopbackUrls: object;
@@ -234,7 +236,7 @@ function appEntries(
 				exclusive: app.exclusive,
 				stopGraceMs: app.stopGraceMs,
 				warm: app.warm?.length ? [...app.warm] : undefined,
-				...extraPortFields(name, app, ports),
+				...extraPortFields(name, app, ports, env.portMode),
 				status: input.statusFor(name),
 			},
 		];
@@ -246,8 +248,9 @@ function extraPortFields(
 	name: string,
 	app: ResolvedApp,
 	ports: Readonly<Record<string, number>>,
+	portMode?: PortAllocationMode,
 ): Pick<RunAppEntry, "extraPorts" | "stopDescendants"> {
-	const extraPorts = allocatedExtraPorts({ [name]: app }, ports);
+	const extraPorts = allocatedExtraPorts({ [name]: app }, ports, portMode);
 	return {
 		extraPorts: extraPorts.length > 0 ? extraPorts : undefined,
 		stopDescendants: app.stopDescendants || undefined,

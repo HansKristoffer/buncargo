@@ -242,6 +242,21 @@ describe("activateNamedHosts", () => {
 			{ active: true, hostnames: ["api.fixture.localhost"] },
 		]);
 	});
+
+	it("surfaces hosts.warnings when enabled and omits them when disabled", async () => {
+		const { env } = loopbackEnv();
+		const expected = [
+			'options.hosts.services includes "postgres", which is not marked as a browsable HTTP service',
+		];
+		env.hosts.warnings = expected;
+
+		expect(
+			await activateNamedHosts(env, { enabled: false }, readyMachine()),
+		).toEqual([]);
+		expect(
+			await activateNamedHosts(env, { enabled: true }, readyMachine()),
+		).toEqual(expected);
+	});
 });
 
 // Only against the test run's failing `tailscale` stub: the real one would

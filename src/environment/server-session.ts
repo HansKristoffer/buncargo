@@ -11,7 +11,12 @@ import type { CapturedValue } from "../core/process/output-capture";
 import { createReactiveTasks } from "../core/process/reactive-tasks";
 import { printStream, RunOutput } from "../core/process/run-output";
 import { prefixWidth } from "../core/style";
-import type { AppReadyTools, ResolvedApp, SeedOutcome } from "../types";
+import type {
+	AppReadyTools,
+	PortAllocationMode,
+	ResolvedApp,
+	SeedOutcome,
+} from "../types";
 import type { BackgroundServices } from "./pipeline";
 import { assertSeedSucceeded } from "./seed-startup";
 
@@ -19,6 +24,7 @@ import { assertSeedSucceeded } from "./seed-startup";
 export interface ServerSessionSource {
 	root: string;
 	ports: Record<string, number>;
+	portMode?: PortAllocationMode;
 	appEnv(name: string): Record<string, string>;
 	/** `beforeServers`/`afterServers`/`afterServersStop`; bounds its own wait. Returns whether a hook ran. */
 	runHook(
@@ -186,6 +192,7 @@ export async function startServerSession(
 				source.ports,
 				{
 					...devServerOptions,
+					portMode: source.portMode ?? devServerOptions.portMode,
 					initialPortOwners: freshPortOwners,
 					signal,
 					afterAppsTask,

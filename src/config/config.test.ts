@@ -163,6 +163,28 @@ const cases: [
 		[],
 	],
 	[
+		"browsable rejected on jobs and portless services",
+		{
+			services: {
+				migrator: {
+					kind: "job",
+					rerun: "always",
+					browsable: true,
+					docker: { image: "alpine", command: ["true"] },
+				},
+				worker: {
+					browsable: true,
+					docker: { image: "alpine", command: ["sleep", "infinity"] },
+				},
+			},
+		},
+		[
+			'Job "migrator" cannot set browsable',
+			'Portless service "migrator" uses process state readiness and cannot expose a host endpoint',
+			'Portless service "worker" uses process state readiness and cannot expose a host endpoint',
+		],
+	],
+	[
 		"nested shapes of the wrong type, with field paths",
 		{
 			services: { postgres: null },

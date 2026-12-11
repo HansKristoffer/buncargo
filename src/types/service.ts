@@ -282,6 +282,12 @@ export interface ServiceConfigBase<
 	expose?: boolean;
 	/** Protocol for recipient sharing; apps default to HTTP, presets infer it, custom services default to TCP. */
 	exposeProtocol?: "http" | "tcp";
+	/**
+	 * Whether this service serves a browser-openable HTTP UI eligible for a
+	 * named `.localhost` host. Defaults to `true` when `exposeProtocol: "http"`
+	 * is explicitly set, or for HTTP presets without credentials or `urlTemplate`.
+	 */
+	browsable?: boolean;
 	/** Optional secondary port (e.g., ClickHouse native protocol) */
 	secondaryPort?: number;
 	/**
@@ -350,6 +356,7 @@ export type ServiceConfig<
 				secondaryPort?: never;
 				healthCheck?: never;
 				expose?: never;
+				browsable?: never;
 				urlTemplate?: never;
 		  }
 	);

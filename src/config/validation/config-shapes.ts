@@ -382,6 +382,12 @@ function validateOptionsShape(
 	errors.push(...checkoutFileErrors(options.checkoutFiles));
 	for (const type of ["boolean", "string"] as const)
 		fields(options, "options.", keysChecked(OPTIONS_KEYS, type), type);
+	if (
+		options.portMode !== undefined &&
+		options.portMode !== "offset" &&
+		options.portMode !== "slab"
+	)
+		errors.push('options.portMode must be "offset" or "slab"');
 	if (options.autoShutdown !== false)
 		duration(options.autoShutdown, "options.autoShutdown");
 	if (

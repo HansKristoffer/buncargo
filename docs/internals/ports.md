@@ -37,6 +37,14 @@ per port.
   unclaimed checkout. The free-block search climbs from the hash to `maxPortOffset` (keeping the
   highest port below 32768, Linux's ephemeral range; never below 9000), then wraps to 100, so a
   checkout that hashed high still sees the whole range.
+- `options.portMode: "slab"` (`BUNCARGO_PORT_MODE=slab`) switches layout from sparse `base + offset`
+  to contiguous 32-port slabs (`SLAB_PORT_MIN = 10000`, `SLAB_STRIDE_BASE = 32`, growing in
+  multiples of 32 for stacks with more than 32 ports). Services, secondary ports, apps, and each
+  app's `extraPorts` (including Firebase emulators via `emulatorPortsInSlab`) are packed directly
+  after slot 0 (`claim.offset === slabBase`), recording optional `claim.mode` in `offsets.json` v1
+  (`isSlabClaim` reads `claim.mode` and falls back to `claim.ports.includes(claim.offset)` for
+  legacy entries without a schema bump); mixed offset/slab checkouts avoid port collisions through
+  `indexOffsetClaims`.
 - A read (`claim: false`) never throws on a full range: an unclaimed checkout gets the hashed block
   with provenance `unallocated`, because `status`, `env`, `url` and `ports` are what an agent reaches
   for in exactly that state. Those ports may be another checkout's, so `exec` refuses on an
@@ -71,13 +79,17 @@ A developer's dev claim lives as long as its directory; that is what tells "stop
   record, a claim used within `RECLAIM_MIN_IDLE_MS` is kept. That is why `claimOffset` rewrites
   `usedAt` on every claiming run.
 - A full range: a claiming allocation throws `PortBlockExhaustedError`, and `prepareStartAsync`
-  (`allocateReclaiming`: `dev`, `start()`, `ci`, the prisma path) marks the block whose holders are
-  all idle and started least recently, logs whose, and allocates again. Idle means no live run and
-  no finished run with services on record, no running container of the claim's project (a runtime
-  that fails to list makes every claim unreadable, not idle), and not used in the last hour (a start
-  allocates before it records its run). A block a process holds is never reclaimed. The synchronous
-  `prepareStart` does not reclaim: it has no liveness to read. All of this is paid only on a full
-  range.
+  (`allocateReclaiming`: `dev`, `start()`, `ci`, the prisma path) first auto-GCs stale deleted
+  checkout claims that have no remaining run, container, or volume (`gcDeletedOffsetClaims`),
+  retrying allocation immediately if any were dropped, before reclaiming the highest-priority idle
+  block (`chooseReclaim`: deleted checkouts carrying `deletedSeenAt`, then abandoned throwaway
+  claims, then claims idle past `RECLAIM_IDLE_TTL_MS` = 7 days, then live idle checkouts least
+  recently used), logging whose, and allocating again (up to 5 reclaim attempts). Idle means no live
+  run and no finished run with services on record, no running container of the claim's project (a
+  runtime that fails to list makes every claim unreadable, not idle), and not used in the last hour
+  (a start allocates before it records its run). A block a process holds is never reclaimed. The
+  synchronous `prepareStart` does not reclaim: it has no liveness to read. All of this is paid only
+  on a full range.
 - `ports release --idle` marks the same idle claims on request; `ports release --root` deletes
   (freeing the name is its purpose), confirming first and refusing while that checkout has a live
   run or held containers. None touches a deleted checkout's claim, a container or a volume.

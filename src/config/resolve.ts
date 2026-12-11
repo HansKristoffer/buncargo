@@ -132,7 +132,9 @@ function resolveEndpoint(
 		expose: service.expose ?? false,
 		exposeProtocol,
 		browsable:
-			exposeProtocol === "http" && !service.urlTemplate && !credentials,
+			service.browsable ??
+			(service.exposeProtocol === "http" ||
+				(exposeProtocol === "http" && !service.urlTemplate && !credentials)),
 		healthTimeout: service.healthTimeout ?? SERVICE_HEALTH_TIMEOUT_MS,
 		url: urlFor(preset, service, credentials),
 	};

@@ -51,7 +51,7 @@ interface PresetBuildInput extends DockerServiceFactoryInput {
 /** Options every built-in preset helper accepts. */
 export type PresetServiceSharedOptions = Pick<
 	ServiceConfig,
-	"serviceName" | "expose" | "bind"
+	"serviceName" | "expose" | "browsable" | "bind"
 > & {
 	/** Base host port, before the project offset is applied */
 	port?: number;
@@ -157,6 +157,7 @@ export function defineDockerService<
 		const base: PresetServiceConfigBase<TServiceConfig> = {
 			port: options?.port ?? input.defaults.port,
 			expose: options?.expose,
+			browsable: options?.browsable,
 			bind: options?.bind,
 			healthCheck: options?.healthCheck ?? input.defaults.healthCheck,
 			serviceName: options?.serviceName,

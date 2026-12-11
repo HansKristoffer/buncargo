@@ -31,14 +31,32 @@ import { findCheckoutRuns, findRunsByRoot } from "../../core/run-registry";
 import { hostsMode } from "../../core/runtime-flags";
 import { plural } from "../../core/style";
 import { loadDevEnv } from "../../loader";
+import type { PortAllocationMode } from "../../types";
 import { BASE_EXITS, defineCommand, defineGroup } from "../command-spec";
 import { parseIdleDuration } from "../duration";
 import { argumentsError, CliError } from "../errors";
 import * as log from "../log";
 
-/** A whole number of steps, so pinned blocks line up with allocated ones. */
-export function parsePinnedOffset(value: string | undefined): number {
+/** A valid pinned offset (step multiple in `"offset"` mode, or base port `1024..65535` in `"slab"` mode). */
+export function parsePinnedOffset(
+	value: string | undefined,
+	portMode: PortAllocationMode = "offset",
+): number {
 	const offset = Number(value);
+	if (portMode === "slab") {
+		const isSlabBase =
+			value !== undefined &&
+			Number.isInteger(offset) &&
+			offset >= 1024 &&
+			offset <= 65535;
+		if (!isSlabBase) {
+			throw new CliError(
+				`ports pin takes a slab base port between 1024 and 65535, e.g. 15000: got "${value ?? ""}".`,
+			);
+		}
+		return offset;
+	}
+
 	const isStepOffset =
 		value !== undefined &&
 		Number.isInteger(offset) &&
@@ -63,8 +81,9 @@ async function showPorts(): Promise<number> {
 	const claims = readHeldOffsetClaims();
 	const unallocated = env.portOffsetProvenance === "unallocated";
 
+	const label = env.portMode === "slab" ? "slab" : "offset";
 	log.line(
-		`${env.projectName}: offset ${env.portOffset} (${env.portOffsetProvenance})`,
+		`${env.projectName}: ${label} ${env.portOffset} (${env.portOffsetProvenance})`,
 	);
 	for (const [name, port] of Object.entries(
 		env.ports as Record<string, number>,
@@ -118,7 +137,7 @@ async function showPorts(): Promise<number> {
  */
 async function pinPorts(value: string): Promise<number> {
 	const env = await loadDevEnv();
-	const offset = parsePinnedOffset(value);
+	const offset = parsePinnedOffset(value, env.portMode);
 	const runtime = containerRuntimeForEnv(env);
 
 	// One reading for every port the new block could take.
@@ -131,6 +150,7 @@ async function pinPorts(value: string): Promise<number> {
 		apps: env.apps as Parameters<typeof pinOffset>[0]["apps"],
 		offset,
 		worktreeIsolation: env.worktreeIsolation,
+		portMode: env.portMode,
 		runtime: runtime.name,
 		getOwner: withBindProbe((port) => owners.owner(port)),
 		companionPorts: tailscaleBlockPorts({

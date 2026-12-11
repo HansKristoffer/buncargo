@@ -2071,3 +2071,91 @@ describe("functionsBuild watch.paths check", () => {
 		});
 	});
 });
+
+describe("slab port mode", () => {
+	it("packs emulator ports and inspector contiguously inside a slab when portMode is slab", () => {
+		const slabRoot = tempDir("buncargo-fb-slab-");
+		writeFileSync(join(slabRoot, "package.json"), "{}");
+		writeFileSync(
+			join(slabRoot, "firebase.json"),
+			JSON.stringify({
+				firestore: { rules: "firestore.rules" },
+				auth: {},
+				pubsub: {},
+				functions: { source: "functions" },
+			}),
+		);
+		withEnv({ BUNCARGO_PORT_OFFSET: undefined }, () => {
+			const config = defineDevConfig({
+				projectPrefix: "fb-slab",
+				services: { postgres: { port: 5432 } },
+				apps: { web: { port: 3000, devCommand: "echo web" } },
+				integrations: [firebase({ inspectFunctions: true })],
+				options: { portMode: "slab", verbose: false },
+			});
+			const env = createDevEnvironment(config, {
+				root: slabRoot,
+			}) as AnyDevEnvironment;
+
+			expect(env.portMode).toBe("slab");
+			const base = env.portOffset;
+			expect(base).toBeGreaterThanOrEqual(10_000);
+			const ports = env.ports as Record<string, number>;
+			expect(ports.postgres).toBe(base);
+			expect(ports.web).toBe(base + 1);
+			const fbAnchor = ports.firebase;
+			expect(fbAnchor).toBe(base + 2);
+
+			const shared = env.buildEnvVars() as Record<string, string>;
+			// Selected emulators in FIREBASE_EMULATORS order: auth, functions, firestore, pubsub
+			expect(shared.FIREBASE_AUTH_EMULATOR_HOST).toBe(
+				`127.0.0.1:${fbAnchor + 1}`,
+			);
+			expect(shared.FIREBASE_FUNCTIONS_EMULATOR_HOST).toBe(
+				`127.0.0.1:${fbAnchor + 2}`,
+			);
+			expect(shared.FIRESTORE_EMULATOR_HOST).toBe(`127.0.0.1:${fbAnchor + 3}`);
+			expect(shared.PUBSUB_EMULATOR_HOST).toBe(`127.0.0.1:${fbAnchor + 4}`);
+			// Next slots: hub (+5), logging (+6), firestoreWebsocket (+7), eventarc (+8), tasks (+9), inspector (+10)
+			expect(shared.FIREBASE_EMULATOR_HUB).toBe(`127.0.0.1:${fbAnchor + 5}`);
+			expect(shared.CLOUD_EVENTARC_EMULATOR_HOST).toBe(
+				`http://127.0.0.1:${fbAnchor + 8}`,
+			);
+			expect(shared.CLOUD_TASKS_EMULATOR_HOST).toBe(
+				`127.0.0.1:${fbAnchor + 9}`,
+			);
+
+			const appEnv = env.buildAppEnvVars("firebase") as Record<string, string>;
+			expect(appEnv.FIREBASE_FUNCTIONS_INSPECTOR_PORT).toBe(
+				String(fbAnchor + 10),
+			);
+
+			const generated = env.generatedFiles?.find((f) =>
+				f.path.endsWith("firebase.buncargo.json"),
+			);
+			expect(generated).toBeDefined();
+			const renderCtx: GeneratedFileContext = {
+				root: slabRoot,
+				projectName: env.projectName,
+				ports: env.ports,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				publicUrls: env.publicUrls,
+				captured: {},
+				links: {},
+				env: {},
+			};
+			const rendered = JSON.parse(generated?.render(renderCtx) ?? "{}");
+			expect(rendered.emulators.ui.port).toBe(fbAnchor);
+			expect(rendered.emulators.auth.port).toBe(fbAnchor + 1);
+			expect(rendered.emulators.functions.port).toBe(fbAnchor + 2);
+			expect(rendered.emulators.firestore.port).toBe(fbAnchor + 3);
+			expect(rendered.emulators.firestore.websocketPort).toBe(fbAnchor + 7);
+			expect(rendered.emulators.pubsub.port).toBe(fbAnchor + 4);
+			expect(rendered.emulators.hub.port).toBe(fbAnchor + 5);
+			expect(rendered.emulators.logging.port).toBe(fbAnchor + 6);
+			expect(rendered.emulators.eventarc.port).toBe(fbAnchor + 8);
+			expect(rendered.emulators.tasks.port).toBe(fbAnchor + 9);
+		});
+	});
+});

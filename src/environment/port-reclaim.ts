@@ -1,5 +1,5 @@
 import { pick } from "hanzio";
-import { readClaimStates } from "../container-runtime";
+import { gcDeletedOffsetClaims, readClaimStates } from "../container-runtime";
 import {
 	markOffsetClaimsReclaimed,
 	offsetClaimHolder,
@@ -17,12 +17,14 @@ import { formatWarn } from "../core/style";
  * that raced for it, or a block another config's claims also touch, costs
  * one more. More than this and the range is not stale, it is in use.
  */
-const MAX_PORT_RECLAIMS = 3;
+const MAX_PORT_RECLAIMS = 5;
 
 /**
- * Run a claiming allocation; when the range is full, reclaim the block of
- * the checkout started least recently that has no run and no containers, say
- * whose, and run it again. What `prepareStartAsync` allocates through, so
+ * Run a claiming allocation; when the range is full, auto-GC stale deleted
+ * checkout claims (those with no remaining runs, containers or volumes) and
+ * reclaim the highest-priority idle block (abandoned throwaway runs, then
+ * idle-TTL-expired checkouts, then live idle checkouts least recently used),
+ * say whose, and run it again. What `prepareStartAsync` allocates through, so
  * `dev`, `start()`, `ci` and the prisma path all reclaim.
  *
  * Reclaiming marks the claim (`reclaimedAt`) rather than dropping it, and
@@ -32,12 +34,23 @@ const MAX_PORT_RECLAIMS = 3;
 export async function allocateReclaiming<T>(
 	allocate: () => T,
 	signal?: AbortSignal,
+	options?: { gcDeleted?: () => Promise<readonly string[]> },
 ): Promise<T> {
-	for (let reclaims = 0; ; reclaims++) {
+	let gcAttempted = false;
+	let reclaims = 0;
+	for (;;) {
 		try {
 			return allocate();
 		} catch (error) {
 			if (!(error instanceof PortBlockExhaustedError)) throw error;
+
+			if (!gcAttempted) {
+				gcAttempted = true;
+				const gc = options?.gcDeleted ?? gcDeletedOffsetClaims;
+				const dropped = await gc().catch(() => []);
+				signal?.throwIfAborted();
+				if (dropped.length > 0) continue;
+			}
 
 			const states = await readClaimStates(error.claims).catch(() => undefined);
 			if (!states) {
@@ -52,6 +65,7 @@ export async function allocateReclaiming<T>(
 			}
 
 			await reclaimPortBlock(error, states);
+			reclaims++;
 			signal?.throwIfAborted();
 		}
 	}
@@ -77,9 +91,10 @@ async function reclaimPortBlock(
 
 	for (const key of marked) {
 		const claim = error.claims[key];
+		const kind = claim.throwaway ? "throwaway, idle" : "idle";
 		console.warn(
 			formatWarn(
-				`Every port block was claimed: reclaimed offset ${claim.offset} from ${offsetClaimHolder(key, claim)} (idle, last used ${formatClaimAge(key, claim, now)} ago). That checkout gets new ports on its next start; its containers, volumes and project name are untouched.`,
+				`Every port block was claimed: reclaimed offset ${claim.offset} from ${offsetClaimHolder(key, claim)} (${kind}, last used ${formatClaimAge(key, claim, now)} ago). That checkout gets new ports on its next start; its containers, volumes and project name are untouched.`,
 			),
 		);
 	}

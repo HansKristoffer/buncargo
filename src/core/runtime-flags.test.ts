@@ -11,6 +11,7 @@ import {
 	isCI,
 	mkcertPathOverride,
 	mkcertVersion,
+	portModeOverride,
 	portOffsetOverride,
 	quickTunnelMaxAttempts,
 	quickTunnelRetryBaseMs,
@@ -65,6 +66,20 @@ describe("portOffsetOverride", () => {
 		);
 		expect(() => portOffsetOverride({ BUNCARGO_PORT_OFFSET: "20000" })).toThrow(
 			/BUNCARGO_PORT_OFFSET/,
+		);
+	});
+});
+
+describe("portModeOverride", () => {
+	it("reads offset or slab from BUNCARGO_PORT_MODE", () => {
+		expect(portModeOverride({})).toBeUndefined();
+		expect(portModeOverride({ BUNCARGO_PORT_MODE: "offset" })).toBe("offset");
+		expect(portModeOverride({ BUNCARGO_PORT_MODE: " slab " })).toBe("slab");
+	});
+
+	it("rejects unknown values", () => {
+		expect(() => portModeOverride({ BUNCARGO_PORT_MODE: "dense" })).toThrow(
+			/BUNCARGO_PORT_MODE/,
 		);
 	});
 });

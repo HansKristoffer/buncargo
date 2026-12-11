@@ -203,6 +203,7 @@ function createEnvironment(
 		projectSuffix: ctx.projectSuffix,
 		root: env.root,
 		isWorktree: env.isWorktree,
+		portMode: env.portMode,
 		ports: env.ports,
 		urls: env.urls,
 		loopbackUrls: env.loopbackUrls,
@@ -221,6 +222,7 @@ function createEnvironment(
 	const appPipeline = createAppPipeline({
 		root: ctx.root,
 		ports: ctx.ports,
+		portMode: () => ctx.portMode,
 		projectName: ctx.projectName,
 		unsetEnv: resolved.unsetEnv,
 		egressGuard: resolved.egressGuard,
@@ -306,6 +308,9 @@ function createEnvironment(
 		prepareStartAsync: ctx.prepareStartAsync,
 		get portOffset() {
 			return ctx.portOffset;
+		},
+		get portMode() {
+			return ctx.portMode;
 		},
 		get portOffsetProvenance() {
 			return ctx.portOffsetProvenance;

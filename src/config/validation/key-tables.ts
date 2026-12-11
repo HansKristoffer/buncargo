@@ -113,6 +113,7 @@ export const SERVICE_KEYS = {
 	port: "shape",
 	expose: "boolean",
 	exposeProtocol: "shape",
+	browsable: "boolean",
 	secondaryPort: "shape",
 	bind: "string",
 	healthCheck: "shape",
@@ -136,6 +137,7 @@ export const SERVICE_KEYS = {
 
 export const OPTIONS_KEYS = {
 	worktreeIsolation: "boolean",
+	portMode: "shape",
 	autoShutdown: "shape",
 	verbose: "boolean",
 	onAppFailure: "shape",

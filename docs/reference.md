@@ -1298,6 +1298,8 @@ The deep-link scheme and `ios.bundleIdentifier` are read from `app.json` when th
 
 Non-worktree projects now get a stable nonzero offset from `projectPrefix`. Worktrees add the worktree name when `options.worktreeIsolation` is true (default).
 
+Set `options.portMode: "slab"` (or `BUNCARGO_PORT_MODE=slab`) on multi-repo or high-worktree machines to pack every service, secondary port, app, and app `extraPorts` (including Firebase emulators) into a compact contiguous slab starting at port `10000` (stride `32`, or a multiple of `32` for larger stacks), fitting ~711 non-overlapping checkouts below Linux's ephemeral port floor (`32768`) without cross-repo sparse base-port collisions. An explicit `BUNCARGO_PORT_OFFSET` always shifts base ports directly.
+
 ```
 BUNCARGO_PORT_OFFSET set?
   yes → use it, skip probing (provenance: env)
@@ -1436,7 +1438,7 @@ Opt-in HTTPS names on loopback. Buncargo still allocates ports and starts proces
 
 `options.primaryApp: "web"` collapses that app to `https://myapp.localhost` (or `https://fix-ui.myapp.localhost` in a worktree). The worktree label is the **directory name**, not the git branch.
 
-Enable with `options.hosts: true` (or `{ tld?, services? }`). Postgres, Redis, and other TCP services stay as connection strings on `localhost:<port>`. Default named HTTP services are Mailpit and Typesense. A service gets a name only when it serves pages: an HTTP preset (Mailpit, Typesense, MinIO), or a custom container with `exposeProtocol: "http"`. One whose URL carries credentials or comes from `urlTemplate` keeps it.
+Enable with `options.hosts: true` (or `{ tld?, services? }`). Postgres, Redis, and other TCP services stay as connection strings on `localhost:<port>`. Default named HTTP services are Mailpit and Typesense. A service gets a name only when it serves pages: an HTTP preset (Mailpit, Typesense, MinIO), a custom container with `exposeProtocol: "http"` (even when `urlTemplate` is set), or any service with `browsable: true` (set `browsable: false` to opt out). Listing a non-browsable or portless service in `options.hosts.services` emits a warning at startup and in `buncargo doctor`.
 
 The first `buncargo dev` in a repo with `hosts` on prompts for one-time machine setup (trust a local CA, bind `:443`). Enter accepts, `s` skips once, `n` persists a decline, which `doctor --fix` leaves alone and `buncargo hosts install` undoes. `buncargo hosts install` is the non-interactive path, and trusts the CA again even when its files are already there. Setup is per machine: later repos and worktrees reuse it.
 
@@ -1465,7 +1467,7 @@ On a remote dev machine, `*.localhost` names are no use: they resolve to whoever
 | Main | `https://worker.tailnet.ts.net:25199` | `https://worker.tailnet.ts.net:23010` |
 | Worktree at offset 100 | `https://worker.tailnet.ts.net:25299` | `https://worker.tailnet.ts.net:23110` |
 
-Each app is served on its own port plus 20000, through [Tailscale Serve](https://tailscale.com/kb/1312/serve) with the certificate Tailscale issues for the machine: no CA to install, no root. The HTTPS port is claimed with the checkout's port block, so two worktrees never get the same one. `<APP>_URL`, `urls.<app>`, the banner, `open` and the menu bar use the HTTPS URL; `loopbackUrls`, `<APP>_LOOPBACK_URL` and `<app>Local` stay as they are, and services are not served.
+Each app is served on its own port plus 20000 (wrapping bijectively into `1024..21023` when `port > 45535` so high port offsets never overflow `65535`), through [Tailscale Serve](https://tailscale.com/kb/1312/serve) with the certificate Tailscale issues for the machine: no CA to install, no root. The HTTPS port is claimed with the checkout's port block, so two worktrees never get the same one. `<APP>_URL`, `urls.<app>`, the banner, `open` and the menu bar use the HTTPS URL; `loopbackUrls`, `<APP>_LOOPBACK_URL` and `<app>Local` stay as they are, and services are not served.
 
 It needs Tailscale up and logged in, HTTPS Certificates and MagicDNS turned on for the tailnet (admin console, DNS), and on Linux permission for your user to change Serve: `sudo tailscale set --operator=$USER`, once. An app is only given its HTTPS URL once Tailscale answers on it; anything missing degrades to a warning and the plain URL, and never stops the run. `buncargo doctor` checks each requirement.
 
@@ -2022,6 +2024,7 @@ Next is not a dependency of buncargo, and the wrapper imports nothing from it.
 | Variable | Meaning |
 | --- | --- |
 | `BUNCARGO_PORT_OFFSET` | Hard port offset; skips probing |
+| `BUNCARGO_PORT_MODE` | `offset` \| `slab`; overrides `options.portMode` |
 | `BUNCARGO_URL_HOST` | Host in app URLs (`<APP>_URL`, the banner, `url`, `open`, `status`), for a machine people reach from another one, such as `worker.<tailnet>.ts.net`. An app bound to `127.0.0.1` (`nextApp()`'s default, the Firebase Emulator UI without `reachable`) keeps its loopback URL, the only one it answers on, and `url` warns that only this machine reaches it. Service URLs, health checks and `<APP>_LOOPBACK_URL` stay on `localhost`. Vite apps then accept that host, and the Vite plugin listens on `0.0.0.0`. A browser gives a plain `http://` page on that host no secure context (no `crypto.randomUUID`, clipboard or service workers), so `url` warns, and `url <app> --local` prints the loopback URL for a browser on this machine |
 | `BUNCARGO_TAILNET_DIRECTORY` | `0`: do not list this machine's runs to BuncargoBar on the other machines of its tailnet (see [watchdog](#watchdog)), and keep its Vite apps on `127.0.0.1` |
 | `BUNCARGO_LOCAL_IP` | Address for the `<app>Local` URLs and the banner's network line instead of the first network interface's. An app bound to `127.0.0.1` gets its loopback URL there instead |
@@ -2095,6 +2098,8 @@ Use the top-level `env` overlay for shared values (rewritten `WEB_URL`, `VITE_*`
 | `afterPreparation` | `boolean` | `false` | Start after migrations, generation, hooks and seed |
 | `port` | `number` | omitted | Base host port; omit for an internal container or job |
 | `expose` | `boolean` | `false` | Eligible for `--expose` |
+| `exposeProtocol` | `"http" \| "tcp"` | preset default (`"tcp"` for custom) | Protocol for `--expose` and named hosts; setting `"http"` marks a custom service browsable even with `urlTemplate` |
+| `browsable` | `boolean` | inferred | Override whether this service can receive a named `.localhost` host |
 | `secondaryPort` | `number` | `undefined` | Extra host port (ClickHouse native). Exposed as `ports.<name>Secondary` |
 | `bind` | `string` | `"127.0.0.1"` | Address its ports are published on. `"0.0.0.0"` lets other machines reach it, such as a database you open from another computer. A raw `docker.ports` list is published as written |
 | `healthCheck` | `"pg_isready" \| "redis-cli" \| "http" \| "tcp" \| (port) => Promise<boolean> \| false` | preset default | `tcp` is a real TCP connect from the host and emits no container healthcheck. `false` disables |
@@ -2168,6 +2173,7 @@ Use `kind: "worker"` for a long-running process without a listener. Workers requ
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `worktreeIsolation` | `boolean` | `true` | Unique ports and compose project per worktree |
+| `portMode` | `"offset" \| "slab"` | `"offset"` | Port layout strategy: `"offset"` adds a checkout offset to base ports; `"slab"` packs ports contiguously into 32-port slabs from `10000..32751` (overridable via `BUNCARGO_PORT_MODE`) |
 | `autoShutdown` | `number \| false` | `180000` | How long containers are held after the run exits, in **ms**. `false` keeps them as long as the checkout exists (same as `--keep-containers`) |
 | `envFiles` | `(string \| { path, optional? })[]` | `[]` | Root dotenv input defaults; later files win, generated local values stay authoritative |
 | `envFile` | `boolean \| string \| EnvFileOptions \| (string \| EnvFileOptions)[]` | `false` | Sync one or more dotenv files (`path`, `createFrom?`, `values?`) to the allocated ports/URLs. `true` means `.env` |

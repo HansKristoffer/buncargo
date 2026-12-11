@@ -36,24 +36,39 @@ import {
 } from "./tailscale-cli";
 
 /**
- * An app's HTTPS port is its own port plus this.
+ * An app's HTTPS port is its own port plus this when that stays in `<= 65535`,
+ * and wraps bijectively into `1024..21023` for high app ports (`45536..65535`).
  *
  * It cannot be the app's port: the app listens on `*:<port>`, and Tailscale
  * binds the tailnet address on the HTTPS port, which the wildcard already
- * holds. A fixed shift keeps the HTTPS port a pure function of the app port,
- * so the allocator can claim it with the block before any run serves it, and
- * no other checkout's port lands on it. 20000 puts the usual dev ports
- * (3000-9000, plus a hashed offset of up to 9000) clear of the range most
- * checkouts' ports occupy. A block the search placed higher, up to 32767,
- * can meet another checkout's HTTPS port; the claims, which hold both, keep
- * them apart.
+ * holds. A pure deterministic bijection on `1024..65535` lets the allocator
+ * claim the HTTPS port with the block before any run serves it, keeps every
+ * port in the valid unprivileged TCP range without overflowing at high offsets,
+ * and guarantees no app port maps to itself.
  */
 const TAILSCALE_HTTPS_PORT_SHIFT = 20_000;
+const TAILSCALE_HTTPS_PORT_MIN = 1024;
+const TAILSCALE_HTTPS_PORT_MAX = 65_535;
+const TAILSCALE_WRAP_THRESHOLD =
+	TAILSCALE_HTTPS_PORT_MAX - TAILSCALE_HTTPS_PORT_SHIFT;
 
-/** The HTTPS port Tailscale serves `appPort` on, or undefined above 65535. */
+/**
+ * The HTTPS port Tailscale serves `appPort` on, or undefined if `appPort` is
+ * outside `1..65535`. Ports `1..45535` shift by `+20000` (`20001..65535`);
+ * ports `45536..65535` wrap bijectively into `1024..21023`.
+ */
 export function tailscaleHttpsPort(appPort: number): number | undefined {
-	const port = appPort + TAILSCALE_HTTPS_PORT_SHIFT;
-	return port <= 65535 ? port : undefined;
+	if (
+		!Number.isInteger(appPort) ||
+		appPort < 1 ||
+		appPort > TAILSCALE_HTTPS_PORT_MAX
+	) {
+		return undefined;
+	}
+	if (appPort <= TAILSCALE_WRAP_THRESHOLD) {
+		return appPort + TAILSCALE_HTTPS_PORT_SHIFT;
+	}
+	return TAILSCALE_HTTPS_PORT_MIN + (appPort - TAILSCALE_WRAP_THRESHOLD - 1);
 }
 
 /**
@@ -593,10 +608,10 @@ export async function activateTailscaleServe(
 		if (httpsPort === undefined || blockPorts.has(httpsPort)) {
 			const why =
 				httpsPort === undefined
-					? `${app.port} + ${TAILSCALE_HTTPS_PORT_SHIFT} is above 65535`
+					? `port ${app.port} is outside 1..${TAILSCALE_HTTPS_PORT_MAX}`
 					: `port ${httpsPort} is another port of this checkout`;
 			fallbacks.push(
-				`${app.name} is not served through Tailscale: its HTTPS port would be its port plus ${TAILSCALE_HTTPS_PORT_SHIFT}, and ${why}. Give it a lower port in dev.config.ts.`,
+				`${app.name} is not served through Tailscale: ${why}. Give it a different port in dev.config.ts.`,
 			);
 			continue;
 		}

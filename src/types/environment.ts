@@ -19,6 +19,7 @@ import type {
 	DevConfigLike,
 	EnvValues,
 	HostsRuntime,
+	PortAllocationMode,
 } from "./config";
 import type { ExecOptions, ExecResult } from "./hooks";
 import type { BuncargoIntegration } from "./integrations";
@@ -120,8 +121,10 @@ export interface DevEnvironment<
 	readonly services: ResolvedServices<TServices>;
 	/** The config's apps, resolved: one kind each, every default filled. */
 	readonly apps: ResolvedApps<TApps>;
-	/** Port offset applied (0 for main, > 0 for worktrees) */
+	/** Port offset applied (or slab base port when `portMode === "slab"`) */
 	readonly portOffset: number;
+	/** Port allocation strategy active for this environment */
+	readonly portMode: PortAllocationMode;
 	/** How the port offset was chosen */
 	readonly portOffsetProvenance: PortOffsetProvenance;
 	/** Whether running in a git worktree */

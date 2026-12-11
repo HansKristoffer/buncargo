@@ -1,9 +1,23 @@
-import type { OffsetClaim } from "../core/offset-claims";
+import {
+	type CheckoutPresence,
+	checkoutPresence,
+} from "../core/checkout-presence";
+import {
+	dropDeletedOffsetClaims,
+	type OffsetClaim,
+	offsetClaimRoot,
+	readAllOffsetClaims,
+} from "../core/offset-claims";
 import { type ClaimState, claimStates } from "../core/port-exhaustion";
 import { readRunsWithLiveness } from "../core/run-registry";
 import { readRuntimes } from "./containers";
+import { staleDeletedClaims } from "./gc";
 import { isContainerUp } from "./inventory";
-import { containerRuntimesNotDown } from "./resolve";
+import {
+	availableContainerRuntimes,
+	containerRuntimesNotDown,
+} from "./resolve";
+import type { ContainerRuntimeAdapter } from "./types";
 
 /**
  * Whether each claim's checkout is running, holds containers, or is idle:
@@ -33,4 +47,45 @@ export async function readClaimStates(
 		heldRoots: new Set(held.map((run) => run.root)),
 		runningProjects,
 	});
+}
+
+/**
+ * Drop claims in `offsets.json` whose checkout directory is confirmed deleted
+ * and that have no remaining run, container, or volume on any reachable
+ * runtime. Leaves claims intact when no container runtime answered or any
+ * runtime failed to list, so volumes of deleted checkouts stay attributable
+ * to their checkout until pruned.
+ */
+export async function gcDeletedOffsetClaims(options?: {
+	runtimes?: readonly ContainerRuntimeAdapter[];
+	presence?: (root: string) => CheckoutPresence;
+}): Promise<string[]> {
+	const allClaims = readAllOffsetClaims();
+	const presence = options?.presence ?? checkoutPresence;
+	const hasDeleted = Object.entries(allClaims).some(
+		([key, claim]) => presence(offsetClaimRoot(key, claim)) === "deleted",
+	);
+	if (!hasDeleted) return [];
+
+	const runtimes = options?.runtimes ?? availableContainerRuntimes();
+	if (runtimes.length === 0) return [];
+
+	const [{ live, held }, reading] = await Promise.all([
+		readRunsWithLiveness(),
+		readRuntimes(runtimes, { volumes: true }),
+	]);
+	if (reading.failed.length > 0 || reading.answered.length === 0) return [];
+
+	const stale = staleDeletedClaims({
+		claims: allClaims,
+		checkoutPresence: presence,
+		remainingRuns: [...live, ...held],
+		remainingContainers: reading.containers,
+		remainingVolumes: reading.volumes,
+	});
+	if (stale.length === 0) return [];
+
+	const keys = stale.map((item) => item.key);
+	await dropDeletedOffsetClaims(keys);
+	return keys;
 }
