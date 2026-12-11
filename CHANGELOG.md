@@ -1,5 +1,23 @@
 # Changelog
 
+## [17.10.0](https://github.com/HansKristoffer/buncargo/compare/v17.9.0...v17.10.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** live additive start, pure --json outputs, and --wait-warmed ([#193](https://github.com/HansKristoffer/buncargo/issues/193)) ([7146b89](https://github.com/HansKristoffer/buncargo/commit/7146b8925e17842bb090e010be98de999aa2663e))
+
+
+### Bug Fixes
+
+* **secrets:** preflight Infisical before Docker and deduplicate 401 retries ([#192](https://github.com/HansKristoffer/buncargo/issues/192)) ([8040bb2](https://github.com/HansKristoffer/buncargo/commit/8040bb2ee170a224188a10bf050548e9f7bfc3ef))
+
+
+### Performance Improvements
+
+* **firebase:** faster emulator boot, function load checks, and HookContext env ([#191](https://github.com/HansKristoffer/buncargo/issues/191)) ([395ce2e](https://github.com/HansKristoffer/buncargo/commit/395ce2e274e834b942f3f6fa6a13b820377b59fd))
+* **process:** unblock Firebase container overlap and host-side DB probes ([#190](https://github.com/HansKristoffer/buncargo/issues/190)) ([eba084b](https://github.com/HansKristoffer/buncargo/commit/eba084bae354f0b1ea446de4ad4371045411d905))
+
 ## [17.9.0](https://github.com/HansKristoffer/buncargo/compare/v17.8.0...v17.9.0) (2026-12-11)
 
 
