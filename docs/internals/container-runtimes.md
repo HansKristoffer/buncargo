@@ -140,6 +140,11 @@ the backend translates the generated model into per-container commands.
   warning on them would fire every run and teach people to ignore the one that matters. Every other
   unsupported key a user wrote is reported, `container_name` included: the container is always
   `<project>-<service>` so exec, reuse and teardown agree on one name.
+- Each runtime's container name for a service is `serviceContainerName`
+  (`container-runtime/container-name.ts`): Apple's `containerNameFor` (sanitized, capped at 63
+  characters), and Compose's `<project>-<service>-1` (or the service's `container_name`,
+  interpolated with `COMPOSE_PROJECT_NAME` and the environment) on Docker.
+  The run registry's `container.name` is it, so `status` names a container `docker exec` finds.
 - `--entrypoint` takes one command, so Compose's list form splits: head to the flag, tail ahead of
   `command`. `command` and `entrypoint` strings split into words through `splitCommandLine`
   (`src/core/shell-quote.ts`), which honors quotes; an unsplit string is one long argument (the

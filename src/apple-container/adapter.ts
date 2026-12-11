@@ -1,3 +1,4 @@
+import { containerNameFor } from "../container-runtime/container-name";
 import { isContainerServing } from "../container-runtime/container-state";
 import { serviceContainerOf } from "../container-runtime/containers";
 import { containerRuntimeDisplayName } from "../container-runtime/names";
@@ -13,7 +14,6 @@ import {
 	ensureAppleContainerRunning,
 	isAppleContainerSupported,
 } from "./preflight";
-import { containerNameFor } from "./run-plan";
 import { appleContainerLogs, appleContainers } from "./status";
 import { listAppleVolumes, removeAppleVolumes } from "./volumes";
 
