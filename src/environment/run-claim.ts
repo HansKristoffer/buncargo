@@ -1,3 +1,4 @@
+import { serviceContainerName } from "../container-runtime/container-name";
 import type { SkippedLeaseApp } from "../core/app-leases";
 import { releaseLeases } from "../core/leases";
 import { externalStackProjectName } from "../core/ports";
@@ -292,7 +293,10 @@ export function createRunClaimApi(
 								runtime: ctx.runtime.name,
 								binary: ctx.runtimeBinary,
 								service: composeName,
-								name: `${ctx.projectName}-${composeName}`,
+								name: serviceContainerName(ctx.runtime.name, ctx.projectName, {
+									serviceName: composeName,
+									docker: service?.docker,
+								}),
 							},
 						}),
 			};
