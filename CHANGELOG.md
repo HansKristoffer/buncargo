@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.13.0](https://github.com/HansKristoffer/buncargo/compare/v17.12.0...v17.13.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** rule under the TUI header, copy URLs o cannot open ([#204](https://github.com/HansKristoffer/buncargo/issues/204)) ([087f84f](https://github.com/HansKristoffer/buncargo/commit/087f84f246cc6e371cb994b75aa45a3d1ade2d62))
+
 ## [17.12.0](https://github.com/HansKristoffer/buncargo/compare/v17.11.0...v17.12.0) (2026-12-11)
 
 
