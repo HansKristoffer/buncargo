@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { X509Certificate } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
@@ -219,6 +218,8 @@ function readCaTrust(caPath: string): CaTrust {
 			linux: (): CaTrust => {
 				let serial: string;
 				try {
+					// Loaded on use, as in `certificate-inspect.ts`.
+					const { X509Certificate } = process.getBuiltinModule("node:crypto");
 					const ca = new X509Certificate(readFileSync(caPath));
 					serial = BigInt(`0x${ca.serialNumber}`).toString();
 				} catch {

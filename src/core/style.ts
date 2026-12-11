@@ -1,4 +1,4 @@
-import pc from "picocolors";
+import { pc } from "./colors";
 
 const NAME_COLORS = [
 	pc.cyan,
@@ -148,4 +148,11 @@ export function plural(
 	pluralNoun = `${noun}s`,
 ): string {
 	return `${count} ${count === 1 ? noun : pluralNoun}`;
+}
+
+/** "2h 0m", "14m". */
+export function formatDuration(ms: number): string {
+	const minutes = Math.max(0, Math.floor(ms / 60_000));
+	const hours = Math.floor(minutes / 60);
+	return hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
 }

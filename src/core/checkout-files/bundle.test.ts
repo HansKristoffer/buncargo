@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test";
+import { sha256Hex } from "../sha256";
 import { type Bundle, parseBundle } from "./bundle";
-import { sha256 } from "./store";
 
 const data = Buffer.from("API_KEY=1\n");
 const file = {
 	path: ".env",
-	sha256: sha256(data),
+	sha256: sha256Hex(data),
 	updatedAt: "2026-10-15T12:00:00.000Z",
 	machine: false,
 	data: data.toString("base64"),

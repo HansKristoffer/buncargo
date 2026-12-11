@@ -10,6 +10,7 @@ import {
 	portOwnersOf,
 } from "../../../container-runtime/containers";
 import type { ContainerRuntimeAdapter } from "../../../container-runtime/types";
+import { isInsecureRemoteUrl } from "../../../core/app-url";
 import { sameCheckoutPath } from "../../../core/canonical-path";
 import {
 	checkSlotStatus,
@@ -46,7 +47,6 @@ import type {
 	PortContainerOwner,
 } from "../../../types";
 import { BASE_EXITS, defineCommand } from "../../command-spec";
-import { strayLoopbackUrls } from "../../core-checks";
 import {
 	devCommandWith,
 	leftOutApps,
@@ -56,8 +56,8 @@ import {
 import { formatSeconds } from "../../duration";
 import type { StartableAppJson, StatusJson } from "../../json-documents";
 import * as log from "../../log";
+import { strayLoopbackUrls } from "../../stray-loopback";
 import { loadLiveEnv } from "../load-env";
-import { isInsecureRemoteUrl } from "../open";
 import { warmVerdict } from "../wait";
 
 /**

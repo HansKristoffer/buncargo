@@ -1,6 +1,6 @@
 import { typedSwitch } from "hanzio";
-import pc from "picocolors";
 import { appEntryPath, withEntryPath } from "../core/app-url";
+import { pc } from "../core/colors";
 import { appNetworkAuthority } from "../core/ports";
 import { describeService } from "../core/service-identity";
 import {

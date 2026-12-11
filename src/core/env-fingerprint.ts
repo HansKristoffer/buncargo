@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "./sha256";
 
 const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
 
@@ -42,5 +42,5 @@ export function portableEnvFingerprint(
 			return a < b ? -1 : 1;
 		});
 
-	return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
+	return sha256Hex(JSON.stringify(entries));
 }

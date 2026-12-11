@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import pc from "picocolors";
+import { colorEnabled } from "./colors";
 import {
 	formatHyperlink,
 	formatPrefixedLine,
@@ -54,7 +54,7 @@ describe("formatPrefixedLine", () => {
 		// failed on a runner that advertises colour support.
 		expect(visible(line)).toBe("[INFO ] listening on http://localhost:11700/");
 		expect(visible(line)).toContain("http://localhost:11700/");
-		if (pc.isColorSupported) {
+		if (colorEnabled()) {
 			expect(line).not.toBe(visible(line));
 		}
 	});

@@ -1,6 +1,6 @@
 import type { IBufferCell, IBufferLine } from "@xterm/headless";
 import { clamp, typedSwitch } from "hanzio";
-import pc from "picocolors";
+import { pc } from "../../core/colors";
 import type { AppState, OutputLine } from "../../core/process/run-output";
 import { colorizeName } from "../../core/style";
 

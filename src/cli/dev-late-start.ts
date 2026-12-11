@@ -1,16 +1,14 @@
 import { getErrorMessage, mapValues } from "hanzio";
-import { describeLeaseRefusal } from "../core/app-leases";
+import { describeLeaseRefusal, leaseTakeoverHints } from "../core/app-leases";
 import type { PortOwnerSnapshot } from "../core/process";
-import { startableApps } from "../core/process/dev-servers";
 import type { RunOutput, StartReply } from "../core/process/run-output";
 import type { RunEntry } from "../core/run-registry";
 import { cliName } from "../core/runtime-flags";
 import { formatStep, formatWarn } from "../core/style";
 import type { LeasePolicy } from "../environment/app-leases";
 import type { LateStart } from "../environment/pipeline";
-import { planStart } from "../planning";
+import { planStart, startableApps } from "../planning";
 import type { ResolvedApp, ResolvedService } from "../types";
-import { leaseTakeoverHints } from "./dev-leases";
 
 /**
  * Starting an app a running `dev` left out (not in `--apps` or the profile):

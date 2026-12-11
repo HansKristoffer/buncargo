@@ -1,8 +1,7 @@
-export { CommandSignalError, type ExecResult, execAsync } from "./exec";
+export { type ExecResult, execAsync } from "./exec";
 export { isProcessAlive } from "./lifecycle";
 export {
 	type CheckoutStacks,
-	canBindPort,
 	classifyPortOccupant,
 	createPortOwnerSnapshot,
 	createPortOwnerSnapshotAsync,
@@ -16,8 +15,7 @@ export {
 	type PortContainerOwner,
 	type PortOwner,
 	type PortOwnerSnapshot,
-	probePortBind,
 	staleStackProject,
-	waitForPortsReleased,
 	withBindProbe,
 } from "./port-owner";
+export { probePortBind } from "./port-probe";

@@ -11,6 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { sha256Hex } from "../sha256";
 import { NOT_CI, useEnv, useTempDirs, useTempHome } from "../test-env.testing";
 import {
 	type CheckoutFileSpec,
@@ -21,7 +22,6 @@ import {
 	MAX_FILE_BYTES,
 	readManifest,
 	readStoreManifest,
-	sha256,
 	storeDir,
 	writeStoreEntries,
 } from "./store";
@@ -126,7 +126,7 @@ function readBase(repo: Repo, path = ENV): string | undefined {
 	}
 }
 
-const hash = (text: string) => sha256(Buffer.from(text));
+const hash = (text: string) => sha256Hex(Buffer.from(text));
 
 describe("the sync table", () => {
 	const [l, b, s, x] = ["local", "base", "store", "other"].map(hash);

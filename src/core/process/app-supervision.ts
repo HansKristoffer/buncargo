@@ -15,7 +15,7 @@ import {
 } from "./app-lifecycle";
 import { DetachedApp } from "./detached-app";
 import { findDetachedApp } from "./find-detached-app";
-import { waitForPortsReleased } from "./port-owner";
+import { waitForPortsReleased } from "./port-probe";
 import type { AppChild } from "./pty-app";
 import {
 	ownedProcessAlive,

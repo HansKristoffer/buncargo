@@ -1,5 +1,3 @@
-import { createHmac } from "node:crypto";
-
 /**
  * The local stack's API keys, without asking the CLI.
  *
@@ -31,7 +29,7 @@ export function signSupabaseKey(
 	const payload = base64url(
 		JSON.stringify({ iss: "supabase-demo", role, exp: DEMO_EXPIRY }),
 	);
-	const signature = createHmac("sha256", secret)
+	const signature = new Bun.CryptoHasher("sha256", secret)
 		.update(`${header}.${payload}`)
 		.digest();
 	return `${header}.${payload}.${base64url(signature)}`;

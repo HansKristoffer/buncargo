@@ -15,10 +15,10 @@ import { withdrawHostRoutes } from "../core/hosts";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import { describeNodeInstall } from "../core/node-installs";
 import { toPortMap, toUrlMap } from "../core/ports";
-import { startableApps, stopDevServers } from "../core/process/dev-servers";
+import { stopDevServers } from "../core/process/dev-servers";
 import { cliName, isCI } from "../core/runtime-flags";
 import { formatDone, formatStep, formatWarn, plural } from "../core/style";
-import { resolveComposeServiceNames } from "../planning";
+import { resolveComposeServiceNames, startableApps } from "../planning";
 import { resolvePrismaConfig } from "../prisma/config";
 import {
 	appliedMigrationCount,

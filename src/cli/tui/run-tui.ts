@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { format } from "node:util";
 import type { IMarker } from "@xterm/headless";
 import { clamp, getErrorMessage, typedSwitch } from "hanzio";
-import pc from "picocolors";
+import { pc } from "../../core/colors";
 import { openUrl } from "../../core/open-url";
 import type { AppScreen } from "../../core/process/app-screen";
 import {

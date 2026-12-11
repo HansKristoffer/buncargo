@@ -5,7 +5,6 @@
  * restore when the run ends).
  */
 
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomicSync } from "../core/registry-file";
@@ -16,6 +15,7 @@ import {
 	requiredSecretKeys,
 	resolveScopes,
 } from "../core/secrets/scope";
+import { sha256Hex } from "../core/sha256";
 import type {
 	AppConfig,
 	EnvValues,
@@ -186,10 +186,7 @@ function backupPaths(
 	backupDir: string,
 	targetPath: string,
 ): { dataPath: string; metaPath: string } {
-	const hash = createHash("sha256")
-		.update(targetPath)
-		.digest("hex")
-		.slice(0, 16);
+	const hash = sha256Hex(targetPath).slice(0, 16);
 	return {
 		dataPath: join(backupDir, `${hash}.bak`),
 		metaPath: join(backupDir, `${hash}.mode`),

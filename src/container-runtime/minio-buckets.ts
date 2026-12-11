@@ -1,6 +1,6 @@
-import { createHash, createHmac } from "node:crypto";
 import { getErrorMessage, typedSwitch } from "hanzio";
 import { abortableSleep } from "../core/deadline";
+import { sha256Hex } from "../core/sha256";
 import type {
 	MinioBucketPolicy,
 	ResolvedMinioBucket,
@@ -14,12 +14,8 @@ const DEFAULT_READY_TIMEOUT_MS = 10_000;
 const INITIAL_RETRY_MS = 50;
 const MAX_RETRY_MS = 500;
 
-function sha256Hex(data: string): string {
-	return createHash("sha256").update(data).digest("hex");
-}
-
 function hmac(key: Buffer | string, data: string): Buffer {
-	return createHmac("sha256", key).update(data).digest();
+	return new Bun.CryptoHasher("sha256", key).update(data).digest();
 }
 
 function amzDate(now: Date): { amzDate: string; dateStamp: string } {
@@ -97,9 +93,7 @@ export function signS3Request(input: {
 	const kRegion = hmac(kDate, DEFAULT_REGION);
 	const kService = hmac(kRegion, SERVICE_NAME);
 	const kSigning = hmac(kService, "aws4_request");
-	const signature = createHmac("sha256", kSigning)
-		.update(stringToSign)
-		.digest("hex");
+	const signature = hmac(kSigning, stringToSign).toString("hex");
 
 	return {
 		"x-amz-content-sha256": payloadHash,

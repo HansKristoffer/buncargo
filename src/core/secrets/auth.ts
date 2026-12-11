@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { anySignal, timeoutSignal } from "hanzio";
 import { connectProcessEnv } from "../child-env";
@@ -10,6 +9,7 @@ import {
 	infisicalPathOverride,
 	infisicalUniversalAuthFile,
 } from "../runtime-flags";
+import { sha256Hex } from "../sha256";
 import { recordStartupMetric } from "../startup-metrics";
 import { resolveUserHome, stateFilePath } from "../state-paths";
 import {
@@ -117,9 +117,7 @@ export function machineCredentials(
 export function credentialKey(
 	credentials: MachineCredentials | undefined,
 ): string {
-	return credentials
-		? createHash("sha256").update(JSON.stringify(credentials)).digest("hex")
-		: "session";
+	return credentials ? sha256Hex(JSON.stringify(credentials)) : "session";
 }
 
 const sessionTokens = new SharedRequestCache<string>();
@@ -138,7 +136,7 @@ const rejectedTokens = new Map<string, SecretsError>();
 const inFlightRefreshes = new SharedRequestCache<string>();
 
 function tokenHash(token: string): string {
-	return createHash("sha256").update(token).digest("hex");
+	return sha256Hex(token);
 }
 
 function rejectedTokenKey(siteUrl: string, token: string): string {

@@ -415,7 +415,9 @@ export function groupRunsByCheckout(
 	for (const run of runs) {
 		if (run.suffix !== undefined) continue;
 		const root = canonicalize(run.root);
-		byRoot.set(root, [...(byRoot.get(root) ?? []), run]);
+		const group = byRoot.get(root);
+		if (group) group.push(run);
+		else byRoot.set(root, [run]);
 	}
 	for (const group of byRoot.values())
 		group.sort((a, b) => a.startedAt.localeCompare(b.startedAt));

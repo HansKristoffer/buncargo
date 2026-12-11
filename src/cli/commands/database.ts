@@ -1,5 +1,5 @@
 import { withDeadline, withSignal } from "../../core/deadline";
-import { CommandSignalError } from "../../core/process";
+import { CommandSignalError } from "../../core/process/exec";
 import {
 	type Credentials,
 	postgresCredentials,

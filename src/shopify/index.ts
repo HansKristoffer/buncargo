@@ -24,7 +24,6 @@ import {
 import { isClientId, shopifyChecks } from "./checks";
 import { shopifyCli, shopifySessionFile } from "./cli";
 import { shopifyCommands } from "./commands";
-import { ensureShopifyLogin } from "./login";
 import { renderShopifyWebToml, SHOPIFY_WEB_DIR } from "./web";
 
 /**
@@ -319,15 +318,17 @@ export function shopify(
 			{
 				name: "Shopify CLI session is valid",
 				apps: ["shopify"],
-				run: ({ root, interactive }) =>
-					ensureShopifyLogin({
+				run: async ({ root, interactive }) => {
+					const { ensureShopifyLogin } = await import("./login");
+					return ensureShopifyLogin({
 						root,
 						config: configName,
 						linked: appToml !== undefined && isClientId(appToml.clientId),
 						interactive,
 						sessionFile: shopifySessionFile(),
 						env: process.env,
-					}),
+					});
+				},
 			},
 		],
 

@@ -1,6 +1,6 @@
 import { getErrorMessage } from "hanzio";
-import pc from "picocolors";
 import { environmentOpenUrl } from "../core/app-url";
+import { pc } from "../core/colors";
 import { AppLogs } from "../core/process/app-logs";
 import { printStream, RunOutput } from "../core/process/run-output";
 import { isInteractive } from "../core/prompt";

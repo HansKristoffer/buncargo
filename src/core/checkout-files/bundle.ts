@@ -1,10 +1,10 @@
 import { isRecord } from "hanzio";
+import { sha256Hex } from "../sha256";
 import { checkoutPathError } from "./spec";
 import {
 	MAX_FILE_BYTES,
 	readStoreData,
 	readStoreManifest,
-	sha256,
 	withStoreLock,
 	writeStoreEntries,
 } from "./store";
@@ -113,7 +113,7 @@ function parseBundleFile(entry: unknown): BundleFile {
 	const bytes = Buffer.from(data, "base64");
 	if (bytes.length > MAX_FILE_BYTES)
 		throw new Error(`Bundle entry ${path} is larger than 1 MiB.`);
-	if (typeof hash !== "string" || sha256(bytes) !== hash)
+	if (typeof hash !== "string" || sha256Hex(bytes) !== hash)
 		throw new Error(
 			`Bundle entry ${path} does not match its sha256; the bundle is damaged.`,
 		);

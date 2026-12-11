@@ -8,5 +8,7 @@ export {
 	resolveComposeServiceNames,
 	resolveSelectedApps,
 	resolveServiceDependencies,
+	resolveStartCommand,
 	type StartPlan,
+	startableApps,
 } from "./start-planning";

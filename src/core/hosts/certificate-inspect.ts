@@ -1,4 +1,3 @@
-import { X509Certificate } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { typedSwitch } from "hanzio";
 import { FileLockTimeoutError, withFileLock } from "../file-lock";
@@ -43,6 +42,8 @@ function parseCertificateLeaf(
 	pem: string | Buffer,
 ): CertificateLeaf | undefined {
 	try {
+		// Loaded on use: `node:crypto` costs every command that imports this ~10 ms.
+		const { X509Certificate } = process.getBuiltinModule("node:crypto");
 		const cert = new X509Certificate(pem);
 		const names = new Set(
 			(cert.subjectAltName ?? "")

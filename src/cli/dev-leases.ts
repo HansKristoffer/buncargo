@@ -1,6 +1,6 @@
 import {
 	describeLeaseRefusal,
-	endLeaseHolderHint,
+	leaseTakeoverHints,
 	type SkippedLeaseApp,
 } from "../core/app-leases";
 import type { LeaseEntry } from "../core/leases";
@@ -23,14 +23,6 @@ async function stopHolder(holder: LeaseEntry): Promise<boolean> {
 	if (!run || !app || mayStillSpawn) return false;
 
 	return (await stopTarget(run, holder.app, true)) === STOP_EXIT.ok;
-}
-
-/** How to get the lease without guessing: the flag, or ending the other run. */
-export function leaseTakeoverHints(skip: SkippedLeaseApp): string[] {
-	return [
-		`To run ${skip.app} here: buncargo dev --takeover (stops ${skip.app} in that run and moves the lease here)`,
-		endLeaseHolderHint(skip, { or: true }),
-	];
 }
 
 /**

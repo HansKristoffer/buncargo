@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isRecord } from "hanzio";
 import { withFileLock } from "./file-lock";
 import {
@@ -6,6 +5,7 @@ import {
 	readCurrentProcessIdentityAsync,
 } from "./process-identity";
 import { defineListRegistry } from "./registry-file";
+import { sha256Hex } from "./sha256";
 import { chownToInvokingUser, stateFilePath } from "./state-paths";
 
 /**
@@ -78,7 +78,7 @@ export async function readLeases(): Promise<LeaseEntry[]> {
 }
 
 function transferGate(path: string, key: string): string {
-	return `${path}.transfer-${createHash("sha256").update(key).digest("hex")}`;
+	return `${path}.transfer-${sha256Hex(key)}`;
 }
 
 function sameHolder(left: LeaseEntry, right: LeaseEntry): boolean {

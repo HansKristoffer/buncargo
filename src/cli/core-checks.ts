@@ -3,29 +3,20 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isRecord } from "hanzio";
 import { containerRuntimeForEnv, isRuntimeUp } from "../container-runtime";
 import {
-	checkoutFileErrors,
 	checkoutFileProblem,
-	checkoutFileSpecs,
+	declaredCheckoutFiles,
 	gitignoreRefusals,
 	inspectCheckoutFiles,
 	lastSyncReport,
 } from "../core/checkout-files";
 import { childProcessEnv } from "../core/child-env";
 import { supportsNodeEnvProxy } from "../core/egress-guard";
-import { readEnvOverrides } from "../core/env-overrides";
 import {
 	appendToGitignore,
 	gitignoreCovers,
 	isGitIgnored,
 } from "../core/gitignore";
-import { linkedPortsOf } from "../core/links";
-import {
-	describeStrayLoopbackUrl,
-	findStrayLoopbackUrls,
-	isDotenvPath,
-	readDotenvFile,
-	type StrayLoopbackUrl,
-} from "../core/loopback-env";
+import { describeStrayLoopbackUrl } from "../core/loopback-env";
 import {
 	describeNodeInstall,
 	detectNodeVersion,
@@ -35,8 +26,6 @@ import {
 	satisfiesNodeRequest,
 } from "../core/node-installs";
 import { detectPackageManager, readPackageJson } from "../core/package-manager";
-import { allocatedExtraPorts } from "../core/port-allocation";
-import { canBindPort } from "../core/process";
 import {
 	missingWatchPaths,
 	type WatchPathsOwner,
@@ -56,7 +45,6 @@ import {
 import type {
 	AnyDevEnvironment,
 	ProjectNode,
-	ResolvedLink,
 	SetupCheck,
 	TaskConfig,
 } from "../types";
@@ -65,6 +53,7 @@ import {
 	pinnedBunVersion,
 } from "./commands/check/bun-version";
 import { configSecretScopes } from "./secrets-scopes";
+import { strayLoopbackUrls } from "./stray-loopback";
 
 /**
  * The checks every checkout gets, before the config's and its integrations'.
@@ -92,49 +81,6 @@ function hasNodeModules(root: string): boolean {
 		if (existsSync(join(dir, "node_modules"))) return true;
 		if (dirname(dir) === dir) return false;
 	}
-}
-
-/** The config's checkout files, or none when their declaration is invalid (`doctor` reports that). */
-function declaredCheckoutFiles(env: AnyDevEnvironment) {
-	return checkoutFileErrors(env.checkoutFiles).length > 0
-		? []
-		: checkoutFileSpecs(env.checkoutFiles);
-}
-
-/**
- * Loopback URLs in this checkout's overrides, dotenv checkout files and
- * computed environment that point outside its port block: at a port nothing
- * serves, or at another checkout's.
- */
-export function strayLoopbackUrls(
-	env: AnyDevEnvironment,
-	links: Readonly<Record<string, ResolvedLink | undefined>> = env.links,
-): StrayLoopbackUrl[] {
-	const dotenvFiles = declaredCheckoutFiles(env).filter((file) =>
-		isDotenvPath(file.path),
-	);
-
-	return findStrayLoopbackUrls({
-		sources: [
-			{ source: "buncargo env set", values: readEnvOverrides(env.root) },
-			...dotenvFiles.map((file) => ({
-				source: file.path,
-				values: readDotenvFile(env.root, file.path),
-			})),
-			{
-				source: "the injected environment",
-				values: env.buildEnvVars() as Record<string, string>,
-			},
-		],
-		ports: env.ports as Record<string, number>,
-		extraPorts: allocatedExtraPorts(
-			env.apps,
-			env.ports as Record<string, number>,
-			env.portMode,
-		),
-		allowedPorts: linkedPortsOf(links),
-		isListening: (port) => !canBindPort(port),
-	});
 }
 
 interface SecretsFailure {
@@ -442,7 +388,7 @@ function coreChecks(
 		});
 	}
 
-	const checkoutFiles = declaredCheckoutFiles(env);
+	const checkoutFiles = declaredCheckoutFiles(env.checkoutFiles);
 	if (checkoutFiles.length > 0) {
 		const paths = checkoutFiles.map((file) => file.path);
 

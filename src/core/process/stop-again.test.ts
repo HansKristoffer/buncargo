@@ -4,7 +4,7 @@ import { readProcessIdentityAsync } from "../process-identity";
 import { freePorts, until } from "../test-env.testing";
 import { AppSupervision, type SupervisedApp } from "./app-supervision";
 import { isProcessAlive } from "./lifecycle";
-import { canBindPort } from "./port-owner";
+import { canBindPort } from "./port-probe";
 import { type StopAgainTarget, watchForStopAgain } from "./stop-again";
 import { terminateProcessGroup } from "./terminate";
 

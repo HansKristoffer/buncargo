@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isProcessAlive } from "./process/lifecycle";
+import { sha256Hex } from "./sha256";
 import { recordStartupMetric } from "./startup-metrics";
 
 /**
@@ -19,7 +19,7 @@ const IDENTITY_PREFIX = "v2:";
 let bootId: string | undefined;
 
 function hashBirth(birth: string): string {
-	return createHash("sha256").update(birth).digest("hex");
+	return sha256Hex(birth);
 }
 
 /**

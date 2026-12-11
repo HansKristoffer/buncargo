@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
 	mkdirSync,
 	readFileSync,
@@ -16,6 +15,7 @@ import {
 	readJsonDocumentSync,
 	writeFileAtomicSync,
 } from "../registry-file";
+import { sha256Hex } from "../sha256";
 import { getStateDir } from "../state-paths";
 import { checkoutPathError } from "./spec";
 
@@ -46,10 +46,6 @@ type StoreRead =
 	/** Another program's format, or a manifest that does not parse: left alone. */
 	| { kind: "unusable"; reason: string }
 	| { kind: "ok"; manifest: Manifest };
-
-export function sha256(data: Uint8Array): string {
-	return createHash("sha256").update(data).digest("hex");
-}
 
 export function storeDir(repoKey: string): string {
 	return join(getStateDir(), "files", ...repoKey.split("/"));
@@ -134,7 +130,7 @@ export function readStoreData(
 ): StoreData {
 	try {
 		const data = readFileSync(dataPath(dir, path));
-		return sha256(data) === entry.sha256
+		return sha256Hex(data) === entry.sha256
 			? { kind: "ok", data }
 			: { kind: "unreadable" };
 	} catch {
@@ -173,7 +169,7 @@ export function writeStoreEntries(
 			write.data,
 			STORE_FILE_MODES,
 		);
-		const hash = sha256(write.data);
+		const hash = sha256Hex(write.data);
 		const previous = files[write.path];
 		files[write.path] = {
 			sha256: hash,

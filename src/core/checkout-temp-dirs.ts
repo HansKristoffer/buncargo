@@ -7,7 +7,6 @@ import {
 	rmSync,
 	type Stats,
 } from "node:fs";
-import { createConnection } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import {
 	basename,
@@ -265,7 +264,10 @@ function pidIn(path: string): number | undefined {
 /** Whether the Unix socket at `path` accepts a connection. */
 export function socketListening(path: string): Promise<boolean> {
 	return new Promise((done) => {
-		const socket = createConnection({ path });
+		// Loaded on use, as in `tcp-probe.ts`.
+		const socket = process
+			.getBuiltinModule("node:net")
+			.createConnection({ path });
 		const finish = (listening: boolean) => {
 			clearTimeout(timer);
 			socket.destroy();
