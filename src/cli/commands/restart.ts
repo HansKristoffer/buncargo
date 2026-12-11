@@ -116,7 +116,7 @@ export function restartExit(result: RestartResultJson): number {
  * that did not restart; `json` prints every answer so far as one
  * {@link RestartJson} instead of lines.
  */
-export async function restartApps(
+export async function restartAppsInRun(
 	input: {
 		root: string;
 		session: string | undefined;
@@ -124,10 +124,11 @@ export async function restartApps(
 		json: boolean;
 		wait: number | undefined;
 		warmed?: boolean;
+		runs?: readonly RunEntry[];
 	},
-	timeouts: RestartTimeouts,
-): Promise<number> {
-	const runs = (await findRunsByRoot(input.root)).filter(
+	timeouts: RestartTimeouts = RESTART_TIMEOUTS,
+): Promise<{ exitCode: number; results: RestartResultJson[] }> {
+	const runs = (input.runs ?? (await findRunsByRoot(input.root))).filter(
 		(run) => !input.session || run.sessionId === input.session,
 	);
 	const say = input.json ? () => {} : log.info;
@@ -136,9 +137,7 @@ export async function restartApps(
 		? (line: string) => console.error(line)
 		: (line: string) => log.line(line);
 
-	const results: RestartResultJson[] = [];
-	let exitCode: number = RESTART_EXIT.ok;
-	for (const name of input.names) {
+	const runOne = async (name: string): Promise<RestartResultJson> => {
 		// From the request on: `--timeout` bounds a queued wait too.
 		const deadline =
 			input.wait === undefined
@@ -166,21 +165,43 @@ export async function restartApps(
 				onStep: (seen) => step(formatStep(name, seen)),
 			});
 			if (wait) result = { ...result, wait };
-			if (wait?.app === "ready" && !result.url) {
+			if (wait?.app === "ready" && (!result.url || !result.loopbackUrl)) {
 				const liveRun = await readRun(asked.run);
-				const liveUrl = liveRun?.apps.find((app) => app.name === name)?.openUrl;
-				if (liveUrl) result = { ...result, url: liveUrl };
+				const liveRow = liveRun?.apps.find((app) => app.name === name);
+				if (liveRow?.openUrl && !result.url) {
+					result = { ...result, url: liveRow.openUrl };
+				}
+				if (liveRow?.loopbackUrl && !result.loopbackUrl) {
+					result = { ...result, loopbackUrl: liveRow.loopbackUrl };
+				}
 			}
 		}
 		if (!input.json && input.wait !== undefined) {
 			printWait(name, result, input.wait, !hadUrl);
 		}
-		results.push(result);
+		return result;
+	};
 
-		exitCode = restartExit(result);
-		if (exitCode !== RESTART_EXIT.ok) break;
-	}
+	const results = await Promise.all(input.names.map(runOne));
+	const failed = results.find(
+		(result) => restartExit(result) !== RESTART_EXIT.ok,
+	);
+	const exitCode = failed ? restartExit(failed) : RESTART_EXIT.ok;
+	return { exitCode, results };
+}
 
+export async function restartApps(
+	input: {
+		root: string;
+		session: string | undefined;
+		names: readonly string[];
+		json: boolean;
+		wait: number | undefined;
+		warmed?: boolean;
+	},
+	timeouts: RestartTimeouts,
+): Promise<number> {
+	const { exitCode, results } = await restartAppsInRun(input, timeouts);
 	if (input.json) {
 		const document: RestartJson = { version: 1, exitCode, results };
 		log.line(JSON.stringify(document, null, 2));
@@ -497,19 +518,32 @@ function appUrlFields(
 	run: RunEntry,
 	requested: string,
 	appNames: readonly string[],
-): Pick<RestartResultJson, "url" | "urls"> {
+): Pick<RestartResultJson, "url" | "loopbackUrl" | "urls" | "loopbackUrls"> {
 	const entries: [string, string][] = [];
+	const loopbackEntries: [string, string][] = [];
 	for (const appName of appNames) {
-		const url = run.apps.find((app) => app.name === appName)?.openUrl;
-		if (url) entries.push([appName, url]);
+		const row = run.apps.find((app) => app.name === appName);
+		if (row?.openUrl) entries.push([appName, row.openUrl]);
+		if (row?.loopbackUrl) loopbackEntries.push([appName, row.loopbackUrl]);
 	}
+	const requestedRow = run.apps.find((app) => app.name === requested);
 	const requestedUrl =
 		entries.find(([appName]) => appName === requested)?.[1] ??
-		run.apps.find((app) => app.name === requested)?.openUrl;
+		requestedRow?.openUrl;
+	const requestedLoopback =
+		loopbackEntries.find(([appName]) => appName === requested)?.[1] ??
+		requestedRow?.loopbackUrl;
 	const hasExtra = entries.some(([appName]) => appName !== requested);
+	const hasExtraLoopback = loopbackEntries.some(
+		([appName]) => appName !== requested,
+	);
 	return {
 		...(requestedUrl ? { url: requestedUrl } : {}),
+		...(requestedLoopback ? { loopbackUrl: requestedLoopback } : {}),
 		...(hasExtra ? { urls: Object.fromEntries(entries) } : {}),
+		...(hasExtraLoopback
+			? { loopbackUrls: Object.fromEntries(loopbackEntries) }
+			: {}),
 	};
 }
 

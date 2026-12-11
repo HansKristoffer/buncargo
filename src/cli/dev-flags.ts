@@ -1,5 +1,5 @@
 import { CONTAINER_RUNTIME_SELECTIONS } from "../container-runtime/names";
-import { isTimingEnabled } from "../core/runtime-flags";
+import { cliName, isTimingEnabled } from "../core/runtime-flags";
 import {
 	type CommandSpec,
 	commaList,
@@ -94,6 +94,11 @@ export const DEV_SPEC = {
 			kind: "boolean",
 			description:
 				"With --detach: return once the seed.afterApps seed ended too (exits 1 if it failed, as wait --seed)",
+		},
+		"wait-warmed": {
+			kind: "boolean",
+			description:
+				"With --detach: return once every configured warm route has compiled (< 500)",
 		},
 		tui: {
 			kind: "boolean",
@@ -224,7 +229,7 @@ type DevValues = DevArgs["values"];
 export const DEV_EXITS = {
 	0: "success: the run ended cleanly, or (--detach) every app is up (--wait-seed: and the seed succeeded or was not needed)",
 	1: "failed, an app did not come up (--wait-seed: or the seed failed), or bad arguments",
-	2: "--detach: apps still starting at the timeout (--wait-seed: or the seed still running); the run keeps going",
+	2: "--detach: apps still starting at the timeout (--wait-seed: or the seed still running); or requested --profile conflicts with the live run",
 	130: "interrupted (Ctrl-C); 143 for SIGTERM",
 } as const;
 
@@ -239,6 +244,7 @@ export const DETACH_ONLY_FLAGS: readonly string[] = [
 	"--keep",
 	"--json",
 	"--wait-seed",
+	"--wait-warmed",
 ];
 
 /** `--migrate`, `--seed` or `--up-only`, which exit before dev servers start. */
@@ -290,7 +296,7 @@ export function ignoredFlagWarnings(values: DevValues): string[] {
 	const ignored: string[] = [];
 	if (values.expose !== undefined) {
 		ignored.push(
-			`--expose is ignored with ${mode}: its tunnels would close as the command exits. Share a running app with \`buncargo dev --detach --expose\`.`,
+			`--expose is ignored with ${mode}: its tunnels would close as the command exits. Share a running app with \`${cliName()} dev --detach --expose\`.`,
 		);
 	}
 	if (values.takeover) {
@@ -359,6 +365,11 @@ export function assertDevArgs(args: DevArgs): void {
 	if (values["wait-seed"] && !values.detach) {
 		errors.push(
 			"--wait-seed only applies to --detach; a run in a terminal shows its seed as it runs.",
+		);
+	}
+	if (values["wait-warmed"] && !values.detach) {
+		errors.push(
+			"--wait-warmed only applies to --detach; a run in a terminal warms routes in the background.",
 		);
 	}
 

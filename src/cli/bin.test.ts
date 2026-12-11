@@ -37,7 +37,7 @@ describe("aliases and BUNCARGO_CLI_NAME", () => {
 			env: envWith({ NO_COLOR: "1", BUNCARGO_CLI_NAME: "kanpla-buncargo" }),
 		});
 		expect(psHelp.exitCode).toBe(0);
-		expect(psHelp.stdout).toContain("Usage: buncargo ls");
+		expect(psHelp.stdout).toContain("Usage: kanpla-buncargo ls");
 		expect(psHelp.stderr).toContain(
 			"`kanpla-buncargo ps` is `kanpla-buncargo ls`; use `kanpla-buncargo ls`.",
 		);

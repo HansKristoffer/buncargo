@@ -1,3 +1,4 @@
+import { cliName, interpolateCliName } from "../../core/runtime-flags";
 import {
 	BASE_EXITS,
 	commandUsage,
@@ -9,6 +10,7 @@ import { CliError } from "../errors";
 import { loadAllCommands } from "./registry";
 
 async function commandRows(): Promise<string[]> {
+	const binPrefix = `${cliName()} `;
 	const rows: HelpRow[] = (await loadAllCommands()).map((command) => {
 		if ("subcommands" in command) {
 			const subcommands = Object.keys(command.subcommands).join(" | ");
@@ -18,8 +20,11 @@ async function commandRows(): Promise<string[]> {
 			};
 		}
 
+		const usage = commandUsage(command.spec);
 		return {
-			command: commandUsage(command.spec).replace(/^buncargo /, ""),
+			command: usage.startsWith(binPrefix)
+				? usage.slice(binPrefix.length)
+				: usage,
 			description: command.spec.summary,
 		};
 	});
@@ -64,8 +69,9 @@ async function configSections(): Promise<string> {
 
 async function showHelp(): Promise<void> {
 	const [rows, sections] = await Promise.all([commandRows(), configSections()]);
-	console.log(`
-buncargo - Development environment CLI
+	console.log(
+		interpolateCliName(`
+${cliName()} - Development environment CLI
 
 USAGE:
   bunx buncargo [--config <path>] <command> [options]
@@ -98,7 +104,8 @@ CONFIG:
   })
 
 Run "bunx buncargo <command> --help" for a command's options and exit codes.
-`);
+`),
+	);
 }
 
 export const helpCommand = defineCommand({
@@ -122,7 +129,9 @@ export const helpCommand = defineCommand({
 		}
 		if (guide !== "agents") {
 			throw new CliError(`No help for "${guide}".`, [
-				`Run "bunx buncargo ${guide} --help" for a command's options.`,
+				interpolateCliName(
+					`Run "bunx buncargo ${guide} --help" for a command's options.`,
+				),
 			]);
 		}
 

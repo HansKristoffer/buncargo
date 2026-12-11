@@ -17,6 +17,7 @@ import {
 	matchesProcessIdentityAsync,
 	readProcessIdentitiesAsync,
 } from "../process-identity";
+import { cliName } from "../runtime-flags";
 import {
 	emptyListenerSnapshot,
 	type ListenerSnapshot,
@@ -668,7 +669,7 @@ export async function killPortOwnerFoundBy(
 		throw new Error(
 			`Port ${port} is held by container ${owner.container.name}${
 				project ? ` (project ${project})` : ""
-			}, which buncargo does not kill. Stop the run that owns it (\`buncargo stop --all\` in its checkout), or stop the container itself.`,
+			}, which buncargo does not kill. Stop the run that owns it (\`${cliName()} stop --all\` in its checkout), or stop the container itself.`,
 		);
 	}
 
@@ -833,11 +834,12 @@ function describeStaleStack(
 		"a stale stack of this checkout, left under the project name its config used before";
 	// Apple's CLI removes containers by id, not a project by name, and only
 	// the one holding this port is known here.
+	const bin = cliName();
 	const remove = typedSwitch(runtime, {
 		docker: () =>
-			`Remove it with \`${manualComposeDownCommand(project)}\` (its volumes are kept), or start with \`buncargo dev --replace-stale\`, which does that first.`,
+			`Remove it with \`${manualComposeDownCommand(project)}\` (its volumes are kept), or start with \`${bin} dev --replace-stale\`, which does that first.`,
 		apple: () =>
-			`Start with \`buncargo dev --replace-stale\` to remove it first (its volumes are kept); ${containerRuntimeDisplayName(runtime)} removes containers by id, not a project by name.`,
+			`Start with \`${bin} dev --replace-stale\` to remove it first (its volumes are kept); ${containerRuntimeDisplayName(runtime)} removes containers by id, not a project by name.`,
 	});
 	return `${what}. ${remove}`;
 }
@@ -889,7 +891,7 @@ export function formatPortOwner(
 		// runtime is a product name, so it goes after the noun: "Apple
 		// container" cannot qualify "container".
 		if (selected !== undefined && holder !== undefined && holder !== selected) {
-			return `${base}, running on ${containerRuntimeDisplayName(holder)} while this project is configured for ${containerRuntimeDisplayName(selected)}. Stop it with \`buncargo dev --down --runtime=${holder}\`, or set docker.runtime to "${holder}".`;
+			return `${base}, running on ${containerRuntimeDisplayName(holder)} while this project is configured for ${containerRuntimeDisplayName(selected)}. Stop it with \`${cliName()} dev --down --runtime=${holder}\`, or set docker.runtime to "${holder}".`;
 		}
 		return base;
 	}

@@ -10,12 +10,16 @@ export type {
 	FilesStatusJson,
 	GcJson,
 	LinksJson,
+	LogsErrorJson,
+	LogsJson,
 	RestartJson,
 	RestartResultJson,
 	RunsJson,
 	SecretsCheckJson,
 	StartableAppJson,
+	StartJson,
 	StatusJson,
+	UrlJson,
 } from "../cli/json-documents";
 export { runCli } from "../cli/run-cli";
 export {

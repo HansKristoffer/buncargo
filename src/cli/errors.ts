@@ -1,5 +1,5 @@
 import { getErrorMessage } from "hanzio";
-import { cliName } from "../core/runtime-flags";
+import { cliName, interpolateCliName } from "../core/runtime-flags";
 import { InfisicalLoginError, SecretsError } from "../core/secrets/errors";
 
 /**
@@ -19,7 +19,12 @@ export class CliError extends Error {
 
 export function toCliError(error: unknown): CliError {
 	if (error instanceof CliError) {
-		return error;
+		if (cliName() === "buncargo") return error;
+		const message = interpolateCliName(error.message);
+		const hints = error.hints.map((hint) => interpolateCliName(hint));
+		return error instanceof ArgumentsError
+			? new ArgumentsError(message, hints)
+			: new CliError(message, hints);
 	}
 	// The fix is the point: an expired Infisical session names its login.
 	if (error instanceof InfisicalLoginError) {
@@ -28,9 +33,12 @@ export function toCliError(error: unknown): CliError {
 		]);
 	}
 	if (error instanceof SecretsError) {
-		return new CliError(error.message, error.fix ? [`Fix: ${error.fix}`] : []);
+		return new CliError(
+			interpolateCliName(error.message),
+			error.fix ? [`Fix: ${interpolateCliName(error.fix)}`] : [],
+		);
 	}
-	return new CliError(getErrorMessage(error));
+	return new CliError(interpolateCliName(getErrorMessage(error)));
 }
 
 /** An argv problem: `runCommand` prints it and exits 1. */

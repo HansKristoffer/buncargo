@@ -191,6 +191,8 @@ describe("decideInstall", () => {
 		expect(decideInstall(api, ["exec", "--", "bun", "test"])?.missing).toBe(
 			false,
 		);
+		expect(refreshesStaleInstall(["start"])).toBe(true);
+		expect(refreshesStaleInstall(["up"])).toBe(true);
 		expect(refreshesStaleInstall(["dev", "--down"])).toBe(false);
 		expect(refreshesStaleInstall(["dev", "--help"])).toBe(false);
 		expect(refreshesStaleInstall([])).toBe(false);

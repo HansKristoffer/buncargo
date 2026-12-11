@@ -112,6 +112,32 @@ export function cliName(env: NodeJS.ProcessEnv = process.env): string {
 	return hasControl ? "buncargo" : raw;
 }
 
+const CLI_SUBCOMMANDS =
+	"dev|start|up|stop|down|restart|send|status|ls|ps|logs|wait|url|open|env|exec|run|sql|prisma|check|typecheck|predeploy|generate|build|ports|secrets|files|links|connect|doctor|setup|prune|gc|slot|ci|hosts|bar|help|version";
+const BUNCARGO_COMMAND_RE = new RegExp(
+	`(?<![/.@-])\\bbuncargo(?=\\s+(?:(?:${CLI_SUBCOMMANDS})\\b|<|--|-h\\b|-v\\b))`,
+	"g",
+);
+const BUNCARGO_RUNS_RE = /(?<![/.@-])\bbuncargo(?=\s+runs(?:\s+--|\s*`|$))/g;
+
+/**
+ * Replace `bunx buncargo` / `buncargo <cmd>` occurrences with `BUNCARGO_CLI_NAME`
+ * when a wrapper CLI is configured; leaves repo URLs, `.buncargo/` paths, and
+ * package imports untouched.
+ */
+export function interpolateCliName(
+	text: string,
+	env: NodeJS.ProcessEnv = process.env,
+): string {
+	const bin = cliName(env);
+	if (bin === "buncargo") return text;
+	return text
+		.replace(/\bbunx buncargo\b/g, bin)
+		.replace(BUNCARGO_COMMAND_RE, bin)
+		.replace(BUNCARGO_RUNS_RE, bin)
+		.replace(/^(Usage: )buncargo\b/gm, `$1${bin}`);
+}
+
 /** `BUNCARGO_CONFIG` - explicit path to a dev.config.ts/.js file, overriding auto-discovery. */
 export const CONFIG_PATH_ENV = "BUNCARGO_CONFIG";
 

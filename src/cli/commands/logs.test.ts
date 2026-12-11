@@ -197,8 +197,54 @@ it("limits output with --tail / -n after filtering and supports --json", () => {
 		"Error: third problem",
 	]);
 
-	// `--json` and `-f` are refused.
+	// `--json` and `-f` emit a valid JSON error envelope on stdout.
 	const conflict = logs(root, "admin", "--json", "-f");
 	expect(conflict.exitCode).toBe(1);
-	expect(conflict.stderr).toContain("--json and --follow do not go together");
+	const conflictJson = JSON.parse(conflict.stdout);
+	expect(conflictJson).toMatchObject({
+		version: 1,
+		ok: false,
+		exitCode: 1,
+	});
+	expect(conflictJson.error).toContain(
+		"--json and --follow do not go together",
+	);
+
+	// Missing app and missing logs dir with `--json` emit valid JSON error envelopes.
+	const missingApp = logs(root, "unknown-app", "--json");
+	expect(missingApp.exitCode).toBe(1);
+	expect(JSON.parse(missingApp.stdout)).toMatchObject({
+		version: 1,
+		ok: false,
+		exitCode: 1,
+	});
+
+	const emptyRoot = tempDir("buncargo-logs-empty-");
+	const noLogs = logs(emptyRoot, "--json");
+	expect(noLogs.exitCode).toBe(1);
+	expect(JSON.parse(noLogs.stdout)).toMatchObject({
+		version: 1,
+		ok: false,
+		exitCode: 1,
+	});
+});
+
+it("matches Next.js and HTTP 5xx response lines in `logs --errors` without matching 200s", () => {
+	const root = tempDir("buncargo-logs-5xx-");
+	const written = new AppLogs(root, "http-5xx");
+	written.write("web", " GET /dashboard 200 in 500ms");
+	written.write("web", " GET /api/orders 500 in 42ms");
+	written.write("web", " POST /login 502 in 1.2s");
+	written.write("web", "HTTP/1.1 503 Service Unavailable");
+	written.write("web", "listening on http://localhost:5000");
+	written.flush();
+
+	const res = logs(root, "web", "--errors", "--json");
+	expect(res.exitCode).toBe(0);
+	const parsed = JSON.parse(res.stdout) as { lines: { text: string }[] };
+	expect(parsed.lines.map((line) => line.text)).toEqual([
+		" GET /api/orders 500 in 42ms",
+		" POST /login 502 in 1.2s",
+		"HTTP/1.1 503 Service Unavailable",
+	]);
 });

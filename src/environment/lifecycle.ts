@@ -16,7 +16,7 @@ import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import { describeNodeInstall } from "../core/node-installs";
 import { toPortMap, toUrlMap } from "../core/ports";
 import { startableApps, stopDevServers } from "../core/process/dev-servers";
-import { isCI } from "../core/runtime-flags";
+import { cliName, isCI } from "../core/runtime-flags";
 import { formatDone, formatStep, formatWarn, plural } from "../core/style";
 import { resolveComposeServiceNames } from "../planning";
 import { resolvePrismaConfig } from "../prisma/config";
@@ -187,7 +187,7 @@ export function createLifecycleApi(
 			watchdogFailureSaid = true;
 			const reason = getErrorMessage(error);
 			serviceWatch.notify(
-				`The watchdog did not start (${reason}). Ended runs' containers stay until \`buncargo ls\` or \`buncargo doctor\` sweeps; the next start tries again.`,
+				`The watchdog did not start (${reason}). Ended runs' containers stay until \`${cliName()} ls\` or \`${cliName()} doctor\` sweeps; the next start tries again.`,
 				true,
 			);
 		});
@@ -390,9 +390,14 @@ export function createLifecycleApi(
 		if (!missing?.length) return;
 
 		const migrationCount = plural(missing.length, "migration");
+		const bin = cliName();
+		const resetCommand =
+			bin === "buncargo"
+				? "bunx buncargo dev --reset --yes"
+				: `${bin} dev --reset --yes`;
 		console.error(
 			formatWarn(
-				`The database applied ${migrationCount} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten. Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes. Ask before running it.`,
+				`The database applied ${migrationCount} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten. Only recreating the database gets past it, and that drops its data: ${resetCommand}. Ask before running it.`,
 			),
 		);
 	}

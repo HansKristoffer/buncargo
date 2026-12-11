@@ -123,6 +123,15 @@ export interface LateStartRun {
 		portOwners: PortOwnerSnapshot | undefined;
 	}>;
 	/**
+	 * Lazily start services (and their migrations / hooks) required by a late-started
+	 * app that the live run did not start initially. When omitted, missing services
+	 * are refused.
+	 */
+	prepareServices?(
+		services: readonly string[],
+		apps: readonly string[],
+	): Promise<void>;
+	/**
 	 * The `preflight` steps these apps bring, without a terminal; throws why
 	 * not. Returns `true` when at least one step ran (invalidating `portOwners`).
 	 */
@@ -149,12 +158,21 @@ export async function startLeftOutApp(
 	if (running.has(name)) return { status: "started", apps: [] };
 
 	const plan = planLateStart(run, { running, services: run.runServices }, name);
+	let startedServices = false;
 	if (plan.missingServices.length > 0) {
-		const needs = plan.missingServices.join(", ");
-		return {
-			status: "refused",
-			reason: `${name} needs ${needs}, which this run did not start. End the run and start it with them: ${devCommandWith(running, name)}`,
-		};
+		if (!run.prepareServices) {
+			const needs = plan.missingServices.join(", ");
+			return {
+				status: "refused",
+				reason: `${name} needs ${needs}, which this run did not start. End the run and start it with them: ${devCommandWith(running, name)}`,
+			};
+		}
+		try {
+			await run.prepareServices(plan.missingServices, Object.keys(plan.apps));
+			startedServices = true;
+		} catch (error) {
+			return { status: "refused", reason: getErrorMessage(error) };
+		}
 	}
 
 	// Its own port answering elsewhere: starting it here would kill that one.
@@ -191,7 +209,7 @@ export async function startLeftOutApp(
 	const outcome = await run.start(toStart, {
 		leasePolicy: run.leasePolicy,
 		signal: run.signal,
-		initialPortOwners: preflightRan ? undefined : portOwners,
+		initialPortOwners: preflightRan || startedServices ? undefined : portOwners,
 	});
 	if (outcome.status === "refused") {
 		const { skipped } = outcome;

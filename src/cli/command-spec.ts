@@ -1,5 +1,5 @@
 import { parseArgs as parseTokens } from "node:util";
-import { cliName } from "../core/runtime-flags";
+import { cliName, interpolateCliName } from "../core/runtime-flags";
 import { ArgumentsError, argumentsError } from "./errors";
 import * as log from "./log";
 
@@ -365,7 +365,8 @@ async function dispatchCommand(
 			return 0;
 		}
 
-		return (await command.run(parsed)) ?? 0;
+		const jsonMode = "json" in parsed.values && parsed.values.json === true;
+		return (await log.withJsonOutput(jsonMode, () => command.run(parsed))) ?? 0;
 	}
 
 	const [first, ...rest] = argv;
@@ -412,14 +413,15 @@ function flagLabel(name: string, flag: FlagSpec): string {
 
 /** `buncargo <usage>`, built from the spec unless it names its own. */
 export function commandUsage(spec: CommandSpec): string {
-	if (spec.usage) return `buncargo ${spec.usage}`;
+	const bin = cliName();
+	if (spec.usage) return `${bin} ${spec.usage}`;
 	const args = (spec.args ?? []).map((arg) => {
 		const name = arg.variadic ? `${arg.name}...` : arg.name;
 		return arg.required ? name : `[${name}]`;
 	});
 	const options = Object.keys(spec.flags).length > 0 ? ["[options]"] : [];
 	const rest = spec.passthrough ? ["[-- <args>]"] : [];
-	return ["buncargo", spec.name, ...args, ...options, ...rest].join(" ");
+	return [bin, spec.name, ...args, ...options, ...rest].join(" ");
 }
 
 function padRows(rows: readonly HelpRow[]): string[] {
@@ -492,7 +494,7 @@ export function formatCommandHelp(command: HelpSource): string {
 		command.spec.summary,
 		...commandSections(command),
 	];
-	return `\n${sections.join("\n")}\n`;
+	return interpolateCliName(`\n${sections.join("\n")}\n`);
 }
 
 /** The subcommands, and the options of what runs without one. */
@@ -501,7 +503,7 @@ function formatGroupHelp(group: CommandGroup): string {
 	const fallback =
 		group.fallback && !isGroup(group.fallback) ? group.fallback : undefined;
 	const sections = [
-		`Usage: buncargo ${group.spec.usage ?? `${name} <command>`}`,
+		`Usage: ${cliName()} ${group.spec.usage ?? `${name} <command>`}`,
 		"",
 		group.spec.summary,
 		"",
@@ -522,7 +524,7 @@ function formatGroupHelp(group: CommandGroup): string {
 		"",
 		`Run "bunx buncargo ${name} <command> --help" for a command's options.`,
 	];
-	return `\n${sections.join("\n")}\n`;
+	return interpolateCliName(`\n${sections.join("\n")}\n`);
 }
 
 /** Every command, a group's subcommands one by one, each once. */

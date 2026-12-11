@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { interpolateCliName } from "../core/runtime-flags";
 import { CliError } from "./errors";
 
 /**
@@ -81,6 +82,9 @@ const TOPICS: readonly Topic[] = [
   It returns before a seed that runs after the apps (\`seed.afterApps\`).
   \`dev --detach --wait-seed\` starts and waits for the seed in one command:
   exit 1 when it failed (\`buncargo logs seed\`), as \`wait --seed\` does.
+  Add \`--wait-warmed\` to also wait until every configured \`warm\` route
+  answers \`< 500\` (exit 1 with the failing route in \`failures\` if any
+  answers 5xx).
   On a run already started, \`bunx buncargo wait --seed\` waits for it (at
   once when it is done): exit 0 succeeded or not needed, 1 failed, 2 timed
   out (\`--timeout\`, default 120), 4 the run runs no seed after its apps, 5
@@ -89,20 +93,28 @@ const TOPICS: readonly Topic[] = [
   \`warm\` (paths a \`nextApp()\` compiles ahead) is requested in the
   background once ready; \`wait --app=<app> --warmed\` returns once every
   path is warmed, also when that was before the call: exit 3 when one failed
-  to warm, 4 when the app has no \`warm\` list.
+  to warm, 4 when the app has no \`warm\` list, 5 when no live run exists.
 - When it fails, the last block of its output names what failed (an app, the
   seed or a step), shows its last 20 lines and the setup checks that warned,
   and says what to run next: \`dev --detach; echo $?\` shows it with the
   exit code. Do not run \`dev\` again to find the cause.
   \`dev --detach --json\` prints the same as one JSON document: \`outcome\`,
   \`apps\` with their \`url\` and \`loopbackUrl\`, \`services\` with their URLs,
-  \`portOffset\`, \`profile\`, \`failures\`, \`hostsWarnings\` when named
+  \`portOffset\`, \`profile\`, \`notStarted\`, \`failures\` (with structured
+  \`code\`), \`hostsWarnings\` when named
   URLs fell back to \`localhost:port\`, and \`linkWarnings\` for optional
-  cross-repo link warnings. \`dev --detach --timing\` (or \`--timing-json\`)
+  cross-repo link warnings. Running \`dev --detach\` again with purely additive
+  apps or an additive \`--profile\` merges them into the live supervisor
+  instead of spawning a second one (conflicting profile env/secrets/integrations
+  exit 2). \`dev --detach --timing\` (or \`--timing-json\`)
   prints the startup breakdown without changing when it returns: a run
   whose \`seed.afterApps\` still runs reports it later (with \`--json\`,
   \`startup\` is absent and \`seed.status\` is \`running\`); add
   \`--wait-seed\` to wait for both.
+- \`bunx buncargo start <app...>\` or \`bunx buncargo start --profile=<name>\`
+  (alias \`up\`) adds apps to the live run (lazily starting any missing
+  services and migrations in parallel) or starts a fresh detached run if none
+  is active; pass \`--wait\`, \`--warmed\`, \`--json\` for \`StartJson\`.
 - \`bunx buncargo dev --detach api\` starts only some apps (and the apps
   they require). \`--profile=<name>\` applies a configured profile (apps, env,
   secrets, links, egressGuard, tasks and integrations overrides; \`env\`,
@@ -635,17 +647,19 @@ export const AGENTS_GUIDE_TOPICS: readonly string[] = TOPICS.map(
  * the `exits` topic, needed for it and for `all`.
  */
 export function agentsGuide(topic?: string, exitCodes?: string): string {
-	if (topic === undefined) return AGENTS_GUIDE;
+	if (topic === undefined) return interpolateCliName(AGENTS_GUIDE);
 
 	if (topic === "all") {
-		return [
-			AGENTS_GUIDE,
-			...TOPICS.map((entry) => entry.body),
-			...(exitCodes ? [exitCodes] : []),
-		].join("\n\n");
+		return interpolateCliName(
+			[
+				AGENTS_GUIDE,
+				...TOPICS.map((entry) => entry.body),
+				...(exitCodes ? [exitCodes] : []),
+			].join("\n\n"),
+		);
 	}
 
-	if (topic === EXITS_TOPIC && exitCodes) return exitCodes;
+	if (topic === EXITS_TOPIC && exitCodes) return interpolateCliName(exitCodes);
 
 	const found = TOPICS.find(
 		(entry) => entry.name === topic || entry.aliases?.includes(topic),
@@ -656,7 +670,7 @@ export function agentsGuide(topic?: string, exitCodes?: string): string {
 		]);
 	}
 
-	return found.body;
+	return interpolateCliName(found.body);
 }
 
 const BLOCK_START = "<!-- buncargo:start -->";

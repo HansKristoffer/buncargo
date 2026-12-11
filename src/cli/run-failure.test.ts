@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { PortBlockExhaustedError } from "../core/port-exhaustion";
 import { AppFailure } from "../core/process/app-lifecycle";
 import type { AppStateDetail } from "../core/process/run-output";
+import { InfisicalLoginError } from "../core/secrets/errors";
 import { SeedFailedError } from "../environment/seed-startup";
 import { CliError } from "./errors";
 import {
@@ -62,12 +64,48 @@ describe("describeDevFailure", () => {
 			},
 		);
 		expect(failure).toEqual({
+			code: "APP_FAILED",
 			cause: 'App "api" exited with code 1',
 			step: "api",
 			output: ["booting", "MISSING_SECRETS: STRIPE_KEY"],
 			hints: [],
 			next: ["`buncargo logs api` has its whole output"],
 		});
+	});
+
+	it("classifies INFISICAL_AUTH_EXPIRED, SEED_FAILED, and PORT_EXHAUSTED codes", () => {
+		const auth = describeDevFailure(
+			new InfisicalLoginError(
+				"https://eu.infisical.com",
+				"Infisical returned HTTP 401",
+			),
+			{ setupHints: [] },
+		);
+		expect(auth.code).toBe("INFISICAL_AUTH_EXPIRED");
+		expect(auth.cause).toContain("INFISICAL_AUTH_EXPIRED");
+
+		const seed = describeDevFailure(
+			new SeedFailedError({
+				status: "failed",
+				result: { exitCode: 1, stdout: "", stderr: "" },
+				command: "bun seed",
+				tail: ["boom"],
+			}),
+			{ setupHints: [] },
+		);
+		expect(seed.code).toBe("SEED_FAILED");
+
+		const ports = describeDevFailure(
+			new PortBlockExhaustedError({
+				root: "/repo",
+				range: { min: 100, max: 200, hashed: 100 },
+				blocked: [],
+				claims: {},
+				pinnable: undefined,
+			}),
+			{ setupHints: [] },
+		);
+		expect(ports.code).toBe("PORT_EXHAUSTED");
 	});
 
 	// A health check's message names a URL, not the app; another app's row

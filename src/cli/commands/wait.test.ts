@@ -117,6 +117,41 @@ it("times out, naming a missing app", async () => {
 	);
 });
 
+it("fails fast with exit 5 when no live run exists for --app or --app --warmed", async () => {
+	const emptyRoot = tempDir("buncargo-wait-empty-");
+	writeFileSync(
+		join(emptyRoot, "package.json"),
+		JSON.stringify({ workspaces: [] }),
+	);
+	const res = runCli(
+		emptyRoot,
+		["wait", "--app=platform", "--timeout=120", "--json"],
+		{ env: envWith() },
+	);
+	expect(res.exitCode).toBe(WAIT_EXIT.runEnded);
+	expect(JSON.parse(res.stdout)).toMatchObject({
+		version: 1,
+		app: "platform",
+		mode: "health",
+		outcome: "run-ended",
+		exitCode: WAIT_EXIT.runEnded,
+	});
+
+	const warmed = runCli(
+		emptyRoot,
+		["wait", "--app=platform", "--warmed", "--timeout=120", "--json"],
+		{ env: envWith() },
+	);
+	expect(warmed.exitCode).toBe(WAIT_EXIT.runEnded);
+	expect(JSON.parse(warmed.stdout)).toMatchObject({
+		version: 1,
+		app: "platform",
+		mode: "warmed",
+		outcome: "run-ended",
+		exitCode: WAIT_EXIT.runEnded,
+	});
+});
+
 describe("wait --step", () => {
 	const at = (ms: number) => new Date(ms).toISOString();
 	const row = (milestones: { text: string; at: string; failed?: boolean }[]) =>

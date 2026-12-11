@@ -60,9 +60,17 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
 - `cli-output.test.ts` pins every `--help`. A changed or removed snapshot line is a breaking
   change; an added command or flag only adds lines.
 - Each `--json` document has a type in `json-documents.ts`, built with `satisfies`, and a test that
-  pins its keys: scripts and agents parse them. A key may be added, never dropped. `logs`, `ls`
-  (and its hidden `ps` alias), `url`, `stop`, and `wait` (both `--seed` and `--app`) all support
-  `--json`. User-facing command hints read `cliName()` (`BUNCARGO_CLI_NAME`, defaulting to
+  pins its keys: scripts and agents parse them. A key may be added, never dropped. `start` (alias
+  `up`), `logs`, `ls` (and its hidden `ps` alias), `url`, `stop`, and `wait` (both `--seed` and
+  `--app`) all support `--json`, and `dispatchCommand` wraps `--json` runs in `log.withJsonOutput`
+  so progress and warning lines route to stderr while stdout carries one JSON document. `logs --json`
+  emits structured error envelopes on failure, `wait --app` fails fast with exit 5 when no live run
+  exists, and `status --fast` skips container listing, port probing and log error scanning while
+  still marking ports owned by live runs. `dev --detach` supports `--wait-warmed`, validates
+  `--profile` / `<app>` synchronously before daemonizing, and merges compatible additive requests
+  into an active live supervisor (`profile-compat.ts`) instead of spawning a second one (returning
+  exit 2 with `PROFILE_CONFLICT` when profile runtime config differs). User-facing command hints,
+  help text, and error footers interpolate `cliName()` (`BUNCARGO_CLI_NAME`, defaulting to
   `buncargo`) so repo wrappers surface their own binary name. On passthrough commands (`run`, etc.),
   an unknown flag after a positional appends a hint showing where to insert `--`.
 - Failures inside a command flow throw `CliError` (`errors.ts`) so the flow can release tunnels,

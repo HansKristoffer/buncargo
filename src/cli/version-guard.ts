@@ -128,6 +128,8 @@ export function installNeed(
  */
 const PROJECT_COMMANDS = new Set([
 	"dev",
+	"start",
+	"up",
 	"run",
 	"exec",
 	"slot",

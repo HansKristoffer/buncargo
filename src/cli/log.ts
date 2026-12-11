@@ -8,22 +8,46 @@ import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
  * `src/environment/logging.ts`.
  */
 
+let jsonOutputDepth = 0;
+
+/**
+ * Route progress lines (`info`, `done`, `success`) to stderr while a `--json`
+ * command runs so stdout stays pure JSON.
+ */
+export async function withJsonOutput<T>(
+	enabled: boolean,
+	work: () => Promise<T> | T,
+): Promise<T> {
+	if (!enabled) return await work();
+	jsonOutputDepth += 1;
+	try {
+		return await work();
+	} finally {
+		jsonOutputDepth -= 1;
+	}
+}
+
+function writeStatus(message: string): void {
+	if (jsonOutputDepth > 0) console.error(message);
+	else console.log(message);
+}
+
 /** Plain line with no prefix, for report bodies and key/value listings. */
 export function line(message = ""): void {
 	console.log(message);
 }
 
 export function info(message: string): void {
-	console.log(formatStep(message));
+	writeStatus(formatStep(message));
 }
 
 export function success(message: string): void {
-	console.log(`  ${pc.green("✅")} ${message}`);
+	writeStatus(`  ${pc.green("✅")} ${message}`);
 }
 
 /** Completed step, one notch quieter than {@link success}. */
 export function done(message: string): void {
-	console.log(formatDone(message));
+	writeStatus(formatDone(message));
 }
 
 export function warn(message: string): void {

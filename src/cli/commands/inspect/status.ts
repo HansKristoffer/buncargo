@@ -1,3 +1,5 @@
+import { closeSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { basename, join } from "node:path";
 import { getErrorMessage, typedSwitch, typedSwitchGroup } from "hanzio";
 import {
 	containerRuntimeForEnv,
@@ -22,6 +24,11 @@ import {
 	formatPortOwner,
 	withBindProbe,
 } from "../../../core/process";
+import {
+	isSessionLogDir,
+	listRunLogDirs,
+} from "../../../core/process/app-logs";
+import { createErrorFilter } from "../../../core/process/run-output";
 import { describeRemoval, readRemovals } from "../../../core/removal-log";
 import {
 	type RunAppEntry,
@@ -30,6 +37,7 @@ import {
 	readLiveRuns,
 } from "../../../core/run-registry";
 import { cliName } from "../../../core/runtime-flags";
+import { plural } from "../../../core/style";
 import { internalsOf } from "../../../environment";
 import type {
 	AnyDevEnvironment,
@@ -49,6 +57,8 @@ import { formatSeconds } from "../../duration";
 import type { StartableAppJson, StatusJson } from "../../json-documents";
 import * as log from "../../log";
 import { loadLiveEnv } from "../load-env";
+import { isInsecureRemoteUrl } from "../open";
+import { warmVerdict } from "../wait";
 
 /**
  * `buncargo status` shows this checkout's containers, ports, hosts, tunnels and
@@ -61,12 +71,20 @@ export const statusCommand = defineCommand({
 		summary: "Show this project's containers, ports, and tunnels",
 		flags: {
 			json: { kind: "boolean", description: "One JSON document on stdout" },
+			fast: {
+				kind: "boolean",
+				description:
+					"Skip container listing, port probing and log error scanning for instant status",
+			},
 		},
 	},
 	exits: BASE_EXITS,
 	json: "StatusJson (--json)",
 	run: async ({ values }) => {
-		const status = await readStatus({ json: values.json === true });
+		const status = await readStatus({
+			json: values.json === true,
+			fast: values.fast === true,
+		});
 
 		if (values.json) log.line(JSON.stringify(status, null, 2));
 		else printStatus(status);
@@ -75,7 +93,91 @@ export const statusCommand = defineCommand({
 	},
 });
 
-async function readStatus(options: { json: boolean }): Promise<StatusJson> {
+const RECENT_ERROR_TAIL_BYTES = 64 * 1024;
+const MAX_RECENT_ERRORS = 10;
+
+function computeWarmStatus(
+	app: RunAppEntry,
+): "warmed" | "warming" | "failed" | "none" {
+	if (!app.warm || app.warm.length === 0) return "none";
+	const verdict = warmVerdict(app, new Set());
+	if (verdict.kind === "warmed") return "warmed";
+	if (verdict.kind === "failed") return "failed";
+	if (verdict.kind === "no-warm") return "none";
+	return "warming";
+}
+
+function readRecentErrors(
+	root: string,
+	runs: readonly RunEntry[],
+): { app: string; time: string; text: string }[] {
+	const dirs = listRunLogDirs(root);
+	if (dirs.length === 0) return [];
+	const newestLive = runs
+		.slice()
+		.sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+		.at(-1);
+	const dir =
+		(newestLive
+			? dirs.findLast((entry) => isSessionLogDir(entry, newestLive.sessionId))
+			: undefined) ?? dirs.at(-1);
+	if (!dir) return [];
+
+	let files: string[];
+	try {
+		files = readdirSync(dir).filter((name) => name.endsWith(".log"));
+	} catch {
+		return [];
+	}
+
+	const errors: { app: string; time: string; text: string }[] = [];
+	for (const fileName of files) {
+		const app = basename(fileName, ".log");
+		let content = "";
+		try {
+			const fd = openSync(join(dir, fileName), "r");
+			try {
+				const size = fstatSync(fd).size;
+				if (size <= 0) continue;
+				const start = Math.max(0, size - RECENT_ERROR_TAIL_BYTES);
+				const length = size - start;
+				const buf = Buffer.allocUnsafe(length);
+				let offset = 0;
+				while (offset < length) {
+					const n = readSync(fd, buf, offset, length - offset, start + offset);
+					if (n === 0) break;
+					offset += n;
+				}
+				content = buf.subarray(0, offset).toString("utf8");
+				if (start > 0) {
+					const nl = content.indexOf("\n");
+					if (nl !== -1) content = content.slice(nl + 1);
+				}
+			} finally {
+				closeSync(fd);
+			}
+		} catch {
+			continue;
+		}
+		const isError = createErrorFilter();
+		for (const raw of content.split("\n")) {
+			if (!raw) continue;
+			const space = raw.indexOf(" ");
+			if (space === -1) continue;
+			const time = raw.slice(0, space);
+			const text = raw.slice(space + 1);
+			if (isError(text)) errors.push({ app, time, text });
+		}
+	}
+	return errors
+		.sort((a, b) => a.time.localeCompare(b.time))
+		.slice(-MAX_RECENT_ERRORS);
+}
+
+async function readStatus(options: {
+	json: boolean;
+	fast: boolean;
+}): Promise<StatusJson> {
 	// As `env` and `url` see it: named URLs once the daemon serves this
 	// checkout's run, rather than a read-only load that never activates them.
 	const env = await loadLiveEnv();
@@ -86,7 +188,7 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 	// One listing of the runtime answers both who holds each port and which
 	// containers this checkout has, overlapped with the run registry read.
 	const [listing, allLiveRuns] = await Promise.all([
-		usesContainers
+		usesContainers && !options.fast
 			? readContainerListing(runtime)
 			: { inventory: [], portOwners: new Map<number, PortContainerOwner>() },
 		readLiveRuns().catch(() => []),
@@ -96,16 +198,53 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 	// When `readContainerListing` already failed, pass an empty container map so
 	// the port snapshot does not spawn the same failing container listing again.
 	const envPorts = Object.values(env.ports as Record<string, number>);
-	const snapshot = await createPortOwnerSnapshotAsync({
-		runtime,
-		ports: env.portOffsetProvenance === "hash" ? undefined : envPorts,
-		cwdPorts: envPorts,
-		containers: "inventory" in listing ? listing.portOwners : new Map(),
-	});
-	const ownerOf = withBindProbe((port) => snapshot.owner(port));
+	const snapshot = options.fast
+		? undefined
+		: await createPortOwnerSnapshotAsync({
+				runtime,
+				ports: env.portOffsetProvenance === "hash" ? undefined : envPorts,
+				cwdPorts: envPorts,
+				containers: "inventory" in listing ? listing.portOwners : new Map(),
+			});
+	const ownerOf = snapshot
+		? withBindProbe((port) => snapshot.owner(port))
+		: () => null;
+
+	const runs = allLiveRuns.filter((run) =>
+		sameCheckoutPath(run.root, env.root),
+	);
+	const fastRunPortOwners = new Map<number, string>();
+	if (options.fast) {
+		for (const run of runs) {
+			for (const app of run.apps) {
+				if (
+					app.port !== undefined &&
+					(app.status === "ready" ||
+						app.status === "starting" ||
+						app.status === "reused")
+				) {
+					fastRunPortOwners.set(app.port, `run pid ${run.pid}`);
+				}
+			}
+			for (const service of run.services) {
+				if (service.port !== undefined && service.status === "ready") {
+					fastRunPortOwners.set(service.port, `run pid ${run.pid}`);
+				}
+			}
+		}
+	}
 
 	const ports = Object.fromEntries(
 		Object.entries(env.ports as Record<string, number>).map(([name, port]) => {
+			if (options.fast) {
+				const fastOwner = fastRunPortOwners.get(port);
+				return [
+					name,
+					fastOwner
+						? { port, state: "ours" as const, owner: fastOwner }
+						: { port, state: "free" as const, owner: null },
+				];
+			}
 			const owner = ownerOf(port);
 			const action = classifyPortOccupant(owner, {
 				root: env.root,
@@ -143,9 +282,6 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 					}))
 			: { error: listing.error };
 
-	const runs = allLiveRuns.filter((run) =>
-		sameCheckoutPath(run.root, env.root),
-	);
 	const canStart = new Set(runsThatCanStart(runs));
 
 	// The public URLs the live runs publish: each run's tunnels, which close
@@ -166,22 +302,25 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 	// hash: say so when the next run would move it, or an agent tests ports
 	// nothing will listen on.
 	let plannedOffset: ReturnType<typeof describePlannedOffset>;
-	try {
-		plannedOffset =
-			env.portOffsetProvenance === "hash"
-				? describePlannedOffset({
-						offset: env.portOffset,
-						planned: internalsOf(env).planPortOffset(ownerOf).offset,
-						ports,
-					})
-				: undefined;
-	} catch {
-		// No free block at all: `dev` takes back an idle one, or names the holders.
-		plannedOffset = undefined;
+	if (!options.fast) {
+		try {
+			plannedOffset =
+				env.portOffsetProvenance === "hash"
+					? describePlannedOffset({
+							offset: env.portOffset,
+							planned: internalsOf(env).planPortOffset(ownerOf).offset,
+							ports,
+						})
+					: undefined;
+		} catch {
+			// No free block at all: `dev` takes back an idle one, or names the holders.
+			plannedOffset = undefined;
+		}
 	}
 
 	const { inspections: linkInspections, links: resolvedLinks } =
 		resolveLinksFromRuns(env.root, internalsOf(env).config.links, allLiveRuns);
+	const recentErrors = options.fast ? [] : readRecentErrors(env.root, runs);
 
 	return {
 		// First: what an agent reads `status` for, and `| head` keeps the top.
@@ -189,6 +328,10 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 		// and `degraded` while a service container is down under it.
 		runs: runs.map((run) => ({
 			...run,
+			apps: run.apps.map((app) => ({
+				...app,
+				warmStatus: computeWarmStatus(app),
+			})),
 			health: runHealth(run),
 			startable: canStart.has(run)
 				? startableIn(env, run, {
@@ -206,6 +349,7 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 		project: env.projectName,
 		root: env.root,
 		portOffset: env.portOffset,
+		portMode: env.portMode,
 		portOffsetProvenance: env.portOffsetProvenance,
 		plannedOffset,
 		usesContainers,
@@ -216,14 +360,17 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 		// printed status leaves the runtime out.
 		runtime: {
 			name: runtime.name,
-			running: usesContainers
-				? "inventory" in listing ||
-					(!isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime))
-				: options.json && isRuntimeUp(runtime),
+			running: options.fast
+				? usesContainers && runs.some((run) => run.services.length > 0)
+				: usesContainers
+					? "inventory" in listing ||
+						(!isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime))
+					: options.json && isRuntimeUp(runtime),
 		},
 		checkSlots: checkSlotStatus(process.env),
 		ports,
 		urls: env.urls,
+		loopbackUrls: env.loopbackUrls,
 		containers,
 		hosts: env.hosts
 			? {
@@ -245,6 +392,7 @@ async function readStatus(options: { json: boolean }): Promise<StatusJson> {
 			.filter((record) => sameCheckoutPath(record.root, env.root))
 			.slice(-RECENT_STOPS)
 			.map((record) => ({ ...record, description: describeRemoval(record) })),
+		...(recentErrors.length > 0 ? { recentErrors } : {}),
 		// `buncargo env set` keys, applied to every run of this checkout. Names
 		// only: one may hide a secret; `env --get KEY` reads a value.
 		envOverrides: Object.keys(readEnvOverrides(env.root)),
@@ -388,8 +536,28 @@ export function appStatusLines(
 			off.set(app.name, app);
 		}
 	}
+	const bin = cliName();
 	const apps = [
-		...listed.map((app) => ({ ...app, status: appStatusText(app) })),
+		...listed.map((app) => {
+			const intentionallyStopped =
+				app.status === "stopped" && app.exit === undefined;
+			const openUrl = intentionallyStopped
+				? undefined
+				: app.openUrl &&
+					  app.loopbackUrl &&
+					  app.openUrl !== app.loopbackUrl &&
+					  isInsecureRemoteUrl(app.openUrl)
+					? `${app.openUrl} (local: ${app.loopbackUrl})`
+					: app.openUrl;
+			return {
+				...app,
+				status: appStatusText(app),
+				openUrl,
+				stoppedHint: intentionallyStopped
+					? `stopped · ${bin} restart ${app.name}`
+					: undefined,
+			};
+		}),
 		...[...off.values()].map((app) => ({
 			name: app.name,
 			status: "off",
@@ -397,6 +565,7 @@ export function appStatusLines(
 				app.missingServices.length === 0
 					? app.command
 					: `needs ${app.missingServices.join(", ")}: ${app.command}`,
+			stoppedHint: undefined,
 		})),
 	];
 
@@ -409,8 +578,9 @@ export function appStatusLines(
 		"apps:",
 		...apps.flatMap((app) => {
 			const name = app.name.padEnd(nameWidth);
-			const status = app.status.padEnd(statusWidth);
-			const row = `  ${name}  ${status}  ${app.openUrl ?? ""}`.trimEnd();
+			const row = app.stoppedHint
+				? `  ${name}  ${app.stoppedHint}`
+				: `  ${name}  ${app.status.padEnd(statusWidth)}  ${app.openUrl ?? ""}`.trimEnd();
 			const last = "milestones" in app ? app.milestones?.at(-1) : undefined;
 			if (!last) return [row];
 			const atMs = Date.parse(last.at);
@@ -584,9 +754,15 @@ function printStatus(status: StatusJson): void {
 
 		const health = run.health === "degraded" ? " (degraded)" : "";
 		const profile = run.profile ? ` [profile: ${run.profile}]` : "";
+		const liveCount = run.apps.filter(
+			(app) =>
+				app.status === "ready" ||
+				app.status === "starting" ||
+				app.status === "reused",
+		).length;
 		// Only the count: its apps are listed at the top.
 		log.line(
-			`run ${run.sessionId}${profile}${health}: ${run.apps.length} apps`,
+			`run ${run.sessionId}${profile}${health}: ${plural(liveCount, "app")}`,
 		);
 		for (const service of run.services) {
 			if (service.problem) {
