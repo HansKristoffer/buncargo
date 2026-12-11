@@ -547,7 +547,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			}
 		}
 
-		const secrets = await resolveSecrets(undefined, {
+		const secrets = await resolveSecrets(task.secrets, {
 			app: task.app,
 			signal,
 			computed,

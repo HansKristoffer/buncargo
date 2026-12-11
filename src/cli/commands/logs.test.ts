@@ -157,3 +157,48 @@ it("ends -f once its run has ended", async () => {
 		);
 	}
 });
+
+it("limits output with --tail / -n after filtering and supports --json", () => {
+	const root = tempDir("buncargo-logs-tail-");
+	const written = new AppLogs(root, "tail-run");
+	written.write("admin", "line 1");
+	written.write("admin", "Error: first problem");
+	written.write("admin", "line 2");
+	written.write("admin", "Error: second problem");
+	written.write("admin", "line 3");
+	written.write("admin", "Error: third problem");
+	written.write("api", "api ok");
+	written.flush();
+
+	const tailed = logs(root, "admin", "--tail", "2");
+	expect(tailed.exitCode).toBe(0);
+	const tailLines = tailed.stdout.trim().split("\n");
+	expect(tailLines).toHaveLength(2);
+	expect(tailLines[0]).toContain("line 3");
+	expect(tailLines[1]).toContain("Error: third problem");
+
+	// `-n` applies after `--errors` filtering, not before.
+	const errorTail = logs(root, "admin", "--errors", "-n", "2");
+	expect(errorTail.exitCode).toBe(0);
+	const errorLines = errorTail.stdout.trim().split("\n");
+	expect(errorLines).toHaveLength(2);
+	expect(errorLines[0]).toContain("Error: second problem");
+	expect(errorLines[1]).toContain("Error: third problem");
+
+	// `--json` prints one LogsJson document on stdout.
+	const jsonRes = logs(root, "admin", "--errors", "--tail=2", "--json");
+	expect(jsonRes.exitCode).toBe(0);
+	const parsed = JSON.parse(jsonRes.stdout);
+	expect(parsed.version).toBe(1);
+	expect(parsed.root).toBe(root);
+	expect(parsed.app).toBe("admin");
+	expect(parsed.lines.map((entry: { text: string }) => entry.text)).toEqual([
+		"Error: second problem",
+		"Error: third problem",
+	]);
+
+	// `--json` and `-f` are refused.
+	const conflict = logs(root, "admin", "--json", "-f");
+	expect(conflict.exitCode).toBe(1);
+	expect(conflict.stderr).toContain("--json and --follow do not go together");
+});

@@ -94,6 +94,13 @@ export interface TaskConfig<
 	/** Use this app's env, secrets and default working directory. */
 	app?: TAppKey;
 	/**
+	 * Infisical secrets for this task: `false` skips fetching secrets altogether
+	 * (for local-only tasks that should work offline and start fast), or a scope
+	 * override merged over config-level `secrets`. Default: `app`'s secrets when
+	 * `app` is set, else config-level `secrets`.
+	 */
+	secrets?: SecretsScopeInput | false;
+	/**
 	 * Run behind the config's `egressGuard` (its `allow`, `allowHostsOf` and
 	 * `mode`). Default: the guard of `app` when the task borrows a guarded
 	 * app's env, else none. `false` runs unguarded even with a guarded `app`.

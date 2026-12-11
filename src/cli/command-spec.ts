@@ -1,4 +1,5 @@
 import { parseArgs as parseTokens } from "node:util";
+import { cliName } from "../core/runtime-flags";
 import { ArgumentsError, argumentsError } from "./errors";
 import * as log from "./log";
 
@@ -197,6 +198,11 @@ export function parseArgs<const S extends CommandSpec>(
 
 	const errors: string[] = [];
 	const positionals: string[] = [];
+	const args = spec.args ?? [];
+	const variadic = args.at(-1)?.variadic === true;
+	// First argv index that looks like unseparated passthrough arguments
+	// (an unexpected positional or an unknown flag after a positional).
+	let passthroughSplit: number | undefined;
 	// `forwardUnknown`: the argv indexes handed on, which keeps a short group
 	// such as `-abc` one argument.
 	const forwarded = new Set<number>();
@@ -205,7 +211,17 @@ export function parseArgs<const S extends CommandSpec>(
 	for (const token of tokens) {
 		if (token.kind === "positional") {
 			if (spec.forwardUnknown) forwarded.add(token.index);
-			else positionals.push(token.value);
+			else {
+				if (
+					spec.passthrough &&
+					!variadic &&
+					positionals.length >= args.length &&
+					passthroughSplit === undefined
+				) {
+					passthroughSplit = token.index;
+				}
+				positionals.push(token.value);
+			}
 			continue;
 		}
 		if (token.kind !== "option") continue;
@@ -224,7 +240,16 @@ export function parseArgs<const S extends CommandSpec>(
 
 		if (!flag) {
 			if (spec.forwardUnknown) forwarded.add(token.index);
-			else errors.push(`Unknown flag: ${token.rawName}`);
+			else {
+				if (
+					spec.passthrough &&
+					positionals.length > 0 &&
+					passthroughSplit === undefined
+				) {
+					passthroughSplit = token.index;
+				}
+				errors.push(`Unknown flag: ${token.rawName}`);
+			}
 			continue;
 		}
 
@@ -270,9 +295,7 @@ export function parseArgs<const S extends CommandSpec>(
 
 	if (help) return { help: true };
 
-	const args = spec.args ?? [];
 	if (!spec.forwardUnknown) {
-		const variadic = args.at(-1)?.variadic === true;
 		const extra = variadic ? [] : positionals.slice(args.length);
 		if (extra.length > 0) {
 			errors.push(`Unexpected argument: ${extra.join(" ")}`);
@@ -287,6 +310,14 @@ export function parseArgs<const S extends CommandSpec>(
 	const takesNothingAfter = !spec.passthrough && !spec.forwardUnknown;
 	if (after.length > 0 && takesNothingAfter) {
 		errors.push(`${spec.name} takes no arguments after --: ${after.join(" ")}`);
+	}
+
+	if (passthroughSplit !== undefined) {
+		const prefix = own.slice(0, passthroughSplit);
+		const tail = [...own.slice(passthroughSplit), ...after];
+		const kind = spec.name === "run" ? "task" : "command";
+		const example = [cliName(), spec.name, ...prefix, "--", ...tail].join(" ");
+		errors.push(`Pass ${kind} arguments after \`--\`: ${example}`);
 	}
 
 	if (errors.length > 0) throw argumentsError(errors, spec.name);
@@ -352,7 +383,7 @@ async function dispatchCommand(
 		throw argumentsError(
 			[
 				`Unknown ${command.spec.name} command: ${first}`,
-				`Use: buncargo ${command.spec.name} ${choices}`,
+				`Use: ${cliName()} ${command.spec.name} ${choices}`,
 			],
 			command.spec.name,
 		);

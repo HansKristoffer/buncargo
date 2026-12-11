@@ -1,4 +1,5 @@
 import { getErrorMessage } from "hanzio";
+import { cliName } from "../core/runtime-flags";
 import { InfisicalLoginError, SecretsError } from "../core/secrets/errors";
 
 /**
@@ -40,8 +41,13 @@ export function argumentsError(
 	errors: readonly string[],
 	command: string,
 ): ArgumentsError {
+	const bin = cliName();
+	const helpCommand =
+		bin === "buncargo"
+			? `bunx buncargo ${command} --help`
+			: `${bin} ${command} --help`;
 	return new ArgumentsError(errors[0] ?? "Invalid arguments.", [
 		...errors.slice(1),
-		`Run "bunx buncargo ${command} --help" for options.`,
+		`Run "${helpCommand}" for options.`,
 	]);
 }

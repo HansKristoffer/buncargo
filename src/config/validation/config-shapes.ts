@@ -265,6 +265,7 @@ function validateTasksShape(
 		if (typeof entry.command !== "string" || !entry.command)
 			errors.push(`${path}.command must be a nonempty string`);
 		fields(entry, `${path}.`, ["app", "cwd"], "string");
+		checks.secretsScope(entry.secrets, `${path}.secrets`);
 		fields(entry, `${path}.`, ["egressGuard"], "boolean");
 		check(
 			entry.requiredServices,

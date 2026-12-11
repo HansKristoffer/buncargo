@@ -863,3 +863,75 @@ it("prints and records a URL that arrives while --wait waits for readiness", asy
 		},
 	);
 });
+
+it("--wait --warmed waits for warm paths and maps warmed outcomes to exit codes", async () => {
+	const baseResult = {
+		app: "frontend",
+		outcome: "restarted" as const,
+		message: "Restarted frontend.",
+		hints: [],
+	};
+	expect(
+		restartExit({ ...baseResult, wait: { app: "ready", warmed: "warmed" } }),
+	).toBe(RESTART_EXIT.ok);
+	expect(
+		restartExit({ ...baseResult, wait: { app: "ready", warmed: "no-warm" } }),
+	).toBe(RESTART_EXIT.ok);
+	expect(
+		restartExit({ ...baseResult, wait: { app: "ready", warmed: "failed" } }),
+	).toBe(RESTART_EXIT.notReady);
+	expect(
+		restartExit({ ...baseResult, wait: { app: "ready", warmed: "timed-out" } }),
+	).toBe(RESTART_EXIT.timedOut);
+
+	const replaceAndWarm = async (): Promise<RestartReply> => {
+		nextPid += 1;
+		const pid = nextPid;
+		setImmediate(async () => {
+			await patchRun("restart-session", { restarting: ["api"] });
+			await patchRun("restart-session", {
+				apps: [{ name: "api", pid, status: "ready", warm: ["/login", "/app"] }],
+			});
+			const now = new Date().toISOString();
+			await patchRun("restart-session", {
+				milestones: [
+					{ app: "api", pid, text: "warmed /login in 1.1s", at: now },
+					{ app: "api", pid, text: "warmed /app in 0.8s", at: now },
+				],
+			});
+		});
+		return { status: "began" };
+	};
+
+	const printed: string[] = [];
+	const logSpy = spyOn(console, "log").mockImplementation((line) => {
+		printed.push(String(line));
+	});
+	const errSpy = spyOn(console, "error").mockImplementation(() => {});
+	try {
+		await withRun(replaceAndWarm, async () => {
+			const exit = await restartApps(
+				{
+					root,
+					session: undefined,
+					names: ["api"],
+					json: true,
+					wait: 10,
+					warmed: true,
+				},
+				DEV,
+			);
+			expect(exit).toBe(RESTART_EXIT.ok);
+		});
+	} finally {
+		logSpy.mockRestore();
+		errSpy.mockRestore();
+	}
+
+	const document = JSON.parse(printed[0] ?? "") as RestartJson;
+	expect(document.results[0]?.wait?.app).toBe("ready");
+	expect(document.results[0]?.wait?.warmed).toBe("warmed");
+	expect(document.results[0]?.wait?.steps?.map((s) => s.step)).toContain(
+		"warmed",
+	);
+});

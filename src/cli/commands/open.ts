@@ -1,8 +1,9 @@
 import { environmentOpenUrl } from "../../core/app-url";
 import { openUrl } from "../../core/open-url";
-import { urlHostOverride } from "../../core/runtime-flags";
+import { cliName, urlHostOverride } from "../../core/runtime-flags";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import { CliError } from "../errors";
+import type { UrlJson } from "../json-documents";
 import * as log from "../log";
 import { loadLiveEnv } from "./load-env";
 
@@ -110,10 +111,11 @@ function isInsecureRemoteUrl(url: string): boolean {
 
 function insecureWarning(names: string[]): string | undefined {
 	if (names.length === 0) return undefined;
+	const bin = cliName();
 	const command =
 		names.length === 1
-			? `buncargo url ${names[0]} --local`
-			: "buncargo url <name> --local";
+			? `${bin} url ${names[0]} --local`
+			: `${bin} url <name> --local`;
 	const what = `Plain HTTP on a remote host (${names.join(", ")})`;
 	const why =
 		"pages there get no secure context (crypto.randomUUID, clipboard, service workers)";
@@ -163,33 +165,38 @@ export function resolveTarget(
 	const url = findTarget(targets, name);
 	if (url) return url;
 
+	const bin = cliName();
 	const names = Object.keys(targets);
 	const available =
 		names.length > 0
 			? `Available: ${names.join(", ")}`
-			: "Nothing has a URL yet: is `buncargo dev` running?";
+			: `Nothing has a URL yet: is \`${bin} dev\` running?`;
 	if (!(name in env.services)) {
 		throw new CliError(`No URL named "${name}".`, [available]);
 	}
 
-	const connect = `\`buncargo url ${name}\` prints how to connect`;
+	const connect = `\`${bin} url ${name}\` prints how to connect`;
 	const why =
 		command === "open"
 			? `no URL a browser opens; ${connect}`
-			: "no URL: it publishes no port; `buncargo status` lists its container";
+			: `no URL: it publishes no port; \`${bin} status\` lists its container`;
 	throw new CliError(`The service "${name}" has ${why}.`, [available]);
 }
 
 /**
- * What `url` prints: the lines for stdout, and a warning for stderr when one
- * of them is plain HTTP on a remote host. `urlHost` is `BUNCARGO_URL_HOST`,
- * which `--local` sets aside.
+ * Resolve `url`'s output and warnings for either prose ({@link urlOutput}) or
+ * JSON ({@link urlJson}).
  */
-export function urlOutput(
+function resolveUrlResult(
 	env: OpenSource,
 	request: { name: string | undefined; local: boolean },
 	urlHost: string | undefined,
-): { lines: string[]; warning?: string } {
+): {
+	urls: Record<string, string>;
+	name?: string;
+	url?: string;
+	warnings: string[];
+} {
 	const urlHostSet = !request.local && urlHost !== undefined;
 	const targets = openTargets(env, { connectionUrls: true, urlHostSet });
 	const loopbackOnly = (entries: [string, string][]) =>
@@ -205,33 +212,75 @@ export function urlOutput(
 					})
 					.map(([key]) => key)
 			: [];
-	const warnings = (insecure: string[], local: string[]) =>
-		[insecureWarning(insecure), loopbackOnlyWarning(local)]
-			.filter(Boolean)
-			.join("\n") || undefined;
+	const warningList = (insecure: string[], local: string[]) =>
+		[insecureWarning(insecure), loopbackOnlyWarning(local)].filter(
+			(value): value is string => value !== undefined,
+		);
 	if (request.name !== undefined) {
 		const url = resolveTarget(env, targets, request.name, "url");
 		// The key it matched: `url Firebase` is the `firebase` app.
 		const key = targetKey(targets, request.name) ?? request.name;
 		const insecure = isInsecureRemoteUrl(url) ? [key] : [];
 		return {
-			lines: [url],
-			warning: warnings(insecure, loopbackOnly([[key, url]])),
+			urls: { [key]: url },
+			name: key,
+			url,
+			warnings: warningList(insecure, loopbackOnly([[key, url]])),
 		};
 	}
 
 	const entries = Object.entries(targets);
 	if (entries.length === 0) {
-		throw new CliError("Nothing has a URL yet: is `buncargo dev` running?");
+		throw new CliError(
+			`Nothing has a URL yet: is \`${cliName()} dev\` running?`,
+		);
 	}
 
-	const width = Math.max(...entries.map(([key]) => key.length));
 	const insecure = entries
 		.filter(([, url]) => isInsecureRemoteUrl(url))
 		.map(([key]) => key);
 	return {
+		urls: targets,
+		warnings: warningList(insecure, loopbackOnly(entries)),
+	};
+}
+
+/**
+ * What `url` prints: the lines for stdout, and a warning for stderr when one
+ * of them is plain HTTP on a remote host. `urlHost` is `BUNCARGO_URL_HOST`,
+ * which `--local` sets aside.
+ */
+export function urlOutput(
+	env: OpenSource,
+	request: { name: string | undefined; local: boolean },
+	urlHost: string | undefined,
+): { lines: string[]; warning?: string } {
+	const resolved = resolveUrlResult(env, request, urlHost);
+	const warning = resolved.warnings.join("\n") || undefined;
+	if (resolved.url !== undefined) {
+		return { lines: [resolved.url], warning };
+	}
+	const entries = Object.entries(resolved.urls);
+	const width = Math.max(...entries.map(([key]) => key.length));
+	return {
 		lines: entries.map(([key, url]) => `${key.padEnd(width)}  ${url}`),
-		warning: warnings(insecure, loopbackOnly(entries)),
+		warning,
+	};
+}
+
+/** What `url --json` prints on stdout. */
+export function urlJson(
+	env: OpenSource,
+	request: { name: string | undefined; local: boolean },
+	urlHost: string | undefined,
+): UrlJson {
+	const resolved = resolveUrlResult(env, request, urlHost);
+	return {
+		version: 1,
+		urls: resolved.urls,
+		...(resolved.name !== undefined ? { name: resolved.name } : {}),
+		...(resolved.url !== undefined ? { url: resolved.url } : {}),
+		warnings: resolved.warnings,
 	};
 }
 
@@ -244,6 +293,10 @@ export const urlCommand = defineCommand({
 				kind: "boolean",
 				description:
 					"The URL for a browser on this machine: loopback instead of BUNCARGO_URL_HOST",
+			},
+			json: {
+				kind: "boolean",
+				description: "One JSON document on stdout",
 			},
 		},
 		args: [{ name: "<name>", description: "A name `buncargo url` lists" }],
@@ -261,8 +314,18 @@ export const urlCommand = defineCommand({
 		],
 	},
 	exits: BASE_EXITS,
+	json: "UrlJson (--json)",
 	run: async ({ values, positionals: [name] }) => {
 		const env = await loadLiveEnv();
+		if (values.json) {
+			const document = urlJson(
+				env,
+				{ name, local: values.local },
+				urlHostOverride(),
+			);
+			log.line(JSON.stringify(document, null, 2));
+			return 0;
+		}
 		const { lines, warning } = urlOutput(
 			env,
 			{ name, local: values.local },
@@ -311,8 +374,9 @@ export const openCommand = defineCommand({
 				]);
 			}
 			if (!url) {
+				const bin = cliName();
 				throw new CliError(`${name} has not printed ${capture} yet.`, [
-					"Is `buncargo dev` running? `buncargo url` lists what is known.",
+					`Is \`${bin} dev\` running? \`${bin} url\` lists what is known.`,
 				]);
 			}
 
@@ -326,7 +390,9 @@ export const openCommand = defineCommand({
 
 		const target = name ?? env.resolvePrimaryApp();
 		if (target === undefined) {
-			throw new CliError("No apps to open: name a URL from `buncargo url`.");
+			throw new CliError(
+				`No apps to open: name a URL from \`${cliName()} url\`.`,
+			);
 		}
 
 		return openOrFail(resolveTarget(env, targets, target, "open"));

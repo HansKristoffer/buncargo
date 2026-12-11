@@ -60,6 +60,7 @@ it("names what `restart --wait` reports on the way and where it goes with --json
 		ready: true,
 		"seed-started": true,
 		"seed-ended": true,
+		warmed: true,
 	};
 	for (const step of Object.keys(steps)) expect(start).toContain(`\`${step}\``);
 	expect(start).toContain("the steps print to stderr as they happen");

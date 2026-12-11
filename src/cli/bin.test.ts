@@ -26,3 +26,29 @@ describe("bin on Windows", () => {
 		expect(result.stderr).toContain("run buncargo in WSL");
 	});
 });
+
+describe("aliases and BUNCARGO_CLI_NAME", () => {
+	it("routes `ps` to `ls` and respects BUNCARGO_CLI_NAME in hints", () => {
+		const dir = tempDir("buncargo-bin-alias-");
+		const [bun, bin] = CLI as [string, string];
+
+		const psHelp = runSync([bun, bin, "ps", "--help"], {
+			cwd: dir,
+			env: envWith({ NO_COLOR: "1", BUNCARGO_CLI_NAME: "kanpla-buncargo" }),
+		});
+		expect(psHelp.exitCode).toBe(0);
+		expect(psHelp.stdout).toContain("Usage: buncargo ls");
+		expect(psHelp.stderr).toContain(
+			"`kanpla-buncargo ps` is `kanpla-buncargo ls`; use `kanpla-buncargo ls`.",
+		);
+
+		const unknown = runSync([bun, bin, "nope-cmd"], {
+			cwd: dir,
+			env: envWith({ NO_COLOR: "1", BUNCARGO_CLI_NAME: "kanpla-buncargo" }),
+		});
+		expect(unknown.exitCode).toBe(1);
+		expect(unknown.stderr).toContain(
+			'Run "kanpla-buncargo help" for available commands.',
+		);
+	});
+});

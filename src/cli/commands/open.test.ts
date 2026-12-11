@@ -1,6 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { CliError } from "../errors";
-import { findTarget, openTargets, resolveTarget, urlOutput } from "./open";
+import {
+	findTarget,
+	openTargets,
+	resolveTarget,
+	urlJson,
+	urlOutput,
+} from "./open";
 
 it("names every URL once: apps, then captures, then labels", () => {
 	const targets = openTargets(
@@ -231,4 +237,39 @@ it("lists a labelled host:port for `url`, never for `open`", () => {
 	expect(
 		openTargets(env, { connectionUrls: false, urlHostSet: false }),
 	).toEqual({ firebase: "http://localhost:4100" });
+});
+
+it("builds UrlJson for all targets and for a single target with warnings", () => {
+	const env = {
+		apps: { api: {} },
+		services: { postgres: {} },
+		urls: {
+			api: "http://worker.ts.net:3000",
+			postgres: "postgresql://postgres:postgres@localhost:5432/app",
+		},
+		loopbackUrls: { api: "http://localhost:3000" },
+		publicUrls: {},
+		captured: {},
+		details: () => ({}),
+	};
+
+	const all = urlJson(env, { name: undefined, local: false }, "worker.ts.net");
+	expect(all.version).toBe(1);
+	expect(all.name).toBeUndefined();
+	expect(all.url).toBeUndefined();
+	expect(all.urls).toEqual({
+		api: "http://worker.ts.net:3000",
+		postgres: "postgresql://postgres:postgres@localhost:5432/app",
+	});
+	expect(all.warnings).toHaveLength(1);
+	expect(all.warnings[0]).toContain("Plain HTTP on a remote host");
+
+	const single = urlJson(env, { name: "API", local: true }, "worker.ts.net");
+	expect(single).toEqual({
+		version: 1,
+		name: "api",
+		url: "http://localhost:3000",
+		urls: { api: "http://localhost:3000" },
+		warnings: [],
+	});
 });

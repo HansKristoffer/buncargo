@@ -227,6 +227,7 @@ export const TASK_KEYS = {
 	command: "shape",
 	description: "string",
 	app: "string",
+	secrets: "shape",
 	egressGuard: "boolean",
 	cwd: "string",
 	requiredServices: "shape",

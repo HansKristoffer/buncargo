@@ -65,7 +65,10 @@ export function loadAllCommands(): Promise<AnyCommand[]> {
  * runs its command after a one-line hint naming the real one, so the habit
  * does not spread into docs.
  */
-const COMMAND_ALIASES = new Map<string, CliCommandName>([["down", "stop"]]);
+const COMMAND_ALIASES = new Map<string, CliCommandName>([
+	["down", "stop"],
+	["ps", "ls"],
+]);
 
 export function resolveCommandAlias(value: string): CliCommandName | undefined {
 	return COMMAND_ALIASES.get(value);

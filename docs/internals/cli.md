@@ -60,7 +60,11 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
 - `cli-output.test.ts` pins every `--help`. A changed or removed snapshot line is a breaking
   change; an added command or flag only adds lines.
 - Each `--json` document has a type in `json-documents.ts`, built with `satisfies`, and a test that
-  pins its keys: scripts and agents parse them. A key may be added, never dropped.
+  pins its keys: scripts and agents parse them. A key may be added, never dropped. `logs`, `ls`
+  (and its hidden `ps` alias), `url`, `stop`, and `wait` (both `--seed` and `--app`) all support
+  `--json`. User-facing command hints read `cliName()` (`BUNCARGO_CLI_NAME`, defaulting to
+  `buncargo`) so repo wrappers surface their own binary name. On passthrough commands (`run`, etc.),
+  an unknown flag after a positional appends a hint showing where to insert `--`.
 - Failures inside a command flow throw `CliError` (`errors.ts`) so the flow can release tunnels,
   host routes and the terminal before exiting 1. Argv problems are an `ArgumentsError`.
   `stop-all.ts` is not a command: it backs `dev --down --all`.

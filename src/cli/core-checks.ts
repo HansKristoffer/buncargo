@@ -380,7 +380,13 @@ function coreChecks(
 		});
 	}
 
-	const scopes = configSecretScopes(env).map(({ scope }) => scope);
+	const scopes = configSecretScopes({
+		root: env.root,
+		secrets: env.secrets,
+		apps: env.apps,
+		tasks: options.tasks,
+		integrations: env.integrations,
+	}).map(({ scope }) => scope);
 	const [firstScope] = scopes;
 	if (firstScope) {
 		const { siteUrl } = firstScope;
@@ -613,8 +619,10 @@ function watchPathsOwners(
 
 interface CoreCheckOptions {
 	egressGuardEnabled?: boolean;
-	/** The config's `tasks`, for their `watch.paths`. */
-	tasks?: Readonly<Record<string, Pick<TaskConfig, "app" | "cwd" | "watch">>>;
+	/** The config's `tasks`, for their `watch.paths` and `secrets`. */
+	tasks?: Readonly<
+		Record<string, Pick<TaskConfig, "app" | "cwd" | "watch" | "secrets">>
+	>;
 	/**
 	 * Whether the env's container runtime is up, when the caller already
 	 * asked it (`doctor` probes once per run): otherwise the check probes.

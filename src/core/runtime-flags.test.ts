@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+	cliName,
 	cloudflaredPathOverride,
 	cloudflaredVersion,
 	connectTokens,
@@ -81,6 +82,17 @@ describe("portModeOverride", () => {
 		expect(() => portModeOverride({ BUNCARGO_PORT_MODE: "dense" })).toThrow(
 			/BUNCARGO_PORT_MODE/,
 		);
+	});
+});
+
+describe("cliName", () => {
+	it("defaults to buncargo and trims BUNCARGO_CLI_NAME", () => {
+		expect(cliName({})).toBe("buncargo");
+		expect(cliName({ BUNCARGO_CLI_NAME: "   " })).toBe("buncargo");
+		expect(cliName({ BUNCARGO_CLI_NAME: " kanpla-buncargo " })).toBe(
+			"kanpla-buncargo",
+		);
+		expect(cliName({ BUNCARGO_CLI_NAME: "bad\nname" })).toBe("buncargo");
 	});
 });
 

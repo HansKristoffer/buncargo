@@ -827,6 +827,10 @@ async function runDevFlow<
 		);
 	}
 	await env.prepareStartAsync(selectedAppNames, undefined, signal);
+	detached?.recordDetachedReport(env.root, (report) => ({
+		...report,
+		portOffset: env.portOffset,
+	}));
 	const hasServices = plan.requiredServiceKeys.length > 0;
 
 	await timer.measure("secrets session", () => secretsSession);

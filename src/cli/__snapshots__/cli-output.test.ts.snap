@@ -67,7 +67,7 @@ Options:
   --timeout=<seconds>  Give up after this long; 0 waits forever (default: 120)
   --hold               Once healthy, stay alive until the run stops
   --seed               Wait for the run's latest seed (its own or a rerun) to end instead of an app
-  --json               With --seed: one JSON document on stdout
+  --json               One JSON document on stdout
   --step=<regex>       Wait for a step the app records (status shows them; plain text works) instead of health
   --warmed             Wait until every path of the app's warm list was warmed, before the call included, instead of health
   --since=<when>       With --step: count steps from this long ago (30s, 5m) or this timestamp (default: now)
@@ -81,6 +81,8 @@ Exit codes:
   4    --seed: the run runs no seed after its apps; --warmed: the app has no warm list
   5    --seed: no run of this checkout, or it ended before its seed did
   130  interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM
+
+JSON output: WaitSeedJson (--seed --json) | WaitAppJson (--app --json)
 
 Examples:
   buncargo wait --app=api && bunx playwright test           Test once this checkout's API is up
@@ -642,11 +644,14 @@ Arguments:
 
 Options:
   --local     The URL for a browser on this machine: loopback instead of BUNCARGO_URL_HOST
+  --json      One JSON document on stdout
   --help, -h  Show this help message
 
 Exit codes:
   0  success
   1  failed, or bad arguments
+
+JSON output: UrlJson (--json)
 
 Examples:
   buncargo url              List every URL, by name
@@ -705,6 +710,7 @@ Options:
   --run=<session>  One run session from buncargo runs (default: matching checkout sessions)
   --all            Stop the whole run: dev servers and containers, and an ended run's idle containers
   --force          Skip the confirmation for a risky target
+  --json           One JSON document on stdout
   --help, -h       Show this help message
 
 Exit codes:
@@ -712,6 +718,8 @@ Exit codes:
   1  could not stop it (a teardown failed, the runtime did not answer), or bad arguments
   2  a named app or service matched nothing
   3  refused: left running (needs a confirmation or --force, or its process could not be identified)
+
+JSON output: StopJson (--json)
 
 Examples:
   bunx buncargo stop           Same as --all: stop this checkout's run (one in another terminal asks first)
@@ -739,6 +747,7 @@ Options:
   --root=<path>        Checkout whose run to act on (default: this one)
   --run=<session>      One run session from buncargo runs
   --wait               Return once the app is ready (and a seed rerun after it ended), not when it began
+  --warmed             With --wait: also wait until every path in the app's warm list has compiled
   --timeout=<seconds>  With --wait: give up after this long; 0 waits forever (default: 120)
   --json               One JSON document on stdout
   --help, -h           Show this help message
@@ -812,6 +821,8 @@ Options:
   --follow, -f       Keep printing new lines until the run ends
   --since=<5m>       Only lines newer than this (s, m, h)
   --errors           Only lines that read as errors
+  --tail=<N>, -n     Only the last N matching lines
+  --json             One JSON document on stdout
   --root=<path>      Checkout whose logs to read (default: this one)
   --run=<sessionId>  The run whose logs to read (default: the live run of <app>, else the newest)
   --help, -h         Show this help message
@@ -820,9 +831,12 @@ Exit codes:
   0  success
   1  failed, or bad arguments
 
+JSON output: LogsJson (--json)
+
 Examples:
   buncargo logs                    Every app, interleaved
   buncargo logs shopify --errors   What went wrong in one app
+  buncargo logs api --tail=50      Last 50 lines of one app
   buncargo logs api -f --since=5m  Tail one app
   buncargo logs --run=<sessionId>  One run's apps, by the id \`buncargo runs\` prints
 
@@ -963,16 +977,19 @@ exports[`buncargo CLI output ls --help 1`] = `
 "exit 0
 --- stdout
 
-Usage: buncargo ls
+Usage: buncargo ls [options]
 
 List every buncargo environment on this machine
 
 Options:
+  --json      One JSON document on stdout
   --help, -h  Show this help message
 
 Exit codes:
   0  success
   1  failed, or bad arguments
+
+JSON output: LsJson (--json)
 
 
 --- stderr
@@ -1108,7 +1125,7 @@ COMMANDS:
   env [options] | env set|unset             Print environment info as JSON, or override a variable (set | unset)
   url [<name>] [options]                    Print an app's or a captured URL (lists them without a name)
   open [<name>] [<capture>]                 Open the primary app, or any URL \`url\` lists
-  ls                                        List every buncargo environment on this machine
+  ls [options]                              List every buncargo environment on this machine
   runs [options]                            Show the dev runs active on this machine
   stop [<name>...] [options]                Stop one app or service, or a whole run
   restart <app>... [options]                Restart one app of a running dev, or start one it left out
@@ -1186,7 +1203,7 @@ COMMANDS:
   env [options] | env set|unset             Print environment info as JSON, or override a variable (set | unset)
   url [<name>] [options]                    Print an app's or a captured URL (lists them without a name)
   open [<name>] [<capture>]                 Open the primary app, or any URL \`url\` lists
-  ls                                        List every buncargo environment on this machine
+  ls [options]                              List every buncargo environment on this machine
   runs [options]                            Show the dev runs active on this machine
   stop [<name>...] [options]                Stop one app or service, or a whole run
   restart <app>... [options]                Restart one app of a running dev, or start one it left out
@@ -1264,7 +1281,7 @@ COMMANDS:
   env [options] | env set|unset             Print environment info as JSON, or override a variable (set | unset)
   url [<name>] [options]                    Print an app's or a captured URL (lists them without a name)
   open [<name>] [<capture>]                 Open the primary app, or any URL \`url\` lists
-  ls                                        List every buncargo environment on this machine
+  ls [options]                              List every buncargo environment on this machine
   runs [options]                            Show the dev runs active on this machine
   stop [<name>...] [options]                Stop one app or service, or a whole run
   restart <app>... [options]                Restart one app of a running dev, or start one it left out
@@ -1342,7 +1359,7 @@ COMMANDS:
   env [options] | env set|unset             Print environment info as JSON, or override a variable (set | unset)
   url [<name>] [options]                    Print an app's or a captured URL (lists them without a name)
   open [<name>] [<capture>]                 Open the primary app, or any URL \`url\` lists
-  ls                                        List every buncargo environment on this machine
+  ls [options]                              List every buncargo environment on this machine
   runs [options]                            Show the dev runs active on this machine
   stop [<name>...] [options]                Stop one app or service, or a whole run
   restart <app>... [options]                Restart one app of a running dev, or start one it left out
@@ -1470,6 +1487,7 @@ command that runs another passes its code on. Other codes, by command:
 
 JSON documents, by the type that describes each:
 
+  wait            WaitSeedJson (--seed --json) | WaitAppJson (--app --json)
   connect status  Directory (--json)
   dev             DetachedResultJson (--detach --json)
   check           CheckPlanJson (--list --json)
@@ -1477,8 +1495,12 @@ JSON documents, by the type that describes each:
   links           LinksJson (--json)
   secrets check   SecretsCheckJson (--json)
   env             EnvJson
+  url             UrlJson (--json)
+  ls              LsJson (--json)
   runs            RunsJson (--json)
+  stop            StopJson (--json)
   restart         RestartJson (--json)
+  logs            LogsJson (--json)
   status          StatusJson (--json)
   gc              GcJson (--json)
 
@@ -1563,7 +1585,7 @@ COMMANDS:
   env [options] | env set|unset             Print environment info as JSON, or override a variable (set | unset)
   url [<name>] [options]                    Print an app's or a captured URL (lists them without a name)
   open [<name>] [<capture>]                 Open the primary app, or any URL \`url\` lists
-  ls                                        List every buncargo environment on this machine
+  ls [options]                              List every buncargo environment on this machine
   runs [options]                            Show the dev runs active on this machine
   stop [<name>...] [options]                Stop one app or service, or a whole run
   restart <app>... [options]                Restart one app of a running dev, or start one it left out
@@ -1759,6 +1781,7 @@ Options:
   --run=<session>  One run session from buncargo runs (default: matching checkout sessions)
   --all            Stop the whole run: dev servers and containers, and an ended run's idle containers
   --force          Skip the confirmation for a risky target
+  --json           One JSON document on stdout
   --help, -h       Show this help message
 
 Exit codes:
@@ -1766,6 +1789,8 @@ Exit codes:
   1  could not stop it (a teardown failed, the runtime did not answer), or bad arguments
   2  a named app or service matched nothing
   3  refused: left running (needs a confirmation or --force, or its process could not be identified)
+
+JSON output: StopJson (--json)
 
 Examples:
   bunx buncargo stop           Same as --all: stop this checkout's run (one in another terminal asks first)
