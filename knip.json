@@ -3,7 +3,7 @@
 	"entry": [
 		"src/index.ts",
 		"src/api/index.ts",
-		"src/{vite,next,client,runtime,expo,shopify,supabase,firebase}/index.ts",
+		"src/{vite,next,client,runtime,expo,shopify,supabase,firebase,engine-checks}/index.ts",
 		"src/cli/bin.ts",
 		"src/cli/hostsd.ts",
 		"src/cli/connectd.ts",

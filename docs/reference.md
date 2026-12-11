@@ -2535,3 +2535,48 @@ The example is in `example/library-sessions`: run `bun example/library-sessions/
 `createDevEnvironment(config)` constructs the same environment directly and infers from the supplied config. Construction reads the checkout's claimed port block, or computes a cold preview without runtime probes. Startup finalizes allocation and updates the ports/URLs objects in place; re-read them after startup instead of holding copied preview values.
 
 Use `env.exec(["bun", "scripts/maintenance.ts"], { app: "api" })` to run a command without starting the lifecycle.
+
+### Engine checks
+
+`buncargo/engine-checks` exports three async helpers for architecture tests wired through `check.gates` (typically inside a `bun test` file). They cover the import-graph and TypeScript AST rules Biome cannot express, and require the optional peer dependency `typescript` (`^5.7.0 || ^6.0.0`, classic compiler API; TypeScript 7 is rejected with an actionable error). `typescript` is loaded lazily from the target repository root, and importing `buncargo` never loads `buncargo/engine-checks` or `typescript`.
+
+```typescript
+import {
+	inspectImportGraph,
+	scanEngineSources,
+	verifyEngineFixtures,
+} from "buncargo/engine-checks";
+
+const graph = await inspectImportGraph({
+	root: "packages/my-engine",
+	entry: "src/contracts/index.ts",
+});
+// graph => { files, external, outside }
+
+const mismatches = await verifyEngineFixtures(
+	process.cwd(),
+	"scripts/engine-fixtures",
+	{
+		brandOwners: { SafeHtml: ["scripts/engine-fixtures/owner.ts"] },
+	},
+);
+
+const violations = await scanEngineSources(process.cwd(), {
+	paths: ["packages/my-engine/src"],
+	castAllowlist: [
+		{ file: "packages/my-engine/src/bridge.ts", function: "assemble", reason: "correlated map lookup" },
+	],
+	brandOwners: {
+		SafeHtml: ["packages/my-engine/src/output.ts"],
+		Id: ["packages/my-engine/src/ids.ts"],
+	},
+});
+```
+
+- `inspectImportGraph({ root, entry, tsconfig? })`: walks every import reachable from `entry` (static imports, `import type`, re-exports, and dynamic `import()`) using classic TypeScript module resolution (`ts.preProcessFile` and `ts.resolveModuleName`) and returns sorted `{ files, external, outside }`. Files outside `root` (and outside `node_modules`) are recorded in `outside` without being entered.
+- `scanEngineSources(root, config)`: scans TypeScript source files under `paths` for four rules (filterable via `rules`):
+  - `no-unlisted-cast`: flags `as` assertions (excluding `as const`) and angle-bracket casts outside `castAllowlist` (matching repo-relative `file` and optional enclosing `function` name).
+  - `no-default-switch`: flags `default:` clauses over closed unions with uncovered members in `noDefaultSwitchPaths` (defaults to `paths`); exhaustive `default:` branches (where every union member has a `case`) and open types such as `string` pass.
+  - `capability-owner`: discovers types and interfaces annotated with `/** @capabilityOwner <path> */` (and flags unique-symbol-branded types missing `@capabilityOwner`) and rejects constructing, spreading, cloning (`structuredClone`), `Object.assign`-ing, or asserting them outside their owning modules.
+  - `brand-owner`: rejects minting brands declared in `brandOwners` via `.brand<'Brand'>()`, type assertions (`as Brand`), or ID helpers (`asId`, `zId`, `createZId`, `parseId`, `safeParseId`) outside their owning modules.
+- `verifyEngineFixtures(root, fixtureDir, config)`: runs `scanEngineSources` over `fixtureDir` and checks that every line annotated `// expect: <rule>` (comma-separated for multiple rules) fires and no unannotated line produces a violation, returning human-readable mismatch strings (`[]` when every rule matches).
