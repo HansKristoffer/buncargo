@@ -1,7 +1,10 @@
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isRecord, must, toArray } from "hanzio";
-import { sha256Hex } from "../core/sha256";
+import {
+	containerNameFor,
+	sanitizeContainerName,
+} from "../container-runtime/container-name";
 import { splitCommandLine } from "../core/shell-quote";
 import type { ComposeDocument } from "../docker-compose";
 // Compose's substitution rules and the service fingerprint live with the
@@ -94,33 +97,6 @@ export interface AppleRunPlan {
 	volumes: string[];
 	/** Compose keys that were dropped, for a single warning by the caller. */
 	unsupportedKeys: string[];
-}
-
-/**
- * Apple container IDs accept `[a-zA-Z0-9_.-]` and must start alphanumerically.
- */
-export function sanitizeContainerName(name: string): string {
-	const sanitized = name.replace(/[^a-zA-Z0-9_.-]/g, "-");
-	return /^[a-zA-Z0-9]/.test(sanitized) ? sanitized : `c-${sanitized}`;
-}
-
-/** Apple rejects a longer container ID: it doubles as the hostname. */
-const MAX_CONTAINER_NAME_LENGTH = 63;
-
-/**
- * Project names have no length limit (a long worktree name lands in them), so
- * an over-long name keeps its readable head and ends in a hash of the whole,
- * which keeps two long names that share a head apart.
- */
-export function containerNameFor(
-	projectName: string,
-	serviceName: string,
-): string {
-	const name = sanitizeContainerName(`${projectName}-${serviceName}`);
-	if (name.length <= MAX_CONTAINER_NAME_LENGTH) return name;
-
-	const hash = sha256Hex(name).slice(0, 8);
-	return `${name.slice(0, MAX_CONTAINER_NAME_LENGTH - hash.length - 1)}-${hash}`;
 }
 
 /**

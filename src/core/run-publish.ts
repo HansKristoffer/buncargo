@@ -1,4 +1,5 @@
 import { getErrorMessage, typedSwitch } from "hanzio";
+import { serviceContainerName } from "../container-runtime/container-name";
 import type {
 	BuncargoIntegration,
 	ContainerRuntimeName,
@@ -300,7 +301,11 @@ function serviceEntries(
 									runtime: env.containerRuntime,
 									binary: env.containerRuntimeBinary,
 									service: service.serviceName,
-									name: `${env.projectName}-${service.serviceName}`,
+									name: serviceContainerName(
+										env.containerRuntime,
+										env.projectName,
+										service,
+									),
 								}
 							: undefined,
 					port,
