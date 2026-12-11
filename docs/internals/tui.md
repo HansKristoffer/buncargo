@@ -3,9 +3,9 @@
 ## One feed per app
 
 `src/core/process/run-output.ts` is the one text feed per app behind stream mode, the TUI Overview
-and `.buncargo/logs/<run>/<app>.log` (`app-logs.ts`: buffered, capped, last ten runs). Apps print
-into it; the supervisor reports `state` and `capture`. Without an `options.output`,
-`startDevServers` prints stream mode itself, so library callers are unchanged.
+and `.buncargo/logs/<run>/<app>.log` (`app-logs.ts`: buffered, capped, last ten runs; it also owns
+and prunes `dev --detach`'s per-run files). Apps print into it; the supervisor reports `state` and
+`capture`. Without an `options.output`, `startDevServers` prints stream mode itself, so library callers are unchanged.
 
 - A stream-mode attached app's output is fed marked `echoed`: logged, not printed again.
 - Run events reach stream mode only when `announce`d: the caller says once what a line is and each

@@ -152,8 +152,11 @@ that cgroup.
 
 - Logs and reports are one per run (`.buncargo/logs/detached-<pid>.log`, `detached.log` linking
   the newest; `detached-report-<pid>.json`), because a second `dev --detach` starts while the first
-  still writes, and a shared, rotated file gets renamed over. They are pruned once the run is dead
-  and they are a minute old, keeping the newest ended run's log.
+  still writes, and a shared, rotated file gets renamed over. `app-logs.ts` owns their names and
+  prunes them on every run start, attached or detached, beside the run directories: once the run
+  is dead and they are a minute old, keeping the newest ended run's log. A
+  `detached-starting-<pid>.log` (the log before the run has a pid) goes once that `dev --detach` is
+  dead and the file is a minute old. Removal is best effort, since `AppLogs` prunes as it opens.
 - The parent never loads the config: it waits on the registry entry whose `pid` is the child's,
   woken by `runs.json` or the report changing, the child's exit, or `watchRegistryFiles`' 2 s
   fallback. Whether the selection has an app to spawn is the child's to say (`expectApps`), so an

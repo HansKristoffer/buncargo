@@ -1,13 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { detachedLogPath, detachedReportPath } from "../core/process/app-logs";
 import type { RunEntry } from "../core/run-registry";
 import {
 	envWith,
@@ -21,9 +15,6 @@ import { CLI, spawnCli } from "./cli.testing";
 import { WAIT_EXIT } from "./commands/wait";
 import {
 	detachedArgv,
-	detachedLogPath,
-	detachedReportPath,
-	pruneDetachedFiles,
 	readDetachedReport,
 	runDetached,
 	settledRun,
@@ -207,70 +198,6 @@ describe("runDetached", () => {
 		const pid = Number(/the run keeps going \(pid (\d+)\)/.exec(printed)?.[1]);
 		if (pid) process.kill(pid, "SIGTERM");
 		expect(code).toBe(2);
-	});
-});
-
-describe("pruneDetachedFiles", () => {
-	/** A pid that has exited: its run is over. */
-	async function deadPid(): Promise<number> {
-		const child = Bun.spawn(["true"]);
-		await child.exited;
-		return child.pid;
-	}
-
-	function logsDir() {
-		const root = tempDir("buncargo-prune-");
-		const logs = join(root, ".buncargo", "logs");
-		mkdirSync(logs, { recursive: true });
-		return { root, logs };
-	}
-
-	/** Write `name` last modified at `mtimeMs`. */
-	function file(logs: string, name: string, mtimeMs: number): string {
-		const path = join(logs, name);
-		writeFileSync(path, "{}");
-		utimesSync(path, mtimeMs / 1000, mtimeMs / 1000);
-		return path;
-	}
-
-	// The parent polls every 250ms: a child that wrote its report and died
-	// lost it to a second `dev --detach` pruning in between.
-	it("keeps a dead run's report for a minute, for its parent to read", async () => {
-		const { root, logs } = logsDir();
-		const now = Date.now();
-		const pid = await deadPid();
-		const fresh = file(logs, `detached-report-${pid}.json`, now - 1_000);
-		pruneDetachedFiles(root, now);
-		expect(existsSync(fresh)).toBe(true);
-		pruneDetachedFiles(root, now + 60_000);
-		expect(existsSync(fresh)).toBe(false);
-	});
-
-	it("keeps a live run's report however old", async () => {
-		const { root, logs } = logsDir();
-		const now = Date.now();
-		const live = file(
-			logs,
-			`detached-report-${process.pid}.json`,
-			now - 3_600_000,
-		);
-		pruneDetachedFiles(root, now);
-		expect(existsSync(live)).toBe(true);
-	});
-
-	// Each run's log is its own; the newest ended one stays, as the log of the
-	// run before did.
-	it("keeps the newest ended run's log and drops the older ones", async () => {
-		const { root, logs } = logsDir();
-		const now = Date.now();
-		const [older, newer] = [await deadPid(), await deadPid()];
-		const olderLog = file(logs, `detached-${older}.log`, now - 7_200_000);
-		const newerLog = file(logs, `detached-${newer}.log`, now - 3_600_000);
-		const live = file(logs, `detached-${process.pid}.log`, now - 9_000_000);
-		pruneDetachedFiles(root, now);
-		expect(existsSync(olderLog)).toBe(false);
-		expect(existsSync(newerLog)).toBe(true);
-		expect(existsSync(live)).toBe(true);
 	});
 });
 

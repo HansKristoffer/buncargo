@@ -56,11 +56,13 @@ async function mergeIntoLiveSupervisor(input: {
 }): Promise<number> {
 	const [
 		{ findRunsByRoot },
-		{ detachedFieldsFromRun, detachedLogPath, readDetachedReport },
+		{ detachedLogPath },
+		{ detachedFieldsFromRun, readDetachedReport },
 		{ notStartedAppsForRun, waitForLiveRunSettle },
 		{ RESTART_EXIT, restartAppsInRun },
 	] = await Promise.all([
 		import("../../core/run-registry"),
+		import("../../core/process/app-logs"),
 		import("../dev-detach"),
 		import("../profile-compat"),
 		import("./restart"),
@@ -283,7 +285,7 @@ export const devCommand = defineCommand({
 							{ detachedLogPath },
 						] = await Promise.all([
 							import("../profile-compat"),
-							import("../dev-detach"),
+							import("../../core/process/app-logs"),
 						]);
 						const compat = checkProfileCompatibility(
 							prechecked.config.profiles,
