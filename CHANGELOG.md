@@ -1,5 +1,19 @@
 # Changelog
 
+## [17.12.0](https://github.com/HansKristoffer/buncargo/compare/v17.11.0...v17.12.0) (2026-12-11)
+
+
+### Features
+
+* **engine-checks:** add import-graph and AST engine check helpers ([#179](https://github.com/HansKristoffer/buncargo/issues/179)) ([9bfce0d](https://github.com/HansKristoffer/buncargo/commit/9bfce0d4b657f289167f7d5dc86de3b51198b243))
+
+
+### Bug Fixes
+
+* **cli:** connect dev TUI to a run that ran its after-apps seed ([#203](https://github.com/HansKristoffer/buncargo/issues/203)) ([b36fcb1](https://github.com/HansKristoffer/buncargo/commit/b36fcb10b2594fa98262dc9d95fff23bf92be9d7))
+* **cli:** prune detached run logs on every dev start ([#200](https://github.com/HansKristoffer/buncargo/issues/200)) ([00d918e](https://github.com/HansKristoffer/buncargo/commit/00d918e1062a406671a87ae90789295ac10d3e67))
+* **status:** report the container name Docker and Apple container use ([#202](https://github.com/HansKristoffer/buncargo/issues/202)) ([6160fcd](https://github.com/HansKristoffer/buncargo/commit/6160fcd851b6bebc78fa1a0ef5e33780726c4323))
+
 ## [17.11.0](https://github.com/HansKristoffer/buncargo/compare/v17.10.0...v17.11.0) (2026-12-11)
 
 
