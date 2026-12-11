@@ -197,10 +197,10 @@ export default defineDevConfig({
 		expect(written).toEqual([expectedConfigPath]);
 		expect(existsSync(expectedConfigPath)).toBe(true);
 
-		// Run beforeServers hook to materialize the external project symlink and
+		// Run beforeApp hook to materialize the external project symlink and
 		// the dot-free watch symlink.
 		const integration = env.integrations?.find((i) => i.name === "firebase");
-		await integration?.hooks?.beforeServers?.({
+		await integration?.beforeApp?.("firebase", {
 			root: canonicalCheckout,
 			projectName: env.projectName,
 			isCI: false,

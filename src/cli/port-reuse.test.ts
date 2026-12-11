@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { resolveApps } from "../config/resolve";
+import { freePorts } from "../core/test-env.testing";
 import { classifyCliApps, type UnhealthyHolder } from "./port-reuse";
 
 describe("classifyCliApps", () => {
@@ -135,5 +136,32 @@ describe("classifyCliApps", () => {
 		expect(Object.keys(result.startApps)).toEqual([]);
 		expect(Object.keys(result.reusedApps)).toEqual(["api"]);
 		expect(result.inferredReuseNames).toEqual(["api"]);
+	});
+
+	it("includes allocatedExtraPorts in the classification snapshot", async () => {
+		const [appPort, extraPort] = freePorts(2);
+		const listener = Bun.listen({
+			hostname: "127.0.0.1",
+			port: extraPort,
+			socket: { data() {} },
+		});
+		try {
+			const result = await classifyCliApps(
+				resolveApps({
+					firebase: {
+						port: appPort,
+						extraPorts: [extraPort],
+						devCommand: "bun run firebase",
+					},
+				}),
+				{ firebase: appPort },
+				{ skipContainers: true },
+			);
+			expect(Object.keys(result.startApps)).toEqual(["firebase"]);
+			expect(result.portOwners?.isBusy(appPort)).toBe(false);
+			expect(result.portOwners?.isBusy(extraPort)).toBe(true);
+		} finally {
+			listener.stop(true);
+		}
 	});
 });

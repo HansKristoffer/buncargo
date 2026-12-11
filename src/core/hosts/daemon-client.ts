@@ -3,12 +3,7 @@ import { isTcpPortOpen } from "../tcp-probe";
 import { RELOAD_STALL_MS } from "./daemon";
 import { readDaemonPid } from "./daemon-pid";
 import { HOSTS_HTTPS_PORT, MIN_HOSTS_PROTOCOL } from "./protocol";
-import {
-	LOOPBACK_HOSTNAMES,
-	loopbackAuthority,
-	type ProxyHealth,
-	readProxyHealth,
-} from "./proxy";
+import { loopbackAuthority, type ProxyHealth, readProxyHealth } from "./proxy";
 import { describeStaleHostsService, isHostsServiceInstalled } from "./service";
 import { hostsServiceLogHint } from "./service-files";
 import { describePortSquatter } from "./squatter";
@@ -101,17 +96,13 @@ export const OUTDATED_DAEMON_MESSAGE = `the named-hosts daemon is older than thi
 export async function describeLoopbackHijack(
 	httpsPort = HOSTS_HTTPS_PORT,
 ): Promise<string | undefined> {
-	// Both families at once: each probe is a connect and a TLS handshake, and
-	// every run that attaches named hosts waits for them.
-	const hijacked = await Promise.all(
-		LOOPBACK_HOSTNAMES.map(
-			async (hostname) =>
-				(await isTcpPortOpen(httpsPort, hostname, 500)) &&
-				(await readProxyHealth(httpsPort, hostname)) === undefined,
-		),
-	);
-	const hostname = LOOPBACK_HOSTNAMES.find((_, index) => hijacked[index]);
-	if (hostname === undefined) return undefined;
+	// Every caller has already proven `127.0.0.1` answers with our daemon via
+	// `readHostsDaemonHealth`; only `::1` needs checking for a squatter.
+	const hostname = "::1";
+	const hijacked =
+		(await isTcpPortOpen(httpsPort, hostname, 500)) &&
+		(await readProxyHealth(httpsPort, hostname)) === undefined;
+	if (!hijacked) return undefined;
 
 	const daemonPid = readDaemonPid();
 	const squatter = describePortSquatter(httpsPort, {
@@ -162,6 +153,11 @@ export async function waitForDaemonRoutes(
 	let everAnswered = false;
 	let bindError: string | undefined;
 
+	// Run the `::1` hijack check in parallel with the initial `?refresh` probe.
+	// If it flags a hijack (rare, or transient during a cert rebind), re-check
+	// once after `?refresh` settles before reporting.
+	const initialHijack = describeLoopbackHijack(options.port);
+
 	for (;;) {
 		const health = await readHostsDaemonHealth({
 			port: options.port,
@@ -171,13 +167,17 @@ export async function waitForDaemonRoutes(
 		if (health !== undefined) {
 			everAnswered = true;
 			if (health.outdated) {
+				await initialHijack;
 				return { ok: false, reason: OUTDATED_DAEMON_MESSAGE };
 			}
 			bindError = health.bindError;
 			const served = new Set(health.hostnames);
 			missing = hostnames.filter((hostname) => !served.has(hostname));
 			if (missing.length === 0) {
-				const hijack = await describeLoopbackHijack(options.port);
+				const firstHijack = await initialHijack;
+				const hijack = firstHijack
+					? await describeLoopbackHijack(options.port)
+					: undefined;
 				return hijack
 					? { ok: false, reason: hijack }
 					: { ok: true, protocol: health.protocol };
@@ -189,6 +189,7 @@ export async function waitForDaemonRoutes(
 		await promiseTimeout(Math.min(ROUTE_RETRY_MS, remaining));
 	}
 
+	await initialHijack;
 	return {
 		ok: false,
 		reason: describeRouteGap({

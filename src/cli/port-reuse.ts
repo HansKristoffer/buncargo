@@ -1,4 +1,5 @@
 import type { ContainerRuntimeAdapter } from "../container-runtime/types";
+import { allocatedExtraPorts } from "../core/port-allocation";
 import { appDialAuthority } from "../core/ports";
 import {
 	classifyPortOccupant,
@@ -9,7 +10,7 @@ import {
 } from "../core/process";
 import { findWorker } from "../core/process/worker-ownership";
 import { findRunsByRoot } from "../core/run-registry";
-import type { ResolvedApp } from "../types";
+import type { PortAllocationMode, ResolvedApp } from "../types";
 import * as log from "./log";
 
 /**
@@ -59,6 +60,7 @@ interface ClassifyCliAppsOptions {
 	signal?: AbortSignal;
 	skipContainers?: boolean;
 	runtime?: ContainerRuntimeAdapter;
+	portMode?: PortAllocationMode;
 	isPortBusy?: (port: number) => boolean;
 	waitForServer?: (url: string, timeout?: number) => Promise<void>;
 	/** Enables the foreign-container check. */
@@ -197,9 +199,12 @@ export async function classifyCliApps(
 				includeCwd: false,
 				runtime: options.runtime,
 				skipContainers: options.skipContainers,
-				ports: Object.keys(apps).flatMap((name) =>
-					ports[name] === undefined ? [] : [ports[name]],
-				),
+				ports: [
+					...Object.keys(apps).flatMap((name) =>
+						ports[name] === undefined ? [] : [ports[name]],
+					),
+					...allocatedExtraPorts(apps, ports, options.portMode),
+				],
 			})
 		: undefined;
 	const {

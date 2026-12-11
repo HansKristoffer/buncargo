@@ -100,7 +100,7 @@ type BindProbeResult = "free" | "in-use" | "unprobeable";
  * privileged ports `< 1024` as a non-root user) or no address bound, `"free"`
  * otherwise.
  */
-function probePortBind(port: number): BindProbeResult {
+export function probePortBind(port: number): BindProbeResult {
 	let bound = false;
 	for (const hostname of BIND_PROBE_HOSTS) {
 		try {

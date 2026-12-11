@@ -1103,77 +1103,78 @@ export function firebase(
 			});
 		},
 
+		async beforeApp(app, ctx) {
+			if (app !== FIREBASE_APP) return;
+			if (ctx.selectedApps && !ctx.selectedApps.includes(FIREBASE_APP)) {
+				return;
+			}
+			const dir = tmpDirOf(ctx.root);
+			mkdirSync(dir, { recursive: true });
+			await markFirebaseTempDir(dir, ctx.root);
+			if (shouldIsolateCredentials(ctx.root)) {
+				mkdirSync(emulatorCloudSdkDir(dir), { recursive: true });
+			}
+			removeStaleHubLocators(dir);
+			const externalLink = checkouts.configOf(ctx.root)?.externalProjectLink;
+			if (externalLink) {
+				ensureProjectLink(externalLink.link, externalLink.target);
+			}
+			await ensureCheckoutLink(ctx.root);
+
+			if (!functionsSelected(ctx.root)) return;
+
+			// First: a build that empties its output folder takes the `.env`.
+			const checkout = checkouts.of(ctx.root);
+			if (options.functionsBuild) {
+				checkout.buildExec = ctx.exec;
+				await buildFunctions(
+					ctx.exec,
+					options.functionsBuild,
+					options.functionsBuild.command,
+					ctx.signal,
+				);
+			}
+
+			const fnEnv = options.functionsEnv;
+			if (!fnEnv) return;
+
+			const targetPath = functionsEnvPaths(ctx.root)?.abs;
+			if (!targetPath) return;
+
+			const secretDefaults = functionsSecretDefaults(
+				ctx.root,
+				ctx.secrets,
+				checkouts.configOf(ctx.root)?.configSecrets,
+			);
+			const values = await loadFunctionsEnvValues(fnEnv, ctx, secretDefaults);
+
+			// One file per checkout and one writer per path: what this checkout
+			// wrote before, and another's file at this path, are restored first.
+			for (const other of checkouts.all()) {
+				const written = other.functionsEnv;
+				if (!written) continue;
+				if (other !== checkout && written.handle.path !== targetPath) {
+					continue;
+				}
+				written.handle.restore();
+				other.functionsEnv = undefined;
+			}
+			checkout.functionsEnv = writeRunFunctionsEnv(
+				targetPath,
+				values,
+				functionsEgressEnv(ctx.egressEnv?.(FIREBASE_APP) ?? {}),
+				{
+					exclude: fnEnv.exclude,
+					isolateCredentials: shouldIsolateCredentials(ctx.root),
+					backupDir: projectStateFilePath(
+						ctx.root,
+						"firebase-functions-env-backup",
+					),
+				},
+			);
+		},
+
 		hooks: {
-			async beforeServers(ctx) {
-				if (ctx.selectedApps && !ctx.selectedApps.includes(FIREBASE_APP)) {
-					return;
-				}
-				const dir = tmpDirOf(ctx.root);
-				mkdirSync(dir, { recursive: true });
-				await markFirebaseTempDir(dir, ctx.root);
-				if (shouldIsolateCredentials(ctx.root)) {
-					mkdirSync(emulatorCloudSdkDir(dir), { recursive: true });
-				}
-				removeStaleHubLocators(dir);
-				const externalLink = checkouts.configOf(ctx.root)?.externalProjectLink;
-				if (externalLink) {
-					ensureProjectLink(externalLink.link, externalLink.target);
-				}
-				await ensureCheckoutLink(ctx.root);
-
-				if (!functionsSelected(ctx.root)) return;
-
-				// First: a build that empties its output folder takes the `.env`.
-				const checkout = checkouts.of(ctx.root);
-				if (options.functionsBuild) {
-					checkout.buildExec = ctx.exec;
-					await buildFunctions(
-						ctx.exec,
-						options.functionsBuild,
-						options.functionsBuild.command,
-						ctx.signal,
-					);
-				}
-
-				const fnEnv = options.functionsEnv;
-				if (!fnEnv) return;
-
-				const targetPath = functionsEnvPaths(ctx.root)?.abs;
-				if (!targetPath) return;
-
-				const secretDefaults = functionsSecretDefaults(
-					ctx.root,
-					ctx.secrets,
-					checkouts.configOf(ctx.root)?.configSecrets,
-				);
-				const values = await loadFunctionsEnvValues(fnEnv, ctx, secretDefaults);
-
-				// One file per checkout and one writer per path: what this checkout
-				// wrote before, and another's file at this path, are restored first.
-				for (const other of checkouts.all()) {
-					const written = other.functionsEnv;
-					if (!written) continue;
-					if (other !== checkout && written.handle.path !== targetPath) {
-						continue;
-					}
-					written.handle.restore();
-					other.functionsEnv = undefined;
-				}
-				checkout.functionsEnv = writeRunFunctionsEnv(
-					targetPath,
-					values,
-					functionsEgressEnv(ctx.egressEnv?.(FIREBASE_APP) ?? {}),
-					{
-						exclude: fnEnv.exclude,
-						isolateCredentials: shouldIsolateCredentials(ctx.root),
-						backupDir: projectStateFilePath(
-							ctx.root,
-							"firebase-functions-env-backup",
-						),
-					},
-				);
-			},
-
 			async afterServersStop(ctx) {
 				checkouts.endRun(ctx.root, (written) =>
 					endRunFunctionsEnv(written, options.functionsEnv),

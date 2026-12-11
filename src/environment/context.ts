@@ -21,7 +21,12 @@ import {
 	offsetClaimKey,
 	readAllOffsetClaims,
 } from "../core/offset-claims";
-import { allocatePortBlock, slabSlotMap } from "../core/port-allocation";
+import {
+	allocatedExtraPorts,
+	allocatePortBlock,
+	slabSlotMap,
+} from "../core/port-allocation";
+import { PortBlockExhaustedError } from "../core/port-exhaustion";
 import {
 	computeLoopbackUrls,
 	computeUrls,
@@ -34,6 +39,7 @@ import {
 	createPortOwnerSnapshotAsync,
 	type PortOwner,
 	type PortOwnerSnapshot,
+	probePortBind,
 	withBindProbe,
 } from "../core/process";
 import { readAllRuns } from "../core/run-registry";
@@ -242,6 +248,9 @@ function suffixedComposeFile(
 	return `${stem}.${label}${extension}`;
 }
 
+/** Sentinel thrown by the fast bind-probe snapshot when a port is busy and needs full inspection. */
+class NeedsFullPortSnapshotError extends Error {}
+
 /** The key a selection is compared by: the same apps and services, in the same order. */
 function selectionKey(plan: StartPlan) {
 	return JSON.stringify([plan.appNames, plan.requiredServiceKeys]);
@@ -407,6 +416,7 @@ export function createDevEnvContext(
 		onlyApps?: string[],
 		onlyServices?: readonly string[],
 		suppliedSnapshot?: PortOwnerSnapshot,
+		alreadyBindProbed = false,
 	) {
 		const plan = getStartPlan(onlyApps, onlyServices);
 		const selection = selectionKey(plan);
@@ -431,6 +441,11 @@ export function createDevEnvContext(
 			(withServices
 				? undefined
 				: createPortOwnerSnapshot({ containers: new Map() }));
+		const getOwner = snapshot
+			? alreadyBindProbed
+				? (port: number) => snapshot.owner(port)
+				: withBindProbe((port) => snapshot.owner(port))
+			: undefined;
 		portPlan = allocatePortBlock({
 			...allocationInput(plan, selectedRuntime),
 			// Every environment claims its offset, so parallel suffixed runs
@@ -439,9 +454,7 @@ export function createDevEnvContext(
 			throwaway: throwaway(),
 			// The bind probe here too: this is the allocation every dev run
 			// makes, and a snapshot only knows what `lsof` lets this user see.
-			getOwner: snapshot
-				? withBindProbe((port) => snapshot.owner(port))
-				: undefined,
+			getOwner,
 		});
 
 		// Keep object identity: env callbacks may already hold these maps.
@@ -552,18 +565,86 @@ export function createDevEnvContext(
 				);
 			}
 
-			// Leave `ports` unset: when the 90 hashed blocks are exhausted,
-			// allocation climbs past `HASHED_OFFSET_MAX` and must still see host
-			// listeners there. Pre-batch working directories for this block only.
-			const snapshot =
-				portOffsetOverride() === undefined
-					? await createPortOwnerSnapshotAsync({
-							runtime: selectedRuntime,
-							cwdPorts: Object.values(portPlan.ports),
-							skipContainers: !selectedRuntime,
-							signal,
-						})
-					: { owner: () => null, isBusy: () => false };
+			if (portOffsetOverride() !== undefined) {
+				const noopSnapshot: PortOwnerSnapshot = {
+					owner: () => null,
+					isBusy: () => false,
+				};
+				await allocateReclaiming(
+					() => prepareStart(onlyApps, onlyServices, noopSnapshot, true),
+					signal,
+				);
+				return;
+			}
+
+			// Fast path: locally bind-probe this checkout's candidate block first
+			// (~1 ms). When every port binds cleanly and no other checkout holds
+			// the block in offsets.json, we avoid `docker ps` and `/proc`/`lsof`.
+			// Skip when a custom Docker binary or remote DOCKER_HOST is configured
+			// because container port publishers may not bind sockets on this host.
+			const dockerHost = process.env.DOCKER_HOST;
+			const remoteDockerHost =
+				dockerHost !== undefined &&
+				dockerHost.length > 0 &&
+				!dockerHost.startsWith("unix://");
+			const canTrustLocalBindProbe =
+				selectedRuntime === undefined ||
+				(selectedRuntime.capabilities.hostPortProbe &&
+					config.docker?.binary === undefined &&
+					!remoteDockerHost);
+			const scopedApps = selectedRuntime ? apps : pick(apps, plan.appNames);
+			const candidatePorts = canTrustLocalBindProbe
+				? [
+						...(selectedRuntime
+							? Object.values(portPlan.ports)
+							: plan.appNames.flatMap((name) => {
+									const port = portPlan.ports[name];
+									return port === undefined ? [] : [port];
+								})),
+						...allocatedExtraPorts(
+							scopedApps,
+							portPlan.ports,
+							portPlan.portMode,
+						),
+					]
+				: [];
+			const allCandidatesFree =
+				canTrustLocalBindProbe &&
+				candidatePorts.every((port) => probePortBind(port) === "free");
+			if (allCandidatesFree) {
+				const probedFree = new Set(candidatePorts);
+				const fastSnapshot: PortOwnerSnapshot = {
+					owner(port) {
+						if (probedFree.has(port)) return null;
+						if (probePortBind(port) === "free") {
+							probedFree.add(port);
+							return null;
+						}
+						throw new NeedsFullPortSnapshotError();
+					},
+					isBusy: () => false,
+				};
+				try {
+					prepareStart(onlyApps, onlyServices, fastSnapshot, true);
+					return;
+				} catch (error) {
+					if (
+						!(error instanceof NeedsFullPortSnapshotError) &&
+						!(error instanceof PortBlockExhaustedError)
+					) {
+						throw error;
+					}
+				}
+			}
+
+			// Fallback: leave `ports` unset so climbing past `HASHED_OFFSET_MAX`
+			// still sees host listeners, pre-batching cwds for this block only.
+			const snapshot = await createPortOwnerSnapshotAsync({
+				runtime: selectedRuntime,
+				cwdPorts: Object.values(portPlan.ports),
+				skipContainers: !selectedRuntime,
+				signal,
+			});
 			signal?.throwIfAborted();
 
 			// The synchronous `prepareStart` does not reclaim: telling an idle

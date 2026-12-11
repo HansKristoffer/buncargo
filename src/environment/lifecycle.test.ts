@@ -1092,3 +1092,87 @@ it("routes background migration command output through ctx.output.commandLine wh
 	expect(commandLines).toEqual(["applying migration 001"]);
 	expect(logs.some((line) => line.includes("Running migrations"))).toBe(true);
 });
+
+it("overlaps containers, migrations, and lateServices when config.seed is omitted", async () => {
+	const root = tempDir("buncargo-overlap-seedless-");
+	const upOrder: string[] = [];
+	const runtime = fakeRuntime({
+		containers: async () => [],
+		up: async (request) => {
+			upOrder.push(`up:${request.serviceNames.join(",")}:${!!request.noDeps}`);
+		},
+	});
+	const { ctx, lifecycle } = fixture({ root, runtime });
+	ctx.config.prisma = undefined;
+	ctx.config.hooks = undefined;
+	ctx.config.seed = undefined;
+	ctx.services.sync = resolveService("sync", {
+		port: 8080,
+		afterPreparation: true,
+		healthCheck: false,
+	});
+	ctx.apps = resolveApps({
+		admin: {
+			kind: "worker",
+			devCommand: "true",
+		},
+		api: {
+			kind: "worker",
+			requiredServices: ["db", "sync"],
+			devCommand: "true",
+		},
+	});
+
+	const prepared = await lifecycle.prepare({
+		wait: false,
+		verbose: false,
+		watchdog: false,
+		productionBuild: false,
+	});
+	expect(prepared.servicesReady).toBeDefined();
+	await prepared.servicesReady?.promise;
+	expect(upOrder).toEqual(["up:db:false", "up:sync:true"]);
+});
+
+it("overlaps when seed.afterApps is service-free, and stays serial for user beforeServers", async () => {
+	const root = tempDir("buncargo-overlap-after-apps-");
+	const runtime = fakeRuntime({
+		containers: async () => [],
+		up: async () => {},
+	});
+	const { ctx, lifecycle } = fixture({ root, runtime });
+	ctx.config.prisma = undefined;
+	ctx.config.hooks = undefined;
+	ctx.config.seed = {
+		afterApps: ["firebase"],
+		requiredServices: [],
+		command: "seed-firebase",
+	};
+	ctx.apps = resolveApps({
+		firebase: { kind: "worker", devCommand: "true" },
+		api: { kind: "worker", requiredServices: ["db"], devCommand: "true" },
+	});
+
+	const overlapped = await lifecycle.prepare({
+		wait: false,
+		verbose: false,
+		watchdog: false,
+		productionBuild: false,
+	});
+	expect(overlapped.servicesReady).toBeDefined();
+	expect(overlapped.seed).toMatchObject({
+		kind: "after-apps",
+		requiresServices: false,
+	});
+	await overlapped.servicesReady?.promise;
+
+	// A user-written beforeServers hook keeps containers serial.
+	ctx.config.hooks = { beforeServers: async () => {} };
+	const serial = await lifecycle.prepare({
+		wait: false,
+		verbose: false,
+		watchdog: false,
+		productionBuild: false,
+	});
+	expect(serial.servicesReady).toBeUndefined();
+});

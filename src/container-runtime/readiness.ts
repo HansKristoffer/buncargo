@@ -26,8 +26,10 @@ import { diagnoseService, serviceContainerOf } from "./containers";
 import { createBuiltInHealthCheck } from "./health-checks";
 import type { ContainerRuntimeAdapter, ServiceDiagnosis } from "./types";
 
-/** Four polls a second: how soon a service that came up is noticed. */
-const POLL_INTERVAL = 250;
+/** Starting interval for exponential backoff (20 ms → 200 ms). */
+const INITIAL_POLL_INTERVAL = 20;
+/** Steady-state cap for exponential backoff. */
+const MAX_POLL_INTERVAL = 200;
 
 export interface WaitForServiceOptions {
 	verbose?: boolean;
@@ -189,11 +191,17 @@ async function pollUntilReady(
 		) => Promise<boolean>;
 		timeoutMs: number;
 		pollInterval: number;
+		maxPollInterval?: number;
 		signal?: AbortSignal;
 	},
 ): Promise<void> {
 	const { serviceName, runtime, probe, port } = context;
 	const { timeoutMs, pollInterval, signal } = options;
+	const maxPollInterval = Math.max(
+		pollInterval,
+		options.maxPollInterval ?? pollInterval,
+	);
+	let currentDelay = pollInterval;
 	let lastObservation: Observation | undefined;
 	let restartsInARow = 0;
 
@@ -277,9 +285,10 @@ async function pollUntilReady(
 		}
 
 		await abortableSleep(
-			Math.min(pollInterval, remainingTime(deadline)),
+			Math.min(currentDelay, remainingTime(deadline)),
 			signal,
 		);
+		currentDelay = Math.min(maxPollInterval, currentDelay * 2);
 	}
 
 	signal?.throwIfAborted();
@@ -296,7 +305,7 @@ async function pollUntilReady(
 	throw new Error(withLogTail(message, final));
 }
 
-/** Wait for a service to be healthy, polling at the startup cadence. */
+/** Wait for a service to be healthy, polling with exponential backoff (20 ms → 200 ms). */
 export async function waitForService(
 	serviceName: string,
 	config: ResolvedService,
@@ -309,23 +318,30 @@ export async function waitForService(
 		serviceName,
 		config,
 		port,
-		{ ...options, pollInterval: POLL_INTERVAL },
+		{
+			...options,
+			pollInterval: INITIAL_POLL_INTERVAL,
+			maxPollInterval: MAX_POLL_INTERVAL,
+		},
 		runtimeHealthy,
 	);
 }
 
-/** {@link waitForService}, polling every `pollInterval` ms. */
+/** {@link waitForService}, polling from `pollInterval` up to `maxPollInterval` ms. */
 export async function pollServiceReadiness(
 	serviceName: string,
 	config: ResolvedService,
 	port: number | undefined,
-	options: WaitForServiceOptions & { pollInterval: number },
+	options: WaitForServiceOptions & {
+		pollInterval: number;
+		maxPollInterval?: number;
+	},
 	runtimeHealthy?: boolean,
 ): Promise<void> {
 	const plan = readinessPlan(config, port, runtimeHealthy);
 	if (plan.kind === "none" || plan.kind === "runtimeHealth") return;
 
-	const { runtime, projectName, root, pollInterval } = options;
+	const { runtime, projectName, root, pollInterval, maxPollInterval } = options;
 	const timeoutMs = config.healthTimeout;
 	const composeServiceName = config.serviceName;
 	const context: HealthPollContext = {
@@ -338,7 +354,12 @@ export async function pollServiceReadiness(
 			plan.kind === "probe" || plan.kind === "custom" ? plan.port : undefined,
 		root,
 	};
-	const poll = { timeoutMs, pollInterval, signal: options.signal };
+	const poll = {
+		timeoutMs,
+		pollInterval,
+		maxPollInterval,
+		signal: options.signal,
+	};
 
 	if (plan.kind === "completion" || plan.kind === "process") {
 		await pollUntilReady(context, {
@@ -376,6 +397,7 @@ export async function pollServiceReadiness(
 					runtime,
 					projectName,
 					root,
+					credentials: config.credentials,
 				});
 	await pollUntilReady(context, {
 		...poll,

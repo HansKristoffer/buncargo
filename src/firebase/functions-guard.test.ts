@@ -112,7 +112,7 @@ describe("firebase functions behind the egress guard", () => {
 			},
 		});
 
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -136,7 +136,7 @@ describe("firebase functions behind the egress guard", () => {
 			functionsEnv: { values: { A: "1" } },
 		});
 
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -150,7 +150,7 @@ describe("firebase functions behind the egress guard", () => {
 		const { integration, env } = setUp({
 			functionsEnv: { values: { A: "1" } },
 		});
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -330,7 +330,7 @@ describe("firebase functions behind the egress guard", () => {
 		const { integration, env } = setUp({
 			functionsEnv: { values: { A: "1" }, keepOnExit: true },
 		});
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -364,7 +364,7 @@ describe("functionsBuild", () => {
 			functionsEnv: { values: { A: "1" } },
 		});
 
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -381,7 +381,7 @@ describe("functionsBuild", () => {
 			functionsBuild: { command: ["nx", "build", "functions"] },
 		});
 
-		const starting = integration.hooks?.beforeServers?.({
+		const starting = integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -404,7 +404,7 @@ describe("functionsBuild", () => {
 			functionsBuild: { command: "build" },
 		});
 
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -419,7 +419,7 @@ describe("functionsBuild", () => {
 		const { integration, env } = setUp({
 			functionsBuild: { command: "build", watch: { paths: ["src"] } },
 		});
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -498,7 +498,7 @@ describe("functionsBuild", () => {
 			},
 			functionsEnv: { values: { A: "1" } },
 		});
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -549,7 +549,7 @@ describe("functionsBuild", () => {
 						stderr: "error TS2304: Cannot find name 'x'",
 					}
 				: ok;
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -612,7 +612,7 @@ describe("functionsBuild", () => {
 		const running = new AbortController();
 		const settled = { returned: false };
 		try {
-			await integration.hooks?.beforeServers?.({
+			await integration.beforeApp?.("firebase", {
 				root: checkout,
 				selectedApps: ["firebase"],
 				ports: env.ports,

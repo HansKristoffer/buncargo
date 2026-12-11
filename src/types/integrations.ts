@@ -246,6 +246,15 @@ export interface BuncargoIntegration<
 	/** Env this integration adds to one app's process, beneath the app's own `envVars`. */
 	appEnv?(app: IntegrationAppContext): Record<string, string> | undefined;
 	/**
+	 * Runs right before one app spawns for the first time in a run (and before
+	 * late-starting it), inside that app's own startup node so setup for one
+	 * app never blocks unrelated siblings or disables container/app overlap.
+	 */
+	beforeApp?(
+		app: string,
+		ctx: HookContext<Record<string, ServiceConfig>, Record<string, AppConfig>>,
+	): void | Promise<void>;
+	/**
 	 * Runs right after an app passes its readiness check (and on every restart),
 	 * before downstream `startAfter` waves and `seed.afterApps` proceed.
 	 */

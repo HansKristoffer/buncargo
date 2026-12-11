@@ -36,12 +36,16 @@ seed decision cannot drift between them (a parity test in `run-cli.test.ts` comp
 
 - `prepare()` (`lifecycle.ts`) claims the run, prepares services and returns a `Prepared`,
   including the seed's place: run, overlapping the apps, after prerequisite apps, or left out. When
-  `seed.beforeApps === false`, no `afterPreparation` / runtime-assigned services or `beforeServers`
-  hooks apply, and at least one startable app declares no `requiredServices`, `prepare()` syncs
-  dotenv and generated files first and starts containers + migrations + `afterContainersReady` in
-  the background as `Prepared.servicesReady`, so service-free apps spawn immediately while
-  service-requiring apps, seeds and `onReady` wait on it. Early exits and `stop()` cancel and drain
-  `servicesReady`.
+  no synchronous pre-app seed blocks apps (no seed configured, `seed.beforeApps === false`, or a
+  service-free `seed.afterApps`), no runtime-assigned services or user `beforeServers` hook apply,
+  and at least one startable app declares no `requiredServices`, `prepare()` syncs dotenv and
+  generated files first and starts containers + migrations + `afterContainersReady` (plus any
+  `afterPreparation` late services) in the background as `Prepared.servicesReady`, so service-free
+  apps spawn immediately while service-requiring apps, seeds and `onReady` wait on it. Integration
+  per-app setup (`BuncargoIntegration.beforeApp`, e.g. Firebase's `functionsBuild` and
+  `functionsEnv`) runs inside each app's own DAG node in `startPhase` alongside per-app `prebuild`,
+  so it neither blocks sibling apps nor disables container/app overlap. Early exits and `stop()`
+  cancel and drain `servicesReady`.
 - `claimApps()` and `spawn()` (`pipeline.ts`) take leases through a `LeasePolicy` (the library's
   never asks; `dev`'s asks or takes over), publish rows, then run the session with the
   environment's hooks, health, captures and app-only watchdog.

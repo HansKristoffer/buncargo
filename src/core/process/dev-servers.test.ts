@@ -1819,4 +1819,51 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 		await starting;
 		expect(readyApps).toEqual(["emulator", "api"]);
 	}, 15_000);
+
+	it("runs per-app prebuild and beforeApp inside each app's DAG node without blocking siblings", async () => {
+		const root = tempDir("buncargo-prebuild-node-");
+		const slowGate = Promise.withResolvers<void>();
+		const readyApps: string[] = [];
+		const beforeOrder: string[] = [];
+
+		const starting = start(
+			resolveApps({
+				slow: {
+					kind: "worker",
+					readyWhen: /slow ready/,
+					devCommand: `bun -e ${JSON.stringify('console.log("slow ready"); setInterval(() => {}, 60000);')}`,
+				},
+				fast: {
+					kind: "worker",
+					readyWhen: /fast ready/,
+					devCommand: `bun -e ${JSON.stringify('console.log("fast ready"); setInterval(() => {}, 60000);')}`,
+				},
+			}),
+			root,
+			{},
+			{},
+			{
+				verbose: false,
+				waitForExit: false,
+				beforeApp: async (name) => {
+					beforeOrder.push(name);
+					if (name === "slow") await slowGate.promise;
+				},
+				onAppPhase: (name, life, previous) => {
+					if (life.phase === "ready" && previous.phase !== "ready") {
+						readyApps.push(name);
+					}
+				},
+			},
+		);
+
+		// `fast` spawns and reaches ready while `slow`'s `beforeApp` is still blocked.
+		await until(() => readyApps.includes("fast"), LONG);
+		expect(readyApps).toEqual(["fast"]);
+		expect(beforeOrder.sort()).toEqual(["fast", "slow"]);
+
+		slowGate.resolve();
+		await starting;
+		expect(readyApps).toEqual(["fast", "slow"]);
+	}, 15_000);
 });

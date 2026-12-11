@@ -4,8 +4,10 @@ import {
 	loadHostRoutes,
 	machineMkcert,
 	OVERLAY_HOSTS_PROTOCOL,
+	readCertStat,
 	removeHostRoutes,
 	routesFromPlan,
+	type SyncCertificateResult,
 	syncCertificateForRoutes,
 	toHostsUserMessage,
 	upsertHostRoutes,
@@ -40,7 +42,7 @@ export interface NamedHostsDeps {
 	syncCertificateForRoutes: (options?: {
 		include?: string[];
 		root?: string;
-	}) => Promise<unknown>;
+	}) => Promise<SyncCertificateResult>;
 	waitForDaemonRoutes: (hostnames: string[]) => Promise<DaemonRouteCheck>;
 	owners: RouteOwners;
 }
@@ -52,6 +54,16 @@ export const machineNamedHostsDeps: NamedHostsDeps = {
 	waitForDaemonRoutes,
 	owners: identityRouteOwners,
 };
+
+function isCertUnchanged(sync: SyncCertificateResult): boolean {
+	if (sync.minted || !sync.certStat) return false;
+	const current = readCertStat();
+	return (
+		current !== undefined &&
+		current.mtimeMs === sync.certStat.mtimeMs &&
+		current.ino === sync.certStat.ino
+	);
+}
 
 /**
  * Claim this run's named `.localhost` routes and switch `env.urls` over to them.
@@ -120,7 +132,7 @@ export async function activateNamedHosts(
 		// Widen the certificate before publishing, not after. The daemon polls
 		// the registry every second, so a hostname that lands first is a
 		// hostname it tries to serve with a certificate that omits it.
-		await deps.syncCertificateForRoutes({
+		const firstSync = await deps.syncCertificateForRoutes({
 			// Wildcards as well as this run's exact hostnames, so the next
 			// worktree of this project is already covered and needs no remint,
 			// and remembered under this root, so the coverage survives the
@@ -152,15 +164,13 @@ export async function activateNamedHosts(
 			.filter((hostname) => !held.has(hostname));
 		if (hostnames.length === 0) return fallBack();
 
-		// Mint again now that this run's routes are on disk: a run that minted
-		// between the first sync and our publish produced the certificate the
-		// daemon serves, without our hostnames. This pass runs under the same
-		// lock and sees every concurrent run's routes, so the last run to
-		// finish leaves a certificate covering all of them; it mints nothing
-		// when the certificate already suffices. No `root`: this project's
-		// names were recorded above.
+		// Mint again now that this run's routes are on disk, unless the first
+		// pass did not mint and the leaf file's `(mtimeMs, ino)` is unchanged
+		// (proving no concurrent run reminted in the gap).
 		options.signal?.throwIfAborted();
-		await deps.syncCertificateForRoutes();
+		if (!isCertUnchanged(firstSync)) {
+			await deps.syncCertificateForRoutes();
+		}
 		options.signal?.throwIfAborted();
 
 		// Registering a route only writes a file. Advertised before the daemon

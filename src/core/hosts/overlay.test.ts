@@ -243,7 +243,7 @@ describe("app.overlay config validation and route registration", () => {
 			{ enabled: true },
 			{
 				ensureHostsReady: async () => ({ ok: true }),
-				syncCertificateForRoutes: async () => {},
+				syncCertificateForRoutes: async () => ({ minted: false }),
 				waitForDaemonRoutes: async () => ({ ok: true, protocol: 2 }),
 				owners: pidRouteOwners,
 			},

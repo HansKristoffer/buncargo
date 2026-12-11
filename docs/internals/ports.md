@@ -22,6 +22,11 @@ per port.
   they allocate with `prepareStartAsync` too, unless this environment already allocated (probing
   again would move a live run's block under it). Claims are per user, so only the container listing
   keeps users sharing one daemon apart. An app-only allocation never probes the database's port.
+- `prepareStartAsync` fast-paths allocation on local runtimes by bind-probing this checkout's own
+  claimed/hashed candidate ports first (~1 ms); when every candidate port binds cleanly and no
+  other checkout claims the block in `offsets.json`, it skips the full `docker ps` + `/proc`/`lsof`
+  snapshot (falling back to the full snapshot whenever any port is busy, a custom Docker binary or
+  remote `DOCKER_HOST` is configured, or the runtime cannot host-probe ports).
 - Every probing allocation skips a block another existing checkout claims by its offset **or any
   of its ports** (offsets alone miss collisions between configs: api 3000 at offset 1100 and admin
   4000 at offset 100 are both 4100). `ports` and `usedAt` are required; a claim without them reads as

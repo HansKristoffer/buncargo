@@ -106,6 +106,8 @@ export interface StartDevServersOptions {
 	runtime?: ContainerRuntimeAdapter;
 	/** All selected app waves have completed readiness. */
 	onReady?: (signal?: AbortSignal) => void | Promise<void>;
+	/** Runs right before one app spawns for the first time (and on late starts). */
+	beforeApp?: (name: string, signal?: AbortSignal) => void | Promise<void>;
 	/** Runs after one app passes readiness (and on restarts), before downstream waves proceed. */
 	onAppReady?: (
 		name: string,
@@ -305,7 +307,7 @@ async function prepareAppPort(
 	const decision = await preparePort(scope, app, app.port, owners);
 	if (decision === "reuse") return "reuse";
 
-	await clearExtraPorts(scope, app);
+	await clearExtraPorts(scope, app, owners);
 	return "start";
 }
 
@@ -313,18 +315,35 @@ async function prepareAppPort(
  * What the app listens on besides its port: a process of this checkout
  * still holding one (an emulator its last CLI left running) goes like a
  * leftover on the port itself, and anything else stops the start with its
- * name rather than the app's own "port taken". Read fresh: the wave's
- * snapshot was taken for the apps' own ports. Free ports bind-probe clean,
- * so this costs no `lsof` when nothing was left.
+ * name rather than the app's own "port taken". Reuses `preloadedOwners` when
+ * every extra port is already proven free (or has complete ownership info);
+ * falls back to a fresh targeted snapshot on respawns or busy processes whose
+ * working directory was not resolved yet.
  */
-async function clearExtraPorts(scope: PortScope, app: AppPorts): Promise<void> {
+async function clearExtraPorts(
+	scope: PortScope,
+	app: AppPorts,
+	preloadedOwners?: PortOwnerSnapshot,
+): Promise<void> {
 	if (app.extraPorts.length === 0) return;
-	const owners = await createPortOwnerSnapshotAsync({
-		runtime: scope.runtime,
-		skipContainers: scope.skipContainers,
-		ports: [...app.extraPorts],
-	});
-	for (const extra of app.extraPorts) {
+	const busyExtras = preloadedOwners
+		? app.extraPorts.filter((extra) => preloadedOwners.isBusy(extra))
+		: [...app.extraPorts];
+	if (busyExtras.length === 0) return;
+	const canReusePreloaded =
+		preloadedOwners !== undefined &&
+		busyExtras.every((extra) => {
+			const holder = preloadedOwners.owner(extra);
+			return holder?.kind !== "process" || holder.cwd !== undefined;
+		});
+	const owners = canReusePreloaded
+		? preloadedOwners
+		: await createPortOwnerSnapshotAsync({
+				runtime: scope.runtime,
+				skipContainers: scope.skipContainers,
+				ports: busyExtras,
+			});
+	for (const extra of busyExtras) {
 		await preparePort(scope, app, extra, owners);
 	}
 }
@@ -888,30 +907,35 @@ export async function startDevServers(
 		supervisor.life(name).standing !== "essential";
 	let pendingWave1Owners = options.initialPortOwners;
 
-	async function spawnWave(
+	async function prepareBatchPorts(
 		wave: Record<string, ResolvedApp>,
 		probation: (name: string) => boolean,
 		preloadedOwners?: PortOwnerSnapshot,
-	): Promise<void> {
+	): Promise<{ toStart: [string, ResolvedApp][]; reused: string[] }> {
 		// Per wave, not per run: a later wave spawns after tunnels have opened
 		// and earlier servers have bound their ports.
 		supervisor.signal.throwIfAborted();
 
 		const suppliedOwners = preloadedOwners ?? pendingWave1Owners;
 		if (!preloadedOwners) pendingWave1Owners = undefined;
+		const wavePorts = [
+			...Object.keys(wave).flatMap((name) => {
+				const port = ports[name];
+				return port === undefined ? [] : [port];
+			}),
+			...allocatedExtraPorts(wave, ports, options.portMode),
+		];
 		const portOwners =
 			suppliedOwners ??
 			(await createPortOwnerSnapshotAsync({
 				signal: supervisor.signal,
 				runtime: options.runtime,
 				skipContainers: options.skipContainers,
-				ports: Object.keys(wave).flatMap((name) => {
-					const port = ports[name];
-					return port === undefined ? [] : [port];
-				}),
+				ports: wavePorts,
 			}));
 
 		const toStart: [string, ResolvedApp][] = [];
+		const reused: string[] = [];
 		for (const [name, config] of Object.entries(wave)) {
 			const prepared = await prepareAppPort(
 				portScope,
@@ -931,99 +955,122 @@ export async function startDevServers(
 			}
 
 			supervisor.reuse(name, probation(name));
+			reused.push(name);
+		}
+		return { toStart, reused };
+	}
+
+	/** Prepare (integration `beforeApp` + `prebuild`), spawn and register one app. */
+	async function spawnPreparedApp(
+		name: string,
+		config: ResolvedApp,
+		onProbation: boolean,
+	): Promise<void> {
+		supervisor.signal.throwIfAborted();
+		if (options.beforeApp) {
+			await options.beforeApp(name, supervisor.signal);
+			supervisor.signal.throwIfAborted();
+		}
+		if (config.prebuild) {
+			await runPrebuild(name, config, root, appEnv(name), {
+				signal: supervisor.signal,
+				output,
+				graceMs: options.shutdownGraceMs,
+				unsetEnv: options.unsetEnv,
+			});
+			supervisor.signal.throwIfAborted();
 		}
 
-		// A wave's prebuilds run side by side, and all finish before any of its
-		// apps spawns: a watcher's first rebuild must not race its own build.
-		// Only apps with a prebuild: an app's env costs its integrations' work.
-		await supervisor.race(
-			Promise.all(
-				toStart
-					.filter(([, config]) => config.prebuild)
-					.map(([name, config]) =>
-						runPrebuild(name, config, root, appEnv(name), {
-							signal: supervisor.signal,
-							output,
-							graceMs: options.shutdownGraceMs,
-							unsetEnv: options.unsetEnv,
-						}),
-					),
-			),
-		);
+		const attached = name === attachedName;
+		const onText = scannerFor(name, config);
 
-		for (const [name, config] of toStart) {
-			const attached = name === attachedName;
-			const onText = scannerFor(name, config);
-
-			const spawnOnce = () => {
-				// The supervisor's pid once it knows this process (a server
-				// its launcher detached included); the child's before that, as
-				// it can print before it is registered.
-				const replaced = supervisor.has(name)
+		const spawnOnce = () => {
+			// The supervisor's pid once it knows this process (a server
+			// its launcher detached included); the child's before that, as
+			// it can print before it is registered.
+			const replaced = supervisor.has(name)
+				? supervisor.life(name).pid
+				: undefined;
+			let pid: number | undefined;
+			const pidOf = () => {
+				const known = supervisor.has(name)
 					? supervisor.life(name).pid
 					: undefined;
-				let pid: number | undefined;
-				const pidOf = () => {
-					const known = supervisor.has(name)
-						? supervisor.life(name).pid
-						: undefined;
-					return known !== undefined && known !== replaced ? known : pid;
-				};
-				let spawned: AppChild | undefined;
-				const stopAgain = watchForStopAgain(
-					config.stopAgain,
-					() => spawned,
-					(afterMs) => {
-						const text = `still running ${afterMs / 1000}s after it began shutting down: sent SIGTERM again (stopAgain)`;
-						output.announce(name, text, {
-							raw: formatStep(`${name} ${text}`),
-						});
-					},
-				);
-				// Fresh per spawn: a restart waits for its lines again.
-				const listeners = [
-					onText,
-					watchForReady(name, config),
-					watchForMilestones(name, config, pidOf),
-					stopAgain,
-				].filter((listener) => listener !== undefined);
-				const child = spawnManagedApp(name, config, root, appEnv(name), {
-					attached,
-					extraArgs: attached ? extraArgs : [],
-					productionBuild,
-					waitForExit,
-					output,
-					onText:
-						listeners.length === 0
-							? undefined
-							: (text) => {
-									for (const listener of listeners) listener(text);
-								},
-					unsetEnv: options.unsetEnv,
-				});
-				spawned = child;
-				pid = child.pid;
-				return child;
+				return known !== undefined && known !== replaced ? known : pid;
 			};
-
-			const spawnApp = (onProbation = false) =>
-				config.port === undefined
-					? spawnOwnedWorker(root, name, spawnOnce, supervisor.signal, {
-							allowEarlyExit: onProbation || spared(name),
-						})
-					: Promise.resolve(spawnOnce());
-			// A respawn first clears what the last process may have left on
-			// the app's other ports, as the first spawn did.
-			supervisor.setSpawner(name, async () => {
-				await clearExtraPorts(portScope, portsOf(name, config));
-				return spawnApp();
+			let spawned: AppChild | undefined;
+			const stopAgain = watchForStopAgain(
+				config.stopAgain,
+				() => spawned,
+				(afterMs) => {
+					const text = `still running ${afterMs / 1000}s after it began shutting down: sent SIGTERM again (stopAgain)`;
+					output.announce(name, text, {
+						raw: formatStep(`${name} ${text}`),
+					});
+				},
+			);
+			// Fresh per spawn: a restart waits for its lines again.
+			const listeners = [
+				onText,
+				watchForReady(name, config),
+				watchForMilestones(name, config, pidOf),
+				stopAgain,
+			].filter((listener) => listener !== undefined);
+			const child = spawnManagedApp(name, config, root, appEnv(name), {
+				attached,
+				extraArgs: attached ? extraArgs : [],
+				productionBuild,
+				waitForExit,
+				output,
+				onText:
+					listeners.length === 0
+						? undefined
+						: (text) => {
+								for (const listener of listeners) listener(text);
+							},
+				unsetEnv: options.unsetEnv,
 			});
+			spawned = child;
+			pid = child.pid;
+			return child;
+		};
 
-			const child = await spawnApp(probation(name));
-			await supervisor.register(name, child, {
-				probation: probation(name),
-			});
-		}
+		const spawnApp = (probationFlag = false) =>
+			config.port === undefined
+				? spawnOwnedWorker(root, name, spawnOnce, supervisor.signal, {
+						allowEarlyExit: probationFlag || spared(name),
+					})
+				: Promise.resolve(spawnOnce());
+		// A respawn first clears what the last process may have left on
+		// the app's other ports, as the first spawn did.
+		supervisor.setSpawner(name, async () => {
+			await clearExtraPorts(portScope, portsOf(name, config));
+			return spawnApp();
+		});
+
+		const child = await spawnApp(onProbation);
+		await supervisor.register(name, child, {
+			probation: onProbation,
+		});
+	}
+
+	async function spawnWave(
+		wave: Record<string, ResolvedApp>,
+		probation: (name: string) => boolean,
+		preloadedOwners?: PortOwnerSnapshot,
+	): Promise<void> {
+		const { toStart } = await prepareBatchPorts(
+			wave,
+			probation,
+			preloadedOwners,
+		);
+		await supervisor.race(
+			Promise.all(
+				toStart.map(([name, config]) =>
+					spawnPreparedApp(name, config, probation(name)),
+				),
+			),
+		);
 	}
 
 	// `readyWhen`: one promise per process, resolved when its output matches.
@@ -1549,6 +1596,51 @@ export async function startDevServers(
 			(!needsServices(name) || servicesAreReady) &&
 			(dag.deps.get(name) ?? []).every((dep) => ready.has(dep));
 
+		const recordAppFailure = (name: string, error: unknown) => {
+			if (supervisor.signal.aborted) return;
+			const failure = toAppFailure(name, error);
+			failures.push(failure);
+			for (const dep of transitiveDependents(dag, name)) {
+				blocked.add(dep);
+			}
+			if (!spareOthers) {
+				failPhase(failure);
+			}
+		};
+
+		const trackAppReadiness = (name: string) => {
+			const isEssential = essentialSet.has(name);
+			const hasDependents = (dag.dependents.get(name)?.length ?? 0) > 0;
+			const isChecked = readinessCheck(startable[name]) !== "none";
+
+			if (!isEssential && !hasDependents) {
+				// A non-essential app never holds the run up.
+				checkOnTheSide(name, false);
+				return;
+			}
+			if (!isEssential && hasDependents) {
+				checkOnTheSide(name, false);
+				ready.add(name);
+				launchReadyBatch();
+				return;
+			}
+			if (!isChecked && !hasDependents) {
+				// A worker or `healthEndpoint: false` app without `readyWhen` or
+				// in-phase dependents stays on probation until checked apps settle.
+				uncheckedLeaf.push(name);
+				return;
+			}
+
+			const readyTask = appReady(name).then(
+				() => {
+					ready.add(name);
+					launchReadyBatch();
+				},
+				(error) => recordAppFailure(name, error),
+			);
+			track(readyTask);
+		};
+
 		const launchReadyBatch = () => {
 			if (phaseFailed || supervisor.signal.aborted) {
 				checkSettled();
@@ -1565,50 +1657,32 @@ export async function startDevServers(
 			const batch = pick(phaseApps, eligible);
 
 			const spawnTask = (async () => {
-				await spawnWave(batch, probation);
+				const { toStart, reused } = await prepareBatchPorts(batch, probation);
 				if (phaseFailed || supervisor.signal.aborted) return;
 
-				for (const name of eligible) {
-					const isEssential = essentialSet.has(name);
-					const hasDependents = (dag.dependents.get(name)?.length ?? 0) > 0;
-					const isChecked = readinessCheck(startable[name]) !== "none";
+				for (const name of reused) {
+					trackAppReadiness(name);
+				}
 
-					if (!isEssential && !hasDependents) {
-						// A non-essential app never holds the run up.
-						checkOnTheSide(name, false);
-						continue;
-					}
-					if (!isEssential && hasDependents) {
-						checkOnTheSide(name, false);
-						ready.add(name);
-						launchReadyBatch();
-						continue;
-					}
-					if (!isChecked && !hasDependents) {
-						// A worker or `healthEndpoint: false` app without `readyWhen` or
-						// in-phase dependents stays on probation until checked apps settle.
-						uncheckedLeaf.push(name);
-						continue;
-					}
-
-					const readyTask = appReady(name).then(
-						() => {
-							ready.add(name);
-							launchReadyBatch();
-						},
-						(error) => {
+				// Each app runs its own `beforeApp`, `prebuild`, spawn and readiness
+				// independently so a slow prebuild never holds back unrelated siblings.
+				for (const [name, config] of toStart) {
+					const nodeTask = (async () => {
+						try {
+							await spawnPreparedApp(name, config, probation(name));
+						} catch (error) {
 							if (supervisor.signal.aborted) return;
-							const failure = toAppFailure(name, error);
-							failures.push(failure);
-							for (const dep of transitiveDependents(dag, name)) {
-								blocked.add(dep);
-							}
 							if (!spareOthers) {
-								failPhase(failure);
+								failPhase(error);
+								return;
 							}
-						},
-					);
-					track(readyTask);
+							recordAppFailure(name, error);
+							return;
+						}
+						if (phaseFailed || supervisor.signal.aborted) return;
+						trackAppReadiness(name);
+					})();
+					track(nodeTask);
 				}
 			})().catch((error) => {
 				if (!supervisor.signal.aborted) failPhase(error);

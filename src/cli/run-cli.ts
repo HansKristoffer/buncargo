@@ -886,6 +886,7 @@ async function runDevFlow<
 				withSignal(env.waitForServer(url, timeout), signal),
 			context: { root: env.root, projectName: env.projectName },
 			runtime,
+			portMode: env.portMode,
 			skipContainers: !hasServices,
 		});
 	let classifiedApps: ClassifiedCliApps = isOneShot(args.values)

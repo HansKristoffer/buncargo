@@ -5,9 +5,11 @@ import { dirname } from "node:path";
 import {
 	getRoutesPath,
 	loadHostRoutes,
+	readCertStat,
 	removeHostRoutes,
 	upsertHostRoutes,
 } from "../core/hosts";
+import { getCertPath } from "../core/hosts/paths";
 import { pidRouteOwners } from "../core/hosts/registry";
 import { useTempDirs, useTempHome } from "../core/test-env.testing";
 import { lookupOnPath } from "../core/tool-binary";
@@ -122,7 +124,7 @@ const readyMachine = (
 	overrides: Partial<NamedHostsDeps> = {},
 ): NamedHostsDeps => ({
 	ensureHostsReady: async () => ({ ok: true, caPath: "/ca.pem" }),
-	syncCertificateForRoutes: async () => {},
+	syncCertificateForRoutes: async () => ({ minted: false }),
 	waitForDaemonRoutes: async () => ({ ok: true }),
 	owners: pidRouteOwners,
 	...overrides,
@@ -256,6 +258,41 @@ describe("activateNamedHosts", () => {
 		expect(
 			await activateNamedHosts(env, { enabled: true }, readyMachine()),
 		).toEqual(expected);
+	});
+
+	it("skips the second syncCertificateForRoutes when the first pass did not mint and cert stat is unchanged", async () => {
+		const { env } = loopbackEnv();
+		const certPath = getCertPath();
+		mkdirSync(dirname(certPath), { recursive: true });
+		writeFileSync(certPath, "existing-cert");
+		const stat = readCertStat(certPath);
+
+		let calls = 0;
+		await activateNamedHosts(
+			env,
+			{ enabled: true },
+			readyMachine({
+				syncCertificateForRoutes: async () => {
+					calls++;
+					return { minted: false, certStat: stat };
+				},
+			}),
+		);
+		expect(calls).toBe(1);
+
+		// When the first pass minted, the second pass still runs.
+		calls = 0;
+		await activateNamedHosts(
+			env,
+			{ enabled: true },
+			readyMachine({
+				syncCertificateForRoutes: async () => {
+					calls++;
+					return { minted: true, certStat: stat };
+				},
+			}),
+		);
+		expect(calls).toBe(2);
 	});
 });
 

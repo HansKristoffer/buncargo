@@ -85,7 +85,9 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
 - **Mint before publish.** The plan's hostnames are minted (`syncCertificateForRoutes({ include })`)
   before they reach the registry; published first, the daemon's next poll serves them with a
   certificate that omits them. A second `syncCertificateForRoutes` after publishing, under the same
-  lock, covers a concurrent run that minted in the gap; it mints nothing when the leaf suffices.
+  lock, runs only when the first pass minted or the leaf file's `(mtimeMs, ino)` changed in the
+  gap, covering a concurrent run that minted while skipping redundant lock/parse work on steady
+  starts.
 - `activateNamedHosts` returns warnings rather than printing them (a takeover activates twice, and
   only the second describes the banner's URLs). Every way it ends on `localhost:port` reverts
   `env.urls` and withdraws what the checkout registered (`withdrawHostRoutes`), unless another live
