@@ -1089,7 +1089,7 @@ URLs), not its live footer.
 | `/` | Live search in Overview (filters + highlights) or the selected app pane (`n` / `N` cycle matches) |
 | `e` | Overview: errors and warnings only (keeping multi-line error blocks and stack frames whole) |
 | `w` | Overview: toggle soft line wrapping |
-| `o` / `y` | Open or copy the app's URL (the Overview offers a picker) |
+| `o` / `y` | Open or copy the app's URL (the Overview offers a picker). With no browser on the machine buncargo runs on (a remote server), `o` copies the URL instead |
 | `r` | Restart the selected app (or run the selected reactive task on demand). On an app the run left out (`off`), start it |
 | `s` | Stop or start the selected app without ending the run (starts an `off` app, or cancels a running reactive task) |
 | `c` | Clear the current pane |
@@ -1115,6 +1115,11 @@ This is the TUI's own
 selection, because the terminal cannot select while the TUI reports the mouse;
 Option-drag (iTerm, Terminal) or Shift-drag (most others) still selects
 natively.
+
+The selected app's URL in the header is a terminal hyperlink (OSC 8): in a
+terminal that supports them, clicking it opens it in the browser of the machine
+the terminal runs on, which is the one to use when buncargo runs on a remote
+server.
 
 Keys an app declares in `actions` show in the footer once their capture has a
 value. Anything else that prints during the run (hooks, warnings) lands in the

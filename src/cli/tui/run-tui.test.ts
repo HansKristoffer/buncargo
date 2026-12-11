@@ -281,8 +281,8 @@ describe("RunTui mouse", () => {
 		});
 		try {
 			tui.start();
-			// Row 1 header, 2 Overview, 3 the rule, 4 api, 5 web.
-			type(tui, "\u001b[<0;3;5M\u001b[<0;3;5m");
+			// Row 1 header, 2 its rule, 3 Overview, 4 the rule, 5 api, 6 web.
+			type(tui, "\u001b[<0;3;6M\u001b[<0;3;6m");
 			expect(await frame(terminal, "http://web.test")).toContain(
 				"http://web.test",
 			);
@@ -448,7 +448,7 @@ describe("RunTui selection", () => {
 			tui.start();
 			output.line("api", "first line");
 			output.line("api", `second ${"x".repeat(200)} end`);
-			// 80x20 terminal: sidebar 1-18, divider 19, the pane from column 20 and rows 2..19; the two
+			// 80x20 terminal: sidebar 1-18, divider 19, the pane from column 20 and rows 3..19; the two
 			// lines sit on the last two pane rows.
 			type(tui, press(20, 18) + drag(80, 19) + release(80, 19));
 			expect(copied).toHaveLength(1);
@@ -477,8 +477,8 @@ describe("RunTui selection", () => {
 			await new Promise<void>((resolve) =>
 				screen.term.write("alpha beta\r\ngamma delta\r\n", resolve),
 			);
-			type(tui, press(3, 4) + release(3, 4)); // select api
-			type(tui, press(26, 2) + drag(24, 3) + release(24, 3));
+			type(tui, press(3, 5) + release(3, 5)); // select api
+			type(tui, press(26, 3) + drag(24, 4) + release(24, 4));
 			expect(copied).toEqual(["beta\ngamma"]);
 		} finally {
 			tui.stop();
@@ -502,8 +502,8 @@ describe("RunTui selection", () => {
 			await new Promise<void>((resolve) =>
 				screen.term.write(`${rows.join("\r\n")}\r\n`, resolve),
 			);
-			type(tui, press(3, 4) + release(3, 4)); // select api
-			type(tui, press(20, 2) + drag(80, 6) + release(80, 6));
+			type(tui, press(3, 5) + release(3, 5)); // select api
+			type(tui, press(20, 3) + drag(80, 7) + release(80, 7));
 			expect(copied).toEqual([
 				[
 					" Your app is running. Press p to open the preview in the browser.",
@@ -529,8 +529,8 @@ describe("RunTui selection", () => {
 			await new Promise<void>((resolve) =>
 				screen.term.write(`${long}\r\ndone\r\n`, resolve),
 			);
-			type(tui, press(3, 4) + release(3, 4)); // select api
-			type(tui, press(20, 2) + drag(80, 4) + release(80, 4));
+			type(tui, press(3, 5) + release(3, 5)); // select api
+			type(tui, press(20, 3) + drag(80, 5) + release(80, 5));
 			expect(copied).toEqual([`${long}\ndone`]);
 		} finally {
 			tui.stop();
@@ -585,21 +585,21 @@ describe("RunTui selection", () => {
 			let text = "";
 			for (let i = 0; i < 10_100; i++) text += `app-${i}\r\n`;
 			await write(text);
-			type(tui, press(3, 4) + release(3, 4)); // select api
+			type(tui, press(3, 5) + release(3, 5)); // select api
 			// The top pane row, whole.
-			type(tui, press(20, 2) + drag(80, 2));
+			type(tui, press(20, 3) + drag(80, 3));
 			const top = screen.term.buffer.active.getLine(
 				screen.term.buffer.active.baseY,
 			);
 			const selected = top?.translateToString(true);
 			await write("more\r\n");
-			type(tui, release(80, 2));
+			type(tui, release(80, 3));
 			expect(copied).toEqual([selected ?? ""]);
 
 			// The app switching screens under a drag ends it: nothing is copied.
-			type(tui, press(20, 2) + drag(80, 3));
+			type(tui, press(20, 3) + drag(80, 4));
 			await write("\u001b[?1049h");
-			type(tui, release(80, 3));
+			type(tui, release(80, 4));
 			expect(copied).toHaveLength(1);
 		} finally {
 			tui.stop();
@@ -628,9 +628,9 @@ describe("RunTui selection", () => {
 			);
 			screen.input = () => {};
 			type(tui, "j\r");
-			type(tui, press(26, 2) + drag(24, 3));
+			type(tui, press(26, 3) + drag(24, 4));
 			type(tui, "x");
-			type(tui, release(24, 3));
+			type(tui, release(24, 4));
 			expect(copied).toEqual([]);
 		} finally {
 			tui.stop();
@@ -657,7 +657,7 @@ describe("RunTui selection", () => {
 			const continuationRow = frameRows.findIndex((row) =>
 				Bun.stripANSI(row).includes("TARGET_TOKEN"),
 			);
-			expect(continuationRow).toBeGreaterThanOrEqual(2);
+			expect(continuationRow).toBeGreaterThanOrEqual(3);
 			const stripped = Bun.stripANSI(frameRows[continuationRow] ?? "");
 			const startCol = stripped.indexOf("TARGET_TOKEN") - (paneStart - 1);
 			const endCol = startCol + "TARGET_TOKEN".length - 1;
@@ -742,7 +742,7 @@ describe("RunTui state", () => {
 			type(tui, "j\r");
 			type(
 				tui,
-				"\u001b[<0;26;2M\u001b[<32;24;3M\u001b[<0;24;3m", // drag to copy
+				"\u001b[<0;26;3M\u001b[<32;24;4M\u001b[<0;24;4m", // drag to copy
 			);
 			await frame("Copied");
 			const since = terminal.writes.length;
@@ -775,13 +775,47 @@ describe("RunTui state", () => {
 		}
 	});
 
+	// On a remote server the browser is on the terminal's machine, not this one.
+	it("copies the URL `o` cannot open, and links it in the header", async () => {
+		const terminal = fakeTerminal();
+		const copied: string[] = [];
+		const tui = new RunTui({
+			output: new RunOutput({ terminals: "pipe" }),
+			apps: ["api"],
+			urlFor: () => "http://api.test:5173",
+			quit: () => {},
+			stdin: terminal.stdin,
+			stdout: terminal.stdout,
+			copy: (text) => {
+				copied.push(text);
+				return "terminal";
+			},
+			open: () => false,
+		});
+		try {
+			tui.start();
+			type(tui, "j");
+			type(tui, "o");
+			await until(() => drawn(terminal).includes("No browser"));
+			expect(drawn(terminal)).toContain(
+				"No browser on this machine; copied http://api.test:5173 (through the terminal)",
+			);
+			expect(copied).toEqual(["http://api.test:5173"]);
+
+			const header = (tui as unknown as { frame: string[] }).frame[0] ?? "";
+			expect(header).toContain("\u001b]8;;http://api.test:5173\u001b\\");
+		} finally {
+			tui.stop();
+		}
+	});
+
 	// The Overview already kept its place; an app's pane slid with each line.
 	it("keeps a scrolled-back app pane on the same text as the app prints", async () => {
 		const { tui, output, terminal, frame } = setup();
 		/** The text on the pane's top row as last drawn. */
 		const topRow = () =>
 			/row-\d+/.exec(
-				Bun.stripANSI((tui as unknown as { frame: string[] }).frame[1] ?? ""),
+				Bun.stripANSI((tui as unknown as { frame: string[] }).frame[2] ?? ""),
 			)?.[0];
 		try {
 			tui.start();
@@ -1152,6 +1186,7 @@ describe("RunTui state", () => {
 
 	it("supports clear (`c`), copy URL (`y`), wrap (`w`), sidebar toggle (`b`), info (`i`), and gives declared actions priority over `g`", async () => {
 		const copied: string[] = [];
+		const opened: string[] = [];
 		const terminal = fakeTerminal();
 		const output = new RunOutput({ terminals: "pipe" });
 		const tui = new RunTui({
@@ -1167,6 +1202,10 @@ describe("RunTui state", () => {
 			copy: (text) => {
 				copied.push(text);
 				return "clipboard";
+			},
+			open: (url) => {
+				opened.push(url);
+				return true;
 			},
 		});
 		const frame = async (text: string, since = 0) => {
@@ -1223,7 +1262,8 @@ describe("RunTui state", () => {
 			// Declared action `g` wins over scroll-to-top `g`.
 			since = terminal.writes.length;
 			type(tui, "g");
-			await frame("graphiql.example.test", since);
+			await frame("Opened https://graphiql.example.test", since);
+			expect(opened).toEqual(["https://graphiql.example.test"]);
 		} finally {
 			tui.stop();
 		}

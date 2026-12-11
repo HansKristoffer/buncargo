@@ -112,6 +112,11 @@ text stays concealed) and copies whole lines (`overviewPlainLine`, not the cut-o
 `clipboard.ts` (`pbcopy`/`wl-copy`/`xclip`, else OSC 52); tests inject `copy` so they never touch
 the real clipboard.
 
+`o` opens a browser on the machine buncargo runs on. On a remote server there is none, so it copies
+the URL instead: OSC 52 reaches the clipboard of the machine the terminal runs on, where the browser
+is. For the same reason the header's app URL is an OSC 8 link, which the terminal opens itself. Tests
+inject `open`, as they do `copy`, so they never start a real browser.
+
 Rows the terminal wrapped are joined from xterm's `isWrapped`. Rows an app wrapped itself (Ink
 breaks at the pane width with real newlines) look like separate lines, so `wrapJoint` guesses from
 widths, leaning toward keeping a break, and never joins after a line the terminal had to wrap

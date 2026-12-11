@@ -20,7 +20,7 @@ import {
 	type RunOutput,
 } from "../../core/process/run-output";
 import { splitCommandLine } from "../../core/shell-quote";
-import { colorizeName } from "../../core/style";
+import { colorizeName, formatHyperlink } from "../../core/style";
 import { startWhenBound } from "../dev-late-start";
 import { copyToClipboard } from "./clipboard";
 import {
@@ -33,6 +33,7 @@ import {
 	type OverviewRowMap,
 	overviewPlainLine,
 	renderFooter,
+	renderHeaderRule,
 	renderInfo,
 	renderScreenRow,
 	type SidebarNotice,
@@ -49,6 +50,9 @@ import {
 // cursor, and stdout/console. Anything else printing would scribble over the
 // frame, so it lands in the Overview as a `buncargo` line instead. `stop()`
 // gives all of that back, and so does process exit, whatever caused it.
+
+// The header and the rule under it; the pane's first row is terminal row 3 (1-based).
+const PANE_TOP = 3;
 
 /** A key an app or integration declared (`AppConfig.actions`). */
 export interface TuiAction {
@@ -88,6 +92,8 @@ interface RunTuiOptions {
 	stdout?: NodeJS.WriteStream;
 	/** Where a selection or URL copy goes. Default: the system clipboard. */
 	copy?(text: string): "clipboard" | "terminal";
+	/** Open a URL or file in a browser; false when nothing could. Default: `openUrl`. */
+	open?(target: string): boolean;
 }
 
 const SIDEBAR_MIN = 18;
@@ -419,7 +425,7 @@ export class RunTui {
 		const gutter = side > 0 ? 1 : 0;
 		return {
 			cols: Math.max(1, cols - side - gutter),
-			rows: Math.max(0, rows - 2),
+			rows: Math.max(0, rows - PANE_TOP),
 		};
 	}
 
@@ -1119,11 +1125,15 @@ export class RunTui {
 	}
 
 	private copyUrl(app: string, url: string): void {
+		this.flash(`Copied ${app} URL: ${url}${this.copy(url)}`);
+	}
+
+	/** Copy `text`, returning how, for the message: "" or " (through the terminal)". */
+	private copy(text: string): string {
 		const where = this.options.copy
-			? this.options.copy(url)
-			: copyToClipboard(url, (sequence) => this.write(sequence));
-		const route = where === "terminal" ? " (through the terminal)" : "";
-		this.flash(`Copied ${app} URL: ${url}${route}`);
+			? this.options.copy(text)
+			: copyToClipboard(text, (sequence) => this.write(sequence));
+		return where === "terminal" ? " (through the terminal)" : "";
 	}
 
 	private triggerRestart(app: string, verbOverride?: string): void {
@@ -1383,12 +1393,12 @@ export class RunTui {
 					this.sidebarOffset,
 					this.options.sidebarNotice?.(),
 				);
-				if (sidebar.hitAction(row - 2) && this.options.onNoticeAction) {
+				if (sidebar.hitAction(row - PANE_TOP) && this.options.onNoticeAction) {
 					this.leaveOverlayForClick();
 					this.options.onNoticeAction();
 					return;
 				}
-				const hit = sidebar.hitAt(row - 2);
+				const hit = sidebar.hitAt(row - PANE_TOP);
 				if (hit !== undefined) {
 					this.leaveOverlayForClick();
 					this.select(hit);
@@ -1488,7 +1498,7 @@ export class RunTui {
 		const side = this.effectiveSidebarWidth();
 		const paneStartCol = side > 0 ? side + 2 : 1;
 		const x = clamp(column - paneStartCol, 0, pane.cols - 1);
-		const y = clamp(row - 2, 0, pane.rows - 1);
+		const y = clamp(row - PANE_TOP, 0, pane.rows - 1);
 		if (!this.selectedApp()) {
 			const rowMap = this.overviewLayout(pane).rowMap;
 			const mapped = rowMap[y] ?? rowMap.find((entry) => entry !== undefined);
@@ -1615,13 +1625,9 @@ export class RunTui {
 		text = text.trimEnd();
 		if (!text) return;
 
-		const where = this.options.copy
-			? this.options.copy(text)
-			: copyToClipboard(text, (sequence) => this.write(sequence));
-
+		const route = this.copy(text);
 		const count = text.split("\n").length;
 		const size = count === 1 ? `${text.length} characters` : `${count} lines`;
-		const route = where === "terminal" ? " (through the terminal)" : "";
 		this.flash(`Copied ${size}${route}`);
 	}
 
@@ -1685,8 +1691,19 @@ export class RunTui {
 		if (anchor) this.anchors.set(key, anchor);
 	}
 
-	private open(url: string): void {
-		this.flash(openUrl(url) ? `Opened ${url}` : `Could not open ${url}`);
+	/**
+	 * Open `target` here or, with no browser on this machine (a remote
+	 * server), copy it instead: over OSC 52 it reaches the clipboard of the
+	 * machine the terminal is on, where the browser is.
+	 */
+	private open(target: string): void {
+		if ((this.options.open ?? openUrl)(target)) {
+			this.flash(`Opened ${target}`);
+			return;
+		}
+		this.flash(
+			`No browser on this machine; copied ${target}${this.copy(target)}`,
+		);
 	}
 
 	private buildMergedOverviewLog(dir: string): string | undefined {
@@ -1884,10 +1901,10 @@ export class RunTui {
 			body = this.renderMain(app, pane);
 		}
 
-		const next =
-			rows <= 1
-				? [this.header(app, side, cols)]
-				: [this.header(app, side, cols), ...body, this.footer(app, cols)];
+		// Too short for the rule, the header keeps the footer; for the footer, only itself.
+		const next = [this.header(app, side, cols)];
+		if (rows >= PANE_TOP) next.push(renderHeaderRule(side, cols));
+		if (rows > 1) next.push(...body, this.footer(app, cols));
 
 		let out = "";
 		next.forEach((row, index) => {
@@ -1905,7 +1922,7 @@ export class RunTui {
 		if (showAppCursor && screen) {
 			const buffer = screen.term.buffer.active;
 			const paneStartCol = side > 0 ? side + 2 : 1;
-			const cursorRow = Math.min(buffer.cursorY + 2, rows - 1);
+			const cursorRow = Math.min(buffer.cursorY + PANE_TOP, rows - 1);
 			const cursorCol = Math.min(paneStartCol + buffer.cursorX, cols);
 			out += `\u001b[${cursorRow};${cursorCol}H\u001b[?25h`;
 		} else {
@@ -2070,7 +2087,11 @@ export class RunTui {
 				this.taskSet.has(app) || this.notStarted(app)
 					? undefined
 					: this.options.urlFor(app);
-			const address = url ? `  ${pc.cyan(url)}` : "";
+			// A link the terminal opens on its own machine, which is where the
+			// browser is when buncargo runs on a remote server.
+			const address = url
+				? `  ${formatHyperlink(url, pc.cyan(url), true)}`
+				: "";
 			let search = "";
 			if (this.searchQuery) {
 				const matchLabel =

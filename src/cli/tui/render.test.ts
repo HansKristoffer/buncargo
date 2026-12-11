@@ -5,9 +5,22 @@ import {
 	joinRows,
 	layoutOverview,
 	layoutSidebar,
+	renderHeaderRule,
 	renderInfo,
 	wrapJoint,
 } from "./render";
+
+describe("renderHeaderRule", () => {
+	it("crosses the sidebar divider and spans the terminal", () => {
+		const rule = Bun.stripANSI(renderHeaderRule(4, 10));
+		expect(rule).toBe("────┼─────");
+		expect(Bun.stringWidth(rule)).toBe(10);
+	});
+
+	it("is one plain rule without a sidebar", () => {
+		expect(Bun.stripANSI(renderHeaderRule(0, 6))).toBe("──────");
+	});
+});
 
 describe("highlightColumns", () => {
 	// An app row as `renderScreenRow` draws it, with concealed text (SGR 8).
