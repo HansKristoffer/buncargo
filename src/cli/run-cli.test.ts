@@ -10,6 +10,7 @@ import { getRoutesPath } from "../core/hosts";
 import { acquireLease, readLeases, releaseLeases } from "../core/leases";
 import { listRunLogDirs } from "../core/process/app-logs";
 import { isProcessAlive } from "../core/process/lifecycle";
+import * as promptModule from "../core/prompt";
 import {
 	buildRunEntry,
 	findRunsByRoot,
@@ -39,6 +40,7 @@ import type {
 	DevEnvironment,
 	ServiceConfig,
 } from "../types";
+import * as devAttach from "./dev-attach";
 import { type DetachedReport, readDetachedReport } from "./dev-detach";
 import { requestRestart } from "./restart-requests";
 import { decideSpawn, runCli, withTakenOver } from "./run-cli";
@@ -105,6 +107,8 @@ function createStubEnv(
 			onlyApps?: string[];
 		}) => void | Promise<void>;
 		setPublicUrls?: (urls: Record<string, string>) => void;
+		/** Prepare reports a seed that runs alongside the apps. */
+		overlapSeed?: boolean;
 	} = {},
 ): StubEnv {
 	const apps = options.apps ?? {
@@ -194,7 +198,7 @@ function createStubEnv(
 		runSeed: async () => ({ status: "not-configured" }),
 	} as unknown as StubEnv;
 
-	registerStubInternals(env, options.prepare);
+	registerStubInternals(env, options.prepare, options.overlapSeed);
 	return env;
 }
 
@@ -206,6 +210,7 @@ function createStubEnv(
 function registerStubInternals(
 	env: StubEnv,
 	prepare: StubPrepare | undefined,
+	overlapSeed = false,
 ): void {
 	let report: (message: string, problem: boolean) => void = () => {};
 	const claim = createRunClaimApi(
@@ -277,7 +282,9 @@ function registerStubInternals(
 				seed:
 					prepareOptions.seed === "force"
 						? { kind: "ran", outcome: await env.runSeed({ force: true }) }
-						: { kind: "none" },
+						: overlapSeed
+							? { kind: "overlap" }
+							: { kind: "none" },
 				onPhase: prepareOptions.onPhase,
 			};
 		},
@@ -658,6 +665,248 @@ it("does not offer to take over a run whose tunnels it inherited", async () => {
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
+});
+
+describe("runCli attaching to an existing running buncargo instance", () => {
+	it("connects to the running instance without prompting and leaves it running on quit", async () => {
+		const root = tempDir("buncargo-attach-quit-");
+		const [apiPort] = freePorts(1);
+		const server = await listenServer(apiPort);
+		const interactive = spyOn(promptModule, "isInteractive").mockReturnValue(
+			true,
+		);
+		const prompt = spyOn(takeover, "promptTakeover").mockImplementation(
+			async () => false,
+		);
+		const attachedSessions: string[] = [];
+		const attach = spyOn(devAttach, "attachToExistingRun").mockImplementation(
+			async (input) => {
+				attachedSessions.push(input.run.sessionId);
+				return "quit";
+			},
+		);
+		try {
+			await publishRun({
+				...buildRunEntry({
+					sessionId: "existing-owner",
+					projectPrefix: "stub",
+					projectName: "stub-cli",
+					root,
+					isWorktree: false,
+				}),
+				apps: [
+					{
+						name: "api",
+						port: apiPort,
+						pid: process.pid,
+						url: `http://localhost:${apiPort}`,
+						loopbackUrl: `http://localhost:${apiPort}`,
+						status: "ready",
+					},
+				],
+			});
+			const env = createStubEnv({
+				root,
+				services: {},
+				apps: {
+					api: {
+						port: apiPort,
+						devCommand: "bun run api",
+						healthEndpoint: "/",
+						requiredServices: [],
+					},
+				},
+				ports: { api: apiPort },
+			});
+			await withEnv({ CI: "1" }, () =>
+				runCli(env, { args: ["--no-hosts"], watchdog: false }),
+			);
+			expect(attachedSessions).toEqual(["existing-owner"]);
+			expect(prompt).not.toHaveBeenCalled();
+		} finally {
+			interactive.mockRestore();
+			prompt.mockRestore();
+			attach.mockRestore();
+			await retireRuns(
+				(await loadRuns()).filter((run) => run.sessionId === "existing-owner"),
+			);
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
+
+	it("takes over and starts the app in this terminal when the user chooses restart here", async () => {
+		const root = tempDir("buncargo-attach-takeover-");
+		const child = spawn(
+			process.execPath,
+			[
+				"-e",
+				'const s = Bun.serve({port: 0, fetch: () => new Response("old")}); console.log(s.port)',
+			],
+			{ cwd: root, detached: true, stdio: ["ignore", "pipe", "ignore"] },
+		);
+		const interactive = spyOn(promptModule, "isInteractive").mockReturnValue(
+			true,
+		);
+		const prompt = spyOn(takeover, "promptTakeover").mockImplementation(
+			async () => false,
+		);
+		const attach = spyOn(devAttach, "attachToExistingRun").mockImplementation(
+			async () => {
+				// Switch back to stream mode after takeover so the one-shot app exits cleanly in this test.
+				interactive.mockReturnValue(false);
+				return "takeover";
+			},
+		);
+		try {
+			const apiPort = await new Promise<number>((resolve, reject) => {
+				child.stdout.once("data", (data) =>
+					resolve(Number(String(data).trim())),
+				);
+				child.once("error", reject);
+			});
+			await publishRun({
+				...buildRunEntry({
+					sessionId: "existing-owner-takeover",
+					projectPrefix: "stub",
+					projectName: "stub-cli",
+					root,
+					isWorktree: false,
+				}),
+				apps: [
+					{
+						name: "api",
+						port: apiPort,
+						pid: child.pid,
+						url: `http://localhost:${apiPort}`,
+						loopbackUrl: `http://localhost:${apiPort}`,
+						status: "ready",
+					},
+				],
+			});
+			const env = createStubEnv({
+				root,
+				services: {},
+				apps: {
+					api: {
+						port: apiPort,
+						devCommand: "printf taken > api-taken",
+						healthEndpoint: false,
+						requiredServices: [],
+					},
+				},
+				ports: { api: apiPort },
+			});
+			await withEnv({ CI: "1" }, () =>
+				runCli(env, { args: ["--no-hosts"], watchdog: false }),
+			);
+			expect(attach).toHaveBeenCalledTimes(1);
+			expect(prompt).not.toHaveBeenCalled();
+			expect(await Bun.file(join(root, "api-taken")).text()).toBe("taken");
+		} finally {
+			interactive.mockRestore();
+			prompt.mockRestore();
+			attach.mockRestore();
+			await retireRuns(
+				(await loadRuns()).filter(
+					(run) => run.sessionId === "existing-owner-takeover",
+				),
+			);
+			if (child.pid) {
+				try {
+					process.kill(-child.pid, "SIGKILL");
+				} catch {
+					/* Already stopped by takeover. */
+				}
+			}
+		}
+	}, 15_000);
+
+	it("falls back to promptTakeover with --no-tui, a pending seed, or when no buncargo run owns the port", async () => {
+		const root = tempDir("buncargo-attach-fallback-");
+		const [apiPort] = freePorts(1);
+		const server = await listenServer(apiPort);
+		const interactive = spyOn(promptModule, "isInteractive").mockReturnValue(
+			true,
+		);
+		const prompt = spyOn(takeover, "promptTakeover").mockImplementation(
+			async () => false,
+		);
+		const attach = spyOn(devAttach, "attachToExistingRun").mockImplementation(
+			async () => "quit",
+		);
+		try {
+			const makeEnv = (overlapSeed = false) =>
+				createStubEnv({
+					root,
+					overlapSeed,
+					services: {},
+					apps: {
+						api: {
+							port: apiPort,
+							devCommand: "bun run api",
+							healthEndpoint: "/",
+							requiredServices: [],
+						},
+					},
+					ports: { api: apiPort },
+				});
+
+			// Non-buncargo process on port: no live run in runs.json => prompts.
+			await withEnv({ CI: "1" }, () =>
+				runCli(makeEnv(), { args: ["--no-hosts"], watchdog: false }),
+			);
+			expect(prompt).toHaveBeenCalledTimes(1);
+			expect(attach).not.toHaveBeenCalled();
+
+			// Live buncargo run exists, but --no-tui disables the TUI => prompts.
+			await publishRun({
+				...buildRunEntry({
+					sessionId: "existing-owner-notui",
+					projectPrefix: "stub",
+					projectName: "stub-cli",
+					root,
+					isWorktree: false,
+				}),
+				apps: [
+					{
+						name: "api",
+						port: apiPort,
+						pid: process.pid,
+						url: `http://localhost:${apiPort}`,
+						loopbackUrl: `http://localhost:${apiPort}`,
+						status: "ready",
+					},
+				],
+			});
+			await withEnv({ CI: "1" }, () =>
+				runCli(makeEnv(), {
+					args: ["--no-hosts", "--no-tui"],
+					watchdog: false,
+				}),
+			);
+			expect(prompt).toHaveBeenCalledTimes(2);
+			expect(attach).not.toHaveBeenCalled();
+
+			// A seed still has to run in this terminal, which attaching would skip.
+			await withEnv({ CI: "1" }, () =>
+				runCli(makeEnv(true), { args: ["--no-hosts"], watchdog: false }),
+			);
+			expect(prompt).toHaveBeenCalledTimes(3);
+			expect(attach).not.toHaveBeenCalled();
+		} finally {
+			interactive.mockRestore();
+			prompt.mockRestore();
+			attach.mockRestore();
+			await retireRuns(
+				(await loadRuns()).filter(
+					(run) => run.sessionId === "existing-owner-notui",
+				),
+			);
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
 });
 
 describe("runCli phased tunnels and attach", () => {

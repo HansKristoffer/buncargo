@@ -5,7 +5,7 @@ import {
 	formatSection,
 	isBlankLogLine,
 } from "../style";
-import type { AppLogs } from "./app-logs";
+import { type AppLogs, LOG_EVENT_PREFIX } from "./app-logs";
 import { AppScreen, HEADLESS_SCREEN_SCROLLBACK } from "./app-screen";
 import { forEachLine } from "./line-splitter";
 import { type CapturedValue, stripTerminalOutput } from "./output-capture";
@@ -263,10 +263,17 @@ export class RunOutput {
 	private tails = new Map<string, string[]>();
 
 	readonly logs?: AppLogs;
+	private readonly tailLimit: number;
 
-	constructor(options: { terminals: AppTerminals; logs?: AppLogs }) {
+	constructor(options: {
+		terminals: AppTerminals;
+		logs?: AppLogs;
+		/** Maximum plain lines kept per app for non-PTY panes (default: 50). */
+		tailLines?: number;
+	}) {
 		this.terminals = options.terminals;
 		this.logs = options.logs;
+		this.tailLimit = options.tailLines ?? TAIL_LINES;
 	}
 
 	subscribe(listener: RunOutputListener): () => void {
@@ -275,7 +282,11 @@ export class RunOutput {
 	}
 
 	/** One complete line of an app's output. */
-	line(app: string, raw: string, options: { echoed?: boolean } = {}): void {
+	line(
+		app: string,
+		raw: string,
+		options: { echoed?: boolean; time?: Date } = {},
+	): void {
 		if (isBlankLogLine(raw)) return;
 		const text = stripTerminalOutput(raw).replace(/\n/g, " ").trimEnd();
 		if (!text.trim()) return;
@@ -283,7 +294,7 @@ export class RunOutput {
 			app,
 			raw,
 			text,
-			time: new Date(),
+			time: options.time ?? new Date(),
 			event: false,
 			echoed: options.echoed,
 			level: lineLevel(text),
@@ -291,8 +302,20 @@ export class RunOutput {
 	}
 
 	/** A line buncargo says about an app. */
-	event(app: string, text: string, level?: OutputLine["level"]): void {
-		this.emit({ app, raw: text, text, time: new Date(), event: true, level });
+	event(
+		app: string,
+		text: string,
+		level?: OutputLine["level"],
+		time?: Date,
+	): void {
+		this.emit({
+			app,
+			raw: text,
+			text,
+			time: time ?? new Date(),
+			event: true,
+			level,
+		});
 	}
 
 	/** An event stream mode prints as well, as `raw`. */
@@ -306,10 +329,14 @@ export class RunOutput {
 		this.emit({ app, raw, text, time, event: true, announced: true, level });
 	}
 
-	state(app: string, state: AppStateDetail): void {
+	state(
+		app: string,
+		state: AppStateDetail,
+		options: { quiet?: boolean } = {},
+	): void {
 		this.states.set(app, state);
 
-		if (state.state !== "starting") {
+		if (!options.quiet && state.state !== "starting") {
 			const text =
 				state.detail && state.detail !== state.state
 					? `${state.state} (${state.detail})`
@@ -403,13 +430,13 @@ export class RunOutput {
 		if (!line.event) {
 			const tail = this.tails.get(line.app) ?? [];
 			tail.push(line.text);
-			if (tail.length > TAIL_LINES) tail.shift();
+			if (tail.length > this.tailLimit) tail.shift();
 			this.tails.set(line.app, tail);
 		}
 
 		this.logs?.write(
 			line.app,
-			line.event ? `[buncargo] ${line.text}` : line.text,
+			line.event ? `${LOG_EVENT_PREFIX}${line.text}` : line.text,
 			line.time,
 		);
 

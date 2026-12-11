@@ -79,17 +79,34 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
 
 ## The dev flow
 
-- **Takeover** (`takeover.ts`): when every selected app is already running, `dev` prompts, and on
-  `y` (or `--takeover`) stops those ports' owners and spawns them here. Reuse stays the default
-  and a bare Enter declines, because taking over kills servers in a terminal the developer may not
-  be looking at. Only apps with a `devCommand` are candidates: stopping one buncargo does not spawn
-  would leave it down. The decision is made before the selection summary and banner, so both
-  describe the run that happens. `run-cli.ts` then calls `activateNamedHosts` again with the
-  taken-over apps: the first attempt left the other run as the routes' owner, and that
-  `buncargo dev` is still alive after its server is killed, so its exit would delete the routes
-  and the new run's URLs would 404. The `takeover` option moves those routes, and only those, to
-  this run's pid. The other run tears down safely: `releaseNamedHosts` drops only routes carrying
-  its own pid, and `env.releaseRun()` hands containers to the watchdog's idle hold.
+- **Takeover and live attach** (`takeover.ts`, `dev-attach.ts`): when every selected app is
+  already running, an interactive TUI `dev` looks for the live run of this stack (same
+  `projectName`) that runs every one of them itself (`selectAttachableRun`) and opens the TUI
+  connected to it (`attachToExistingRun`): its log files replayed and followed through
+  `readLogLines` (`app-logs.ts`), its rows mirrored from `runs.json`, `r` sent as a restart
+  request and `s` as `stopTarget` without force, so a reused row or the other terminal's attached
+  app is refused. The TUI starts before the history replays: `RunOutput` keeps no Overview
+  backlog for a late subscriber. Watching is not running: the viewer releases its claim, so
+  readers that take a checkout's newest live run (`wait --seed`, `env`) read the run doing the
+  work. It claims again the moment the watched run ends, before the idle hold could take the
+  containers; claiming again resumes the service watch the release suspended. `t` (or a click on
+  the sidebar box) first runs a containers-only `prepare`, since a `buncargo stop` downs the
+  services once no claim is left, then the takeover below. `q` returns with the other run
+  untouched and prints this run's hosts warnings, which the Overview showed. The registry's
+  `captures` back the apps' actions; reactive tasks get no pane, since the registry keeps no state
+  of them. Every restart wait ends with the viewer, so `q` never waits out its timers. A seed or `--with-links` still to run, `--no-tui`, or no single
+  run serving every app keeps the prompt instead, since attaching would skip that work.
+- **Takeover prompt** (`takeover.ts`): `y` (or `--takeover`) stops those ports' owners and
+  spawns them here. Reuse stays the default and a bare Enter declines, because taking over kills
+  servers in a terminal the developer may not be looking at. Only apps with a `devCommand` are
+  candidates: stopping one buncargo does not spawn would leave it down. The decision is made
+  before the selection summary and banner, so both describe the run that happens. `run-cli.ts`
+  then calls `activateNamedHosts` again with the taken-over apps: the first attempt left the
+  other run as the routes' owner, and that `buncargo dev` is still alive after its server is
+  killed, so its exit would delete the routes and the new run's URLs would 404. The `takeover`
+  option moves those routes, and only those, to this run's pid. The other run tears down safely:
+  `releaseNamedHosts` drops only routes carrying its own pid, and `env.releaseRun()` hands
+  containers to the watchdog's idle hold.
 - **Unhealthy port** (`port-reuse.ts`): an app whose port is busy but fails its health check is
   never reused, or one broken server blocks every later `dev`. A leftover of this checkout no live
   run lists is stopped (the spawner would kill it anyway). A live sibling run's server goes to

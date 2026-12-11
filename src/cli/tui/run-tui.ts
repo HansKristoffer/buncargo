@@ -35,6 +35,7 @@ import {
 	renderFooter,
 	renderInfo,
 	renderScreenRow,
+	type SidebarNotice,
 	wrapJoint,
 } from "./render";
 
@@ -77,6 +78,10 @@ interface RunTuiOptions {
 	actions?: readonly TuiAction[];
 	/** The log file of an app, or the run's log directory for the Overview. */
 	logPath?(app: string | undefined): string | undefined;
+	/** Optional pinned status box at the bottom of the sidebar (e.g. connected to an existing run). */
+	sidebarNotice?(): SidebarNotice | undefined;
+	/** Invoked when the user presses the notice's action key or clicks its action row. */
+	onNoticeAction?(): void;
 	/** Quit the run (`q`). */
 	quit(): void;
 	stdin?: NodeJS.ReadStream;
@@ -472,10 +477,18 @@ export class RunTui {
 				const unreadChanged = unread && !this.unread.has(line.app);
 				if (unreadChanged) this.unread.add(line.app);
 
-				// Keep a scrolled-back Overview where it is.
+				// Keep a scrolled-back Overview or non-PTY app pane where it is.
 				const overview = this.scroll.get("") ?? 0;
 				const isShown = this.matchesOverviewFilter(stored);
 				if (overview > 0 && isShown) this.scroll.set("", overview + 1);
+				const appScroll = this.scroll.get(line.app) ?? 0;
+				if (!line.event && appScroll > 0 && !output.screens.has(line.app)) {
+					// Past the tail's cap, the oldest kept line is as far back as it goes.
+					this.scroll.set(
+						line.app,
+						Math.min(appScroll + 1, this.maxScrollFor(line.app)),
+					);
+				}
 
 				if (this.mode.kind === "info") {
 					if (unreadChanged && this.effectiveSidebarWidth() > 0) {
@@ -688,7 +701,20 @@ export class RunTui {
 			0,
 			...this.options.apps.map((name) => name.length),
 		);
-		return clamp(longest + 14, SIDEBAR_MIN, SIDEBAR_MAX);
+		const minWidth = this.options.sidebarNotice?.() ? 24 : SIDEBAR_MIN;
+		return clamp(Math.max(longest + 14, minWidth), SIDEBAR_MIN, SIDEBAR_MAX);
+	}
+
+	/** A click on the sidebar leaves the info overlay or search, as a key press does. */
+	private leaveOverlayForClick(): void {
+		if (this.mode.kind === "info") this.closeInfo();
+		else if (this.mode.kind === "search") this.mode = { kind: "navigate" };
+	}
+
+	/** Request a redraw (e.g. when the sidebar notice changes outside an output event). */
+	refresh(): void {
+		if (this.mode.kind === "info") this.refreshInfoCache();
+		this.invalidate();
 	}
 
 	private effectiveSidebarWidth(): number {
@@ -815,7 +841,17 @@ export class RunTui {
 
 	private refreshInfoCache(): void {
 		const envLines = this.options.info?.() ?? [];
-		this.cachedInfoLines = [...envLines, ...DEFAULT_KEYBINDING_INFO];
+		const action = this.options.sidebarNotice?.()?.action;
+		const noticeKeyLine = action
+			? [
+					`  ${pc.bold(action.key.padEnd(13))} ${action.label} (in this terminal)`,
+				]
+			: [];
+		this.cachedInfoLines = [
+			...envLines,
+			...DEFAULT_KEYBINDING_INFO,
+			...noticeKeyLine,
+		];
 	}
 
 	private key(key: string): void {
@@ -878,6 +914,13 @@ export class RunTui {
 					this.closeInfo();
 				} else if (key === "\u0003") {
 					this.options.quit();
+				} else if (
+					key === this.options.sidebarNotice?.()?.action?.key &&
+					this.options.onNoticeAction
+				) {
+					// The overlay names this key, so it works here too.
+					this.closeInfo();
+					this.options.onNoticeAction();
 				} else if (motion) {
 					const to = typedSwitch(motion, {
 						up: () => scroll - 1,
@@ -987,6 +1030,16 @@ export class RunTui {
 		if (key >= "0" && key <= "9") {
 			const idx = Number(key);
 			if (idx < count) this.select(idx);
+			return;
+		}
+
+		const noticeAction = this.options.sidebarNotice?.()?.action;
+		if (
+			noticeAction &&
+			key === noticeAction.key &&
+			this.options.onNoticeAction
+		) {
+			this.options.onNoticeAction();
 			return;
 		}
 
@@ -1322,17 +1375,22 @@ export class RunTui {
 			const side = this.effectiveSidebarWidth();
 			if (side > 0 && column <= side) {
 				if (this.mode.kind === "interact") return;
-				const hit = layoutSidebar(
+				const sidebar = layoutSidebar(
 					this.sidebarEntries(),
 					this.selected,
 					side,
 					this.renderPaneSize().rows,
 					this.sidebarOffset,
-				).hitAt(row - 2);
+					this.options.sidebarNotice?.(),
+				);
+				if (sidebar.hitAction(row - 2) && this.options.onNoticeAction) {
+					this.leaveOverlayForClick();
+					this.options.onNoticeAction();
+					return;
+				}
+				const hit = sidebar.hitAt(row - 2);
 				if (hit !== undefined) {
-					if (this.mode.kind === "info") this.closeInfo();
-					else if (this.mode.kind === "search")
-						this.mode = { kind: "navigate" };
+					this.leaveOverlayForClick();
 					this.select(hit);
 				}
 				return;
@@ -1815,6 +1873,7 @@ export class RunTui {
 				side,
 				pane.rows,
 				this.sidebarOffset,
+				this.options.sidebarNotice?.(),
 			);
 			this.sidebarOffset = sidebar.nextOffset;
 			const main = this.renderMain(app, pane);
@@ -2097,9 +2156,17 @@ export class RunTui {
 
 	/** The footer's keys for the selected app, or the Overview's. */
 	private hints(app: string | undefined): string[] {
+		// A declared app action on the same key wins it; the box stays clickable.
+		const noticeAction = this.options.sidebarNotice?.()?.action;
+		const noticeHint =
+			noticeAction &&
+			!this.liveActions().some((action) => action.key === noticeAction.key)
+				? [`${noticeAction.key} ${noticeAction.label.toLowerCase()}`]
+				: [];
 		if (!app) {
 			return [
 				"↑↓ select",
+				...noticeHint,
 				"/ find",
 				"e errors",
 				"o open",
@@ -2110,7 +2177,14 @@ export class RunTui {
 			];
 		}
 		if (this.notStarted(app)) {
-			return ["↑↓ select", "r start", "i info", "esc overview", "q quit"];
+			return [
+				"↑↓ select",
+				"r start",
+				...noticeHint,
+				"i info",
+				"esc overview",
+				"q quit",
+			];
 		}
 
 		const isTask = this.taskSet.has(app);
@@ -2123,10 +2197,13 @@ export class RunTui {
 
 		return [
 			"↑↓ select",
-			...(isTask ? [] : ["enter interact"]),
+			...(!isTask && this.options.output.screens.has(app)
+				? ["enter interact"]
+				: []),
 			...(!isTask && this.options.urlFor(app) ? ["o open"] : []),
 			isTask ? "r run" : "r restart",
 			...stopHint,
+			...noticeHint,
 			"/ find",
 			...(this.searchQuery ? ["n/N match"] : []),
 			"l log",

@@ -8,6 +8,7 @@ import {
 	resolveService,
 	resolveServices,
 } from "../config/resolve";
+import { SERVICE_WATCH_INTERVAL_MS } from "../container-runtime";
 import {
 	fakeRuntime,
 	runtimeContainer,
@@ -169,7 +170,11 @@ function fixture(
 		flushPatches: async () => {},
 		recordSeed: async () => {},
 	};
-	const serviceWatch = createServiceWatch(ctx, runClaim.sessionId);
+	const serviceWatch = createServiceWatch(
+		ctx,
+		runClaim.sessionId,
+		SERVICE_WATCH_INTERVAL_MS,
+	);
 	const appPipeline = createAppPipeline({
 		root: ctx.root,
 		ports: {},

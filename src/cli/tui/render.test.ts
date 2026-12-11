@@ -168,6 +168,69 @@ describe("layoutSidebar", () => {
 		expect(row2).toContain("web");
 		expect(row2.endsWith("!")).toBe(true);
 	});
+
+	it("pins a sidebar notice box at the bottom with exact width and action hit-testing", () => {
+		const notice = {
+			tone: "connected" as const,
+			title: "Connected",
+			lines: ["Already running", "other term · pid 42"],
+			action: { key: "t", label: "Restart here" },
+		};
+		const entries = [
+			{
+				name: "api",
+				state: "ready" as const,
+				unread: false,
+				kind: "app" as const,
+			},
+			{
+				name: "web",
+				state: "ready" as const,
+				unread: false,
+				kind: "app" as const,
+			},
+		];
+
+		const layout = layoutSidebar(entries, 0, 24, 14, 0, notice);
+		const plain = layout.rows.map((r) => Bun.stripANSI(r));
+		expect(layout.rows).toHaveLength(14);
+		for (const row of layout.rows) {
+			expect(Bun.stringWidth(row)).toBe(24);
+		}
+		expect(plain[2]).toContain("api");
+		expect(plain[3]).toContain("web");
+		expect(layout.hitAt(2)).toBe(1);
+		expect(layout.hitAt(3)).toBe(2);
+
+		const actionRow = plain.findIndex((r) => r.includes("[t] Restart here"));
+		expect(actionRow).toBeGreaterThan(3);
+		expect(layout.hitAction(actionRow)).toBe(true);
+		expect(layout.hitAt(actionRow)).toBeUndefined();
+		expect(layout.hitAction(actionRow - 1)).toBe(false);
+		expect(layout.hitAction(0)).toBe(false);
+		expect(plain.some((r) => r.includes("Connected"))).toBe(true);
+		expect(plain.some((r) => r.includes("Already running"))).toBe(true);
+
+		// Compact box on a short terminal (height 8 => budget 5 => 4-row compact box).
+		const compact = layoutSidebar(entries, 0, 24, 8, 0, notice);
+		const compactPlain = compact.rows.map((r) => Bun.stripANSI(r));
+		expect(compact.rows).toHaveLength(8);
+		for (const row of compact.rows) expect(Bun.stringWidth(row)).toBe(24);
+		expect(compactPlain.some((r) => r.includes("Connected"))).toBe(true);
+		const compactAction = compactPlain.findIndex((r) =>
+			r.includes("[t] Restart here"),
+		);
+		expect(compactAction).toBeGreaterThan(1);
+		expect(compact.hitAction(compactAction)).toBe(true);
+
+		// Tiny terminal omits the box rather than hiding the list completely.
+		const tiny = layoutSidebar(entries, 0, 24, 5, 0, notice);
+		expect(tiny.rows).toHaveLength(5);
+		expect(tiny.rows.some((r) => Bun.stripANSI(r).includes("Connected"))).toBe(
+			false,
+		);
+		expect(tiny.hitAt(2)).toBe(1);
+	});
 });
 
 describe("highlightMatches, layoutOverview wrap & renderInfo", () => {

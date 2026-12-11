@@ -142,7 +142,7 @@ export function describeServiceCondition(change: ServiceChange): string {
 }
 
 /** Long enough that a run does not notice the poll; short next to "minutes later, a Prisma error". */
-const SERVICE_WATCH_INTERVAL_MS = 10_000;
+export const SERVICE_WATCH_INTERVAL_MS = 10_000;
 
 /**
  * Poll the services until the returned function is called. Never keeps the

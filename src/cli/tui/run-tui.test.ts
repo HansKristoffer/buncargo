@@ -318,6 +318,32 @@ describe("RunTui mouse", () => {
 	});
 });
 
+describe("RunTui pipe panes", () => {
+	it("keeps a scrolled-back pane on the oldest kept line once the tail is full", async () => {
+		const terminal = fakeTerminal();
+		const output = new RunOutput({ terminals: "pipe", tailLines: 40 });
+		const tui = new RunTui({
+			output,
+			apps: ["api"],
+			urlFor: () => undefined,
+			quit: () => {},
+			stdin: terminal.stdin,
+			stdout: terminal.stdout,
+		});
+		try {
+			tui.start();
+			for (let i = 0; i < 40; i++) output.line("api", `old ${i}`);
+			type(tui, "j");
+			type(tui, "\u0015");
+			for (let i = 0; i < 60; i++) output.line("api", `new ${i}`);
+			// The tail now starts at `new 20`: the pane shows it, not nothing.
+			await until(() => drawn(terminal).includes("new 20"));
+		} finally {
+			tui.stop();
+		}
+	});
+});
+
 describe("RunTui interact mode", () => {
 	const setup = () => {
 		const forwarded: string[] = [];
@@ -1323,6 +1349,89 @@ describe("RunTui state", () => {
 			output.line("web", "chatter 1");
 			output.line("web", "chatter 2");
 			expect(infoCalls).toBe(callsAfterOpen);
+		} finally {
+			tui.stop();
+		}
+	});
+
+	it("renders a sidebar notice box, triggers its action on key or click, and updates on refresh", async () => {
+		const terminal = fakeTerminal();
+		const output = new RunOutput({ terminals: "pipe" });
+		output.state("api", { state: "ready" }, { quiet: true });
+		let connected = true;
+		let actionCount = 0;
+		const tui = new RunTui({
+			output,
+			apps: ["api"],
+			urlFor: () => "https://api.myapp.localhost",
+			sidebarNotice: () =>
+				connected
+					? {
+							tone: "connected",
+							title: "Connected",
+							lines: ["Already running", "other term · pid 99"],
+							action: { key: "t", label: "Restart here" },
+						}
+					: {
+							tone: "disconnected",
+							title: "Disconnected",
+							lines: ["Instance ended"],
+							action: { key: "t", label: "Start here" },
+						},
+			onNoticeAction: () => {
+				actionCount++;
+			},
+			quit: () => {},
+			stdin: terminal.stdin,
+			stdout: terminal.stdout,
+		});
+		const frame = async (text: string, since = 0) => {
+			const after = () => Bun.stripANSI(terminal.writes.slice(since).join(""));
+			await until(() => after().includes(text));
+			return after();
+		};
+		try {
+			tui.start();
+			const initial = await frame("[t] Restart here");
+			expect(initial).toContain("Connected");
+			expect(initial).toContain("Already running");
+			expect(initial).toContain("t restart here");
+
+			// Pressing `t` triggers the notice action.
+			type(tui, "t");
+			expect(actionCount).toBe(1);
+
+			// Clicking the `[t] Restart here` row in the sidebar also triggers it.
+			const rows = (tui as unknown as { frame: string[] }).frame;
+			const actionTermRow =
+				rows.findIndex((row) =>
+					Bun.stripANSI(row).includes("[t] Restart here"),
+				) + 1;
+			expect(actionTermRow).toBeGreaterThan(2);
+			type(tui, `\u001b[<0;5;${actionTermRow}M`);
+			expect(actionCount).toBe(2);
+
+			// Clicking the status line above it does not trigger the action.
+			type(tui, `\u001b[<0;5;${actionTermRow - 2}M`);
+			expect(actionCount).toBe(2);
+
+			// The info overlay names the key, and it works there too.
+			type(tui, "i");
+			type(tui, "t");
+			expect(actionCount).toBe(3);
+
+			// Selecting an app pane without a PTY omits `enter interact`.
+			let since = terminal.writes.length;
+			type(tui, "j");
+			const appFrame = await frame("r restart", since);
+			expect(appFrame).not.toContain("enter interact");
+
+			// Refreshing updates the sidebar notice when the remote run disconnects.
+			since = terminal.writes.length;
+			connected = false;
+			tui.refresh();
+			const disconnectedFrame = await frame("Disconnected", since);
+			expect(disconnectedFrame).toContain("[t] Start here");
 		} finally {
 			tui.stop();
 		}

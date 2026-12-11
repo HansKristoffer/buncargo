@@ -51,6 +51,7 @@ export {
 } from "./resolve";
 export {
 	describeServiceCondition,
+	SERVICE_WATCH_INTERVAL_MS,
 	type ServiceChange,
 	watchServiceContainers,
 } from "./service-watch";

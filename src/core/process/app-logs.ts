@@ -1,9 +1,13 @@
 import {
 	appendFileSync,
+	closeSync,
 	existsSync,
+	fstatSync,
 	mkdirSync,
+	openSync,
 	readdirSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	rmSync,
 	statSync,
@@ -34,6 +38,65 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const FLUSH_MS = 200;
 /** Flush early once buffered lines reach this size so noisy bursts stay bounded in memory. */
 const MAX_PENDING_BYTES = 256 * 1024;
+
+/** What starts a line buncargo said about an app, rather than the app itself. */
+export const LOG_EVENT_PREFIX = "[buncargo] ";
+
+/** One line of a log file: `AppLogs.write`'s `<ISO time> <text>`. */
+export interface LogFileLine {
+	readonly time: string;
+	readonly text: string;
+}
+
+/**
+ * A log file's complete lines from `offset` on, and the offset to read from
+ * next. A line still being written waits for the next read; a file shorter
+ * than `offset` rotated and is read from the start. `tailBytes` caps a read
+ * from the start to the file's last bytes, so a long run opens at once.
+ */
+export function readLogLines(
+	file: string,
+	offset = 0,
+	options: { tailBytes?: number } = {},
+): { lines: LogFileLine[]; offset: number } {
+	const fd = openSync(file, "r");
+	try {
+		const total = fstatSync(fd).size;
+		let from = total < offset ? 0 : offset;
+		const tail = options.tailBytes;
+		const cut = tail !== undefined && from === 0 && total > tail;
+		if (cut) from = total - tail;
+		if (total <= from) return { lines: [], offset: total };
+
+		const expected = total - from;
+		const buf = Buffer.allocUnsafe(expected);
+		let bytesRead = 0;
+		while (bytesRead < expected) {
+			const n = readSync(
+				fd,
+				buf,
+				bytesRead,
+				expected - bytesRead,
+				from + bytesRead,
+			);
+			if (n === 0) break;
+			bytesRead += n;
+		}
+
+		const lastNewline = buf.subarray(0, bytesRead).lastIndexOf(0x0a);
+		if (lastNewline < 0) return { lines: [], offset: from };
+		const raw = buf.subarray(0, lastNewline).toString("utf8").split("\n");
+		// A cut start lands mid-line.
+		if (cut) raw.shift();
+		const lines = raw.filter(Boolean).map((line) => {
+			const space = line.indexOf(" ");
+			return { time: line.slice(0, space), text: line.slice(space + 1) };
+		});
+		return { lines, offset: from + lastNewline + 1 };
+	} finally {
+		closeSync(fd);
+	}
+}
 
 export function logsRoot(root: string): string {
 	return join(getProjectStateDir(root), "logs");

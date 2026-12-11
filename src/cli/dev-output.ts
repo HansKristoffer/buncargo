@@ -270,10 +270,24 @@ export function sendRefusal(
 	return undefined;
 }
 
-function appActions(apps: Readonly<Record<string, ResolvedApp>>): TuiAction[] {
+export function appActions(
+	apps: Readonly<Record<string, ResolvedApp>>,
+): TuiAction[] {
 	return Object.entries(apps).flatMap(([app, config]) =>
 		(config.actions ?? []).map((action) => ({ app, ...action })),
 	);
+}
+
+/** How the info overlay names the run's hosts, or `undefined` without named hosts. */
+export function hostsModeLabel(
+	hosts: {
+		readonly active: boolean;
+		readonly mode: "loopback" | "tailscale";
+		readonly tld: string;
+	} | null,
+): string | undefined {
+	if (!hosts?.active) return undefined;
+	return hosts.mode === "tailscale" ? "tailscale" : `https://*.${hosts.tld}`;
 }
 
 /** Live environment summary shown inside the TUI's `i` / `?` overlay. */

@@ -116,7 +116,11 @@ import {
 	warnSkippedLeaseApps,
 } from "./dev-leases";
 import { planLinkedStarts, startLinkedCheckouts } from "./dev-links";
-import { formatTuiInfoLines, openDevOutput } from "./dev-output";
+import {
+	formatTuiInfoLines,
+	hostsModeLabel,
+	openDevOutput,
+} from "./dev-output";
 import {
 	createTunnelCoordinator,
 	type DevTunnelCoordinator,
@@ -1119,7 +1123,65 @@ async function runDevFlow<
 	const askTakeover = offerTakeover && isInteractive();
 	if (askTakeover) {
 		wave1PortOwners = undefined;
-		if (await promptTakeover(running.names)) {
+		// A seed or `--with-links` still has to run here, and attaching would
+		// skip it (or a takeover would run the seed twice), so those keep the
+		// prompt. Loaded lazily so other startups pay nothing for it.
+		const workBeforeReuse =
+			overlapSeed ||
+			prepared.seed.kind === "after-apps" ||
+			(Boolean(args.values["with-links"]) && checkingLinks);
+		const attachModule =
+			tuiMode(args.values) !== "off" && !workBeforeReuse
+				? await import("./dev-attach")
+				: undefined;
+		const existingRun = await attachModule?.findAttachableRun(
+			env.root,
+			running.names,
+			env,
+		);
+		if (attachModule && existingRun) {
+			if (prepared.servicesReady) {
+				await withSignal(prepared.servicesReady.promise, signal);
+				options.setPendingServices(undefined);
+			}
+			// Watching is not running: the claim goes while this run watches, so
+			// readers that take a checkout's newest run (`wait --seed`, `env`)
+			// read the run doing the work. It comes back the moment that run
+			// ends, before the idle hold could take the containers, and on `t`.
+			await env.releaseRun();
+			const claimAgain = async () => {
+				if (hasServices)
+					await env.claimRun({ ...prepareOptions.claim, signal });
+			};
+			const outcome = await attachModule.attachToExistingRun({
+				env,
+				run: existingRun,
+				serviceKeys: plan.requiredServiceKeys,
+				links: () => pipeline.inspectLinks(),
+				egressGuard: pipeline.config.egressGuard,
+				onRunEnded: claimAgain,
+				// Why a URL is `localhost:port`, in its Overview; the scrollback gets
+				// them on `q`, and `t` activates the hosts again and says its own.
+				warnings: [...hostsWarnings, ...linkWarnings],
+				signal,
+			});
+			if (outcome === "quit") {
+				flushHostsWarnings();
+				return undefined;
+			}
+			// Whatever happened to the containers while this run only watched
+			// (a `buncargo stop` downs them once no claim is left), the apps
+			// start against services claimed, up and watched again.
+			if (hasServices) {
+				await pipeline.prepare({
+					...prepareOptions,
+					prepare: "containers",
+					seed: "skip",
+					onPhase: undefined,
+				});
+			}
+			await takeOver(running);
+		} else if (await promptTakeover(running.names)) {
 			await takeOver(running);
 		}
 	}
@@ -1254,20 +1316,13 @@ async function runDevFlow<
 		profile: pipeline.activeProfile,
 		reseed,
 		info: (output) => {
-			let hostsMode: string | undefined;
-			if (env.hosts?.active) {
-				hostsMode =
-					env.hosts.mode === "tailscale"
-						? "tailscale"
-						: `https://*.${env.hosts.tld}`;
-			}
 			const infoApps = [...new Set([...runApps, ...leftOut])];
 			return formatTuiInfoLines({
 				projectName: env.projectName,
 				root: env.root,
 				portOffset: env.portOffset,
 				profile: pipeline.activeProfile,
-				hostsMode,
+				hostsMode: hostsModeLabel(env.hosts),
 				egressGuard: pipeline.config.egressGuard,
 				ports: env.ports,
 				urls: env.urls,

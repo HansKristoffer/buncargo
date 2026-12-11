@@ -242,6 +242,32 @@ it("says a restart request was taken once the run takes it, and not before", asy
 	}
 });
 
+// A viewer that quits must not sit out the waits: their timers keep the process open.
+it("stops waiting for a restart's taking and its answer once the caller aborts", async () => {
+	const root = tempDir("buncargo-restart-abort-");
+	const id = requestRestart(root, "s1", "api");
+
+	const taken = new AbortController();
+	const waitingTaken = awaitRestartTaken(root, "s1", 60_000, taken.signal);
+	taken.abort();
+	expect(await waitingTaken).toBe(false);
+
+	const answer = new AbortController();
+	const waitingAnswer = awaitRestartReply(root, "s1", id, {
+		answerMs: 60_000,
+		queuedUntil: Number.POSITIVE_INFINITY,
+		runAlive: async () => true,
+		onQueued: () => {},
+		signal: answer.signal,
+	});
+	answer.abort();
+	expect(await waitingAnswer).toEqual({
+		reply: undefined,
+		queued: false,
+		ended: "no-answer",
+	});
+});
+
 // Watching for the answer made the replies directory, which nothing removed
 // when no run answered.
 it("leaves no replies directory behind when no run answers", async () => {
