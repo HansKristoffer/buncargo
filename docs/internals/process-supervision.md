@@ -15,11 +15,13 @@
 - **Output:** `run-output.ts` (one feed for stream mode, the TUI and the log files) and the
   scanners (`output-capture.ts`, `milestones.ts`, `stop-again.ts`, `warm-up.ts`).
 - **Stopping:** `terminate.ts`, `descendants.ts`, `child-guard.ts`; **ports:** `port-owner.ts` over
-  `port-snapshot.ts`; **liveness:** `lifecycle.ts`.
+  `port-snapshot.ts`, with bind probes and the wait for released ports in `port-probe.ts`;
+  **liveness:** `lifecycle.ts`.
 
 `signal-tree.ts` and `find-detached-app.ts` stay apart from `port-owner.ts` and `detached-app.ts`
 so `terminate.ts` and `exec.ts` never pull container runtimes into the config-authoring entry
-(`src/index.ts`).
+(`src/index.ts`). `port-probe.ts` stays apart for the same reason: `stop`, `status` and the core
+checks probe a port without loading `port-owner.ts` and the container runtimes behind it.
 
 ## Liveness and adoption
 

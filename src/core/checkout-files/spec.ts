@@ -78,3 +78,8 @@ export function checkoutFileSpecs(value: unknown): CheckoutFileSpec[] {
 		return { path, template, machine: machine ?? false };
 	});
 }
+
+/** The declared checkout files, or none when the declaration is invalid (`doctor` reports that). */
+export function declaredCheckoutFiles(value: unknown): CheckoutFileSpec[] {
+	return checkoutFileErrors(value).length > 0 ? [] : checkoutFileSpecs(value);
+}

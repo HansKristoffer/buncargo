@@ -375,3 +375,30 @@ export function findCycle<TApp>(
 	}
 	return undefined;
 }
+
+/**
+ * The command an app starts with: `prodCommand` in a production build, else
+ * `devCommand`. Undefined when `devCommand` is not a string.
+ */
+export function resolveStartCommand(
+	config: ResolvedApp,
+	productionBuild: boolean,
+): string | undefined {
+	const command = productionBuild
+		? (config.prodCommand ??
+			(typeof config.devCommand === "string" ? config.devCommand : undefined))
+		: config.devCommand;
+	return typeof command === "string" ? command : undefined;
+}
+
+/** The apps that have a command to run in this mode. */
+export function startableApps(
+	apps: Readonly<Record<string, ResolvedApp>>,
+	productionBuild: boolean,
+): Record<string, ResolvedApp> {
+	return Object.fromEntries(
+		Object.entries(apps).filter(
+			([, app]) => resolveStartCommand(app, productionBuild) !== undefined,
+		),
+	);
+}

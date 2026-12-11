@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import { isRecord, must } from "hanzio";
+import { sha256Hex } from "../core/sha256";
 import type {
 	ComposeDocument,
 	DockerComposeNode,
@@ -183,10 +183,7 @@ function withoutHashLabels(
  * covers itself; user labels stay part of the definition.
  */
 export function configHashFor(service: DockerComposeServiceRaw): string {
-	return createHash("sha256")
-		.update(stableStringify(withoutHashLabels(service)))
-		.digest("hex")
-		.slice(0, 16);
+	return sha256Hex(stableStringify(withoutHashLabels(service))).slice(0, 16);
 }
 
 /** The short-syntax source of a volume mount, or of a long-syntax one. */
@@ -198,7 +195,7 @@ function mountSource(mount: unknown): string | undefined {
 }
 
 export function serviceHashEnv(name: string): string {
-	const hash = createHash("sha256").update(name).digest("hex").slice(0, 16);
+	const hash = sha256Hex(name).slice(0, 16);
 
 	return `BUNCARGO_SERVICE_HASH_${hash.toUpperCase()}`;
 }
@@ -228,10 +225,9 @@ export function serviceFingerprint(
 		);
 	}
 
-	return createHash("sha256")
-		.update(stableStringify({ service: configHashFor(interpolated), volumes }))
-		.digest("hex")
-		.slice(0, 16);
+	return sha256Hex(
+		stableStringify({ service: configHashFor(interpolated), volumes }),
+	).slice(0, 16);
 }
 
 /** External build/config inputs are deliberately reconciled on every invocation. */

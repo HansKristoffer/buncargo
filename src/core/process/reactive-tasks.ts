@@ -1,9 +1,9 @@
 import type { ChildProcess } from "node:child_process";
 import { resolve } from "node:path";
 import { anySignal, getErrorMessage, startTimer } from "hanzio";
-import pc from "picocolors";
 import type { ResolvedApp, TaskConfig } from "../../types";
 import { childProcessEnv } from "../child-env";
+import { pc } from "../colors";
 import { registerAbortCleanup } from "../deadline";
 import { formatDone, formatStep } from "../style";
 import type { AppLife } from "./app-lifecycle";

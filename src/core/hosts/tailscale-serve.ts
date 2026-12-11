@@ -11,7 +11,6 @@
  * not name, or one whose live config no longer matches what was recorded.
  */
 
-import { connect } from "node:tls";
 import { getErrorMessage, isNumber, isString, promiseTimeout } from "hanzio";
 import { withFileLock } from "../file-lock";
 import { type Guard, object, optional } from "../json-shape";
@@ -438,7 +437,8 @@ const PROBE_RETRY_MS = 100;
  */
 function handshake(target: ServeProbeTarget): Promise<string | undefined> {
 	return new Promise((resolve) => {
-		const socket = connect({
+		// Loaded on use: only a Tailscale probe handshakes.
+		const socket = process.getBuiltinModule("node:tls").connect({
 			host: target.address,
 			port: target.httpsPort,
 			servername: target.hostname,

@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { sha256Hex } from "../sha256";
 import { requireBuncargoPackage } from "../version";
 
 /**
@@ -80,5 +80,5 @@ export function readDaemonBundleSource(): {
 
 /** Identity of a bundle's contents, short enough to sit in a file name. */
 export function hashDaemonBundle(contents: string): string {
-	return createHash("sha256").update(contents).digest("hex").slice(0, 16);
+	return sha256Hex(contents).slice(0, 16);
 }

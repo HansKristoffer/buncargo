@@ -1,4 +1,4 @@
-import { environmentOpenUrl } from "../../core/app-url";
+import { environmentOpenUrl, isInsecureRemoteUrl } from "../../core/app-url";
 import { openUrl } from "../../core/open-url";
 import { cliName, urlHostOverride } from "../../core/runtime-flags";
 import { BASE_EXITS, defineCommand } from "../command-spec";
@@ -93,20 +93,6 @@ export function openTargets(
 	}
 
 	return targets;
-}
-
-const LOOPBACK_HOST = /^(localhost|.+\.localhost|127(\.\d+){3}|\[::1\])$/;
-
-/**
- * A plain `http://` URL on a host other than this machine. A browser gives a
- * page there no secure context: no `crypto.randomUUID`, clipboard or service
- * workers. `BUNCARGO_URL_HOST` makes every app URL one of these.
- */
-export function isInsecureRemoteUrl(url: string): boolean {
-	const parsed = URL.parse(url);
-	if (!parsed) return false;
-	const { protocol, hostname } = parsed;
-	return protocol === "http:" && !LOOPBACK_HOST.test(hostname);
 }
 
 function insecureWarning(names: string[]): string | undefined {

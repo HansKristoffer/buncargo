@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { sharedRead } from "../core/read-scope";
 import type { SetupCheck } from "../types";
 import {
 	listShopifyAppConfigs,
@@ -14,7 +15,6 @@ import {
 	shopifyCli,
 	shopifyLogin,
 } from "./cli";
-import { describeChange, linkShopifyApp } from "./link";
 import { patchWebDirectories, SHOPIFY_WEB_DIR } from "./web";
 
 function failed(detail: string) {
@@ -72,8 +72,10 @@ function proxyKey(config: ShopifyAppConfig): string | undefined {
 }
 
 function differences(label: string, a: string[], b: string[]): string[] {
-	const onlyA = a.filter((entry) => !b.includes(entry));
-	const onlyB = b.filter((entry) => !a.includes(entry));
+	const setA = new Set(a);
+	const setB = new Set(b);
+	const onlyA = a.filter((entry) => !setB.has(entry));
+	const onlyB = b.filter((entry) => !setA.has(entry));
 
 	return [
 		...onlyA.map((entry) => `${label} ${entry} only in the first`),
@@ -83,7 +85,13 @@ function differences(label: string, a: string[], b: string[]): string[] {
 
 /** `input.config` is the name passed to `--config`. */
 export function shopifyChecks(input: { config: string }): SetupCheck[] {
-	const read = (root: string) => readShopifyAppConfig(input.config, root);
+	// One read per toml for a whole `doctor`: several checks parse the same files.
+	const read = (root: string, file = input.config) =>
+		sharedRead(`shopify:config:${root}:${file}`, () =>
+			readShopifyAppConfig(file, root),
+		);
+	const listConfigs = (root: string) =>
+		sharedRead(`shopify:configs:${root}`, () => listShopifyAppConfigs(root));
 
 	return [
 		{
@@ -138,7 +146,8 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 			},
 			// Only offered without a valid client_id: re-linking a linked app
 			// can lose the toml's scopes and webhooks.
-			fix: ({ root }) => {
+			fix: async ({ root }) => {
+				const { describeChange, linkShopifyApp } = await import("./link");
 				const { path, before } = linkShopifyApp(root, input.config);
 				console.log(describeChange(path, before));
 			},
@@ -180,7 +189,7 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 				);
 			},
 			fix: ({ root }) => {
-				const path = read(root).path;
+				const path = readShopifyAppConfig(input.config, root).path;
 				// In place, so a symlinked toml and its mode stay as they are.
 				writeFileSync(path, patchWebDirectories(readFileSync(path, "utf8")));
 			},
@@ -206,8 +215,8 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 			severity: "warning",
 			check: ({ root }) => {
 				const versions = new Map<string, string>();
-				for (const file of listShopifyAppConfigs(root)) {
-					const version = readShopifyAppConfig(file, root).apiVersion;
+				for (const file of listConfigs(root)) {
+					const version = read(root, file).apiVersion;
 					if (version) versions.set(file, version);
 				}
 				for (const [file, version] of extensionApiVersions(root)) {
@@ -231,9 +240,7 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 			fast: false,
 			severity: "warning",
 			check: ({ root }) => {
-				const configs = listShopifyAppConfigs(root).map((file) =>
-					readShopifyAppConfig(file, root),
-				);
+				const configs = listConfigs(root).map((file) => read(root, file));
 				const [first, ...rest] = configs;
 				if (!first) return true;
 

@@ -1,5 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { must } from "hanzio";
 import { pollUntil } from "../core/deadline";
 import { runSync } from "../core/process/exec";
 import { isTcpPortOpen } from "../core/tcp-probe";
@@ -20,46 +18,23 @@ import { isTcpPortOpen } from "../core/tcp-probe";
  * than from the exit code.
  */
 
-import type { ExpoAppIdentity } from "./app-identity";
+import {
+	chooseLaunchUrl,
+	type OpenSimulatorInput,
+	pickSourceDevice,
+	type SimulatorDevice,
+	simulatorDeviceName,
+} from "./simulator-plan";
 
-const EXPO_GO_BUNDLE_ID = "host.exp.Exponent";
 const METRO_WAIT_MS = 60_000;
 
-/** Which app on the device gets the deep link. */
-export function chooseLaunchUrl(input: {
-	port: number;
-	expo: ExpoAppIdentity;
-	installed: ReadonlySet<string>;
-}): string | undefined {
-	const { port, expo, installed } = input;
-	const metro = `http://127.0.0.1:${port}`;
-	const devClient = expo.scheme
-		? `${expo.scheme}://expo-development-client/?url=${encodeURIComponent(metro)}`
-		: undefined;
-	if (expo.bundleId && installed.has(expo.bundleId)) return devClient;
-	if (installed.has(EXPO_GO_BUNDLE_ID)) return `exp://127.0.0.1:${port}`;
-	// No app.json to name the build: trust the configured scheme.
-	if (!expo.bundleId) return devClient;
-	return undefined;
-}
-
-/** `<project>/<worktree> · iPhone 16 Pro`: the title Simulator.app shows. */
-export function simulatorDeviceName(label: string, source: string): string {
-	return `${label} · ${source.split(" · ").pop() ?? source}`;
-}
-
-export interface SimulatorDevice {
-	udid: string;
-	name: string;
-	state: string;
-	deviceTypeIdentifier: string;
-}
-
 function simctl(args: string[]): string {
-	return execFileSync("xcrun", ["simctl", ...args], {
-		encoding: "utf-8",
-		stdio: ["ignore", "pipe", "pipe"],
-	});
+	const result = runSync(["xcrun", "simctl", ...args]);
+	if (result.exitCode !== 0) {
+		const detail = result.stderr.trim() || `exit ${result.exitCode}`;
+		throw new Error(`\`xcrun simctl ${args.join(" ")}\` failed: ${detail}`);
+	}
+	return result.stdout;
 }
 
 function listDevices(): SimulatorDevice[] {
@@ -80,40 +55,11 @@ function lastUsedDeviceUdid(): string | undefined {
 	return result.exitCode === 0 ? result.stdout.trim() : undefined;
 }
 
-export function pickSourceDevice(
-	devices: SimulatorDevice[],
-	input: { simulator?: string; lastUsed?: string },
-): SimulatorDevice {
-	if (input.simulator) {
-		const named = devices.find((device) => device.name === input.simulator);
-		if (!named) {
-			throw new Error(
-				`No simulator named "${input.simulator}". Run \`xcrun simctl list devices available\` to see them.`,
-			);
-		}
-		return named;
-	}
-
-	const lastUsed = devices.find((device) => device.udid === input.lastUsed);
-	const fallback =
-		lastUsed ??
-		devices.find((device) => device.deviceTypeIdentifier.includes("iPhone"));
-	return must(fallback, "No iOS simulator is available.");
-}
-
 function installedApps(udid: string): Set<string> {
 	const matches = simctl(["listapps", udid]).matchAll(
 		/CFBundleIdentifier = "([^"]+)"/g,
 	);
 	return new Set(Array.from(matches, (match) => match[1]));
-}
-
-export interface OpenSimulatorInput {
-	/** `<projectPrefix>/<worktree|main>`, the checkout's half of the device name. */
-	label: string;
-	port: number;
-	expo: ExpoAppIdentity;
-	log?: (message: string) => void;
 }
 
 /** Boot this checkout's simulator, cloning it first if needed, and open the app on Metro. */
@@ -139,11 +85,18 @@ export async function openExpoSimulator(
 
 	// `-b` boots when needed and returns once the device is usable.
 	simctl(["bootstatus", device.udid, "-b"]);
-	execFileSync(
+	const opened = runSync([
 		"open",
-		["-a", "Simulator", "--args", "-CurrentDeviceUDID", device.udid],
-		{ stdio: "ignore" },
-	);
+		"-a",
+		"Simulator",
+		"--args",
+		"-CurrentDeviceUDID",
+		device.udid,
+	]);
+	if (opened.exitCode !== 0) {
+		const detail = opened.stderr.trim() || `exit ${opened.exitCode}`;
+		throw new Error(`Could not open Simulator.app: ${detail}`);
+	}
 
 	if (!(await isTcpPortOpen(input.port))) {
 		log(`Waiting for Metro on :${input.port}`);

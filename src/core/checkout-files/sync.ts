@@ -20,6 +20,7 @@ import {
 	writeJsonDocumentSync,
 } from "../registry-file";
 import { isCI } from "../runtime-flags";
+import { sha256Hex } from "../sha256";
 import {
 	getProjectStateDir,
 	projectStateFilePath,
@@ -40,7 +41,6 @@ import {
 	readStoreManifest,
 	type StoreData,
 	type StoreWrite,
-	sha256,
 	storeDir,
 	withStoreLock,
 	writeStoreEntries,
@@ -182,7 +182,7 @@ function readBaseCopy(
 	if (!base) return undefined;
 	try {
 		const data = readFileSync(baseCopyPath(root, path));
-		return sha256(data) === base ? data : undefined;
+		return sha256Hex(data) === base ? data : undefined;
 	} catch {
 		return undefined;
 	}
@@ -253,7 +253,7 @@ function readLocal(
 	if (!stat.isFile()) return { refusal: "is not a regular file" };
 	if (stat.size > MAX_FILE_BYTES) return { refusal: "is larger than 1 MiB" };
 	const data = readFileSync(full);
-	return { data, hash: sha256(data) };
+	return { data, hash: sha256Hex(data) };
 }
 
 /** Keep a copy about to be replaced; returns where, relative to the checkout. */
@@ -382,7 +382,7 @@ function readOpened(
 			local,
 			base: state[spec.path]?.base,
 			store,
-			templateHash: template ? sha256(template) : undefined,
+			templateHash: template ? sha256Hex(template) : undefined,
 		};
 	});
 	return { repoKey, dir, manifest, state, views };
@@ -803,7 +803,7 @@ export async function mergeCheckoutFile(
 		const baseData = readBaseCopy(root, path, view.base);
 		const base = baseData !== undefined;
 		const read = `${localHash}:${store.hash}:${base ? view.base : ""}`;
-		const inputs = sha256(Buffer.from(read));
+		const inputs = sha256Hex(Buffer.from(read));
 		if (localHash === store.hash)
 			return { conflicts: [], merged: false, base, inputs };
 
@@ -835,7 +835,7 @@ export async function mergeCheckoutFile(
 			return { conflicts: result.conflicts, merged: false, base, inputs };
 
 		const data = Buffer.from(result.text);
-		const hash = sha256(data);
+		const hash = sha256Hex(data);
 
 		let backup: string | undefined;
 		if (hash !== localHash) {

@@ -84,3 +84,17 @@ export function appEntryPath(app: unknown): string | undefined {
 	const entryPath = (app as { entryPath?: unknown } | undefined)?.entryPath;
 	return typeof entryPath === "string" ? entryPath : undefined;
 }
+
+const LOOPBACK_HOST = /^(localhost|.+\.localhost|127(\.\d+){3}|\[::1\])$/;
+
+/**
+ * A plain `http://` URL on a host other than this machine. A browser gives a
+ * page there no secure context: no `crypto.randomUUID`, clipboard or service
+ * workers. `BUNCARGO_URL_HOST` makes every app URL one of these.
+ */
+export function isInsecureRemoteUrl(url: string): boolean {
+	const parsed = URL.parse(url);
+	if (!parsed) return false;
+	const { protocol, hostname } = parsed;
+	return protocol === "http:" && !LOOPBACK_HOST.test(hostname);
+}

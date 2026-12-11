@@ -6,7 +6,6 @@ import { until } from "../test-env.testing";
 import { isProcessAlive } from "./lifecycle";
 import {
 	busySubset,
-	canBindPort,
 	classifyPortOccupant,
 	createPortOwnerSnapshot,
 	createPortOwnerSnapshotAsync,
@@ -18,9 +17,9 @@ import {
 	type PortOwner,
 	signalProcessTree,
 	staleStackProject,
-	waitForPortsReleased,
 	withBindProbe,
 } from "./port-owner";
+import { canBindPort, waitForPortsReleased } from "./port-probe";
 
 describe("classifyPortOccupant", () => {
 	it("reuses a container from this compose project", () => {

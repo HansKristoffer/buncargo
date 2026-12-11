@@ -1,5 +1,5 @@
 import { isOneOf, typedSwitch } from "hanzio";
-import { isScopeList } from "../../core/secrets";
+import { isScopeList } from "../../core/secrets/scope";
 import { findCycle } from "../../planning";
 import type { AnyDevConfig } from "../../types";
 import type { ValidationContext } from "./context";

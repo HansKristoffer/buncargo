@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { resolveApps } from "../config/resolve";
-import { waitForDevServers, waitForServer } from "./network";
+import {
+	healthRetryDelayMs,
+	waitForDevServers,
+	waitForServer,
+} from "./network";
 
 describe("waitForDevServers", () => {
 	it("skips apps with healthEndpoint: false", async () => {
@@ -99,6 +103,12 @@ describe("readiness elapsed time and HTTP semantics", () => {
 		} finally {
 			server.stop(true);
 		}
+	});
+
+	it("backs off from 20ms and never waits more than 100ms between probes", () => {
+		expect([1, 2, 3, 4, 5, 6].map(healthRetryDelayMs)).toEqual([
+			20, 40, 80, 100, 100, 100,
+		]);
 	});
 
 	it("honors an explicit fixed interval", async () => {

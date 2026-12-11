@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import type {
@@ -10,6 +9,7 @@ import type {
 	ServiceConfig,
 } from "../types";
 import { readPackageJson } from "./package-manager";
+import { sha256Hex } from "./sha256";
 
 /** Every port an app holds: its own, then its `extraPorts` (an emulator suite's). */
 export function appPorts(app: {
@@ -219,10 +219,7 @@ const EXTERNAL_STACK_NAME_MAX = 40;
  */
 export function externalStackProjectName(projectName: string): string {
 	if (projectName.length <= EXTERNAL_STACK_NAME_MAX) return projectName;
-	const hash = createHash("sha256")
-		.update(projectName)
-		.digest("hex")
-		.slice(0, 8);
+	const hash = sha256Hex(projectName).slice(0, 8);
 	return `${projectName.slice(0, EXTERNAL_STACK_NAME_MAX - 9)}-${hash}`;
 }
 

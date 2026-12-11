@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { createInterface } from "node:readline";
 import { isCI } from "./runtime-flags";
 import { chownToInvokingUser, getStateDir, stateFilePath } from "./state-paths";
 
@@ -76,6 +75,8 @@ export async function askChoice<T>(
 	choices: readonly PromptChoice<T>[],
 	fallback: T,
 ): Promise<T> {
+	// Loaded on use: most commands never ask.
+	const { createInterface } = await import("node:readline");
 	const rl = createInterface({ input: process.stdin, output: process.stdout });
 
 	const answer = await new Promise<string>((resolve, reject) => {

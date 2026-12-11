@@ -5,6 +5,7 @@ import {
 } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { resolveStartCommand } from "../../planning";
 import type { ResolvedApp } from "../../types";
 import { childProcessEnv } from "../child-env";
 import { registerAbortCleanup } from "../deadline";
@@ -61,21 +62,6 @@ function appSpawnOptions(
 		env: childProcessEnv({ ...process.env, ...envVars }, unsetEnv),
 		detached: true,
 	};
-}
-
-/**
- * The command an app starts with: `prodCommand` in a production build, else
- * `devCommand`. Undefined when `devCommand` is not a string.
- */
-export function resolveStartCommand(
-	config: ResolvedApp,
-	productionBuild: boolean,
-): string | undefined {
-	const command = productionBuild
-		? (config.prodCommand ??
-			(typeof config.devCommand === "string" ? config.devCommand : undefined))
-		: config.devCommand;
-	return typeof command === "string" ? command : undefined;
 }
 
 export function spawnManagedApp(

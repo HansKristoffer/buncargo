@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isRecord, must, toArray } from "hanzio";
+import { sha256Hex } from "../core/sha256";
 import { splitCommandLine } from "../core/shell-quote";
 import type { ComposeDocument } from "../docker-compose";
 // Compose's substitution rules and the service fingerprint live with the
@@ -119,7 +119,7 @@ export function containerNameFor(
 	const name = sanitizeContainerName(`${projectName}-${serviceName}`);
 	if (name.length <= MAX_CONTAINER_NAME_LENGTH) return name;
 
-	const hash = createHash("sha256").update(name).digest("hex").slice(0, 8);
+	const hash = sha256Hex(name).slice(0, 8);
 	return `${name.slice(0, MAX_CONTAINER_NAME_LENGTH - hash.length - 1)}-${hash}`;
 }
 

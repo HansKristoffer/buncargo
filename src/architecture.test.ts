@@ -41,9 +41,9 @@ function importGraph(
 		if (seen.has(file)) continue;
 		seen.add(file);
 
-		for (const { path, kind } of transpiler.scanImports(
-			readFileSync(file, "utf8"),
-		)) {
+		// Without its shebang: the transpiler rejects `#!` (`src/cli/bin.ts`).
+		const source = readFileSync(file, "utf8").replace(/^#!.*/, "");
+		for (const { path, kind } of transpiler.scanImports(source)) {
 			if (!includeDynamic && kind === "dynamic-import") continue;
 			if (!path.startsWith(".")) continue;
 			const base = resolve(dirname(file), path);
@@ -367,6 +367,43 @@ describe("architecture", () => {
 				file === "src/core/run-registry.ts",
 		);
 		expect(forbidden).toEqual([]);
+	});
+
+	it("keeps costly Node built-ins off the path every command loads", () => {
+		// On a cold start each pulls in Bun's node:stream stack: together about
+		// 20 ms of a 30 ms `--version`. picocolors reads `process.stdout.isTTY`
+		// at import, which costs the same. Code that needs one loads it where it
+		// is used (`await import`, `process.getBuiltinModule`); hashes use
+		// `sha256Hex` in core/sha256.ts.
+		const costly = new Set([
+			"node:crypto",
+			"node:http",
+			"node:https",
+			"node:net",
+			"node:readline",
+			"node:tls",
+			"node:tty",
+			"picocolors",
+		]);
+		const entries = [
+			"src/cli/bin.ts",
+			"src/cli/run-cli.ts",
+			"src/loader/index.ts",
+			"src/environment/index.ts",
+		];
+		const imports = entries.flatMap((entry) =>
+			[...importGraph(entry, { includeDynamic: false })].flatMap((file) =>
+				transpiler
+					.scanImports(
+						readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, ""),
+					)
+					.filter(
+						({ path, kind }) => kind !== "dynamic-import" && costly.has(path),
+					)
+					.map(({ path }) => `${file} imports ${path}`),
+			),
+		);
+		expect([...new Set(imports)]).toEqual([]);
 	});
 });
 

@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import {
 	chmod,
@@ -114,7 +113,7 @@ export async function downloadToolAsset(
 		created = true;
 		reader = response.body.getReader();
 		let size = 0;
-		const hash = createHash("sha256");
+		const hash = new Bun.CryptoHasher("sha256");
 
 		try {
 			for (;;) {

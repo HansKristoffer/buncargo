@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { anySignal, mapValues, pick, toError, typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
+import { startableApps } from "../../planning";
 import type {
 	AppReadyTools,
 	PortAllocationMode,
@@ -36,11 +37,7 @@ import {
 	appState,
 	RunInterrupted,
 } from "./app-lifecycle";
-import {
-	resolveStartCommand,
-	runPrebuild,
-	spawnManagedApp,
-} from "./app-process";
+import { runPrebuild, spawnManagedApp } from "./app-process";
 import { AppSupervision, type SupervisedApp } from "./app-supervision";
 import { watchApp } from "./app-watch";
 import { createCaptureRestarts } from "./capture-restarts";
@@ -459,18 +456,6 @@ async function preparePort(
 		},
 		free: () => "start",
 	});
-}
-
-/** The apps that have a command to run in this mode. */
-export function startableApps(
-	apps: Record<string, ResolvedApp>,
-	productionBuild: boolean,
-): Record<string, ResolvedApp> {
-	return Object.fromEntries(
-		Object.entries(apps).filter(
-			([, app]) => resolveStartCommand(app, productionBuild) !== undefined,
-		),
-	);
 }
 
 /**

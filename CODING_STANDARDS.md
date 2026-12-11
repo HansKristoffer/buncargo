@@ -21,6 +21,8 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Asking git something | `git` in `src/core/git.ts` |
 | Waiting until a condition holds, with a deadline | `pollUntil` in `src/core/deadline.ts` (tests: `until` in `src/core/test-env.testing.ts`) |
 | A count with its noun in output (`2 apps`) | `plural` in `src/core/style.ts` |
+| Terminal colors and whether stdout gets them | `pc` and `colorEnabled` in `src/core/colors.ts` |
+| A one-shot SHA-256 hex digest (a multi-part one is a `Bun.CryptoHasher`) | `sha256Hex` in `src/core/sha256.ts` |
 | Replacing a file other processes may read | `writeFileAtomicSync` / `writeFileAtomic` in `src/core/registry-file.ts` |
 | Asking the user | `src/core/prompt.ts` |
 | The `docker` binary | `src/docker/binary.ts`, over the runner both runtimes share (`src/container-runtime/runtime-cli.ts`) |

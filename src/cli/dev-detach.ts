@@ -26,7 +26,6 @@ import {
 	readJsonDocumentSync,
 	writeJsonDocumentSync,
 } from "../core/registry-file";
-import { formatDuration } from "../core/run-limits";
 import {
 	type RunAppEntry,
 	type RunEntry,
@@ -38,6 +37,7 @@ import {
 	watchRegistryFiles,
 } from "../core/run-registry-watch";
 import { cliName, DETACHED_ENV, detachedRunEnv } from "../core/runtime-flags";
+import { formatDuration } from "../core/style";
 import {
 	formatStartupTiming,
 	type PhaseTimer,

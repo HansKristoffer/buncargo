@@ -7,7 +7,7 @@ import {
 	chooseLaunchUrl,
 	pickSourceDevice,
 	simulatorDeviceName,
-} from "./simulator";
+} from "./simulator-plan";
 
 const tempDir = useTempDirs();
 const tempRoot = () => tempDir("buncargo-expo-");
