@@ -1,5 +1,17 @@
 # Changelog
 
+## [17.11.0](https://github.com/HansKristoffer/buncargo/compare/v17.10.0...v17.11.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** connect dev TUI to a running instance instead of prompting ([#198](https://github.com/HansKristoffer/buncargo/issues/198)) ([ce934f5](https://github.com/HansKristoffer/buncargo/commit/ce934f520b3fd6576dd6a6506003cc8ae591670d))
+
+
+### Performance Improvements
+
+* **cli:** start every command about 20 ms faster and drop picocolors ([#196](https://github.com/HansKristoffer/buncargo/issues/196)) ([6bd9867](https://github.com/HansKristoffer/buncargo/commit/6bd9867335643075c7c69caa8f652627a4bd18eb))
+
 ## [17.10.0](https://github.com/HansKristoffer/buncargo/compare/v17.9.0...v17.10.0) (2026-12-11)
 
 
