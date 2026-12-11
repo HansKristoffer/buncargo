@@ -1,5 +1,20 @@
 # Changelog
 
+## [17.9.0](https://github.com/HansKristoffer/buncargo/compare/v17.8.0...v17.9.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** logs --tail, uniform --json, task secrets, and CLI hints ([#188](https://github.com/HansKristoffer/buncargo/issues/188)) ([a128943](https://github.com/HansKristoffer/buncargo/commit/a128943cff8136c08be081ece4b3362a26dc4e58))
+* **cli:** print app URL on buncargo restart ([#183](https://github.com/HansKristoffer/buncargo/issues/183)) ([5def76b](https://github.com/HansKristoffer/buncargo/commit/5def76b771029e3f8111c1c61a3f7804d71b6477))
+* **ports:** compact port slabs, prioritized reclaim, and hosts fixes ([#187](https://github.com/HansKristoffer/buncargo/issues/187)) ([18f5fee](https://github.com/HansKristoffer/buncargo/commit/18f5fee7f09ccbdebcc377d11bacb057e0de737b))
+
+
+### Performance Improvements
+
+* **firebase:** per-emulator JVM heap caps and fast-boot flags ([#186](https://github.com/HansKristoffer/buncargo/issues/186)) ([01b9bf4](https://github.com/HansKristoffer/buncargo/commit/01b9bf476ce5a90bfd291ddfd0c74966a4d52bd7))
+* **process:** defer warm-up, DAG start ordering, and fast helpers ([#185](https://github.com/HansKristoffer/buncargo/issues/185)) ([36c3b65](https://github.com/HansKristoffer/buncargo/commit/36c3b653199324901a3d79152951a05db17dbf15))
+
 ## [17.8.0](https://github.com/HansKristoffer/buncargo/compare/v17.7.1...v17.8.0) (2026-12-10)
 
 
