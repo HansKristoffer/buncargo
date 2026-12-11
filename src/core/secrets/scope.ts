@@ -4,7 +4,7 @@ import type {
 	SecretsScopeConfig,
 	SecretsScopeInput,
 } from "../../types";
-import { secretsEnvironment } from "../runtime-flags";
+import { cliName, secretsEnvironment } from "../runtime-flags";
 
 /**
  * What an Infisical scope means, resolved from dev.config.ts. Pure: no
@@ -515,4 +515,14 @@ export function missingKeys(
 	env: Record<string, string | undefined>,
 ): string[] {
 	return required.filter((key) => !env[key]);
+}
+
+/** One error message naming every missing `required` key per app/target. */
+export function formatMissingRequiredSecrets(
+	missing: Readonly<Record<string, readonly string[]>>,
+): string {
+	const missingLines = Object.entries(missing)
+		.map(([name, keys]) => `  ${name}: ${keys.join(", ")}`)
+		.join("\n");
+	return `Required secrets are missing:\n${missingLines}\nAdd them to the app's Infisical scope, or export them. \`${cliName()} secrets ls\` shows what each app gets.`;
 }

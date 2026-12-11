@@ -22,8 +22,10 @@ import type { StatusOutput } from "./status-output";
 export interface EnvironmentInternals extends AppPipeline {
 	/** `start()` up to the apps: the run claimed, the services prepared. */
 	prepare(options?: PrepareOptions): Promise<Prepared>;
-	/** The Infisical session `prepare()` with these options needs, checked ahead of it. */
+	/** The Infisical session and required secrets `prepare()` needs, checked ahead of it. */
 	secretsSession(options: PrepareOptions): Promise<void>;
+	/** Tear down containers started during an incomplete boot (preserving volumes and other live runs). */
+	teardownFailedBoot(): Promise<void>;
 	/**
 	 * Where the run says a service's container stopping or recovering, and
 	 * the watchdog failing to start. Default: stderr.

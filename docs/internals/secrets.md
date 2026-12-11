@@ -26,8 +26,11 @@ counts. A failure warns once and continues, except a login error (below).
 - The CLI session token is cached per site and binary, a universal-auth token per site and
   identity, both cleared by `clearScopeSecretsCache`: N scopes cost one sign-in and N lists.
   `only`/`exclude` apply after the cache, so scopes differing only in them share a fetch. A failed
-  `user get token` is not cached. A token Infisical answers 401 to is forgotten and the CLI asked
-  once more, so a long run's later scopes do not fail on what its first one cached.
+  `user get token` is not cached. Per-request HTTP calls time out at 10 s (`REQUEST_TIMEOUT_MS`).
+  A token Infisical answers 401 to is refreshed once across concurrent callers (`inFlightRefreshes`);
+  if the refreshed token equals the refused one, the redundant 2nd HTTP retry is skipped, the
+  `(siteUrl, tokenHash)` pair is negative-cached for the run, and CLI session refusals raise
+  `InfisicalLoginError` (so `stopsTheRun` stops startup and `secrets check` exits 2).
 - The Infisical CLI is only asked for `infisical user get token`, under a `withFileLock` on
   `~/.buncargo/infisical-cli`, because concurrent Infisical CLI processes hang. When
   `organizationId` differs from the token's claim, the token is exchanged with
@@ -59,10 +62,12 @@ counts. A failure warns once and continues, except a login error (below).
   (`INFISICAL_TOKEN` / `INFISICAL_UNIVERSAL_AUTH_ACCESS_TOKEN`), which apps' loaders use, keeps
   warning. `setup`'s Infisical fix throws it instead of running `infisical login` without a
   terminal or in CI. `loadAppSecrets` and `resolveSecrets` rethrow it.
-- `ensureSecretsSession` awaits the token for each CLI site among the scopes; it is the token the
-  fetches use, so it costs no extra process. `start()` awaits it before the claim; `dev` fires it
-  right after selection and awaits it before named hosts, so it overlaps the checks; `run` awaits
-  it before a task's services. `exec` needs nothing extra: its first fetch fails as fast.
+- `preflightStartSecrets` (`environment/prefetch-secrets.ts`) fires full scope fetches (both CLI
+  and Machine Identity) and validates auth + `required` keys before any port claim, Docker network,
+  volume, container, or migration starts; `dev` triggers it right after selection and awaits it
+  before named hosts, and `prepare()` reuses the cached scope promises. If boot fails after
+  containers have already started, `teardownFailedBoot` removes those containers without touching
+  volumes or any other live run's services.
 - `toCliError` turns any `SecretsError` into its message and `Fix:` line, which is why `errors.ts`
   imports nothing.
 - Secrets are listed over HTTP (v4, imports beneath the folder's own values). A universal-auth

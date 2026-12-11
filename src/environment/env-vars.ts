@@ -77,6 +77,15 @@ export interface DevEnvVarsApi {
 		production?: boolean,
 		liveLinks?: Readonly<Record<string, ResolvedLink | undefined>>,
 	): Record<string, string>;
+	/**
+	 * Side-effect-free app env for preflighting `secrets.required` before port
+	 * allocation: includes shared env, `staticEnv`, `app.envVars` and overrides,
+	 * skipping `integration.appEnv()` hooks.
+	 */
+	buildPreflightAppEnv(
+		appName: string,
+		production?: boolean,
+	): Record<string, string>;
 	buildAppEnvVarsMap(
 		targetApps: Record<string, ResolvedApp>,
 		production?: boolean,
@@ -378,6 +387,35 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			liveLinks,
 			buildEnvVars(production, liveLinks),
 		);
+	}
+
+	function buildPreflightAppEnv(
+		appName: string,
+		production = false,
+	): Record<string, string> {
+		const liveLinks = ctx.links;
+		const shared = buildEnvVars(production, liveLinks);
+		const appConfig = apps[appName];
+		const appEnvBuilder = appConfig?.envVars as
+			EnvVarsBuilder<AnyServices, AnyApps> | undefined;
+		const processEnv: Record<string, string> = {
+			...shared,
+			...(appConfig?.staticEnv ? stringifyEnvValues(appConfig.staticEnv) : {}),
+		};
+		if (appEnvBuilder) {
+			Object.assign(
+				processEnv,
+				stringifyEnvValues(
+					appEnvBuilder(
+						ports,
+						urls,
+						envOverlayContext(ctx, extras(production, liveLinks)),
+					),
+				),
+			);
+		}
+		applyEnvOverrides(processEnv, ctx.envOverrides, ctx.inputEnv.declared);
+		return processEnv;
 	}
 
 	function buildEnvFingerprint(appName: string, production = false): string {
@@ -722,6 +760,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 	return {
 		buildEnvVars,
 		buildAppEnvVars,
+		buildPreflightAppEnv,
 		buildAppEnvVarsMap,
 		buildEnvFingerprint,
 		exportedEnv,

@@ -282,6 +282,7 @@ function registerStubInternals(
 			};
 		},
 		secretsSession: async () => {},
+		teardownFailedBoot: async () => {},
 		startTaskEgressGuard: async () => undefined,
 		notify: (next) => {
 			report = next;

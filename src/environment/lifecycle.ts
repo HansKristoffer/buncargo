@@ -11,12 +11,12 @@ import {
 	registerAbortCleanup,
 	withDeadline,
 } from "../core/deadline";
+import { withdrawHostRoutes } from "../core/hosts";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import { describeNodeInstall } from "../core/node-installs";
 import { toPortMap, toUrlMap } from "../core/ports";
-import { stopDevServers } from "../core/process/dev-servers";
+import { startableApps, stopDevServers } from "../core/process/dev-servers";
 import { isCI } from "../core/runtime-flags";
-import { ensureSecretsSession } from "../core/secrets/index";
 import { formatDone, formatStep, formatWarn, plural } from "../core/style";
 import { resolveComposeServiceNames } from "../planning";
 import { resolvePrismaConfig } from "../prisma/config";
@@ -58,7 +58,7 @@ import {
 	planPreparation,
 	seedSkippedLine,
 } from "./plan-preparation";
-import { prefetchSecrets, startSecretScopes } from "./prefetch-secrets";
+import { preflightStartSecrets } from "./prefetch-secrets";
 import type { DevRunClaimApi } from "./run-claim";
 import { readRunsKeepingServices } from "./run-keep";
 import { assertSeedSucceeded } from "./seed-startup";
@@ -101,6 +101,8 @@ export interface DevLifecycleApi {
 	 * `prepare()` then reuses the token.
 	 */
 	secretsSession(options: PrepareOptions): Promise<void>;
+	/** Tear down containers started during an incomplete boot (preserving volumes and other live runs). */
+	teardownFailedBoot(): Promise<void>;
 	stop(options?: StopOptions): Promise<void>;
 	withServices<T>(
 		services: readonly string[],
@@ -169,6 +171,8 @@ export function createLifecycleApi(
 	const commandServices = new Map<string, number>();
 	/** Background containers + migrations overlapping service-free apps, if active. */
 	let pendingBackgroundServices: BackgroundServices | undefined;
+	/** True once `ensureSubset` has started containers during the active boot. */
+	let containersStartedInCurrentBoot = false;
 
 	let watchdogFailureSaid = false;
 	/**
@@ -472,6 +476,7 @@ export function createLifecycleApi(
 						},
 					});
 
+					containersStartedInCurrentBoot = false;
 					if (prepared.verbose) ctx.output.log(formatDone("Environment ready"));
 					return pids;
 				} catch (error) {
@@ -479,7 +484,7 @@ export function createLifecycleApi(
 						prepared.servicesReady.cancel(error);
 						await prepared.servicesReady.settled();
 					}
-					containersStillRunning(prepared.hasServices);
+					await teardownFailedBoot();
 					throw error;
 				}
 			},
@@ -488,13 +493,72 @@ export function createLifecycleApi(
 		);
 	}
 
-	function containersStillRunning(hasServices: boolean): void {
-		if (!hasServices) return;
-		console.error(
-			formatStep(
-				"ℹ Containers are still running. Use `bunx buncargo dev --down` to stop them now.",
-			),
+	/**
+	 * Tear down containers started during a boot that failed before becoming
+	 * ready, without touching volumes or another live run's containers.
+	 */
+	async function teardownFailedBoot(): Promise<void> {
+		if (!containersStartedInCurrentBoot) return;
+		containersStartedInCurrentBoot = false;
+		const hasCompose = Object.keys(composeServicesOf(services)).length > 0;
+		const stacks = configuredStacks(config).filter(({ name }) =>
+			stacksUp.has(name),
 		);
+		if (!hasCompose && stacks.length === 0) return;
+		serviceWatch.stop();
+		try {
+			await withProjectLifecycleLock(ctx.projectName, ctx.root, async () => {
+				const keepers = await readRunsKeepingServices(ctx.root, {
+					projectName: ctx.projectName,
+					sessionId: runClaim.sessionId,
+				});
+				if (keepers.length > 0) return;
+
+				if (hasCompose) {
+					ctx.ensureComposeFile();
+					await ctx.runtime
+						.down({
+							root: ctx.root,
+							projectName: ctx.projectName,
+							model: ctx.composeModel(),
+							composeFile: ctx.composeFile,
+							verbose: false,
+							removeVolumes: false,
+						})
+						.catch(() => {});
+				}
+				for (const { name, stack } of stacks) {
+					await envVars
+						.execTeardown(
+							stack.down({
+								projectName: ctx.projectName,
+								root: ctx.root,
+								removeVolumes: false,
+							}),
+							{ secrets: false, timeoutMs: 120_000 },
+						)
+						.catch(() => {});
+					stacksUp.delete(name);
+				}
+				await withdrawHostRoutes({
+					root: ctx.root,
+					pid: process.pid,
+				}).catch(() => {});
+				await recordTeardown(ctx, {
+					sessionId: runClaim.sessionId,
+					runtimes: [
+						...(hasCompose ? [ctx.runtime.name] : []),
+						...stacks.map(({ name }) => name),
+					],
+					removeVolumes: false,
+				}).catch(() => {});
+				await runClaim
+					.retireRun({ containersDown: hasCompose })
+					.catch(() => {});
+			});
+		} catch {
+			// Best-effort cleanup: never mask the original boot failure.
+		}
 	}
 
 	/** The selection and preparation plan a start with these options makes. */
@@ -523,12 +587,16 @@ export function createLifecycleApi(
 	}
 
 	async function secretsSession(options: PrepareOptions): Promise<void> {
-		const { plan } = planFor(options);
-		if (plan.secrets) {
-			await ensureSecretsSession(startSecretScopes(plan.secrets), {
-				signal: options.signal,
-			});
-		}
+		const { apps, plan } = planFor(options);
+		if (!plan.secrets) return;
+		const startServers = options.startServers ?? true;
+		const productionBuild = options.productionBuild ?? (startServers && isCI());
+		await preflightStartSecrets({
+			...plan.secrets,
+			signal: options.signal,
+			appEnv: (name) => envVars.buildPreflightAppEnv(name, productionBuild),
+			requiredApps: startServers ? startableApps(apps, productionBuild) : {},
+		});
 	}
 
 	function prepare(options: PrepareOptions = {}): Promise<Prepared> {
@@ -634,22 +702,31 @@ export function createLifecycleApi(
 		latest = { plan, prepared: prepared({ kind: "none" }) };
 
 		ctx.onSecretsWait = (ms) => onPhase?.("secrets", ms);
+		containersStartedInCurrentBoot = false;
 		const prefetchController = new AbortController();
 		const prefetchSignal = anySignal(signal, prefetchController.signal);
-		const prefetches = plan.secrets
-			? prefetchSecrets({ ...plan.secrets, signal: prefetchSignal })
-			: [];
-		if (signal) registerAbortCleanup(signal, Promise.allSettled(prefetches));
+		const preflightPromise = plan.secrets
+			? preflightStartSecrets({
+					...plan.secrets,
+					signal: prefetchSignal,
+					appEnv: (name) => envVars.buildPreflightAppEnv(name, productionBuild),
+					requiredApps: startServers
+						? startableApps(apps, productionBuild)
+						: {},
+				})
+			: undefined;
+		if (preflightPromise) {
+			void preflightPromise.catch(() => {});
+			if (signal)
+				registerAbortCleanup(signal, Promise.allSettled([preflightPromise]));
+		}
 
 		try {
 			// Before the port block, the claim and the first container: an
-			// expired Infisical session stops the start here, not after the
-			// containers inside every app's own loader. The prefetch's own token,
-			// so no extra CLI.
-			if (plan.secrets) {
-				await ensureSecretsSession(startSecretScopes(plan.secrets), {
-					signal: prefetchSignal,
-				});
+			// expired Infisical session, HTTP 401, or missing required secret
+			// stops the start here instead of creating orphan containers.
+			if (preflightPromise) {
+				await preflightPromise;
 			}
 
 			// After the session: an expired one changes nothing on the way out.
@@ -724,7 +801,7 @@ export function createLifecycleApi(
 						artifactReady = true;
 					}
 
-					const { assignedHostPorts } = await ensureServicesRunning({
+					const { started, assignedHostPorts } = await ensureServicesRunning({
 						signal: stepSignal,
 						runtime: ctx.runtime,
 						root: ctx.root,
@@ -742,6 +819,7 @@ export function createLifecycleApi(
 						runtimeStartCommand: config.docker?.startCommand,
 						assignedPorts: ctx.assignedPortTargets(Object.keys(compose)),
 					});
+					if (started) containersStartedInCurrentBoot = true;
 					// Before the dotenv, migrations and anything else that reads a
 					// service's port.
 					ctx.adoptAssignedPorts(assignedHostPorts);
@@ -762,6 +840,7 @@ export function createLifecycleApi(
 								const results = await Promise.allSettled([
 									Object.keys(compose).length > 0 ? composeUp() : undefined,
 									...stacks.map(async ({ name, stack }) => {
+										containersStartedInCurrentBoot = true;
 										await withDeadline(
 											(stackSignal) => stack.up(hookContext(stackSignal)),
 											STEP_TIMEOUT_MS,
@@ -903,8 +982,8 @@ export function createLifecycleApi(
 						if (wait) runClaim.servicesReady(Object.keys(plan.lateServices));
 					}
 				})()
-					.catch((error) => {
-						containersStillRunning(hasServices);
+					.catch(async (error) => {
+						await teardownFailedBoot();
 						throw error;
 					})
 					.finally(() => {
@@ -1010,12 +1089,12 @@ export function createLifecycleApi(
 				latest = { plan, prepared: result };
 				return result;
 			} catch (error) {
-				containersStillRunning(hasServices);
+				await teardownFailedBoot();
 				throw error;
 			}
 		} catch (error) {
 			prefetchController.abort(error);
-			await Promise.allSettled(prefetches);
+			if (preflightPromise) await Promise.allSettled([preflightPromise]);
 			throw error;
 		}
 	}
@@ -1322,6 +1401,7 @@ export function createLifecycleApi(
 		start,
 		prepare,
 		secretsSession,
+		teardownFailedBoot,
 		stop,
 		withServices,
 		isRunning,

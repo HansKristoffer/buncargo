@@ -17,10 +17,12 @@ export {
 	type CollectedScope,
 	collectScopes,
 	describeScope,
+	formatMissingRequiredSecrets,
 	type InfisicalScope,
 	isScopeList,
 	missingKeys,
 	missingRequiredSecrets,
 	requiredSecretKeys,
 	resolveScopes,
+	scopeKey,
 } from "./scope";

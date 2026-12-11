@@ -444,6 +444,7 @@ function createEnvironment(
 	registerInternals(env, {
 		prepare: lifecycle.prepare,
 		secretsSession: lifecycle.secretsSession,
+		teardownFailedBoot: lifecycle.teardownFailedBoot,
 		claimApps: appPipeline.claimApps,
 		spawn: appPipeline.spawn,
 		seedWithPrerequisites: appPipeline.seedWithPrerequisites,
