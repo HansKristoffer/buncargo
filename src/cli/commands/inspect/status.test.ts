@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveApps, resolveServices } from "../../../config/resolve";
 import { ROUTES_FILENAME } from "../../../core/hosts/paths";
+import { buildRunEntry } from "../../../core/run-registry";
 import type { RunEntry } from "../../../core/run-registry-read";
 import {
 	type EnvOverrides,
@@ -72,6 +73,7 @@ it("reports named hosts once a live run registered them, with their URLs", async
 		"project",
 		"root",
 		"portOffset",
+		"portMode",
 		"portOffsetProvenance",
 		"usesContainers",
 		"composeFile",
@@ -79,6 +81,7 @@ it("reports named hosts once a live run registered them, with their URLs", async
 		"checkSlots",
 		"ports",
 		"urls",
+		"loopbackUrls",
 		"containers",
 		"hosts",
 		"tunnels",
@@ -211,7 +214,38 @@ it("says an app exited on its own rather than stopped, and how", () => {
 		"  firebase  failed (signal SIGKILL)",
 		"  seed-db   exited (signal SIGTERM)",
 		"  api       failed (exit 1)",
-		"  web       stopped",
+		"  web       stopped · buncargo restart web",
+	]);
+});
+
+it("shows (local: loopbackUrl) alongside plain-HTTP remote URLs", () => {
+	expect(
+		appStatusLines(
+			[
+				{
+					apps: [
+						{
+							name: "web",
+							status: "ready",
+							openUrl: "http://worker.ts.net:3000",
+							loopbackUrl: "http://localhost:3000",
+						},
+						{
+							name: "api",
+							status: "ready",
+							openUrl: "https://api.app.localhost",
+							loopbackUrl: "http://localhost:3001",
+						},
+					],
+					startable: [],
+				},
+			],
+			0,
+		),
+	).toEqual([
+		"apps:",
+		"  web  ready  http://worker.ts.net:3000 (local: http://localhost:3000)",
+		"  api  ready  https://api.app.localhost",
 	]);
 });
 
@@ -534,3 +568,83 @@ it("prints each live run's labelled values once, leaving out an app's own URL", 
 	).toEqual(["details:", "  Functions inspector: 127.0.0.1:9329"]);
 	expect(runDetailLines([])).toEqual([]);
 });
+
+it("supports --fast --json skipping docker calls, reports portMode/loopbackUrls/warmStatus/recentErrors, and counts only live apps in header", async () => {
+	const docker = fakeDocker({ ps: { stdout: "" } });
+	try {
+		writeFileSync(
+			join(dir, "dev.config.ts"),
+			`export default {
+				projectPrefix: "faststatus",
+				docker: { runtime: "docker", binary: ${JSON.stringify(docker.binary)} },
+				services: { postgres: { port: 15432, docker: { image: "postgres:16" } } },
+				apps: { web: { port: 15173, devCommand: "true" }, api: { port: 18080, devCommand: "true" } },
+			};`,
+		);
+		const runsPath = join(dir, "home", ".buncargo", "runs.json");
+		writeFileSync(
+			runsPath,
+			JSON.stringify({
+				version: 2,
+				runs: [
+					{
+						...buildRunEntry({
+							sessionId: "fast-s1",
+							projectPrefix: "faststatus",
+							projectName: "faststatus",
+							root: dir,
+							isWorktree: false,
+						}),
+						services: [],
+						apps: [
+							{
+								name: "web",
+								pid: process.pid,
+								port: 15173,
+								url: "http://localhost:15173",
+								openUrl: "http://localhost:15173",
+								loopbackUrl: "http://localhost:15173",
+								status: "ready",
+								warm: ["/login"],
+								milestones: [
+									{
+										text: "warmed /login in 1.2s",
+										at: "2026-12-10T00:00:01.000Z",
+									},
+								],
+							},
+							{
+								name: "api",
+								port: 18080,
+								url: "http://localhost:18080",
+								openUrl: "http://localhost:18080",
+								loopbackUrl: "http://localhost:18080",
+								status: "stopped",
+							},
+						],
+					},
+				],
+			}),
+		);
+
+		const fast = await spawnCli(dir, ["status", "--fast", "--json"], {
+			env: developer(),
+		});
+		expect(fast.exitCode).toBe(0);
+		expect(docker.calls()).toHaveLength(0);
+		const parsed = JSON.parse(fast.stdout) as StatusJson;
+		expect(parsed.portMode).toBe("offset");
+		expect(parsed.loopbackUrls.web).toMatch(/^http:\/\/localhost:\d+$/);
+		expect(parsed.runs[0]?.apps[0]?.warmStatus).toBe("warmed");
+		expect(parsed.runs[0]?.apps[1]?.warmStatus).toBe("none");
+
+		const human = await spawnCli(dir, ["status", "--fast"], {
+			env: developer(),
+		});
+		expect(human.exitCode).toBe(0);
+		expect(human.stdout).toContain("run fast-s1: 1 app");
+		expect(human.stdout).toContain("stopped · buncargo restart api");
+	} finally {
+		docker.remove();
+	}
+}, 30_000);

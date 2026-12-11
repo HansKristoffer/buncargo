@@ -344,6 +344,24 @@ export function parseStepSince(value: string, now: number): number | undefined {
 	return Number.isNaN(at) ? undefined : at;
 }
 
+function findAppInRuns(
+	entries: readonly RunEntry[],
+	name: string,
+	owner: boolean,
+): RunAppEntry | undefined {
+	// The newest run owns the app when a takeover left two entries behind.
+	const newestFirst = [...entries].sort((a, b) =>
+		b.startedAt.localeCompare(a.startedAt),
+	);
+	for (const run of newestFirst) {
+		const app = run.apps.find(
+			(entry) => entry.name === name && !(owner && entry.status === "reused"),
+		);
+		if (app) return app;
+	}
+	return undefined;
+}
+
 /**
  * The newest run's row for app `name`. `owner`: only a row of the run that
  * spawned it, which records its steps; a run reusing it records none.
@@ -354,17 +372,7 @@ async function findApp(
 	owner: boolean,
 ): Promise<RunAppEntry | undefined> {
 	const entries = await runs.read().catch((): RunEntry[] => []);
-	// The newest run owns the app when a takeover left two entries behind.
-	const newestFirst = entries.sort((a, b) =>
-		b.startedAt.localeCompare(a.startedAt),
-	);
-	for (const run of newestFirst) {
-		const app = run.apps.find(
-			(entry) => entry.name === name && !(owner && entry.status === "reused"),
-		);
-		if (app) return app;
-	}
-	return undefined;
+	return findAppInRuns(entries, name, owner);
 }
 
 /** Settled outcome of an {@link AppWait}. */
@@ -572,12 +580,32 @@ function waitFor(
 		return settled.exitCode;
 	};
 	return watchingRuns(root, async (runs, interrupted) => {
-		const read = () => findApp(runs, name, mode.owner);
-		const polled = await pollRuns(read, mode.settle, {
-			deadline: waitDeadline(timeoutSeconds),
-			interrupted,
-			next: runs.next,
-		});
+		const read = async () => {
+			const live = await runs.read();
+			return {
+				hasLiveRun: live.length > 0,
+				app: findAppInRuns(live, name, mode.owner),
+			};
+		};
+		const polled = await pollRuns(
+			read,
+			({ hasLiveRun, app }) => {
+				if (!hasLiveRun) {
+					return {
+						outcome: "run-ended" as const,
+						exitCode: WAIT_EXIT.runEnded,
+						message: `No live buncargo run in ${root}.`,
+						hint: `Start one with \`${cliName()} dev --detach\`.`,
+					};
+				}
+				return mode.settle(app);
+			},
+			{
+				deadline: waitDeadline(timeoutSeconds),
+				interrupted,
+				next: runs.next,
+			},
+		);
 		if (polled.kind === "interrupted") {
 			return finish({
 				outcome: "interrupted",
@@ -589,8 +617,8 @@ function waitFor(
 			return finish({
 				outcome: "timed-out",
 				exitCode: WAIT_EXIT.timeout,
-				message: polled.last
-					? mode.timedOut(polled.last)
+				message: polled.last.app
+					? mode.timedOut(polled.last.app)
 					: `No buncargo run in ${root} has an app named ${name}.`,
 			});
 		}
@@ -599,11 +627,15 @@ function waitFor(
 
 		// Held until the app or its whole run goes away, or we are told to
 		// stop: the way the Shopify CLI ends the web process it runs, so 0.
-		await pollRuns(read, (app) => (!app || isDown(app) ? true : undefined), {
-			deadline: Number.POSITIVE_INFINITY,
-			interrupted,
-			next: runs.next,
-		});
+		await pollRuns(
+			() => findApp(runs, name, mode.owner),
+			(app) => (!app || isDown(app) ? true : undefined),
+			{
+				deadline: Number.POSITIVE_INFINITY,
+				interrupted,
+				next: runs.next,
+			},
+		);
 		return WAIT_EXIT.ok;
 	});
 }
@@ -701,7 +733,7 @@ export const waitCommand = defineCommand({
 		[WAIT_EXIT.noSeed]:
 			"--seed: the run runs no seed after its apps; --warmed: the app has no warm list",
 		[WAIT_EXIT.runEnded]:
-			"--seed: no run of this checkout, or it ended before its seed did",
+			"no live run of this checkout, or it ended before the app/seed settled",
 		130: "interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM",
 	},
 	json: "WaitSeedJson (--seed --json) | WaitAppJson (--app --json)",

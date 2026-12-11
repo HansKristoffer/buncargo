@@ -208,10 +208,15 @@ refused.
   quiet after SIGTERM/SIGINT: that is a stop someone asked for, racing `buncargo stop` to the same
   descendants.
 - What a run that died outright left behind is cleared before the next spawn: `clearExtraPorts`
-  treats a process of this checkout on an `extraPorts` port like a leftover on its port, with a
-  fresh snapshot (the wave's covers only the apps' own ports), on the first spawn and on every
-  restart. A start whose snapshot names a foreign holder reads the port again for up to a second
-  before refusing it: the holder may have exited since.
+  treats a process of this checkout on an `extraPorts` port like a leftover on its port, reusing the
+  wave-1 snapshot (which includes `allocatedExtraPorts`) on the first spawn and taking a fresh
+  snapshot on restarts. A start whose snapshot names a foreign holder reads the port again for up to
+  a second before refusing it: the holder may have exited since.
+- Late-starting an app in a live supervisor (`dev-late-start.ts`, driven by `buncargo start` /
+  `restart` / TUI `r`) lazily prepares any `missingServices` (containers + migrations + scoped
+  `beforeApp` / `beforeServers` hooks, preserving the live run's idle-hold claim and already-ready
+  services) before spawning the app, rather than refusing apps whose services were not in the
+  initial profile.
 - The row's `exit` ("exit 1", "signal SIGKILL") is dropped on a new pid and when the row was already
   `stopped`, and `stop <app>` clears it, since its signal reached the run as an unasked exit.
 

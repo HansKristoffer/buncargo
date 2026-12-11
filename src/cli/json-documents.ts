@@ -14,6 +14,7 @@ import type { StartupTiming } from "../core/timing";
 import type {
 	HostsRuntime,
 	LinkInspection,
+	PortAllocationMode,
 	PortOffsetProvenance,
 	ResolvedLink,
 } from "../types";
@@ -59,6 +60,7 @@ export interface WaitAppJson {
 		| "stopped"
 		| "step-failed"
 		| "no-warm"
+		| "run-ended"
 		| "timed-out"
 		| "interrupted";
 	exitCode: number;
@@ -98,6 +100,8 @@ export interface DetachedResultJson {
 	portOffset: number | null;
 	/** Active profile name, when one was selected. */
 	profile?: string;
+	/** Configured apps with a devCommand that this run left out. */
+	notStarted: string[];
 	/** Why named URLs fell back to `localhost:port`; empty when they did not. */
 	hostsWarnings: string[];
 	/** Warnings about optional cross-repo links (ambiguity, stale or mismatched pins). */
@@ -158,13 +162,17 @@ export interface StatusJson {
 	 * (`AppConfig.milestones`) and an integration's (a Firebase functions
 	 * rebuild), the last 20, what `wait --step` waits for.
 	 */
-	runs: (RunEntry & {
+	runs: (Omit<RunEntry, "apps"> & {
+		apps: (RunEntry["apps"][number] & {
+			warmStatus?: "warmed" | "warming" | "failed" | "none";
+		})[];
 		health: "ok" | "degraded";
 		startable: StartableAppJson[];
 	})[];
 	project: string;
 	root: string;
 	portOffset: number;
+	portMode: PortAllocationMode;
 	portOffsetProvenance: PortOffsetProvenance;
 	/** Where the next `dev` moves an unclaimed block, and why; absent when it keeps it. */
 	plannedOffset?: { offset: number; reason: string };
@@ -182,6 +190,7 @@ export interface StatusJson {
 		{ port: number; state: "free" | "foreign" | "ours"; owner: string | null }
 	>;
 	urls: Record<string, string>;
+	loopbackUrls: Record<string, string>;
 	containers:
 		{ service: string; name: string; status: string }[] | { error: string };
 	hosts: {
@@ -193,6 +202,8 @@ export interface StatusJson {
 	} | null;
 	tunnels: { name: string; publicUrl: string }[];
 	recentStops: (RemovalRecord & { description: string })[];
+	/** Recent error lines from the latest run's app logs (omitted with `--fast` or when empty). */
+	recentErrors?: { app: string; time: string; text: string }[];
 	/** `buncargo env set` keys; names only. */
 	envOverrides: string[];
 	/** Cross-repo links declared in config, with live target and status. */
@@ -226,11 +237,18 @@ export interface RestartResultJson {
 	apps?: string[];
 	/** For `restarted` / `started`: the app's URL (`openUrl`), when it has one. */
 	url?: string;
+	/** For `restarted` / `started`: the app's loopback URL, when it has one. */
+	loopbackUrl?: string;
 	/**
 	 * For `started` when additional started apps (e.g. `requiredApps`) have URLs:
 	 * each started app's `openUrl`, in start order.
 	 */
 	urls?: Record<string, string>;
+	/**
+	 * For `started` when additional started apps have loopback URLs:
+	 * each started app's `loopbackUrl`, in start order.
+	 */
+	loopbackUrls?: Record<string, string>;
 	/**
 	 * The run was still starting (its seed, a later wave) and acted on the
 	 * request once that was done.
@@ -398,6 +416,15 @@ export interface LogsJson {
 	lines: { app: string; time: string; text: string }[];
 }
 
+/** `buncargo logs --json` when logs cannot be read or arguments are invalid. */
+export interface LogsErrorJson {
+	version: 1;
+	ok: false;
+	error: string;
+	hints?: string[];
+	exitCode: number;
+}
+
 /** `buncargo ls --json`: every buncargo environment on this machine. */
 export interface LsJson {
 	version: 1;
@@ -444,9 +471,37 @@ export interface LsJson {
 export interface UrlJson {
 	version: 1;
 	urls: Record<string, string>;
+	loopbackUrls: Record<string, string>;
 	name?: string;
 	url?: string;
+	loopbackUrl?: string;
 	warnings: string[];
+}
+
+/** `buncargo start --json`: outcome of starting apps/profile in a live or fresh run. */
+export interface StartJson {
+	version: 1;
+	exitCode: number;
+	mode: "live" | "fresh";
+	pid: number | null;
+	profile?: string;
+	apps: {
+		name: string;
+		outcome:
+			| "started"
+			| "already-running"
+			| "restarted"
+			| "failed"
+			| "not-found"
+			| "refused";
+		status: string;
+		url: string | null;
+		loopbackUrl: string | null;
+		message?: string;
+		hints?: string[];
+		wait?: RestartResultJson["wait"];
+	}[];
+	failures?: RunFailure[];
 }
 
 /** `buncargo stop --json`: outcomes of stopping a run, apps or services. */

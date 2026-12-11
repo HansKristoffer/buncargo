@@ -11,6 +11,8 @@ bunx buncargo dev --no-tui        # Prefixed lines instead of the terminal UI
 bunx buncargo dev --detach        # In the background; returns once the apps are up
 bunx buncargo dev --detach --keep # Same, without the 2-hour idle limit
 bunx buncargo dev --detach --json # Same, the outcome as one JSON document
+bunx buncargo dev --detach --wait-seed --wait-warmed --json # Wait for apps, seed, and warm routes
+bunx buncargo start admin --wait --warmed --json # Add apps/profile to the live run (alias: up)
 bunx buncargo dev --no-watch      # Ignore the apps' watch config for this run
 bunx buncargo dev --with-links    # Also start missing linked repos in the background
 bunx buncargo dev --attach=expoApp
@@ -40,6 +42,7 @@ bunx buncargo stop api            # Stop one dev server (`--json` supported)
 bunx buncargo stop postgres       # Stop one service's container
 bunx buncargo stop --all          # Stop this checkout's whole run
 bunx buncargo stop                # Same as stop --all
+bunx buncargo start admin web --wait # Add apps (or --profile=<name>) to the live run, or boot a fresh detached run (`up` alias; `--warmed`, `--json`)
 bunx buncargo restart shopify     # Start a stopped app of a running dev again
 bunx buncargo restart mobile      # Start an app the running dev left out
 bunx buncargo restart api --wait  # Return once the new process is ready (`--warmed` also waits for warm paths)
@@ -48,6 +51,7 @@ bunx buncargo logs shopify --errors --tail=50 -f --since=5m
 bunx buncargo expo sim            # Open the Expo app in this checkout's own simulator
 bunx buncargo status              # One line per app (its last step under it, and the seed) first, its labelled values, then ports, containers (with services) and hosts
 bunx buncargo status --json       # The same as one object, its live runs (app states) first
+bunx buncargo status --fast --json # Instant status skipping container listing, port probing and log scanning
 bunx buncargo sql                 # psql (or clickhouse-client) in this checkout's container
 bunx buncargo sql -c "select count(*) from users" --json
 bunx buncargo sql redis -c "GET key"
@@ -1584,6 +1588,17 @@ named hosts. A stopped Docker daemon or Apple system
 service has nothing to stop, but one that refuses this user or does not answer
 may still run the containers, so `stop` and `dev --down` exit `1` rather than
 reporting nothing to stop.
+
+`buncargo start [<app>...] | --profile=<name>` (alias `up`) adds apps or a
+compatible profile to the checkout's active `buncargo dev` run — lazily starting
+any missing services and migrations they require, without restarting running
+apps or spawning a second supervisor — or boots a fresh detached run when none
+is active. Pass `--wait` to wait until every started app is ready, `--warmed`
+to also wait until configured `warm` routes compile (`< 500`), `--timeout=<seconds>`
+(`0` waits forever), and `--json` for `StartJson`. If a requested `--profile`
+differs in runtime config (`env`, `secrets`, `links`, `egressGuard`,
+`integrations`, `tasks`) from the active run, `start` and `dev --detach` exit 2
+(`PROFILE_CONFLICT`) instead of creating a split-brain second supervisor.
 
 `buncargo restart <app>` asks the `buncargo dev` run that started the app to
 replace it, and returns once that run answers, so

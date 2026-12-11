@@ -1,7 +1,22 @@
+import { PortBlockExhaustedError } from "../core/port-exhaustion";
 import { AppFailure } from "../core/process/app-lifecycle";
 import type { AppStateDetail } from "../core/process/run-output";
+import { cliName, interpolateCliName } from "../core/runtime-flags";
+import { InfisicalLoginError } from "../core/secrets/errors";
 import { SeedFailedError } from "../environment/seed-startup";
 import { toCliError } from "./errors";
+
+/** Machine-readable failure classification values for JSON consumers. */
+export const RUN_FAILURE_CODES = [
+	"INFISICAL_AUTH_EXPIRED",
+	"APP_FAILED",
+	"SEED_FAILED",
+	"PORT_EXHAUSTED",
+	"PROFILE_CONFLICT",
+] as const;
+
+/** Machine-readable failure classification for JSON consumers. */
+type RunFailureCode = (typeof RUN_FAILURE_CODES)[number];
 
 /**
  * Why a dev run failed, as one block at the end of its output.
@@ -12,6 +27,8 @@ import { toCliError } from "./errors";
  * that warned, and what to run next.
  */
 export interface RunFailure {
+	/** Machine-readable code for common actionable failure classes. */
+	code?: RunFailureCode;
 	/** What failed, in one line, naming the app, the seed or the step. */
 	cause: string;
 	/** Whose output {@link output} is: an app, `seed`. */
@@ -57,6 +74,17 @@ function failedApp(
 	return [...states.keys()].find((app) => states.get(app)?.state === "failed");
 }
 
+function classifyFailureCode(
+	error: unknown,
+	app: string | undefined,
+): RunFailureCode | undefined {
+	if (error instanceof InfisicalLoginError) return "INFISICAL_AUTH_EXPIRED";
+	if (error instanceof PortBlockExhaustedError) return "PORT_EXHAUSTED";
+	if (error instanceof SeedFailedError) return "SEED_FAILED";
+	if (error instanceof AppFailure || app !== undefined) return "APP_FAILED";
+	return undefined;
+}
+
 /** The block for an error that ended a dev run. */
 export function describeDevFailure(
 	error: unknown,
@@ -73,8 +101,10 @@ export function describeDevFailure(
 	const [cause = "The run failed.", ...rest] = message.split("\n");
 	const { output } = context;
 	const app = output && failedApp(error, output.states);
+	const code = classifyFailureCode(error, app);
 	if (!output || app === undefined) {
 		return {
+			...(code ? { code } : {}),
 			cause,
 			output: rest,
 			hints: [...ownHints, ...setup],
@@ -83,11 +113,12 @@ export function describeDevFailure(
 	}
 
 	return {
+		...(code ? { code } : {}),
 		cause,
 		step: app,
 		output: [...rest, ...output.tail(app)].slice(-FAILURE_OUTPUT_LINES),
 		hints: [...ownHints, ...setup],
-		next: [`\`buncargo logs ${app}\` has its whole output`],
+		next: [`\`${cliName()} logs ${app}\` has its whole output`],
 	};
 }
 
@@ -99,13 +130,14 @@ export function describeSeedFailure(
 	next: readonly string[] = [],
 ): RunFailure {
 	return {
+		code: "SEED_FAILED",
 		cause,
 		step: "seed",
 		output: output.slice(-FAILURE_OUTPUT_LINES),
 		hints,
 		next: [
 			...next,
-			"fix it, then `buncargo dev --seed` runs only the seed again",
+			`fix it, then \`${cliName()} dev --seed\` runs only the seed again`,
 		],
 	};
 }
@@ -121,13 +153,15 @@ export function describeAppFailure(input: {
 	setupHints: readonly string[];
 }): RunFailure {
 	const { app } = input;
+	const bin = cliName();
 	return {
+		code: "APP_FAILED",
 		cause: `${app} did not come up: ${input.reason}`,
 		step: app,
 		output: input.tail.slice(-FAILURE_OUTPUT_LINES),
 		hints: setupHintLines(input.setupHints),
 		next: [
-			`\`buncargo logs ${app}\` has its whole output; \`buncargo restart ${app}\` starts it again`,
+			`\`${bin} logs ${app}\` has its whole output; \`${bin} restart ${app}\` starts it again`,
 		],
 	};
 }
@@ -147,8 +181,12 @@ export function formatRunFailure(failure: RunFailure): {
 		hints.push(`Last lines${whose}:`);
 		for (const line of failure.output) hints.push(`  ${line}`);
 	}
-	for (const hint of failure.hints) hints.push(...hint.split("\n"));
-	for (const command of failure.next) hints.push(`Next: ${command}`);
+	for (const hint of failure.hints) {
+		hints.push(...interpolateCliName(hint).split("\n"));
+	}
+	for (const command of failure.next) {
+		hints.push(`Next: ${interpolateCliName(command)}`);
+	}
 
-	return { message: failure.cause, hints };
+	return { message: interpolateCliName(failure.cause), hints };
 }

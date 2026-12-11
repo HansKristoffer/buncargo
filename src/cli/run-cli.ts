@@ -1227,9 +1227,14 @@ async function runDevFlow<
 		),
 	);
 	// What the run can still start on request (the TUI's `r`, `buncargo
-	// restart`): every app it left out. A run that spawns nothing has no
-	// session to take one on.
+	// A run that left apps out can take them on later (the TUI's `r`, `buncargo
+	// restart` / `buncargo start`): every app it left out. A run that spawns
+	// nothing has no session to take one on.
 	const leftOut = holds ? [] : leftOutApps(env.apps, runApps);
+	detached?.recordDetachedReport(env.root, (report) => ({
+		...report,
+		notStarted: leftOut,
+	}));
 	// A restart of one of these empties its data: the run seeds it again. So
 	// does one of an app the seed needs while the seed runs, which stops it.
 	const reseeding = reseedingApps(prepared.seed, env.apps);
@@ -1482,14 +1487,44 @@ async function runDevFlow<
 
 				const { output } = view;
 				const preflightedApps = new Set(Object.keys(appsForDev));
+				const activeRunServices = new Set(plan.requiredServiceKeys);
+				let servicesPreparedForPendingStart = false;
 				bindLateStarts(output, {
 					apps: env.apps,
 					services: env.services,
-					runServices: new Set(plan.requiredServiceKeys),
+					runServices: activeRunServices,
 					running: () => [
 						...[...output.states.keys()].filter((name) => name in env.apps),
 						...Object.keys(classifiedApps.reusedApps),
 					],
+					prepareServices: async (missingServices) => {
+						output.announce(
+							"buncargo",
+							`Starting services for late apps: ${missingServices.join(", ")}`,
+							{
+								raw: formatStep(
+									`Starting services for late apps: ${missingServices.join(", ")}`,
+								),
+							},
+						);
+						const allServices = [
+							...new Set([...activeRunServices, ...missingServices]),
+						];
+						await pipeline.prepare({
+							onlyServices: allServices,
+							prepare: "migrate",
+							startServers: false,
+							seed: "skip",
+							verbose: false,
+							checkLinks: false,
+							claim: prepareOptions.claim,
+							signal,
+						});
+						for (const service of missingServices) {
+							activeRunServices.add(service);
+						}
+						servicesPreparedForPendingStart = true;
+					},
 					servedElsewhere: async (apps) => {
 						const classified = await classify(apps);
 						const [sick] = classified.unhealthy;
@@ -1510,11 +1545,19 @@ async function runDevFlow<
 						return ran;
 					},
 					start: async (more, options) => {
+						const startedServices = servicesPreparedForPendingStart;
+						servicesPreparedForPendingStart = false;
 						for (const name of Object.keys(more)) {
 							const warning = await reclaimAppRoute(env, name);
 							if (warning) output.event(name, warning, "warn");
 						}
-						return start(more, options);
+						return start(more, {
+							...options,
+							serviceNames: [...activeRunServices],
+							runBeforeServers:
+								startedServices &&
+								pipeline.config.hooks?.beforeServers !== undefined,
+						});
 					},
 					// Never a prompt over the TUI; `--takeover` still takes one over.
 					leasePolicy: cliLeasePolicy({

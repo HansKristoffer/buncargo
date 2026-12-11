@@ -163,28 +163,36 @@ it("asks the run to start an app it left out: 0 once the start began, 3 when it 
 	expect(asked).toEqual(["mobile", "mobile"]);
 });
 
-it("prints one JSON document with each answer, stopping at the first that did not restart", async () => {
+it("fans out multi-app restart in parallel and prints one JSON document with loopbackUrl", async () => {
 	const printed: string[] = [];
 	const spy = spyOn(console, "log").mockImplementation((line) => {
 		printed.push(String(line));
 	});
-	const answers: RestartReply[] = [
-		{ status: "began" },
-		{ status: "started", apps: ["metro", "mobile"] },
-		{
+	const replyByApp: Record<string, RestartReply> = {
+		api: { status: "began" },
+		mobile: { status: "started", apps: ["metro", "mobile"] },
+		search: {
 			status: "refused",
 			reason: "search needs redis.\nbuncargo dev --apps=api,search",
 		},
-	];
+	};
+	const active = new Set<string>();
+	let maxConcurrency = 0;
 	try {
 		await withRun(
-			() => answers.shift() ?? { status: "began" },
+			async (app) => {
+				active.add(app);
+				maxConcurrency = Math.max(maxConcurrency, active.size);
+				await Bun.sleep(40);
+				active.delete(app);
+				return replyByApp[app] ?? { status: "began" };
+			},
 			async () => {
 				const exit = await restartApps(
 					{
 						root,
 						session: undefined,
-						names: ["api", "mobile", "search", "never-asked"],
+						names: ["api", "mobile", "search"],
 						json: true,
 						wait: undefined,
 					},
@@ -197,6 +205,7 @@ it("prints one JSON document with each answer, stopping at the first that did no
 		spy.mockRestore();
 	}
 
+	expect(maxConcurrency).toBeGreaterThan(1);
 	expect(printed).toHaveLength(1);
 	const document: RestartJson = JSON.parse(printed[0] ?? "");
 	expect(document).toEqual({
@@ -208,6 +217,7 @@ it("prints one JSON document with each answer, stopping at the first that did no
 				outcome: "restarted",
 				message: "Restarted api.",
 				hints: [],
+				loopbackUrl: "http://localhost:7100",
 			},
 			{
 				app: "mobile",

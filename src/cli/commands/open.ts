@@ -102,7 +102,7 @@ const LOOPBACK_HOST = /^(localhost|.+\.localhost|127(\.\d+){3}|\[::1\])$/;
  * page there no secure context: no `crypto.randomUUID`, clipboard or service
  * workers. `BUNCARGO_URL_HOST` makes every app URL one of these.
  */
-function isInsecureRemoteUrl(url: string): boolean {
+export function isInsecureRemoteUrl(url: string): boolean {
 	const parsed = URL.parse(url);
 	if (!parsed) return false;
 	const { protocol, hostname } = parsed;
@@ -275,11 +275,21 @@ export function urlJson(
 	urlHost: string | undefined,
 ): UrlJson {
 	const resolved = resolveUrlResult(env, request, urlHost);
+	const loopbackUrls = Object.fromEntries(
+		Object.entries(resolved.urls).map(([key, url]) => [
+			key,
+			env.loopbackUrls?.[key] ?? url,
+		]),
+	);
+	const loopbackUrl =
+		resolved.name !== undefined ? loopbackUrls[resolved.name] : undefined;
 	return {
 		version: 1,
 		urls: resolved.urls,
+		loopbackUrls,
 		...(resolved.name !== undefined ? { name: resolved.name } : {}),
 		...(resolved.url !== undefined ? { url: resolved.url } : {}),
+		...(loopbackUrl !== undefined ? { loopbackUrl } : {}),
 		warnings: resolved.warnings,
 	};
 }

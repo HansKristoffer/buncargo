@@ -21,8 +21,8 @@ import {
 	positiveIntegerValidator,
 } from "../command-spec";
 import { parseSinceDuration } from "../duration";
-import { argumentsError, CliError } from "../errors";
-import type { LogsJson } from "../json-documents";
+import { argumentsError, CliError, toCliError } from "../errors";
+import type { LogsErrorJson, LogsJson } from "../json-documents";
 import * as log from "../log";
 
 const FOLLOW_POLL_MS = 300;
@@ -312,23 +312,45 @@ export const logsCommand = defineCommand({
 		],
 	},
 	exits: BASE_EXITS,
-	json: "LogsJson (--json)",
-	run: ({ values, positionals: [app] }) => {
+	json: "LogsJson | LogsErrorJson (--json)",
+	run: async ({ values, positionals: [app] }) => {
+		const emitJsonError = (error: unknown): number => {
+			const cliError = toCliError(error);
+			const document: LogsErrorJson = {
+				version: 1,
+				ok: false,
+				error: cliError.message,
+				...(cliError.hints.length > 0 ? { hints: cliError.hints } : {}),
+				exitCode: 1,
+			};
+			log.line(JSON.stringify(document, null, 2));
+			return 1;
+		};
+
 		if (values.json && values.follow) {
-			throw argumentsError(["--json and --follow do not go together"], "logs");
+			const err = argumentsError(
+				["--json and --follow do not go together"],
+				"logs",
+			);
+			return emitJsonError(err);
 		}
-		return readLogs({
-			root: values.root ?? findMonorepoRoot(),
-			app,
-			sessionId: values.run,
-			since: values.since,
-			tail:
-				values.tail !== undefined
-					? Number.parseInt(values.tail, 10)
-					: undefined,
-			errorsOnly: values.errors,
-			follow: values.follow,
-			json: values.json,
-		});
+		try {
+			return await readLogs({
+				root: values.root ?? findMonorepoRoot(),
+				app,
+				sessionId: values.run,
+				since: values.since,
+				tail:
+					values.tail !== undefined
+						? Number.parseInt(values.tail, 10)
+						: undefined,
+				errorsOnly: values.errors,
+				follow: values.follow,
+				json: values.json,
+			});
+		} catch (error) {
+			if (values.json) return emitJsonError(error);
+			throw error;
+		}
 	},
 });

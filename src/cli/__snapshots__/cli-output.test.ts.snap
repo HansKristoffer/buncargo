@@ -79,7 +79,7 @@ Exit codes:
   2    timed out waiting
   3    --step: the app reported a failed step first (a rebuild or reload that failed); --warmed: a path failed to warm
   4    --seed: the run runs no seed after its apps; --warmed: the app has no warm list
-  5    --seed: no run of this checkout, or it ended before its seed did
+  5    no live run of this checkout, or it ended before the app/seed settled
   130  interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM
 
 JSON output: WaitSeedJson (--seed --json) | WaitAppJson (--app --json)
@@ -264,6 +264,7 @@ Options:
   --keep                         With --detach: never stop for idling (default: stops after 2h with no request or buncargo command)
   --json                         With --detach: print the outcome as one JSON document (DetachedResultJson)
   --wait-seed                    With --detach: return once the seed.afterApps seed ended too (exits 1 if it failed, as wait --seed)
+  --wait-warmed                  With --detach: return once every configured warm route has compiled (< 500)
   --tui                          Terminal UI, the default in a terminal; warns when there is none
   --no-tui                       Prefixed lines instead of the terminal UI, even in a terminal
   --keep-containers              Keep the containers after the run exits, as long as the checkout exists
@@ -281,7 +282,7 @@ Options:
 Exit codes:
   0    success: the run ended cleanly, or (--detach) every app is up (--wait-seed: and the seed succeeded or was not needed)
   1    failed, an app did not come up (--wait-seed: or the seed failed), or bad arguments
-  2    --detach: apps still starting at the timeout (--wait-seed: or the seed still running); the run keeps going
+  2    --detach: apps still starting at the timeout (--wait-seed: or the seed still running); or requested --profile conflicts with the live run
   130  interrupted (Ctrl-C); 143 for SIGTERM
 
 JSON output: DetachedResultJson (--detach --json)
@@ -302,6 +303,47 @@ Examples:
   bun dev --no-tui              Prefixed lines instead of the terminal UI
   bun dev --takeover            Move apps running in another terminal into this one
   bun dev --with-links          Start missing linked repos in the background
+
+
+--- stderr
+"
+`;
+
+exports[`buncargo CLI output start --help 1`] = `
+"exit 0
+--- stdout
+
+Usage: buncargo start [<app>...] [options]
+
+Start apps or a profile in the active run, or start a new background run
+
+Arguments:
+  <app>  App(s) to start (default: active/default profile)
+
+Options:
+  --profile=<name>     Start the apps of this profile
+  --wait               Return once every started app is ready (and any seed rerun ended)
+  --warmed             Wait until every path in each started app's warm list has compiled (implies --wait)
+  --timeout=<seconds>  With --wait / --warmed: give up after this long; 0 waits forever (default: 120)
+  --root=<path>        Checkout whose run to act on (default: this one)
+  --run=<session>      One run session from buncargo runs
+  --json               One JSON document on stdout
+  --help, -h           Show this help message
+
+Exit codes:
+  0  every requested app is started/running
+  1  an app could not start, or bad arguments / config error
+  2  requested --profile conflicts with the active run's profile config
+  3  the live run refused to start an app
+  4  with --wait: an app failed, stopped or failed to warm
+  5  with --wait: an app was not ready/warmed in time
+  6  with --wait: a seed rerun after starting failed
+
+JSON output: StartJson (--json)
+
+Examples:
+  buncargo start admin web --wait                       Add admin and web to the live run and wait until ready
+  buncargo start --profile=full --wait --warmed --json  Merge profile apps/services into the live run (or boot fresh) and wait until warmed
 
 
 --- stderr
@@ -831,7 +873,7 @@ Exit codes:
   0  success
   1  failed, or bad arguments
 
-JSON output: LogsJson (--json)
+JSON output: LogsJson | LogsErrorJson (--json)
 
 Examples:
   buncargo logs                    Every app, interleaved
@@ -1006,6 +1048,7 @@ Show this project's containers, ports, and tunnels
 
 Options:
   --json      One JSON document on stdout
+  --fast      Skip container listing, port probing and log error scanning for instant status
   --help, -h  Show this help message
 
 Exit codes:
@@ -1114,6 +1157,7 @@ COMMANDS:
   slot -- <command> [args...]               Run a heavy command in a machine-wide check slot, environment untouched
   connect <command>                         Discover private services through frp (token | status | open | tcp | disconnect | revoke)
   dev [<app>...] [options] [-- <args>]      Start the development environment
+  start [<app>...] [options]                Start apps or a profile in the active run, or start a new background run
   typecheck [options]                       Run TypeScript typecheck across workspaces
   check [docs] [options]                    Biome, typecheck, gates and nearby tests for the change in front of you (docs)
   predeploy                                 Before a deploy: migrate, then seed when predeploy.seed says so
@@ -1192,6 +1236,7 @@ COMMANDS:
   slot -- <command> [args...]               Run a heavy command in a machine-wide check slot, environment untouched
   connect <command>                         Discover private services through frp (token | status | open | tcp | disconnect | revoke)
   dev [<app>...] [options] [-- <args>]      Start the development environment
+  start [<app>...] [options]                Start apps or a profile in the active run, or start a new background run
   typecheck [options]                       Run TypeScript typecheck across workspaces
   check [docs] [options]                    Biome, typecheck, gates and nearby tests for the change in front of you (docs)
   predeploy                                 Before a deploy: migrate, then seed when predeploy.seed says so
@@ -1270,6 +1315,7 @@ COMMANDS:
   slot -- <command> [args...]               Run a heavy command in a machine-wide check slot, environment untouched
   connect <command>                         Discover private services through frp (token | status | open | tcp | disconnect | revoke)
   dev [<app>...] [options] [-- <args>]      Start the development environment
+  start [<app>...] [options]                Start apps or a profile in the active run, or start a new background run
   typecheck [options]                       Run TypeScript typecheck across workspaces
   check [docs] [options]                    Biome, typecheck, gates and nearby tests for the change in front of you (docs)
   predeploy                                 Before a deploy: migrate, then seed when predeploy.seed says so
@@ -1348,6 +1394,7 @@ COMMANDS:
   slot -- <command> [args...]               Run a heavy command in a machine-wide check slot, environment untouched
   connect <command>                         Discover private services through frp (token | status | open | tcp | disconnect | revoke)
   dev [<app>...] [options] [-- <args>]      Start the development environment
+  start [<app>...] [options]                Start apps or a profile in the active run, or start a new background run
   typecheck [options]                       Run TypeScript typecheck across workspaces
   check [docs] [options]                    Biome, typecheck, gates and nearby tests for the change in front of you (docs)
   predeploy                                 Before a deploy: migrate, then seed when predeploy.seed says so
@@ -1466,10 +1513,15 @@ command that runs another passes its code on. Other codes, by command:
   wait             2  timed out waiting
   wait             3  --step: the app reported a failed step first (a rebuild or reload that failed); --warmed: a path failed to warm
   wait             4  --seed: the run runs no seed after its apps; --warmed: the app has no warm list
-  wait             5  --seed: no run of this checkout, or it ended before its seed did
+  wait             5  no live run of this checkout, or it ended before the app/seed settled
   wait           130  interrupted before the app was healthy (Ctrl-C); 143 for SIGTERM
-  dev              2  --detach: apps still starting at the timeout (--wait-seed: or the seed still running); the run keeps going
+  dev              2  --detach: apps still starting at the timeout (--wait-seed: or the seed still running); or requested --profile conflicts with the live run
   dev            130  interrupted (Ctrl-C); 143 for SIGTERM
+  start            2  requested --profile conflicts with the active run's profile config
+  start            3  the live run refused to start an app
+  start            4  with --wait: an app failed, stopped or failed to warm
+  start            5  with --wait: an app was not ready/warmed in time
+  start            6  with --wait: a seed rerun after starting failed
   prisma           4  the database applied migrations this branch lacks (a squashed chain)
   secrets check    2  no usable session on a site: run the printed infisical login
   secrets check    3  signed in, but a scope could not be read (project, environment, access, network)
@@ -1490,6 +1542,7 @@ JSON documents, by the type that describes each:
   wait            WaitSeedJson (--seed --json) | WaitAppJson (--app --json)
   connect status  Directory (--json)
   dev             DetachedResultJson (--detach --json)
+  start           StartJson (--json)
   check           CheckPlanJson (--list --json)
   files status    FilesStatusJson (--json)
   links           LinksJson (--json)
@@ -1500,7 +1553,7 @@ JSON documents, by the type that describes each:
   runs            RunsJson (--json)
   stop            StopJson (--json)
   restart         RestartJson (--json)
-  logs            LogsJson (--json)
+  logs            LogsJson | LogsErrorJson (--json)
   status          StatusJson (--json)
   gc              GcJson (--json)
 
@@ -1574,6 +1627,7 @@ COMMANDS:
   slot -- <command> [args...]               Run a heavy command in a machine-wide check slot, environment untouched
   connect <command>                         Discover private services through frp (token | status | open | tcp | disconnect | revoke)
   dev [<app>...] [options] [-- <args>]      Start the development environment
+  start [<app>...] [options]                Start apps or a profile in the active run, or start a new background run
   typecheck [options]                       Run TypeScript typecheck across workspaces
   check [docs] [options]                    Biome, typecheck, gates and nearby tests for the change in front of you (docs)
   predeploy                                 Before a deploy: migrate, then seed when predeploy.seed says so

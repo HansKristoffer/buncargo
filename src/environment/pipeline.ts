@@ -106,6 +106,8 @@ interface ClaimAppsOptions {
 	apps?: Record<string, ResolvedApp>;
 	/** Apps another process runs, which this run uses. */
 	reused?: Record<string, ResolvedApp>;
+	/** Override the run's recorded service names (e.g. after a late service start). */
+	serviceNames?: readonly string[];
 	attached?: string;
 	/** Default: {@link libraryLeasePolicy}. */
 	leasePolicy?: LeasePolicy;
@@ -161,6 +163,8 @@ export type LateStart = (
 		leasePolicy: LeasePolicy;
 		signal?: AbortSignal;
 		initialPortOwners?: PortOwnerSnapshot;
+		serviceNames?: readonly string[];
+		runBeforeServers?: boolean;
 	},
 ) => Promise<
 	| { status: "started"; apps: readonly string[] }
@@ -271,9 +275,9 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 
 		const claimed = await deps.claim.claimApps(apps, {
 			policy: options.leasePolicy ?? libraryLeasePolicy,
-			serviceNames: prepared.hasServices
-				? prepared.selection.requiredServiceKeys
-				: [],
+			serviceNames:
+				options.serviceNames ??
+				(prepared.hasServices ? prepared.selection.requiredServiceKeys : []),
 			reused: options.reused,
 			attached: options.attached,
 			production: prepared.productionBuild,
@@ -424,6 +428,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 				const late = await claimApps(prepared, {
 					apps: more,
 					reused: claimed.reused,
+					serviceNames: options.serviceNames,
 					attached: claimed.attached,
 					leasePolicy,
 					signal,
@@ -449,6 +454,9 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 
 				try {
 					await ensureEgressProxy(Object.keys(late.apps), []);
+					if (options.runBeforeServers) {
+						await deps.runHook("before", signal);
+					}
 					const started = await controls.start(late.apps, {
 						initialPortOwners: options.initialPortOwners,
 					});

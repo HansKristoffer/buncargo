@@ -261,6 +261,10 @@ it("builds UrlJson for all targets and for a single target with warnings", () =>
 		api: "http://worker.ts.net:3000",
 		postgres: "postgresql://postgres:postgres@localhost:5432/app",
 	});
+	expect(all.loopbackUrls).toEqual({
+		api: "http://localhost:3000",
+		postgres: "postgresql://postgres:postgres@localhost:5432/app",
+	});
 	expect(all.warnings).toHaveLength(1);
 	expect(all.warnings[0]).toContain("Plain HTTP on a remote host");
 
@@ -269,7 +273,17 @@ it("builds UrlJson for all targets and for a single target with warnings", () =>
 		version: 1,
 		name: "api",
 		url: "http://localhost:3000",
+		loopbackUrl: "http://localhost:3000",
 		urls: { api: "http://localhost:3000" },
+		loopbackUrls: { api: "http://localhost:3000" },
 		warnings: [],
 	});
+
+	const remoteSingle = urlJson(
+		env,
+		{ name: "api", local: false },
+		"worker.ts.net",
+	);
+	expect(remoteSingle.url).toBe("http://worker.ts.net:3000");
+	expect(remoteSingle.loopbackUrl).toBe("http://localhost:3000");
 });

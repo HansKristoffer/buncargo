@@ -307,6 +307,7 @@ async function detachInProcess(
 		timing?: "text" | "json";
 		timeoutMs?: number;
 		waitSeed?: boolean;
+		waitWarmed?: boolean;
 	} = {},
 ) {
 	const root = tempDir("buncargo-detach-");
@@ -323,6 +324,7 @@ process.exitCode = await runDetached({
 	timeoutMs: ${options.timeoutMs ?? 10_000},
 	timing: ${JSON.stringify(options.timing)},
 	waitSeed: ${options.waitSeed === true},
+	waitWarmed: ${options.waitWarmed === true},
 });
 `,
 	);
@@ -405,6 +407,7 @@ setTimeout(() => {}, 30_000);
 			"idleLimitMs",
 			"linkWarnings",
 			"log",
+			"notStarted",
 			"outcome",
 			"pid",
 			"portOffset",
@@ -865,6 +868,7 @@ setTimeout(() => {}, 30_000);
 			outcome: "up",
 			portOffset: 250,
 			profile: "minimal",
+			notStarted: [],
 			apps: [
 				{
 					name: "api",
@@ -882,6 +886,136 @@ setTimeout(() => {}, 30_000);
 				},
 			],
 		});
+	},
+	SPAWNS_MS,
+);
+
+it(
+	"populates live run pid, apps, services, profile and seed when detached child exits 0 on already-running stack",
+	async () => {
+		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
+		const { code, stdout } = await detachInProcess(
+			(
+				root,
+			) => `import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
+await publishRun({
+	...buildRunEntry({
+		sessionId: "already-up",
+		projectPrefix: "stub",
+		projectName: "stub-already",
+		profile: "core",
+		root: ${JSON.stringify(root)},
+		isWorktree: false,
+	}),
+	pid: ${process.pid},
+	apps: [{
+		name: "api",
+		pid: ${process.pid},
+		port: 3100,
+		url: "https://api.stub.localhost",
+		openUrl: "https://api.stub.localhost",
+		loopbackUrl: "http://localhost:3100",
+		status: "ready",
+	}],
+	services: [{
+		name: "postgres",
+		port: 5432,
+		url: "postgresql://localhost:5432/app",
+		loopbackUrl: "postgresql://localhost:5432/app",
+		status: "ready",
+	}],
+	seed: {
+		command: "bun seed",
+		status: "succeeded",
+		startedAt: "2026-12-10T00:00:00.000Z",
+		durationMs: 1200,
+	},
+});
+process.exit(0);
+`,
+			{ json: true },
+		);
+		expect(code).toBe(0);
+		const document = JSON.parse(stdout) as DetachedResultJson;
+		expect(document).toMatchObject({
+			outcome: "finished",
+			exitCode: 0,
+			pid: process.pid,
+			profile: "core",
+			apps: [
+				{
+					name: "api",
+					status: "ready",
+					url: "https://api.stub.localhost",
+					loopbackUrl: "http://localhost:3100",
+				},
+			],
+			services: [
+				{
+					name: "postgres",
+					status: "ready",
+					url: "postgresql://localhost:5432/app",
+					loopbackUrl: "postgresql://localhost:5432/app",
+				},
+			],
+			seed: {
+				command: "bun seed",
+				status: "succeeded",
+				durationMs: 1200,
+			},
+		});
+	},
+	SPAWNS_MS,
+);
+
+it(
+	"waits for configured warm routes with --wait-warmed and surfaces 5xx warm failures",
+	async () => {
+		const detach = join(import.meta.dir, "dev-detach.ts");
+		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
+		const { code, stdout } = await detachInProcess(
+			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
+import { buildRunEntry, patchRun, publishRun } from ${JSON.stringify(registry)};
+const root = ${JSON.stringify(root)};
+recordDetachedReport(root, (report) => ({ ...report, expectApps: true, notStarted: ["mobile"] }));
+await publishRun({
+	...buildRunEntry({ sessionId: "warm-fail", projectPrefix: "stub", projectName: "stub-warm", root, isWorktree: false }),
+	apps: [{
+		name: "admin",
+		pid: process.pid,
+		port: 3200,
+		url: "http://localhost:3200",
+		openUrl: "http://localhost:3200",
+		loopbackUrl: "http://localhost:3200",
+		status: "ready",
+		warm: ["/login"],
+	}],
+});
+setTimeout(async () => {
+	await patchRun("warm-fail", {
+		milestones: [{
+			app: "admin",
+			pid: process.pid,
+			text: "warming /login failed: HTTP 500",
+			at: new Date().toISOString(),
+			failed: true,
+		}],
+	});
+}, 150);
+setTimeout(() => {}, 30_000);
+`,
+			{ json: true, waitWarmed: true },
+		);
+		const document = JSON.parse(stdout) as DetachedResultJson;
+		process.kill(document.pid, "SIGTERM");
+		expect(code).toBe(1);
+		expect(document.outcome).toBe("failed");
+		expect(document.notStarted).toEqual(["mobile"]);
+		expect(document.failures[0]).toMatchObject({
+			code: "APP_FAILED",
+			step: "admin",
+		});
+		expect(document.failures[0]?.cause).toContain("HTTP 500");
 	},
 	SPAWNS_MS,
 );

@@ -66,6 +66,9 @@ const ERROR =
 	/\b(error|errors|failed|failure|exception|fatal|panic)\b|✗|✖|ERR!/i;
 /** `TypeError: …`, `PrismaClientKnownRequestError`: one word, so not caught above. */
 const NAMED_ERROR = /\b[A-Z]\w*(?:Error|Exception)\b/;
+/** HTTP 5xx response lines from Next.js (`GET /path 500 in 42ms`) and HTTP servers. */
+const HTTP_5XX =
+	/(?:^|\s)(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\S+\s+5\d{2}(?:\s|$)|\s5\d{2}\s+in\s+\d+(?:\.\d+)?m?s\b|\bHTTP\/[\d.]+\s+5\d{2}\b/;
 const WARN = /\bwarn(ing)?s?\b|⚠/i;
 
 /** Level words a logger writes, by what `logs --errors` makes of them. */
@@ -135,7 +138,9 @@ export function lineLevel(text: string): OutputLine["level"] {
 	const explicit = explicitLevel(text);
 	if (explicit !== undefined) return explicit === "info" ? undefined : explicit;
 
-	if (ERROR.test(text) || NAMED_ERROR.test(text)) return "error";
+	if (ERROR.test(text) || NAMED_ERROR.test(text) || HTTP_5XX.test(text)) {
+		return "error";
+	}
 	if (WARN.test(text)) return "warn";
 	return undefined;
 }

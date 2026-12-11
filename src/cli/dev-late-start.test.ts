@@ -263,3 +263,17 @@ it("forwards portOwners to spawnLate only when late preflight ran no steps", asy
 
 	expect(received).toEqual([snapshot, undefined]);
 });
+
+it("lazily prepares missing services via prepareServices instead of refusing", async () => {
+	const prepared: { services: readonly string[]; apps: readonly string[] }[] =
+		[];
+	const late = run();
+	late.prepareServices = async (missingServices, lateApps) => {
+		prepared.push({ services: missingServices, apps: lateApps });
+	};
+	expect(await startLeftOutApp(late, "search")).toEqual({
+		status: "started",
+		apps: ["search"],
+	});
+	expect(prepared).toEqual([{ services: ["redis"], apps: ["search"] }]);
+});

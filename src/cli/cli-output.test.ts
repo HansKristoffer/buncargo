@@ -46,6 +46,7 @@ const HELP_COMMANDS = [
 	["slot"],
 	["connect"],
 	["dev"],
+	["start"],
 	["typecheck"],
 	["check"],
 	["predeploy"],

@@ -15,6 +15,7 @@ const COMMANDS = {
 	slot: async () => (await import("./slot")).slotCommand,
 	connect: async () => (await import("./connect")).connectCommand,
 	dev: async () => (await import("./dev")).devCommand,
+	start: async () => (await import("./start")).startCommand,
 	typecheck: async () => (await import("./typecheck")).typecheckCommand,
 	check: async () => (await import("./check/index")).checkCommand,
 	predeploy: async () => (await import("./predeploy")).predeployCommand,
@@ -68,6 +69,7 @@ export function loadAllCommands(): Promise<AnyCommand[]> {
 const COMMAND_ALIASES = new Map<string, CliCommandName>([
 	["down", "stop"],
 	["ps", "ls"],
+	["up", "start"],
 ]);
 
 export function resolveCommandAlias(value: string): CliCommandName | undefined {
