@@ -192,13 +192,18 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
   `functionsEnv` writing the uppercase proxy variables last into the `.env` (firebase-tools refuses
   a lowercase key, so `grpc_proxy` cannot go there). A `.env` kept by `keepOnExit` is rewritten
   without them on `afterServersStop`: it outlives the proxy, and a deploy would upload it.
-- `javaHeap` goes through the `java` shim as an argument, never an option variable (the shim's
-  header says why). A `-Xmx` in one of those variables still wins, checked when the shim runs, since
-  the app's own env may set one. The Pub/Sub launcher runs `$JAVA_HOME/bin/java` when `JAVA_HOME` is
-  set, so then the heap also goes into `CLOUD_PUBSUB_EMULATOR_OPTS`. Without a shim (Windows, no
-  `java` on `PATH`) it falls back to `JAVA_TOOL_OPTIONS`, `Picked up …` included. A `JAVA_HOME`
-  without a `bin/java` is cleared for the app, since a stale one breaks the Pub/Sub and Firestore
-  emulators even with a working `java` on `PATH`.
+- `javaHeap` and `javaFlags` (default `["-XX:ActiveProcessorCount=2", "-XX:TieredStopAtLevel=1"]`,
+  opt-out with `javaFlags: false`) go through the `java` shim as arguments, never an option variable
+  (the shim's header says why). Under `javaHeap: "auto"` or a per-emulator object, the shim inspects
+  its arguments to choose `-Xmx` per emulator (`1g..2g` for Firestore, `512m` for Pub/Sub, Storage
+  and Realtime Database under `"auto"`). A `-Xmx` or matching `-XX:` flag in `JAVA_TOOL_OPTIONS`,
+  `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS` or the caller's own arguments still wins, checked when the shim
+  runs, since the app's own env may set one. The Pub/Sub launcher runs `$JAVA_HOME/bin/java` when
+  `JAVA_HOME` is set, so then its heap and `javaFlags` also go into `CLOUD_PUBSUB_EMULATOR_OPTS`
+  (respecting `JAVA_OPTS` and the JVM option variables). Without a shim (Windows, no `java` on `PATH`)
+  only the fallback heap uses `JAVA_TOOL_OPTIONS`, `Picked up …` included. A `JAVA_HOME` without a
+  `bin/java` is cleared for the app, since a stale one breaks the Pub/Sub and Firestore emulators even
+  with a working `java` on `PATH`.
 - `isolateCredentials` cannot hide gcloud's application default credentials: google-auth-library
   reads `$HOME/.config/gcloud/application_default_credentials.json` whatever `CLOUDSDK_CONFIG` says,
   and the CLI refreshes them at `oauth2.googleapis.com` on every start. Only another `HOME` would

@@ -69,11 +69,17 @@ import {
 	writeRunFunctionsEnv,
 } from "./functions-env";
 import {
+	DEFAULT_JVM_FLAGS,
+	describeJavaHeap,
 	emulatorCloudSdkDir,
 	hasHeapFlag,
 	isBrokenJavaHome,
+	type JavaHeapByEmulator,
+	type JavaHeapOption,
 	mergeHeapFlag,
-	resolveJavaHeap,
+	mergeJvmFlags,
+	resolveJavaFlags,
+	resolveJavaHeapPlan,
 	setsJavaHeap,
 } from "./jvm";
 import { firebaseMilestones } from "./milestones";
@@ -121,7 +127,13 @@ export {
 	firebaseWebConfig,
 	UNREACHABLE_EMULATOR_HOST,
 } from "./emulators";
-export type { FirebaseFunctionsBuildOptions, FirebaseFunctionsEnvOptions };
+export { DEFAULT_JVM_FLAGS };
+export type {
+	FirebaseFunctionsBuildOptions,
+	FirebaseFunctionsEnvOptions,
+	JavaHeapByEmulator,
+	JavaHeapOption,
+};
 export { summaryLine } from "./functions-build";
 export {
 	BUNCARGO_FUNCTIONS_ENV_HEADER,
@@ -310,12 +322,22 @@ export interface FirebaseIntegrationOptions {
 	stopAgainAfterMs?: number | false;
 	/**
 	 * Max heap (`-Xmx<size>`) of the emulators' JVMs, passed as an argument by
-	 * a `java` first on the `firebase` app's `PATH`. `"auto"` uses half of
-	 * system RAM in GiB (floored, clamped to `1g..8g`); or pass an explicit size
-	 * like `"6g"`. A `-Xmx` in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or
-	 * `_JAVA_OPTIONS` wins.
+	 * a `java` first on the `firebase` app's `PATH`. `"auto"` caps Firestore at
+	 * `1g..2g` (a quarter of system RAM, floored) and Pub/Sub, Storage and
+	 * Realtime Database at `"512m"`; pass an explicit size like `"4g"` to apply
+	 * one limit to every emulator, or a per-emulator object
+	 * (`{ firestore: "2g", pubsub: "512m" }`). A `-Xmx` in `JAVA_TOOL_OPTIONS`,
+	 * `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` wins.
 	 */
-	javaHeap?: "auto" | (string & {});
+	javaHeap?: JavaHeapOption;
+	/**
+	 * Extra JVM arguments passed to every emulator JVM via the `java` PATH shim
+	 * (and `CLOUD_PUBSUB_EMULATOR_OPTS` when `JAVA_HOME` is set). Defaults to
+	 * `["-XX:ActiveProcessorCount=2", "-XX:TieredStopAtLevel=1"]` to bound JVM
+	 * thread counts on high-core hosts and speed up cold emulator starts. Set
+	 * `false` to pass no extra JVM flags.
+	 */
+	javaFlags?: readonly string[] | false;
 	/**
 	 * Clear `GOOGLE_APPLICATION_CREDENTIALS` and point `CLOUDSDK_CONFIG` at an
 	 * empty directory inside the emulator temp dir for the `firebase` app,
@@ -359,6 +381,14 @@ export interface FirebaseIntegrationOptions {
 	inspectFunctions?: boolean | number;
 }
 
+/** Emulators that run on a JVM (the rest run on Node or a native binary). */
+const JAVA_EMULATORS: readonly FirebaseEmulator[] = [
+	"firestore",
+	"database",
+	"pubsub",
+	"storage",
+];
+
 /**
  * The second SIGTERM that skips the Functions emulator's wait for its work
  * queue (`WorkQueue.flush`, up to 60 s while triggers keep coming). The line
@@ -390,7 +420,11 @@ export function firebase(
 			`firebase({ stopAgainAfterMs: ${stopAgainAfterMs} }) must be 100 or more (firebase-tools ignores a signal within 100 ms of the last), or false to let the suite wait for its functions.`,
 		);
 	}
-	const resolvedJavaHeap = resolveJavaHeap(options.javaHeap, totalmem());
+	const resolvedJavaHeapPlan = resolveJavaHeapPlan(
+		options.javaHeap,
+		totalmem(),
+	);
+	const resolvedJavaFlags = resolveJavaFlags(options.javaFlags);
 	// Beside the configured file: `--config` makes its directory the project
 	// directory where `functions.source` and rules paths resolve from.
 	const generatedConfigInWorkdir = normalize(
@@ -904,7 +938,21 @@ export function firebase(
 
 			Object.assign(env, isolation);
 
-			const heap = setsJavaHeap(process.env) ? undefined : resolvedJavaHeap;
+			const heapPlan = setsJavaHeap(process.env)
+				? undefined
+				: resolvedJavaHeapPlan;
+			// Default tuning flags apply only when the suite runs a JVM emulator
+			// (or configures `javaHeap`), so Functions/Auth-only suites do not
+			// write a `java` shim or touch `tmpDir` on read-only `appEnv` calls.
+			const applyDefaultFlags =
+				options.javaFlags !== undefined ||
+				resolvedJavaHeapPlan !== undefined ||
+				selectedOf(app.root).some((name) => JAVA_EMULATORS.includes(name));
+			const effectiveJavaFlags = applyDefaultFlags ? resolvedJavaFlags : [];
+			const jvm =
+				heapPlan || effectiveJavaFlags.length > 0
+					? { heap: heapPlan, flags: effectiveJavaFlags }
+					: undefined;
 			// Built on every spawn: no hook runs when a respawn finds the proxy
 			// moved. A shim is rewritten only when its content changed, so
 			// `buncargo env` after a run writes nothing. The app's own `PATH`
@@ -914,32 +962,47 @@ export function firebase(
 			const shims = firebaseShimPath(
 				tmpDir,
 				app.egressEnv,
-				heap,
+				jvm,
 				app.path ?? childProcessEnv().PATH,
 			);
 			if (shims) env.PATH = shims.path;
-			if (heap && !shims?.java) {
+			const fallbackHeap = heapPlan?.default ?? heapPlan?.firestore;
+			if (fallbackHeap && !shims?.java) {
 				// No `java` shim (Windows, or no `java` on PATH): the JVM
 				// echoes this variable, but the heap still applies.
 				env.JAVA_TOOL_OPTIONS = mergeHeapFlag(
 					process.env.JAVA_TOOL_OPTIONS,
-					heap,
+					fallbackHeap,
 				);
 			}
 			const javaHome = process.env.JAVA_HOME?.trim();
-			if (
-				heap &&
-				javaHome &&
-				!isBrokenJavaHome(javaHome) &&
-				!hasHeapFlag(process.env.JAVA_OPTS)
-			) {
+			if (javaHome && !isBrokenJavaHome(javaHome)) {
 				// The Pub/Sub emulator's launcher runs `$JAVA_HOME/bin/java`
 				// when it is set, not the `java` shim, and passes these (after
 				// `$JAVA_OPTS`) as arguments.
-				env.CLOUD_PUBSUB_EMULATOR_OPTS = mergeHeapFlag(
+				const pubsubHeap = heapPlan?.pubsub ?? heapPlan?.default;
+				const pubsubFlags = [
+					...(pubsubHeap && !hasHeapFlag(process.env.JAVA_OPTS)
+						? [`-Xmx${pubsubHeap}`]
+						: []),
+					...effectiveJavaFlags,
+				];
+				const mergedPubsub = mergeJvmFlags(
 					process.env.CLOUD_PUBSUB_EMULATOR_OPTS,
-					heap,
+					pubsubFlags,
+					[
+						process.env.JAVA_OPTS,
+						process.env.JAVA_TOOL_OPTIONS,
+						process.env.JDK_JAVA_OPTIONS,
+						process.env._JAVA_OPTIONS,
+					],
 				);
+				if (
+					mergedPubsub !== undefined &&
+					mergedPubsub !== process.env.CLOUD_PUBSUB_EMULATOR_OPTS?.trim()
+				) {
+					env.CLOUD_PUBSUB_EMULATOR_OPTS = mergedPubsub;
+				}
 			}
 
 			const written = checkouts.get(app.root)?.functionsEnv;
@@ -1089,8 +1152,8 @@ export function firebase(
 					return;
 				}
 				if (event.name !== "firebaseOom") return;
-				const hint = resolvedJavaHeap
-					? `Raise firebase({ javaHeap }) above ${resolvedJavaHeap}`
+				const hint = resolvedJavaHeapPlan
+					? `Raise firebase({ javaHeap }) above ${describeJavaHeap(resolvedJavaHeapPlan)}`
 					: 'Set firebase({ javaHeap: "auto" }) in dev.config.ts';
 				console.warn(
 					formatWarn(

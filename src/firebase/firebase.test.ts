@@ -40,11 +40,14 @@ import {
 	generatedFirebaseConfig,
 	selectEmulators,
 } from "./emulators";
-import { emulatorTmpDir, firebase } from "./index";
+import { DEFAULT_JVM_FLAGS, emulatorTmpDir, firebase } from "./index";
 import {
+	describeJavaHeap,
 	emulatorCloudSdkDir,
 	mergeHeapFlag,
-	resolveJavaHeap,
+	mergeJvmFlags,
+	resolveJavaFlags,
+	resolveJavaHeapPlan,
 	setsJavaHeap,
 } from "./jvm";
 import { readFirebaseProject } from "./project";
@@ -800,7 +803,117 @@ describe("firebase()", () => {
 			expect(java.maxHeap).toBe(2 * 1024 ** 3);
 		});
 
-		it("gives the Pub/Sub emulator the heap only where its launcher skips the shim", () => {
+		it("selects per-emulator heaps and tuning flags in the java shim, respecting overrides", () => {
+			if (process.platform === "win32") return;
+			const fakeBin = tempDir("buncargo-fake-java-");
+			fakeBinary(fakeBin, "java", 'echo "$*"\n');
+			const envPath = `${fakeBin}:${process.env.PATH ?? ""}`;
+
+			const runFakeJava = (
+				options: Parameters<typeof firebase>[0],
+				args: string[],
+				extraEnv: Record<string, string> = {},
+			) => {
+				const env = createDevEnvironment(
+					{ ...config, integrations: [firebase(options)] },
+					{ root },
+				);
+				const appEnv = env.buildAppEnvVars("firebase") as Record<
+					string,
+					string
+				>;
+				const shimPath = appEnv.PATH ?? envPath;
+				const result = Bun.spawnSync(["java", ...args], {
+					env: { ...appEnv, PATH: shimPath, ...extraEnv },
+					stdout: "pipe",
+					stderr: "pipe",
+				});
+				expect(result.exitCode).toBe(0);
+				return result.stdout.toString().trim();
+			};
+
+			withEnv({ PATH: envPath }, () => {
+				expect(
+					runFakeJava({ javaHeap: "auto" }, [
+						"-jar",
+						"cloud-firestore-emulator-v1.19.7.jar",
+						"--port",
+						"8080",
+					]),
+				).toMatch(
+					/^-Xmx[12]g -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -jar cloud-firestore-emulator-v1\.19\.7\.jar --port 8080$/,
+				);
+				expect(
+					runFakeJava({ javaHeap: "auto" }, [
+						"-jar",
+						"pubsub-emulator-0.8.14.jar",
+					]),
+				).toBe(
+					"-Xmx512m -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -jar pubsub-emulator-0.8.14.jar",
+				);
+				expect(
+					runFakeJava({ javaHeap: "auto" }, [
+						"-jar",
+						"cloud-storage-rules-runtime-v1.1.3.jar",
+					]),
+				).toBe(
+					"-Xmx512m -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -jar cloud-storage-rules-runtime-v1.1.3.jar",
+				);
+				expect(
+					runFakeJava({ javaHeap: "auto" }, [
+						"-jar",
+						"firebase-database-emulator-v4.11.0.jar",
+					]),
+				).toBe(
+					"-Xmx512m -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -jar firebase-database-emulator-v4.11.0.jar",
+				);
+
+				// Per-emulator heap config + custom flags + opt-out.
+				expect(
+					runFakeJava(
+						{
+							javaHeap: { firestore: "3g", pubsub: "256m" },
+							javaFlags: ["-XX:+UseSerialGC"],
+						},
+						["-jar", "cloud-firestore-emulator-v1.19.7.jar"],
+					),
+				).toBe(
+					"-Xmx3g -XX:+UseSerialGC -jar cloud-firestore-emulator-v1.19.7.jar",
+				);
+				expect(
+					runFakeJava(
+						{
+							javaHeap: { firestore: "3g", pubsub: "256m" },
+							javaFlags: false,
+						},
+						["-jar", "pubsub-emulator-0.8.14.jar"],
+					),
+				).toBe("-Xmx256m -jar pubsub-emulator-0.8.14.jar");
+
+				// Caller option variables and explicit arguments beat shim defaults.
+				expect(
+					runFakeJava(
+						{ javaHeap: "auto" },
+						["-jar", "pubsub-emulator-0.8.14.jar"],
+						{ JDK_JAVA_OPTIONS: "-XX:ActiveProcessorCount=6" },
+					),
+				).toBe(
+					"-Xmx512m -XX:TieredStopAtLevel=1 -jar pubsub-emulator-0.8.14.jar",
+				);
+				expect(
+					runFakeJava({ javaHeap: "auto" }, [
+						"-Xmx4g",
+						"-XX:TieredStopAtLevel=4",
+						"-jar",
+						"pubsub-emulator-0.8.14.jar",
+					]),
+				).toBe(
+					"-XX:ActiveProcessorCount=2 -Xmx4g -XX:TieredStopAtLevel=4 -jar pubsub-emulator-0.8.14.jar",
+				);
+			});
+		});
+
+		it("gives the Pub/Sub emulator the heap and tuning flags only where its launcher skips the shim", () => {
 			const env = createDevEnvironment(
 				{ ...config, integrations: [firebase({ javaHeap: "1g" })] },
 				{ root },
@@ -815,15 +928,38 @@ describe("firebase()", () => {
 			mkdirSync(join(javaHome, "bin"));
 			writeFileSync(join(javaHome, "bin", "java"), "");
 			process.env.JAVA_HOME = javaHome;
-			expect(pubsubOpts()).toBe("-Xmx1g");
+			expect(pubsubOpts()).toBe(`-Xmx1g ${DEFAULT_JVM_FLAGS.join(" ")}`);
+
+			// `"auto"` caps Pub/Sub at 512m even on large machines.
+			const autoEnv = createDevEnvironment(
+				{ ...config, integrations: [firebase({ javaHeap: "auto" })] },
+				{ root },
+			);
+			expect(
+				(autoEnv.buildAppEnvVars("firebase") as Record<string, string>)
+					.CLOUD_PUBSUB_EMULATOR_OPTS,
+			).toBe(`-Xmx512m ${DEFAULT_JVM_FLAGS.join(" ")}`);
 
 			// A heap the user's options set wins: ours would follow
 			// `JAVA_OPTS` on its command line and override it.
 			process.env.JAVA_OPTS = "-Xmx2g";
-			expect(pubsubOpts()).toBeUndefined();
+			expect(pubsubOpts()).toBe(DEFAULT_JVM_FLAGS.join(" "));
 			delete process.env.JAVA_OPTS;
 			process.env.JAVA_TOOL_OPTIONS = "-Xms1g -Xmx2g";
-			expect(pubsubOpts()).toBeUndefined();
+			expect(pubsubOpts()).toBe(DEFAULT_JVM_FLAGS.join(" "));
+
+			// Opting out of javaFlags leaves CLOUD_PUBSUB_EMULATOR_OPTS unset when heap is already set.
+			const noFlagsEnv = createDevEnvironment(
+				{
+					...config,
+					integrations: [firebase({ javaHeap: "1g", javaFlags: false })],
+				},
+				{ root },
+			);
+			expect(
+				(noFlagsEnv.buildAppEnvVars("firebase") as Record<string, string>)
+					.CLOUD_PUBSUB_EMULATOR_OPTS,
+			).toBeUndefined();
 		});
 	});
 
@@ -1187,39 +1323,109 @@ describe("firebase()", () => {
 describe("javaHeap helpers", () => {
 	const GIB = 1024 ** 3;
 
-	it("resolves auto heap to half of system memory clamped to 1g..8g", () => {
-		expect(resolveJavaHeap(undefined, 16 * GIB)).toBeUndefined();
-		expect(resolveJavaHeap("   ", 16 * GIB)).toBeUndefined();
-		expect(resolveJavaHeap("6g", 16 * GIB)).toBe("6g");
-		expect(resolveJavaHeap(" 2048m ", 16 * GIB)).toBe("2048m");
-		expect(resolveJavaHeap("-Xmx4g", 16 * GIB)).toBe("4g");
-		expect(resolveJavaHeap("auto", 1 * GIB)).toBe("1g");
-		expect(resolveJavaHeap("auto", 2 * GIB)).toBe("1g");
-		expect(resolveJavaHeap("auto", 12 * GIB)).toBe("6g");
-		expect(resolveJavaHeap("auto", 15 * GIB)).toBe("7g");
-		expect(resolveJavaHeap("auto", 16 * GIB)).toBe("8g");
-		expect(resolveJavaHeap("auto", 64 * GIB)).toBe("8g");
-		expect(() => resolveJavaHeap("bogus", 16 * GIB)).toThrow(
+	it("resolves auto heap to per-emulator caps (1g..2g Firestore, 512m others) and validates explicit values", () => {
+		expect(resolveJavaHeapPlan(undefined, 16 * GIB)).toBeUndefined();
+		expect(resolveJavaHeapPlan("   ", 16 * GIB)).toBeUndefined();
+		expect(resolveJavaHeapPlan("6g", 16 * GIB)).toEqual({
+			default: "6g",
+			firestore: "6g",
+			pubsub: "6g",
+			storage: "6g",
+			database: "6g",
+		});
+		expect(resolveJavaHeapPlan(" 2048m ", 16 * GIB)?.firestore).toBe("2048m");
+		expect(resolveJavaHeapPlan("-Xmx4g", 16 * GIB)?.default).toBe("4g");
+		expect(resolveJavaHeapPlan("auto", 4 * GIB)).toEqual({
+			default: "1g",
+			firestore: "1g",
+			pubsub: "512m",
+			storage: "512m",
+			database: "512m",
+		});
+		expect(resolveJavaHeapPlan("auto", 8 * GIB)).toEqual({
+			default: "2g",
+			firestore: "2g",
+			pubsub: "512m",
+			storage: "512m",
+			database: "512m",
+		});
+		expect(resolveJavaHeapPlan("auto", 64 * GIB)).toEqual({
+			default: "2g",
+			firestore: "2g",
+			pubsub: "512m",
+			storage: "512m",
+			database: "512m",
+		});
+		expect(
+			resolveJavaHeapPlan(
+				{ firestore: "3g", pubsub: "auto", default: "1g" },
+				64 * GIB,
+			),
+		).toEqual({
+			default: "1g",
+			firestore: "3g",
+			pubsub: "512m",
+		});
+		const explicitPlan = resolveJavaHeapPlan("4g", 16 * GIB);
+		const autoPlan = resolveJavaHeapPlan("auto", 64 * GIB);
+		expect(explicitPlan && describeJavaHeap(explicitPlan)).toBe("4g");
+		expect(autoPlan && describeJavaHeap(autoPlan)).toBe(
+			"firestore=2g, pubsub=512m, storage=512m, database=512m",
+		);
+		expect(() => resolveJavaHeapPlan("bogus", 16 * GIB)).toThrow(
 			'Invalid firebase() javaHeap "bogus"',
 		);
-		expect(() => resolveJavaHeap("0g", 16 * GIB)).toThrow(
+		expect(() => resolveJavaHeapPlan("0g", 16 * GIB)).toThrow(
 			'Invalid firebase() javaHeap "0g"',
 		);
-		expect(() => resolveJavaHeap("0", 16 * GIB)).toThrow(
+		expect(() => resolveJavaHeapPlan("0", 16 * GIB)).toThrow(
 			'Invalid firebase() javaHeap "0"',
 		);
+		expect(() =>
+			resolveJavaHeapPlan({ unknown: "1g" } as never, 16 * GIB),
+		).toThrow('Invalid firebase() javaHeap key "unknown"');
 		expect(() => firebase({ javaHeap: "not-a-size" })).toThrow(
 			'Invalid firebase() javaHeap "not-a-size"',
 		);
+		expect(resolveJavaFlags(undefined)).toEqual(DEFAULT_JVM_FLAGS);
+		expect(resolveJavaFlags(false)).toEqual([]);
+		expect(resolveJavaFlags([" -XX:+UseSerialGC "])).toEqual([
+			"-XX:+UseSerialGC",
+		]);
+		expect(() => resolveJavaFlags(["-XX:Bad Flag"])).toThrow(
+			'Invalid firebase() javaFlags entry "-XX:Bad Flag"',
+		);
+		expect(() => firebase({ javaFlags: [""] })).toThrow(
+			'Invalid firebase() javaFlags entry ""',
+		);
+		expect(() => resolveJavaFlags(["-Xmx4g"])).toThrow(
+			"set heap sizes through javaHeap",
+		);
+		expect(
+			describeJavaHeap({ firestore: "3g", pubsub: "512m", default: "1g" }),
+		).toBe("firestore=3g, pubsub=512m, default=1g");
 	});
 
-	it("appends -Xmx to JVM options without clobbering the user's", () => {
+	it("appends -Xmx and JVM flags without clobbering the user's", () => {
 		expect(mergeHeapFlag(undefined, "6g")).toBe("-Xmx6g");
 		expect(mergeHeapFlag("-Dfile.encoding=UTF-8", "6g")).toBe(
 			"-Dfile.encoding=UTF-8 -Xmx6g",
 		);
 		expect(mergeHeapFlag("-XX:+UseG1GC", "-Xmx4g")).toBe("-XX:+UseG1GC -Xmx4g");
 		expect(mergeHeapFlag("-Xms1g -Xmx4096m", "6g")).toBe("-Xms1g -Xmx4096m");
+
+		expect(mergeJvmFlags(undefined, DEFAULT_JVM_FLAGS)).toBe(
+			"-XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1",
+		);
+		expect(mergeJvmFlags("-XX:ActiveProcessorCount=4", DEFAULT_JVM_FLAGS)).toBe(
+			"-XX:ActiveProcessorCount=4 -XX:TieredStopAtLevel=1",
+		);
+		expect(
+			mergeJvmFlags(undefined, DEFAULT_JVM_FLAGS, ["-XX:TieredStopAtLevel=4"]),
+		).toBe("-XX:ActiveProcessorCount=2");
+		expect(
+			mergeJvmFlags(undefined, ["-XX:+UseSerialGC"], ["-XX:-UseSerialGC"]),
+		).toBeUndefined();
 	});
 
 	it("sees a heap set in any of the JVM's option variables", () => {
