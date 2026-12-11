@@ -104,3 +104,76 @@ function layers<TApp extends OrderedApp>(
 
 	return result;
 }
+
+/** Dependency graph for one phase of apps (`beforeBarrier`, `beforeTunnels`, `afterTunnels`). */
+export interface PhaseDag<TApp extends OrderedApp> {
+	readonly apps: Record<string, TApp>;
+	readonly names: readonly string[];
+	/** In-phase `startAfter` prerequisites of each app. */
+	readonly deps: ReadonlyMap<string, readonly string[]>;
+	/** In-phase apps that directly `startAfter` each app. */
+	readonly dependents: ReadonlyMap<string, readonly string[]>;
+}
+
+/** Flatten a phase's layers back into one app record, preserving declaration order. */
+export function mergePhaseLayers<TApp extends OrderedApp>(
+	phaseLayers: readonly Record<string, TApp>[],
+): Record<string, TApp> {
+	const merged: Record<string, TApp> = {};
+	for (const layer of phaseLayers) {
+		Object.assign(merged, layer);
+	}
+	return merged;
+}
+
+/**
+ * Build the in-phase `startAfter` DAG so each app spawns as soon as its own
+ * prerequisites are ready rather than waiting for unrelated peers in an
+ * earlier topological layer.
+ */
+export function planPhaseDag<TApp extends OrderedApp>(
+	apps: Record<string, TApp>,
+): PhaseDag<TApp> {
+	// Validates acyclicity using the same Kahn check as `layers`.
+	layers(apps);
+
+	const names = Object.keys(apps);
+	const inPhase = new Set(names);
+	const deps = new Map<string, string[]>();
+	const dependents = new Map<string, string[]>();
+
+	for (const name of names) {
+		deps.set(name, []);
+		dependents.set(name, []);
+	}
+
+	for (const [name, app] of Object.entries(apps)) {
+		const localDeps = [
+			...new Set((app.startAfter ?? []).filter((dep) => inPhase.has(dep))),
+		];
+		deps.set(name, localDeps);
+		for (const dep of localDeps) {
+			dependents.get(dep)?.push(name);
+		}
+	}
+
+	return { apps, names, deps, dependents };
+}
+
+/** Transitive in-phase dependents of `failedApp` that must not spawn. */
+export function transitiveDependents<TApp extends OrderedApp>(
+	dag: PhaseDag<TApp>,
+	failedApp: string,
+): Set<string> {
+	const blocked = new Set<string>();
+	const queue = [...(dag.dependents.get(failedApp) ?? [])];
+	while (queue.length > 0) {
+		const current = queue.shift();
+		if (current === undefined || blocked.has(current)) continue;
+		blocked.add(current);
+		for (const next of dag.dependents.get(current) ?? []) {
+			if (!blocked.has(next)) queue.push(next);
+		}
+	}
+	return blocked;
+}

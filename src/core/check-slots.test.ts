@@ -296,6 +296,39 @@ describe("withCheckSlot", () => {
 		await Promise.all([holding, first, second]);
 		expect(readdirSync(dir)).toEqual([]);
 	});
+
+	it("aborts while waiting for a slot without running the callback or leaving a waiter file", async () => {
+		const { home, dir } = slotHome();
+		const held = deferred();
+		const holding = withCheckSlot("long", () => held.promise, check(home, 1));
+		const waiting = deferred();
+		const controller = new AbortController();
+		let ran = false;
+
+		const aborted = withCheckSlot(
+			"warm",
+			async () => {
+				ran = true;
+			},
+			check(home, 1, {
+				clock: processCheckSlot.clock,
+				signal: controller.signal,
+				onWait: () => waiting.resolve(),
+			}),
+		);
+
+		await waiting.promise;
+		controller.abort(new Error("cancelled"));
+		await expect(aborted).rejects.toThrow("cancelled");
+		expect(ran).toBe(false);
+		expect(readdirSync(dir).filter((name) => name.startsWith("wait-"))).toEqual(
+			[],
+		);
+
+		held.resolve();
+		await holding;
+		expect(readdirSync(dir)).toEqual([]);
+	});
 });
 
 describe("checkSlotStatus", () => {

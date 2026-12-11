@@ -7,7 +7,7 @@ import {
 } from "../../container-runtime/fake-runtime.testing";
 import { dockerRuntimeAdapter } from "../../docker/adapter";
 import { shellQuote } from "../shell-quote";
-import { fakeBinary, until, useTempDirs } from "../test-env.testing";
+import { fakeBinary, freePorts, until, useTempDirs } from "../test-env.testing";
 import { createPortOwnerSnapshotAsync } from "./port-owner";
 import { emptyListenerSnapshot } from "./port-snapshot";
 
@@ -91,5 +91,41 @@ it("cancels an in-flight container listing without blocking the event loop", asy
 		expect(await settled).toMatchObject({ message: "cancel inventory" });
 	} finally {
 		controller.abort();
+	}
+});
+
+it("skips container listings when every asked port binds free", async () => {
+	const [freePort] = freePorts(1);
+	if (!freePort) throw new Error("expected free port");
+
+	let containerCalls = 0;
+	const runtime = fakeRuntime({
+		containers: async () => {
+			containerCalls++;
+			return [];
+		},
+	});
+	const snapshot = await createPortOwnerSnapshotAsync({
+		ports: [freePort],
+		runtime,
+	});
+	expect(snapshot.isBusy(freePort)).toBe(false);
+	expect(containerCalls).toBe(0);
+
+	// Once a port is busy, container listings still run to classify its owner.
+	const held = Bun.listen({
+		hostname: "127.0.0.1",
+		port: freePort,
+		socket: { data() {} },
+	});
+	try {
+		const busy = await createPortOwnerSnapshotAsync({
+			ports: [freePort],
+			runtime,
+		});
+		expect(busy.isBusy(freePort)).toBe(true);
+		expect(containerCalls).toBe(1);
+	} finally {
+		held.stop(true);
 	}
 });

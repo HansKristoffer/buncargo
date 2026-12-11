@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { toError } from "hanzio";
@@ -1649,4 +1650,173 @@ describe("startDevServers integration steps", () => {
 		);
 		expect(await firstTools?.restart("again")).toBe(false);
 	}, 20_000);
+});
+
+describe("startDevServers DAG scheduling, warm deferral and servicesReady", () => {
+	it("starts a Layer-1 dependent as soon as its own startAfter dep is ready without waiting for a slow Layer-0 peer", async () => {
+		const root = tempDir("buncargo-dag-");
+		const slowGate = join(root, "release-slow");
+		const events: string[] = [];
+
+		const starting = start(
+			resolveApps({
+				slow: {
+					kind: "worker",
+					readyWhen: /slow ready/,
+					devCommand: `bun -e ${JSON.stringify(
+						`const { existsSync } = require("node:fs"); while (!existsSync(${JSON.stringify(slowGate)})) await Bun.sleep(10); console.log("slow ready"); setInterval(() => {}, 60000);`,
+					)}`,
+				},
+				fast: {
+					kind: "worker",
+					readyWhen: /fast ready/,
+					devCommand: `bun -e ${JSON.stringify('console.log("fast ready"); setInterval(() => {}, 60000);')}`,
+				},
+				child: {
+					kind: "worker",
+					startAfter: ["fast"],
+					readyWhen: /child ready/,
+					devCommand: `bun -e ${JSON.stringify('console.log("child ready"); setInterval(() => {}, 60000);')}`,
+				},
+			}),
+			root,
+			{},
+			{},
+			{
+				verbose: false,
+				waitForExit: false,
+				onAppPhase: (name, life, previous) => {
+					if (life.phase === "ready" && previous.phase !== "ready") {
+						events.push(name);
+					}
+				},
+			},
+		);
+
+		// `child` must become ready while `slow` is still gated.
+		await until(() => events.includes("child"), LONG);
+		expect(events).toEqual(["fast", "child"]);
+
+		writeFileSync(slowGate, "go");
+		await starting;
+		expect(events).toEqual(["fast", "child", "slow"]);
+	}, 15_000);
+
+	it("defers warm-up until afterAppsTask settles by default, unless warmTiming is immediate", async () => {
+		const root = tempDir("buncargo-warm-defer-");
+		const [deferredPort, immediatePort] = freePorts(2);
+		const deferredHits: string[] = [];
+		const immediateHits: string[] = [];
+		const seedGate = Promise.withResolvers<void>();
+		const seedStarted = Promise.withResolvers<void>();
+		const warmed: string[] = [];
+
+		const serverScript = (port: number, logFile: string) =>
+			`bun -e ${JSON.stringify(
+				`const { appendFileSync } = require("node:fs"); Bun.serve({ hostname: "127.0.0.1", port: ${port}, fetch: (req) => { const p = new URL(req.url).pathname; if (p !== "/health") appendFileSync(${JSON.stringify(logFile)}, p + "\\n"); return new Response("ok"); } }); console.log("ready"); setInterval(() => {}, 60000);`,
+			)}`;
+		const deferredLog = join(root, "deferred-hits");
+		const immediateLog = join(root, "immediate-hits");
+
+		const starting = start(
+			resolveApps({
+				api: {
+					port: deferredPort,
+					readyWhen: /ready/,
+					warm: ["/page"],
+					devCommand: serverScript(deferredPort, deferredLog),
+				},
+				fast: {
+					port: immediatePort,
+					readyWhen: /ready/,
+					warm: ["/now"],
+					warmTiming: "immediate",
+					devCommand: serverScript(immediatePort, immediateLog),
+				},
+			}),
+			root,
+			{},
+			{ api: deferredPort, fast: immediatePort },
+			{
+				verbose: false,
+				waitForExit: false,
+				afterAppsTask: {
+					label: "seed",
+					apps: ["api"],
+					beforeOtherApps: false,
+					run: async () => {
+						seedStarted.resolve();
+						await seedGate.promise;
+					},
+				},
+				onMilestone: (name, _pid, milestone) => {
+					if (milestone.text.startsWith("warmed ")) warmed.push(name);
+				},
+			},
+		);
+
+		await seedStarted.promise;
+		await until(() => warmed.includes("fast"), LONG);
+		// `fast` warmed immediately while the seed is still running; `api` waited.
+		if (existsSync(immediateLog)) {
+			immediateHits.push(
+				...readFileSync(immediateLog, "utf8").trim().split("\n"),
+			);
+		}
+		if (existsSync(deferredLog)) {
+			deferredHits.push(
+				...readFileSync(deferredLog, "utf8").trim().split("\n"),
+			);
+		}
+		expect(immediateHits).toEqual(["/now"]);
+		expect(deferredHits).toEqual([]);
+
+		seedGate.resolve();
+		await starting;
+		await until(() => warmed.includes("api"), LONG);
+		expect(readFileSync(deferredLog, "utf8").trim()).toBe("/page");
+	}, 15_000);
+
+	it("starts service-free apps while servicesReady is pending, holding only apps with requiredServices", async () => {
+		const root = tempDir("buncargo-services-ready-");
+		const servicesGate = Promise.withResolvers<void>();
+		const readyApps: string[] = [];
+
+		const starting = start(
+			resolveApps({
+				emulator: {
+					kind: "worker",
+					readyWhen: /emu ready/,
+					devCommand: `bun -e ${JSON.stringify('console.log("emu ready"); setInterval(() => {}, 60000);')}`,
+				},
+				api: {
+					kind: "worker",
+					requiredServices: ["postgres"],
+					readyWhen: /api ready/,
+					devCommand: `bun -e ${JSON.stringify('console.log("api ready"); setInterval(() => {}, 60000);')}`,
+				},
+			}),
+			root,
+			{},
+			{},
+			{
+				verbose: false,
+				waitForExit: false,
+				servicesReady: servicesGate.promise,
+				onAppPhase: (name, life, previous) => {
+					if (life.phase === "ready" && previous.phase !== "ready") {
+						readyApps.push(name);
+					}
+				},
+			},
+		);
+
+		// Service-free `emulator` becomes ready while `servicesReady` is still pending.
+		await until(() => readyApps.includes("emulator"), LONG);
+		expect(readyApps).toEqual(["emulator"]);
+
+		servicesGate.resolve();
+		await starting;
+		expect(readyApps).toEqual(["emulator", "api"]);
+	}, 15_000);
 });

@@ -5,8 +5,25 @@ import {
 } from "./define-docker-service";
 import { composeLiteral } from "./shared";
 
+const FAST_POSTGRES_COMMAND = [
+	"postgres",
+	"-c",
+	"fsync=off",
+	"-c",
+	"synchronous_commit=off",
+	"-c",
+	"full_page_writes=off",
+] as const;
+
 export type PostgresServiceOptions = PresetServiceCredentialOptions &
-	Pick<ServiceConfig, "urlParams">;
+	Pick<ServiceConfig, "urlParams"> & {
+		/**
+		 * Disable crash-safety fsyncs (`fsync=off`, `synchronous_commit=off`,
+		 * `full_page_writes=off`) for faster local migrations and seeding.
+		 * Safe for disposable dev databases; ignored when `docker.command` is set.
+		 */
+		fast?: boolean;
+	};
 
 export type PostgresServiceConfig = ServiceConfig<{
 	DATABASE_URL: "url";
@@ -54,13 +71,27 @@ export const postgresDockerService = defineDockerService<
 		if (entries.length === 0) return base;
 		return `${base}?${new URLSearchParams(entries).toString()}`;
 	},
-	enhanceServiceConfig: (base, options): PostgresServiceConfig => ({
-		...base,
-		database: options?.database,
-		user: options?.user,
-		password: options?.password,
-		urlParams: options?.urlParams,
-	}),
+	enhanceServiceConfig: (base, options): PostgresServiceConfig => {
+		const fastDocker =
+			options?.fast && options.docker?.command === undefined
+				? {
+						kind: "preset" as const,
+						preset: "postgres" as const,
+						service: {
+							...options.docker,
+							command: [...FAST_POSTGRES_COMMAND],
+						},
+					}
+				: undefined;
+		return {
+			...base,
+			...(fastDocker ? { docker: fastDocker } : {}),
+			database: options?.database,
+			user: options?.user,
+			password: options?.password,
+			urlParams: options?.urlParams,
+		};
+	},
 	build: ({ serviceKey, config, runtime, ports, healthcheck }) => {
 		// Filled by `resolveConfig`; a hand-resolved service may leave them out.
 		const user = composeLiteral(config.credentials?.user ?? CREDENTIALS.user);

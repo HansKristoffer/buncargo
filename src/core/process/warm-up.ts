@@ -1,4 +1,5 @@
 import { anySignal, getErrorMessage, startTimer } from "hanzio";
+import { withSignal } from "../deadline";
 
 /**
  * How long one warm-up request may take: a first `next dev` compile of a
@@ -13,10 +14,12 @@ export function loopbackFor(host: string | undefined): string {
 
 /**
  * `warm`: request each path of an app that just became ready, one after
- * another, and report each answer as one of its steps. Never throws: a path
- * that fails or answers 5xx is a failed step, and the app goes on. Stops,
- * reporting nothing more, once `current()` says this process is no longer
- * the app's (a restart warms the next one) or `signal` ends.
+ * another, and report each answer as one of its steps. When `after` is
+ * supplied, waits for it to resolve before issuing the first request
+ * (returning quietly if `after` rejects or `signal` aborts). Never throws: a
+ * path that fails or answers 5xx is a failed step, and the app goes on. Stops,
+ * reporting nothing more, once `current()` says this process is no longer the
+ * app's (a restart warms the next one) or `signal` ends.
  */
 export async function warmUp(input: {
 	origin: string;
@@ -24,36 +27,61 @@ export async function warmUp(input: {
 	signal: AbortSignal;
 	current: () => boolean;
 	report: (text: string, failed: boolean) => void;
+	/** Wait for this promise to resolve before starting the first request. */
+	after?: Promise<unknown>;
+	/** Optional gate (such as a check slot) held across the warm requests. */
+	gate?: <T>(work: () => Promise<T>) => Promise<T>;
 }): Promise<void> {
-	for (const path of input.paths) {
-		if (input.signal.aborted || !input.current()) return;
-		const elapsed = startTimer();
-		const took = () => `${(elapsed() / 1000).toFixed(1)}s`;
+	if (input.after) {
 		try {
-			const response = await fetch(`${input.origin}${path}`, {
-				// A redirect (to a sign-in page) is an answer: the page compiled.
-				redirect: "manual",
-				signal: anySignal(
-					input.signal,
-					AbortSignal.timeout(WARM_REQUEST_TIMEOUT_MS),
-				),
-			});
-			await response.arrayBuffer();
-			if (input.signal.aborted || !input.current()) return;
-			if (response.status >= 500) {
-				input.report(
-					`warming ${path} answered ${response.status} after ${took()}`,
-					true,
-				);
-			} else {
-				input.report(`warmed ${path} in ${took()}`, false);
-			}
-		} catch (error) {
-			if (input.signal.aborted || !input.current()) return;
-			input.report(
-				`warming ${path} failed after ${took()}: ${getErrorMessage(error)}`,
-				true,
-			);
+			await withSignal(input.after, input.signal);
+		} catch {
+			return;
 		}
 	}
+	if (input.signal.aborted || !input.current()) return;
+
+	const runPaths = async (): Promise<void> => {
+		for (const path of input.paths) {
+			if (input.signal.aborted || !input.current()) return;
+			const elapsed = startTimer();
+			const took = () => `${(elapsed() / 1000).toFixed(1)}s`;
+			try {
+				const response = await fetch(`${input.origin}${path}`, {
+					// A redirect (to a sign-in page) is an answer: the page compiled.
+					redirect: "manual",
+					signal: anySignal(
+						input.signal,
+						AbortSignal.timeout(WARM_REQUEST_TIMEOUT_MS),
+					),
+				});
+				await response.arrayBuffer();
+				if (input.signal.aborted || !input.current()) return;
+				if (response.status >= 500) {
+					input.report(
+						`warming ${path} answered ${response.status} after ${took()}`,
+						true,
+					);
+				} else {
+					input.report(`warmed ${path} in ${took()}`, false);
+				}
+			} catch (error) {
+				if (input.signal.aborted || !input.current()) return;
+				input.report(
+					`warming ${path} failed after ${took()}: ${getErrorMessage(error)}`,
+					true,
+				);
+			}
+		}
+	};
+
+	if (input.gate) {
+		try {
+			await input.gate(runPaths);
+		} catch {
+			// Aborted while waiting on the gate (run stopped or app restarted).
+		}
+		return;
+	}
+	await runPaths();
 }

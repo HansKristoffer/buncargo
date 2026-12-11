@@ -2,6 +2,11 @@ import { resolve } from "node:path";
 import { anySignal, mapValues, pick, toError, typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
 import type { AppReadyTools, ResolvedApp } from "../../types";
+import {
+	formatCheckSlotWait,
+	processCheckSlot,
+	withCheckSlot,
+} from "../check-slots";
 import { abortableSleep, abortError } from "../deadline";
 import { readEnvOverrides, warnShadowedSecrets } from "../env-overrides";
 import { waitForDevServers } from "../network";
@@ -58,7 +63,12 @@ import {
 	type ReactiveTasksInput,
 } from "./reactive-tasks";
 import { printStream, RunOutput } from "./run-output";
-import { planSpawnOrder } from "./start-order";
+import {
+	mergePhaseLayers,
+	planPhaseDag,
+	planSpawnOrder,
+	transitiveDependents,
+} from "./start-order";
 import { watchForStopAgain } from "./stop-again";
 import { loopbackFor, warmUp } from "./warm-up";
 import { spawnOwnedWorker } from "./worker-ownership";
@@ -188,6 +198,18 @@ export interface StartDevServersOptions {
 	initialPortOwners?: PortOwnerSnapshot;
 	/** Work run once named prerequisite apps are ready (e.g. `seed.afterApps`). */
 	afterAppsTask?: AfterAppsTask;
+	/**
+	 * Startup seed running beside apps (`seed.beforeApps: false`). Apps with
+	 * `warm` wait for this promise to resolve before warming unless
+	 * `warmTiming: "immediate"` is set.
+	 */
+	seedSettled?: Promise<void>;
+	/**
+	 * Containers and migrations starting in parallel with service-free apps.
+	 * Apps declaring `requiredServices` wait for this promise before spawning,
+	 * and `onReady` waits for it even when all spawned apps are service-free.
+	 */
+	servicesReady?: Promise<void>;
 	/**
 	 * Told each app's spawn env (secrets beneath the computed env) as it is
 	 * built, on the first spawn and every restart: the egress guard learns
@@ -514,6 +536,7 @@ function createDeferredTask(
 	};
 
 	return {
+		done: completion.promise,
 		startIfReady() {
 			if (pending.size === 0) start();
 		},
@@ -683,6 +706,39 @@ export async function startDevServers(
 			afterAppsTask.apps.filter((name) => name in startable),
 			afterAppsTask.run,
 			supervisor,
+		);
+	}
+
+	const barrierSeed = afterAppsTask?.beforeOtherApps
+		? Promise.withResolvers<void>()
+		: undefined;
+	void barrierSeed?.promise.catch(() => {});
+
+	const seedPromise: Promise<void> | undefined =
+		overlapTask?.done ?? barrierSeed?.promise ?? options.seedSettled;
+	let startupSeedDone = seedPromise === undefined;
+	if (seedPromise) {
+		void seedPromise.then(
+			() => {
+				startupSeedDone = true;
+			},
+			() => {
+				startupSeedDone = true;
+			},
+		);
+	}
+
+	let servicesAreReady = options.servicesReady === undefined;
+	const serviceReadyListeners: (() => void)[] = [];
+	if (options.servicesReady) {
+		void options.servicesReady.then(
+			() => {
+				servicesAreReady = true;
+				for (const notify of serviceReadyListeners.splice(0)) notify();
+			},
+			(error) => {
+				supervisor.controller.abort(error);
+			},
 		);
 	}
 
@@ -1007,7 +1063,9 @@ export async function startDevServers(
 
 	/**
 	 * `warm`: in the background, each time a process of this run's is ready,
-	 * its first start and every restart.
+	 * its first start and every restart. Defers initial warm-up until startup
+	 * seeding settles when a seed is active alongside apps, unless the app opts
+	 * into `warmTiming: "immediate"`.
 	 */
 	function warm(name: string, life: AppLife): void {
 		const config = startable[name];
@@ -1016,12 +1074,34 @@ export async function startDevServers(
 		if (!config?.warm?.length || port === undefined || pid === undefined) {
 			return;
 		}
+		const shouldDefer =
+			life.generation === 1 &&
+			!startupSeedDone &&
+			seedPromise !== undefined &&
+			config.warmTiming !== "immediate";
+		const processSignal = supervisor.processSignal(name);
+		const warmSignal = anySignal(supervisor.signal, processSignal);
+		const gate = config.warmSlot
+			? <T>(work: () => Promise<T>) =>
+					withCheckSlot(`warm ${name}`, work, {
+						...processCheckSlot,
+						env: { ...process.env },
+						signal: warmSignal,
+						onWait: (wait) => {
+							if (warmSignal.aborted) return;
+							const text = formatCheckSlotWait(wait);
+							output.announce(name, text, { raw: formatWait(text) });
+						},
+					})
+			: undefined;
 		void warmUp({
 			origin: `http://${loopbackFor(config.host)}:${port}`,
 			paths: config.warm,
-			signal: supervisor.signal,
+			signal: warmSignal,
 			current: () => supervisor.life(name).generation === life.generation,
 			report: (text, failed) => reportStep(name, pid, text, failed),
+			after: shouldDefer ? seedPromise : undefined,
+			gate,
 		});
 	}
 
@@ -1382,21 +1462,27 @@ export async function startDevServers(
 		}
 	}
 
-	async function startWave(wave: Record<string, ResolvedApp>): Promise<void> {
-		const names = Object.keys(wave);
+	async function startPhase(
+		phaseApps: Record<string, ResolvedApp>,
+	): Promise<void> {
+		const dag = planPhaseDag(phaseApps);
+		const { names } = dag;
 		if (names.length === 0) return;
 
+		supervisor.signal.throwIfAborted();
+
 		const spareOthers = options.keepOthersOnFailure === true;
-		const essential = names.filter(
-			(name) => supervisor.life(name).standing !== "optional",
+		const essentialSet = new Set(
+			names.filter((name) => supervisor.life(name).standing !== "optional"),
 		);
 
 		// Until it is up, an essential app's crash parks it rather than ending
 		// the run. Not the attached app: quitting it ends the run, booted or not.
 		const probation = (name: string) =>
-			spareOthers && essential.includes(name) && name !== attachedName;
-
-		await spawnWave(wave, probation);
+			spareOthers && essentialSet.has(name) && name !== attachedName;
+		const needsServices = (name: string) =>
+			options.servicesReady !== undefined &&
+			(phaseApps[name]?.requiredServices?.length ?? 0) > 0;
 
 		const drift = watchDrift(names);
 		const slowWait = verbose
@@ -1406,31 +1492,140 @@ export async function startDevServers(
 				}, SLOW_STEP_MS)
 			: undefined;
 
-		try {
-			// A non-essential app never holds the run up.
-			for (const name of names) {
-				if (!essential.includes(name)) checkOnTheSide(name, false);
+		const spawned = new Set<string>();
+		const ready = new Set<string>();
+		const blocked = new Set<string>();
+		const failures: AppFailure[] = [];
+		const uncheckedLeaf: string[] = [];
+		const inFlight = new Set<Promise<void>>();
+		let phaseFailed = false;
+		const settled = Promise.withResolvers<void>();
+		void settled.promise.catch(() => {});
+
+		const hasPendingServiceWaiters = () =>
+			!servicesAreReady &&
+			names.some(
+				(name) =>
+					!spawned.has(name) && !blocked.has(name) && needsServices(name),
+			);
+
+		const checkSettled = () => {
+			if (!phaseFailed && inFlight.size === 0 && !hasPendingServiceWaiters()) {
+				settled.resolve();
+			}
+		};
+
+		const failPhase = (error: unknown) => {
+			if (phaseFailed) return;
+			phaseFailed = true;
+			settled.reject(error);
+		};
+
+		const track = (promise: Promise<void>) => {
+			inFlight.add(promise);
+			void promise.finally(() => {
+				inFlight.delete(promise);
+				checkSettled();
+			});
+		};
+
+		const canSpawn = (name: string) =>
+			!spawned.has(name) &&
+			!blocked.has(name) &&
+			(!needsServices(name) || servicesAreReady) &&
+			(dag.deps.get(name) ?? []).every((dep) => ready.has(dep));
+
+		const launchReadyBatch = () => {
+			if (phaseFailed || supervisor.signal.aborted) {
+				checkSettled();
+				return;
 			}
 
-			// A worker or `healthEndpoint: false` app without `readyWhen` is
-			// ready once the rest of its wave is: spared only while it comes up.
-			const checked = essential.filter(
-				(name) => readinessCheck(startable[name]) !== "none",
-			);
-			const unchecked = essential.filter((name) => !checked.includes(name));
+			const eligible = names.filter(canSpawn);
+			if (eligible.length === 0) {
+				checkSettled();
+				return;
+			}
 
-			const waits = (group: readonly string[]) =>
-				spareOthers
-					? supervisor.race(Promise.allSettled(group.map(appReady)))
-					: supervisor.race(Promise.all(group.map(appReady))).then(() => []);
+			for (const name of eligible) spawned.add(name);
+			const batch = pick(phaseApps, eligible);
 
-			const waited = [...checked, ...unchecked];
-			const results = [...(await waits(checked)), ...(await waits(unchecked))];
-			const failures = results.flatMap((result, index) =>
-				result.status === "rejected"
-					? [toAppFailure(waited[index], result.reason)]
-					: [],
-			);
+			const spawnTask = (async () => {
+				await spawnWave(batch, probation);
+				if (phaseFailed || supervisor.signal.aborted) return;
+
+				for (const name of eligible) {
+					const isEssential = essentialSet.has(name);
+					const hasDependents = (dag.dependents.get(name)?.length ?? 0) > 0;
+					const isChecked = readinessCheck(startable[name]) !== "none";
+
+					if (!isEssential && !hasDependents) {
+						// A non-essential app never holds the run up.
+						checkOnTheSide(name, false);
+						continue;
+					}
+					if (!isEssential && hasDependents) {
+						checkOnTheSide(name, false);
+						ready.add(name);
+						launchReadyBatch();
+						continue;
+					}
+					if (!isChecked && !hasDependents) {
+						// A worker or `healthEndpoint: false` app without `readyWhen` or
+						// in-phase dependents stays on probation until checked apps settle.
+						uncheckedLeaf.push(name);
+						continue;
+					}
+
+					const readyTask = appReady(name).then(
+						() => {
+							ready.add(name);
+							launchReadyBatch();
+						},
+						(error) => {
+							if (supervisor.signal.aborted) return;
+							const failure = toAppFailure(name, error);
+							failures.push(failure);
+							for (const dep of transitiveDependents(dag, name)) {
+								blocked.add(dep);
+							}
+							if (!spareOthers) {
+								failPhase(failure);
+							}
+						},
+					);
+					track(readyTask);
+				}
+			})().catch((error) => {
+				if (!supervisor.signal.aborted) failPhase(error);
+			});
+
+			track(spawnTask);
+		};
+
+		const onServicesReady = () => launchReadyBatch();
+		if (!servicesAreReady) {
+			serviceReadyListeners.push(onServicesReady);
+		}
+
+		try {
+			launchReadyBatch();
+			await supervisor.race(settled.promise);
+
+			if (uncheckedLeaf.length > 0 && !supervisor.signal.aborted) {
+				const results = spareOthers
+					? await supervisor.race(
+							Promise.allSettled(uncheckedLeaf.map(appReady)),
+						)
+					: await supervisor
+							.race(Promise.all(uncheckedLeaf.map(appReady)))
+							.then(() => []);
+				for (const [index, result] of results.entries()) {
+					if (result.status === "rejected") {
+						failures.push(toAppFailure(uncheckedLeaf[index], result.reason));
+					}
+				}
+			}
 
 			await supervisor.fail(failures);
 		} catch (error) {
@@ -1440,6 +1635,8 @@ export async function startDevServers(
 
 			throw supervisor.signal.aborted ? abortError(supervisor.signal) : error;
 		} finally {
+			const idx = serviceReadyListeners.indexOf(onServicesReady);
+			if (idx !== -1) serviceReadyListeners.splice(idx, 1);
 			clearTimeout(slowWait);
 			drift.abort();
 		}
@@ -1450,21 +1647,32 @@ export async function startDevServers(
 	try {
 		overlapTask?.startIfReady();
 
-		for (const layer of order.beforeBarrier) await startWave(layer);
+		await startPhase(mergePhaseLayers(order.beforeBarrier));
 		if (afterAppsTask?.beforeOtherApps) {
-			await supervisor.race(afterAppsTask.run(supervisor.signal));
+			try {
+				await supervisor.race(afterAppsTask.run(supervisor.signal));
+				barrierSeed?.resolve();
+			} catch (error) {
+				barrierSeed?.reject(error);
+				throw error;
+			}
 		}
 
-		// Each layer is ready before the next spawns: that is `startAfter`.
-		for (const layer of order.beforeTunnels) await startWave(layer);
+		// Within each phase, each app spawns as soon as its own `startAfter`
+		// prerequisites are ready (and `servicesReady` if it declares `requiredServices`).
+		await startPhase(mergePhaseLayers(order.beforeTunnels));
 
 		if (onAfterWave1) {
 			await supervisor.race(onAfterWave1(supervisor.signal));
 		}
 
-		for (const layer of order.afterTunnels) await startWave(layer);
+		await startPhase(mergePhaseLayers(order.afterTunnels));
 
 		supervisor.signal.throwIfAborted();
+
+		if (options.servicesReady) {
+			await supervisor.race(options.servicesReady);
+		}
 
 		if (overlapTask) {
 			await overlapTask.wait();

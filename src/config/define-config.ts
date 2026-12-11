@@ -13,6 +13,7 @@ import type {
 	IntegrationOptions,
 	IntegrationServiceKeys,
 	LinkConfig,
+	MigrationConfig,
 	ProfileConfig,
 	SeedConfig,
 	ServiceConfig,
@@ -48,6 +49,7 @@ type DefineDevConfigArg<
 	| "links"
 	| "env"
 	| "hooks"
+	| "migrations"
 	| "seed"
 	| "options"
 	| "tasks"
@@ -70,6 +72,7 @@ type DefineDevConfigArg<
 	) => TEnv;
 	integrations?: TIntegrations;
 	hooks?: NoInfer<DevConfigInput<TServices, TApps, TEnv, TLinks>["hooks"]>;
+	migrations?: NoInfer<MigrationConfig<TServices, TApps>[]>;
 	seed?: NoInfer<SeedConfig<TServices, TApps, TAddedServices, TAddedApps>>;
 	options?: NoInfer<DevConfigInput<TServices, TApps, TEnv, TLinks>["options"]>;
 	tasks?: NoInfer<

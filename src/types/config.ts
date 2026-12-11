@@ -365,7 +365,7 @@ export interface DevConfig<
 	/** Lifecycle hooks. */
 	hooks?: DevHooks<TServices, TApps, TLinks>;
 	/** Migrations run in order once containers are ready. */
-	migrations?: MigrationConfig[];
+	migrations?: MigrationConfig<TServices, TApps>[];
 	/** Seed configuration. Runs after migrations, before servers. */
 	seed?: SeedConfig<TServices, TApps>;
 	/** Prisma configuration. When set, `dev.prisma` is available. */

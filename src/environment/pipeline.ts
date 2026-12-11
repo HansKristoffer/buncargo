@@ -57,6 +57,17 @@ export type PreparedSeed =
 	| { readonly kind: "ran"; readonly outcome: SeedOutcome }
 	| { readonly kind: "none" };
 
+/**
+ * Containers, migrations and container hooks running in parallel with
+ * service-free apps. Apps declaring `requiredServices`, seeds and `onReady`
+ * wait on `promise`; early exit or teardown aborts and drains it.
+ */
+export interface BackgroundServices {
+	readonly promise: Promise<void>;
+	cancel(error?: unknown): void;
+	settled(): Promise<void>;
+}
+
 /** What `prepare()` hands `claimApps()` and `spawn()`: the selection, and what it decided. */
 export interface Prepared {
 	readonly selection: StartSelection;
@@ -69,6 +80,8 @@ export interface Prepared {
 	readonly watchdog: boolean;
 	readonly seed: PreparedSeed;
 	readonly onPhase?: (name: string, durationMs: number) => void;
+	/** Set when containers and migrations overlap service-free apps (`seed.beforeApps === false`). */
+	readonly servicesReady?: BackgroundServices;
 }
 
 /** The apps a start is about to spawn, their leases taken and their rows published. */
@@ -101,6 +114,8 @@ type SpawnOptions = Omit<
 	StartDevServersOptions,
 	| "onCapture"
 	| "afterAppsTask"
+	| "seedSettled"
+	| "servicesReady"
 	| "verbose"
 	| "productionBuild"
 	| "projectName"
@@ -480,6 +495,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					skipContainers: !prepared.hasServices,
 					unsetEnv: deps.unsetEnv,
 					onPhase,
+					servicesReady: prepared.servicesReady,
 					seed: prepared.seed.kind === "overlap" ? runSeed : undefined,
 					afterAppsSeed: afterAppsSeed
 						? {

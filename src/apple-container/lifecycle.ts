@@ -419,7 +419,12 @@ export function appleUp(
 		containers: (signal?: AbortSignal) => appleContainers(cli, signal),
 	};
 	const ownersOf = (ports: number[]) =>
-		createPortOwnerSnapshotAsync({ runtime, ports, signal: request.signal });
+		createPortOwnerSnapshotAsync({
+			runtime,
+			ports,
+			alwaysReadContainers: true,
+			signal: request.signal,
+		});
 	const run = appleRunner(cli, {
 		signal: request.signal,
 		timeoutMs: request.timeoutMs ?? 600000,

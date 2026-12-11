@@ -108,3 +108,67 @@ it("asks over loopback, IPv6 for an app bound to ::1", () => {
 	expect(loopbackFor("0.0.0.0")).toBe("127.0.0.1");
 	expect(loopbackFor("::1")).toBe("[::1]");
 });
+
+it("defers requests until `after` resolves, and skips quietly when `after` rejects", async () => {
+	const { origin, asked } = serve({
+		"/login": () => new Response("ok"),
+	});
+	const gate = Promise.withResolvers<void>();
+	const { steps, report } = collect();
+	const warming = warmUp({
+		origin,
+		paths: ["/login"],
+		signal: new AbortController().signal,
+		current: () => true,
+		report,
+		after: gate.promise,
+	});
+	await Promise.resolve();
+	expect(asked).toEqual([]);
+
+	gate.resolve();
+	await warming;
+	expect(asked).toEqual(["/login"]);
+	expect(steps).toHaveLength(1);
+
+	const rejected = Promise.reject(new Error("seed failed"));
+	void rejected.catch(() => {});
+	const skipped = collect();
+	await warmUp({
+		origin,
+		paths: ["/login"],
+		signal: new AbortController().signal,
+		current: () => true,
+		report: skipped.report,
+		after: rejected,
+	});
+	expect(asked).toEqual(["/login"]);
+	expect(skipped.steps).toEqual([]);
+});
+
+it("runs warm requests inside an optional gate", async () => {
+	const { origin } = serve({
+		"/a": () => new Response("ok"),
+		"/b": () => new Response("ok"),
+		"/c": () => new Response("ok"),
+	});
+	const events: string[] = [];
+	const { steps, report } = collect();
+	await warmUp({
+		origin,
+		paths: ["/a", "/b", "/c"],
+		signal: new AbortController().signal,
+		current: () => true,
+		report,
+		gate: async (work) => {
+			events.push("enter");
+			try {
+				return await work();
+			} finally {
+				events.push("leave");
+			}
+		},
+	});
+	expect(events).toEqual(["enter", "leave"]);
+	expect(steps).toHaveLength(3);
+});

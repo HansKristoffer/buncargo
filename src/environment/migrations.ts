@@ -12,6 +12,7 @@ export async function runMigrationsSequentially(
 		},
 	) => Promise<{ exitCode: number; stdout: string; stderr: string }>,
 	skip?: (migration: MigrationConfig) => Promise<boolean>,
+	reportError: (line: string) => void = (line) => console.error(line),
 ): Promise<void> {
 	for (const migration of migrations) {
 		if (await skip?.(migration)) continue;
@@ -24,12 +25,12 @@ export async function runMigrationsSequentially(
 		});
 
 		if (result.exitCode !== 0) {
-			console.error(formatFail(`Migration "${migration.name}" failed`));
+			reportError(formatFail(`Migration "${migration.name}" failed`));
 			if (result.stdout) {
-				console.error(result.stdout);
+				reportError(result.stdout);
 			}
 			if (result.stderr) {
-				console.error(result.stderr);
+				reportError(result.stderr);
 			}
 			throw new Error(`Migration "${migration.name}" failed`);
 		}

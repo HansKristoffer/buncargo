@@ -178,6 +178,12 @@ function validateAppEntry(
 		'an array of paths that start with "/"',
 	);
 	check(
+		entry.warmTiming,
+		`${path}.warmTiming`,
+		entry.warmTiming === "immediate" || entry.warmTiming === "after-seed",
+		'"immediate" or "after-seed"',
+	);
+	check(
 		entry.stopAgain,
 		`${path}.stopAgain`,
 		object(entry.stopAgain) &&

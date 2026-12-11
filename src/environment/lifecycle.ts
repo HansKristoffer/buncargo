@@ -6,7 +6,11 @@ import {
 	replaceStaleStacksOn,
 	withProjectLifecycleLock,
 } from "../container-runtime";
-import { registerAbortCleanup, withDeadline } from "../core/deadline";
+import {
+	abortError,
+	registerAbortCleanup,
+	withDeadline,
+} from "../core/deadline";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import { describeNodeInstall } from "../core/node-installs";
 import { toPortMap, toUrlMap } from "../core/ports";
@@ -24,6 +28,7 @@ import { generatePrismaClient, prismaClientStale } from "../prisma/schema-hash";
 import type {
 	DevServerPids,
 	MigrationConfig,
+	ResolvedApp,
 	ResolvedService,
 	SeedOutcome,
 	SeedRunOptions,
@@ -42,7 +47,12 @@ import {
 } from "./generated-files";
 import type { LifecycleCoordinator } from "./lifecycle-coordinator";
 import { runMigrationsSequentially } from "./migrations";
-import type { AppPipeline, Prepared, PreparedSeed } from "./pipeline";
+import type {
+	AppPipeline,
+	BackgroundServices,
+	Prepared,
+	PreparedSeed,
+} from "./pipeline";
 import {
 	type PreparationPlan,
 	planPreparation,
@@ -157,6 +167,8 @@ export function createLifecycleApi(
 	const stacksUp = new Set<string>();
 	/** The services of the `withServices` commands running now, each started and waited for. */
 	const commandServices = new Map<string, number>();
+	/** Background containers + migrations overlapping service-free apps, if active. */
+	let pendingBackgroundServices: BackgroundServices | undefined;
 
 	let watchdogFailureSaid = false;
 	/**
@@ -194,14 +206,21 @@ export function createLifecycleApi(
 			generate: boolean;
 			signal?: AbortSignal;
 			onPhase?: (name: string, ms: number) => void;
+			background?: boolean;
 		},
 	): Promise<void> {
-		const { verbose, signal, onPhase } = options;
+		const { verbose, signal, onPhase, background = false } = options;
 		const execute: typeof envVars.exec = (cmd, execOptions) =>
 			envVars.exec(
 				cmd,
 				{
 					...execOptions,
+					...(background
+						? {
+								verbose,
+								onOutputLine: (line) => ctx.output.commandLine?.(line),
+							}
+						: {}),
 					signal,
 					timeoutMs: execOptions?.timeoutMs ?? STEP_TIMEOUT_MS,
 				},
@@ -228,10 +247,31 @@ export function createLifecycleApi(
 				await runMigrationsSequentially(
 					migrations,
 					execute,
-					async (migration) =>
-						options.schema === "migrate" &&
-						migration.name === "prisma" &&
-						(await prismaUpToDate(verbose, signal)),
+					async (migration) => {
+						const check = migration.check;
+						if (check) {
+							const needed = await withDeadline(
+								async (hookSignal) => check(hookContext(hookSignal)),
+								STEP_TIMEOUT_MS,
+								signal,
+							);
+							if (!needed) {
+								if (verbose) {
+									ctx.output.log(
+										formatDone(`Migration "${migration.name}" up to date`),
+									);
+								}
+								return true;
+							}
+							return false;
+						}
+						return (
+							options.schema === "migrate" &&
+							migration.name === "prisma" &&
+							(await prismaUpToDate(verbose, signal))
+						);
+					},
+					background ? (line) => ctx.output.log(line) : undefined,
 				);
 			} catch (error) {
 				await explainSquashedChain(migrations, signal);
@@ -410,14 +450,19 @@ export function createLifecycleApi(
 					(options.prepare ?? "all") === "all" &&
 					Object.keys(prepared.apps).length > 0;
 				if (!spawns) {
+					if (prepared.servicesReady) {
+						await prepared.servicesReady.promise;
+					}
 					await runClaim.flushPatches();
 					return null;
 				}
 
+				let handedToSpawn = false;
 				try {
 					const claimed = await appPipeline.claimApps(prepared, {
 						signal: options.signal,
 					});
+					handedToSpawn = true;
 					const pids = await appPipeline.spawn(claimed, {
 						signal: options.signal,
 						onSeedReady: () => {
@@ -430,6 +475,10 @@ export function createLifecycleApi(
 					if (prepared.verbose) ctx.output.log(formatDone("Environment ready"));
 					return pids;
 				} catch (error) {
+					if (!handedToSpawn && prepared.servicesReady) {
+						prepared.servicesReady.cancel(error);
+						await prepared.servicesReady.settled();
+					}
 					containersStillRunning(prepared.hasServices);
 					throw error;
 				}
@@ -500,10 +549,14 @@ export function createLifecycleApi(
 		const { signal, onPhase, prepare: mode = "all" } = options;
 		signal?.throwIfAborted();
 
-		async function phase<T>(name: string, work: () => Promise<T>): Promise<T> {
+		async function phase<T>(
+			name: string,
+			work: () => Promise<T>,
+			phaseSignal: AbortSignal | undefined = signal,
+		): Promise<T> {
 			const elapsed = startTimer();
 			try {
-				signal?.throwIfAborted();
+				phaseSignal?.throwIfAborted();
 				return await work();
 			} finally {
 				onPhase?.(name, elapsed());
@@ -561,7 +614,10 @@ export function createLifecycleApi(
 		if (projectNode?.problem) ctx.output.log(formatWarn(projectNode.problem));
 
 		const hasServices = selection.requiredServiceKeys.length > 0;
-		const prepared = (seed: PreparedSeed): Prepared => ({
+		const prepared = (
+			seed: PreparedSeed,
+			servicesReady?: BackgroundServices,
+		): Prepared => ({
 			selection,
 			apps,
 			hasServices,
@@ -570,6 +626,7 @@ export function createLifecycleApi(
 			watchdog: options.watchdog !== false,
 			seed,
 			onPhase,
+			...(servicesReady ? { servicesReady } : {}),
 		});
 
 		// From the plan, before anything runs: the hooks and `runSeed` are told
@@ -650,7 +707,10 @@ export function createLifecycleApi(
 			async function ensureSubset(
 				subset: Record<string, ResolvedService>,
 				noDeps = false,
+				subsetOptions: { quiet?: boolean; signal?: AbortSignal } = {},
 			) {
+				const stepSignal = subsetOptions.signal ?? signal;
+				const stepVerbose = subsetOptions.quiet ? false : verbose;
 				// Stacks start themselves, beside Compose rather than after it.
 				const compose = composeServicesOf(subset);
 				const stacks = stacksForServices(config, Object.keys(subset));
@@ -665,7 +725,7 @@ export function createLifecycleApi(
 					}
 
 					const { assignedHostPorts } = await ensureServicesRunning({
-						signal,
+						signal: stepSignal,
 						runtime: ctx.runtime,
 						root: ctx.root,
 						projectName: ctx.projectName,
@@ -676,7 +736,7 @@ export function createLifecycleApi(
 						ports: targetPorts,
 						model: ctx.composeModel(),
 						composeFile: ctx.composeFile,
-						verbose,
+						verbose: stepVerbose,
 						wait,
 						autoStartRuntime: autoStartDocker,
 						runtimeStartCommand: config.docker?.startCommand,
@@ -692,29 +752,149 @@ export function createLifecycleApi(
 				// lock is not reentrant; nothing inside may take it again. Every
 				// step settles before it is released: one failing must not free the
 				// lock while `compose up` or another stack is still coming up.
-				await phase("containers", () =>
-					withProjectLifecycleLock(
-						ctx.projectName,
-						ctx.root,
-						async () => {
-							const results = await Promise.allSettled([
-								Object.keys(compose).length > 0 ? composeUp() : undefined,
-								...stacks.map(async ({ name, stack }) => {
-									await withDeadline(
-										(stackSignal) => stack.up(hookContext(stackSignal)),
-										STEP_TIMEOUT_MS,
-										signal,
-									);
-									stacksUp.add(name);
-								}),
-							]);
-							for (const result of results) {
-								if (result.status === "rejected") throw result.reason;
-							}
-						},
-						{ signal },
+				await phase(
+					"containers",
+					() =>
+						withProjectLifecycleLock(
+							ctx.projectName,
+							ctx.root,
+							async () => {
+								const results = await Promise.allSettled([
+									Object.keys(compose).length > 0 ? composeUp() : undefined,
+									...stacks.map(async ({ name, stack }) => {
+										await withDeadline(
+											(stackSignal) => stack.up(hookContext(stackSignal)),
+											STEP_TIMEOUT_MS,
+											stepSignal,
+										);
+										stacksUp.add(name);
+									}),
+								]);
+								for (const result of results) {
+									if (result.status === "rejected") throw result.reason;
+								}
+							},
+							{ signal: stepSignal },
+						),
+					stepSignal,
+				);
+			}
+
+			const canOverlapServices = canOverlapServicesWithApps({
+				hasServices,
+				mode,
+				startServers,
+				seedMode,
+				seedBeforeApps: config.seed?.beforeApps,
+				hasLateServices: Object.keys(plan.lateServices).length > 0,
+				hasBeforeServersHook: config.hooks?.beforeServers !== undefined,
+				hasAssignedPortTargets: () =>
+					Object.keys(
+						ctx.assignedPortTargets(
+							Object.keys(composeServicesOf(plan.earlyServices)),
+						),
+					).length > 0,
+				apps,
+			});
+
+			if (canOverlapServices) {
+				await phase("dotenv", () => syncConfiguredEnvFile(verbose));
+				for (const path of renderGeneratedFiles(ctx, envVars)) {
+					if (verbose) ctx.output.log(formatDone(`Generated ${path}`));
+				}
+
+				if (seedMode !== "skip" && plan.seedMissingApps.length > 0 && verbose) {
+					ctx.output.log(
+						formatWarn(
+							seedSkippedLine(plan.seedMissingApps, Object.keys(apps)),
+						),
+					);
+				}
+
+				// With `beforeApps === false`, no `lateServices` and `seedMode !== "force"`,
+				// `prepareSeed` decides `"after-apps" | "overlap" | "none"` without running
+				// the seeder synchronously.
+				const seed = await prepareSeed(plan, seedMode, (seedOptions) =>
+					phase("seed", () =>
+						runSeed({ verbose, productionBuild, signal, ...seedOptions }),
 					),
 				);
+
+				const servicesController = new AbortController();
+				const onCallerAbort = () =>
+					servicesController.abort(abortError(signal));
+				if (signal?.aborted) onCallerAbort();
+				else signal?.addEventListener("abort", onCallerAbort, { once: true });
+
+				const bgSignal = servicesController.signal;
+				let bgSettled = false;
+				let servicesReadyRef: BackgroundServices | undefined;
+				const bgPromise = (async () => {
+					if (verbose) {
+						ctx.output.log(formatStep("🐳 Starting containers..."));
+					}
+					await ensureSubset(plan.earlyServices, false, {
+						quiet: true,
+						signal: bgSignal,
+					});
+					if (verbose) {
+						ctx.output.log(formatDone("Containers started"));
+					}
+					serviceWatch.watch(Object.keys(plan.earlyServices));
+					if (wait) runClaim.servicesReady(Object.keys(plan.earlyServices));
+
+					await runPrepareSteps(plan, {
+						verbose,
+						production: productionBuild,
+						schema,
+						generate: true,
+						signal: bgSignal,
+						onPhase,
+						background: true,
+					});
+
+					const afterContainersReady = config.hooks?.afterContainersReady;
+					if (afterContainersReady && plan.afterContainersReady) {
+						await phase(
+							"container hooks",
+							() =>
+								withDeadline(
+									(hookSignal) => afterContainersReady(hookContext(hookSignal)),
+									STEP_TIMEOUT_MS,
+									bgSignal,
+								),
+							bgSignal,
+						);
+					}
+				})()
+					.catch((error) => {
+						containersStillRunning(hasServices);
+						throw error;
+					})
+					.finally(() => {
+						bgSettled = true;
+						signal?.removeEventListener("abort", onCallerAbort);
+						if (pendingBackgroundServices === servicesReadyRef) {
+							pendingBackgroundServices = undefined;
+						}
+					});
+				void bgPromise.catch(() => {});
+
+				const servicesReady: BackgroundServices = {
+					promise: bgPromise,
+					cancel: (error?: unknown) => {
+						if (!bgSettled) servicesController.abort(error);
+					},
+					settled: async () => {
+						await Promise.allSettled([bgPromise]);
+					},
+				};
+				servicesReadyRef = servicesReady;
+				pendingBackgroundServices = servicesReady;
+
+				const result = prepared(seed, servicesReady);
+				latest = { plan, prepared: result };
+				return result;
 			}
 
 			if (hasServices) {
@@ -924,7 +1104,12 @@ export function createLifecycleApi(
 			return nothingLeft;
 		}
 
-		// Before anything comes down: this run's own teardown is not news.
+		// Before anything comes down: cancel any overlapping preparation so it
+		// releases the project lock, and mute container-loss notices.
+		if (pendingBackgroundServices) {
+			pendingBackgroundServices.cancel(new Error("Environment stopped"));
+			await pendingBackgroundServices.settled();
+		}
 		serviceWatch.stop();
 
 		const beforeStop = config.hooks?.beforeStop;
@@ -1107,4 +1292,38 @@ export function createLifecycleApi(
 		readied: (service) => commandServices.has(service),
 		ensureWatchdog,
 	};
+}
+
+/**
+ * Whether containers + migrations can overlap with service-free apps: the
+ * config opted into `seed.beforeApps: false`, no service waits on preparation
+ * or uses runtime-assigned ports, no `beforeServers` hook expects containers up
+ * first, and at least one startable app declares no `requiredServices`.
+ */
+function canOverlapServicesWithApps(input: {
+	hasServices: boolean;
+	mode: NonNullable<PrepareOptions["prepare"]>;
+	startServers: boolean;
+	seedMode: NonNullable<PrepareOptions["seed"]>;
+	seedBeforeApps: boolean | undefined;
+	hasLateServices: boolean;
+	hasBeforeServersHook: boolean;
+	hasAssignedPortTargets: () => boolean;
+	apps: Readonly<Record<string, ResolvedApp>>;
+}): boolean {
+	if (!input.hasServices || input.mode !== "all" || !input.startServers) {
+		return false;
+	}
+	if (input.seedMode === "force" || input.seedBeforeApps !== false) {
+		return false;
+	}
+	if (input.hasLateServices || input.hasBeforeServersHook) {
+		return false;
+	}
+	const hasServiceFreeApp = Object.values(input.apps).some(
+		(app) =>
+			app.devCommand !== false && (app.requiredServices?.length ?? 0) === 0,
+	);
+	if (!hasServiceFreeApp) return false;
+	return !input.hasAssignedPortTargets();
 }
