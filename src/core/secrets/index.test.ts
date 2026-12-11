@@ -10,6 +10,7 @@ import {
 	startFakeInfisical,
 } from "./fake-infisical.testing";
 import { clearScopeSecretsCache } from "./fetch";
+import { REQUEST_TIMEOUT_MS } from "./http";
 import {
 	applyInfisicalProjectConfig,
 	describeSecretsError,
@@ -1096,19 +1097,60 @@ describe("a session token Infisical stopped accepting", () => {
 		expect(infisical.cliCalls()).toHaveLength(2);
 	});
 
-	it("asks once, and fails with the login when the CLI hands back the same one", async () => {
+	it("asks once, skips a redundant HTTP 401 retry when the CLI hands back the same token, and negative-caches the rejected token", async () => {
 		const infisical = start();
 		infisical.projects.p2 = { secrets: { B: "2" } };
+		infisical.projects.p3 = { secrets: { C: "3" } };
 		await loadScopeSecrets(scopeOf("p1"), { env: noIdentity() });
+		infisical.requests.length = 0;
 		infisical.revokeSession();
 
 		const error = await loadScopeSecrets(scopeOf("p2"), {
 			env: noIdentity(),
 		}).catch((caught: unknown) => caught);
 
+		expect(error).toBeInstanceOf(InfisicalLoginError);
 		expect(describeSecretsError(error)).toContain("HTTP 401");
 		expect(describeSecretsError(error)).toContain("infisical login");
 		expect(infisical.cliCalls()).toHaveLength(2);
+		// Skipped the 2nd HTTP 401 retry when `second === first`.
+		expect(infisical.requests).toEqual(["GET /api/v4/secrets"]);
+
+		// Subsequent scope in the same run hits the negative cache with zero HTTP or CLI calls.
+		const nextError = await loadScopeSecrets(scopeOf("p3"), {
+			env: noIdentity(),
+		}).catch((caught: unknown) => caught);
+		expect(nextError).toBeInstanceOf(InfisicalLoginError);
+		expect(infisical.cliCalls()).toHaveLength(2);
+		expect(infisical.requests).toEqual(["GET /api/v4/secrets"]);
+	});
+
+	it("deduplicates concurrent HTTP 401 token refreshes across callers", async () => {
+		const infisical = start();
+		infisical.projects.p2 = { secrets: { B: "2" } };
+		infisical.projects.p3 = { secrets: { C: "3" } };
+		infisical.projects.p4 = { secrets: { D: "4" } };
+		await loadScopeSecrets(scopeOf("p1"), { env: noIdentity() });
+		infisical.revokeSession();
+
+		const results = await Promise.allSettled([
+			loadScopeSecrets(scopeOf("p2"), { env: noIdentity() }),
+			loadScopeSecrets(scopeOf("p3"), { env: noIdentity() }),
+			loadScopeSecrets(scopeOf("p4"), { env: noIdentity() }),
+		]);
+
+		for (const result of results) {
+			expect(result.status).toBe("rejected");
+			if (result.status === "rejected") {
+				expect(result.reason).toBeInstanceOf(InfisicalLoginError);
+			}
+		}
+		// 1 initial token read + 1 shared refresh across all 3 concurrent 401 callers.
+		expect(infisical.cliCalls()).toHaveLength(2);
+	});
+
+	it("bounds each Infisical HTTP request to 10s", () => {
+		expect(REQUEST_TIMEOUT_MS).toBe(10_000);
 	});
 });
 

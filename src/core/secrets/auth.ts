@@ -128,6 +128,48 @@ const scopedSessionTokens = new SharedRequestCache<string>();
 const loginOrgListings = new SharedRequestCache<LoginOrganization[]>();
 /** Sites the CLI could not check a session on, until when. */
 const unreachableUntil = new Map<string, number>();
+/**
+ * Negative cache for tokens Infisical rejected with HTTP 401 in this run,
+ * keyed by `${siteUrl}|${sha256(token)}` so subsequent scopes fail fast
+ * without repeating the 401 storm.
+ */
+const rejectedTokens = new Map<string, SecretsError>();
+/** Single-flight 401 refreshes, ref-counted so cancelling all waiters aborts and drains the CLI. */
+const inFlightRefreshes = new SharedRequestCache<string>();
+
+function tokenHash(token: string): string {
+	return createHash("sha256").update(token).digest("hex");
+}
+
+function rejectedTokenKey(siteUrl: string, token: string): string {
+	return `${siteUrl}|${tokenHash(token)}`;
+}
+
+/**
+ * The error reported when Infisical refuses a token with HTTP 401 and
+ * refreshing yields either the same token or another refused token.
+ * CLI session refusals become {@link InfisicalLoginError} so `stopsTheRun()`
+ * stops startup cleanly and `secrets check` exits with code 2.
+ */
+function refusedTokenError(
+	scope: InfisicalScope,
+	error: unknown,
+	isMachine: boolean,
+): SecretsError {
+	if (!isMachine) {
+		return new InfisicalLoginError(
+			`Infisical rejected the CLI session token for ${scope.siteUrl} (HTTP 401).`,
+			scope.siteUrl,
+		);
+	}
+	return error instanceof InfisicalRequestError
+		? error
+		: new InfisicalRequestError(
+				`Infisical rejected the machine identity access token for ${scope.siteUrl} (HTTP 401).`,
+				undefined,
+				401,
+			);
+}
 
 /**
  * The organization found to own a project, by site and project, for a login
@@ -137,13 +179,15 @@ const owningOrganizations = new Map<string, string>();
 const projectKey = (scope: InfisicalScope) =>
 	`${scope.siteUrl}|${scope.projectId}`;
 
-/** Forget every token, unreachable site and owning organization. */
+/** Forget every token, unreachable site, rejected token and owning organization. */
 export function clearAuthCache(): void {
 	sessionTokens.clear();
 	machineTokens.clear();
 	scopedSessionTokens.clear();
 	loginOrgListings.clear();
 	unreachableUntil.clear();
+	rejectedTokens.clear();
+	inFlightRefreshes.clear();
 	owningOrganizations.clear();
 }
 
@@ -152,7 +196,9 @@ export function clearAuthCache(): void {
  * session's, scoped to the scope's organization. Tokens are cached for the
  * process, so a long run's later scopes would keep sending one Infisical
  * stopped accepting (expired, or a logout elsewhere): on its 401 the token is
- * forgotten and asked for once more.
+ * refreshed once across concurrent callers, skipping the retry when the
+ * re-fetched token equals the refused one and negative-caching rejected tokens
+ * for the rest of the run.
  */
 export async function withScopeToken<T>(
 	scope: InfisicalScope,
@@ -160,10 +206,10 @@ export async function withScopeToken<T>(
 	signal: AbortSignal,
 	use: (token: string) => Promise<T>,
 ): Promise<T> {
-	const token = () =>
+	const token = (tokenSignal: AbortSignal) =>
 		credentials
-			? machineToken(scope, credentials, signal)
-			: cliSessionToken(scope, signal);
+			? machineToken(scope, credentials, tokenSignal)
+			: cliSessionToken(scope, tokenSignal);
 	const organizationId =
 		scope.organizationId ?? owningOrganizations.get(projectKey(scope));
 	const scoped = async (raw: string) =>
@@ -188,19 +234,59 @@ export async function withScopeToken<T>(
 			return useInOwningOrganization(scope, raw, signal, use, error);
 		}
 	};
-	const first = await token();
+
+	const first = await token(signal);
+	const firstRejectedKey = rejectedTokenKey(scope.siteUrl, first);
+	const knownRejected = rejectedTokens.get(firstRejectedKey);
+	if (knownRejected) throw knownRejected;
+
+	let firstError: unknown;
 	try {
 		return await attempt(first);
 	} catch (error) {
 		if (!isRefusedToken(error)) throw error;
-		if (lastScoped) {
-			scopedSessionTokens.forget(lastScoped.key, lastScoped.value);
-		}
-		if (credentials)
-			machineTokens.forget(machineKey(scope, credentials), first);
-		else sessionTokens.forget(cliSessionKey(scope), first);
+		firstError = error;
 	}
-	return attempt(await token());
+
+	// Single-flight refresh across concurrent callers holding the same refused token.
+	const baseKey = credentials
+		? machineKey(scope, credentials)
+		: cliSessionKey(scope);
+	const refreshId = `${baseKey}|${tokenHash(first)}`;
+	const second = await inFlightRefreshes.get(
+		refreshId,
+		(sharedSignal) => {
+			if (lastScoped) {
+				scopedSessionTokens.forget(lastScoped.key, lastScoped.value);
+			}
+			if (credentials) {
+				machineTokens.forget(baseKey, first);
+			} else {
+				sessionTokens.forget(baseKey, first);
+			}
+			return token(timeoutSignal(LOAD_TIMEOUT_MS, sharedSignal));
+		},
+		signal,
+	);
+	if (second === first) {
+		const refused = refusedTokenError(scope, firstError, Boolean(credentials));
+		rejectedTokens.set(firstRejectedKey, refused);
+		throw refused;
+	}
+
+	const secondRejectedKey = rejectedTokenKey(scope.siteUrl, second);
+	const secondKnownRejected = rejectedTokens.get(secondRejectedKey);
+	if (secondKnownRejected) throw secondKnownRejected;
+
+	try {
+		return await attempt(second);
+	} catch (retryError) {
+		if (!isRefusedToken(retryError)) throw retryError;
+		const refused = refusedTokenError(scope, retryError, Boolean(credentials));
+		rejectedTokens.set(firstRejectedKey, refused);
+		rejectedTokens.set(secondRejectedKey, refused);
+		throw refused;
+	}
 }
 
 function isRefusedProject(error: unknown): error is InfisicalRequestError {

@@ -15,7 +15,11 @@ import { abortableSleep, abortError } from "../deadline";
 import { readEnvOverrides, warnShadowedSecrets } from "../env-overrides";
 import { waitForDevServers } from "../network";
 import { allocatedExtraPorts } from "../port-allocation";
-import { loadAppSecrets, missingRequiredSecrets } from "../secrets/index";
+import {
+	formatMissingRequiredSecrets,
+	loadAppSecrets,
+	missingRequiredSecrets,
+} from "../secrets/index";
 import {
 	formatPidLine,
 	formatStep,
@@ -491,11 +495,7 @@ export async function loadStartSecrets(
 	}));
 
 	if (Object.keys(missing).length > 0) {
-		const missingLines = Object.entries(missing)
-			.map(([name, keys]) => `  ${name}: ${keys.join(", ")}`)
-			.join("\n");
-		const message = `Required secrets are missing:\n${missingLines}\nAdd them to the app's Infisical scope, or export them. \`buncargo secrets ls\` shows what each app gets.`;
-		throw new Error(message);
+		throw new Error(formatMissingRequiredSecrets(missing));
 	}
 
 	return secrets;

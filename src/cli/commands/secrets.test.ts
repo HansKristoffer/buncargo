@@ -203,3 +203,34 @@ it("lists layered scopes and honors --profile in secrets ls and secrets check", 
 		infisical.stop();
 	}
 }, 30_000);
+
+it("exits 2 (not 3) in secrets check when the CLI returns an expired token that Infisical rejects with HTTP 401", async () => {
+	const infisical = startFakeInfisical();
+	infisical.projects.p1 = { secrets: { KEY: "val" } };
+	infisical.revokeSession();
+	writeFileSync(
+		join(dir, "dev.config.ts"),
+		`export default {
+			projectPrefix: "secrets",
+			services: {},
+			secrets: { projectId: "p1", siteUrl: ${JSON.stringify(infisical.siteUrl)} },
+			apps: { api: { port: 3000, devCommand: "true", secrets: {} } },
+		};`,
+	);
+	try {
+		const check = await secretsAgainst(infisical, ["check", "--json"]);
+		expect(check.code).toBe(2);
+		const doc = JSON.parse(check.stdout) as {
+			ok: boolean;
+			exitCode: number;
+			logins: string[];
+		};
+		expect(doc.ok).toBe(false);
+		expect(doc.exitCode).toBe(2);
+		expect(doc.logins).toEqual([
+			`infisical login --domain=${infisical.siteUrl}`,
+		]);
+	} finally {
+		infisical.stop();
+	}
+}, 30_000);

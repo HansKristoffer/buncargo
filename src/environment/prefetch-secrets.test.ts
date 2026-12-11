@@ -10,7 +10,7 @@ import {
 	useEnv,
 	useTempHome,
 } from "../core/test-env.testing";
-import { prefetchSecrets } from "./prefetch-secrets";
+import { preflightStartSecrets } from "./prefetch-secrets";
 
 // The CLI lock and the session cache live under HOME: each test its own.
 const home = useTempHome();
@@ -38,7 +38,7 @@ it("prefetches distinct app, seed and migration scopes that consumers share", as
 	const listRequests = () =>
 		fake.requests.filter((request) => request === "GET /api/v4/secrets");
 	try {
-		const pending = prefetchSecrets({
+		const pending = preflightStartSecrets({
 			apps,
 			defaults: { siteUrl: fake.siteUrl },
 			seed: { projectId: "seed" },
@@ -51,14 +51,13 @@ it("prefetches distinct app, seed and migration scopes that consumers share", as
 				},
 			],
 		});
-		expect(pending).toHaveLength(3);
 		const consumer = loadAppSecrets(apps, undefined);
 		await until(() => listRequests().length >= 3, {
 			what: "three held scope fetches",
 			timeoutMs: 3000,
 		});
 		fake.release();
-		await Promise.all(pending);
+		await pending;
 		expect(await consumer).toEqual({
 			web: { KEY: "app" },
 			duplicate: { KEY: "app" },
@@ -88,7 +87,7 @@ it("aborts the CLI fetch and releases its machine lock", async () => {
 	);
 	const controller = new AbortController();
 	try {
-		const pending = prefetchSecrets({
+		const pending = preflightStartSecrets({
 			apps: {},
 			defaults: { projectId: "p1", siteUrl: fake.siteUrl },
 			includeSeed: true,
@@ -97,8 +96,8 @@ it("aborts the CLI fetch and releases its machine lock", async () => {
 		});
 		await until(() => existsSync(marker), { what: "the CLI to start" });
 		controller.abort(new Error("cancelled"));
-		const results = await Promise.allSettled(pending);
-		expect(results[0]?.status).toBe("rejected");
+		const [result] = await Promise.allSettled([pending]);
+		expect(result?.status).toBe("rejected");
 		expect(existsSync(join(home(), ".buncargo", "infisical-cli.lock"))).toBe(
 			false,
 		);
@@ -127,9 +126,11 @@ it("reports a failed prefetched scope only once when consumers retry", async () 
 		},
 	};
 	try {
-		await Promise.allSettled(
-			prefetchSecrets({ apps, includeSeed: false, migrations: [] }),
-		);
+		await preflightStartSecrets({
+			apps,
+			includeSeed: false,
+			migrations: [],
+		});
 		expect(warnings).toEqual([]);
 		expect(await loadAppSecrets(apps, undefined)).toEqual({ web: {} });
 		expect(await loadAppSecrets(apps, undefined)).toEqual({ web: {} });
@@ -141,26 +142,32 @@ it("reports a failed prefetched scope only once when consumers retry", async () 
 	}
 });
 
-it("does not prefetch disabled apps, commands or environments", () => {
-	const scope = { projectId: "must-not-fetch" };
+it("does not prefetch disabled apps, commands or environments", async () => {
+	const fake = startFakeInfisical();
+	process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
+	clearScopeSecretsCache();
+	const scope = { projectId: "must-not-fetch", siteUrl: fake.siteUrl };
 	const disabled = { port: 3000, devCommand: "true", secrets: false as const };
 
-	expect(
-		prefetchSecrets({
+	try {
+		await preflightStartSecrets({
 			apps: { disabled },
 			defaults: scope,
 			includeSeed: true,
 			seed: false,
 			migrations: [{ name: "offline", command: "true", secrets: false }],
-		}),
-	).toEqual([]);
-	expect(
-		prefetchSecrets({
+		});
+		await preflightStartSecrets({
 			apps: { api: { ...disabled, secrets: scope } },
 			defaults: false,
 			includeSeed: true,
 			seed: scope,
 			migrations: [{ name: "offline", command: "true", secrets: scope }],
-		}),
-	).toEqual([]);
+		});
+		expect(fake.requests).toEqual([]);
+		expect(fake.cliCalls()).toEqual([]);
+	} finally {
+		clearScopeSecretsCache();
+		fake.stop();
+	}
 });

@@ -135,6 +135,7 @@ function fixture(
 		buildEnvVars: () => ({}),
 		buildAppEnvVarsMap: () => ({ web: {} }),
 		buildAppEnvVars: () => ({}),
+		buildPreflightAppEnv: () => ({}),
 		exec: async (command: string) => {
 			events.push(command);
 			return { exitCode: 0, stdout: "", stderr: "" };
@@ -826,6 +827,71 @@ describe("Infisical secrets at start", () => {
 			clearScopeSecretsCache();
 			fake.stop();
 		}
+	});
+
+	it("fails fast on HTTP 401 and missing required secrets before claiming or starting any container", async () => {
+		const fake = startFakeInfisical();
+		fake.projects.p1 = { secrets: { PRESENT: "ok" } };
+		process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
+		clearScopeSecretsCache();
+		const { ctx, events, lifecycle } = fixture();
+		const web = ctx.apps.web;
+		if (!web) throw new Error("fixture needs web");
+		ctx.config.secrets = { projectId: "p1", siteUrl: fake.siteUrl };
+		web.devCommand = "true";
+		web.secrets = {
+			projectId: "p1",
+			siteUrl: fake.siteUrl,
+			required: ["MISSING_KEY"],
+		};
+		try {
+			await withEnv({ ...NOT_CI, INFISICAL_TOKEN: undefined }, async () => {
+				await expect(
+					lifecycle.start({ verbose: false, watchdog: false }),
+				).rejects.toThrow(/Required secrets are missing:\n\s+web: MISSING_KEY/);
+				expect(events).not.toContain("claim");
+				expect(events).not.toContain("runtime");
+
+				// Revoked CLI token returning HTTP 401 also stops before containers.
+				clearScopeSecretsCache();
+				fake.revokeSession();
+				const failure = await lifecycle
+					.start({ verbose: false, watchdog: false })
+					.catch((error: unknown) => error);
+				expect(failure).toBeInstanceOf(InfisicalLoginError);
+				expect((failure as InfisicalLoginError).message).toContain("HTTP 401");
+				expect(events).not.toContain("claim");
+				expect(events).not.toContain("runtime");
+			});
+		} finally {
+			clearScopeSecretsCache();
+			fake.stop();
+		}
+	});
+
+	it("tears down freshly started containers without removing volumes when boot fails during preparation", async () => {
+		const { ctx, events, lifecycle } = fixture();
+		let removedVolumes: boolean | undefined;
+		ctx.runtime.down = async (req) => {
+			removedVolumes = req.removeVolumes;
+			events.push("down");
+		};
+		ctx.config.hooks = {
+			beforeMigrations: async () => {
+				throw new Error("migration preflight failed");
+			},
+		};
+
+		await expect(
+			lifecycle.start({
+				startServers: false,
+				wait: false,
+				verbose: false,
+				watchdog: false,
+			}),
+		).rejects.toThrow("migration preflight failed");
+		expect(events).toContain("down");
+		expect(removedVolumes).toBe(false);
 	});
 });
 

@@ -375,6 +375,7 @@ async function runDevCommand<
 	let connect: DevConnect | undefined;
 	let exitCode: DevFlowExit;
 	let failure: RunFailure | undefined;
+	let reachedReady = false;
 	let pendingServices: BackgroundServices | undefined;
 	const failureContext: DevFailureContext = { setupHints: [] };
 	try {
@@ -433,6 +434,9 @@ async function runDevCommand<
 			setPendingServices: (services) => {
 				pendingServices = services;
 			},
+			markReady: () => {
+				reachedReady = true;
+			},
 		});
 		// A run that only held services returns normally from the abort.
 		if (crash) throw crash.error;
@@ -454,6 +458,9 @@ async function runDevCommand<
 		if (pendingServices) {
 			pendingServices.cancel();
 			await pendingServices.settled();
+		}
+		if (failure && !reachedReady && !isOneShot(args.values)) {
+			await internalsOf(activeEnv).teardownFailedBoot();
 		}
 		// A run interrupted before it was ready ends here too; its breakdown
 		// is the one `--timing` was asked for.
@@ -612,6 +619,8 @@ async function runDevFlow<
 		runningApps: Set<string>;
 		/** Track overlapping containers+migrations until `spawn()` takes ownership. */
 		setPendingServices: (services: BackgroundServices | undefined) => void;
+		/** Record that startup reached readiness (so teardown keeps containers for idle reuse). */
+		markReady: () => void;
 	},
 ): Promise<DevFlowExit> {
 	const { timer, signal, connect, failureContext } = options;
@@ -1378,6 +1387,7 @@ async function runDevFlow<
 			},
 			stayOpen: holds ? untilAborted : undefined,
 			onReady: async (readySignal) => {
+				options.markReady();
 				if (!holds) timer.record("app readiness", appsElapsed());
 				timer.report();
 				if (servicesOnly) {

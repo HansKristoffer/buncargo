@@ -1,9 +1,9 @@
-import { isRecord } from "hanzio";
+import { anySignal, isRecord } from "hanzio";
 import { infisicalLoginCommand, SecretsError } from "./errors";
 import type { InfisicalScope } from "./scope";
 
-/** One HTTP call or CLI run; only has to outlast a stalled network call. */
-const REQUEST_TIMEOUT_MS = 30_000;
+/** One HTTP call to Infisical; bounds stalled network requests quickly. */
+export const REQUEST_TIMEOUT_MS = 10_000;
 /** A shared load's ceiling, and every caller's default wait for one. */
 export const LOAD_TIMEOUT_MS = REQUEST_TIMEOUT_MS * 2;
 
@@ -30,10 +30,13 @@ export async function request(
 	path: string,
 	init: RequestInit & { signal: AbortSignal },
 ): Promise<unknown> {
+	const requestTimeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+	const requestSignal = anySignal(init.signal, requestTimeout);
 	let response: Response;
 	try {
 		response = await fetch(`${scope.siteUrl}${path}`, {
 			...init,
+			signal: requestSignal,
 			headers: {
 				"content-type": "application/json",
 				"user-agent": "buncargo",
@@ -42,6 +45,11 @@ export async function request(
 		});
 	} catch {
 		init.signal.throwIfAborted();
+		if (requestTimeout.aborted) {
+			throw new SecretsError(
+				`Infisical ${operation} timed out after ${REQUEST_TIMEOUT_MS / 1000}s (${scope.siteUrl}).`,
+			);
+		}
 		throw new SecretsError(
 			`Infisical ${operation}: ${scope.siteUrl} did not answer.`,
 		);
