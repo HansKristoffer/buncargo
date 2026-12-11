@@ -50,7 +50,7 @@ bunx buncargo logs                # Every app's output from the current or last 
 bunx buncargo logs shopify --errors --tail=50 -f --since=5m
 bunx buncargo expo sim            # Open the Expo app in this checkout's own simulator
 bunx buncargo status              # One line per app (its last step under it, and the seed) first, its labelled values, then ports, containers (with services) and hosts
-bunx buncargo status --json       # The same as one object, its live runs (app states) first
+bunx buncargo status --json       # The same as one object, its live runs (app states, each service's `container.name` for `docker exec` or `container exec`) first
 bunx buncargo status --fast --json # Instant status skipping container listing, port probing and log scanning
 bunx buncargo sql                 # psql (or clickhouse-client) in this checkout's container
 bunx buncargo sql -c "select count(*) from users" --json

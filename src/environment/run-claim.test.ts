@@ -126,6 +126,18 @@ describe("createRunClaimApi", () => {
 		return entry?.hold;
 	}
 
+	// The claim is the entry while services start, before the run publishes:
+	// it named the container `demo-claim-postgres`, which `docker exec` cannot find.
+	it("records the container name Compose gives the service", async () => {
+		const claim = claimApi();
+		await claim.claimRun();
+		const entry = (await loadRuns()).find(
+			(run) => run.sessionId === claim.sessionId,
+		);
+		expect(entry?.services[0]?.container?.name).toBe("demo-claim-postgres-1");
+		await claim.retireRun({ containersDown: true });
+	});
+
 	it("claims again after a claim that never reached the registry", async () => {
 		// An aborted claim used to count as made: the next start skipped it and
 		// created containers no entry owned, which `stop` and the sweep missed.

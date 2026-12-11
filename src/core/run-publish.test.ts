@@ -103,6 +103,8 @@ describe("published run ownership", () => {
 		expect(run?.services[0]?.container).toMatchObject({
 			runtime: "docker",
 			service: "database",
+			// What `docker exec` takes: Compose adds the replica number.
+			name: "fixture-database-1",
 			binary: join(root, "custom docker"),
 		});
 	});

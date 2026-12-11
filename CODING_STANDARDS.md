@@ -51,6 +51,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Waiting for `runs.json` (or a file beside it) to change, with a fallback tick and memoized liveness | `src/core/run-registry-watch.ts` |
 | Whether a checkout's named URLs are live | `liveNamedHosts` in `src/core/hosts/registry.ts` |
 | A container's state (running, paused, …) and whether it is live or serving | `src/container-runtime/container-state.ts` |
+| The name a service's container has on each runtime | `src/container-runtime/container-name.ts` (`serviceContainerName`; Apple's `containerNameFor`) |
 | What the sweep removes | `decideSweep` in `src/container-runtime/sweep.ts` |
 | Removing volumes (and recording it) | `removeVolumesOf` in `src/container-runtime/prune.ts`; the architecture test rejects any other `.removeVolumes(` caller |
 | Which detached runs the watchdog stops | `decideRunLimit` in `src/core/run-limits.ts` |

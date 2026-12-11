@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { homedir } from "node:os";
 import { resolveServices } from "../config/resolve";
+import { containerNameFor } from "../container-runtime/container-name";
 import { splitCommandLine } from "../core/shell-quote";
 import { buildComposeModel } from "../docker-compose";
 import {
@@ -11,10 +12,8 @@ import {
 import type { ComposeDocument, ServiceConfig } from "../types";
 import {
 	buildAppleRunPlan,
-	containerNameFor,
 	orderServices,
 	projectVolumeNames,
-	sanitizeContainerName,
 	volumeNameFor,
 } from "./run-plan";
 
@@ -85,34 +84,7 @@ describe("splitCommandLine", () => {
 	});
 });
 
-describe("sanitizeContainerName", () => {
-	it("replaces characters Apple rejects", () => {
-		expect(sanitizeContainerName("gey main/postgres")).toBe(
-			"gey-main-postgres",
-		);
-	});
-
-	it("prefixes a name that does not start alphanumerically", () => {
-		expect(sanitizeContainerName("_data")).toBe("c-_data");
-	});
-});
-
-describe("containerNameFor", () => {
-	it("keeps a name within Apple's 63-character limit unchanged", () => {
-		expect(containerNameFor("gey-main", "postgres")).toBe("gey-main-postgres");
-	});
-
-	it("shortens a longer name to 63 characters, keeping two of them apart", () => {
-		const long = `gey-${"feature-".repeat(8)}`;
-		const a = containerNameFor(`${long}a`, "postgres");
-		const b = containerNameFor(`${long}b`, "postgres");
-
-		expect(a).toHaveLength(63);
-		expect(a.startsWith("gey-feature-")).toBe(true);
-		expect(a).not.toBe(b);
-		expect(containerNameFor(`${long}a`, "postgres")).toBe(a);
-	});
-
+describe("volumeNameFor", () => {
 	it("leaves long volume names alone so existing data stays reachable", () => {
 		const long = `gey-${"feature-".repeat(8)}`;
 		expect(volumeNameFor(long, "postgres_data")).toBe(`${long}-postgres_data`);
