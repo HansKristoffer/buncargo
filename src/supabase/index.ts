@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { isDefined, isRecord } from "hanzio";
@@ -8,6 +7,7 @@ import { externalStackProjectName } from "../core/ports";
 import { configuredPrimaryApp, resolvePrimaryApp } from "../core/primary-app";
 import { readJsonDocumentSync } from "../core/registry-file";
 import { isCI } from "../core/runtime-flags";
+import { sha256Hex } from "../core/sha256";
 import { shellQuote } from "../core/shell-quote";
 import { projectStateFilePath } from "../core/state-paths";
 import { formatDone, formatStep } from "../core/style";
@@ -184,7 +184,7 @@ function withNamedServices(
 
 /** Changes whenever the generated types could: migrations, schemas, options. */
 function typesFingerprint(workdir: string, schemas: readonly string[]): string {
-	const hash = createHash("sha256").update(JSON.stringify(schemas));
+	const hash = new Bun.CryptoHasher("sha256").update(JSON.stringify(schemas));
 
 	const walk = (dir: string) => {
 		if (!existsSync(dir)) return;
@@ -215,10 +215,6 @@ interface TypesStamp {
 	written: string;
 }
 
-function contentHash(text: string): string {
-	return createHash("sha256").update(text).digest("hex");
-}
-
 /** Whether `output` is what was generated for these inputs, untouched since. */
 function typesUpToDate(output: string, stamp: string, inputs: string): boolean {
 	// An unreadable stamp, or one in another shape, is none.
@@ -235,7 +231,7 @@ function typesUpToDate(output: string, stamp: string, inputs: string): boolean {
 		return false;
 	}
 
-	return contentHash(readFileSync(output, "utf8")) === recorded.written;
+	return sha256Hex(readFileSync(output, "utf8")) === recorded.written;
 }
 
 type SupabaseServiceKey =
@@ -441,7 +437,7 @@ export function supabase<TFunctions extends boolean = false>(
 
 				const recorded: TypesStamp = {
 					inputs: fingerprint,
-					written: contentHash(stdout),
+					written: sha256Hex(stdout),
 				};
 				writeIfChanged(stamp, JSON.stringify(recorded));
 			},

@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { trimTrailingSlash } from "hanzio";
 import { git } from "../git";
 import { findGitDir } from "../git-branch";
+import { sha256Hex } from "../sha256";
 
 /**
  * Which file store a checkout uses: one per repository, the same on every
@@ -37,7 +37,7 @@ export function repoKeyFromRemote(remote: string): string | undefined {
 
 /** The key for a repository without a usable origin. */
 export function localRepoKey(realGitCommonDir: string): string {
-	const digest = createHash("sha256").update(realGitCommonDir).digest("hex");
+	const digest = sha256Hex(realGitCommonDir);
 	return `local/${digest.slice(0, 16)}`;
 }
 

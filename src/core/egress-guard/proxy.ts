@@ -7,15 +7,8 @@
  * reported and forwarded.
  */
 
-import {
-	createServer,
-	request as httpRequest,
-	type IncomingMessage,
-	type Server,
-	type ServerResponse,
-} from "node:http";
-import { request as httpsRequest } from "node:https";
-import { connect as netConnect, type Socket } from "node:net";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { listenLoopback } from "../connect/endpoint";
 import {
 	compileAllowRules,
@@ -213,6 +206,16 @@ function scheduleUnref(fn: () => void, ms: number): () => void {
 export async function startEgressGuardProxy(
 	options: StartEgressGuardProxyOptions,
 ): Promise<EgressGuardProxy> {
+	// Loaded here: only a guarded run serves, and at the top they cost every
+	// command that loads an environment about 10 ms.
+	const [{ createServer, request: httpRequest }, https, net] =
+		await Promise.all([
+			import("node:http"),
+			import("node:https"),
+			import("node:net"),
+		]);
+	const httpsRequest = https.request;
+	const netConnect = net.connect;
 	const sockets = new Set<Socket>();
 	// Hosts learned once the guarded processes' env is final (`allowHostsOf`):
 	// exact names, kept out of `allow` so none is ever read as a pattern or port.

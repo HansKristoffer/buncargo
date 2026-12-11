@@ -6,6 +6,7 @@ export {
 	type CheckoutFileSpec,
 	checkoutFileErrors,
 	checkoutFileSpecs,
+	declaredCheckoutFiles,
 } from "./spec";
 export { storeDir } from "./store";
 export {

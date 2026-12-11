@@ -297,19 +297,16 @@ export function firebaseChecks(state: {
 	functionsBuildWatch?: WatchPathsOwner;
 }): SetupCheck[] {
 	const { configFile } = state;
-	const pmDir = (() => {
-		if (!state.root) return undefined;
-		const workdir = state.workdir(state.root);
-		return findLockfile(workdir) !== undefined ? workdir : state.root;
-	})();
-	const installFix = pmDir
-		? detectPackageManager(pmDir).addDevCommand("firebase-tools")
-		: "bun add -d firebase-tools";
-	// Where the CLI is installed, so the package manager finds its binary.
-	const cliDir = (root: string) => {
+	// Where the CLI is installed, and the package manager that finds its binary there.
+	const resolveCliManager = (root: string) => {
 		const workdir = state.workdir(root);
-		return findLockfile(workdir) !== undefined ? workdir : root;
+		const workdirLock = findLockfile(workdir);
+		if (workdirLock) return { dir: workdir, manager: workdirLock.manager };
+		return { dir: root, manager: detectPackageManager(root) };
 	};
+	const installFix = state.root
+		? resolveCliManager(state.root).manager.addDevCommand("firebase-tools")
+		: "bun add -d firebase-tools";
 	const missingDownloads = (root: string) =>
 		missingEmulatorDownloads(
 			state.emulators(root),
@@ -417,7 +414,7 @@ export function firebaseChecks(state: {
 				const missing = missingDownloads(root);
 				if (missing.length === 0) return true;
 
-				const manager = detectPackageManager(cliDir(root));
+				const { manager } = resolveCliManager(root);
 				const commands = missing
 					.map((download) =>
 						manager.execDisplay("firebase", setupArgs(download.name)),
@@ -437,8 +434,7 @@ export function firebaseChecks(state: {
 				};
 			}),
 			fix: ({ root }) => {
-				const dir = cliDir(root);
-				const manager = detectPackageManager(dir);
+				const { dir, manager } = resolveCliManager(root);
 				for (const download of missingDownloads(root)) {
 					const args = setupArgs(download.name);
 					const result = Bun.spawnSync(manager.execArgs("firebase", args), {

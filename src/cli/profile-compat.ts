@@ -5,7 +5,6 @@ import {
 	selectActiveProfile,
 } from "../config";
 import { applyProfileIntegrations } from "../config/integrations";
-import { startableApps } from "../core/process/dev-servers";
 import type { RunEntry } from "../core/run-registry";
 import {
 	REGISTRY_FALLBACK_MS,
@@ -13,7 +12,7 @@ import {
 } from "../core/run-registry-watch";
 import { cliName } from "../core/runtime-flags";
 import { evaluateConfigExport, resolveConfigLocation } from "../loader";
-import { assertOnlyAppNames, planStart } from "../planning";
+import { assertOnlyAppNames, planStart, startableApps } from "../planning";
 import type { AnyProfileConfig, IntegrationConfig } from "../types";
 import { pollRuns, seedWaitVerdict } from "./commands/wait";
 import { warmWaitState } from "./dev-detach";

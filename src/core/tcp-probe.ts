@@ -1,10 +1,8 @@
-import net from "node:net";
-
 /**
  * Probe whether something is accepting TCP connections on `port`.
  *
  * Kept in a zero-dependency leaf so the root hosts daemon and connect daemon
- * do not pull `core/network.ts` (`style.ts` / `picocolors`) into their
+ * do not pull `core/network.ts` (`style.ts` / `colors.ts`) into their
  * standalone bundles.
  *
  * This answers "is it reachable", not "who owns it". For ownership decisions
@@ -20,7 +18,8 @@ export function isTcpPortOpen(
 	return new Promise((resolve) => {
 		if (signal?.aborted) return resolve(false);
 
-		const socket = net.connect({ port, host });
+		// Loaded on use: `node:net` costs every command that imports this ~10 ms.
+		const socket = process.getBuiltinModule("node:net").connect({ port, host });
 		const finish = (open: boolean) => {
 			signal?.removeEventListener("abort", onAbort);
 			socket.removeAllListeners();

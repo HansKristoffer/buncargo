@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { type Dirent, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "hanzio";
@@ -53,7 +52,7 @@ export function prismaSchemaHash(dir: string): string | undefined {
 	const files = collectPrismaFiles(dir).sort();
 	if (files.length === 0) return undefined;
 
-	const hash = createHash("sha256");
+	const hash = new Bun.CryptoHasher("sha256");
 	for (const file of files) {
 		hash
 			.update(file)

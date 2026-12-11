@@ -7,7 +7,6 @@
       "dependencies": {
         "@xterm/headless": "^6.0.0",
         "hanzio": "^5.0.0",
-        "picocolors": "^1.1.1",
       },
       "devDependencies": {
         "@biomejs/biome": "2.3.4",

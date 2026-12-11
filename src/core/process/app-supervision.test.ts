@@ -9,7 +9,7 @@ import {
 	stopDevServers,
 } from "./app-supervision";
 import { isProcessAlive } from "./lifecycle";
-import { canBindPort } from "./port-owner";
+import { canBindPort } from "./port-probe";
 
 const tempDir = useTempDirs();
 

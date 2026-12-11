@@ -8,7 +8,6 @@
  * only the process around it.
  */
 
-import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { getErrorMessage, isRecord, promiseTimeout } from "hanzio";
 import { orphanVolumeReporter } from "../container-runtime/orphan-report";
@@ -49,7 +48,7 @@ import {
 
 const pidFile = getWatchdogPidFile();
 const logFile = getWatchdogLogFile();
-const ownerId = randomUUID();
+const ownerId = crypto.randomUUID();
 const version = buncargoVersion();
 let cachedActor: RemovalActor | undefined;
 function getActor(): RemovalActor {

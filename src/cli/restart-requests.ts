@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
 	appendFileSync,
 	existsSync,
@@ -155,7 +154,7 @@ export function requestRestart(
 	sessionId: string,
 	app: string,
 ): string {
-	const id = randomUUID();
+	const id = crypto.randomUUID();
 	appendRequest(root, sessionId, "restart", JSON.stringify({ id, app }));
 	return id;
 }
@@ -201,7 +200,7 @@ export function withdrawRestartRequest(
 	id: string,
 ): void {
 	const file = requestFile(root, sessionId, "restart");
-	const aside = `${file}.withdrawn-${randomUUID()}`;
+	const aside = `${file}.withdrawn-${crypto.randomUUID()}`;
 
 	let lines: string[];
 	try {
@@ -390,7 +389,7 @@ export function requestSend(
 	app: string,
 	text: string,
 ): string {
-	const id = randomUUID();
+	const id = crypto.randomUUID();
 	appendRequest(root, sessionId, "send", JSON.stringify({ id, app, text }));
 	return id;
 }

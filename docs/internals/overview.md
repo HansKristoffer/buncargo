@@ -43,6 +43,12 @@ app-only `start()` is visible to all three. The user-facing list is in `docs/ref
 
 ## Startup invariants
 
+- Every command pays its static import graph on a cold start. `node:crypto`, `node:http`,
+  `node:https`, `node:net`, `node:tls`, `node:readline` and `node:tty` each pull in Bun's stream
+  stack (together about 20 ms), so code loads them where it uses them (`await import`,
+  `process.getBuiltinModule`); a digest is `sha256Hex` (`src/core/sha256.ts`); color is decided in
+  `src/core/colors.ts` without reading `process.stdout`, which builds the stream. The
+  architecture test holds the CLI, loader and environment graphs to this.
 - Build and write one Compose artifact per start. Publish generated YAML atomically and keep its
   inode when unchanged. Never hash a different model from the file handed to Docker.
 - Startup plan validation precedes hosts and runtime mutations. `requiredApps` expands the
@@ -102,4 +108,6 @@ All library source lives under `src/`; tests sit beside the module they test.
   (CI, benchmarks, package verification).
 
 Import a directory through its `index.ts`; never add thin top-level files that only re-export
-another module.
+another module. The exception is startup cost: a command that needs one leaf of a heavy directory
+imports the leaf (`core/process/exec.ts`, `core/process/port-probe.ts`, `core/secrets/scope.ts`)
+rather than an `index.ts` that loads the rest.

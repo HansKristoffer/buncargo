@@ -28,6 +28,7 @@ import {
 } from "./removal-log";
 import { lastCheckoutCommandAt } from "./run-activity";
 import { type RunEntry, runPhase } from "./run-registry";
+import { formatDuration } from "./style";
 import { DELETED_CHECKOUT_SETTLE_MS } from "./watchdog-constants";
 
 /** Where a detached run stands against its idle limit. */
@@ -218,13 +219,6 @@ export function describeIdleState(
 
 export type RunLimitVerdict =
 	{ kind: "keep" } | { kind: "stop"; reason: RunStopReason; detail: string };
-
-/** "2h 0m", "14m". */
-export function formatDuration(ms: number): string {
-	const minutes = Math.max(0, Math.floor(ms / 60_000));
-	const hours = Math.floor(minutes / 60);
-	return hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
-}
 
 /**
  * Whether the watchdog stops a run. Pure, so the policy is tested without

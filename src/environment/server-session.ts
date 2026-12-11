@@ -4,13 +4,13 @@ import {
 	type AfterAppsTask,
 	loadStartSecrets,
 	type StartDevServersOptions,
-	startableApps,
 	startDevServers,
 } from "../core/process/dev-servers";
 import type { CapturedValue } from "../core/process/output-capture";
 import { createReactiveTasks } from "../core/process/reactive-tasks";
 import { printStream, RunOutput } from "../core/process/run-output";
 import { prefixWidth } from "../core/style";
+import { startableApps } from "../planning";
 import type {
 	AppReadyTools,
 	PortAllocationMode,

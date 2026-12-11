@@ -41,7 +41,7 @@ export function getLocalIp(): string {
 export interface WaitForServerOptions {
 	/** Timeout in milliseconds */
 	timeout?: number;
-	/** Fixed polling interval in milliseconds. By default retries grow from 20ms to 200ms. */
+	/** Fixed polling interval in milliseconds. By default {@link healthRetryDelayMs}. */
 	interval?: number;
 	/** Cancel readiness and outstanding probes. */
 	signal?: AbortSignal;
@@ -49,6 +49,15 @@ export interface WaitForServerOptions {
 	strict?: boolean;
 	/** Log progress */
 	verbose?: boolean;
+}
+
+/**
+ * How long a health probe waits before retry `attempt` (1-based): 20, 40, 80,
+ * then every 100 ms. The probe is one loopback request, so a short cap is
+ * cheap, and the cap is the most a ready app waits to be seen as ready.
+ */
+export function healthRetryDelayMs(attempt: number): number {
+	return exponentialBackoff(attempt, { baseMs: 20, maxMs: 100, jitter: false });
 }
 
 /**
@@ -98,9 +107,7 @@ export async function waitForServer(
 			signal?.throwIfAborted();
 		}
 
-		const retryDelay =
-			interval ??
-			exponentialBackoff(attempts, { baseMs: 20, maxMs: 200, jitter: false });
+		const retryDelay = interval ?? healthRetryDelayMs(attempts);
 		await abortableSleep(Math.min(retryDelay, remainingTime(deadline)), signal);
 	}
 

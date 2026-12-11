@@ -5,7 +5,7 @@ import {
 	releaseSuffixedClaimsOf,
 } from "../../core/offset-claims";
 import { appPorts, findMonorepoRoot } from "../../core/ports";
-import { killPortOwner, waitForPortsReleased } from "../../core/process";
+import { waitForPortsReleased } from "../../core/process/port-probe";
 import {
 	DEFAULT_STOP_GRACE_MS,
 	PORT_RELEASE_WAIT_MS,
@@ -500,6 +500,7 @@ async function stopReusedApp(
 		);
 		return STOP_EXIT.refused;
 	}
+	const { killPortOwner } = await import("../../core/process/port-owner");
 	const released = await killPortOwner(app.port, {
 		verbose: false,
 		timeout: app.stopGraceMs,

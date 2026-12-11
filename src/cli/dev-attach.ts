@@ -1,9 +1,9 @@
 import { existsSync, type FSWatcher, readdirSync, watch } from "node:fs";
 import { basename, join } from "node:path";
 import { getErrorMessage, typedSwitch } from "hanzio";
-import pc from "picocolors";
 import { environmentOpenUrl } from "../core/app-url";
 import { capturedByApp } from "../core/captured-values";
+import { pc } from "../core/colors";
 import {
 	isSessionLogDir,
 	LOG_EVENT_PREFIX,

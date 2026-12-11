@@ -1,5 +1,5 @@
 import { writeSync } from "node:fs";
-import pc from "picocolors";
+import { pc } from "../core/colors";
 import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
 
 /**

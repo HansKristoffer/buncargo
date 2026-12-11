@@ -3,13 +3,13 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { sha256Hex } from "../sha256";
 import { useTempDirs } from "../test-env.testing";
 import {
 	isLockStale,
 	LOCK_STALE_MS,
 	readManifest,
 	readStoreData,
-	sha256,
 	withStoreLock,
 	writeStoreEntries,
 } from "./store";
@@ -85,7 +85,7 @@ describe("writeStoreEntries", () => {
 			new Date("2026-10-15T00:00:00Z"),
 		);
 		expect(manifest.files["apps/web/.env"]).toEqual({
-			sha256: sha256(data),
+			sha256: sha256Hex(data),
 			updatedAt: "2026-10-15T00:00:00.000Z",
 			machine: false,
 		});
@@ -113,7 +113,7 @@ describe("writeStoreEntries", () => {
 			new Date("2026-10-16T00:00:00Z"),
 		);
 		expect(second.files[".env"]).toEqual({
-			sha256: sha256(data),
+			sha256: sha256Hex(data),
 			updatedAt: "2026-10-15T00:00:00.000Z",
 			machine: true,
 		});

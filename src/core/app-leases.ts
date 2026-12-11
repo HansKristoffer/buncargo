@@ -90,3 +90,11 @@ export function endLeaseHolderHint(
 ): string {
 	return `${options.or ? "Or end" : "End"} that run first: Ctrl-C in its terminal, or buncargo stop --all --root ${skip.holder.root}`;
 }
+
+/** How to get the lease without guessing: the flag, or ending the other run. */
+export function leaseTakeoverHints(skip: SkippedLeaseApp): string[] {
+	return [
+		`To run ${skip.app} here: buncargo dev --takeover (stops ${skip.app} in that run and moves the lease here)`,
+		endLeaseHolderHint(skip, { or: true }),
+	];
+}

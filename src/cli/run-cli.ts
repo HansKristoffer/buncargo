@@ -8,7 +8,7 @@ import {
 	containerRuntimeForEnv,
 	replaceStaleStacksOn,
 } from "../container-runtime";
-import { describeLeaseRefusal } from "../core/app-leases";
+import { describeLeaseRefusal, leaseTakeoverHints } from "../core/app-leases";
 import { environmentOpenUrl } from "../core/app-url";
 import { withSignal } from "../core/deadline";
 import {
@@ -19,7 +19,7 @@ import {
 import { releaseLeases } from "../core/leases";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import type { AppLife } from "../core/process/app-lifecycle";
-import { startableApps, stopDevServers } from "../core/process/dev-servers";
+import { stopDevServers } from "../core/process/dev-servers";
 import { stripTerminalOutput } from "../core/process/output-capture";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import type { RunOutput } from "../core/process/run-output";
@@ -63,7 +63,7 @@ import {
 	TERMINAL_OUTPUT,
 } from "../environment";
 import { assertSeedSucceeded } from "../environment/seed-startup";
-import { planStart } from "../planning";
+import { planStart, startableApps } from "../planning";
 import type {
 	AnyDevEnvironment,
 	AppConfig,
@@ -112,7 +112,6 @@ import { bindLateStarts, leftOutApps } from "./dev-late-start";
 import {
 	cliLeasePolicy,
 	leaseSkipLines,
-	leaseTakeoverHints,
 	warnSkippedLeaseApps,
 } from "./dev-leases";
 import { planLinkedStarts, startLinkedCheckouts } from "./dev-links";

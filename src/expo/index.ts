@@ -1,3 +1,5 @@
+import type { OpenSimulatorInput } from "./simulator-plan";
+
 export {
 	describeExpoApp,
 	type ExpoAppIdentity,
@@ -10,7 +12,14 @@ export {
 } from "./integration";
 export {
 	chooseLaunchUrl,
-	openExpoSimulator,
 	pickSourceDevice,
 	simulatorDeviceName,
-} from "./simulator";
+} from "./simulator-plan";
+
+/** Boot this checkout's simulator, cloning it first if needed, and open the app on Metro. */
+export async function openExpoSimulator(
+	input: OpenSimulatorInput,
+): Promise<{ url: string; device: string }> {
+	const { openExpoSimulator: open } = await import("./simulator");
+	return open(input);
+}
