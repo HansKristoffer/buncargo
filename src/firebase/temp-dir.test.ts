@@ -67,7 +67,7 @@ describe("firebase temp folders", () => {
 		expect(existsSync(tmpDir)).toBe(false);
 		expect(existsSync(link)).toBe(false);
 
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: checkout,
 			selectedApps: ["firebase"],
 			ports: env.ports,

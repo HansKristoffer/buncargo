@@ -16,6 +16,7 @@ export {
 	type PortContainerOwner,
 	type PortOwner,
 	type PortOwnerSnapshot,
+	probePortBind,
 	staleStackProject,
 	waitForPortsReleased,
 	withBindProbe,

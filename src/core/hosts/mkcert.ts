@@ -254,16 +254,17 @@ export function isCaTrusted(mkcertPath?: string): boolean {
 
 /**
  * Mint the proxy's pair for `hostnames`, unless the certificate already
- * covers them. A mint that runs past `timeoutMs` is killed.
+ * covers them. A mint that runs past `timeoutMs` is killed. Returns whether
+ * a new certificate was minted.
  */
 export function mintCert(
 	hostnames: string[],
 	options: { mkcertPath: string | undefined; timeoutMs: number },
-): void {
+): boolean {
 	const unique = [...new Set(hostnames)].sort();
 	const certPath = getCertPath();
 	const keyPath = getKeyPath();
-	if (!certNeedsRenewal(certPath, unique)) return;
+	if (!certNeedsRenewal(certPath, unique)) return false;
 
 	const { mkcertPath } = options;
 	if (!mkcertPath) {
@@ -302,6 +303,7 @@ export function mintCert(
 
 	chownToInvokingUser(certPath);
 	chownToInvokingUser(keyPath);
+	return true;
 }
 
 export function installTrust(mkcertPath?: string): void {

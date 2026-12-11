@@ -87,13 +87,17 @@ recorded in `~/.buncargo/events.json`.
   allocator count them) but not *serving* (reuse, readiness and the watch require `running`). A
   word neither runtime has shown us is `unknown`: live, never stopped, so Apple's `down` still stops
   it gracefully before `delete --force`.
-- Readiness is a pure `readinessPlan` per service and one poll loop. A job or portless service is
-  decided by container state each tick; a probed one reads state every eighth tick, so a dead
-  container fails in about two seconds, not after the timeout. `startupVerdict` aborts on a stopped
-  container or one seen restarting on two readings in a row (a preset's restart policy would
-  otherwise keep a crash loop up until the timeout), matched positively so an unseen state keeps
-  polling. Logs (`diagnoseService`) are fetched once, when the wait fails, never per reading.
-  Apple drops `restart`, so only Docker loops.
+- Readiness is a pure `readinessPlan` per service and one poll loop with exponential backoff
+  (20 ms → 200 ms). A job or portless service is decided by container state each tick; a probed one
+  reads state every eighth tick, so a dead container fails quickly, not after the timeout.
+  `startupVerdict` aborts on a stopped container or one seen restarting on two readings in a row (a
+  preset's restart policy would otherwise keep a crash loop up until the timeout), matched
+  positively so an unseen state keeps polling. Logs (`diagnoseService`) are fetched once, when the
+  wait fails, never per reading. Apple drops `restart`, so only Docker loops.
+- When `capabilities.hostPortProbe` is true, `pg_isready` and `redis-cli` speak the Postgres v3
+  `StartupMessage` (rejecting SQLSTATE `57P01`/`57P02`/`57P03`) and Redis RESP `PING` (`+PONG` or
+  `-NOAUTH`) wire protocols directly over `127.0.0.1:<port>` with zero subprocesses; backends
+  without trustworthy host-port probes fall back to `runtime.exec`.
 - `tcp` probes hit the published host port unless `capabilities.hostPortProbe` is false: Apple's
   port forwarder accepts and holds a host connection whether or not anything listens inside, so a
   host connect passes the moment the VM boots. There it connects to the container's own address and

@@ -131,7 +131,7 @@ it("reloads the functions after a watch rebuild in a checkout under a hidden fol
 		workspaceId: "test",
 	};
 
-	await integration.hooks?.beforeServers?.({
+	await integration.beforeApp?.("firebase", {
 		root: checkout,
 		selectedApps: ["firebase"],
 		ports: env.ports,

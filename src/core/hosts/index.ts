@@ -1,4 +1,9 @@
-export { machineMkcert, syncCertificateForRoutes } from "./certificates";
+export {
+	machineMkcert,
+	readCertStat,
+	type SyncCertificateResult,
+	syncCertificateForRoutes,
+} from "./certificates";
 export { runHostsDaemon } from "./daemon";
 export {
 	describeLoopbackHijack,

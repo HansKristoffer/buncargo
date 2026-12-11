@@ -54,6 +54,8 @@ export type PreparedSeed =
 			readonly apps: readonly string[];
 			readonly beforeOtherApps: boolean;
 			readonly force: boolean;
+			/** False when `seed.requiredServices` is explicitly `[]`. */
+			readonly requiresServices?: boolean;
 	  }
 	| { readonly kind: "ran"; readonly outcome: SeedOutcome }
 	| { readonly kind: "none" };
@@ -199,6 +201,8 @@ export interface AppPipelineDeps {
 		phase: "before" | "after" | "afterStop",
 		signal?: AbortSignal,
 	): Promise<boolean>;
+	/** Integration per-app setup run right before an app's first spawn. */
+	beforeApp?(name: string, signal?: AbortSignal): Promise<void>;
 	/** Integration post-readiness hook for one app, before downstream waves proceed. */
 	onAppReady?(
 		name: string,
@@ -472,6 +476,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					// Restarts rebuild env so captures and public URLs are current.
 					appEnv: (name) => deps.appEnv(name, productionBuild),
 					runHook: deps.runHook,
+					beforeApp: deps.beforeApp,
 					onAppReady: deps.onAppReady,
 					// One app at a time, quietly: the spawner reports readiness.
 					waitForHealth: (app, signal) =>
@@ -504,6 +509,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 						? {
 								apps: afterAppsSeed.apps,
 								beforeOtherApps: afterAppsSeed.beforeOtherApps,
+								requiresServices: afterAppsSeed.requiresServices,
 								run: (signal) => runSeed(signal, afterAppsSeed.force),
 							}
 						: undefined,

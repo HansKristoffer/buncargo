@@ -6,6 +6,7 @@ import {
 import { activeProfileName, resolveConfig } from "../config/resolve";
 import { validateProfileAppRefs } from "../config/validation/references";
 import { labelledCaptures } from "../core/captured-values";
+import { withDeadline } from "../core/deadline";
 import { waitForDevServers, waitForServer } from "../core/network";
 import { findMonorepoRoot } from "../core/ports";
 import { resolvePrimaryApp } from "../core/primary-app";
@@ -239,6 +240,19 @@ function createEnvironment(
 		appEnv: (name, production) => envVars.buildAppEnvVars(name, production),
 		buildTaskEnv: envVars.buildTaskEnv,
 		runHook: createServerHookRunner(ctx, envVars),
+		beforeApp: async (name, signal) => {
+			for (const integration of resolved.integrations ?? []) {
+				const hook = integration.beforeApp;
+				if (!hook) continue;
+				await withDeadline(
+					async (hookSignal) => {
+						await hook(name, envVars.getHookContext(hookSignal));
+					},
+					600_000,
+					signal,
+				);
+			}
+		},
 		onAppReady: async (name, signal, watch, tools) => {
 			const appConfig = ctx.apps[name];
 			if (!appConfig) return;

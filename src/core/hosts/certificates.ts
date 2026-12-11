@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { getErrorMessage } from "hanzio";
 import { withFileLock } from "../file-lock";
 import { rememberCertNames } from "./cert-names";
@@ -56,6 +57,24 @@ async function downloadMkcert(mkcert: MkcertSource): Promise<string> {
 	}
 }
 
+/** Result of {@link syncCertificateForRoutes}, used to skip redundant re-syncs. */
+export interface SyncCertificateResult {
+	minted: boolean;
+	certStat?: { mtimeMs: number; ino: number };
+}
+
+/** Read `(mtimeMs, ino)` of the leaf cert file, or undefined if missing. */
+export function readCertStat(
+	certPath = getCertPath(),
+): { mtimeMs: number; ino: number } | undefined {
+	try {
+		const stat = statSync(certPath);
+		return { mtimeMs: stat.mtimeMs, ino: stat.ino };
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * Ensure the proxy certificate covers every hostname in the registry, plus any
  * in `include` that this run is about to register.
@@ -80,13 +99,13 @@ export async function syncCertificateForRoutes(
 		 */
 		root?: string;
 	} = {},
-): Promise<void> {
+): Promise<SyncCertificateResult> {
 	const certPath = getCertPath();
 	const include = options.include ?? [];
 	let mkcertPath = mkcert.installed();
 
 	for (;;) {
-		const done = await withFileLock(certPath, async () => {
+		const outcome = await withFileLock(certPath, async () => {
 			const routes = await loadHostRoutes();
 
 			// Remembered names as well as live routes, so a stopped project keeps
@@ -107,13 +126,18 @@ export async function syncCertificateForRoutes(
 			// Downloading can take minutes. Release the lock so the daemon can
 			// go on reading the last valid certificate, then recompute the
 			// union, which a concurrent run may have widened.
-			if (!mkcertPath && certNeedsRenewal(certPath, wanted)) return false;
+			if (!mkcertPath && certNeedsRenewal(certPath, wanted)) {
+				return undefined;
+			}
 
-			mintCert(wanted, { mkcertPath, timeoutMs: MINT_TIMEOUT_MS });
-			return true;
+			const minted = mintCert(wanted, {
+				mkcertPath,
+				timeoutMs: MINT_TIMEOUT_MS,
+			});
+			return { minted, certStat: readCertStat(certPath) };
 		});
 
-		if (done) return;
+		if (outcome) return outcome;
 
 		mkcertPath = await downloadMkcert(mkcert);
 	}

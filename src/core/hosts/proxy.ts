@@ -491,7 +491,7 @@ export interface LocalProxy {
  * server on the dual-stack wildcard binds there without conflict — and the
  * browser reports its plain-HTTP answer as ERR_SSL_PROTOCOL_ERROR.
  */
-export const LOOPBACK_HOSTNAMES: readonly string[] = ["127.0.0.1", "::1"];
+const LOOPBACK_HOSTNAMES: readonly string[] = ["127.0.0.1", "::1"];
 
 /** `host:port` with IPv6 bracketed, for a URL. */
 export function loopbackAuthority(hostname: string, port: number): string {

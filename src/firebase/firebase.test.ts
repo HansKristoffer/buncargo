@@ -561,7 +561,7 @@ describe("firebase()", () => {
 			writeFileSync(stale, JSON.stringify({ port: 4400, pid: dead }));
 			writeFileSync(live, JSON.stringify({ port: 4401, pid: process.pid }));
 
-			await firebase().hooks?.beforeServers?.({ root: checkout } as never);
+			await firebase().beforeApp?.("firebase", { root: checkout } as never);
 
 			expect(existsSync(stale)).toBe(false);
 			expect(existsSync(live)).toBe(true);
@@ -1039,7 +1039,7 @@ describe("firebase()", () => {
 		const tmpDir = emulatorTmpDir(checkout);
 		try {
 			const integration = firebase({ projectId: "demo-isolated" });
-			await integration.hooks?.beforeServers?.({ root: checkout } as never);
+			await integration.beforeApp?.("firebase", { root: checkout } as never);
 			expect(existsSync(emulatorCloudSdkDir(tmpDir))).toBe(true);
 		} finally {
 			removeTempDir(tmpDir);
@@ -1249,7 +1249,7 @@ describe("firebase()", () => {
 		);
 
 		const envPath = join(fnCheckout, "functions", ".env");
-		await integration.hooks?.beforeServers?.({
+		await integration.beforeApp?.("firebase", {
 			root: fnCheckout,
 			selectedApps: ["firebase"],
 			ports: env.ports,
@@ -1290,7 +1290,7 @@ describe("firebase()", () => {
 				},
 				{ root: fnCheckout },
 			);
-			await integration.hooks?.beforeServers?.({
+			await integration.beforeApp?.("firebase", {
 				root: fnCheckout,
 				selectedApps: ["firebase"],
 				ports: env.ports,

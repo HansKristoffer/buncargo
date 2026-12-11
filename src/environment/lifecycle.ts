@@ -780,18 +780,28 @@ export function createLifecycleApi(
 				);
 			}
 
+			const seedRequiresServices = config.seed?.requiredServices?.length !== 0;
+			const hasLateServices = Object.keys(plan.lateServices).length > 0;
 			const canOverlapServices = canOverlapServicesWithApps({
 				hasServices,
 				mode,
 				startServers,
 				seedMode,
+				hasSeed: config.seed !== undefined,
+				seedSelected: plan.seedSelected,
 				seedBeforeApps: config.seed?.beforeApps,
-				hasLateServices: Object.keys(plan.lateServices).length > 0,
+				seedAfterApps: plan.seedAfterApps,
+				seedRequiresServices,
 				hasBeforeServersHook: config.hooks?.beforeServers !== undefined,
 				hasAssignedPortTargets: () =>
 					Object.keys(
 						ctx.assignedPortTargets(
-							Object.keys(composeServicesOf(plan.earlyServices)),
+							Object.keys(
+								composeServicesOf({
+									...plan.earlyServices,
+									...plan.lateServices,
+								}),
+							),
 						),
 					).length > 0,
 				apps,
@@ -811,14 +821,22 @@ export function createLifecycleApi(
 					);
 				}
 
-				// With `beforeApps === false`, no `lateServices` and `seedMode !== "force"`,
-				// `prepareSeed` decides `"after-apps" | "overlap" | "none"` without running
-				// the seeder synchronously.
-				const seed = await prepareSeed(plan, seedMode, (seedOptions) =>
-					phase("seed", () =>
-						runSeed({ verbose, productionBuild, signal, ...seedOptions }),
-					),
-				);
+				// When `afterPreparation` services require the pre-app seed to finish
+				// before they start, run that seed inside `bgPromise` right ahead of
+				// `lateServices` so service-free apps still start immediately.
+				const needsBackgroundSeed =
+					config.seed !== undefined &&
+					seedMode !== "skip" &&
+					!plan.seedAfterApps &&
+					!plan.seedOverlaps &&
+					plan.seedSelected;
+				const seed: PreparedSeed = needsBackgroundSeed
+					? { kind: "none" }
+					: await prepareSeed(plan, seedMode, (seedOptions) =>
+							phase("seed", () =>
+								runSeed({ verbose, productionBuild, signal, ...seedOptions }),
+							),
+						);
 
 				const servicesController = new AbortController();
 				const onCallerAbort = () =>
@@ -865,6 +883,24 @@ export function createLifecycleApi(
 								),
 							bgSignal,
 						);
+					}
+
+					if (needsBackgroundSeed) {
+						const outcome = await phase(
+							"seed",
+							() => runSeed({ verbose, productionBuild, signal: bgSignal }),
+							bgSignal,
+						);
+						assertSeedSucceeded(outcome);
+					}
+
+					if (hasLateServices) {
+						await ensureSubset(plan.lateServices, true, {
+							quiet: true,
+							signal: bgSignal,
+						});
+						serviceWatch.watch(Object.keys(plan.lateServices));
+						if (wait) runClaim.servicesReady(Object.keys(plan.lateServices));
 					}
 				})()
 					.catch((error) => {
@@ -1001,6 +1037,7 @@ export function createLifecycleApi(
 				apps: plan.seedAfterApps,
 				beforeOtherApps: plan.seedBeforeOtherApps,
 				force: mode === "force",
+				requiresServices: config.seed?.requiredServices?.length !== 0,
 			};
 		}
 		if (mode === "force") {
@@ -1295,18 +1332,22 @@ export function createLifecycleApi(
 }
 
 /**
- * Whether containers + migrations can overlap with service-free apps: the
- * config opted into `seed.beforeApps: false`, no service waits on preparation
- * or uses runtime-assigned ports, no `beforeServers` hook expects containers up
- * first, and at least one startable app declares no `requiredServices`.
+ * Whether containers + migrations can overlap with service-free apps: no
+ * synchronous pre-app seed is required before apps start (no seed configured,
+ * `seed.beforeApps: false`, or a service-free `seed.afterApps`), no service
+ * uses runtime-assigned ports, no user `beforeServers` hook expects containers
+ * up first, and at least one startable app declares no `requiredServices`.
  */
 function canOverlapServicesWithApps(input: {
 	hasServices: boolean;
 	mode: NonNullable<PrepareOptions["prepare"]>;
 	startServers: boolean;
 	seedMode: NonNullable<PrepareOptions["seed"]>;
+	hasSeed: boolean;
+	seedSelected: boolean;
 	seedBeforeApps: boolean | undefined;
-	hasLateServices: boolean;
+	seedAfterApps: readonly string[] | undefined;
+	seedRequiresServices: boolean;
 	hasBeforeServersHook: boolean;
 	hasAssignedPortTargets: () => boolean;
 	apps: Readonly<Record<string, ResolvedApp>>;
@@ -1314,10 +1355,18 @@ function canOverlapServicesWithApps(input: {
 	if (!input.hasServices || input.mode !== "all" || !input.startServers) {
 		return false;
 	}
-	if (input.seedMode === "force" || input.seedBeforeApps !== false) {
+	if (input.seedMode === "force" || input.hasBeforeServersHook) {
 		return false;
 	}
-	if (input.hasLateServices || input.hasBeforeServersHook) {
+	const serviceFreeAfterAppsSeed =
+		input.seedAfterApps !== undefined && !input.seedRequiresServices;
+	const blocksOnPreAppSeed =
+		input.hasSeed &&
+		input.seedMode !== "skip" &&
+		input.seedSelected &&
+		input.seedBeforeApps !== false &&
+		!serviceFreeAfterAppsSeed;
+	if (blocksOnPreAppSeed) {
 		return false;
 	}
 	const hasServiceFreeApp = Object.values(input.apps).some(

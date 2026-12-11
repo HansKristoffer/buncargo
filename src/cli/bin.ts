@@ -4,7 +4,11 @@ import { existsSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { noteCheckoutCommand } from "../core/run-activity";
-import { CONFIG_PATH_ENV, cliName } from "../core/runtime-flags";
+import {
+	CONFIG_PATH_ENV,
+	cliName,
+	detachedRunMode,
+} from "../core/runtime-flags";
 import { findCheckoutRoot } from "../loader/find-config-file";
 import { runCommand } from "./command-spec";
 import {
@@ -74,8 +78,12 @@ async function main(): Promise<void> {
 	}
 
 	// `<package>/src/cli` from source, `<package>/dist/cli` when installed.
-	const cliDir = dirname(fileURLToPath(import.meta.url));
-	await guardVersion(basename(dirname(cliDir)) === "src");
+	// Detached child processes were spawned by a parent that already ran the
+	// version guard on the same checkout and binary.
+	if (detachedRunMode() === undefined) {
+		const cliDir = dirname(fileURLToPath(import.meta.url));
+		await guardVersion(basename(dirname(cliDir)) === "src");
+	}
 
 	const extracted = extractConfigFlag(process.argv.slice(2), {
 		isBuiltInCommand: hasCommand,

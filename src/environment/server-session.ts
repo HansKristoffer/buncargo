@@ -31,6 +31,8 @@ export interface ServerSessionSource {
 		phase: "before" | "after" | "afterStop",
 		signal?: AbortSignal,
 	): Promise<boolean>;
+	/** Integration per-app setup run right before an app's first spawn. */
+	beforeApp?(name: string, signal?: AbortSignal): Promise<void>;
 	/** Integration post-readiness hook for one app, before downstream waves proceed. */
 	onAppReady?(
 		name: string,
@@ -63,6 +65,7 @@ type ServerSessionOptions = Omit<
 	afterAppsSeed?: {
 		apps: readonly string[];
 		beforeOtherApps: boolean;
+		requiresServices?: boolean;
 		run: (signal: AbortSignal) => Promise<SeedOutcome>;
 	};
 	/** Containers and migrations overlapping service-free apps. */
@@ -178,7 +181,7 @@ export async function startServerSession(
 						apps: afterAppsSeed.apps,
 						beforeOtherApps: afterAppsSeed.beforeOtherApps,
 						run: async (taskSignal) => {
-							if (servicesReady) {
+							if (servicesReady && afterAppsSeed.requiresServices !== false) {
 								await withSignal(servicesReady.promise, taskSignal);
 							}
 							assertSeedSucceeded(await afterAppsSeed.run(taskSignal));
@@ -198,6 +201,7 @@ export async function startServerSession(
 					afterAppsTask,
 					seedSettled: seed?.ready,
 					servicesReady: servicesReady?.promise,
+					beforeApp: source.beforeApp,
 					onAppReady: async (name, appSignal, watch, tools) => {
 						await source.onAppReady?.(name, appSignal, watch, tools);
 						await options.onAppReady?.(name, appSignal, watch, tools);

@@ -32,6 +32,12 @@ function fixture(lookup: FakeDockerReply = {}, exec: FakeDockerReply = {}) {
 describe("Docker service probes", () => {
 	it("checks a cold service without Compose or an already-healthy runtime snapshot", async () => {
 		const { root, runtime, calls } = fixture();
+		// Exercise the `docker exec` readiness fallback explicitly (Docker's
+		// default `hostPortProbe: true` uses host-side wire probes for Postgres).
+		const execOnlyRuntime = {
+			...runtime,
+			capabilities: { ...runtime.capabilities, hostPortProbe: false },
+		};
 		await waitForAllServices(
 			resolveServices({
 				db: {
@@ -43,7 +49,7 @@ describe("Docker service probes", () => {
 			}),
 			{ db: 10232 },
 			{
-				runtime,
+				runtime: execOnlyRuntime,
 				projectName: "new-worktree",
 				root,
 				healthyServices: new Set(),
