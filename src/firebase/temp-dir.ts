@@ -78,23 +78,60 @@ export function isStaleHubLocator(
 }
 
 /**
- * Remove the checkout's stale `hub-<project id>.json` files before its run
- * starts (`beforeServers`): one per project id, whichever the suite last ran
- * as. The app's command removes the current project's on every spawn.
+ * Whether `content` is a hub locator with no usable `pid` field (firebase-tools
+ * 13 and 14 write no pid into `hub-<project>.json`).
  */
-export function removeStaleHubLocators(dir: string): void {
+function hasLiveHubPid(
+	content: string,
+	isAlive: (pid: number) => boolean,
+): boolean {
+	const parsed = safeJsonParse(content);
+	const pid = parsed.ok && isRecord(parsed.data) ? parsed.data.pid : undefined;
+	return (
+		typeof pid === "number" && Number.isInteger(pid) && pid > 0 && isAlive(pid)
+	);
+}
+
+/**
+ * Remove stale `hub-<project id>.json` files and dead Functions worker sockets
+ * (`fire_emu_*.sock`) from this checkout's temp dir before a spawn (`beforeApp`,
+ * including respawns).
+ *
+ * When `options.projectId` is provided, `hub-<projectId>.json` is also removed
+ * if it carries no live pid (firebase-tools 13 and 14 omit `pid`), because the
+ * suite for this checkout and project is about to start on its own ports.
+ */
+export function removeStaleHubLocators(
+	dir: string,
+	options: { readonly projectId?: string } = {},
+): void {
 	let names: string[];
 	try {
 		names = readdirSync(dir);
 	} catch {
 		return;
 	}
+	const ownHub =
+		options.projectId !== undefined
+			? `hub-${options.projectId}.json`
+			: undefined;
 	for (const name of names) {
+		if (/^fire_emu_.*\.sock$/.test(name)) {
+			try {
+				rmSync(join(dir, name), { force: true });
+			} catch {
+				// Already gone or busy: the emulator will create a fresh socket.
+			}
+			continue;
+		}
 		if (!/^hub-.+\.json$/.test(name)) continue;
 		const path = join(dir, name);
 		try {
 			const content = readFileSync(path, "utf8");
-			if (isStaleHubLocator(content, isProcessAlive)) {
+			const stale =
+				isStaleHubLocator(content, isProcessAlive) ||
+				(name === ownHub && !hasLiveHubPid(content, isProcessAlive));
+			if (stale) {
 				rmSync(path, { force: true });
 			}
 		} catch {

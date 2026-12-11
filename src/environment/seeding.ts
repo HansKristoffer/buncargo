@@ -76,7 +76,7 @@ function createCheckTableHelper(
 	urls: UrlMap,
 	exec: (
 		cmd: string,
-		options?: { throwOnError?: boolean },
+		options?: { throwOnError?: boolean; secrets?: false },
 	) => Promise<{
 		exitCode: number;
 		stdout: string;
@@ -97,7 +97,7 @@ function createCheckTableHelper(
 
 		const checkResult = await exec(
 			`psql "${serviceUrl}" -tAc 'SELECT COUNT(*) FROM "${tableName}" LIMIT 1'`,
-			{ throwOnError: false },
+			{ throwOnError: false, secrets: false },
 		);
 
 		const count = checkResult.stdout.trim();

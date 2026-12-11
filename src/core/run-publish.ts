@@ -13,6 +13,7 @@ import { readGitBranch } from "./git-branch";
 import { allocatedExtraPorts } from "./port-allocation";
 import type { StartDevServersOptions } from "./process/dev-servers";
 import type { CapturedValue } from "./process/output-capture";
+import { warmPathOf } from "./process/warm-up";
 import { readProcessIdentitiesAsync } from "./process-identity";
 import {
 	buildRunEntryAsync,
@@ -235,7 +236,7 @@ function appEntries(
 				...integrationFields(env, name, app, port),
 				exclusive: app.exclusive,
 				stopGraceMs: app.stopGraceMs,
-				warm: app.warm?.length ? [...app.warm] : undefined,
+				warm: app.warm?.length ? app.warm.map(warmPathOf) : undefined,
 				...extraPortFields(name, app, ports, env.portMode),
 				status: input.statusFor(name),
 			},

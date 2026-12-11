@@ -5,9 +5,11 @@
  * read it as steps of the `firebase` app.
  */
 
-import { relative } from "node:path";
+import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { toError } from "hanzio";
+import { isRecord, safeJsonParse, toError } from "hanzio";
+import { writeFileAtomicSync } from "../core/registry-file";
 import { formatWarn } from "../core/style";
 import type {
 	AppConfig,
@@ -121,6 +123,151 @@ export async function buildFunctions(
 	throw new FunctionsBuildFailed(command, result);
 }
 
+const SKIPPED_WATCH_DIRS = new Set(["node_modules", ".git", ".buncargo"]);
+const MAX_HASHED_FILE_BYTES = 2 * 1024 * 1024;
+
+interface FunctionsBuildStamp {
+	readonly fingerprint: string;
+	readonly outputDir: string;
+}
+
+function toPosixRelative(from: string, to: string): string {
+	const rel = relative(from, to);
+	return sep === "\\" ? rel.replaceAll("\\", "/") : rel;
+}
+
+/**
+ * Compute a deterministic fingerprint of `functionsBuild` inputs under
+ * `watch.paths` (plus command, cwd, and env). Returns `undefined` when
+ * `watch.paths` is unset, because the build inputs are not declared.
+ */
+export function computeFunctionsBuildFingerprint(input: {
+	readonly build: FirebaseFunctionsBuildOptions;
+	readonly watchDir: string;
+	readonly outputDir: string;
+}): string | undefined {
+	const watchPaths = input.build.watch?.paths;
+	if (!watchPaths?.length) return undefined;
+
+	const outputRel = toPosixRelative(input.watchDir, input.outputDir);
+	const ignoreGlobs = [
+		...(input.build.watch?.ignore ?? []),
+		...(outputRel && !outputRel.startsWith("..") ? [`${outputRel}/**`] : []),
+	].map((pattern) => new Bun.Glob(pattern));
+
+	const isIgnored = (relPath: string): boolean => {
+		if (relPath === outputRel || relPath.startsWith(`${outputRel}/`)) {
+			return true;
+		}
+		return ignoreGlobs.some((glob) => glob.match(relPath));
+	};
+
+	const files = new Set<string>();
+	const walk = (absPath: string): void => {
+		let stat: ReturnType<typeof statSync>;
+		try {
+			stat = statSync(absPath);
+		} catch {
+			return;
+		}
+		const relPath = toPosixRelative(input.watchDir, absPath);
+		if (relPath !== "" && isIgnored(relPath)) return;
+
+		if (stat.isFile()) {
+			files.add(absPath);
+			return;
+		}
+		if (!stat.isDirectory()) return;
+
+		let entries: Dirent[];
+		try {
+			entries = readdirSync(absPath, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			if (entry.isDirectory() && SKIPPED_WATCH_DIRS.has(entry.name)) continue;
+			if (entry.isSymbolicLink()) continue;
+			walk(join(absPath, entry.name));
+		}
+	};
+
+	for (const entry of watchPaths) {
+		walk(resolve(input.watchDir, entry));
+	}
+
+	const sorted = [...files].sort((a, b) =>
+		toPosixRelative(input.watchDir, a).localeCompare(
+			toPosixRelative(input.watchDir, b),
+		),
+	);
+
+	const hasher = new Bun.CryptoHasher("sha256");
+	hasher.update(
+		JSON.stringify({
+			command: input.build.command,
+			cwd: input.build.cwd ?? ".",
+			env: Object.entries(input.build.env ?? {}).sort(([a], [b]) =>
+				a.localeCompare(b),
+			),
+			outputDir: input.outputDir,
+		}),
+	);
+
+	for (const absPath of sorted) {
+		const relPath = toPosixRelative(input.watchDir, absPath);
+		try {
+			const stat = statSync(absPath);
+			hasher.update(`\0file:${relPath}\0${stat.size}\0`);
+			if (stat.size <= MAX_HASHED_FILE_BYTES) {
+				hasher.update(readFileSync(absPath));
+			} else {
+				hasher.update(String(stat.mtimeMs));
+			}
+		} catch {
+			return undefined;
+		}
+	}
+
+	return hasher.digest("hex");
+}
+
+/** True when `outputDir` exists and contains at least one built artifact besides `.env`. */
+export function hasFunctionsBuildOutput(outputDir: string): boolean {
+	try {
+		return readdirSync(outputDir).some((name) => name !== ".env");
+	} catch {
+		return false;
+	}
+}
+
+export function readFunctionsBuildStamp(
+	stampPath: string,
+): FunctionsBuildStamp | undefined {
+	try {
+		const parsed = safeJsonParse(readFileSync(stampPath, "utf8"));
+		if (!parsed.ok || !isRecord(parsed.data)) return undefined;
+		const { fingerprint, outputDir } = parsed.data;
+		if (typeof fingerprint !== "string" || typeof outputDir !== "string") {
+			return undefined;
+		}
+		return { fingerprint, outputDir };
+	} catch {
+		return undefined;
+	}
+}
+
+export function writeFunctionsBuildStamp(
+	stampPath: string,
+	stamp: FunctionsBuildStamp,
+): void {
+	try {
+		writeFileAtomicSync(stampPath, `${JSON.stringify(stamp)}\n`);
+	} catch {
+		// Best-effort cache stamp: a failed write only causes the next start to rebuild.
+	}
+}
+
 /** The checkout's run state a watch reads and marks. */
 interface FunctionsWatchRun {
 	readonly reloadTracker: FunctionsReloadTracker;
@@ -145,6 +292,8 @@ interface FunctionsWatchInput {
 	readonly reloadProblem: () => string | undefined;
 	/** Write the Functions `.env` again, which an emptying build removed. */
 	readonly rewriteEnv: () => void;
+	/** Refresh the build cache stamp after a successful watch rebuild. */
+	readonly onBuildSucceeded?: () => void;
 }
 
 /**
@@ -202,6 +351,7 @@ export function watchFunctions(
 			return;
 		}
 		input.rewriteEnv();
+		input.onBuildSucceeded?.();
 		const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
 		step(`functions rebuilt in ${seconds}s (${reason})`);
 

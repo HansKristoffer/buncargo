@@ -118,15 +118,19 @@ export function nextApp<const T extends NextAppOptions>(
 			`nextApp concurrency must be a positive integer or false (received ${String(concurrency)})`,
 		);
 	}
-	const nextDev = [
+	const envPrefix = [
 		NEXT_TELEMETRY_OFF,
 		...(concurrency === false ? [] : [nextConcurrencyEnv(concurrency)]),
+	].join(" ");
+	const nextCmd = [
 		next,
 		"dev",
 		"--port=$PORT",
 		"--hostname=$HOST",
 		...args,
 	].join(" ");
-	const devCommand = wrap ? wrap(nextDev) : nextDev;
+	const devCommand = wrap
+		? wrap(`${envPrefix} ${nextCmd}`)
+		: `${envPrefix} exec ${nextCmd}`;
 	return { host: "127.0.0.1", readyWhen: /Ready in/, ...rest, devCommand };
 }

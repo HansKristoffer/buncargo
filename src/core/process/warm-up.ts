@@ -1,5 +1,30 @@
 import { anySignal, getErrorMessage, startTimer } from "hanzio";
+import type { AppWarmPath } from "../../types";
 import { withSignal } from "../deadline";
+
+/** Extract the pathname string from a `warm` entry. */
+export function warmPathOf(entry: AppWarmPath): string {
+	return typeof entry === "string" ? entry : entry.path;
+}
+
+/** Partition `warm` entries into immediate and after-seed buckets using `defaultTiming`. */
+export function normalizeWarmEntries(
+	entries: readonly AppWarmPath[],
+	defaultTiming: "immediate" | "after-seed",
+): { immediate: string[]; afterSeed: string[] } {
+	const immediate: string[] = [];
+	const afterSeed: string[] = [];
+	for (const entry of entries) {
+		const path = warmPathOf(entry);
+		const timing =
+			typeof entry === "string"
+				? defaultTiming
+				: (entry.timing ?? defaultTiming);
+		if (timing === "immediate") immediate.push(path);
+		else afterSeed.push(path);
+	}
+	return { immediate, afterSeed };
+}
 
 /**
  * How long one warm-up request may take: a first `next dev` compile of a

@@ -153,7 +153,7 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
 - The hub writes `hub-<project id>.json` in `os.tmpdir()`, and a second suite on the same id reads
   the first's (the CLI only warns). So each checkout's suite gets its own `TMPDIR`, not its own
   project id, which the apps' SDK config must keep. It is short and under the system's
-  (`temp-dir.ts` says why); `beforeServers` writes its owner marker, and the same into the `/tmp`
+  (`temp-dir.ts` says why); `beforeApp` writes its owner marker, and the same into the `/tmp`
   folder holding the project link, so `gc` removes both once the checkout is deleted
   ([run registry and sweep](run-registry-and-sweep.md#checkout-temp-folders)).
 - The JVM emulators are spawned `detached`, in their own process groups, and outlive a SIGKILLed CLI
@@ -162,13 +162,11 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
   its CLI is the init process's by then, and only its port names it.
 - A suite forced out by `stopAgain` leaves its locator, and the next start prints "multiple
   instances of the emulator suite". 13.x and 14.x write it without a pid, so nothing tells it from a
-  live hub's. The app's command therefore starts with a `find <temp dir> -maxdepth 1` that deletes
-  `hub-<project>.json` and the workers' `fire_emu_*.sock` (which no suite removes), then
-  `exec firebase …`. It must be in the command, not a hook: it has to run on every spawn,
-  `restart firebase` included, which `beforeServers` never sees, and never from `exec` or `secrets`,
-  which build `appEnv` while a suite runs. Patterns are quoted because zsh aborts a line on a glob
-  that matches nothing. `beforeServers` still removes any project id's locator whose pid is gone
-  (`removeStaleHubLocators`).
+  live hub's. `beforeApp` (called on both initial start and respawn via `{ respawn: true }`) removes
+  stale `hub-<project>.json` locators and leftover `fire_emu_*.sock` sockets in pure JS
+  (`removeStaleHubLocators`), so the app's command launches directly with `exec firebase …` without
+  forking `find`. `appEnv` sets `NODE_COMPILE_CACHE` to `~/.buncargo/cache/node-compile` unless the
+  caller already configured `NODE_COMPILE_CACHE` or `NODE_DISABLE_COMPILE_CACHE`.
 - The data directory defaults to `.firebase-emulator-data` beside `firebase.json`, never under the
   disposable `.buncargo/`; nothing in buncargo removes it. With `persist: false` the app sets
   `ephemeralData`; core decides the seed rerun (`environment/seed-runs.ts`), the integration only
@@ -219,13 +217,22 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
 
 ### Functions builds, reloads and the watch
 
-- `functionsBuild` runs in `beforeServers` before the `.env` is written: a build that empties its
-  output folder (`nx build`) would take it. The functions' source folder is never watched: the build
-  and the `.env` write into it and would trigger the next build.
-- A restart of the `firebase` app replaces only its process: `beforeServers` does not run again, so
-  neither does the build, and the emulator loads the bundle the watch kept current. An edit between
-  the old process's exit and the new one's readiness falls in no watcher's life and waits for the
-  next change. A link deleted during a run is likewise not made again until the next `buncargo dev`.
+- `functionsBuild` runs in `beforeApp` (initial start only, not respawns) before the `.env` is
+  written: a build that empties its output folder (`nx build`) would take it. Because Firebase uses
+  `beforeApp` instead of `hooks.beforeServers`, it never blocks container/app overlap. When
+  `functionsBuild.watch.paths` are configured and their mtime/size fingerprint matches the last
+  successful build stamp (`firebase-functions-build.stamp.json`) with output present, the initial
+  build is skipped. The functions' source folder is never watched: the build and the `.env` write
+  into it and would trigger the next build.
+- A restart of the `firebase` app calls `beforeApp({ respawn: true })`, which cleans stale hub
+  locators and `fire_emu_*.sock` without rerunning `functionsBuild`: the watch keeps the bundle
+  current while the run lives. An edit between the old process's exit and the new one's readiness
+  falls in no watcher's life and waits for the next change.
+- `onCapture` listens for `firebasePubsubReady` to start `ensurePubsubTopics` (concurrency 32) as
+  soon as Pub/Sub opens its port in parallel with Functions discovery, and `onAppReady` awaits that
+  promise (linked to `app.signal`). `firebaseFunctionsLoadFailed` captures `Failed to load function
+  definition from source` so `onAppReady` rejects with an actionable error instead of reporting the
+  suite healthy.
 - `step` and `restart` handed to `onAppReady` are bound to the process that became ready, so a late
   "rebuilt" from a replaced process never lands on the new row. A respawn that fails is a `failed`
   step, never a rejection that ends the run.

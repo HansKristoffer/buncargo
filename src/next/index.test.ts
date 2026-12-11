@@ -116,7 +116,7 @@ describe("nextApp", () => {
 			port: 3000,
 			host: "127.0.0.1",
 			readyWhen: /Ready in/,
-			devCommand: `${NEXT_TELEMETRY_OFF} ${defaultConcurrency} ${NEXT_LOCAL_BIN} dev --port=$PORT --hostname=$HOST`,
+			devCommand: `${NEXT_TELEMETRY_OFF} ${defaultConcurrency} exec ${NEXT_LOCAL_BIN} dev --port=$PORT --hostname=$HOST`,
 		});
 	});
 
@@ -130,7 +130,7 @@ describe("nextApp", () => {
 			essential: false,
 		});
 		expect(app.devCommand).toBe(
-			`${NEXT_TELEMETRY_OFF} ${nextConcurrencyEnv(2)} pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack`,
+			`${NEXT_TELEMETRY_OFF} ${nextConcurrencyEnv(2)} exec pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack`,
 		);
 		expect(app.host).toBe("0.0.0.0");
 		expect(app.essential).toBe(false);
@@ -144,10 +144,25 @@ describe("nextApp", () => {
 			concurrency: false,
 		});
 		expect(uncapped.devCommand).toBe(
-			`${NEXT_TELEMETRY_OFF} pnpm exec next dev --port=$PORT --hostname=$HOST`,
+			`${NEXT_TELEMETRY_OFF} exec pnpm exec next dev --port=$PORT --hostname=$HOST`,
 		);
 		expect(() => nextApp({ port: 4000, concurrency: 0 })).toThrow(RangeError);
 		expect(() => nextApp({ port: 4000, concurrency: 1.5 })).toThrow(RangeError);
+	});
+
+	it("replaces the shell process with exec so no lingering wrapper shell stays alive", async () => {
+		const { devCommand } = nextApp({
+			port: 1,
+			next: `sh -c 'echo $$' next`,
+		});
+		const child = Bun.spawn(["/bin/sh", "-c", devCommand], {
+			env: { PATH: process.env.PATH ?? "", PORT: "1", HOST: "127.0.0.1" },
+			stdout: "pipe",
+		});
+		const reportedPid = Number(
+			(await new Response(child.stdout).text()).trim(),
+		);
+		expect(reportedPid).toBe(child.pid);
 	});
 
 	it("caps default Turbopack worker threads sensibly across core counts", () => {

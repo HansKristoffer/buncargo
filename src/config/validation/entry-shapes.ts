@@ -172,10 +172,22 @@ function validateAppEntry(
 		entry.warm,
 		`${path}.warm`,
 		Array.isArray(entry.warm) &&
-			entry.warm.every(
-				(path) => typeof path === "string" && path.startsWith("/"),
-			),
-		'an array of paths that start with "/"',
+			entry.warm.every((item) => {
+				if (typeof item === "string") return item.startsWith("/");
+				if (!object(item)) return false;
+				const keys = Object.keys(item);
+				if (keys.some((key) => key !== "path" && key !== "timing")) {
+					return false;
+				}
+				return (
+					typeof item.path === "string" &&
+					item.path.startsWith("/") &&
+					(item.timing === undefined ||
+						item.timing === "immediate" ||
+						item.timing === "after-seed")
+				);
+			}),
+		'an array of paths starting with "/" or { path, timing?: "immediate" | "after-seed" }',
 	);
 	check(
 		entry.warmTiming,

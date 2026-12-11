@@ -74,7 +74,12 @@ import {
 	transitiveDependents,
 } from "./start-order";
 import { watchForStopAgain } from "./stop-again";
-import { loopbackFor, warmUp } from "./warm-up";
+import {
+	loopbackFor,
+	normalizeWarmEntries,
+	warmPathOf,
+	warmUp,
+} from "./warm-up";
 import { spawnOwnedWorker } from "./worker-ownership";
 
 export { stopDevServers } from "./app-supervision";
@@ -106,8 +111,12 @@ export interface StartDevServersOptions {
 	runtime?: ContainerRuntimeAdapter;
 	/** All selected app waves have completed readiness. */
 	onReady?: (signal?: AbortSignal) => void | Promise<void>;
-	/** Runs right before one app spawns for the first time (and on late starts). */
-	beforeApp?: (name: string, signal?: AbortSignal) => void | Promise<void>;
+	/** Runs right before one app spawns (first start, late start, or respawn). */
+	beforeApp?: (
+		name: string,
+		signal?: AbortSignal,
+		options?: { readonly respawn?: boolean },
+	) => void | Promise<void>;
 	/** Runs after one app passes readiness (and on restarts), before downstream waves proceed. */
 	onAppReady?: (
 		name: string,
@@ -1042,9 +1051,13 @@ export async function startDevServers(
 					})
 				: Promise.resolve(spawnOnce());
 		// A respawn first clears what the last process may have left on
-		// the app's other ports, as the first spawn did.
+		// the app's other ports, and runs lightweight integration respawn prep.
 		supervisor.setSpawner(name, async () => {
 			await clearExtraPorts(portScope, portsOf(name, config));
+			if (options.beforeApp) {
+				await options.beforeApp(name, supervisor.signal, { respawn: true });
+				supervisor.signal.throwIfAborted();
+			}
 			return spawnApp();
 		});
 
@@ -1135,11 +1148,6 @@ export async function startDevServers(
 		if (!config?.warm?.length || port === undefined || pid === undefined) {
 			return;
 		}
-		const shouldDefer =
-			life.generation === 1 &&
-			!startupSeedDone &&
-			seedPromise !== undefined &&
-			config.warmTiming !== "immediate";
 		const processSignal = supervisor.processSignal(name);
 		const warmSignal = anySignal(supervisor.signal, processSignal);
 		const gate = config.warmSlot
@@ -1147,23 +1155,63 @@ export async function startDevServers(
 					withCheckSlot(`warm ${name}`, work, {
 						...processCheckSlot,
 						env: { ...process.env },
+						pool: "warm-slots",
 						signal: warmSignal,
 						onWait: (wait) => {
 							if (warmSignal.aborted) return;
-							const text = formatCheckSlotWait(wait);
+							const text = formatCheckSlotWait(wait, "warm-slots");
 							output.announce(name, text, { raw: formatWait(text) });
 						},
 					})
 			: undefined;
-		void warmUp({
-			origin: `http://${loopbackFor(config.host)}:${port}`,
-			paths: config.warm,
-			signal: warmSignal,
-			current: () => supervisor.life(name).generation === life.generation,
-			report: (text, failed) => reportStep(name, pid, text, failed),
-			after: shouldDefer ? seedPromise : undefined,
-			gate,
-		});
+		const origin = `http://${loopbackFor(config.host)}:${port}`;
+		const current = () => supervisor.life(name).generation === life.generation;
+		const report = (text: string, failed: boolean) =>
+			reportStep(name, pid, text, failed);
+
+		const canDefer =
+			life.generation === 1 && !startupSeedDone && seedPromise !== undefined;
+		if (!canDefer) {
+			void warmUp({
+				origin,
+				paths: config.warm.map(warmPathOf),
+				signal: warmSignal,
+				current,
+				report,
+				gate,
+			});
+			return;
+		}
+
+		const { immediate, afterSeed } = normalizeWarmEntries(
+			config.warm,
+			config.warmTiming ?? "after-seed",
+		);
+		const immediateDone =
+			immediate.length > 0
+				? warmUp({
+						origin,
+						paths: immediate,
+						signal: warmSignal,
+						current,
+						report,
+						gate,
+					})
+				: undefined;
+		if (afterSeed.length > 0) {
+			const after = immediateDone
+				? Promise.all([seedPromise, immediateDone])
+				: seedPromise;
+			void warmUp({
+				origin,
+				paths: afterSeed,
+				signal: warmSignal,
+				current,
+				report,
+				after,
+				gate,
+			});
+		}
 	}
 
 	/**

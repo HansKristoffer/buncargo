@@ -59,6 +59,10 @@ interface FirebaseCheckout {
 	warnedUnfixable: boolean;
 	/** The Functions `.env` the run wrote. */
 	functionsEnv: WrittenFunctionsEnv | undefined;
+	/** Failure line captured if initial Functions discovery failed before `All emulators ready`. */
+	functionsLoadFailure: string | undefined;
+	/** In-flight early Pub/Sub topic provisioning triggered as soon as Pub/Sub reports ready. */
+	earlyPubsub: { abort(): void; promise: Promise<void> } | undefined;
 }
 
 /**
@@ -86,6 +90,8 @@ export class FirebaseCheckouts {
 				linkProblem: undefined,
 				warnedUnfixable: false,
 				functionsEnv: undefined,
+				functionsLoadFailure: undefined,
+				earlyPubsub: undefined,
 			};
 			this.#byRoot.set(root, checkout);
 		}
@@ -128,5 +134,8 @@ export class FirebaseCheckouts {
 		checkout.restartedAfterRebuild = undefined;
 		checkout.linkProblem = undefined;
 		checkout.warnedUnfixable = false;
+		checkout.functionsLoadFailure = undefined;
+		checkout.earlyPubsub?.abort();
+		checkout.earlyPubsub = undefined;
 	}
 }

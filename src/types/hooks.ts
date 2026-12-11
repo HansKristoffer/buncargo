@@ -5,6 +5,7 @@ import type {
 	ComputedPublicUrls,
 	ComputedUrls,
 } from "./computed";
+import type { PortAllocationMode } from "./config";
 import type { LinkConfig, ResolvedLinks } from "./links";
 import type { ServiceConfig } from "./service";
 
@@ -77,6 +78,20 @@ export interface HookContext<
 	isCI: boolean;
 	/** Port offset applied to all ports */
 	portOffset: number;
+	/** Active port allocation mode (`"offset"` or `"slab"`). */
+	readonly portMode: PortAllocationMode;
+	/**
+	 * Computed non-secret shared environment variables (`buildEnvVars()`),
+	 * evaluated lazily on access so hooks and `seed.check` can read service and
+	 * integration endpoints (e.g. `FIRESTORE_EMULATOR_HOST`) without spawning a
+	 * shell subprocess.
+	 */
+	readonly env: Readonly<Record<string, string>>;
+	/**
+	 * Each app's allocated `extraPorts` (e.g. emulator suite ports), keyed by
+	 * app name, evaluated lazily from `ports` and `portMode`.
+	 */
+	readonly extraPorts: Readonly<Record<string, readonly number[]>>;
 	/** Local IP address for mobile connectivity */
 	localIp: string;
 	/** Values apps printed, by capture name (see `AppConfig.captures`). Empty until captured. */

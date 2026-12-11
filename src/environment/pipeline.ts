@@ -201,8 +201,12 @@ export interface AppPipelineDeps {
 		phase: "before" | "after" | "afterStop",
 		signal?: AbortSignal,
 	): Promise<boolean>;
-	/** Integration per-app setup run right before an app's first spawn. */
-	beforeApp?(name: string, signal?: AbortSignal): Promise<void>;
+	/** Integration per-app setup run right before an app spawns (first start or respawn). */
+	beforeApp?(
+		name: string,
+		signal?: AbortSignal,
+		options?: { readonly respawn?: boolean },
+	): Promise<void>;
 	/** Integration post-readiness hook for one app, before downstream waves proceed. */
 	onAppReady?(
 		name: string,

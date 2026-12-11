@@ -361,4 +361,46 @@ describe("checkSlotStatus", () => {
 		held.resolve();
 		await holding;
 	});
+
+	it("isolates the warm-slots pool from check-slots so warm-ups never block tsc/tests", async () => {
+		const { home } = slotHome();
+		const heldCheck = deferred();
+		const checkRunning = deferred();
+		const env = {
+			...check(home, 1).env,
+			BUNCARGO_WARM_SLOTS: "1",
+		};
+		const checkWork = withCheckSlot(
+			"typecheck",
+			async () => {
+				checkRunning.resolve();
+				await heldCheck.promise;
+			},
+			{ ...check(home, 1), env },
+		);
+		await checkRunning.promise;
+
+		// Even with all check-slots busy, a warm-slots acquisition proceeds immediately
+		// and uses ~/.buncargo/warm-slots rather than ~/.buncargo/check-slots.
+		let warmRan = false;
+		await withCheckSlot(
+			"warm web",
+			async () => {
+				warmRan = true;
+				expect(readdirSync(join(home, ".buncargo", "warm-slots"))).toEqual([
+					"0.lock",
+				]);
+			},
+			{
+				...check(home, 1),
+				env: { ...env },
+				pool: "warm-slots",
+			},
+		);
+		expect(warmRan).toBe(true);
+		expect(readdirSync(join(home, ".buncargo", "warm-slots"))).toEqual([]);
+
+		heldCheck.resolve();
+		await checkWork;
+	});
 });
