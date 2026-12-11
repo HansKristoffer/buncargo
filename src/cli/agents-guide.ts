@@ -103,7 +103,10 @@ const TOPICS: readonly Topic[] = [
   \`portOffset\`, \`profile\`, \`notStarted\`, \`failures\` (with structured
   \`code\`), \`hostsWarnings\` when named
   URLs fell back to \`localhost:port\`, and \`linkWarnings\` for optional
-  cross-repo link warnings. Running \`dev --detach\` again with purely additive
+  cross-repo link warnings. Redirect a \`--json\` document to a file of your
+  own (\`mktemp\`), not a fixed \`/tmp\` path: two commands writing one file
+  each write from its start, and the longer one's end stays after the
+  shorter one. Running \`dev --detach\` again with purely additive
   apps or an additive \`--profile\` merges them into the live supervisor
   instead of spawning a second one (conflicting profile env/secrets/integrations
   exit 2). \`dev --detach --timing\` (or \`--timing-json\`)
