@@ -28,6 +28,7 @@ import {
 	REGISTRY_FALLBACK_MS,
 	watchCheckoutRuns,
 } from "../core/run-registry-watch";
+import type { PreparedSeed } from "../environment";
 import type {
 	LinkInspection,
 	ResolvedApp,
@@ -68,19 +69,12 @@ export function selectAttachableRun(
 	own: { readonly sessionId: string; readonly projectName: string },
 ): RunEntry | undefined {
 	if (candidateApps.length === 0) return undefined;
-	const servesAll = (run: RunEntry) =>
-		candidateApps.every((name) =>
-			run.apps.some(
-				(app) =>
-					app.name === name && app.status !== "reused" && app.pid !== undefined,
-			),
-		);
 	return runs
 		.filter(
 			(run) =>
 				run.sessionId !== own.sessionId &&
 				run.projectName === own.projectName &&
-				servesAll(run),
+				servesApps(run, candidateApps),
 		)
 		.reduce<RunEntry | undefined>(
 			(best, run) =>
@@ -89,14 +83,47 @@ export function selectAttachableRun(
 		);
 }
 
-/** Look up the live buncargo run of `root` that serves `candidateApps`. */
+/** Whether `run` runs every one of `names` itself, not reusing a server. */
+function servesApps(
+	run: Pick<RunEntry, "apps">,
+	names: readonly string[],
+): boolean {
+	return names.every((name) =>
+		run.apps.some(
+			(app) =>
+				app.name === name && app.status !== "reused" && app.pid !== undefined,
+		),
+	);
+}
+
+/**
+ * Whether `run` took on the seed that runs once `seedApps` are ready: it
+ * serves each of them itself and ran that seed, or is running or about to run
+ * it, and the seed did not fail. Attaching to it then skips no seed this run
+ * would run; a failed one is this run's to retry, which a takeover does.
+ */
+export function runTookOnSeed(
+	run: Pick<RunEntry, "apps" | "seed" | "seedPlanned">,
+	seedApps: readonly string[],
+): boolean {
+	if (!run.seed && !run.seedPlanned) return false;
+	return run.seed?.status !== "failed" && servesApps(run, seedApps);
+}
+
+/**
+ * Look up the live buncargo run of `root` that serves `candidateApps`, and
+ * took on the seed this start would run after its apps when there is one.
+ */
 export async function findAttachableRun(
 	root: string,
 	candidateApps: readonly string[],
 	own: { readonly sessionId: string; readonly projectName: string },
+	seed: PreparedSeed,
 ): Promise<RunEntry | undefined> {
 	const runs = await findRunsByRoot(root).catch((): RunEntry[] => []);
-	return selectAttachableRun(runs, candidateApps, own);
+	const run = selectAttachableRun(runs, candidateApps, own);
+	if (!run || seed.kind !== "after-apps") return run;
+	return runTookOnSeed(run, seed.apps) ? run : undefined;
 }
 
 /** Map a `runs.json` app row into the TUI's sidebar state. */
