@@ -29,6 +29,7 @@ import {
 	knownNodeVersion,
 	rememberNodeVersion,
 } from "../core/node-installs";
+import { allocatedExtraPorts } from "../core/port-allocation";
 import { unallocatedPortsMessage } from "../core/port-exhaustion";
 import { type ExecResult, execAsync } from "../core/process";
 import { isCI, urlHostOverride } from "../core/runtime-flags";
@@ -655,6 +656,25 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			isCI: isCI(),
 			get portOffset() {
 				return ctx.portOffset;
+			},
+			get portMode() {
+				return ctx.portMode;
+			},
+			get env() {
+				return buildEnvVars();
+			},
+			get extraPorts() {
+				const result: Record<string, readonly number[]> = {};
+				for (const [name, app] of Object.entries(apps)) {
+					if (app.extraPorts?.length) {
+						result[name] = allocatedExtraPorts(
+							{ [name]: app },
+							ports,
+							ctx.portMode,
+						);
+					}
+				}
+				return result;
 			},
 			localIp: ctx.localIp,
 			captured: ctx.captured,

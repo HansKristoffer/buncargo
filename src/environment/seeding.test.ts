@@ -145,6 +145,35 @@ describe("runSeedIfNeeded", () => {
 			"dataQualityDuplicatesSeeder: MISSING_SECRETS",
 		);
 	});
+
+	it("passes secrets: false in checkTable's internal exec call", async () => {
+		const calls: { cmd: string; options?: Record<string, unknown> }[] = [];
+		const ctx: SeedContext = {
+			root: tmpdir(),
+			urls: { postgres: "postgres://localhost:5432/app" },
+			output: TERMINAL_OUTPUT,
+			config: {
+				seed: {
+					command: "exit 0",
+					check: async ({ checkTable }) => checkTable("users"),
+				},
+			},
+		};
+		const envVars = {
+			buildEnvVars: () => ({}),
+			resolveSecrets: async () => ({}),
+			getHookContext: () => ({}),
+			exec: async (cmd: string, options?: Record<string, unknown>) => {
+				calls.push({ cmd, options });
+				return { exitCode: 0, stdout: "3\n", stderr: "" };
+			},
+		} as unknown as DevEnvVarsApi;
+
+		const outcome = await runSeedIfNeeded(ctx, envVars, { verbose: false });
+		expect(outcome.status).toBe("not-needed");
+		expect(calls).toHaveLength(1);
+		expect(calls[0]?.options?.secrets).toBe(false);
+	});
 });
 
 describe("a Bun seed script", () => {

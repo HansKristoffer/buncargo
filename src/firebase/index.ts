@@ -3,9 +3,11 @@ import { totalmem } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { getErrorMessage } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
+import { pollUntil } from "../core/deadline";
 import { publicEnvCopies } from "../core/integration-cli";
-import { findMonorepoRoot } from "../core/ports";
+import { findMonorepoRoot, toPortMap } from "../core/ports";
 import {
+	cliName,
 	effectivePortMode,
 	FIREBASE_CONFIG_PATH_ENV,
 	urlHostOverride,
@@ -16,11 +18,13 @@ import {
 } from "../core/secrets/project-config";
 import { shellQuote } from "../core/shell-quote";
 import {
+	getNodeCompileCacheDir,
 	getProjectStateDir,
 	projectStateFilePath,
 	usesExternalProjectState,
 } from "../core/state-paths";
 import { formatWarn } from "../core/style";
+import { isTcpPortOpen } from "../core/tcp-probe";
 import type {
 	AppConfig,
 	AppStopAgain,
@@ -58,8 +62,12 @@ import {
 } from "./emulators";
 import {
 	buildFunctions,
+	computeFunctionsBuildFingerprint,
 	type FirebaseFunctionsBuildOptions,
+	hasFunctionsBuildOutput,
+	readFunctionsBuildStamp,
 	watchFunctions,
+	writeFunctionsBuildStamp,
 } from "./functions-build";
 import {
 	endRunFunctionsEnv,
@@ -681,6 +689,83 @@ export function firebase(
 		return { port, address: inspectorAddress(raw, port) };
 	};
 
+	const functionsOutputDir = (root: string): string =>
+		resolve(
+			workdirOf(root),
+			dirname(configFile),
+			resolveFunctionsSourceDir(projectOf(root).raw),
+		);
+
+	const functionsBuildStampPath = (root: string): string =>
+		projectStateFilePath(root, "firebase-functions-build.stamp.json");
+
+	const recordFunctionsBuildStamp = (
+		root: string,
+		build: FirebaseFunctionsBuildOptions,
+		outputDir: string,
+	): void => {
+		const fingerprint = computeFunctionsBuildFingerprint({
+			build,
+			watchDir: resolve(root, build.cwd ?? "."),
+			outputDir,
+		});
+		if (fingerprint) {
+			writeFunctionsBuildStamp(functionsBuildStampPath(root), {
+				fingerprint,
+				outputDir,
+			});
+		}
+	};
+
+	const startEarlyPubsub = (
+		root: string,
+		appPort: number | undefined,
+	): void => {
+		const topics = options.pubsubTopics;
+		const state = checkouts.configOf(root);
+		if (!topics?.length || !state || !state.selected.includes("pubsub")) return;
+		const checkout = checkouts.of(root);
+		if (checkout.earlyPubsub) return;
+
+		const { ports } = resolveSuitePorts(
+			root,
+			state.project.raw,
+			state.selected,
+			appPort,
+		);
+		const pubsubPort = ports.port.pubsub;
+		const pubsubHost = ports.host.pubsub ?? "127.0.0.1";
+		if (pubsubPort === undefined) return;
+
+		const controller = new AbortController();
+		const { signal } = controller;
+		const promise = (async () => {
+			const open = await pollUntil(
+				() => isTcpPortOpen(pubsubPort, pubsubHost, 500, signal),
+				{
+					timeoutMs: 30_000,
+					intervalMs: 100,
+					signal,
+				},
+			);
+			if (!open) return;
+			signal.throwIfAborted();
+			await ensurePubsubTopics({
+				host: pubsubHost,
+				port: pubsubPort,
+				projectId: state.resolvedProjectId,
+				topics,
+				signal,
+			});
+		})();
+		// Avoid unhandled rejection if the run aborts before `onAppReady` awaits it.
+		void promise.catch(() => {});
+		checkout.earlyPubsub = {
+			abort: () => controller.abort(),
+			promise,
+		};
+	};
+
 	/** `functionsBuild.watch` for the `firebase` app's process that became ready. */
 	const watchCheckoutFunctions = (app: IntegrationAppReadyContext) => {
 		const { root } = app;
@@ -689,11 +774,7 @@ export function firebase(
 		const checkout = checkouts.of(root);
 		const exec = checkout.buildExec;
 		if (!build || !watch || !exec || !app.signal) return;
-		const outputDir = resolve(
-			workdirOf(root),
-			dirname(configFile),
-			resolveFunctionsSourceDir(projectOf(root).raw),
-		);
+		const outputDir = functionsOutputDir(root);
 		watchFunctions(app, {
 			build: { ...build, watch },
 			exec,
@@ -703,6 +784,7 @@ export function firebase(
 			persists: dataDir !== undefined,
 			reloadProblem: () => reloadProblem(root),
 			rewriteEnv: () => rewriteFunctionsEnv(root),
+			onBuildSucceeded: () => recordFunctionsBuildStamp(root, build, outputDir),
 		});
 	};
 
@@ -830,22 +912,11 @@ export function firebase(
 						]
 					: []),
 			].join(" ");
-			// firebase-tools 13 and 14 write no pid into the hub locator, so a
-			// suite forced out by its second SIGTERM leaves one nothing can
-			// tell from a live hub's, and the next suite warns of "multiple
-			// instances". The temp dir is this checkout's alone and the suite
-			// is about to start on its ports, so whatever locator is there is
-			// the last suite's, as are the function workers' sockets, which no
-			// suite removes. Here and not in `appEnv`, which `exec` and
-			// `secrets` also call while a suite runs. One `rm` per spawn: a few
-			// milliseconds against a suite start of seconds.
+			// Stale `hub-<projectId>.json` locators and `fire_emu_*.sock` sockets
+			// are cleaned in JS by `beforeApp` (including on respawn), avoiding an
+			// extra `find` fork on every emulator spawn.
 			const startCommand =
-				process.platform === "win32"
-					? command
-					: // `find` with quoted patterns, never a shell glob: apps run under
-						// `$SHELL`, and zsh aborts the whole line on a glob that matches
-						// nothing (no sockets yet), so the CLI would never start.
-						`find ${shellQuote(emulatorTmpDir(root))} -maxdepth 1 \\( -name ${shellQuote(`hub-${projectId}.json`)} -o -name 'fire_emu_*.sock' \\) -delete 2>/dev/null; exec ${command}`;
+				process.platform === "win32" ? command : `exec ${command}`;
 
 			const apps: Record<string, AppConfig> = { ...(config.apps ?? {}) };
 			apps[FIREBASE_APP] ??= {
@@ -882,6 +953,25 @@ export function firebase(
 						pattern: /Cannot determine backend specification[^\r\n]*/,
 						as: "event",
 					},
+					firebaseFunctionsLoadFailed: {
+						pattern:
+							/functions:\s+Failed to load function definition from source[^\r\n]*/,
+						as: "event",
+					},
+					firebaseFunctionsLoaded: {
+						pattern:
+							/functions:\s+Loaded functions definitions from source[^\r\n]*/,
+						as: "event",
+					},
+					...(options.pubsubTopics?.length && selected.includes("pubsub")
+						? {
+								firebasePubsubReady: {
+									pattern:
+										/pubsub:\s+(?:Pub\/Sub Emulator logging to|Server started)[^\r\n]*/i,
+									as: "event" as const,
+								},
+							}
+						: {}),
 				},
 			};
 
@@ -956,6 +1046,12 @@ export function firebase(
 			const env: Record<string, string> = {
 				TMPDIR: tmpDir,
 			};
+			if (
+				process.env.NODE_COMPILE_CACHE === undefined &&
+				process.env.NODE_DISABLE_COMPILE_CACHE === undefined
+			) {
+				env.NODE_COMPILE_CACHE = getNodeCompileCacheDir();
+			}
 
 			const inspector = inspectorOf(app.root, app.port);
 			if (inspector) env[INSPECTOR_PORT_ENV] = String(inspector.port);
@@ -1072,6 +1168,16 @@ export function firebase(
 
 		onAppReady: async (app) => {
 			if (app.name !== FIREBASE_APP) return;
+			const checkout = checkouts.of(app.root);
+			if (checkout.functionsLoadFailure !== undefined) {
+				const detail = checkout.functionsLoadFailure;
+				checkout.functionsLoadFailure = undefined;
+				checkout.earlyPubsub?.abort();
+				checkout.earlyPubsub = undefined;
+				throw new Error(
+					`Firebase Functions failed to load (${detail}). Fix the error and run \`${cliName()} restart ${FIREBASE_APP}\` (see \`${cliName()} logs ${FIREBASE_APP}\`).`,
+				);
+			}
 			const watching = app.watch !== false && functionsSelected(app.root);
 			warnUnreloadable(app.root, watching);
 			if (watching) watchCheckoutFunctions(app);
@@ -1082,6 +1188,24 @@ export function firebase(
 				!state.selected.includes("pubsub")
 			) {
 				return;
+			}
+
+			const early = checkout.earlyPubsub;
+			checkout.earlyPubsub = undefined;
+			if (early) {
+				const onAbort = () => early.abort();
+				app.signal?.addEventListener("abort", onAbort, { once: true });
+				if (app.signal?.aborted) early.abort();
+				try {
+					await early.promise;
+					app.signal?.throwIfAborted();
+					return;
+				} catch {
+					app.signal?.throwIfAborted();
+					// Fall back to a fresh pass once the full suite is ready.
+				} finally {
+					app.signal?.removeEventListener("abort", onAbort);
+				}
 			}
 
 			const { ports } = resolveSuitePorts(
@@ -1103,18 +1227,29 @@ export function firebase(
 			});
 		},
 
-		async beforeApp(app, ctx) {
+		async beforeApp(app, ctx, hookOptions) {
 			if (app !== FIREBASE_APP) return;
 			if (ctx.selectedApps && !ctx.selectedApps.includes(FIREBASE_APP)) {
 				return;
 			}
+			const checkout = checkouts.of(ctx.root);
+			checkout.functionsLoadFailure = undefined;
+			checkout.earlyPubsub?.abort();
+			checkout.earlyPubsub = undefined;
+
 			const dir = tmpDirOf(ctx.root);
+			const projectId = checkouts.configOf(ctx.root)?.resolvedProjectId;
+			if (hookOptions?.respawn) {
+				removeStaleHubLocators(dir, { projectId });
+				return;
+			}
+
 			mkdirSync(dir, { recursive: true });
 			await markFirebaseTempDir(dir, ctx.root);
 			if (shouldIsolateCredentials(ctx.root)) {
 				mkdirSync(emulatorCloudSdkDir(dir), { recursive: true });
 			}
-			removeStaleHubLocators(dir);
+			removeStaleHubLocators(dir, { projectId });
 			const externalLink = checkouts.configOf(ctx.root)?.externalProjectLink;
 			if (externalLink) {
 				ensureProjectLink(externalLink.link, externalLink.target);
@@ -1124,15 +1259,34 @@ export function firebase(
 			if (!functionsSelected(ctx.root)) return;
 
 			// First: a build that empties its output folder takes the `.env`.
-			const checkout = checkouts.of(ctx.root);
 			if (options.functionsBuild) {
 				checkout.buildExec = ctx.exec;
-				await buildFunctions(
-					ctx.exec,
-					options.functionsBuild,
-					options.functionsBuild.command,
-					ctx.signal,
-				);
+				const outputDir = functionsOutputDir(ctx.root);
+				const stampPath = functionsBuildStampPath(ctx.root);
+				const fingerprint = computeFunctionsBuildFingerprint({
+					build: options.functionsBuild,
+					watchDir: resolve(ctx.root, options.functionsBuild.cwd ?? "."),
+					outputDir,
+				});
+				const stamp = fingerprint
+					? readFunctionsBuildStamp(stampPath)
+					: undefined;
+				const unchanged =
+					fingerprint !== undefined &&
+					stamp?.fingerprint === fingerprint &&
+					stamp.outputDir === outputDir &&
+					hasFunctionsBuildOutput(outputDir);
+				if (!unchanged) {
+					await buildFunctions(
+						ctx.exec,
+						options.functionsBuild,
+						options.functionsBuild.command,
+						ctx.signal,
+					);
+					if (fingerprint) {
+						writeFunctionsBuildStamp(stampPath, { fingerprint, outputDir });
+					}
+				}
 			}
 
 			const fnEnv = options.functionsEnv;
@@ -1181,8 +1335,25 @@ export function firebase(
 				);
 			},
 
-			onCapture(event) {
+			onCapture(event, ctx) {
 				if (event.app !== FIREBASE_APP) return;
+				if (event.name === "firebasePubsubReady") {
+					startEarlyPubsub(ctx.root, toPortMap(ctx.ports)[FIREBASE_APP]);
+					return;
+				}
+				if (event.name === "firebaseFunctionsLoaded") {
+					checkouts.of(ctx.root).functionsLoadFailure = undefined;
+					return;
+				}
+				if (event.name === "firebaseFunctionsLoadFailed") {
+					checkouts.of(ctx.root).functionsLoadFailure = event.value;
+					console.warn(
+						formatWarn(
+							`Firebase Functions failed to load (${event.value}). Check \`${cliName()} logs ${FIREBASE_APP}\`.`,
+						),
+					);
+					return;
+				}
 				if (event.name === "firebaseDiscoveryTimeout") {
 					console.warn(formatWarn(functionsDiscoveryHint()));
 					return;

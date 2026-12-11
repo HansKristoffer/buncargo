@@ -71,7 +71,7 @@ while service-free apps start immediately. A blocking `AfterAppsTask` (`seed.aft
   records it as a milestone of the app's current pid. `AppConfig.warm` reports the same way: it
   runs on `ready`, off the startup path (readiness, phases and `dev --detach` never wait), defers
   initial warm-up until startup seeding settles when an overlapping or post-app seed is active
-  unless `warmTiming: "immediate"` is set, optionally gates across worktrees with `warmSlot`
+  unless `warmTiming: "immediate"` or per-route `{ path, timing: "immediate" }` is set, optionally gates across worktrees in the separate `warm-slots` pool with `warmSlot`
   (`withCheckSlot`), stops silently once the app's generation moves on, and a failed request is a
   `failed` step, never the app's failure.
 

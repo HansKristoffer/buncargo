@@ -49,7 +49,8 @@ per port.
   after slot 0 (`claim.offset === slabBase`), recording optional `claim.mode` in `offsets.json` v1
   (`isSlabClaim` reads `claim.mode` and falls back to `claim.ports.includes(claim.offset)` for
   legacy entries without a schema bump); mixed offset/slab checkouts avoid port collisions through
-  `indexOffsetClaims`.
+  `indexOffsetClaims`. Switching a checkout between `offset` and `slab` refuses while a live run or
+  container still holds ports in the old block and warns explicitly when transitioning cleanly.
 - A read (`claim: false`) never throws on a full range: an unclaimed checkout gets the hashed block
   with provenance `unallocated`, because `status`, `env`, `url` and `ports` are what an agent reaches
   for in exactly that state. Those ports may be another checkout's, so `exec` refuses on an

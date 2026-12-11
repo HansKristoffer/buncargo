@@ -30,7 +30,11 @@ import {
 	type PortOwner,
 	withBindProbe,
 } from "./process";
-import { effectivePortMode, portOffsetOverride } from "./runtime-flags";
+import {
+	cliName,
+	effectivePortMode,
+	portOffsetOverride,
+} from "./runtime-flags";
 import { formatWarn } from "./style";
 
 export const PORT_OFFSET_STEP = 100;
@@ -721,10 +725,34 @@ function allocateBlock(
 
 	// The claim's offset, applied to whatever ports the config has now: an
 	// added service keeps the block. One that gave its block up takes it back
-	// when it is still free. Claims from another portMode are ignored so mode
-	// switches allocate cleanly in the active mode.
+	// when it is still free. Claims from another portMode trigger a guarded
+	// transition so mode switches never orphan an active run on the old block.
 	const own = existingClaims[layout.claimKey];
 	const usableOwn = own && layout.matchesOwnClaim(own) ? own : undefined;
+	const previousMode: PortAllocationMode | undefined =
+		own && !usableOwn ? (isSlabClaim(own) ? "slab" : "offset") : undefined;
+	const modeTransition =
+		own && previousMode ? { previousMode, claim: own } : undefined;
+	if (claim && modeTransition && offsetClaimHoldsBlock(modeTransition.claim)) {
+		for (const port of modeTransition.claim.ports) {
+			const owner = getOwner(port);
+			if (!owner) continue;
+			const action = classifyPortOccupant(owner, {
+				root,
+				projectName,
+				runtime: runtimeName,
+			});
+			if (action === "reuse" || action === "kill") {
+				const holder = describePortConflict(port, owner, runtimeName, {
+					root,
+					projectPrefix: input.projectPrefix,
+				});
+				throw new Error(
+					`Cannot switch portMode from "${modeTransition.previousMode}" to "${layout.mode}" while this checkout is still running on its old port block (${holder}). Stop it first with \`${cliName()} stop\` (or \`${cliName()} dev --down\`).`,
+				);
+			}
+		}
+	}
 	let ignored: string | undefined;
 	if (usableOwn) {
 		const choice = chooseBlock(
@@ -760,9 +788,23 @@ function allocateBlock(
 
 	const choice = chooseBlock(layout.search(), others, busy);
 	if ("offset" in choice) {
-		// Moving off a developer's block changes every URL of the checkout:
-		// say why. A throwaway environment's ports are nobody's bookmark.
-		if (
+		if (claim && modeTransition && !modeTransition.claim.throwaway) {
+			const oldLabel =
+				modeTransition.previousMode === "slab"
+					? `slab ${modeTransition.claim.offset}`
+					: `offset ${modeTransition.claim.offset}`;
+			const newLabel =
+				layout.mode === "slab"
+					? `slab ${choice.offset}`
+					: `offset ${choice.offset}`;
+			console.warn(
+				formatWarn(
+					`Switching port allocation from "${modeTransition.previousMode}" (${oldLabel}) to "${layout.mode}" (${newLabel}); checkout ports and URLs have moved.`,
+				),
+			);
+		} else if (
+			// Moving off a developer's block changes every URL of the checkout:
+			// say why. A throwaway environment's ports are nobody's bookmark.
 			usableOwn &&
 			ignored &&
 			!usableOwn.throwaway &&

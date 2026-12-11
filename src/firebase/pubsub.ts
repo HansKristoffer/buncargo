@@ -8,7 +8,7 @@ import { urlHost } from "./emulators";
 /** Per-request timeout when provisioning topics against the local Pub/Sub emulator. */
 const TOPIC_REQUEST_TIMEOUT_MS = 15_000;
 /** Max concurrent topic PUTs against the local Pub/Sub emulator. */
-const TOPIC_CONCURRENCY = 8;
+const TOPIC_CONCURRENCY = 32;
 
 export interface EnsurePubsubTopicsInput {
 	readonly host: string;

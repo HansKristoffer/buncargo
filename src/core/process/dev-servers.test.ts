@@ -1777,6 +1777,69 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 		expect(readFileSync(deferredLog, "utf8").trim()).toBe("/page");
 	}, 15_000);
 
+	it("supports per-route warm timing overrides ({ path, timing }) beside an active seed", async () => {
+		const root = tempDir("buncargo-warm-per-route-");
+		const [appPort] = freePorts(1);
+		const seedGate = Promise.withResolvers<void>();
+		const seedStarted = Promise.withResolvers<void>();
+		const warmedPaths: string[] = [];
+		const hitLog = join(root, "hits");
+
+		const serverScript = `bun -e ${JSON.stringify(
+			`const { appendFileSync } = require("node:fs"); Bun.serve({ hostname: "127.0.0.1", port: ${appPort}, fetch: (req) => { appendFileSync(${JSON.stringify(hitLog)}, new URL(req.url).pathname + "\\n"); return new Response("ok"); } }); console.log("ready"); setInterval(() => {}, 60000);`,
+		)}`;
+
+		const starting = start(
+			resolveApps({
+				web: {
+					port: appPort,
+					readyWhen: /ready/,
+					warm: [{ path: "/login", timing: "immediate" }, "/dashboard"],
+					devCommand: serverScript,
+				},
+			}),
+			root,
+			{},
+			{ web: appPort },
+			{
+				verbose: false,
+				waitForExit: false,
+				afterAppsTask: {
+					label: "seed",
+					apps: ["web"],
+					beforeOtherApps: false,
+					run: async () => {
+						seedStarted.resolve();
+						await seedGate.promise;
+					},
+				},
+				onMilestone: (_name, _pid, milestone) => {
+					if (milestone.text.startsWith("warmed ")) {
+						warmedPaths.push(milestone.text);
+					}
+				},
+			},
+		);
+
+		await seedStarted.promise;
+		await until(
+			() => warmedPaths.some((line) => line.startsWith("warmed /login ")),
+			LONG,
+		);
+		expect(readFileSync(hitLog, "utf8").trim().split("\n")).toEqual(["/login"]);
+
+		seedGate.resolve();
+		await starting;
+		await until(
+			() => warmedPaths.some((line) => line.startsWith("warmed /dashboard ")),
+			LONG,
+		);
+		expect(readFileSync(hitLog, "utf8").trim().split("\n")).toEqual([
+			"/login",
+			"/dashboard",
+		]);
+	}, 15_000);
+
 	it("starts service-free apps while servicesReady is pending, holding only apps with requiredServices", async () => {
 		const root = tempDir("buncargo-services-ready-");
 		const servicesGate = Promise.withResolvers<void>();

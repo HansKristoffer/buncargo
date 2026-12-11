@@ -522,6 +522,19 @@ export function checkSlotCount(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 /**
+ * `BUNCARGO_WARM_SLOTS` - how many app route warm-ups may run at once across
+ * checkouts on the machine, in their own pool (`~/.buncargo/warm-slots/`) so
+ * warm-ups never contend with `tsc` or test check slots. Falls back to
+ * `BUNCARGO_CHECK_SLOTS` (default 3); 0 turns the cap off.
+ */
+export function warmSlotCount(env: NodeJS.ProcessEnv = process.env): number {
+	if (readTrimmed(env, "BUNCARGO_WARM_SLOTS") !== undefined) {
+		return readInt(env, "BUNCARGO_WARM_SLOTS", 3);
+	}
+	return checkSlotCount(env);
+}
+
+/**
  * `BUNCARGO_CHECK_SLOT` - the slot lock file this process tree already holds.
  * Set by `withCheckSlot` for its children, so a nested check never waits on
  * the slot its own parent holds.

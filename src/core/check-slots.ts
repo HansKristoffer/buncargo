@@ -20,6 +20,7 @@ import {
 	checkSlotCount,
 	heldCheckSlot,
 	isCI,
+	warmSlotCount,
 } from "./runtime-flags";
 import { getStateDir, resolveUserHome } from "./state-paths";
 
@@ -40,7 +41,9 @@ import { getStateDir, resolveUserHome } from "./state-paths";
  * when it reaches `buncargo typecheck`.
  */
 
-const SLOT_DIRNAME = "check-slots";
+export type SlotPool = "check-slots" | "warm-slots";
+
+const SLOT_DIRNAME: SlotPool = "check-slots";
 /**
  * How long a check waits for a slot before it runs without one. Long enough
  * for a queue of typechecks to drain; a holder that hangs for longer must not
@@ -92,6 +95,8 @@ export interface CheckSlotOptions {
 	onWait: (wait: CheckSlotWait) => void;
 	/** Abort while waiting for a slot instead of running without one. */
 	signal?: AbortSignal;
+	/** Slot pool directory under `~/.buncargo/`. Default: `"check-slots"`. */
+	pool?: SlotPool;
 }
 
 /** A command's check: this process's environment and the wall clock. */
@@ -100,8 +105,19 @@ export const processCheckSlot: Omit<CheckSlotOptions, "onWait"> = {
 	clock: { now: Date.now, sleep: (ms) => Bun.sleep(ms) },
 };
 
-function slotDirectory(env: NodeJS.ProcessEnv): string {
-	return join(getStateDir(resolveUserHome(env)), SLOT_DIRNAME);
+function slotDirectory(
+	env: NodeJS.ProcessEnv,
+	pool: SlotPool = SLOT_DIRNAME,
+): string {
+	return join(getStateDir(resolveUserHome(env)), pool);
+}
+
+function poolSlotCount(env: NodeJS.ProcessEnv, pool: SlotPool): number {
+	return pool === "warm-slots" ? warmSlotCount(env) : checkSlotCount(env);
+}
+
+function poolSlotLabel(pool: SlotPool): string {
+	return pool === "warm-slots" ? "warm slot" : "check slot";
 }
 
 interface HeldSlot {
@@ -291,12 +307,15 @@ export function formatCheckSlotHolder(holder: CheckSlotHolder): string {
 }
 
 /** The line a waiting check prints, each time `onWait` is called. */
-export function formatCheckSlotWait(wait: CheckSlotWait): string {
+export function formatCheckSlotWait(
+	wait: CheckSlotWait,
+	pool: SlotPool = SLOT_DIRNAME,
+): string {
 	const queue =
 		wait.waiting > 1 ? `, ${wait.position} of ${wait.waiting} waiting` : "";
 	const holders = wait.holders.map(formatCheckSlotHolder).join(", ");
 
-	return `Waiting for a check slot${queue}: ${holders}`;
+	return `Waiting for a ${poolSlotLabel(pool)}${queue}: ${holders}`;
 }
 
 /**
@@ -345,12 +364,14 @@ async function acquireSlot(
 
 		const holders = checkSlotHolders(dir, slots).map(formatCheckSlotHolder);
 		const minutes = Math.round(CHECK_SLOT_WAIT_MS / 60_000);
+		const slotLabel = poolSlotLabel(options.pool ?? SLOT_DIRNAME);
 		console.warn(
-			`Waited ${minutes}m for a check slot in ${dir}, held by ${holders.join(", ")}; running without one.`,
+			`Waited ${minutes}m for a ${slotLabel} in ${dir}, held by ${holders.join(", ")}; running without one.`,
 		);
 	} catch (error) {
 		if (signal?.aborted) throw error;
-		console.warn(`Running without a check slot: ${getErrorMessage(error)}`);
+		const slotLabel = poolSlotLabel(options.pool ?? SLOT_DIRNAME);
+		console.warn(`Running without a ${slotLabel}: ${getErrorMessage(error)}`);
 	}
 	return undefined;
 }
@@ -358,7 +379,7 @@ async function acquireSlot(
 /**
  * Run `run` while holding a check slot, waiting for one when all are taken.
  * Skipped in CI, when the cap is 0, and inside a process that already holds a
- * slot.
+ * slot (for the `"check-slots"` pool).
  */
 export async function withCheckSlot<T>(
 	label: string,
@@ -367,10 +388,12 @@ export async function withCheckSlot<T>(
 ): Promise<T> {
 	options.signal?.throwIfAborted();
 	const { env } = options;
-	const slots = checkSlotCount(env);
-	if (isCI(env) || slots === 0 || heldCheckSlot(env)) return run();
+	const pool = options.pool ?? SLOT_DIRNAME;
+	const slots = poolSlotCount(env, pool);
+	const inheritsSlot = pool === "check-slots" && Boolean(heldCheckSlot(env));
+	if (isCI(env) || slots === 0 || inheritsSlot) return run();
 
-	const dir = slotDirectory(env);
+	const dir = slotDirectory(env, pool);
 	const holder: CheckSlotHolder = {
 		pid: process.pid,
 		cwd: process.cwd(),
@@ -384,12 +407,12 @@ export async function withCheckSlot<T>(
 	// The lock dies with the process, but the file would stay behind.
 	const releaseHeld = () => release(held);
 	process.once("exit", releaseHeld);
-	env[CHECK_SLOT_ENV] = held.file;
+	if (pool === "check-slots") env[CHECK_SLOT_ENV] = held.file;
 
 	try {
 		return await run();
 	} finally {
-		delete env[CHECK_SLOT_ENV];
+		if (pool === "check-slots") delete env[CHECK_SLOT_ENV];
 		process.off("exit", releaseHeld);
 		releaseHeld();
 	}

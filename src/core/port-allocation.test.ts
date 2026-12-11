@@ -1005,7 +1005,7 @@ describe("slab port mode", () => {
 		expect(slabStride(65)).toBe(96);
 	});
 
-	it("re-allocates cleanly when a checkout switches between offset and slab modes", () => {
+	it("re-allocates cleanly and warns when a checkout switches between offset and slab modes while stopped", () => {
 		const root = tempDir("buncargo-mode-switch-");
 		const offsetPlan = allocate({
 			projectPrefix: "switch",
@@ -1019,21 +1019,67 @@ describe("slab port mode", () => {
 		expect(offsetPlan.portMode).toBe("offset");
 		expect(offsetPlan.offset).toBeLessThan(SLAB_PORT_MIN);
 
-		const slabPlan = allocate({
-			projectPrefix: "switch",
-			projectName: "switch-a",
-			root,
-			services: { postgres: { port: 5432 } },
-			apps: { api: { port: 3000 } },
-			portMode: "slab",
-			getOwner: () => null,
-		});
+		const warnings: string[] = [];
+		const origWarn = console.warn;
+		console.warn = (...args: unknown[]) => warnings.push(args.join(" "));
+		let slabPlan: ReturnType<typeof allocate>;
+		try {
+			slabPlan = allocate({
+				projectPrefix: "switch",
+				projectName: "switch-a",
+				root,
+				services: { postgres: { port: 5432 } },
+				apps: { api: { port: 3000 } },
+				portMode: "slab",
+				getOwner: () => null,
+			});
+		} finally {
+			console.warn = origWarn;
+		}
 		expect(slabPlan.portMode).toBe("slab");
 		expect(slabPlan.offset).toBeGreaterThanOrEqual(SLAB_PORT_MIN);
 		expect(slabPlan.ports).toEqual({
 			postgres: slabPlan.offset,
 			api: slabPlan.offset + 1,
 		});
+		expect(
+			warnings.some(
+				(line) => line.includes('from "offset"') && line.includes('to "slab"'),
+			),
+		).toBe(true);
+	});
+
+	it("refuses offset <-> slab mode transition while this checkout is still running on its old port block", () => {
+		const root = tempDir("buncargo-mode-switch-live-");
+		const offsetPlan = allocate({
+			projectPrefix: "switchlive",
+			projectName: "switchlive-a",
+			root,
+			services: { postgres: { port: 5432 } },
+			apps: { api: { port: 3000 } },
+			portMode: "offset",
+			getOwner: () => null,
+		});
+
+		expect(() =>
+			allocate({
+				projectPrefix: "switchlive",
+				projectName: "switchlive-a",
+				root,
+				services: { postgres: { port: 5432 } },
+				apps: { api: { port: 3000 } },
+				portMode: "slab",
+				getOwner: (port) =>
+					port === offsetPlan.ports.api
+						? {
+								kind: "process",
+								pids: [process.pid],
+								command: "bun",
+								cwd: root,
+							}
+						: null,
+			}),
+		).toThrow(/Cannot switch portMode from "offset" to "slab"/);
 	});
 
 	it("avoids collisions between slab checkouts and offset checkouts on overlapping ports", () => {

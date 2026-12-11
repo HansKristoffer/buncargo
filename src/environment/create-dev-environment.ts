@@ -240,13 +240,13 @@ function createEnvironment(
 		appEnv: (name, production) => envVars.buildAppEnvVars(name, production),
 		buildTaskEnv: envVars.buildTaskEnv,
 		runHook: createServerHookRunner(ctx, envVars),
-		beforeApp: async (name, signal) => {
+		beforeApp: async (name, signal, hookOptions) => {
 			for (const integration of resolved.integrations ?? []) {
 				const hook = integration.beforeApp;
 				if (!hook) continue;
 				await withDeadline(
 					async (hookSignal) => {
-						await hook(name, envVars.getHookContext(hookSignal));
+						await hook(name, envVars.getHookContext(hookSignal), hookOptions);
 					},
 					600_000,
 					signal,

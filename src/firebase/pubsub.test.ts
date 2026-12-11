@@ -68,4 +68,29 @@ describe("ensurePubsubTopics", () => {
 			'Pub/Sub emulator rejected topic "bad-topic" with HTTP 500: internal error',
 		);
 	});
+
+	it("runs up to 32 topic PUTs concurrently", async () => {
+		let inFlight = 0;
+		let peak = 0;
+		const release = Promise.withResolvers<void>();
+		const fakeFetch = (async () => {
+			inFlight += 1;
+			peak = Math.max(peak, inFlight);
+			if (peak === 32) release.resolve();
+			await release.promise;
+			inFlight -= 1;
+			return new Response("{}", { status: 200 });
+		}) as unknown as typeof fetch;
+
+		const topics = Array.from({ length: 40 }, (_, i) => `topic-${i}`);
+		await ensurePubsubTopics({
+			host: "127.0.0.1",
+			port: 8085,
+			projectId: "demo-kanpla",
+			topics,
+			fetchImpl: fakeFetch,
+		});
+
+		expect(peak).toBe(32);
+	});
 });

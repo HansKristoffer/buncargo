@@ -570,16 +570,19 @@ describe("firebase()", () => {
 		}
 	});
 
-	it("starts the CLI only after removing the checkout's hub locator (firebase-tools 13 and 14 write it without a pid) and dead workers' sockets", () => {
+	it("starts the CLI directly with exec and removes pid-less hub locators and dead workers' sockets in JS", async () => {
 		const env = createDevEnvironment(config, { root });
 		const command = String(env.apps.firebase?.devCommand);
-		const [prefix, rest] = command.split("; exec ");
-		expect(rest).toContain("emulators:start");
+		expect(command.startsWith("exec ")).toBe(true);
+		expect(command).toContain("emulators:start");
+		expect(command).not.toContain("find ");
 
 		const dir = emulatorTmpDir(root);
 		mkdirSync(dir, { recursive: true });
 		const project = /--project '?([^' ]+)/.exec(command)?.[1];
 		const locator = join(dir, `hub-${project}.json`);
+		const socket = join(dir, `fire_emu_${"a".repeat(16)}.sock`);
+		const integration = env.integrations?.find((i) => i.name === "firebase");
 		try {
 			// What 13.31.1 writes: nothing tells a dead hub's from a live one's.
 			writeFileSync(
@@ -590,23 +593,272 @@ describe("firebase()", () => {
 				}),
 			);
 			// A dead function worker's socket, which no suite removes.
-			const socket = join(dir, `fire_emu_${"a".repeat(16)}.sock`);
 			writeFileSync(socket, "");
-			// Apps run under `$SHELL`; zsh aborted the line on a glob that
-			// matched nothing, so the CLI never started on a clean first start.
-			const shells = ["/bin/zsh", "/bin/bash", "/bin/sh"].filter((shell) =>
-				existsSync(shell),
-			);
-			const reaches = (shell: string) =>
-				Bun.spawnSync([shell, "-c", `${prefix}; echo reached`])
-					.stdout.toString()
-					.trim();
-			expect(reaches(shells[0] ?? "/bin/sh")).toBe("reached");
+
+			await integration?.beforeApp?.("firebase", { root } as never, {
+				respawn: true,
+			});
+
 			expect(existsSync(locator)).toBe(false);
 			expect(existsSync(socket)).toBe(false);
-			for (const shell of shells) expect(reaches(shell)).toBe("reached");
 		} finally {
 			rmSync(locator, { force: true });
+			rmSync(socket, { force: true });
+		}
+	});
+
+	it("sets NODE_COMPILE_CACHE under ~/.buncargo/cache/node-compile unless already configured", () => {
+		const env = createDevEnvironment(config, { root });
+		const integration = env.integrations?.find((i) => i.name === "firebase");
+		const appConfig = env.apps.firebase;
+		if (!appConfig) throw new Error("expected firebase app");
+		withEnv(
+			{ NODE_COMPILE_CACHE: undefined, NODE_DISABLE_COMPILE_CACHE: undefined },
+			() => {
+				const appEnv = integration?.appEnv?.({
+					name: "firebase",
+					config: appConfig,
+					port: env.ports.firebase,
+					root,
+					workspaceId: env.workspaceId,
+				});
+				expect(appEnv?.NODE_COMPILE_CACHE).toEndWith(
+					join(".buncargo", "cache", "node-compile"),
+				);
+			},
+		);
+		withEnv({ NODE_COMPILE_CACHE: "/custom/cache" }, () => {
+			const appEnv = integration?.appEnv?.({
+				name: "firebase",
+				config: appConfig,
+				port: env.ports.firebase,
+				root,
+				workspaceId: env.workspaceId,
+			});
+			expect(appEnv?.NODE_COMPILE_CACHE).toBeUndefined();
+		});
+		withEnv(
+			{ NODE_COMPILE_CACHE: undefined, NODE_DISABLE_COMPILE_CACHE: "1" },
+			() => {
+				const appEnv = integration?.appEnv?.({
+					name: "firebase",
+					config: appConfig,
+					port: env.ports.firebase,
+					root,
+					workspaceId: env.workspaceId,
+				});
+				expect(appEnv?.NODE_COMPILE_CACHE).toBeUndefined();
+			},
+		);
+	});
+
+	it("skips redundant functionsBuild when watched inputs match the build stamp and output exists", async () => {
+		const checkout = tempDir("buncargo-fb-build-stamp-");
+		mkdirSync(join(checkout, "functions", "src"), { recursive: true });
+		mkdirSync(join(checkout, "functions", "lib"), { recursive: true });
+		writeFileSync(
+			join(checkout, "firebase.json"),
+			JSON.stringify({
+				functions: { source: "functions/lib" },
+				emulators: {
+					ui: { port: 4000 },
+					functions: { port: 5001 },
+				},
+			}),
+		);
+		writeFileSync(
+			join(checkout, "functions", "src", "index.ts"),
+			"export const a = 1;\n",
+		);
+
+		let buildCalls = 0;
+		const integration = firebase({
+			functionsBuild: {
+				command: "build-functions",
+				watch: { paths: ["functions/src"] },
+			},
+		});
+		const cfg = defineDevConfig({
+			projectPrefix: "fbstamp",
+			services: {},
+			integrations: [integration],
+		});
+		const env = createDevEnvironment(cfg, { root: checkout });
+		const active = env.integrations?.find((i) => i.name === "firebase");
+		const mockCtx = {
+			root: checkout,
+			exec: async () => {
+				buildCalls += 1;
+				writeFileSync(join(checkout, "functions", "lib", "index.js"), "ok");
+				return { exitCode: 0, stdout: "", stderr: "" };
+			},
+		} as never;
+
+		// 1st start builds and writes stamp.
+		await active?.beforeApp?.("firebase", mockCtx);
+		expect(buildCalls).toBe(1);
+
+		// 2nd start with unchanged source and existing output skips build.
+		await active?.beforeApp?.("firebase", mockCtx);
+		expect(buildCalls).toBe(1);
+
+		// Changing a watched source file triggers a rebuild.
+		writeFileSync(
+			join(checkout, "functions", "src", "index.ts"),
+			"export const a = 2;\n",
+		);
+		await active?.beforeApp?.("firebase", mockCtx);
+		expect(buildCalls).toBe(2);
+
+		// Removing built output triggers a rebuild even if sources didn't change.
+		rmSync(join(checkout, "functions", "lib", "index.js"));
+		await active?.beforeApp?.("firebase", mockCtx);
+		expect(buildCalls).toBe(3);
+	});
+
+	it("surfaces Failed to load function definition from source as a non-ready failure in onAppReady", async () => {
+		const env = createDevEnvironment(config, { root });
+		const integration = env.integrations?.find((i) => i.name === "firebase");
+		const fbApp = env.apps.firebase;
+		if (!fbApp) throw new Error("expected firebase app");
+		const hookCtx = { root, ports: env.ports } as never;
+
+		await integration?.beforeApp?.("firebase", hookCtx, { respawn: true });
+		await integration?.hooks?.onCapture?.(
+			{
+				app: "firebase",
+				name: "firebaseFunctionsLoadFailed",
+				value:
+					"functions: Failed to load function definition from source: SyntaxError: bad export",
+			},
+			hookCtx,
+		);
+
+		await expect(
+			integration?.onAppReady?.({
+				name: "firebase",
+				config: fbApp,
+				port: env.ports.firebase,
+				ports: env.ports,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				root,
+				workspaceId: env.workspaceId,
+				watch: false,
+				step: () => {},
+				restart: async () => false,
+			}),
+		).rejects.toThrow(/Firebase Functions failed to load/);
+
+		// A subsequent successful load clears the failure.
+		await integration?.hooks?.onCapture?.(
+			{
+				app: "firebase",
+				name: "firebaseFunctionsLoadFailed",
+				value:
+					"functions: Failed to load function definition from source: transient",
+			},
+			hookCtx,
+		);
+		await integration?.hooks?.onCapture?.(
+			{
+				app: "firebase",
+				name: "firebaseFunctionsLoaded",
+				value: "functions: Loaded functions definitions from source: hello",
+			},
+			hookCtx,
+		);
+		await expect(
+			integration?.onAppReady?.({
+				name: "firebase",
+				config: fbApp,
+				port: env.ports.firebase,
+				ports: env.ports,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				root,
+				workspaceId: env.workspaceId,
+				watch: false,
+				step: () => {},
+				restart: async () => false,
+			}),
+		).resolves.toBeUndefined();
+	});
+
+	it("triggers early Pub/Sub topic provisioning on firebasePubsubReady capture before onAppReady", async () => {
+		const checkout = tempDir("buncargo-fb-early-pubsub-");
+		const provisioned: string[] = [];
+		const allProvisioned = Promise.withResolvers<void>();
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req) {
+				if (req.method === "PUT") {
+					const topic = new URL(req.url).pathname.split("/").pop() ?? "";
+					provisioned.push(topic);
+					if (provisioned.length === 2) allProvisioned.resolve();
+				}
+				return new Response("{}", { status: 200 });
+			},
+		});
+		try {
+			writeFileSync(
+				join(checkout, "firebase.json"),
+				JSON.stringify({
+					emulators: {
+						ui: { port: 4000 },
+						pubsub: { port: server.port },
+					},
+				}),
+			);
+			const cfg = defineDevConfig({
+				projectPrefix: "fbearly",
+				services: {},
+				integrations: [
+					firebase({
+						projectId: "demo-early",
+						pubsubTopics: ["orders", "emails"],
+					}),
+				],
+			});
+			const env = createDevEnvironment(cfg, { root: checkout });
+			const integration = env.integrations?.find((i) => i.name === "firebase");
+			// Pass base anchor port (4000) so offset is 0 and pubsub port matches `server.port`.
+			const ports = { firebase: 4000 };
+			await integration?.hooks?.onCapture?.(
+				{
+					app: "firebase",
+					name: "firebasePubsubReady",
+					value: "pubsub: Pub/Sub Emulator logging to pubsub-debug.log",
+				},
+				{ root: checkout, ports } as never,
+			);
+
+			// Provisioning completes in the background BEFORE onAppReady is even called.
+			await allProvisioned.promise;
+			expect(provisioned.sort()).toEqual(["emails", "orders"]);
+
+			// onAppReady awaits the already-finished early promise without duplicating requests.
+			const fbApp = (
+				env.apps as Record<string, (typeof env.apps)[keyof typeof env.apps]>
+			).firebase;
+			if (!fbApp) throw new Error("expected firebase app");
+			await integration?.onAppReady?.({
+				name: "firebase",
+				config: fbApp,
+				port: 4000,
+				ports,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				root: checkout,
+				workspaceId: env.workspaceId,
+				watch: false,
+				step: () => {},
+				restart: async () => false,
+			});
+			expect(provisioned).toHaveLength(2);
+		} finally {
+			await server.stop(true);
 		}
 	});
 

@@ -162,6 +162,11 @@ export function getUserConfigsDir(home = resolveUserHome()): string {
 	return join(getStateDir(home), "configs");
 }
 
+/** `~/.buncargo/cache/node-compile`, shared Node 22+ V8 bytecode compile cache. */
+export function getNodeCompileCacheDir(home = resolveUserHome()): string {
+	return join(getStateDir(home), "cache", "node-compile");
+}
+
 /** `~/.buncargo/external`, root for per-checkout state of external-config runs. */
 export function getExternalStateRoot(home = resolveUserHome()): string {
 	return join(getStateDir(home), "external");

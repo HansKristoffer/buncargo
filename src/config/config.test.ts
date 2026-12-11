@@ -1033,7 +1033,7 @@ const cases: [
 				web: {
 					port: 3000,
 					devCommand: "bun dev",
-					warm: ["/login"],
+					warm: [{ path: "/login", timing: "immediate" }, "/dashboard"],
 					warmTiming: "after-seed",
 					warmSlot: true,
 				},
@@ -1047,6 +1047,21 @@ const cases: [
 			],
 		},
 		[],
+	],
+	[
+		"invalid warm object entry rejected",
+		{
+			apps: {
+				web: {
+					port: 3000,
+					devCommand: "bun dev",
+					warm: [{ path: "no-slash", timing: "immediate" }],
+				},
+			},
+		},
+		[
+			'apps.web.warm must be an array of paths starting with "/" or { path, timing?: "immediate" | "after-seed" }',
+		],
 	],
 	[
 		"invalid warmTiming and non-function migration check",

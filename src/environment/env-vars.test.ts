@@ -82,3 +82,61 @@ it("exempts every name of this machine from the egress proxy, BUNCARGO_URL_HOST 
 	]);
 	expect(egressExemptHosts({ tld: "localhost" })).toEqual([]);
 });
+
+it("exposes lazy env, extraPorts and portMode on HookContext in slab and offset modes", async () => {
+	const root = checkout();
+	let observed:
+		| {
+				portMode: string;
+				extraPorts: Readonly<Record<string, readonly number[]>>;
+				customVar: string | undefined;
+		  }
+		| undefined;
+	let envBuilds = 0;
+
+	const env = createDevEnvironment(
+		{
+			projectPrefix: "hookctx",
+			services: {},
+			apps: {
+				emulator: {
+					port: 4000,
+					extraPorts: [8080, 9099],
+					devCommand: false,
+				},
+			},
+			options: { portMode: "slab" },
+			env: (ports) => {
+				envBuilds += 1;
+				return { CUSTOM_EMU_PORT: String(ports.emulator) };
+			},
+			seed: {
+				command: "exit 0",
+				check: async (ctx) => {
+					const before = envBuilds;
+					const { portMode, extraPorts } = ctx;
+					// Accessing portMode/extraPorts alone does not trigger buildEnvVars().
+					expect(envBuilds).toBe(before);
+					observed = {
+						portMode,
+						extraPorts,
+						customVar: ctx.env.CUSTOM_EMU_PORT,
+					};
+					expect(envBuilds).toBe(before + 1);
+					return false;
+				},
+			},
+		},
+		{ root },
+	);
+
+	const outcome = await env.runSeed({ verbose: false });
+	expect(outcome.status).toBe("not-needed");
+	expect(observed).toEqual({
+		portMode: "slab",
+		extraPorts: {
+			emulator: [env.ports.emulator + 1, env.ports.emulator + 2],
+		},
+		customVar: String(env.ports.emulator),
+	});
+});

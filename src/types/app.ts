@@ -101,7 +101,8 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	/**
 	 * Paths to request once the app is ready, one after another and in the
 	 * background, so a dev server that compiles a page on its first request
-	 * (`next dev`) has compiled them before anyone opens one: `["/login"]`.
+	 * (`next dev`) has compiled them before anyone opens one: `["/login"]` or
+	 * `[{ path: "/login", timing: "immediate" }, "/dashboard"]`.
 	 * Never delays the app's readiness or `dev --detach`, never fails the
 	 * app, and runs again after each restart. Requested over loopback; each
 	 * answer is a step on the app's row ("warmed /login in 11.2s"), and
@@ -109,20 +110,21 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 * An HTML request compiles a server route and the app shell: a client-side
 	 * route's chunks compile only when a browser loads them.
 	 */
-	warm?: readonly string[];
+	warm?: readonly AppWarmPath[];
 	/**
 	 * When `warm` requests run relative to startup seeding.
 	 * Default: `"after-seed"` when the run has an overlapping or post-app seed
 	 * (`seed.afterApps` or `seed.beforeApps: false`), so warming does not
 	 * compete with the seeder for a cold dev server; `"immediate"` runs as soon
-	 * as the app is ready. Ignored on later restarts, which warm immediately.
+	 * as the app is ready. Individual entries in `warm` may override this via
+	 * `{ path, timing }`. Ignored on later restarts, which warm immediately.
 	 */
 	warmTiming?: "immediate" | "after-seed";
 	/**
-	 * Acquire a machine-wide check slot (`~/.buncargo/check-slots/`,
-	 * `BUNCARGO_CHECK_SLOTS`) while warming this app's paths, preventing many
-	 * concurrent worktrees from compiling heavy dev servers simultaneously.
-	 * Default: false.
+	 * Acquire a machine-wide warm slot (`~/.buncargo/warm-slots/`,
+	 * `BUNCARGO_WARM_SLOTS`) while warming this app's paths, preventing many
+	 * concurrent worktrees from compiling heavy dev servers simultaneously
+	 * without blocking `tsc`/`bun test` check slots. Default: false.
 	 */
 	warmSlot?: boolean;
 	/**
@@ -200,6 +202,15 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	/** Computed env vars injected only into this app's own processes */
 	envVars?: (...args: never[]) => EnvValues;
 }
+
+/** One route to warm after an app is ready, optionally overriding `warmTiming`. */
+interface AppWarmEntry {
+	readonly path: string;
+	readonly timing?: "immediate" | "after-seed";
+}
+
+/** A path string or `{ path, timing? }` entry in {@link AppOptions.warm}. */
+export type AppWarmPath = string | AppWarmEntry;
 
 /** See {@link AppOptions.overlay}. */
 export interface AppOverlayConfig {
