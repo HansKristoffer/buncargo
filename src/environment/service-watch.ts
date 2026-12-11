@@ -19,6 +19,9 @@ export interface ServiceWatchApi {
 	report(report: ServiceChangeReport): void;
 	/** Say something else about the run where its service changes are said. */
 	notify: ServiceChangeReport;
+	/** Stop watching until {@link resume}, which watches the same services again. */
+	suspend(): void;
+	resume(): void;
 	stop(): void;
 }
 
@@ -40,9 +43,13 @@ export function createServiceWatch(
 		readonly runtime: Pick<ContainerRuntimeAdapter, "name" | "containers">;
 	},
 	sessionId: string,
+	/** How often it asks the runtime (`SERVICE_WATCH_INTERVAL_MS`). */
+	intervalMs: number,
 ): ServiceWatchApi {
 	// Compose service name → service key, for the registry entry.
 	const watched = new Map<string, string>();
+	// The service keys a suspended watch takes up again on resume.
+	let suspended: string[] = [];
 	let report: ServiceChangeReport = (message, problem) =>
 		console.warn(problem ? formatWarn(message) : message);
 	let stopWatching: (() => void) | undefined;
@@ -91,6 +98,12 @@ export function createServiceWatch(
 		}
 	};
 
+	const stop = () => {
+		stopWatching?.();
+		stopWatching = undefined;
+		watched.clear();
+	};
+
 	return {
 		watch(serviceKeys) {
 			for (const key of serviceKeys) {
@@ -112,6 +125,7 @@ export function createServiceWatch(
 				projectName: ctx.projectName,
 				services: () => [...watched.keys()],
 				onChange,
+				intervalMs,
 			});
 		},
 		report(next) {
@@ -120,10 +134,19 @@ export function createServiceWatch(
 		notify(message, problem) {
 			report(message, problem);
 		},
+		suspend() {
+			// A second suspend keeps what the first one took.
+			if (watched.size > 0) suspended = [...watched.values()];
+			stop();
+		},
+		resume() {
+			const keys = suspended;
+			suspended = [];
+			this.watch(keys);
+		},
 		stop() {
-			stopWatching?.();
-			stopWatching = undefined;
-			watched.clear();
+			suspended = [];
+			stop();
 		},
 	};
 }

@@ -5,6 +5,7 @@ import {
 } from "../config/integrations";
 import { activeProfileName, resolveConfig } from "../config/resolve";
 import { validateProfileAppRefs } from "../config/validation/references";
+import { SERVICE_WATCH_INTERVAL_MS } from "../container-runtime";
 import { labelledCaptures } from "../core/captured-values";
 import { withDeadline } from "../core/deadline";
 import { waitForDevServers, waitForServer } from "../core/network";
@@ -217,7 +218,11 @@ function createEnvironment(
 		resolvePrimaryApp: env.resolvePrimaryApp,
 	}));
 	const coordinator = new LifecycleCoordinator();
-	const serviceWatch = createServiceWatch(ctx, runClaim.sessionId);
+	const serviceWatch = createServiceWatch(
+		ctx,
+		runClaim.sessionId,
+		SERVICE_WATCH_INTERVAL_MS,
+	);
 	const recordCapture = createCaptureRecorder(ctx, envVars);
 	const renderFiles = () => renderGeneratedFiles(ctx, envVars);
 	const appPipeline = createAppPipeline({
@@ -414,11 +419,15 @@ function createEnvironment(
 
 		// Run claim / watchdog
 		sessionId: runClaim.sessionId,
-		claimRun: runClaim.claimRun,
+		claimRun: async (claimOptions) => {
+			await runClaim.claimRun(claimOptions);
+			// Claimed again, the containers are this run's news again.
+			serviceWatch.resume();
+		},
 		releaseRun: () => {
 			// Released containers are the idle hold's: whatever stops them next
-			// is no news for this run.
-			serviceWatch.stop();
+			// is no news for this run, until it claims them again.
+			serviceWatch.suspend();
 			return runClaim.releaseRun();
 		},
 		ensureWatchdog: runClaim.ensureWatchdog,

@@ -58,8 +58,11 @@ and `run-tui.ts` is the controller.
   full logs live on disk for `$PAGER` (`l`).
 - Frames wrap row diffs in synchronized output (DEC mode 2026) against tearing; resize reflows are
   debounced by 60 ms.
-- `layoutSidebar` computes rows, scroll window, the `Tasks` divider and mouse hit-testing in one
-  pass, so narrow terminals never clip badges and short ones keep the selected row clickable.
+- `layoutSidebar` computes rows, scroll window, the `Tasks` divider, any pinned bottom notice box
+  (`SidebarNotice`, used when `dev-attach.ts` connects to an existing running instance) and mouse
+  hit-testing (`hitAt`, `hitAction`) in one pass, so narrow terminals never clip badges and short
+  ones keep the selected row clickable (falling back to a compact box, then hiding it before
+  crowding out the list).
 - While it owns the terminal it captures `process.stdout.write`, `process.stderr.write` and
   `console.*` into the Overview: Bun's `console.log` bypasses `process.stdout.write`, so patching
   only the stream misses it. The captured `write` honors Writable callbacks, or a hook awaiting one

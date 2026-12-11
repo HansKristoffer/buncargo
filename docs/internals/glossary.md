@@ -18,6 +18,7 @@ Terms whose meaning matters across buncargo. Use them this way in code, comments
 | Owner lost        | The sweep found an unreleased owner dead (`lifecycle` `lost`). The short crash grace counts from here.                                  |
 | Takeover          | Stopping another run's servers for the selected apps and spawning them here instead of reusing them.                                   |
 | Reuse             | An app or service already up for this checkout is used as-is instead of started twice.                                                |
+| Connected viewer  | A TUI `dev` whose apps all run in another live run of the checkout: it shows that run (`dev-attach.ts`) until `t` takes over. Not an attached app. |
 
 ## What a run starts
 

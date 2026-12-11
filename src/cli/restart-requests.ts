@@ -169,18 +169,23 @@ export async function awaitRestartTaken(
 	root: string,
 	sessionId: string,
 	timeoutMs: number,
+	/** Gives up at once, as not taken, when the caller stops waiting. */
+	signal?: AbortSignal,
 ): Promise<boolean> {
 	const file = requestFile(root, sessionId, "restart");
 	const deadline = Date.now() + timeoutMs;
 	// Watching before the first look: the run renames the file away.
 	const waker = watchPaths([file]);
+	const onAbort = () => waker.wake();
+	signal?.addEventListener("abort", onAbort, { once: true });
 	try {
 		while (existsSync(file)) {
-			if (Date.now() >= deadline) return false;
+			if (signal?.aborted || Date.now() >= deadline) return false;
 			await waker.next(deadline);
 		}
 		return true;
 	} finally {
+		signal?.removeEventListener("abort", onAbort);
 		waker.close();
 	}
 }
@@ -314,6 +319,8 @@ export async function awaitRestartReply(
 		queuedUntil: number;
 		runAlive: () => Promise<boolean>;
 		onQueued: () => void | Promise<void>;
+		/** Gives up at once, as `no-answer`, when the caller stops waiting. */
+		signal?: AbortSignal;
 	},
 ): Promise<RestartAnswer> {
 	const path = join(repliesDir(root, sessionId, "restart"), id);
@@ -331,10 +338,14 @@ export async function awaitRestartReply(
 	};
 
 	const waker = watchPaths([path, marker]);
+	const { signal } = options;
+	const onAbort = () => waker.wake();
+	signal?.addEventListener("abort", onAbort, { once: true });
 	try {
 		for (;;) {
 			const reply = read();
 			if (reply) return { reply, queued, ended: "answered" };
+			if (signal?.aborted) return last("no-answer");
 
 			if (!queued && existsSync(marker)) {
 				queued = true;
@@ -355,6 +366,7 @@ export async function awaitRestartReply(
 			await waker.next(wakeBy);
 		}
 	} finally {
+		signal?.removeEventListener("abort", onAbort);
 		waker.close();
 	}
 }

@@ -1,16 +1,12 @@
-import {
-	closeSync,
-	existsSync,
-	fstatSync,
-	openSync,
-	readdirSync,
-	readSync,
-	statSync,
-} from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { promiseTimeout } from "hanzio";
 import { findMonorepoRoot } from "../../core/ports";
-import { isSessionLogDir, listRunLogDirs } from "../../core/process/app-logs";
+import {
+	isSessionLogDir,
+	listRunLogDirs,
+	readLogLines,
+} from "../../core/process/app-logs";
 import { createErrorFilter } from "../../core/process/run-output";
 import { findRunsByRoot, type RunEntry } from "../../core/run-registry";
 import { cliName } from "../../core/runtime-flags";
@@ -36,43 +32,17 @@ interface LogLine {
 	text: string;
 }
 
-/** A log file's lines from `offset` on: `<ISO time> <text>` each, reading only `[offset, size)`. */
+/** A log file's lines from `offset` on, each tagged with its app. */
 function readLines(
 	file: string,
 	app: string,
 	offset = 0,
 ): { lines: LogLine[]; size: number } {
-	const fd = openSync(file, "r");
-	try {
-		const total = fstatSync(fd).size;
-		const from = total < offset ? 0 : offset;
-		if (total <= from) return { lines: [], size: total };
-		const expected = total - from;
-		const buf = Buffer.allocUnsafe(expected);
-		let bytesRead = 0;
-		while (bytesRead < expected) {
-			const n = readSync(
-				fd,
-				buf,
-				bytesRead,
-				expected - bytesRead,
-				from + bytesRead,
-			);
-			if (n === 0) break;
-			bytesRead += n;
-		}
-		const content = buf.subarray(0, bytesRead).toString("utf8");
-		const lines = content
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => {
-				const space = line.indexOf(" ");
-				return { app, time: line.slice(0, space), text: line.slice(space + 1) };
-			});
-		return { lines, size: from + bytesRead };
-	} finally {
-		closeSync(fd);
-	}
+	const read = readLogLines(file, offset);
+	return {
+		lines: read.lines.map((line) => ({ app, ...line })),
+		size: read.offset,
+	};
 }
 
 /**

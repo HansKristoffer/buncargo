@@ -25,6 +25,26 @@ function capturedWith(
 	);
 }
 
+/**
+ * Each app's captured values by capture name, from a run's flat record of
+ * them (`runs.json` `captures`): what an app's TUI actions open.
+ */
+export function capturedByApp(
+	apps: Readonly<Record<string, CapturingApp>>,
+	captured: Readonly<Record<string, string>>,
+): Map<string, Map<string, string>> {
+	const byApp = new Map<string, Map<string, string>>();
+	for (const [app, config] of Object.entries(apps)) {
+		const values = new Map<string, string>();
+		for (const name of Object.keys(config.captures ?? {})) {
+			const value = captured[name];
+			if (value !== undefined) values.set(name, value);
+		}
+		if (values.size > 0) byApp.set(app, values);
+	}
+	return byApp;
+}
+
 /** Captured values under their `label`; a `secret` one is never shown. */
 export function labelledCaptures(
 	apps: Readonly<Record<string, CapturingApp>>,

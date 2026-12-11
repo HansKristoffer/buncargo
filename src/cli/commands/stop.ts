@@ -143,7 +143,7 @@ interface StopSink {
 	document(root: string, exitCode: number): StopJson;
 }
 
-function createStopSink(json: boolean): StopSink {
+export function createStopSink(json: boolean): StopSink {
 	const stopped: string[] = [];
 	const alreadyStopped: string[] = [];
 	const refused: { target: string; reason: string }[] = [];

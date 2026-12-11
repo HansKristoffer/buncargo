@@ -1100,7 +1100,10 @@ URLs), not its live footer.
 | `End` / `Home`, `G` / `g` | Back to the live output / the oldest line kept (declared app actions like Shopify's `g` take priority) |
 | Click in the sidebar | Select the Overview, an app, or a task (sidebar scrolls automatically in short terminals) |
 | Drag in the pane | Select text; releasing copies it to the clipboard |
-| `q` | Quit the run |
+| `t` | Connected to an already running instance: stop its apps and run them in this terminal |
+| `q` | Quit the run (or disconnect when attached to an existing instance, leaving it running) |
+
+When `buncargo dev` runs in a terminal (without `--no-tui` or `--takeover`) and one live buncargo instance of the same checkout (another terminal or `dev --detach`) runs every selected app itself, `dev` opens the TUI connected to that instance instead of prompting. Its logs stream live from `.buncargo/logs/` and app statuses follow `runs.json`; `r` asks the instance to restart an app and `s` stops that app's process (an app the instance only reused is left alone). A box at the bottom of the sidebar shows the connection, with `[t] Restart here` (click it or press `t`) to stop those apps and run them in this terminal. Once the instance ends, the box says so and `t` starts them here. `q` or `Ctrl-C` disconnects and leaves the instance running. `dev` keeps the takeover prompt when something outside buncargo holds a port, when the apps are split across runs, with `--no-tui`, or when a seed or `--with-links` still has to run.
 
 Drag in the main pane to select text: it is highlighted, and releasing the
 button copies it to the clipboard (`pbcopy`, `wl-copy` or `xclip`; over SSH or

@@ -124,11 +124,96 @@ type SidebarItem =
 	| { kind: "divider"; label: string }
 	| { kind: "entry"; selectIndex: number; entry: SidebarEntry };
 
+/** Pinned status box shown at the bottom of the sidebar (e.g. connected to an existing run). */
+export interface SidebarNotice {
+	readonly tone: "connected" | "disconnected";
+	readonly title: string;
+	readonly lines: readonly string[];
+	readonly action?: {
+		readonly key: string;
+		readonly label: string;
+	};
+}
+
 interface SidebarLayout {
 	readonly rows: string[];
 	readonly nextOffset: number;
-	/** Map a 0-based pane row (terminal row - 2) to a selection index, or undefined on dividers/blanks. */
+	/** Map a 0-based pane row (terminal row - 2) to a selection index, or undefined on dividers/blanks/notice. */
 	hitAt(paneRow: number): number | undefined;
+	/** Whether a 0-based pane row hits the pinned sidebar notice's action row. */
+	hitAction(paneRow: number): boolean;
+}
+
+function renderSidebarNotice(
+	notice: SidebarNotice,
+	width: number,
+	maxHeight: number,
+): { rows: string[]; actionRowOffset: number | undefined } {
+	if (width < 12 || maxHeight < 4) {
+		return { rows: [], actionRowOffset: undefined };
+	}
+
+	const margin = width >= 16 ? " " : "";
+	const boxWidth = width - margin.length * 2;
+	const innerWidth = boxWidth - 2;
+	const pad = innerWidth >= 6 ? " " : "";
+	const contentWidth = Math.max(1, innerWidth - pad.length * 2);
+	const border = notice.tone === "connected" ? pc.cyan : pc.yellow;
+	const glyph = notice.tone === "connected" ? pc.cyan("●") : pc.yellow("○");
+
+	const boxRow = (content: string) =>
+		fit(
+			`${margin}${border("│")}${pad}${fit(content, contentWidth)}${pad}${border("│")}${margin}`,
+			width,
+		);
+	const top = fit(
+		`${margin}${border(`┌${"─".repeat(innerWidth)}┐`)}${margin}`,
+		width,
+	);
+	const mid = fit(
+		`${margin}${border(`├${"─".repeat(innerWidth)}┤`)}${margin}`,
+		width,
+	);
+	const bottom = fit(
+		`${margin}${border(`└${"─".repeat(innerWidth)}┘`)}${margin}`,
+		width,
+	);
+	const titleRow = boxRow(`${glyph} ${pc.bold(notice.title)}`);
+	const actionRow = notice.action
+		? boxRow(
+				`${border(pc.bold(`[${notice.action.key}]`))} ${pc.bold(notice.action.label)}`,
+			)
+		: undefined;
+
+	const fullHeight = 3 + notice.lines.length + (actionRow ? 2 : 0);
+	if (fullHeight <= maxHeight) {
+		const rows = [
+			top,
+			titleRow,
+			...notice.lines.map((line) => boxRow(pc.dim(line))),
+		];
+		let actionRowOffset: number | undefined;
+		if (actionRow) {
+			actionRowOffset = rows.length + 1;
+			rows.push(mid, actionRow);
+		}
+		rows.push(bottom);
+		return { rows, actionRowOffset };
+	}
+
+	const compactHeight = 3 + (actionRow ? 1 : 0);
+	if (compactHeight <= maxHeight) {
+		const rows = [top, titleRow];
+		let actionRowOffset: number | undefined;
+		if (actionRow) {
+			actionRowOffset = rows.length;
+			rows.push(actionRow);
+		}
+		rows.push(bottom);
+		return { rows, actionRowOffset };
+	}
+
+	return { rows: [], actionRowOffset: undefined };
 }
 
 function buildSidebarItems(entries: readonly SidebarEntry[]): SidebarItem[] {
@@ -196,6 +281,7 @@ export function layoutSidebar(
 	width: number,
 	height: number,
 	scrollOffset = 0,
+	notice?: SidebarNotice,
 ): SidebarLayout {
 	const rows: string[] = [];
 	const row = (text: string, active: boolean) =>
@@ -203,8 +289,14 @@ export function layoutSidebar(
 
 	row(` ${selected === 0 ? "▶" : " "} Overview`, selected === 0);
 
+	// Always keep Overview, the top rule and at least one list row above any pinned box.
+	const noticeBudget = Math.max(0, height - 3);
+	const box = notice
+		? renderSidebarNotice(notice, width, noticeBudget)
+		: { rows: [], actionRowOffset: undefined };
+
 	const items = buildSidebarItems(entries);
-	const listHeight = Math.max(0, height - 2);
+	const listHeight = Math.max(0, height - 2 - box.rows.length);
 	const maxOffset = Math.max(0, items.length - listHeight);
 	let offset = clamp(scrollOffset, 0, maxOffset);
 
@@ -275,16 +367,23 @@ export function layoutSidebar(
 		);
 	}
 
-	while (rows.length < height) rows.push(" ".repeat(width));
-	const clipped = rows.slice(0, height);
-	const lastIdx = clipped.length - 1;
-	const lastRow = lastIdx >= 0 ? clipped[lastIdx] : undefined;
+	const listRegionHeight = Math.max(0, height - box.rows.length);
+	while (rows.length < listRegionHeight) rows.push(" ".repeat(width));
+	const clippedList = rows.slice(0, listRegionHeight);
+	const lastIdx = clippedList.length - 1;
+	const lastRow = lastIdx >= 0 ? clippedList[lastIdx] : undefined;
 	if (hasBelow && listHeight < 2 && lastRow !== undefined) {
-		clipped[lastIdx] = fit(
+		clippedList[lastIdx] = fit(
 			`${Bun.sliceAnsi(lastRow, 0, Math.max(0, width - 2))} ${pc.yellow("▼")}`,
 			width,
 		);
 	}
+
+	const clipped = [...clippedList, ...box.rows].slice(0, height);
+	const actionRow =
+		box.actionRowOffset !== undefined
+			? clippedList.length + box.actionRowOffset
+			: undefined;
 
 	return {
 		rows: clipped,
@@ -295,6 +394,7 @@ export function layoutSidebar(
 			const item = visible[paneRow - 2];
 			return item?.kind === "entry" ? item.selectIndex : undefined;
 		},
+		hitAction: (paneRow) => actionRow !== undefined && paneRow === actionRow,
 	};
 }
 
