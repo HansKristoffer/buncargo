@@ -18,6 +18,7 @@ import {
 	attachedRunNotice,
 	attachToExistingRun,
 	planAttachedPanes,
+	runTookOnSeed,
 	selectAttachableRun,
 	startRunLogTail,
 } from "./dev-attach";
@@ -112,6 +113,48 @@ describe("selectAttachableRun", () => {
 		expect(selectAttachableRun([newer, older], ["api"], own)?.sessionId).toBe(
 			"newer",
 		);
+	});
+});
+
+describe("runTookOnSeed", () => {
+	const seed = (status: NonNullable<RunEntry["seed"]>["status"]) => ({
+		status,
+		command: "bun run seed",
+		startedAt: "2026-12-01T10:00:00.000Z",
+	});
+	const serving = stubRun({
+		sessionId: "serving",
+		apps: [
+			appRow("firebase", 9099, { pid: 101 }),
+			appRow("admin", 3000, { pid: 102 }),
+		],
+	});
+
+	it("takes a run that serves every seed app and ran, runs or will run the seed", () => {
+		const apps = ["firebase", "admin"];
+		expect(runTookOnSeed({ ...serving, seedPlanned: true }, apps)).toBe(true);
+		for (const status of ["running", "succeeded", "not-needed"] as const) {
+			expect(runTookOnSeed({ ...serving, seed: seed(status) }, apps)).toBe(
+				true,
+			);
+		}
+	});
+
+	it("leaves the seed to this run when that run failed it, never seeded, or lacks a seed app", () => {
+		expect(
+			runTookOnSeed({ ...serving, seed: seed("failed") }, ["firebase"]),
+		).toBe(false);
+		// A library `start()` that skipped it, or a buncargo that never wrote it.
+		expect(runTookOnSeed(serving, ["firebase"])).toBe(false);
+		expect(
+			runTookOnSeed({ ...serving, seedPlanned: true }, ["firebase", "web"]),
+		).toBe(false);
+		const reusing = {
+			...serving,
+			seedPlanned: true,
+			apps: [appRow("firebase", 9099, { status: "reused" })],
+		};
+		expect(runTookOnSeed(reusing, ["firebase"])).toBe(false);
 	});
 });
 

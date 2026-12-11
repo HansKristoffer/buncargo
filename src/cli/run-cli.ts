@@ -1126,17 +1126,18 @@ async function runDevFlow<
 		// skip it (or a takeover would run the seed twice), so those keep the
 		// prompt. Loaded lazily so other startups pay nothing for it.
 		const workBeforeReuse =
-			overlapSeed ||
-			prepared.seed.kind === "after-apps" ||
-			(Boolean(args.values["with-links"]) && checkingLinks);
+			overlapSeed || (Boolean(args.values["with-links"]) && checkingLinks);
 		const attachModule =
 			tuiMode(args.values) !== "off" && !workBeforeReuse
 				? await import("./dev-attach")
 				: undefined;
+		// An after-apps seed does not keep it: the run it attaches to took that
+		// seed on once its apps were ready, as this run would have.
 		const existingRun = await attachModule?.findAttachableRun(
 			env.root,
 			running.names,
 			env,
+			prepared.seed,
 		);
 		if (attachModule && existingRun) {
 			if (prepared.servicesReady) {

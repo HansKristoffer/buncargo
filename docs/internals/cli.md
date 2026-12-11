@@ -95,7 +95,9 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   untouched and prints this run's hosts warnings, which the Overview showed. The registry's
   `captures` back the apps' actions; reactive tasks get no pane, since the registry keeps no state
   of them. Every restart wait ends with the viewer, so `q` never waits out its timers. A seed or `--with-links` still to run, `--no-tui`, or no single
-  run serving every app keeps the prompt instead, since attaching would skip that work.
+  run serving every app keeps the prompt instead, since attaching would skip that work. An
+  after-apps seed is not left to run when the run serving its apps took it on (`runTookOnSeed`:
+  its `seed` or `seedPlanned`, and the seed did not fail); `seed.check` never runs for the viewer.
 - **Takeover prompt** (`takeover.ts`): `y` (or `--takeover`) stops those ports' owners and
   spawns them here. Reuse stays the default and a bare Enter declines, because taking over kills
   servers in a terminal the developer may not be looking at. Only apps with a `devCommand` are
