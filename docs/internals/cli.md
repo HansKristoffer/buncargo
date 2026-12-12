@@ -260,7 +260,8 @@ read. A replies directory a wait created is removed with it while empty.
   before the request, or a pid-less row once seen `starting`, because the `restarting` mark and the
   new pid are queued registry patches that can land after the answer. A name with no row is a
   reactive task, which has no readiness. With `reseed` it then waits for a seed that started after
-  the request and follows this restart (`seedRerunVerdict`). Steps (new pid, `milestones` keyed by
+  the request and follows this restart (`seedRerunVerdict`). A seed already recorded before the
+  request is excluded even if its start and the request share a millisecond. Steps (new pid, `milestones` keyed by
   their `at` since the row keeps only the last 20, ready, the seed rerun) print once each, to
   stderr under `--json`. Exits 4–6 exist only for `--wait`.
 

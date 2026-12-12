@@ -321,7 +321,7 @@ function formatStep(name: string, seen: RestartStepJson): string {
 /** What one request came to, and what `--wait` needs to follow it. */
 interface Asked {
 	result: RestartResultJson;
-	/** The run that answered. */
+	/** The run as it stood before the request, including its previous seed. */
 	run?: RunEntry;
 	/** The app's pid before the request: `--wait` reads only a newer process. */
 	before?: number;
@@ -508,7 +508,7 @@ async function restartApp(
 
 	return {
 		result: queued ? { ...answered, queued } : answered,
-		run: latestRun,
+		run,
 		before,
 		requestedAt,
 	};
@@ -670,6 +670,10 @@ async function waitForApp(
 				read,
 				(entry) => {
 					if (!entry) return "run-ended";
+					// A seed already present before the request can share its
+					// millisecond. Its completion belongs to the previous start.
+					if (entry.seed && entry.seed.startedAt === run.seed?.startedAt)
+						return;
 					const verdict = seedRerunVerdict(
 						entry.seed,
 						options.requestedAt,
