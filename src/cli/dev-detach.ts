@@ -285,7 +285,7 @@ export function unreportedApps(
 const DETACH_EXIT = { ok: 0, failed: 1, timeout: 2 } as const;
 
 /** How long `dev --detach` waits for apps to settle before exiting 2. */
-const DETACH_TIMEOUT_MS = 10 * 60_000;
+export const DETACH_TIMEOUT_SECONDS = 10 * 60;
 
 function readLog(path: string): string {
 	try {
@@ -316,23 +316,30 @@ const OUTCOME_EXIT = {
 	timeout: DETACH_EXIT.timeout,
 } as const satisfies Record<DetachedResultJson["outcome"], number>;
 
-/**
- * Start the run in the background, wait for it, and return a
- * {@link DETACH_EXIT} code. A run that finished cleanly with nothing left to
- * run (every selected app already running elsewhere) also exits 0, as
- * attached `dev` does. `json` prints the outcome as one
- * {@link DetachedResultJson} instead of prose.
- */
-export async function runDetachedOutcome(input: {
+interface DetachedOptions {
 	root: string;
+	/** Working directory for the spawned detached child (default: `process.cwd()`). */
 	cwd?: string;
+	/** `--keep`: no idle limit. */
 	keep: boolean;
+	/** The `dev --detach` invocation, re-run without the flag ({@link detachedArgv}). */
 	argv: readonly string[];
+	/** How long apps may take to settle before this exits 2. */
 	timeoutMs: number;
+	/**
+	 * `--timing` (`"text"`), `--timing-json` (`"json"`) or `BUNCARGO_TIMING`:
+	 * print the run's breakdown as attached `dev` does. It never changes
+	 * when this returns: a run whose seed is still going reports it later.
+	 */
 	timing?: "text" | "json";
+	/** `--wait-seed`: return once the run's `seed.afterApps` seed ended too. */
 	waitSeed?: boolean;
+	/** `--wait-warmed`: return once every configured `warm` route answers (< 500). */
 	waitWarmed?: boolean;
-}): Promise<{
+}
+
+/** The shared result behind `dev --detach` and a fresh `start`. */
+export async function runDetachedOutcome(input: DetachedOptions): Promise<{
 	exitCode: number;
 	document: DetachedResultJson;
 	outcome: DetachedOutcome;
@@ -351,28 +358,9 @@ export async function runDetachedOutcome(input: {
 	};
 }
 
-export async function runDetached(input: {
-	root: string;
-	/** Working directory for the spawned detached child (default: `process.cwd()`). */
-	cwd?: string;
-	/** `--keep`: no idle limit. */
-	keep: boolean;
-	json: boolean;
-	/** The `dev --detach` invocation, re-run without the flag ({@link detachedArgv}). */
-	argv: readonly string[];
-	/** How long apps may take to settle before this exits 2. */
-	timeoutMs: number;
-	/**
-	 * `--timing` (`"text"`), `--timing-json` (`"json"`) or `BUNCARGO_TIMING`:
-	 * print the run's breakdown as attached `dev` does. It never changes
-	 * when this returns: a run whose seed is still going reports it later.
-	 */
-	timing?: "text" | "json";
-	/** `--wait-seed`: return once the run's `seed.afterApps` seed ended too. */
-	waitSeed?: boolean;
-	/** `--wait-warmed`: return once every configured `warm` route answers (< 500). */
-	waitWarmed?: boolean;
-}): Promise<number> {
+export async function runDetached(
+	input: DetachedOptions & { json: boolean },
+): Promise<number> {
 	const { exitCode, document, outcome } = await runDetachedOutcome(input);
 
 	if (input.json) {
@@ -410,7 +398,7 @@ export function detachDev(
 		keep: values.keep,
 		json: values.json,
 		argv: process.argv,
-		timeoutMs: DETACH_TIMEOUT_MS,
+		timeoutMs: DETACH_TIMEOUT_SECONDS * 1000,
 		timing: detachedTiming(values),
 		waitSeed: values["wait-seed"],
 		waitWarmed: values["wait-warmed"],
@@ -476,13 +464,13 @@ export function detachedFieldsFromRun(
  * `pending` while any app is still warming, `failed` with structured failures
  * if any route answered >= 500 or failed to warm, `done` otherwise.
  */
-export function warmWaitState(run: RunEntry): {
+export function warmWaitState(apps: readonly RunAppEntry[]): {
 	pending: boolean;
 	failures: RunFailure[];
 } {
 	const failures: RunFailure[] = [];
 	let pending = false;
-	for (const app of run.apps) {
+	for (const app of apps) {
 		if (app.status !== "ready" || !app.warm || app.warm.length === 0) continue;
 		const verdict = warmVerdict(app, new Set());
 		if (verdict.kind === "pending") {
@@ -502,16 +490,16 @@ export function warmWaitState(run: RunEntry): {
 	return { pending, failures };
 }
 
-async function startAndWait(input: {
-	root: string;
-	cwd?: string;
-	keep: boolean;
-	argv: readonly string[];
-	timeoutMs: number;
-	timing?: "text" | "json";
-	waitSeed?: boolean;
-	waitWarmed?: boolean;
-}): Promise<DetachedOutcome> {
+export function seedFailure(command: string): RunFailure {
+	return describeSeedFailure(
+		`The seed failed: \`${command}\`. The apps keep running.`,
+		[],
+		[],
+		[`\`${cliName()} logs seed\` has its whole output`],
+	);
+}
+
+async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 	const { root, timeoutMs } = input;
 	const argv = detachedArgv(input.argv);
 
@@ -674,10 +662,9 @@ async function startAndWait(input: {
 				down.length === 0 &&
 				!awaitingSeed &&
 				!seedFailed
-					? warmWaitState(run)
+					? warmWaitState(run.apps)
 					: { pending: false, failures: [] };
 			const awaitingWarm = warmState.pending;
-			const warmFailed = warmState.failures.length > 0;
 			// The breakdown comes once the run is ready, seed included. Wait for
 			// it only with no seed pending, no app down and time left, so asking
 			// for timing never changes when this returns or turns `up` into a
@@ -689,25 +676,6 @@ async function startAndWait(input: {
 				seed !== "pending" &&
 				report?.startup === undefined &&
 				remaining > 0;
-			const apps = (run?.apps ?? []).map((app) => ({
-				name: app.name,
-				status: app.status,
-				url: app.openUrl || null,
-				loopbackUrl: app.loopbackUrl || null,
-			}));
-			const services = (run?.services ?? []).map((service) => ({
-				name: service.name,
-				status: service.status,
-				url: service.url || null,
-				loopbackUrl: service.loopbackUrl || null,
-			}));
-			const profileField =
-				run?.profile !== undefined ? { profile: run.profile } : {};
-			const seedFields = {
-				...(run ? seedOf(run) : {}),
-				...(seed === "pending" ? { seedPending: true } : {}),
-			};
-
 			if (
 				run &&
 				settled &&
@@ -726,44 +694,23 @@ async function startAndWait(input: {
 							setupHints: report?.setupHints ?? [],
 						}),
 				);
-				if (seedFailed && run.seed) {
-					const cause = `The seed failed: \`${run.seed.command}\`. The apps keep running.`;
-					failures.push(
-						describeSeedFailure(
-							cause,
-							[],
-							[],
-							[`\`${cliName()} logs seed\` has its whole output`],
-						),
-					);
-				}
-				if (warmFailed) {
-					failures.push(...warmState.failures);
-				}
-				return outcome(
-					down.length === 0 && !seedFailed && !warmFailed ? "up" : "failed",
-					report,
-					{
-						apps,
-						services,
-						...profileField,
-						// What the run recorded: Tailscale mode records no limit, whatever
-						// `--keep` said.
-						idleLimitMs: run.idleLimitMs ?? null,
-						failures,
-						...seedFields,
-						...startupOf(report),
-					},
-				);
+				if (seedFailed && run.seed)
+					failures.push(seedFailure(run.seed.command));
+				failures.push(...warmState.failures);
+				return outcome(failures.length ? "failed" : "up", report, {
+					...detachedFieldsFromRun(run, report?.notStarted),
+					failures,
+					seedPending: seed === "pending",
+					...startupOf(report),
+				});
 			}
 
 			if (remaining <= 0) {
 				return outcome("timeout", report, {
-					apps,
-					services,
-					...profileField,
+					...(run && detachedFieldsFromRun(run, report?.notStarted)),
+					idleLimitMs: null,
 					failures: [],
-					...seedFields,
+					seedPending: seed === "pending",
 				});
 			}
 
@@ -779,10 +726,6 @@ async function startAndWait(input: {
 	}
 }
 
-function seedOf(run: RunEntry): Pick<DetachedResultJson, "seed"> {
-	return run.seed ? { seed: run.seed } : {};
-}
-
 function startupOf(
 	report: DetachedReport | undefined,
 ): Pick<DetachedResultJson, "startup"> {
@@ -790,7 +733,7 @@ function startupOf(
 }
 
 /** Print a failure block, past Bun's buffer: the parent exits right after. */
-function printFailure(failure: RunFailure): void {
+export function printFailure(failure: RunFailure): void {
 	const { message, hints } = formatRunFailure(failure);
 	log.errorNow(message, hints);
 }

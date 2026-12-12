@@ -1,9 +1,10 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { promiseTimeout } from "hanzio";
 import { findMonorepoRoot } from "../../core/ports";
 import {
 	isSessionLogDir,
+	type LogCursor,
 	listRunLogDirs,
 	readLogLines,
 } from "../../core/process/app-logs";
@@ -32,19 +33,6 @@ interface LogLine {
 	text: string;
 }
 
-/** A log file's lines from `offset` on, each tagged with its app. */
-function readLines(
-	file: string,
-	app: string,
-	offset = 0,
-): { lines: LogLine[]; size: number } {
-	const read = readLogLines(file, offset);
-	return {
-		lines: read.lines.map((line) => ({ app, ...line })),
-		size: read.offset,
-	};
-}
-
 /**
  * `buncargo logs`: app output from `.buncargo/logs`, for the current run or
  * the last one. What agents read, and what is left once the terminal scrolled.
@@ -60,7 +48,10 @@ async function readLogs(input: {
 	json: boolean;
 }): Promise<number> {
 	const { root, app, sessionId, since, tail, errorsOnly } = input;
-	const runs = await findRunsByRoot(root).catch((): RunEntry[] => []);
+	const runs =
+		app !== undefined && sessionId === undefined
+			? await findRunsByRoot(root).catch((): RunEntry[] => [])
+			: [];
 	const dir = pickRunLogDir(listRunLogDirs(root), runs, { app, sessionId });
 
 	if (!dir) {
@@ -109,19 +100,29 @@ async function readLogs(input: {
 		);
 	};
 
-	const offsets = new Map<string, number>();
-	const lines: LogLine[] = [];
-	for (const name of selected) {
+	const cursors = new Map<string, LogCursor>();
+	// Each app can contribute at most N rows to a plain tail. Filters need
+	// the earlier rows too, including the start of a structured error block.
+	const tailLines = errorsOnly || after !== undefined ? undefined : tail;
+	const read = (
+		name: string,
+		emit: (line: LogLine) => void,
+		limit?: number,
+	) => {
 		const file = join(dir, `${name}.log`);
-		const read = readLines(file, name);
-		lines.push(...read.lines);
-		offsets.set(name, read.size);
-	}
+		const next = readLogLines(file, cursors.get(name), { tailLines: limit });
+		cursors.set(name, next.cursor);
+		for (const row of next.lines) {
+			const line = { app: name, ...row };
+			if (keep(line)) emit(line);
+		}
+	};
 
-	const filtered = lines
-		.filter(keep)
-		.sort((a, b) => a.time.localeCompare(b.time));
-	const printable = tail !== undefined ? filtered.slice(-tail) : filtered;
+	const lines: LogLine[] = [];
+	for (const name of selected)
+		read(name, (line) => lines.push(line), tailLines);
+	lines.sort((a, b) => a.time.localeCompare(b.time));
+	const printable = tail !== undefined ? lines.slice(-tail) : lines;
 	if (input.json) {
 		const document = {
 			version: 1,
@@ -147,20 +148,10 @@ async function readLogs(input: {
 		if (due) checkedAt = Date.now();
 
 		for (const name of app === undefined ? readdirApps(dir) : selected) {
-			const file = join(dir, `${name}.log`);
-			if (!existsSync(file)) continue;
 			try {
-				const size = statSync(file).size;
-				const offset = offsets.get(name) ?? 0;
-				// Rotated: the file starts over.
-				const from = size < offset ? 0 : offset;
-				if (size === from) continue;
-
-				const read = readLines(file, name, from);
-				for (const line of read.lines.filter(keep)) print(line);
-				offsets.set(name, read.size);
+				read(name, print);
 			} catch (error) {
-				// File rotated between `existsSync` and `statSync`/`openSync`: retry next tick.
+				// The file rotated after the listing. Retry on the next tick.
 				if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
 				throw error;
 			}

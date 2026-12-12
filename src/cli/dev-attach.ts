@@ -7,6 +7,7 @@ import { pc } from "../core/colors";
 import {
 	isSessionLogDir,
 	LOG_EVENT_PREFIX,
+	type LogCursor,
 	type LogFileLine,
 	listRunLogDirs,
 	logsRoot,
@@ -233,7 +234,7 @@ export function startRunLogTail(
 	sessionId: string,
 	output: RunOutput,
 ): LogTailHandle {
-	const offsets = new Map<string, number>();
+	const cursors = new Map<string, LogCursor>();
 	const findDir = () =>
 		listRunLogDirs(root).findLast((dir) => isSessionLogDir(dir, sessionId));
 	let logDir: string | undefined;
@@ -256,12 +257,12 @@ export function startRunLogTail(
 		const fresh: Array<{ app: string; line: LogFileLine }> = [];
 		for (const file of listLogFiles(logDir)) {
 			const app = basename(file, ".log");
-			const offset = offsets.get(app);
+			const cursor = cursors.get(app);
 			try {
-				const next = readLogLines(join(logDir, file), offset ?? 0, {
-					tailBytes: offset === undefined ? INITIAL_LOG_BYTES : undefined,
+				const next = readLogLines(join(logDir, file), cursor, {
+					tailBytes: INITIAL_LOG_BYTES,
 				});
-				offsets.set(app, next.offset);
+				cursors.set(app, next.cursor);
 				for (const line of next.lines) fresh.push({ app, line });
 			} catch {
 				// Rotated or removed between the listing and the read: next tick.

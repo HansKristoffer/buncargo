@@ -6,7 +6,10 @@ import { probeContainerPort } from "./containers";
 import type { ContainerRuntimeAdapter } from "./types";
 
 export interface HealthCheckContext {
-	runtime: ContainerRuntimeAdapter;
+	runtime: Pick<
+		ContainerRuntimeAdapter,
+		"containers" | "exec" | "capabilities"
+	>;
 	projectName: string;
 	root?: string;
 	credentials?: { user?: string; database?: string };

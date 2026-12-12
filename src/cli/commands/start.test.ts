@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	buildRunEntry,
 	describeRun,
 	findRunsByRoot,
+	patchRun,
 	publishRun,
 } from "../../core/run-registry";
+import { runApp } from "../../core/run-registry.testing";
 import { interpolateCliName } from "../../core/runtime-flags";
 import { useTempDirs, useTempHome } from "../../core/test-env.testing";
 import { agentsGuide } from "../agents-guide";
@@ -157,6 +159,72 @@ describe("dev --detach split-brain prevention and `buncargo start`", () => {
 		const startDoc = JSON.parse(startRes.stdout) as StartJson;
 		expect(startDoc.exitCode).toBe(START_EXIT.conflict);
 		expect(startDoc.failures?.[0]?.cause).toContain("profile config differs");
+	});
+
+	it("waits for a requested app that the live supervisor is already starting", async () => {
+		await patchRun("live-s1", { restarting: ["api"] });
+		const immediate = runCli(root, ["start", "api", "--json"]);
+		expect(immediate.exitCode).toBe(0);
+		const result = runCli(root, [
+			"start",
+			"api",
+			"--wait",
+			"--timeout=1",
+			"--json",
+		]);
+		expect(result.exitCode).toBe(START_EXIT.timedOut);
+		expect(JSON.parse(result.stdout)).toMatchObject({
+			exitCode: START_EXIT.timedOut,
+			apps: [{ name: "api", status: "starting" }],
+		});
+	});
+
+	it("limits start --warmed to the selection while dev --wait-warmed checks the whole run", async () => {
+		const [run] = await findRunsByRoot(root);
+		const admin = runApp("admin", 14101, {
+			pid: process.pid,
+			warm: ["/login"],
+			milestones: [
+				{
+					text: "warming /login answered 500",
+					at: new Date().toISOString(),
+					failed: true,
+				},
+			],
+		});
+		await describeRun({ ...run, apps: [...run.apps, admin] });
+		const start = runCli(root, ["start", "api", "--warmed", "--json"]);
+		expect(start.exitCode).toBe(0);
+		const dev = runCli(root, [
+			"dev",
+			"api",
+			"--detach",
+			"--wait-warmed",
+			"--json",
+		]);
+		expect(dev.exitCode).toBe(1);
+		expect(JSON.parse(dev.stdout)).toMatchObject({
+			outcome: "failed",
+			failures: [{ code: "APP_FAILED", step: "admin" }],
+		});
+	});
+
+	it("does not report a run that ended during the detached config precheck as up", () => {
+		// Loading the config falls between selecting the live supervisor and
+		// reading its final state. End the run at that exact point.
+		appendFileSync(
+			join(root, "dev.config.ts"),
+			`
+			import { findRunsByRoot, retireRuns } from ${JSON.stringify(Bun.resolveSync("../../core/run-registry", import.meta.dir))};
+			await retireRuns(await findRunsByRoot(import.meta.dir));
+		`,
+		);
+		const result = runCli(root, ["dev", "api", "--detach", "--json"]);
+		expect(result.exitCode).toBe(1);
+		const doc = JSON.parse(result.stdout) as DetachedResultJson;
+		expect(doc.outcome).toBe("failed");
+		expect(doc.failures[0]?.cause).toContain("ended");
+		expect(doc.apps).toEqual([]);
 	});
 
 	it("merges additive apps in parallel via `start` (and `up` alias) with { url, loopbackUrl }", async () => {

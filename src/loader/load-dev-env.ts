@@ -1,4 +1,3 @@
-import { resolve } from "node:path";
 import { syncConfiguredCheckoutFiles } from "../core/checkout-files";
 import { markExternalCheckout } from "../core/state-paths";
 import { sameEnv } from "../core/utils";
@@ -22,7 +21,7 @@ import {
 import { evaluateConfigExport } from "./evaluate-config";
 import {
 	type ResolvedConfigLocation,
-	resolveConfigLocation,
+	requireConfigLocation,
 } from "./find-config-file";
 
 /**
@@ -98,16 +97,9 @@ export async function loadDevEnv<TConfig extends DevConfigLike = AnyDevConfig>(
 ): Promise<DevEnvironmentFor<TConfig>> {
 	const requested = options?.containerRuntime;
 
-	const cwd = resolve(options?.cwd ?? process.cwd());
-	const location = resolveConfigLocation(cwd, {
+	const location = requireConfigLocation(options?.cwd ?? process.cwd(), {
 		configPath: options?.configPath,
 	});
-
-	if (!location) {
-		throw new Error(
-			"No config file found. Create dev.config.ts with: export default defineDevConfig({ ... })",
-		);
-	}
 
 	const { configPath, root, external } = location;
 	markExternalCheckout(root, external);

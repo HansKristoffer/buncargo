@@ -48,35 +48,58 @@ export interface LogFileLine {
 	readonly text: string;
 }
 
-/**
- * A log file's complete lines from `offset` on, and the offset to read from
- * next. A line still being written waits for the next read; a file shorter
- * than `offset` rotated and is read from the start. `tailBytes` caps a read
- * from the start to the file's last bytes, so a long run opens at once.
- */
+/** A file can rotate and grow past its old size between two reads. */
+export interface LogCursor {
+	ino: number;
+	offset: number;
+}
+
+/** Find the newline before the last `count` complete records, skipping a partial final line. */
+function tailStart(fd: number, size: number, count: number): number {
+	const block = Buffer.allocUnsafe(Math.min(size, 64 * 1024));
+	let end = size;
+	while (end > 0) {
+		const start = Math.max(0, end - block.length);
+		const bytes = readSync(fd, block, 0, end - start, start);
+		if (bytes !== end - start) return 0;
+		for (let i = bytes - 1; i >= 0; i--) {
+			if (block[i] !== 0x0a) continue;
+			if (count === 0) return start + i + 1;
+			count--;
+		}
+		end = start;
+	}
+	return 0;
+}
+
+/** Read complete records from one open file. A partial final row waits for the next read. */
 export function readLogLines(
 	file: string,
-	offset = 0,
-	options: { tailBytes?: number } = {},
-): { lines: LogFileLine[]; offset: number } {
+	previous?: LogCursor,
+	options: { tailBytes?: number; tailLines?: number } = {},
+): { lines: LogFileLine[]; cursor: LogCursor } {
 	const fd = openSync(file, "r");
 	try {
-		const total = fstatSync(fd).size;
-		let from = total < offset ? 0 : offset;
-		const tail = options.tailBytes;
-		const cut = tail !== undefined && from === 0 && total > tail;
-		if (cut) from = total - tail;
-		if (total <= from) return { lines: [], offset: total };
+		const { size, ino } = fstatSync(fd);
+		const { tailBytes, tailLines } = options;
+		let from =
+			previous?.ino === ino && previous.offset <= size ? previous.offset : 0;
+		const cut = !previous && tailBytes !== undefined && size > tailBytes;
+		// Include the preceding byte so an exact line boundary keeps its whole row.
+		if (cut) from = size - tailBytes - 1;
+		if (!previous && tailLines !== undefined)
+			from = tailStart(fd, size, tailLines);
+		const cursor = { ino, offset: from };
+		if (size === from) return { lines: [], cursor };
 
-		const expected = total - from;
-		const buf = Buffer.allocUnsafe(expected);
+		const buf = Buffer.allocUnsafe(size - from);
 		let bytesRead = 0;
-		while (bytesRead < expected) {
+		while (bytesRead < buf.length) {
 			const n = readSync(
 				fd,
 				buf,
 				bytesRead,
-				expected - bytesRead,
+				buf.length - bytesRead,
 				from + bytesRead,
 			);
 			if (n === 0) break;
@@ -84,15 +107,15 @@ export function readLogLines(
 		}
 
 		const lastNewline = buf.subarray(0, bytesRead).lastIndexOf(0x0a);
-		if (lastNewline < 0) return { lines: [], offset: from };
+		if (lastNewline < 0) return { lines: [], cursor };
+		cursor.offset = from + lastNewline + 1;
 		const raw = buf.subarray(0, lastNewline).toString("utf8").split("\n");
-		// A cut start lands mid-line.
 		if (cut) raw.shift();
 		const lines = raw.filter(Boolean).map((line) => {
 			const space = line.indexOf(" ");
 			return { time: line.slice(0, space), text: line.slice(space + 1) };
 		});
-		return { lines, offset: from + lastNewline + 1 };
+		return { lines, cursor };
 	} finally {
 		closeSync(fd);
 	}

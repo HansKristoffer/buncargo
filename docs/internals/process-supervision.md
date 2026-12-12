@@ -59,8 +59,9 @@ while service-free apps start immediately. A blocking `AfterAppsTask` (`seed.aft
 - Scanners read the raw text, not `AppScreen`'s lines, because `AppScreen` holds a redrawn footer
   back until the app exits, which is where Shopify CLI prints its tunnel URL.
   `createStrippedLineFeed` is their one feed: an escape still open at a chunk's end waits for the
-  next chunk, so a colour code cut in two is still stripped. `line-splitter.ts` decodes as a stream
-  (a character cut at a chunk boundary would become U+FFFD) and caps a line at 64 KiB.
+  next chunk, so a colour code cut in two is still stripped. `line-splitter.ts` decodes as a stream,
+  scans each new chunk once for line breaks and caps lines at 65,536 UTF-16 code units. A split
+  at the cap keeps a surrogate pair together, even on a line delivered in one chunk.
 - `readyWhen` and `milestones` get a scanner per spawn, not `captures`, whose scanner reports only a
   changed value and would never see the line again after a restart. Milestones report every match,
   a repeated line included. Each spawn calls its listeners (captures, `readyWhen`, milestones,

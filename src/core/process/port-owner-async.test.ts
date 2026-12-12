@@ -33,7 +33,7 @@ it("prefers the selected backend and resolves independent backends concurrently"
 		runtime: adapter("apple", 3000),
 		fallbackRuntimes: [adapter("docker", 3000)],
 	});
-	expect(snapshot.owner(3000)).toMatchObject({
+	expect(snapshot.owner(3000, "containers")).toMatchObject({
 		kind: "container",
 		container: { id: "apple", runtime: "apple" },
 	});
@@ -56,6 +56,33 @@ it("resolves supplied cwd data for a process-held port", async () => {
 		cwd: "/checkout",
 	});
 	expect(snapshot.isBusy(3001)).toBe(false);
+});
+
+it("can check a local listener before a pid lookup without bypassing pid exclusions", async () => {
+	const [port] = freePorts(1);
+	const held = Bun.listen({
+		hostname: "127.0.0.1",
+		port,
+		socket: { data() {} },
+	});
+	try {
+		const options = { ports: [port], skipContainers: true };
+		const snapshot = await createPortOwnerSnapshotAsync(options);
+		expect(snapshot.isBusy(port)).toBe(true);
+		expect(snapshot.owner(port, "containers")).toBeNull();
+		expect(snapshot.owner(port)).toMatchObject({
+			kind: "process",
+			pids: [process.pid],
+		});
+		const ignored = await createPortOwnerSnapshotAsync({
+			...options,
+			ignorePids: [process.pid],
+		});
+		expect(ignored.isBusy(port)).toBe(false);
+		expect(ignored.owner(port)).toBeNull();
+	} finally {
+		held.stop(true);
+	}
 });
 
 it("cancels an in-flight container listing without blocking the event loop", async () => {

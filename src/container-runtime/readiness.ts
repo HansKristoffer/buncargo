@@ -22,7 +22,7 @@ import {
 	parseContainerState,
 	startupVerdict,
 } from "./container-state";
-import { diagnoseService, serviceContainerOf } from "./containers";
+import { diagnoseService, readServiceContainer } from "./containers";
 import { createBuiltInHealthCheck } from "./health-checks";
 import type { ContainerRuntimeAdapter, ServiceDiagnosis } from "./types";
 
@@ -31,10 +31,15 @@ const INITIAL_POLL_INTERVAL = 20;
 /** Steady-state cap for exponential backoff. */
 const MAX_POLL_INTERVAL = 200;
 
+type ReadinessRuntime = Pick<
+	ContainerRuntimeAdapter,
+	"displayName" | "capabilities" | "containers" | "logs" | "exec"
+>;
+
 export interface WaitForServiceOptions {
 	verbose?: boolean;
 	signal?: AbortSignal;
-	runtime: ContainerRuntimeAdapter;
+	runtime: ReadinessRuntime;
 	projectName: string;
 	root?: string;
 }
@@ -87,7 +92,7 @@ interface HealthPollContext {
 	serviceName: string;
 	/** What the runtime knows the container as. */
 	composeServiceName: string;
-	runtime: ContainerRuntimeAdapter;
+	runtime: ReadinessRuntime;
 	projectName: string;
 	probe: string;
 	port?: number;
@@ -125,14 +130,14 @@ async function observe(
 	signal?: AbortSignal,
 ): Promise<Observation | undefined> {
 	try {
-		const container = serviceContainerOf(
-			await withDeadline(
-				(probeSignal) => context.runtime.containers(probeSignal),
-				timeoutMs,
+		const container = await readServiceContainer(
+			context.runtime,
+			{
+				projectName: context.projectName,
+				serviceName: context.composeServiceName,
 				signal,
-			),
-			context.projectName,
-			context.composeServiceName,
+			},
+			performance.now() + timeoutMs,
 		);
 		if (!container) return undefined;
 
@@ -455,62 +460,36 @@ export async function waitForAllServices(
 	services: Record<string, ResolvedService>,
 	ports: Record<string, number>,
 	options: WaitForServiceOptions & {
-		verbose?: boolean;
 		/** Compose service names the runtime already reports healthy. */
 		healthyServices?: Set<string>;
 	},
 ): Promise<void> {
-	const { verbose = true, healthyServices, ...waitOptions } = options;
+	const { verbose = true, healthyServices, runtime, ...rest } = options;
 	const controller = new AbortController();
-	const cancel = () => controller.abort(options.signal?.reason);
+	const signal = options.signal
+		? AbortSignal.any([options.signal, controller.signal])
+		: controller.signal;
 
-	if (options.signal?.aborted) {
-		cancel();
-	} else {
-		options.signal?.addEventListener("abort", cancel, { once: true });
-	}
-	waitOptions.signal = controller.signal;
-	// Share concurrent container listings across services polling on the same tick.
-	// `Object.create` rather than a spread: an adapter a library caller passes
-	// may keep its members on a prototype (a class), which a spread drops.
-	const baseRuntime = waitOptions.runtime;
-	let inflightContainers:
-		| Promise<Awaited<ReturnType<ContainerRuntimeAdapter["containers"]>>>
-		| undefined;
-	const sharedRuntime: ContainerRuntimeAdapter = Object.assign(
-		Object.create(baseRuntime) as ContainerRuntimeAdapter,
-		{
-			containers(signal?: AbortSignal) {
-				if (!inflightContainers) {
-					inflightContainers = baseRuntime
-						.containers(controller.signal)
-						.finally(() => {
-							inflightContainers = undefined;
-						});
-				}
-				if (!signal || signal === controller.signal) return inflightContainers;
-				return new Promise((resolve, reject) => {
-					if (signal.aborted) {
-						reject(signal.reason);
-						return;
-					}
-					const onAbort = () => reject(signal.reason);
-					signal.addEventListener("abort", onAbort, { once: true });
-					inflightContainers?.then(
-						(value) => {
-							signal.removeEventListener("abort", onAbort);
-							resolve(value);
-						},
-						(error) => {
-							signal.removeEventListener("abort", onAbort);
-							reject(error);
-						},
-					);
+	// Only overlap shares a listing. readServiceContainer bounds each waiter
+	// independently, and only the group signal cancels the underlying request.
+	let listing: ReturnType<ReadinessRuntime["containers"]> | undefined;
+	const waitOptions: WaitForServiceOptions = {
+		...rest,
+		signal,
+		verbose,
+		runtime: {
+			displayName: runtime.displayName,
+			capabilities: runtime.capabilities,
+			exec: (request) => runtime.exec(request),
+			logs: (request) => runtime.logs(request),
+			containers() {
+				listing ??= runtime.containers(signal).finally(() => {
+					listing = undefined;
 				});
+				return listing;
 			},
 		},
-	);
-	waitOptions.runtime = sharedRuntime;
+	};
 
 	let showedWait = false;
 	const cancelWait = verbose
@@ -527,14 +506,13 @@ export async function waitForAllServices(
 					name,
 					config,
 					ports[name],
-					{ ...waitOptions, verbose },
+					waitOptions,
 					healthyServices?.has(config.serviceName),
 				);
 			}),
 		);
 	} finally {
 		controller.abort();
-		options.signal?.removeEventListener("abort", cancel);
 		cancelWait();
 	}
 

@@ -159,7 +159,12 @@ that cgroup.
   is dead and they are a minute old, keeping the newest ended run's log. A
   `detached-starting-<pid>.log` (the log before the run has a pid) goes once that `dev --detach` is
   dead and the file is a minute old. Removal is best effort, since `AppLogs` prunes as it opens.
-- The parent never loads the config: it waits on the registry entry whose `pid` is the child's,
+- The parent resolves the config location once. It evaluates the config only to validate an
+  explicit app or profile or to plan reuse of a live supervisor. `live-start.ts` shares this path
+  with `start`. It requests missing apps in parallel and checks the requested rows together in
+  the same session, including apps already starting. All waits share the original deadline.
+  A vanished session fails the request.
+- For a fresh run the parent waits on the registry entry whose `pid` is the child's,
   woken by `runs.json` or the report changing, the child's exit, or `watchRegistryFiles`' 2 s
   fallback. Whether the selection has an app to spawn is the child's to say (`expectApps`), so an
   empty `apps` list means "claimed", not "done". A config error reaches the parent as the child's

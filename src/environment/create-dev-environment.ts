@@ -383,15 +383,13 @@ function createEnvironment(
 		startServers: (options = {}) =>
 			withLossNotice(missingContainers, () =>
 				coordinator.start(
-					(signal) => servers.startServersOnly({ ...options, signal }),
+					(signal) => servers.startServers({ ...options, signal }),
 					options.signal,
 					(pids) => Object.keys(pids).length > 0,
 				),
 			),
 		waitForServers: (options = {}) =>
-			withLossNotice(missingContainers, () =>
-				servers.waitForServersReady(options),
-			),
+			withLossNotice(missingContainers, () => servers.waitForServers(options)),
 
 		// Utilities
 		// Every computed name is set, which the env's record type cannot say.

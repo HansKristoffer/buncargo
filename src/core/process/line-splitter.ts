@@ -21,17 +21,28 @@ export function createLineSplitter(handlers: {
 	const decoder = new TextDecoder();
 	let buffer = "";
 
-	const drain = () => {
-		let newline = buffer.indexOf("\n");
-		while (newline !== -1) {
-			handlers.onLine(buffer.slice(0, newline));
-			buffer = buffer.slice(newline + 1);
-			newline = buffer.indexOf("\n");
-		}
+	// Only scan new text for line endings. A partial line can arrive a byte at a time.
+	const drain = (text: string) => {
+		let from = 0;
+		for (;;) {
+			const newline = text.indexOf("\n", from);
+			buffer += newline < 0 ? text.slice(from) : text.slice(from, newline);
 
-		while (buffer.length > MAX_LINE_CHARS) {
-			handlers.onLine(buffer.slice(0, MAX_LINE_CHARS));
-			buffer = buffer.slice(MAX_LINE_CHARS);
+			while (buffer.length > MAX_LINE_CHARS) {
+				// Leave a surrogate pair together at a chunk boundary.
+				const last = buffer.charCodeAt(MAX_LINE_CHARS - 1);
+				const cut =
+					last >= 0xd800 && last <= 0xdbff
+						? MAX_LINE_CHARS - 1
+						: MAX_LINE_CHARS;
+				handlers.onLine(buffer.slice(0, cut));
+				buffer = buffer.slice(cut);
+			}
+
+			if (newline < 0) return;
+			handlers.onLine(buffer);
+			buffer = "";
+			from = newline + 1;
 		}
 	};
 
@@ -44,12 +55,10 @@ export function createLineSplitter(handlers: {
 			if (!text) return;
 
 			handlers.onText?.(text);
-			buffer += text;
-			drain();
+			drain(text);
 		},
 		end() {
-			buffer += decoder.decode();
-			drain();
+			drain(decoder.decode());
 
 			if (buffer) handlers.onLine(buffer);
 			buffer = "";

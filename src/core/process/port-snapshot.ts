@@ -26,38 +26,27 @@ export function emptyListenerSnapshot(): ListenerSnapshot {
 	return { pidsByPort: new Map(), commandByPid: new Map() };
 }
 
-/** Listening socket inodes per host port, from `/proc/net/tcp{,6}`. */
-export type ListeningInodesByPort = Map<number, string[]>;
+/** Host port → listening socket inode → owning uid from `/proc/net/tcp{,6}`. */
+export type ListeningInodesByPort = Map<number, Map<string, number>>;
 
 export const PROC_TCP_FILES = ["/proc/net/tcp", "/proc/net/tcp6"] as const;
-const TCP_LISTEN_STATE = "0A";
 
 /**
- * The socket rows of `/proc/net/tcp` or `/proc/net/tcp6`: the local port (the
- * second column is `ADDRESS:PORT` in hex), the state (fourth column: `0A`
- * listening, `01` established) and the socket inode. Scans by `indexOf`, not
- * `split("\n")`: this runs on every port-owner check.
+ * Linux tcp and tcp6 use the same columns. Match the requested state (4)
+ * before extracting the local hex port (2), uid (8) and inode (10). Horizontal
+ * whitespace keeps a truncated row from consuming the next one.
  */
 export function* procNetTcpRows(
 	content: string,
-): Generator<{ port: number; state: string; inode: string }> {
-	let pos = content.indexOf("\n") + 1;
-	while (pos > 0 && pos < content.length) {
-		const end = content.indexOf("\n", pos);
-		const line = end === -1 ? content.slice(pos) : content.slice(pos, end);
-		pos = end === -1 ? content.length : end + 1;
-
-		const trimmed = line.trim();
-		if (!trimmed) continue;
-		const fields = trimmed.split(/\s+/);
-		const local = fields[1];
-		if (!local) continue;
-		const colon = local.lastIndexOf(":");
-		if (colon === -1) continue;
-		const port = Number.parseInt(local.slice(colon + 1), 16);
-		if (!Number.isInteger(port) || port <= 0) continue;
-
-		yield { port, state: fields[3], inode: fields[9] };
+	state: "0A" | "01",
+): Generator<{ port: number; uid: number; inode: string }> {
+	const row = new RegExp(
+		String.raw`^[ \t]*\d+:[ \t]+[\da-f]+:([\da-f]{4})[ \t]+\S+[ \t]+${state}(?:[ \t]+\S+){3}[ \t]+(\d+)[ \t]+\S+[ \t]+(\d+)(?=\s|$)`,
+		"gim",
+	);
+	for (const [, local, uid, inode] of content.matchAll(row)) {
+		const port = Number.parseInt(local, 16);
+		if (port > 0) yield { port, uid: Number(uid), inode };
 	}
 }
 
@@ -71,13 +60,13 @@ export function parseProcNetTcp(
 	wantPorts?: ReadonlySet<number>,
 	target: ListeningInodesByPort = new Map(),
 ): ListeningInodesByPort {
-	for (const { port, state, inode } of procNetTcpRows(content)) {
-		if (state !== TCP_LISTEN_STATE || !inode || inode === "0") continue;
+	for (const { port, uid, inode } of procNetTcpRows(content, "0A")) {
+		if (inode === "0") continue;
 		if (wantPorts && !wantPorts.has(port)) continue;
 
 		const existing = target.get(port);
-		if (!existing) target.set(port, [inode]);
-		else if (!existing.includes(inode)) existing.push(inode);
+		if (existing) existing.set(inode, uid);
+		else target.set(port, new Map([[inode, uid]]));
 	}
 	return target;
 }
@@ -150,7 +139,7 @@ export function resolveLinuxInodeOwners(
 
 	const portsByInode = new Map<string, number[]>();
 	for (const [port, inodes] of inodesByPort) {
-		for (const inode of inodes) {
+		for (const inode of inodes.keys()) {
 			const list = portsByInode.get(inode);
 			if (!list) portsByInode.set(inode, [port]);
 			else if (!list.includes(port)) list.push(port);

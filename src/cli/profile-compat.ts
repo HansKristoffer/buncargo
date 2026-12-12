@@ -6,18 +6,12 @@ import {
 } from "../config";
 import { applyProfileIntegrations } from "../config/integrations";
 import type { RunEntry } from "../core/run-registry";
-import {
-	REGISTRY_FALLBACK_MS,
-	watchCheckoutRuns,
-} from "../core/run-registry-watch";
 import { cliName } from "../core/runtime-flags";
-import { evaluateConfigExport, resolveConfigLocation } from "../loader";
+import { evaluateConfigExport, type ResolvedConfigLocation } from "../loader";
 import { assertOnlyAppNames, planStart, startableApps } from "../planning";
 import type { AnyProfileConfig, IntegrationConfig } from "../types";
-import { pollRuns, seedWaitVerdict } from "./commands/wait";
-import { warmWaitState } from "./dev-detach";
 import { CliError } from "./errors";
-import { describeSeedFailure, type RunFailure } from "./run-failure";
+import type { RunFailure } from "./run-failure";
 
 const RUNTIME_PROFILE_FIELDS = [
 	"env",
@@ -84,15 +78,10 @@ export function checkProfileCompatibility(
  * ports or reaching Docker: used for synchronous `--profile` / `<app>` checks
  * before daemonizing or merging into a live run.
  */
-export async function loadConfigForPrecheck(
-	cwd: string,
-	options: { configPath?: string; profile?: string } = {},
-): Promise<{ root: string; config: IntegrationConfig } | undefined> {
-	const location = resolveConfigLocation(cwd, {
-		configPath: options.configPath,
-	});
-	if (!location) return undefined;
-
+export async function loadStartPlan(
+	location: ResolvedConfigLocation,
+	request: { profile?: string; apps?: readonly string[] },
+) {
 	const mod = (await import(location.configPath)) as { default?: unknown };
 	if (mod.default === undefined) {
 		throw new CliError(
@@ -106,23 +95,9 @@ export async function loadConfigForPrecheck(
 	) as unknown as IntegrationConfig;
 	const config = applyProfileIntegrations(raw, {
 		root: location.root,
-		profile: options.profile,
+		profile: request.profile,
 		external: location.external,
 	});
-	return { root: location.root, config };
-}
-
-/**
- * Validate requested `--profile` and/or explicit `<app>...` against `config`
- * synchronously and return the startable app names in start order.
- */
-export function resolveRequestedApps(
-	config: IntegrationConfig,
-	request: { profile?: string; apps?: readonly string[] },
-): {
-	targetApps: string[];
-	allStartableApps: string[];
-} {
 	const profiles = config.profiles ?? {};
 	if (request.profile !== undefined && !profiles[request.profile]) {
 		const { message, hint } = describeUnknownProfile(request.profile, profiles);
@@ -154,110 +129,41 @@ export function resolveRequestedApps(
 		onlyApps: selected,
 	});
 	return {
+		root: location.root,
+		profiles,
+		request,
 		targetApps: Object.keys(startableApps(planned.apps, false)),
 		allStartableApps,
 	};
 }
 
-/** Apps configured with a `devCommand` that are not currently live in `run`. */
-export function notStartedAppsForRun(
-	allStartableApps: readonly string[],
-	run: Pick<RunEntry, "apps">,
-): string[] {
-	const inRun = new Set(run.apps.map((app) => app.name));
-	return allStartableApps.filter((name) => !inRun.has(name));
-}
+export type StartPlan = Awaited<ReturnType<typeof loadStartPlan>>;
 
-/** Error message + hints when a requested profile conflicts with a live run's profile. */
-export function profileConflictError(input: {
-	activeProfile: string | undefined;
-	requestedProfile: string | undefined;
-	pid: number;
-	diffFields: readonly string[];
-	allowTakeoverHint: boolean;
-}): { message: string; hints: string[] } {
-	const bin = cliName();
-	const from = input.activeProfile ?? "default";
-	const to = input.requestedProfile ?? "default";
-	const takeover = input.allowTakeoverHint ? " (or pass --takeover)" : "";
-	return {
-		message: `Cannot switch from profile "${from}" to "${to}" while a run is active (pid ${input.pid}): profile config differs (${input.diffFields.join(", ")}).`,
-		hints: [
-			`Stop the active run first with \`${bin} stop\`, then start profile "${to}"${takeover}.`,
-		],
-	};
-}
-
-/**
- * Wait on a live run for `--wait-seed` and/or `--wait-warmed` after apps are up.
- */
-export async function waitForLiveRunSettle(
+/** Explicit app names extend the active profile without switching it. */
+export function profileConflict(
+	plan: StartPlan,
 	run: RunEntry,
-	options: {
-		waitSeed?: boolean;
-		waitWarmed?: boolean;
-		timeoutMs: number;
-	},
-): Promise<{
-	run: RunEntry | undefined;
-	timedOut: boolean;
-	failures: RunFailure[];
-}> {
-	if (!options.waitSeed && !options.waitWarmed) {
-		return { run, timedOut: false, failures: [] };
-	}
+	allowTakeover: boolean,
+): RunFailure | undefined {
+	const { request } = plan;
+	if (request.apps !== undefined) return;
+	const compat = checkProfileCompatibility(
+		plan.profiles,
+		run.profile,
+		request.profile,
+	);
+	if (compat.compatible) return;
 
-	const watch = watchCheckoutRuns(run.root, {
-		fallbackMs: REGISTRY_FALLBACK_MS,
-	});
-	try {
-		const deadline = Date.now() + options.timeoutMs;
-		const read = async () =>
-			(await watch.read()).find((entry) => entry.sessionId === run.sessionId);
-		const polled = await pollRuns(
-			read,
-			(entry) => {
-				if (!entry) return { entry: undefined, failures: [] as RunFailure[] };
-
-				const failures: RunFailure[] = [];
-				if (options.waitSeed) {
-					const seed = seedWaitVerdict(entry);
-					if (seed === "pending") return undefined;
-					if (seed === "failed" && entry.seed) {
-						failures.push(
-							describeSeedFailure(
-								`The seed failed: \`${entry.seed.command}\`. The apps keep running.`,
-								[],
-								[],
-								[`\`${cliName()} logs seed\` has its whole output`],
-							),
-						);
-						return { entry, failures };
-					}
-				}
-				if (options.waitWarmed) {
-					const warm = warmWaitState(entry);
-					if (warm.pending) return undefined;
-					if (warm.failures.length > 0) {
-						failures.push(...warm.failures);
-					}
-				}
-				return { entry, failures };
-			},
-			{ deadline, next: watch.next },
-		);
-		if (polled.kind === "timed-out") {
-			return { run: polled.last, timedOut: true, failures: [] };
-		}
-		if (polled.kind === "interrupted") {
-			return { run: polled.last, timedOut: false, failures: [] };
-		}
-		return {
-			run: polled.value.entry,
-			timedOut: false,
-			failures: polled.value.failures,
-		};
-	} finally {
-		watch.close();
-	}
+	const from = run.profile ?? "default";
+	const to = request.profile ?? "default";
+	const takeover = allowTakeover ? " (or pass --takeover)" : "";
+	return {
+		code: "PROFILE_CONFLICT",
+		cause: `Cannot switch from profile "${from}" to "${to}" while a run is active (pid ${run.pid}): profile config differs (${compat.diffFields.join(", ")}).`,
+		output: [],
+		hints: [
+			`Stop the active run first with \`${cliName()} stop\`, then start profile "${to}"${takeover}.`,
+		],
+		next: [],
+	};
 }

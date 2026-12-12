@@ -106,6 +106,20 @@ describe("watchRegistryFiles", () => {
 		expect(await tick).toBe("fallback");
 	});
 
+	it("refreshes liveness even when a write arrives during every read", async () => {
+		const fake = fakeDeps();
+		const waker = watchRegistryFiles([RUNS], { fallbackMs: 2_000 }, fake.deps);
+		fake.event("/state", "runs.json");
+		fake.advance(2_000);
+		expect(await waker.next()).toBe("fallback");
+
+		// That read also covers the queued change.
+		const next = waker.next();
+		fake.advance(2_000);
+		expect(await next).toBe("fallback");
+		waker.close();
+	});
+
 	it("still ticks on a filesystem it cannot watch", async () => {
 		const fake = fakeDeps(["/state"]);
 		const waker = watchRegistryFiles([RUNS], { fallbackMs: 2_000 }, fake.deps);

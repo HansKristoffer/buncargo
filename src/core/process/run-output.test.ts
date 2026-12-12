@@ -173,6 +173,17 @@ describe("RunOutput.pipe", () => {
 		expect(texts.join("")).toBe("café ready\n");
 	});
 
+	it("caps a complete oversized line without splitting an emoji across log entries", () => {
+		const output = new RunOutput({ terminals: "pipe" });
+		const stream = new PassThrough();
+		output.pipe("api", stream);
+		const prefix = "x".repeat(MAX_LINE_CHARS - 1);
+		stream.write(`${prefix}🌱ready\nnext\n`);
+		const lines = output.tail("api");
+		expect(lines.map((line) => line.length)).toEqual([prefix.length, 7, 4]);
+		expect(lines[1]).toBe("🌱ready");
+	});
+
 	it("ends a line that never ends at the cap, keeping the rest for the next", () => {
 		const output = new RunOutput({ terminals: "pipe" });
 		const stream = new PassThrough();

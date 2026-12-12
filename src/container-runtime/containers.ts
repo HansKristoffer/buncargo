@@ -233,6 +233,27 @@ export async function containerPortOwners(
 	}
 }
 
+/** Each caller keeps its own deadline even when readiness shares a listing. */
+export async function readServiceContainer(
+	runtime: Pick<ContainerRuntimeAdapter, "containers">,
+	request: Pick<
+		ServiceDiagnosisRequest,
+		"signal" | "projectName" | "serviceName"
+	>,
+	deadline: number,
+): Promise<RuntimeContainer | undefined> {
+	const containers = await withDeadline(
+		(signal) => runtime.containers(signal),
+		remainingTime(deadline),
+		request.signal,
+	);
+	return serviceContainerOf(
+		containers,
+		request.projectName,
+		request.serviceName,
+	);
+}
+
 /** Lines of container output a diagnosis collects. */
 const LOG_TAIL = 20;
 
@@ -248,15 +269,7 @@ export async function diagnoseService(
 	const deadline = performance.now() + (request.timeoutMs ?? 2000);
 
 	try {
-		const container = serviceContainerOf(
-			await withDeadline(
-				(signal) => runtime.containers(signal),
-				remainingTime(deadline),
-				request.signal,
-			),
-			request.projectName,
-			request.serviceName,
-		);
+		const container = await readServiceContainer(runtime, request, deadline);
 		if (!container) return undefined;
 
 		const state = {
@@ -303,15 +316,7 @@ export async function probeContainerPort(
 	const deadline = performance.now() + request.timeoutMs;
 
 	try {
-		const container = serviceContainerOf(
-			await withDeadline(
-				(signal) => runtime.containers(signal),
-				remainingTime(deadline),
-				request.signal,
-			),
-			request.projectName,
-			request.serviceName,
-		);
+		const container = await readServiceContainer(runtime, request, deadline);
 		// Unanswered fails the probe, which the next poll asks again.
 		if (!container?.address || !isContainerServing(container.state)) {
 			return false;

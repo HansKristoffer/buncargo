@@ -26,7 +26,9 @@ on it, and `create-dev-environment.ts` only composes them. Extract a concern int
 into a second copy missing captures, `BUNCARGO_WORKSPACE_ID` or the CA path. `getEnvVar` memoises
 the view per config object, keyed by root and `process.env`, and reads live state (named URLs,
 captures) on every call. The context never shares that memo: an environment built after an
-allocation must read the new block. What `start()` leaves to the CLI is in
+allocation must read the new block. Both preparation paths use `prepareAllocation` to validate
+the selected services once, then supply a port lookup. Only successful allocation publishes the
+selection and updates the existing port maps. What `start()` leaves to the CLI is in
 [what only `buncargo dev` does](./overview.md#what-only-buncargo-dev-does).
 
 ## One pipeline

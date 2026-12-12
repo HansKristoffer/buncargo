@@ -93,7 +93,10 @@ recorded in `~/.buncargo/events.json`.
   `startupVerdict` aborts on a stopped container or one seen restarting on two readings in a row (a
   preset's restart policy would otherwise keep a crash loop up until the timeout), matched
   positively so an unseen state keeps polling. Logs (`diagnoseService`) are fetched once, when the
-  wait fails, never per reading. Apple drops `restart`, so only Docker loops.
+  wait fails, never per reading. `waitForAllServices` shares a listing only while it is in flight.
+  Each `readServiceContainer` call keeps its own deadline. The group cancels the listing on
+  shutdown or failure, and calls adapter methods on the original instance. Apple drops
+  `restart`, so only Docker loops.
 - When `capabilities.hostPortProbe` is true, `pg_isready` and `redis-cli` speak the Postgres v3
   `StartupMessage` (rejecting SQLSTATE `57P01`/`57P02`/`57P03`) and Redis RESP `PING` (`+PONG` or
   `-NOAUTH`) wire protocols directly over `127.0.0.1:<port>` with zero subprocesses; backends

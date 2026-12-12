@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { resolveServices } from "../config/resolve";
+import { useEnv } from "../core/test-env.testing";
 import { formatBannerHeader, formatEnvironmentBanner } from "./logging";
 
 function visible(text: string): string {
@@ -46,6 +47,7 @@ describe("formatBannerHeader", () => {
 
 describe("formatEnvironmentBanner", () => {
 	// The banner's links are for a terminal; under `bun test` stdout is a pipe.
+	useEnv({ NO_COLOR: undefined }, "all");
 	const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
 	beforeAll(() => {
 		Object.defineProperty(process.stdout, "isTTY", {

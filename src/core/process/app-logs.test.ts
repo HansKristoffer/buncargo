@@ -3,6 +3,7 @@ import {
 	appendFileSync,
 	existsSync,
 	mkdirSync,
+	renameSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -25,8 +26,32 @@ describe("readLogLines", () => {
 		]);
 
 		appendFileSync(file, "ond\n");
-		expect(readLogLines(file, first.offset).lines).toEqual([
+		expect(readLogLines(file, first.cursor).lines).toEqual([
 			{ time: "2026-12-11T09:00:01.000Z", text: "second" },
+		]);
+	});
+
+	it("reads the last complete rows across a long line and keeps a partial row for follow", () => {
+		const file = join(tempDir("buncargo-log-lines-"), "api.log");
+		const long = "ø".repeat(45_000);
+		writeFileSync(file, `1 old\n2 first\n3 ${long}\n4 wait`);
+		const read = readLogLines(file, undefined, { tailLines: 2 });
+		expect(read.lines.map((line) => line.time)).toEqual(["2", "3"]);
+		expect(read.lines[1].text).toBe(long);
+		appendFileSync(file, "ing\n");
+		expect(readLogLines(file, read.cursor).lines).toEqual([
+			{ time: "4", text: "waiting" },
+		]);
+	});
+
+	it("detects rotation even when the new file already exceeds the old offset", () => {
+		const file = join(tempDir("buncargo-log-lines-"), "api.log");
+		writeFileSync(file, "1 old\n");
+		const first = readLogLines(file);
+		renameSync(file, `${file}.1`);
+		writeFileSync(file, "2 already longer\n");
+		expect(readLogLines(file, first.cursor).lines).toEqual([
+			{ time: "2", text: "already longer" },
 		]);
 	});
 
@@ -36,12 +61,13 @@ describe("readLogLines", () => {
 			file,
 			"2026-12-11T09:00:00.000Z aaaa\n2026-12-11T09:00:01.000Z bbbb\n",
 		);
-		expect(readLogLines(file, 0, { tailBytes: 40 }).lines).toEqual([
+		expect(readLogLines(file, undefined, { tailBytes: 40 }).lines).toEqual([
 			{ time: "2026-12-11T09:00:01.000Z", text: "bbbb" },
 		]);
 
+		const first = readLogLines(file);
 		writeFileSync(file, "2026-12-11T09:00:02.000Z new\n");
-		expect(readLogLines(file, 1_000).lines).toEqual([
+		expect(readLogLines(file, first.cursor).lines).toEqual([
 			{ time: "2026-12-11T09:00:02.000Z", text: "new" },
 		]);
 	});

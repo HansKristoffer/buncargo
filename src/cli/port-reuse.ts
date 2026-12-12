@@ -88,7 +88,7 @@ function conflictDescriber(
 	}
 
 	return (port) => {
-		const owner = snapshot.owner(port);
+		const owner = snapshot.owner(port, "containers");
 		if (owner?.kind !== "container") return undefined;
 
 		const action = classifyPortOccupant(owner, {

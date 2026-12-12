@@ -32,7 +32,7 @@ export function resolveExposeTargets<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
 >(
-	env: DevEnvironment<TServices, TApps>,
+	env: Pick<DevEnvironment<TServices, TApps>, "services" | "apps" | "ports">,
 	exposeValue?: string,
 ): {
 	targets: PublicExposeTarget[];
@@ -40,11 +40,12 @@ export function resolveExposeTargets<
 	notEnabledNames: string[];
 } {
 	const requestedNames = parseExposeNames(exposeValue);
+	const ports = toPortMap(env.ports);
 	const knownTargets = new Map<string, PublicExposeTarget>();
 	const enabledTargets = new Map<string, PublicExposeTarget>();
 
 	for (const [name, config] of Object.entries(env.services)) {
-		const port = toPortMap(env.ports)[name];
+		const port = ports[name];
 		if (port === undefined) continue;
 		const target: PublicExposeTarget = { kind: "service", name, port };
 		knownTargets.set(name, target);
@@ -54,7 +55,7 @@ export function resolveExposeTargets<
 	}
 
 	for (const [name, config] of Object.entries(env.apps)) {
-		const port = toPortMap(env.ports)[name];
+		const port = ports[name];
 		if (port === undefined) continue;
 		const authority = appDialAuthority(config.host);
 		const target: PublicExposeTarget = {

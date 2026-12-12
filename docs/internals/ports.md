@@ -13,7 +13,9 @@ per port.
 - The read (`readPortPlan`) probes nothing. `getEnvVar` answers a `vite.config.ts` with the ports
   the environment is *using*, and it cannot resolve a runtime without importing the backends that
   import it back, so probing there would read this project's own service container as foreign and
-  shift the block onto a port nothing listens on.
+  shift the block onto a port nothing listens on. A matching held claim needs only its own
+  checkout's presence check. Searching or reusing a reclaimed block checks competing claims.
+  Both slab and offset searches produce candidates on demand and wrap once.
 - Allocation takes the resolved runtime: asking Docker about a port an Apple container published
   reports the `container` forwarder, which would shift the offset, change the generated model and
   Apple's `buncargo.service-hash`, and make every run recreate its containers on alternating ports.
@@ -121,7 +123,10 @@ one name share a database and one's teardown deletes the other's volume.
 
 - `process/port-snapshot.ts` reads TCP listeners (`/proc/net/tcp{,6}` on Linux with zero
   subprocesses; `lsof -Fpcn` on macOS), and `createPortOwnerSnapshot` (`port-owner.ts`) answers for
-  many ports from one read. The host read is skipped when the caller's container listing covers
+  many ports from one read. On Linux a listening socket with the current uid proves occupancy
+  for app classification. The foreign-container check uses the container listing. Asking for an
+  owner, ignoring pids or checking another uid still resolves the socket inodes to processes.
+  The host read is skipped when the caller's container listing covers
   every port, or a local bind probe proves every port free (privileged `EACCES` ports such as `:443`
   stay in the lookup so squatters are caught). Snapshots live for one phase: `classifyCliApps` hands
   its snapshot to wave 1 only when nothing intervened, and later layers, `killPortOwner` and
