@@ -376,11 +376,10 @@ it("--wait follows the seed the run reruns after the restart", async () => {
 	await patchRun("restart-session", { seed: seedState("succeeded") });
 	const rerun = (status: "succeeded" | "failed") =>
 		replaceApi("ready", reseed, async () => {
+			const seed = seedState("running", ["api"]);
+			await patchRun("restart-session", { seed });
 			await patchRun("restart-session", {
-				seed: seedState("running", ["api"]),
-			});
-			await patchRun("restart-session", {
-				seed: { ...seedState(status, ["api"]), durationMs: 5 },
+				seed: { ...seed, status, durationMs: 5 },
 			});
 		});
 
@@ -396,14 +395,29 @@ it("--wait follows the seed the run reruns after the restart", async () => {
 			"runs the seed (pnpm -s seed) once it is ready",
 		);
 	});
-	await withRun(rerun("failed"), async () => {
-		const document = await restartJson(["api"], 0);
-		expect(document.exitCode).toBe(RESTART_EXIT.seedFailed);
-		expect(document.results[0]?.wait).toMatchObject({
-			app: "ready",
-			seed: "failed",
-		});
-	});
+	// The second request shares the previous seed's millisecond. Its own
+	// rerun starts later, after the replacement is ready.
+	const previous = (await loadRuns())[0].seed;
+	if (!previous) throw new Error("Missing first seed rerun");
+	setSystemTime(new Date(previous.startedAt));
+	try {
+		await withRun(
+			async () => {
+				setSystemTime(new Date(Date.parse(previous.startedAt) + 1));
+				return rerun("failed")();
+			},
+			async () => {
+				const document = await restartJson(["api"], 1);
+				expect(document.exitCode).toBe(RESTART_EXIT.seedFailed);
+				expect(document.results[0]?.wait).toMatchObject({
+					app: "ready",
+					seed: "failed",
+				});
+			},
+		);
+	} finally {
+		setSystemTime();
+	}
 });
 
 // Right after `dev --detach` returned, the run refused a left-out app until
