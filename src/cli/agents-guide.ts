@@ -94,6 +94,10 @@ const TOPICS: readonly Topic[] = [
   background once ready; \`wait --app=<app> --warmed\` returns once every
   path is warmed, also when that was before the call: exit 3 when one failed
   to warm, 4 when the app has no \`warm\` list, 5 when no live run exists.
+- To add apps to a live run, use \`bunx buncargo start <app> --wait --json\`.
+  It waits even if the app was already starting. Exit 4 means the app failed,
+  stopped or the run ended. Exit 5 means the wait timed out. Use \`--warmed\`
+  to include the requested apps' warm routes.
 - When it fails, the last block of its output names what failed (an app, the
   seed or a step), shows its last 20 lines and the setup checks that warned,
   and says what to run next: \`dev --detach; echo $?\` shows it with the

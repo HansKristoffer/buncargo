@@ -10,13 +10,7 @@ import {
 	withoutPublicUrls,
 } from "../core/tunnel";
 import { assertOnlyAppNames, resolveSelectedApps } from "../planning";
-import type {
-	DevEnvironment,
-	DevServerPids,
-	OpenPublicTunnelsOptions,
-	OpenPublicTunnelsResult,
-	ResolvedApp,
-} from "../types";
+import type { DevEnvironment, ResolvedApp } from "../types";
 import type { AnyApps, AnyServices, DevEnvContext } from "./context";
 import type { DevEnvVarsApi } from "./env-vars";
 import type { AppPipeline, Prepared } from "./pipeline";
@@ -79,158 +73,120 @@ export function createServerHookRunner(
 	};
 }
 
-export interface DevServersApi {
-	startServersOnly(options?: {
-		signal?: AbortSignal;
-		productionBuild?: boolean;
-		verbose?: boolean;
-		onlyApps?: string[];
-	}): Promise<DevServerPids>;
-	waitForServersReady(options?: {
-		timeout?: number;
-		productionBuild?: boolean;
-		onlyApps?: string[];
-		expandRequired?: boolean;
-		logReady?: boolean;
-		verbose?: boolean;
-		signal?: AbortSignal;
-		onAppReady?: (name: string) => void;
-	}): Promise<void>;
-	openPublicTunnels(
-		options?: OpenPublicTunnelsOptions,
-	): Promise<OpenPublicTunnelsResult<AnyServices, AnyApps>>;
-}
-
 export function createServersApi(
 	ctx: DevEnvContext,
 	appPipeline: AppPipeline,
-): DevServersApi {
+): Pick<
+	DevEnvironment<AnyServices, AnyApps>,
+	"startServers" | "waitForServers" | "openPublicTunnels"
+> {
 	const { apps, services, ports, config } = ctx;
 
-	async function startServersOnly(
-		options: {
-			signal?: AbortSignal;
-			productionBuild?: boolean;
-			verbose?: boolean;
-			onlyApps?: string[];
-		} = {},
-	): Promise<DevServerPids> {
-		const { productionBuild = false, verbose = true, onlyApps } = options;
-		const selected = resolveSelectedApps(apps, onlyApps);
+	return {
+		async startServers(options = {}) {
+			const { productionBuild = false, verbose = true, onlyApps } = options;
+			const selected = resolveSelectedApps(apps, onlyApps);
 
-		if (Object.keys(selected.apps).length === 0) {
-			return {};
-		}
+			if (Object.keys(selected.apps).length === 0) {
+				return {};
+			}
 
-		// Whatever a start prepared, this spawns on its own: no seed beside it.
-		const prepared: Prepared = {
-			selection: {
-				appNames: Object.keys(selected.apps),
-				requiredServiceKeys: ctx.selectedServiceKeys,
-			},
-			apps: selected.apps,
-			hasServices: ctx.hasSelectedServices,
-			productionBuild,
-			verbose,
-			watchdog: false,
-			seed: { kind: "none" },
-		};
+			// Whatever a start prepared, this spawns on its own: no seed beside it.
+			const prepared: Prepared = {
+				selection: {
+					appNames: Object.keys(selected.apps),
+					requiredServiceKeys: ctx.selectedServiceKeys,
+				},
+				apps: selected.apps,
+				hasServices: ctx.hasSelectedServices,
+				productionBuild,
+				verbose,
+				watchdog: false,
+				seed: { kind: "none" },
+			};
 
-		const claimed = await appPipeline.claimApps(prepared, {
-			signal: options.signal,
-		});
-		return appPipeline.spawn(claimed, { signal: options.signal });
-	}
-
-	async function waitForServersReady(
-		options: {
-			productionBuild?: boolean;
-			onlyApps?: string[];
-			expandRequired?: boolean;
-			logReady?: boolean;
-			verbose?: boolean;
-			signal?: AbortSignal;
-			onAppReady?: (name: string) => void;
-		} = {},
-	): Promise<void> {
-		const {
-			productionBuild = false,
-			onlyApps,
-			expandRequired = true,
-		} = options;
-
-		// Without `expandRequired`, wait for exactly the named apps, not the apps they need.
-		const appsToWait =
-			onlyApps && !expandRequired
-				? pick(apps, onlyApps)
-				: resolveSelectedApps(apps, onlyApps).apps;
-
-		await waitForDevServers(appsToWait, ports, {
-			productionBuild,
-			signal: options.signal,
-			logReady: options.logReady,
-			verbose: options.verbose,
-			onAppReady: options.onAppReady,
-		});
-	}
-
-	async function openPublicTunnels(
-		options: OpenPublicTunnelsOptions = {},
-	): Promise<OpenPublicTunnelsResult<AnyServices, AnyApps>> {
-		const { names, waitForHealthy } = options;
-		const exposeList = names?.length ? names.join(",") : undefined;
-
-		if (waitForHealthy?.length) {
-			assertOnlyAppNames(apps, waitForHealthy);
-			await waitForDevServers(pick(apps, waitForHealthy), ports, {
-				verbose: config.options?.verbose ?? true,
-				productionBuild: false,
+			const claimed = await appPipeline.claimApps(prepared, {
 				signal: options.signal,
 			});
-		}
+			return appPipeline.spawn(claimed, { signal: options.signal });
+		},
 
-		const { targets, unknownNames, notEnabledNames } = resolveExposeTargets(
-			{ services, apps, ports } as DevEnvironment<AnyServices, AnyApps>,
-			exposeList,
-		);
+		async waitForServers(options = {}) {
+			const {
+				productionBuild = false,
+				onlyApps,
+				expandRequired = true,
+			} = options;
 
-		if (unknownNames.length > 0) {
-			throw new Error(`Unknown expose target(s): ${unknownNames.join(", ")}`);
-		}
-		if (notEnabledNames.length > 0) {
-			throw new Error(
-				`Target(s) missing expose: true: ${notEnabledNames.join(", ")}`,
+			// Without `expandRequired`, wait for exactly the named apps, not the apps they need.
+			const appsToWait =
+				onlyApps && !expandRequired
+					? pick(apps, onlyApps)
+					: resolveSelectedApps(apps, onlyApps).apps;
+
+			await waitForDevServers(appsToWait, ports, {
+				productionBuild,
+				signal: options.signal,
+				logReady: options.logReady,
+				verbose: options.verbose,
+				onAppReady: options.onAppReady,
+			});
+		},
+
+		async openPublicTunnels(options = {}) {
+			const { names, waitForHealthy } = options;
+			const exposeList = names?.length ? names.join(",") : undefined;
+
+			if (waitForHealthy?.length) {
+				assertOnlyAppNames(apps, waitForHealthy);
+				await waitForDevServers(pick(apps, waitForHealthy), ports, {
+					verbose: config.options?.verbose ?? true,
+					productionBuild: false,
+					signal: options.signal,
+				});
+			}
+
+			const { targets, unknownNames, notEnabledNames } = resolveExposeTargets(
+				{ services, apps, ports },
+				exposeList,
 			);
-		}
-		if (targets.length === 0) {
-			throw new Error(
-				"No expose targets selected. Add expose: true to services/apps or pass names that have expose: true.",
+
+			if (unknownNames.length > 0) {
+				throw new Error(`Unknown expose target(s): ${unknownNames.join(", ")}`);
+			}
+			if (notEnabledNames.length > 0) {
+				throw new Error(
+					`Target(s) missing expose: true: ${notEnabledNames.join(", ")}`,
+				);
+			}
+			if (targets.length === 0) {
+				throw new Error(
+					"No expose targets selected. Add expose: true to services/apps or pass names that have expose: true.",
+				);
+			}
+
+			const tunnels = await startPublicTunnels(targets, {
+				signal: options.signal,
+			});
+			const opened: Record<string, string> = Object.fromEntries(
+				tunnels.map((t) => [t.name, t.publicUrl]),
 			);
-		}
+			// Beside the URLs apps printed (`captures`), which are not the tunnels'.
+			ctx.setPublicUrls({ ...ctx.publicUrls, ...opened });
 
-		const tunnels = await startPublicTunnels(targets, {
-			signal: options.signal,
-		});
-		const opened: Record<string, string> = Object.fromEntries(
-			tunnels.map((t) => [t.name, t.publicUrl]),
-		);
-		// Beside the URLs apps printed (`captures`), which are not the tunnels'.
-		ctx.setPublicUrls({ ...ctx.publicUrls, ...opened });
+			let closed = false;
+			async function close(): Promise<void> {
+				if (closed) return;
+				closed = true;
+				await stopPublicTunnels(tunnels);
+				ctx.setPublicUrls(withoutPublicUrls(ctx.publicUrls, opened));
+			}
 
-		let closed = false;
-		async function close(): Promise<void> {
-			if (closed) return;
-			closed = true;
-			await stopPublicTunnels(tunnels);
-			ctx.setPublicUrls(withoutPublicUrls(ctx.publicUrls, opened));
-		}
-
-		return {
-			publicUrls: { ...opened },
-			tunnels,
-			close,
-		};
-	}
-
-	return { startServersOnly, waitForServersReady, openPublicTunnels };
+			return {
+				publicUrls: { ...opened },
+				tunnels,
+				close,
+			};
+		},
+	};
 }

@@ -15,6 +15,7 @@ import {
 	pollServiceReadiness,
 	readinessPlan,
 	runtimeAnsweredReadiness,
+	waitForAllServices,
 	waitForService,
 } from "./readiness";
 import type { ContainerRuntimeAdapter, ServiceDiagnosis } from "./types";
@@ -55,6 +56,72 @@ const NEVER_READY: ServiceConfig = {
 	port: 5432,
 	healthCheck: async () => false,
 };
+
+describe("waitForAllServices", () => {
+	it("shares only ongoing listings and keeps the original adapter as the receiver", async () => {
+		let listings = 0;
+		let receiver: unknown;
+		const runtime = Object.freeze(
+			fakeAppleRuntime({
+				async containers() {
+					listings++;
+					return [
+						serviceContainer("worker", "running"),
+						serviceContainer("queue", "running"),
+					];
+				},
+				async exec() {
+					receiver = this;
+					return true;
+				},
+			}),
+		);
+		const services = {
+			worker: resolveService("worker", {}),
+			queue: resolveService("queue", {}),
+			db: resolveService("db", { port: 5432, healthCheck: "pg_isready" }),
+		};
+		const check = () =>
+			waitForAllServices(
+				services,
+				{ db: 5432 },
+				{
+					runtime,
+					projectName: "app-main",
+					verbose: false,
+				},
+			);
+		await check();
+		expect(receiver).toBe(runtime);
+		expect(listings).toBe(1);
+		await check();
+		expect(listings).toBe(2);
+	});
+
+	it("cancels the shared listing even when a runtime ignores the signal", async () => {
+		const cancel = new AbortController();
+		let listing: AbortSignal | undefined;
+		const runtime = fakeRuntime({
+			containers(signal) {
+				listing = signal;
+				cancel.abort(new Error("stop waiting"));
+				return new Promise(() => {});
+			},
+		});
+		const waiting = waitForAllServices(
+			{ worker: resolveService("worker", {}) },
+			{},
+			{
+				runtime,
+				projectName: "app-main",
+				signal: cancel.signal,
+				verbose: false,
+			},
+		);
+		await expect(waiting).rejects.toThrow("stop waiting");
+		expect(listing?.aborted).toBe(true);
+	});
+});
 
 describe("waitForService failure reporting", () => {
 	it("aborts as soon as the container is reported gone", async () => {

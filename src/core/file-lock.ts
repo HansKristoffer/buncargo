@@ -5,7 +5,7 @@ import { abortableSleep } from "./deadline";
 import { recordStartupMetric } from "./startup-metrics";
 import { chownToInvokingUser } from "./state-paths";
 
-const LOCK_POLL_MS = 20;
+const MAX_LOCK_POLL_MS = 20;
 const LOCK_TIMEOUT_MS = 5000;
 
 export class FileLockTimeoutError extends Error {
@@ -95,10 +95,35 @@ export function tryLockDescriptor(fd: number): boolean {
 	return flockOperation()(fd);
 }
 
-function assertValidTimeout(timeoutMs: number): void {
+/**
+ * Most registry writes finish in under a millisecond. Retry those promptly,
+ * then back off with jitter for a long-running holder. Zero means acquired.
+ */
+function lockAttempt(target: string, timeoutMs = LOCK_TIMEOUT_MS) {
 	if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
 		throw new Error("Lock timeout must be a non-negative finite duration");
 	}
+
+	const startedAt = performance.now();
+	const deadline = startedAt + timeoutMs;
+	const flock = flockOperation();
+	let delayMs = 1;
+	return (fd: number) => {
+		if (flock(fd)) {
+			recordStartupMetric("lock wait ms", performance.now() - startedAt);
+			return 0;
+		}
+
+		const remaining = deadline - performance.now();
+		if (remaining <= 0) {
+			recordStartupMetric("lock timeouts");
+			throw new FileLockTimeoutError(target, timeoutMs);
+		}
+
+		const wait = Math.min(remaining, delayMs * (1 + Math.random()));
+		delayMs = Math.min(MAX_LOCK_POLL_MS, delayMs * 2);
+		return wait;
+	};
 }
 
 /** Run a mutation exclusively, or reject on bounded contention without running it. */
@@ -109,12 +134,7 @@ export async function withFileLock<T>(
 ): Promise<T> {
 	options.signal?.throwIfAborted();
 
-	const timeoutMs = options.timeoutMs ?? LOCK_TIMEOUT_MS;
-	assertValidTimeout(timeoutMs);
-
-	const startedAt = performance.now();
-	const deadline = startedAt + timeoutMs;
-	const flock = flockOperation();
+	const attempt = lockAttempt(target, options.timeoutMs);
 	const lockPath = `${target}.lock.v2`;
 
 	await mkdir(dirname(lockPath), { recursive: true });
@@ -124,22 +144,10 @@ export async function withFileLock<T>(
 	try {
 		for (;;) {
 			options.signal?.throwIfAborted();
-			if (flock(handle.fd)) break;
-
-			const remaining = deadline - performance.now();
-			if (remaining <= 0) {
-				recordStartupMetric("lock timeouts");
-				throw new FileLockTimeoutError(target, timeoutMs);
-			}
-
-			await abortableSleep(
-				Math.min(remaining, LOCK_POLL_MS + Math.random() * LOCK_POLL_MS),
-				options.signal,
-			);
+			const delay = attempt(handle.fd);
+			if (delay === 0) break;
+			await abortableSleep(delay, options.signal);
 		}
-		recordStartupMetric("lock wait ms", performance.now() - startedAt);
-		options.signal?.throwIfAborted();
-
 		return await operation();
 	} finally {
 		// Closing releases the lock, after a throw too; no unlink or pid check.
@@ -153,12 +161,7 @@ export function withFileLockSync<T>(
 	operation: () => T,
 	options: { timeoutMs?: number } = {},
 ): T {
-	const timeoutMs = options.timeoutMs ?? LOCK_TIMEOUT_MS;
-	assertValidTimeout(timeoutMs);
-
-	const startedAt = performance.now();
-	const deadline = startedAt + timeoutMs;
-	const flock = flockOperation();
+	const attempt = lockAttempt(target, options.timeoutMs);
 	const lockPath = `${target}.lock.v2`;
 
 	mkdirSync(dirname(lockPath), { recursive: true });
@@ -167,20 +170,10 @@ export function withFileLockSync<T>(
 
 	try {
 		for (;;) {
-			if (flock(fd)) break;
-
-			const remaining = deadline - performance.now();
-			if (remaining <= 0) {
-				recordStartupMetric("lock timeouts");
-				throw new FileLockTimeoutError(target, timeoutMs);
-			}
-
-			Bun.sleepSync(
-				Math.min(remaining, LOCK_POLL_MS + Math.random() * LOCK_POLL_MS),
-			);
+			const delay = attempt(fd);
+			if (delay === 0) break;
+			Bun.sleepSync(delay);
 		}
-		recordStartupMetric("lock wait ms", performance.now() - startedAt);
-
 		return operation();
 	} finally {
 		closeSync(fd);

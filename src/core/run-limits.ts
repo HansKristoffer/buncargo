@@ -109,9 +109,7 @@ export function idleState(
 
 /** Local ports of established (`01`) connections in `/proc/net/tcp` or `tcp6`. */
 export function establishedPortsFromProcNet(text: string): number[] {
-	return [...procNetTcpRows(text)]
-		.filter((row) => row.state === "01")
-		.map((row) => row.port);
+	return Array.from(procNetTcpRows(text, "01"), ({ port }) => port);
 }
 
 /**

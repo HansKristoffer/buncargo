@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { AppLogs } from "../../core/process/app-logs";
 import {
 	buildRunEntry,
@@ -156,6 +157,23 @@ it("ends -f once its run has ended", async () => {
 			(await loadRuns()).filter((run) => [sessionId].includes(run.sessionId)),
 		);
 	}
+});
+
+it("merges large app logs without passing each line as a function argument", () => {
+	const root = tempDir("buncargo-logs-burst-");
+	const logsDir = new AppLogs(root, "large");
+	const history = "2026-01-01T00:00:00.000Z ok\n".repeat(180_000);
+	writeFileSync(
+		logsDir.file("api"),
+		`${history}2026-01-01T00:00:02.000Z last\n`,
+	);
+	writeFileSync(logsDir.file("web"), "2026-01-01T00:00:01.000Z middle\n");
+	const result = logs(root, "--tail=2", "--json");
+	expect(result.exitCode).toBe(0);
+	expect(JSON.parse(result.stdout).lines).toMatchObject([
+		{ app: "web", text: "middle" },
+		{ app: "api", text: "last" },
+	]);
 });
 
 it("limits output with --tail / -n after filtering and supports --json", () => {

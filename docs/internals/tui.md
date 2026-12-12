@@ -7,6 +7,11 @@ and `.buncargo/logs/<run>/<app>.log` (`app-logs.ts`: buffered, capped, last ten 
 and prunes `dev --detach`'s per-run files). Apps print into it; the supervisor reports `state` and
 `capture`. Without an `options.output`, `startDevServers` prints stream mode itself, so library callers are unchanged.
 
+- `readLogLines` follows a file by inode and byte offset. A rotated file starts at byte zero,
+  even if it has already grown past the old offset. An unfinished line waits for the next read.
+  Attach limits the initial replay by bytes. A plain `logs --tail` scans backwards for the last
+  complete rows per app before merging by time. Filters still see the full history so structured
+  error blocks and time cutoffs keep their meaning.
 - A stream-mode attached app's output is fed marked `echoed`: logged, not printed again.
 - Run events reach stream mode only when `announce`d: the caller says once what a line is and each
   view decides how to show it. The supervisor never checks which view is open and prints a second

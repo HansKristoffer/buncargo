@@ -7,6 +7,7 @@ import type {
 } from "../types";
 import { simpleHash } from "./hash";
 import {
+	claimCheckoutExists,
 	claimOffset,
 	existingCheckoutClaims,
 	heldOffsetClaims,
@@ -113,40 +114,30 @@ function slabBucketCount(stride: number): number {
 	);
 }
 
-/** Hashed slab base port in `[SLAB_PORT_MIN, EPHEMERAL_PORT_FLOOR - stride]`. */
-export function computeBaseSlab(options: {
-	projectPrefix: string;
-	worktreeName?: string | null;
-	suffix?: string;
-	worktreeIsolation?: boolean;
-	stride?: number;
-}): number {
-	const {
-		projectPrefix,
-		worktreeName,
-		suffix,
-		worktreeIsolation = true,
-		stride = SLAB_STRIDE_BASE,
-	} = options;
+type BlockIdentity = Pick<
+	PortPlanInput,
+	"projectPrefix" | "worktreeName" | "suffix" | "worktreeIsolation"
+>;
+
+function blockHash({
+	projectPrefix,
+	worktreeName,
+	suffix,
+	worktreeIsolation = true,
+}: BlockIdentity): number {
 	const parts = [projectPrefix];
-	if (worktreeIsolation && worktreeName) {
-		parts.push(worktreeName);
-	}
-	if (suffix) {
-		parts.push(suffix);
-	}
-	const count = slabBucketCount(stride);
-	const bucket = simpleHash(parts.join(":")) % count;
-	return SLAB_PORT_MIN + bucket * stride;
+	if (worktreeIsolation && worktreeName) parts.push(worktreeName);
+	if (suffix) parts.push(suffix);
+	return simpleHash(parts.join(":"));
 }
 
-function candidateSlabs(hashed: number, max: number, stride: number): number[] {
-	const count = Math.floor((max - SLAB_PORT_MIN) / stride) + 1;
-	const first = Math.floor((hashed - SLAB_PORT_MIN) / stride);
-	return Array.from(
-		{ length: count },
-		(_, index) => SLAB_PORT_MIN + ((first + index) % count) * stride,
-	);
+/** Hashed slab base port in `[SLAB_PORT_MIN, EPHEMERAL_PORT_FLOOR - stride]`. */
+export function computeBaseSlab(
+	options: BlockIdentity & { stride?: number },
+): number {
+	const stride = options.stride ?? SLAB_STRIDE_BASE;
+	const bucket = blockHash(options) % slabBucketCount(stride);
+	return SLAB_PORT_MIN + bucket * stride;
 }
 
 /**
@@ -169,42 +160,9 @@ export interface PortPlan {
 	portMode: PortAllocationMode;
 }
 
-export function computeBaseOffset(options: {
-	projectPrefix: string;
-	worktreeName?: string | null;
-	suffix?: string;
-	worktreeIsolation?: boolean;
-}): number {
-	const {
-		projectPrefix,
-		worktreeName,
-		suffix,
-		worktreeIsolation = true,
-	} = options;
-	const parts = [projectPrefix];
-	if (worktreeIsolation && worktreeName) {
-		parts.push(worktreeName);
-	}
-	if (suffix) {
-		parts.push(suffix);
-	}
-	const bucket = simpleHash(parts.join(":")) % PORT_OFFSET_BUCKETS;
+export function computeBaseOffset(options: BlockIdentity): number {
+	const bucket = blockHash(options) % PORT_OFFSET_BUCKETS;
 	return PORT_OFFSET_MIN + bucket * PORT_OFFSET_STEP;
-}
-
-/**
- * Every block an allocation tries, in order: the hashed one, up to `max`,
- * then around from the first, so a checkout that hashes high still reaches
- * the blocks below it.
- */
-function candidateOffsets(hashed: number, max: number): number[] {
-	const count = (max - PORT_OFFSET_MIN) / PORT_OFFSET_STEP + 1;
-	const first = (hashed - PORT_OFFSET_MIN) / PORT_OFFSET_STEP;
-	return Array.from(
-		{ length: count },
-		(_, index) =>
-			PORT_OFFSET_MIN + ((first + index) % count) * PORT_OFFSET_STEP,
-	);
 }
 
 /** The ports a service declares: a resolved one or one as written. */
@@ -254,14 +212,13 @@ export function buildPortMap(
  */
 function extraPortMap(
 	apps: Readonly<Record<string, PortedApp>> | undefined,
-	ports: Record<string, number>,
-	basePorts: Record<string, number>,
-	portMode: PortAllocationMode = "offset",
+	ports: Readonly<Record<string, number>>,
+	portMode: PortAllocationMode,
 ): Record<string, number> {
 	return Object.fromEntries(
 		Object.entries(apps ?? {}).flatMap(([name, app]) => {
 			const port = ports[name];
-			const base = basePorts[name];
+			const base = app.port;
 			if (port === undefined || base === undefined) return [];
 			return (app.extraPorts ?? []).map((extra, index) => [
 				`${name}#${index}`,
@@ -280,8 +237,7 @@ export function allocatedExtraPorts(
 	ports: Readonly<Record<string, number>>,
 	portMode: PortAllocationMode = "offset",
 ): number[] {
-	const basePorts = buildPortMap({}, apps, 0);
-	return Object.values(extraPortMap(apps, { ...ports }, basePorts, portMode));
+	return Object.values(extraPortMap(apps, ports, portMode));
 }
 
 /** The app or service an entry of the port map (or {@link extraPortMap}) belongs to. */
@@ -468,7 +424,7 @@ function portLayout(input: PortPlanInput) {
 	const minOffset = slab ? SLAB_PORT_MIN : PORT_OFFSET_MIN;
 	const withExtras = (ports: Record<string, number>) => ({
 		...ports,
-		...extraPortMap(input.apps, ports, basePorts, mode),
+		...extraPortMap(input.apps, ports, mode),
 	});
 	const at = (offset: number) =>
 		slab
@@ -487,19 +443,8 @@ function portLayout(input: PortPlanInput) {
 		};
 	};
 	const hashed = slab
-		? computeBaseSlab({
-				projectPrefix: input.projectPrefix,
-				worktreeName: input.worktreeName ?? null,
-				suffix: input.suffix,
-				worktreeIsolation: input.worktreeIsolation,
-				stride: step,
-			})
-		: computeBaseOffset({
-				projectPrefix: input.projectPrefix,
-				worktreeName: input.worktreeName ?? null,
-				suffix: input.suffix,
-				worktreeIsolation: input.worktreeIsolation,
-			});
+		? computeBaseSlab({ ...input, stride: step })
+		: computeBaseOffset(input);
 	const maxOffset = slab
 		? SLAB_PORT_MIN + (slabBucketCount(step) - 1) * step
 		: maxPortOffset(Object.values(withExtras(basePorts)));
@@ -525,10 +470,11 @@ function portLayout(input: PortPlanInput) {
 		provenance: (offset: number): "hash" | "shifted" =>
 			offset === hashed ? "hash" : "shifted",
 		*search(): Generator<BlockCandidate> {
-			const offsets = slab
-				? candidateSlabs(hashed, maxOffset, step)
-				: candidateOffsets(hashed, maxOffset);
-			for (const offset of offsets) yield candidate(offset);
+			// Start at the hash, wrapping once. Most searches need only the first block.
+			for (let offset = hashed; offset <= maxOffset; offset += step)
+				yield candidate(offset);
+			for (let offset = minOffset; offset < hashed; offset += step)
+				yield candidate(offset);
 		},
 	};
 }
@@ -545,7 +491,7 @@ function overridePlan(
 	assertPortsInRange(
 		{
 			...ports,
-			...extraPortMap(input.apps, ports, layout.basePorts, "offset"),
+			...extraPortMap(input.apps, ports, "offset"),
 		},
 		(name, port) =>
 			`Effective port for ${name} is ${port}; BUNCARGO_PORT_OFFSET must keep every port in 1..65535.`,
@@ -564,24 +510,6 @@ function otherClaims(
 }
 
 /**
- * The environment's own claim, when its block is still its to use: one that
- * holds its block always is, and one that gave it up is while no other claim
- * took it since. A live run always holds its claim, so a block two claims
- * share (a pre-lock race) still reads as the run serving it uses it.
- */
-function ownClaimedOffset(
-	own: OffsetClaim | undefined,
-	layout: PortLayout,
-	others: Record<string, OffsetClaim>,
-): number | undefined {
-	if (!own || !layout.matchesOwnClaim(own)) return undefined;
-	if (offsetClaimHoldsBlock(own)) return own.offset;
-	return offsetClaimConflict(others, layout.candidate(own.offset)) === undefined
-		? own.offset
-		: undefined;
-}
-
-/**
  * The ports an environment uses, probing nothing and writing nothing: its own
  * claim's block, or the first block no claim holds.
  *
@@ -594,10 +522,22 @@ export function readPortPlan(input: PortPlanInput): PortPlan {
 	const envOffset = portOffsetOverride();
 	if (envOffset !== undefined) return overridePlan(input, layout, envOffset);
 
-	const existing = readOffsetClaims();
-	const others = otherClaims(heldOffsetClaims(existing), layout.claimKey);
-	const own = ownClaimedOffset(existing[layout.claimKey], layout, others);
-	if (own !== undefined) return claimPlan(layout, own);
+	// A held claim is authoritative even if another claim overlaps it.
+	// Only a search or a reclaimed block needs to stat the other checkouts.
+	const all = readAllOffsetClaims();
+	const key = layout.claimKey;
+	const own = all[key];
+	const matches =
+		own && layout.matchesOwnClaim(own) && claimCheckoutExists(key, own);
+	if (matches && offsetClaimHoldsBlock(own))
+		return claimPlan(layout, own.offset);
+
+	const others = existingCheckoutClaims(
+		heldOffsetClaims(otherClaims(all, key)),
+	);
+	if (matches && !offsetClaimConflict(others, layout.candidate(own.offset))) {
+		return claimPlan(layout, own.offset);
+	}
 
 	const choice = chooseBlock(layout.search(), others, () => undefined);
 	// Every block is someone else's: answer where the hash puts it, and say

@@ -75,6 +75,37 @@ describe("readJsonDocumentSync", () => {
 });
 
 describe("defineListRegistry", () => {
+	it("validates each original entry once and preserves dropped bytes on update", async () => {
+		const path = tempFile();
+		const raw = JSON.stringify({
+			version: 2,
+			entries: [{ name: "api", port: 3000 }, null],
+		});
+		writeFileSync(path, raw);
+		let checked = 0;
+		const counted = defineListRegistry({
+			key: "entries",
+			version: 2,
+			isEntry(value): value is Entry {
+				checked++;
+				return isEntry(value);
+			},
+		});
+
+		await counted.update(path, (entries) => {
+			entries.push({ name: "web", port: 4000 });
+			return entries;
+		});
+
+		expect(checked).toBe(2);
+		expect(await registry.read(path)).toHaveLength(2);
+		const backup = readdirSync(dirname(path)).find((name) =>
+			name.includes(".recovery-"),
+		);
+		if (!backup) throw new Error("Missing recovery file");
+		expect(readFileSync(join(dirname(path), backup), "utf8")).toBe(raw);
+	});
+
 	it("refuses newer schemas on both reads and mutations without changing their bytes", async () => {
 		const path = tempFile();
 		const raw = JSON.stringify({

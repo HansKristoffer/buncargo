@@ -25,11 +25,11 @@ config: `run`, `exec` and `env` (the active run's profile and ports), sibling lo
   `kill(pid, 0)` alone, because a start publishes a dozen times and must not fork `ps` each time. A
   reused pid keeps its entry until the sweep, which compares identities; the prune never drops an
   entry that might be live.
-- Waiters (`dev --detach`, `restart --wait`, `wait`) watch the state directory through
-  `core/run-registry-watch.ts`, plus a fallback tick every `REGISTRY_FALLBACK_MS` counted from the
-  last tick, so steady writes cannot postpone it; the tick is what notices a run killed without
-  writing, or a filesystem `fs.watch` cannot see. `LivenessMemo` asks liveness again only for an
-  entry whose identity or lifecycle changed, since a status rewrite cannot have ended a run.
+- Waiters (`dev --detach`, `start --wait`, `restart --wait`, `wait`) watch the state directory
+  through `core/run-registry-watch.ts`. A fallback tick every `REGISTRY_FALLBACK_MS` takes
+  precedence over queued writes. Its read covers those writes and clears `LivenessMemo`, so even
+  a busy registry exposes a run killed without writing. Between ticks only an identity or
+  lifecycle change calls for a new liveness check.
 - An app row's `milestones` belong to its current pid (a new pid starts the list over). `exit`
   records an exit nothing asked for; a new pid drops it, a `stopped` row never takes it, and
   `stop <app>` clears it, since its own signal reaches the run as an unasked exit. `extraPorts` and

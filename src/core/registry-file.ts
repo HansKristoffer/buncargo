@@ -285,6 +285,10 @@ export interface ListRegistryReadOptions {
 	strict?: boolean;
 }
 
+type ChangeEntries<T> = (
+	entries: T[],
+) => T[] | undefined | Promise<T[] | undefined>;
+
 export interface ListRegistry<T> {
 	/** Entries on disk, or `[]` when the file is missing (see `strict`). */
 	read(path: string, options?: ListRegistryReadOptions): Promise<T[]>;
@@ -300,10 +304,7 @@ export interface ListRegistry<T> {
 	 * once. `change` returns `undefined` to leave the file as it is. Reads
 	 * like a lenient {@link read}; serializing writers is the caller's lock.
 	 */
-	update(
-		path: string,
-		change: (entries: T[]) => T[] | undefined | Promise<T[] | undefined>,
-	): Promise<void>;
+	update(path: string, change: ChangeEntries<T>): Promise<void>;
 }
 
 /**
@@ -322,15 +323,13 @@ export function defineListRegistry<T>(options: {
 }): ListRegistry<T> {
 	const { version, key, isEntry, afterWrite, mode = 0o600 } = options;
 
-	const validate: JsonValidator<T[]> = (value) => {
+	function payload(value: unknown): unknown[] | undefined {
 		if (!isRecord(value) || value.version !== version) return undefined;
 		const entries = value[key];
-		if (!Array.isArray(entries)) return undefined;
-		return entries.filter(isEntry);
-	};
+		return Array.isArray(entries) ? entries : undefined;
+	}
 
-	const parseChecked = (path: string, raw: string) =>
-		parseVersioned(path, raw, version);
+	const validate = (value: unknown) => payload(value)?.filter(isEntry);
 
 	/** The file's text, or `undefined` when it does not exist. */
 	async function readRaw(path: string): Promise<string | undefined> {
@@ -342,31 +341,22 @@ export function defineListRegistry<T>(options: {
 		}
 	}
 
-	/** Write `entries` over the file that read as `raw`. */
-	async function store(
-		path: string,
-		raw: string | undefined,
-		entries: T[],
-		parsedRaw?: { parsed: true; value: unknown },
-	): Promise<void> {
-		if (raw !== undefined) {
-			const value = parsedRaw?.parsed
-				? parsedRaw.value
-				: parseChecked(path, raw);
-			const valid = validate(value);
-			const payload = isRecord(value) ? value[key] : undefined;
-			if (
-				!valid ||
-				!Array.isArray(payload) ||
-				valid.length !== payload.length
-			) {
-				// Preserve precisely the bytes being repaired, before destructive
-				// replacement (including an empty-list deletion). The caller's
-				// mutation lock covers this check and publication together.
-				const backup = `${path}.recovery-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2)}`;
-				await writeFile(backup, raw, { encoding: "utf-8", mode, flag: "wx" });
-				afterWrite?.(backup);
-			}
+	/** Decide whether the original bytes need preserving before the caller can mutate entries. */
+	async function update(path: string, change: ChangeEntries<T>): Promise<void> {
+		const raw = await readRaw(path);
+		const original =
+			raw === undefined
+				? undefined
+				: payload(parseVersioned(path, raw, version));
+		const valid = original?.filter(isEntry) ?? [];
+		const repair = original?.length !== valid.length;
+		const entries = await change(valid);
+		if (!entries) return;
+
+		if (raw !== undefined && repair) {
+			const backup = `${path}.recovery-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2)}`;
+			await writeFile(backup, raw, { encoding: "utf-8", mode, flag: "wx" });
+			afterWrite?.(backup);
 		}
 
 		if (entries.length === 0) {
@@ -391,7 +381,7 @@ export function defineListRegistry<T>(options: {
 			}
 			if (raw === undefined) return [];
 
-			const value = parseChecked(path, raw);
+			const value = parseVersioned(path, raw, version);
 			const entries = validate(value);
 			if (entries) return entries;
 
@@ -404,15 +394,7 @@ export function defineListRegistry<T>(options: {
 		readSync(path) {
 			return readJsonDocumentSync(path, validate) ?? [];
 		},
-		async write(path, entries) {
-			await store(path, await readRaw(path), entries);
-		},
-		async update(path, change) {
-			const raw = await readRaw(path);
-			const value = raw !== undefined ? parseChecked(path, raw) : undefined;
-			const entries = value === undefined ? [] : (validate(value) ?? []);
-			const next = await change(entries);
-			if (next) await store(path, raw, next, { parsed: true, value });
-		},
+		write: (path, entries) => update(path, () => entries),
+		update,
 	};
 }

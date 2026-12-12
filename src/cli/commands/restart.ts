@@ -127,7 +127,11 @@ export async function restartAppsInRun(
 		runs?: readonly RunEntry[];
 	},
 	timeouts: RestartTimeouts = RESTART_TIMEOUTS,
-): Promise<{ exitCode: number; results: RestartResultJson[] }> {
+): Promise<{
+	exitCode: number;
+	results: RestartResultJson[];
+	deadline: number;
+}> {
 	const runs = (input.runs ?? (await findRunsByRoot(input.root))).filter(
 		(run) => !input.session || run.sessionId === input.session,
 	);
@@ -137,12 +141,13 @@ export async function restartAppsInRun(
 		? (line: string) => console.error(line)
 		: (line: string) => log.line(line);
 
+	// One budget from the first request through queued starts and any final
+	// readiness check for apps already running in the supervisor.
+	const deadline =
+		input.wait === undefined
+			? Number.POSITIVE_INFINITY
+			: waitDeadline(input.wait);
 	const runOne = async (name: string): Promise<RestartResultJson> => {
-		// From the request on: `--timeout` bounds a queued wait too.
-		const deadline =
-			input.wait === undefined
-				? Number.POSITIVE_INFINITY
-				: waitDeadline(input.wait);
 		const asked = await restartApp(runs, input.root, name, {
 			...timeouts,
 			deadline,
@@ -187,7 +192,7 @@ export async function restartAppsInRun(
 		(result) => restartExit(result) !== RESTART_EXIT.ok,
 	);
 	const exitCode = failed ? restartExit(failed) : RESTART_EXIT.ok;
-	return { exitCode, results };
+	return { exitCode, results, deadline };
 }
 
 export async function restartApps(

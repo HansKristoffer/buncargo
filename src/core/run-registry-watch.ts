@@ -119,17 +119,20 @@ export function watchRegistryFiles(
 
 	return {
 		next(until = Number.POSITIVE_INFINITY) {
+			const now = deps.now();
+			const fallbackAt = lastFallback + options.fallbackMs;
+			// A fallback also reads the latest file. A queued write must never
+			// keep a busy machine from rechecking a dead run's liveness.
+			if (fallbackAt <= now) {
+				lastFallback = now;
+				changed = false;
+				return Promise.resolve("fallback");
+			}
+			if (until <= now) return Promise.resolve("deadline");
 			if (changed) {
 				changed = false;
 				return Promise.resolve("changed");
 			}
-			const now = deps.now();
-			const fallbackAt = lastFallback + options.fallbackMs;
-			if (fallbackAt <= now) {
-				lastFallback = now;
-				return Promise.resolve("fallback");
-			}
-			if (until <= now) return Promise.resolve("deadline");
 			const deadlineFirst = until < fallbackAt;
 			return new Promise<RegistryWake>((resolve) => {
 				const cancel = deps.setTimer(

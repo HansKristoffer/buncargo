@@ -141,6 +141,20 @@ export function resolveConfigLocation(
 	return null;
 }
 
+/** Resolve once for commands that need both a checkout root and its config. */
+export function requireConfigLocation(
+	startDir: string,
+	options?: ResolveConfigOptions,
+): ResolvedConfigLocation {
+	const location = resolveConfigLocation(startDir, options);
+	if (!location) {
+		throw new Error(
+			"No config file found. Create dev.config.ts with: export default defineDevConfig({ ... })",
+		);
+	}
+	return location;
+}
+
 /**
  * The checkout a command run from `startDir` belongs to, as `loadDevEnv`
  * resolves it: symlinks resolved, honoring `--config`, `BUNCARGO_CONFIG`,

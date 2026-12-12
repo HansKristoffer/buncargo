@@ -213,7 +213,8 @@ export function mergeContainerOwners(
  * such as `killPortOwner` and the takeover, takes a fresh reading instead.
  */
 export interface PortOwnerSnapshot {
-	owner(port: number): PortOwner | null;
+	/** A container-only check never needs the pids of a host listener. */
+	owner(port: number, scope?: "containers"): PortOwner | null;
 	isBusy(port: number): boolean;
 }
 
@@ -310,24 +311,11 @@ export function createPortOwnerSnapshot(
 			: readListenerSnapshot(probedPorts);
 	})();
 
-	const resolvedPorts = new Set<number>();
 	function ensurePortResolved(port: number): void {
-		if (!linuxInodes || resolvedPorts.has(port)) return;
-		resolvedPorts.add(port);
-		const inodes = linuxInodes.get(port);
-		if (!inodes || inodes.length === 0) return;
-		// Resolve only the relevant inodes on the first busy hit so multiple
-		// busy ports still cost at most one `/proc/<pid>/fd` scan.
-		const scopedInodes =
-			options.ports !== undefined
-				? new Map(
-						options.ports.flatMap((p) => {
-							const list = linuxInodes?.get(p);
-							return list ? [[p, list] as const] : [];
-						}),
-					)
-				: linuxInodes;
-		const resolved = resolveLinuxInodeOwners(scopedInodes);
+		if (!linuxInodes?.has(port)) return;
+		// The socket table was already filtered to the requested ports. Resolve
+		// them together once, on the first request that actually needs a pid.
+		const resolved = resolveLinuxInodeOwners(linuxInodes);
 		for (const [p, pids] of resolved.pidsByPort) {
 			listeners.pidsByPort.set(p, pids);
 		}
@@ -366,9 +354,10 @@ export function createPortOwnerSnapshot(
 		return cwds.get(pid);
 	}
 
-	function owner(port: number): PortOwner | null {
+	function owner(port: number, scope?: "containers"): PortOwner | null {
 		const container = containers.get(port);
 		if (container) return { kind: "container", container };
+		if (scope === "containers") return null;
 
 		ensurePortResolved(port);
 		const pids = pidsFor(port);
@@ -388,6 +377,15 @@ export function createPortOwnerSnapshot(
 		owner,
 		isBusy: (port) => {
 			if (containers.has(port)) return true;
+			// A socket of this user proves occupancy. Ignoring individual pids
+			// or checking a different user's socket still needs the full lookup.
+			const sockets = linuxInodes?.get(port);
+			if (sockets && !ignore) {
+				const uid = process.getuid?.();
+				for (const holder of sockets.values()) {
+					if (holder === uid) return true;
+				}
+			}
 			ensurePortResolved(port);
 			return pidsFor(port).length > 0;
 		},

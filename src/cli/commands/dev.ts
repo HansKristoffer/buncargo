@@ -1,7 +1,6 @@
 import type { RunEntry } from "../../core/run-registry";
 import { cliName, detachedRunMode } from "../../core/runtime-flags";
 import { createNoopPhaseTimer, createPhaseTimer } from "../../core/timing";
-import type { IntegrationConfig } from "../../types";
 import { defineCommand } from "../command-spec";
 import {
 	assertDevArgs,
@@ -15,21 +14,20 @@ import {
 import { toCliError } from "../errors";
 import type { DetachedResultJson } from "../json-documents";
 import * as log from "../log";
+import type { StartPlan } from "../profile-compat";
 import type { RunFailure } from "../run-failure";
-
-const MERGE_TIMEOUT_SECONDS = 10 * 60;
-const MERGE_TIMEOUT_MS = MERGE_TIMEOUT_SECONDS * 1000;
 
 function emitDetachedFailureJson(
 	exitCode: number,
 	pid: number,
 	logPath: string,
-	failure: RunFailure,
+	failures: RunFailure[],
 	profile?: string,
+	outcome: "failed" | "timeout" = "failed",
 ): number {
 	const document: DetachedResultJson = {
 		version: 1,
-		outcome: "failed",
+		outcome,
 		exitCode,
 		pid,
 		log: logPath,
@@ -40,114 +38,92 @@ function emitDetachedFailureJson(
 		notStarted: [],
 		hostsWarnings: [],
 		linkWarnings: [],
-		failures: [failure],
+		failures,
 		idleLimitMs: null,
 	};
 	log.line(JSON.stringify(document, null, 2));
 	return exitCode;
 }
 
-async function mergeIntoLiveSupervisor(input: {
-	root: string;
-	liveRun: RunEntry;
-	targetApps: readonly string[];
-	allStartableApps: readonly string[];
-	values: DevArgs["values"];
-}): Promise<number> {
+async function mergeIntoLiveSupervisor(
+	plan: StartPlan,
+	liveRun: RunEntry,
+	values: DevArgs["values"],
+): Promise<number> {
 	const [
-		{ findRunsByRoot },
 		{ detachedLogPath },
-		{ detachedFieldsFromRun, readDetachedReport },
-		{ notStartedAppsForRun, waitForLiveRunSettle },
-		{ RESTART_EXIT, restartAppsInRun },
+		{
+			DETACH_TIMEOUT_SECONDS,
+			detachedFieldsFromRun,
+			readDetachedReport,
+			seedFailure,
+		},
+		{ startInLiveRun },
+		{ RESTART_EXIT, restartExit },
 	] = await Promise.all([
-		import("../../core/run-registry"),
 		import("../../core/process/app-logs"),
 		import("../dev-detach"),
-		import("../profile-compat"),
+		import("../live-start"),
 		import("./restart"),
 	]);
-	const { root, liveRun, targetApps, allStartableApps, values } = input;
+	const { root, targetApps, allStartableApps } = plan;
 	const json = values.json === true;
-	const liveByName = new Map(liveRun.apps.map((app) => [app.name, app]));
-	const missingApps = targetApps.filter((name) => {
-		const row = liveByName.get(name);
-		return (
-			!row ||
-			(row.status !== "ready" &&
-				row.status !== "starting" &&
-				row.status !== "reused")
-		);
+	const {
+		run,
+		results,
+		exitCode: code,
+		failures,
+	} = await startInLiveRun({
+		run: liveRun,
+		targetApps,
+		json,
+		wait: DETACH_TIMEOUT_SECONDS,
+		waitSeed: values["wait-seed"],
+		warm: values["wait-warmed"] ? "all" : undefined,
 	});
-
-	const failures: RunFailure[] = [];
-	let exitCode = 0;
-
-	if (missingApps.length > 0) {
-		const started = await restartAppsInRun({
-			root,
-			session: liveRun.sessionId,
-			names: missingApps,
-			json,
-			wait: MERGE_TIMEOUT_SECONDS,
-			warmed: values["wait-warmed"] === true,
-			runs: [liveRun],
-		});
-		if (started.exitCode !== RESTART_EXIT.ok) {
-			exitCode = started.exitCode === RESTART_EXIT.timedOut ? 2 : 1;
-			for (const item of started.results) {
-				if (item.outcome !== "started" && item.outcome !== "restarted") {
-					failures.push({
-						code: "APP_FAILED",
-						cause: item.message,
-						step: item.app,
-						output: [],
-						hints: item.hints,
-						next: [`\`${cliName()} logs ${item.app}\` has its whole output`],
-					});
-				} else if (
-					item.wait &&
-					(item.wait.app !== "ready" ||
-						item.wait.warmed === "failed" ||
-						item.wait.warmed === "down")
-				) {
-					failures.push({
-						code: "APP_FAILED",
-						cause: `${item.app} did not become ready (${item.wait.warmed ?? item.wait.app})`,
-						step: item.app,
-						output: [],
-						hints: [],
-						next: [`\`${cliName()} logs ${item.app}\` has its whole output`],
-					});
-				}
-			}
+	const exitCode =
+		code === RESTART_EXIT.timedOut ? 2 : code === RESTART_EXIT.ok ? 0 : 1;
+	for (const item of results) {
+		if (restartExit(item) === RESTART_EXIT.ok) continue;
+		const wait = item.wait;
+		if (wait?.seed === "failed" && item.reseed) {
+			failures.push(seedFailure(item.reseed));
+			continue;
 		}
+		const reason =
+			wait?.app !== "ready" ? wait?.app : (wait.warmed ?? wait.seed);
+		failures.push({
+			code: "APP_FAILED",
+			cause: reason
+				? `${item.app} did not become ready (${reason})`
+				: item.message,
+			step: item.app,
+			output: [],
+			hints: item.hints,
+			next: [`\`${cliName()} logs ${item.app}\` has its whole output`],
+		});
+	}
+	if (!run) {
+		if (json) {
+			return emitDetachedFailureJson(
+				exitCode,
+				liveRun.pid,
+				detachedLogPath(root, liveRun.pid),
+				failures,
+				liveRun.profile,
+				exitCode === 2 ? "timeout" : "failed",
+			);
+		}
+		return exitCode;
 	}
 
-	let latest =
-		(await findRunsByRoot(root)).find(
-			(run) => run.sessionId === liveRun.sessionId,
-		) ?? liveRun;
-
-	if (exitCode === 0 && (values["wait-seed"] || values["wait-warmed"])) {
-		const settled = await waitForLiveRunSettle(latest, {
-			waitSeed: values["wait-seed"] === true,
-			waitWarmed: values["wait-warmed"] === true,
-			timeoutMs: MERGE_TIMEOUT_MS,
-		});
-		if (settled.run) latest = settled.run;
-		if (settled.timedOut) {
-			exitCode = 2;
-		} else if (settled.failures.length > 0) {
-			failures.push(...settled.failures);
-			exitCode = 1;
-		}
-	}
-
-	const notStarted = notStartedAppsForRun(allStartableApps, latest);
-	const fields = detachedFieldsFromRun(latest, notStarted);
-	const logPath = detachedLogPath(root, latest.pid);
-	const existingReport = readDetachedReport(root, latest.pid);
+	const inRun = new Set(run.apps.map((app) => app.name));
+	const fields = detachedFieldsFromRun(
+		run,
+		allStartableApps.filter((name) => !inRun.has(name)),
+	);
+	const logPath = detachedLogPath(root, run.pid);
+	const existingReport = readDetachedReport(root, run.pid);
 	const outcome: DetachedResultJson["outcome"] =
 		exitCode === 2 ? "timeout" : exitCode === 0 ? "up" : "failed";
 
@@ -173,7 +149,7 @@ async function mergeIntoLiveSupervisor(input: {
 	}
 	if (exitCode === 0) {
 		log.success(
-			`Reusing live run (pid ${latest.pid}); stop it with \`${cliName()} stop\`.`,
+			`Reusing live run (pid ${run.pid}); stop it with \`${cliName()} stop\`.`,
 		);
 	}
 	return exitCode;
@@ -190,146 +166,61 @@ export const devCommand = defineCommand({
 		// so bad flags never daemonize, and merges additive requests into an
 		// existing live supervisor instead of spawning a split-brain second one.
 		if (parsed.values.detach && detachedRunMode() === undefined) {
-			const { findCheckoutRoot } =
+			const { values } = parsed;
+			const { requireConfigLocation } =
 				await import("../../loader/find-config-file");
-			const root = findCheckoutRoot(process.cwd(), {
-				configPath: parsed.values.config,
-			});
-			if (root === undefined) {
-				const message =
-					"No config file found. Create dev.config.ts with: export default defineDevConfig({ ... })";
-				if (parsed.values.json) {
-					return emitDetachedFailureJson(
-						1,
-						process.pid,
-						"",
-						{ cause: message, output: [], hints: [], next: [] },
-						parsed.values.profile,
-					);
+			const request = { profile: values.profile, apps: requestedApps(parsed) };
+			let root: string;
+			let plan: StartPlan | undefined;
+			let liveRun: RunEntry | undefined;
+			let conflict: RunFailure | undefined;
+			try {
+				const location = requireConfigLocation(process.cwd(), {
+					configPath: values.config,
+				});
+				root = location.root;
+				if (!values.takeover && values.expose === undefined) {
+					const [{ findRunsByRoot }, { runsThatCanStart }] = await Promise.all([
+						import("../../core/run-registry"),
+						import("../dev-late-start"),
+					]);
+					const liveRuns = runsThatCanStart(await findRunsByRoot(root));
+					if (liveRuns.length === 1) liveRun = liveRuns[0];
 				}
-				log.fail(message);
-			}
-
-			const [{ findRunsByRoot }, { runsThatCanStart }] = await Promise.all([
-				import("../../core/run-registry"),
-				import("../dev-late-start"),
-			]);
-			const liveRuns =
-				!parsed.values.takeover && parsed.values.expose === undefined
-					? runsThatCanStart(
-							await findRunsByRoot(root).catch((): RunEntry[] => []),
-						)
-					: [];
-			const explicitApps = requestedApps(parsed);
-			const needsPrecheck =
-				parsed.values.profile !== undefined ||
-				explicitApps !== undefined ||
-				liveRuns.length > 0;
-
-			let prechecked:
-				| {
-						root: string;
-						config: IntegrationConfig;
-						targetApps: string[];
-						allStartableApps: string[];
-				  }
-				| undefined;
-			if (needsPrecheck) {
-				const { loadConfigForPrecheck, resolveRequestedApps } =
-					await import("../profile-compat");
-				try {
-					const loaded = await loadConfigForPrecheck(process.cwd(), {
-						configPath: parsed.values.config,
-						profile: parsed.values.profile,
-					});
-					if (loaded) {
-						const resolved = resolveRequestedApps(loaded.config, {
-							profile: parsed.values.profile,
-							apps: explicitApps,
-						});
-						prechecked = {
-							root: loaded.root,
-							config: loaded.config,
-							...resolved,
-						};
-					}
-				} catch (error) {
-					if (parsed.values.json) {
-						const cliError = toCliError(error);
-						return emitDetachedFailureJson(
-							1,
-							process.pid,
-							"",
-							{
-								cause: cliError.message,
-								output: [],
-								hints: cliError.hints,
-								next: [],
-							},
-							parsed.values.profile,
-						);
-					}
-					throw error;
+				const explicit =
+					request.profile !== undefined || request.apps !== undefined;
+				if (liveRun || explicit) {
+					const { loadStartPlan, profileConflict } =
+						await import("../profile-compat");
+					plan = await loadStartPlan(location, request);
+					if (liveRun) conflict = profileConflict(plan, liveRun, true);
 				}
+			} catch (error) {
+				if (!values.json) throw error;
+				const { message, hints } = toCliError(error);
+				return emitDetachedFailureJson(
+					1,
+					process.pid,
+					"",
+					[{ cause: message, output: [], hints, next: [] }],
+					values.profile,
+				);
 			}
-
-			if (prechecked && liveRuns.length === 1) {
-				const liveRun = liveRuns[0];
-				if (liveRun) {
-					if (
-						explicitApps === undefined &&
-						liveRun.profile !== parsed.values.profile
-					) {
-						const [
-							{ checkProfileCompatibility, profileConflictError },
-							{ detachedLogPath },
-						] = await Promise.all([
-							import("../profile-compat"),
-							import("../../core/process/app-logs"),
-						]);
-						const compat = checkProfileCompatibility(
-							prechecked.config.profiles,
-							liveRun.profile,
-							parsed.values.profile,
-						);
-						if (!compat.compatible) {
-							const conflict = profileConflictError({
-								activeProfile: liveRun.profile,
-								requestedProfile: parsed.values.profile,
-								pid: liveRun.pid,
-								diffFields: compat.diffFields,
-								allowTakeoverHint: true,
-							});
-							if (parsed.values.json) {
-								return emitDetachedFailureJson(
-									2,
-									liveRun.pid,
-									detachedLogPath(prechecked.root, liveRun.pid),
-									{
-										code: "PROFILE_CONFLICT",
-										cause: conflict.message,
-										output: [],
-										hints: conflict.hints,
-										next: [],
-									},
-									liveRun.profile,
-								);
-							}
-							log.errorNow(conflict.message, conflict.hints);
-							return 2;
-						}
-					}
-
-					return mergeIntoLiveSupervisor({
-						root: prechecked.root,
-						liveRun,
-						targetApps: prechecked.targetApps,
-						allStartableApps: prechecked.allStartableApps,
-						values: parsed.values,
-					});
+			if (plan && liveRun) {
+				if (!conflict) return mergeIntoLiveSupervisor(plan, liveRun, values);
+				if (!values.json) {
+					log.errorNow(conflict.cause, conflict.hints);
+					return 2;
 				}
+				const { detachedLogPath } = await import("../../core/process/app-logs");
+				return emitDetachedFailureJson(
+					2,
+					liveRun.pid,
+					detachedLogPath(root, liveRun.pid),
+					[conflict],
+					liveRun.profile,
+				);
 			}
-
 			const { detachDev } = await import("../dev-detach");
 			return detachDev(root, parsed.values);
 		}

@@ -124,8 +124,8 @@ async function prepare(index: number): Promise<Fixture> {
 		`export default {
 		projectPrefix: "stress-${index}", services: {},
 		apps: {
-			web: {port:${await unusedPort()},devCommand:${JSON.stringify(command)},healthEndpoint:"/"},
-			blocked: {port:${await unusedPort()},devCommand:${JSON.stringify(command)},healthEndpoint:"/",staticEnv:{BLOCKED:"1"}},
+			web: {port:${await unusedPort()},host:"127.0.0.1",devCommand:${JSON.stringify(command)},healthEndpoint:"/"},
+			blocked: {port:${await unusedPort()},host:"127.0.0.1",devCommand:${JSON.stringify(command)},healthEndpoint:"/",staticEnv:{BLOCKED:"1"}},
 			worker: {kind:"worker",devCommand:${JSON.stringify(command)}}
 		}, options:{verbose:false,worktreeIsolation:false}
 	};`,

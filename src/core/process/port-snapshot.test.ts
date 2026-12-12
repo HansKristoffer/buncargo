@@ -23,14 +23,26 @@ describe("parseProcNetTcp", () => {
 		const map = parseProcNetTcp(sample);
 		// 0x0BB8 = 3000, 0x1538 = 5432; 0x1435 is ESTABLISHED (01); 0x0016 has inode 0.
 		expect([...map.entries()]).toEqual([
-			[3000, ["12345"]],
-			[5432, ["54321"]],
+			[3000, new Map([["12345", 1000]])],
+			[5432, new Map([["54321", 1000]])],
+		]);
+	});
+
+	it("skips malformed rows without swallowing a final IPv6 listener", () => {
+		const table = [
+			"sl local_address remote_address st",
+			"  0: 0100007F:0123 00000000:0000 0A",
+			"  1: 0100007F:12zz 00000000:0000 0A 0:0 00:0 0 1000 0 12",
+			"\t2:\t00000000000000000000000001000000:1435 00000000:0000 0A 0:0 00:0 0 1000 0 98765",
+		].join("\n");
+		expect([...parseProcNetTcp(table)]).toEqual([
+			[5173, new Map([["98765", 1000]])],
 		]);
 	});
 
 	it("filters to wanted ports when a set is supplied", () => {
 		const map = parseProcNetTcp(sample, new Set([5432]));
-		expect([...map.entries()]).toEqual([[5432, ["54321"]]]);
+		expect([...map.entries()]).toEqual([[5432, new Map([["54321", 1000]])]]);
 	});
 });
 

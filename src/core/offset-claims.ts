@@ -225,13 +225,18 @@ async function updateOffsetClaims(
 	});
 }
 
+/** Only confirmed deletion retires a checkout from allocation. */
+export function claimCheckoutExists(key: string, claim: OffsetClaim): boolean {
+	return !checkoutDeleted(offsetClaimRoot(key, claim));
+}
+
 /** The claims of `claims` whose checkouts still exist. */
 export function existingCheckoutClaims(
 	claims: Record<string, OffsetClaim>,
 ): Record<string, OffsetClaim> {
 	return Object.fromEntries(
-		Object.entries(claims).filter(
-			([key, claim]) => !checkoutDeleted(offsetClaimRoot(key, claim)),
+		Object.entries(claims).filter(([key, claim]) =>
+			claimCheckoutExists(key, claim),
 		),
 	);
 }
@@ -269,8 +274,7 @@ export async function markDeletedOffsetClaims(input: {
 		const cleared = input.back.filter((key) => {
 			const claim = claims[key];
 			return (
-				claim?.deletedSeenAt !== undefined &&
-				!checkoutDeleted(offsetClaimRoot(key, claim))
+				claim?.deletedSeenAt !== undefined && claimCheckoutExists(key, claim)
 			);
 		});
 		for (const key of cleared) delete claims[key].deletedSeenAt;
@@ -587,7 +591,7 @@ export async function markOffsetClaimsReclaimed(
 			return (
 				unchangedSince(current, expected[key]) &&
 				offsetClaimHoldsBlock(current) &&
-				!checkoutDeleted(offsetClaimRoot(key, current))
+				claimCheckoutExists(key, current)
 			);
 		});
 		for (const key of marked) claims[key].reclaimedAt = at;
