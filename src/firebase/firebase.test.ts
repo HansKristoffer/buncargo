@@ -1866,6 +1866,97 @@ describe("firebase checks", () => {
 		fakeBinary(binDir, "java", `echo ${JSON.stringify(versionOutput)} >&2\n`);
 	}
 
+	it("uses cliDir for the command, version checks and downloads, while keeping the project in workdir", async () => {
+		const checkout = tempDir("buncargo-fb-project-");
+		const cliDir = join(tempDir("buncargo-fb-tools-"), "my tools");
+		const project = join(checkout, "app");
+		const bin = join(cliDir, "node_modules", ".bin");
+		const cache = join(checkout, "emulators");
+		const local = join(project, "node_modules", ".bin");
+		for (const dir of [bin, cache, local]) mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(project, "firebase.json"),
+			JSON.stringify({
+				emulators: { firestore: { port: 8080 }, ui: { enabled: false } },
+			}),
+		);
+		fakeBinary(local, "firebase", "exit 1\n");
+		writeStubJava(local, 'openjdk version "17.0.12"');
+		process.env.PATH = local;
+		process.env.FIREBASE_EMULATORS_PATH = cache;
+
+		const integration = firebase({ workdir: "app", cliDir });
+		const config: DevConfig = {
+			projectPrefix: "fbcli",
+			services: {},
+			apps: {},
+			integrations: [integration],
+		};
+		const env = createDevEnvironment(config, { root: checkout });
+		const cmd = env.apps.firebase;
+		const cliPath = join(bin, "firebase");
+		expect(cmd?.cwd).toBe("app");
+		expect(cmd?.devCommand).toContain(
+			`'${cliPath}' emulators:start --config firebase.buncargo.json`,
+		);
+
+		const ctx = { ...context(), root: checkout, env };
+		const checks = integration.setupChecks;
+		const installed = checks?.find(
+			(c) => c.name === "Firebase CLI is installed",
+		);
+		expect(await installed?.check(ctx)).toMatchObject({
+			ok: false,
+			detail: expect.stringContaining(cliPath),
+		});
+		expect(installed?.fix).toBeUndefined();
+
+		fakeBinary(bin, "firebase", 'echo "$1" > "$FIREBASE_EMULATORS_PATH/ran"\n');
+		expect(await installed?.check(ctx)).toBe(true);
+		const pkg = join(cliDir, "node_modules", "firebase-tools");
+		mkdirSync(pkg);
+		writeFileSync(
+			join(pkg, "package.json"),
+			JSON.stringify({ name: "firebase-tools", version: "15.39.0" }),
+		);
+		const java = checks?.find((c) => c.name.startsWith("Java is installed"));
+		expect(await java?.check(ctx)).toMatchObject({
+			ok: false,
+			detail: expect.stringContaining("15.39.0"),
+		});
+		const version = checks?.find((c) => c.name.includes("CLI version"));
+		expect(await version?.check(ctx)).toBe(true);
+		expect(existsSync(join(cache, "ran"))).toBe(false);
+
+		const downloads = checks?.find((c) => c.name.includes("downloads"));
+		expect(await downloads?.check(ctx)).toMatchObject({
+			detail: expect.stringContaining(`'${cliPath}' setup:emulators:firestore`),
+		});
+		const fix = downloads?.fix;
+		if (typeof fix !== "function") throw new Error("no downloads fix");
+		await fix(ctx);
+		expect(readFileSync(join(cache, "ran"), "utf8").trim()).toBe(
+			"setup:emulators:firestore",
+		);
+	});
+
+	it("resolves a relative cliDir per checkout and rejects a blank one", () => {
+		const integration = firebase({ cliDir: "tools" });
+		const config: DevConfig = {
+			projectPrefix: "fbcli",
+			services: {},
+			apps: {},
+			integrations: [integration],
+		};
+		for (const checkout of [root, tempDir("buncargo-another-")]) {
+			const env = createDevEnvironment(config, { root: checkout });
+			expect(env.apps.firebase?.devCommand).toContain(
+				join(checkout, "tools", "node_modules", ".bin", "firebase"),
+			);
+		}
+		expect(() => firebase({ cliDir: " " })).toThrow("cliDir");
+	});
+
 	it("asks for Java only when a JVM emulator runs", async () => {
 		process.env.PATH = join(root, "no-bin");
 		const java = "Java is installed for the Firebase emulators";
