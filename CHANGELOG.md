@@ -1,5 +1,13 @@
 # Changelog
 
+## [17.13.1](https://github.com/HansKristoffer/buncargo/compare/v17.13.0...v17.13.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **cli:** ignore the previous seed when waiting for a restart ([#208](https://github.com/HansKristoffer/buncargo/issues/208)) ([8ce8b41](https://github.com/HansKristoffer/buncargo/commit/8ce8b41dc5266b2bbe0efb5d6c50b28172bf4767))
+* **cli:** wait for live apps and speed up concurrent starts ([#206](https://github.com/HansKristoffer/buncargo/issues/206)) ([d809966](https://github.com/HansKristoffer/buncargo/commit/d809966c1d708ae6601130cbedeb6b0ff39c0ed8))
+
 ## [17.13.0](https://github.com/HansKristoffer/buncargo/compare/v17.12.0...v17.13.0) (2026-12-11)
 
 
