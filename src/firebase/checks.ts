@@ -23,10 +23,11 @@ import {
 	type WatchPathsOwner,
 } from "../core/process/watch-paths";
 import { sharedRead } from "../core/read-scope";
+import { shellQuote } from "../core/shell-quote";
 import { lookupOnPath } from "../core/tool-binary";
 import { parseVersion } from "../core/version";
 import type { CheckOutcome, SetupCheck } from "../types";
-import { firebaseCli } from "./cli";
+import { firebaseCli, firebaseCliAt } from "./cli";
 import {
 	type FirebaseEmulator,
 	missingEmulatorDownloads,
@@ -211,7 +212,10 @@ async function detectJavaMajorVersion(
  * Read `firebase-tools`'s installed version from `package.json` without
  * spawning the Node CLI on the fast startup path.
  */
-function readFirebaseToolsVersion(dirs: readonly string[]): string | undefined {
+function readFirebaseToolsVersion({
+	dirs,
+	bin,
+}: ReturnType<typeof firebaseCliAt>): string | undefined {
 	for (const dir of dirs) {
 		const version = readFirebaseToolsPackageVersion(
 			join(dir, "node_modules", "firebase-tools"),
@@ -219,7 +223,6 @@ function readFirebaseToolsVersion(dirs: readonly string[]): string | undefined {
 		if (version) return version;
 	}
 
-	const bin = firebaseCli.resolve(dirs);
 	if (existsSync(bin)) {
 		try {
 			let dir = dirname(realpathSync(bin));
@@ -282,6 +285,7 @@ export function functionsNodeFix(
 export function firebaseChecks(state: {
 	project: (root: string) => FirebaseProject;
 	workdir: (root: string) => string;
+	cliDir?: string;
 	emulators: (root: string) => readonly FirebaseEmulator[];
 	/** The data directory, relative to the root; undefined without persistence. */
 	dataDir: (root: string) => string | undefined;
@@ -296,7 +300,9 @@ export function firebaseChecks(state: {
 	/** `functionsBuild.watch.paths` and the `cwd` they are relative to. */
 	functionsBuildWatch?: WatchPathsOwner;
 }): SetupCheck[] {
-	const { configFile } = state;
+	const { configFile, cliDir } = state;
+	const cli = (root: string) =>
+		firebaseCliAt(root, state.workdir(root), cliDir);
 	// Where the CLI is installed, and the package manager that finds its binary there.
 	const resolveCliManager = (root: string) => {
 		const workdir = state.workdir(root);
@@ -304,16 +310,33 @@ export function firebaseChecks(state: {
 		if (workdirLock) return { dir: workdir, manager: workdirLock.manager };
 		return { dir: root, manager: detectPackageManager(root) };
 	};
-	const installFix = state.root
-		? resolveCliManager(state.root).manager.addDevCommand("firebase-tools")
-		: "bun add -d firebase-tools";
+	const installFix = () =>
+		state.root
+			? resolveCliManager(state.root).manager.addDevCommand("firebase-tools")
+			: "bun add -d firebase-tools";
 	const missingDownloads = (root: string) =>
 		missingEmulatorDownloads(
 			state.emulators(root),
 			uiEnabled(state.project(root).raw),
 			emulatorCacheEntries(process.env),
 		);
-	const setupArgs = (name: string) => [`setup:emulators:${name}`];
+	const downloadCommand = (root: string, name: string) => {
+		const args = [`setup:emulators:${name}`];
+		if (cliDir !== undefined) {
+			const { bin } = cli(root);
+			return {
+				dir: root,
+				argv: [bin, ...args],
+				display: [shellQuote(bin), ...args].join(" "),
+			};
+		}
+		const { dir, manager } = resolveCliManager(root);
+		return {
+			dir,
+			argv: manager.execArgs("firebase", args),
+			display: manager.execDisplay("firebase", args),
+		};
+	};
 	const whenActive =
 		(fn: SetupCheck["check"]): SetupCheck["check"] =>
 		(ctx) => {
@@ -344,10 +367,19 @@ export function firebaseChecks(state: {
 			: []),
 		{
 			name: "Firebase CLI is installed",
-			check: whenActive(({ root }) =>
-				firebaseCli.installed([state.workdir(root), root]),
-			),
-			fix: installFix,
+			check: whenActive(({ root }) => {
+				if (cliDir === undefined) {
+					return firebaseCli.installed([state.workdir(root), root]);
+				}
+				const { bin } = cli(root);
+				return (
+					Bun.which(bin) !== null || {
+						ok: false,
+						detail: `Missing Firebase CLI at ${bin}. Install firebase-tools in ${cliDir} or remove cliDir.`,
+					}
+				);
+			}),
+			...(cliDir === undefined ? { fix: installFix() } : {}),
 		},
 		{
 			name: `${configFile} exists`,
@@ -404,7 +436,7 @@ export function firebaseChecks(state: {
 				const cliVersion =
 					javaMajor === undefined
 						? undefined
-						: readFirebaseToolsVersion([state.workdir(root), root]);
+						: readFirebaseToolsVersion(cli(root));
 				return evaluateJavaVersion(javaMajor, cliVersion);
 			}),
 		},
@@ -414,11 +446,8 @@ export function firebaseChecks(state: {
 				const missing = missingDownloads(root);
 				if (missing.length === 0) return true;
 
-				const { manager } = resolveCliManager(root);
 				const commands = missing
-					.map((download) =>
-						manager.execDisplay("firebase", setupArgs(download.name)),
-					)
+					.map((download) => downloadCommand(root, download.name).display)
 					.join(" && ");
 				const guarded =
 					egressGuard?.enabled &&
@@ -434,10 +463,9 @@ export function firebaseChecks(state: {
 				};
 			}),
 			fix: ({ root }) => {
-				const { dir, manager } = resolveCliManager(root);
 				for (const download of missingDownloads(root)) {
-					const args = setupArgs(download.name);
-					const result = Bun.spawnSync(manager.execArgs("firebase", args), {
+					const { dir, argv, display } = downloadCommand(root, download.name);
+					const result = Bun.spawnSync(argv, {
 						cwd: dir,
 						stdin: "ignore",
 						stdout: "inherit",
@@ -445,15 +473,15 @@ export function firebaseChecks(state: {
 						env: childProcessEnv(),
 					});
 					if (result.exitCode !== 0) {
-						const command = manager.execDisplay("firebase", args);
-						throw new Error(
-							`\`${command}\` failed in ${dir} (exit ${result.exitCode}); its output is above.`,
-						);
+						const message = `\`${display}\` failed in ${dir} (exit ${result.exitCode}); its output is above.`;
+						throw new Error(message);
 					}
 				}
 			},
 			fixDescription:
-				"run `firebase setup:emulators:<name>` for each missing download, through the project's package manager",
+				cliDir === undefined
+					? "run `firebase setup:emulators:<name>` for each missing download, through the project's package manager"
+					: "run the configured Firebase CLI to fetch each missing emulator",
 		},
 		{
 			name: "Firebase emulator data is gitignored",
@@ -481,11 +509,11 @@ export function firebaseChecks(state: {
 			fast: false,
 			severity: "warning",
 			check: whenActive(({ root }) => {
-				const dirs = [state.workdir(root), root];
+				const selected = cli(root);
 				// Prefer package.json metadata over spawning the Node CLI (~200ms).
 				const version =
-					readFirebaseToolsVersion(dirs) ??
-					firebaseCli.version(firebaseCli.resolve(dirs), root);
+					readFirebaseToolsVersion(selected) ??
+					firebaseCli.version(selected.bin, root);
 				if (!version) {
 					return { ok: false, detail: "`firebase --version` failed" };
 				}
