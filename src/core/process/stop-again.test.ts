@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readProcessIdentityAsync } from "../process-identity";
 import { freePorts, until } from "../test-env.testing";
 import { AppSupervision, type SupervisedApp } from "./app-supervision";
 import { isProcessAlive } from "./lifecycle";
 import { canBindPort } from "./port-probe";
 import { type StopAgainTarget, watchForStopAgain } from "./stop-again";
-import { terminateProcessGroup } from "./terminate";
+import { terminateOwnedProcess, terminateProcessGroup } from "./terminate";
 
 const PATTERN = /emulators: Shutting down emulators\./;
 
@@ -87,17 +87,19 @@ describe("watchForStopAgain", () => {
 });
 
 /**
- * A stand-in for `firebase emulators:start`: a server it runs detached (a
- * JVM) on `port`, and on the first SIGTERM an export, the shutdown line and
- * then a minute's wait (the Functions emulator's queue), unless a second
+ * A stand-in for `firebase emulators:start` with a detached server (a JVM).
+ * On the first SIGTERM it starts an export, prints the shutdown line and
+ * waits a minute (the Functions emulator's queue), unless a second
  * SIGTERM forces it out, which leaves the server running.
  */
-function emulatorCli(port: number): string {
-	const jvm = `require("node:net").createServer().listen(${port}, "127.0.0.1"); setInterval(() => {}, 1000);`;
+function emulatorCli(): string {
+	// A readiness probe that binds the port can win the race with the JVM.
+	// Let the JVM claim its own port and report it once it's listening.
+	const jvm = `
+const server = require("node:net").createServer();
+server.listen(0, "127.0.0.1", () => console.log("jvm " + process.pid + " " + server.address().port));
+`;
 	return `
-const jvm = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(jvm)}], { detached: true, stdio: "ignore" });
-jvm.unref();
-console.log("jvm " + jvm.pid);
 let signals = 0;
 let shuttingDown = false;
 process.on("SIGTERM", () => {
@@ -116,36 +118,46 @@ process.on("SIGTERM", () => {
 	console.log(shuttingDown ? "forced out" : "second signal before the shutdown line");
 	process.exit(0);
 });
+const jvm = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(jvm)}], {
+	detached: true, stdio: ["ignore", "inherit", "inherit"],
+});
+jvm.unref();
 setInterval(() => {}, 1000);
 `;
 }
 
 /** Spawns the stand-in with `stopAgain` read from its output, as `dev` does. */
-async function spawnEmulators(port: number) {
+async function spawnEmulators() {
+	const child = spawn(process.execPath, ["-e", emulatorCli()], {
+		detached: true,
+		stdio: ["ignore", "pipe", "inherit"],
+	});
 	let output = "";
-	let child: ChildProcess | undefined;
 	const stopAgain = watchForStopAgain(
 		{ pattern: PATTERN, afterMs: 300 },
 		() => child,
 		() => {},
 	);
-	child = spawn(process.execPath, ["-e", emulatorCli(port)], {
-		detached: true,
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	child.stdout?.on("data", (data: Buffer) => {
+	child.stdout.on("data", (data: Buffer) => {
 		output += data.toString();
 		stopAgain?.(data.toString());
 	});
 
-	const jvm = await until(
-		() => {
-			const jvm = /jvm (\d+)/.exec(output)?.[1];
-			return !canBindPort(port) && jvm !== undefined && Number(jvm);
-		},
-		{ what: "the JVM to listen", timeoutMs: 10_000 },
-	);
-	return { child, jvm, output: () => output };
+	try {
+		const [, pid, boundPort] = await until(
+			() => /jvm (\d+) (\d+)\n/.exec(output) ?? undefined,
+			{ what: "the JVM to listen", timeoutMs: 10_000 },
+		);
+		const port = Number(boundPort);
+		expect(canBindPort(port)).toBe(false);
+		return { child, jvm: Number(pid), port, output: () => output };
+	} catch (error) {
+		await terminateOwnedProcess(child, 0, {
+			initialSignal: "SIGKILL",
+			descendants: true,
+		});
+		throw error;
+	}
 }
 
 const emulatorsApp = (port: number): SupervisedApp => ({
@@ -161,11 +173,10 @@ const emulatorsApp = (port: number): SupervisedApp => ({
 
 describe("stopAgain on a CLI that waits a minute on its first SIGTERM", () => {
 	it("stops the run in seconds, after the export, leaving nothing on the port", async () => {
-		const [port = 0] = freePorts(1);
-		const { child, jvm, output } = await spawnEmulators(port);
+		const { child, jvm, port, output } = await spawnEmulators();
 		const session = new AppSupervision({ firebase: emulatorsApp(port) });
 		try {
-			await session.register("firebase", child as never, {
+			await session.register("firebase", child, {
 				probation: false,
 			});
 			const started = performance.now();
@@ -183,8 +194,7 @@ describe("stopAgain on a CLI that waits a minute on its first SIGTERM", () => {
 	}, 20_000);
 
 	it("holds when the first signal comes from outside (`buncargo stop <app>`)", async () => {
-		const [port = 0] = freePorts(1);
-		const { child, jvm, output } = await spawnEmulators(port);
+		const { child, jvm, output } = await spawnEmulators();
 		try {
 			const pid = child.pid ?? 0;
 			const identity = await readProcessIdentityAsync(pid);
