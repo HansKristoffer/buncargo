@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.14.1](https://github.com/HansKristoffer/buncargo/compare/v17.14.0...v17.14.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **cli:** handle local URLs, stopped apps and parallel starts ([#211](https://github.com/HansKristoffer/buncargo/issues/211)) ([39f66fb](https://github.com/HansKristoffer/buncargo/commit/39f66fbd4f117381d79f02af5b895e6da91a7c68))
+
 ## [17.14.0](https://github.com/HansKristoffer/buncargo/compare/v17.13.1...v17.14.0) (2026-12-13)
 
 
