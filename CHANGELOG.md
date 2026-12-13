@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.14.0](https://github.com/HansKristoffer/buncargo/compare/v17.13.1...v17.14.0) (2026-12-13)
+
+
+### Features
+
+* **firebase:** let external configs pin the emulator CLI ([#209](https://github.com/HansKristoffer/buncargo/issues/209)) ([484c8bc](https://github.com/HansKristoffer/buncargo/commit/484c8bcf1621b7f23d3d4714cc6d92162e15531b))
+
 ## [17.13.1](https://github.com/HansKristoffer/buncargo/compare/v17.13.0...v17.13.1) (2026-12-12)
 
 
