@@ -8,6 +8,7 @@ import {
 	rmSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { FileLockTimeoutError, withFileLockSync } from "../core/file-lock";
 import type { StartReply } from "../core/process/run-output";
 import {
 	readJsonDocumentSync,
@@ -36,6 +37,8 @@ import { getProjectStateDir } from "../core/state-paths";
 const FALLBACK_POLL_MS = 2000;
 /** Retry cadence only while a request file arrived before `ready()` became true. */
 const UNREADY_RETRY_MS = 50;
+/** A writer still holds the lock after the file creation event. */
+const APPEND_RETRY_MS = 1;
 /**
  * How often a command waiting on the run (`awaitRestartTaken`, the replies)
  * reads anyway: it wakes when the request is taken or the reply lands, and
@@ -83,20 +86,15 @@ function appendRequest(
 	line: string,
 ): void {
 	const file = requestFile(root, sessionId, kind);
-	mkdirSync(join(file, ".."), { recursive: true });
-	appendFileSync(file, `${line}\n`);
+	const dir = dirname(file);
+	mkdirSync(dir, { recursive: true });
+	// Opening the file wakes the reader before the write. Keep it from
+	// renaming the open file away. Reuse one lock per kind across runs.
+	withFileLockSync(dir, () => appendFileSync(file, `${line}\n`));
 }
 
-/**
- * Moves `file` to `aside` before reading it, so a request appended meanwhile
- * lands in a new file instead of being deleted unread. Throws when `file` is
- * gone (taken or withdrawn already).
- */
-function takeRequestLines(file: string, aside: string): string[] {
-	renameSync(file, aside);
-	const lines = readFileSync(aside, "utf8").split("\n").filter(Boolean);
-	rmSync(aside, { force: true });
-	return lines;
+function requestLines(file: string): string[] {
+	return readFileSync(file, "utf8").split("\n").filter(Boolean);
 }
 
 /**
@@ -126,8 +124,16 @@ function watchRequests(
 
 		let lines: string[];
 		try {
-			lines = takeRequestLines(file, taken);
-		} catch {
+			// Never block the supervisor on a writer. Once renamed, the batch
+			// is ours and new requests can arrive while we read it.
+			withFileLockSync(dirname(file), () => renameSync(file, taken), {
+				timeoutMs: 0,
+			});
+			lines = requestLines(taken);
+			rmSync(taken, { force: true });
+		} catch (error) {
+			if (error instanceof FileLockTimeoutError)
+				return Date.now() + APPEND_RETRY_MS;
 			return Number.POSITIVE_INFINITY;
 		}
 		handle(lines);
@@ -200,18 +206,15 @@ export function withdrawRestartRequest(
 	id: string,
 ): void {
 	const file = requestFile(root, sessionId, "restart");
-	const aside = `${file}.withdrawn-${crypto.randomUUID()}`;
-
-	let lines: string[];
-	try {
-		lines = takeRequestLines(file, aside);
-	} catch {
-		// Taken after all, or already withdrawn.
-		return;
-	}
-
-	const kept = lines.filter((line) => parseRequest(line)?.id !== id);
-	if (kept.length > 0) appendFileSync(file, `${kept.join("\n")}\n`);
+	withFileLockSync(dirname(file), () => {
+		if (!existsSync(file)) return;
+		// Other waiters treat a missing file as taken, even during withdrawal.
+		const kept = requestLines(file).filter(
+			(line) => parseRequest(line)?.id !== id,
+		);
+		if (kept.length > 0) writeFileAtomicSync(file, `${kept.join("\n")}\n`);
+		else rmSync(file, { force: true });
+	});
 }
 
 /**
