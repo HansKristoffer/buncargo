@@ -36,7 +36,7 @@ import type {
 } from "../types";
 import { FirebaseCheckouts } from "./checkout-state";
 import { firebaseChecks } from "./checks";
-import { firebaseCli } from "./cli";
+import { firebaseCliAt } from "./cli";
 import {
 	anchorListenHost,
 	anchorPort,
@@ -266,6 +266,12 @@ function reloadWarning(
 export interface FirebaseIntegrationOptions {
 	/** The directory holding `firebase.json`, relative to the monorepo root. Default: the root */
 	workdir?: string;
+	/**
+	 * Use only `node_modules/.bin/firebase` under this directory (absolute or
+	 * relative to the checkout root). Lets an external config pin its own
+	 * firebase-tools without moving firebase.json or changing the checkout.
+	 */
+	cliDir?: string;
 	/** Firebase config file relative to `workdir`. Default: `"firebase.json"`. */
 	configFile?: string;
 	/**
@@ -420,6 +426,11 @@ export function firebase(
 	apps: typeof FIREBASE_APP;
 	options: { firebase: FirebaseIntegrationOptions };
 }> {
+	if (options.cliDir !== undefined && !options.cliDir.trim()) {
+		throw new Error(
+			"Set firebase({ cliDir }) to the directory containing node_modules, or omit it to discover the Firebase CLI.",
+		);
+	}
 	const workdirOption = options.workdir;
 	const configFile = options.configFile ?? FIREBASE_CONFIG_FILE;
 	const stopAgainAfterMs = options.stopAgainAfterMs;
@@ -883,7 +894,7 @@ export function firebase(
 						: dataDir;
 
 			const command = [
-				shellQuote(firebaseCli.resolve([workdirOf(root), root])),
+				shellQuote(firebaseCliAt(root, workdirOf(root), options.cliDir).bin),
 				"emulators:start",
 				"--config",
 				// Under a hidden folder (including `~/.buncargo/external`), through
@@ -1392,6 +1403,7 @@ export function firebase(
 				...firebaseChecks({
 					project: projectOf,
 					workdir: workdirOf,
+					cliDir: options.cliDir,
 					emulators: selectedOf,
 					dataDir: (root: string) => {
 						if (!dataDir) return undefined;

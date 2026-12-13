@@ -234,7 +234,7 @@ import { withBuncargo } from "buncargo/next";
 export default withBuncargo({});
 ```
 
-`firebase()` runs the Emulator Suite (`bun add -d firebase-tools`, then `firebase init emulators`) as the `firebase` app, one suite per checkout: it starts the CLI on a copy of `firebase.json` with every port moved by the checkout's offset, gives every process the emulator variables, and keeps the emulators' data in `.firebase-emulator-data` across runs. A `demo-*` project never sees your Google credentials. See [Firebase](docs/reference.md#firebase) for Cloud Functions builds, `javaHeap`, opening the emulators from another machine, and stopping.
+`firebase()` runs the Emulator Suite (`bun add -d firebase-tools`, then `firebase init emulators`) as the `firebase` app, one suite per checkout: it starts the CLI on a copy of `firebase.json` with every port moved by the checkout's offset, gives every process the emulator variables, and keeps the emulators' data in `.firebase-emulator-data` across runs. A `demo-*` project never sees your Google credentials. An external config can pin its own `firebase-tools` with `firebase({ cliDir: configDir })`. See [Firebase](docs/reference.md#firebase) for Cloud Functions builds, `javaHeap`, opening the emulators from another machine, and stopping.
 
 ### Built-in service helpers
 

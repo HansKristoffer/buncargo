@@ -1,3 +1,4 @@
+import { join, resolve } from "node:path";
 import { cliTool } from "../core/integration-cli";
 
 /**
@@ -14,3 +15,17 @@ export const firebaseCli = cliTool({
 	versionArgs: ["--version"],
 	tested: { min: "13.0.0", below: "16.0.0" },
 });
+
+/** A selected CLI directory must never fall back to another install on PATH. */
+export function firebaseCliAt(
+	root: string,
+	workdir: string,
+	cliDir: string | undefined,
+) {
+	if (cliDir !== undefined) {
+		const dir = resolve(root, cliDir);
+		return { dirs: [dir], bin: join(dir, "node_modules", ".bin", "firebase") };
+	}
+	const dirs = [workdir, root];
+	return { dirs, bin: firebaseCli.resolve(dirs) };
+}
