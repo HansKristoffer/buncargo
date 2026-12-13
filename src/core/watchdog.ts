@@ -254,7 +254,10 @@ export async function ensureWatchdog(
 		const started = await pollUntil(
 			async () => {
 				if (spawnError) throw spawnError;
-				return (await readWatchdogOwnerAsync()) !== null;
+				// A retiring runner can still match its pid file after its lock
+				// was released. Wait for the replacement to publish its version.
+				const owner = await readWatchdogOwnerAsync();
+				return owner !== null && !isOutdatedWatchdog(owner, own);
 			},
 			{ timeoutMs: 2000, intervalMs: 100 },
 		);

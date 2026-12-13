@@ -620,6 +620,15 @@ it("supports --fast --json skipping docker calls, reports portMode/loopbackUrls/
 								openUrl: "http://localhost:18080",
 								loopbackUrl: "http://localhost:18080",
 								status: "stopped",
+								pid: process.ppid,
+								processIdentity: "previous process",
+								warm: ["/login"],
+								milestones: [
+									{
+										text: "warmed /login in 0.3s",
+										at: "2026-12-10T00:00:00.000Z",
+									},
+								],
 							},
 						],
 					},
@@ -636,7 +645,10 @@ it("supports --fast --json skipping docker calls, reports portMode/loopbackUrls/
 		expect(parsed.portMode).toBe("offset");
 		expect(parsed.loopbackUrls.web).toMatch(/^http:\/\/localhost:\d+$/);
 		expect(parsed.runs[0]?.apps[0]?.warmStatus).toBe("warmed");
+		expect(parsed.runs[0]?.apps[0]?.pid).toBe(process.pid);
 		expect(parsed.runs[0]?.apps[1]?.warmStatus).toBe("none");
+		expect(parsed.runs[0]?.apps[1]).not.toHaveProperty("pid");
+		expect(parsed.runs[0]?.apps[1]).not.toHaveProperty("processIdentity");
 
 		const human = await spawnCli(dir, ["status", "--fast"], {
 			env: developer(),

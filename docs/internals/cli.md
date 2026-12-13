@@ -232,12 +232,16 @@ another terminal is refused (exit 3) when there is no terminal to ask in. `down`
 
 ### `send` and `restart`
 
-Both write to a request file per kind (`restart-requests.ts`: a line per request, renamed aside
-before it is read) and carry an id the run answers in `<kind>/<session>.replies/<id>`, so the
-command can exit 3 instead of reporting work that reached nothing. A request nobody takes is
-withdrawn (exit 3); `dev` reads the file from before its first spawn, so a pid means a reader if
-there is one. Waits wake on the rename or the reply (`watchRegistryFiles`) with a 250 ms fallback
-read. A replies directory a wait created is removed with it while empty.
+Both append a line per request to `<kind>/<session>` in the checkout state directory.
+Opening the file can wake the run before the write. In `restart-requests.ts` a lock per kind
+serializes the append, withdrawal and the rename that takes the batch. The supervisor retries
+a busy lock without blocking and reads the renamed file outside the lock. A withdrawal that
+leaves other requests replaces the file atomically so their waiters still see it as pending.
+
+The run answers each id in `<kind>/<session>.replies/<id>`. A restart request nobody takes is
+withdrawn (exit 3). `dev` reads the file from before its first spawn, so a pid means a reader
+if there is one. Waits wake on the rename or the reply (`watchRegistryFiles`) with a 250 ms
+fallback read. A replies directory a wait created is removed with it while empty.
 
 - `send` reaches `output.screens`, so only an app with a pseudo-terminal reads keys.
 - `restart` never writes the app's row: only the run knows a restart began, and a library

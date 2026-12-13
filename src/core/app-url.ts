@@ -39,6 +39,12 @@ export interface OpenUrlSource {
 	readonly hosts?: { readonly active: boolean } | null;
 }
 
+export interface OpenUrlOptions {
+	urlHostSet: boolean;
+	/** An explicit `url --local` also overrides active named hosts and tunnels. */
+	local?: boolean;
+}
+
 /**
  * {@link preferredAppUrl} for one app of an environment. No `hosts` record
  * means nothing is serving named hosts: opening one anyway is the silent
@@ -47,22 +53,26 @@ export interface OpenUrlSource {
 export function environmentOpenUrl(
 	env: OpenUrlSource,
 	app: string,
-	/** `false` for this machine's own browser (`url --local`), whatever `BUNCARGO_URL_HOST` says. */
-	urlHostSet?: boolean,
+	options?: OpenUrlOptions,
 ): string | undefined {
 	const read = (urls: object | undefined) =>
 		(urls as Record<string, string | undefined> | undefined)?.[app];
+	const loopbackUrl = read(env.loopbackUrls);
+	const entryPath = appEntryPath(
+		(env.apps as Record<string, unknown> | undefined)?.[app],
+	);
+	if (options?.local && loopbackUrl)
+		return withEntryPath(loopbackUrl, entryPath);
+
 	return preferredAppUrl(
 		{
 			url: read(env.urls),
-			loopbackUrl: read(env.loopbackUrls),
+			loopbackUrl,
 			publicUrl: read(env.publicUrls),
-			entryPath: appEntryPath(
-				(env.apps as Record<string, unknown> | undefined)?.[app],
-			),
+			entryPath,
 		},
 		env.hosts?.active === true,
-		urlHostSet,
+		options?.urlHostSet,
 	);
 }
 

@@ -1,6 +1,14 @@
 import { expect, it } from "bun:test";
-import { readdirSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	openSync,
+	readdirSync,
+	writeSync,
+} from "node:fs";
 import { join } from "node:path";
+import { withFileLock } from "../core/file-lock";
+import { getProjectStateDir } from "../core/state-paths";
 import { until, useTempDirs } from "../core/test-env.testing";
 import {
 	awaitRestartReply,
@@ -16,6 +24,43 @@ import {
 const tempDir = useTempDirs();
 
 const began = (): Promise<RestartReply> => Promise.resolve({ status: "began" });
+
+it("keeps a request file until the writer finishes its append", async () => {
+	const root = tempDir("buncargo-restart-append-");
+	const dir = join(getProjectStateDir(root), "restart");
+	const file = join(dir, "s1");
+	const draining = Promise.withResolvers<void>();
+	const restarted: string[] = [];
+	const stop = watchRestartRequests(
+		root,
+		"s1",
+		(app) => {
+			restarted.push(app);
+			return began();
+		},
+		() => {
+			draining.resolve();
+			return true;
+		},
+	);
+	try {
+		// Creating the file wakes the run before appendFileSync writes the line.
+		await withFileLock(dir, async () => {
+			const fd = openSync(file, "a");
+			try {
+				await draining.promise;
+				expect(existsSync(file)).toBe(true);
+				writeSync(fd, '{"id":"one","app":"admin"}\n');
+			} finally {
+				closeSync(fd);
+			}
+		});
+		await until(() => restarted.length > 0, { what: "the completed request" });
+		expect(restarted).toEqual(["admin"]);
+	} finally {
+		stop();
+	}
+});
 
 it("restarts each requested app once, answering every request, including one asked for while draining", async () => {
 	const root = tempDir("buncargo-restart-requests-");

@@ -103,7 +103,7 @@ function computeWarmStatus(
 	const verdict = warmVerdict(app, new Set());
 	if (verdict.kind === "warmed") return "warmed";
 	if (verdict.kind === "failed") return "failed";
-	if (verdict.kind === "no-warm") return "none";
+	if (verdict.kind === "no-warm" || verdict.kind === "down") return "none";
 	return "warming";
 }
 
@@ -330,6 +330,10 @@ async function readStatus(options: {
 			...run,
 			apps: run.apps.map((app) => ({
 				...app,
+				// The registry retains the last pid to reject late updates after a stop.
+				...(app.status === "stopped"
+					? { pid: undefined, processIdentity: undefined }
+					: {}),
 				warmStatus: computeWarmStatus(app),
 			})),
 			health: runHealth(run),

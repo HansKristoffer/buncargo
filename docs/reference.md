@@ -86,7 +86,7 @@ bunx buncargo env set REDIS_URL=http://localhost:8779   # Override one for this 
 bunx buncargo env unset REDIS_URL
 bunx buncargo url                 # Every URL this run knows, by name: apps, services, captures
 bunx buncargo url postgres        # A service's URL; its connection URL when it has no HTTP one
-bunx buncargo url api --local     # The URL for a browser on this machine, whatever BUNCARGO_URL_HOST says
+bunx buncargo url api --local     # Prefer loopback even with a named host, remote host or public tunnel
 bunx buncargo url "functions inspector"  # A labelled host:port a debugger attaches to (firebase({ inspectFunctions }))
 bunx buncargo open                # The primary app; or `open <name>` from `url`
 bunx buncargo open shopify previewUrl  # An app's captured URL (what its action key opens)

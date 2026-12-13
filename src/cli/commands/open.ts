@@ -1,4 +1,8 @@
-import { environmentOpenUrl, isInsecureRemoteUrl } from "../../core/app-url";
+import {
+	environmentOpenUrl,
+	isInsecureRemoteUrl,
+	type OpenUrlOptions,
+} from "../../core/app-url";
 import { openUrl } from "../../core/open-url";
 import { cliName, urlHostOverride } from "../../core/runtime-flags";
 import { BASE_EXITS, defineCommand } from "../command-spec";
@@ -53,11 +57,7 @@ const isAddress = (value: string | undefined): value is string =>
  */
 export function openTargets(
 	env: OpenSource,
-	options: {
-		connectionUrls: boolean;
-		/** Whether app URLs carry `BUNCARGO_URL_HOST` instead of loopback. */
-		urlHostSet: boolean;
-	},
+	options: OpenUrlOptions & { connectionUrls: boolean },
 ): Record<string, string> {
 	const targets: Record<string, string> = {};
 	const seen = new Set<string>();
@@ -73,16 +73,12 @@ export function openTargets(
 
 	// The app's own URL is the one the TUI's `o` and BuncargoBar open.
 	for (const app of Object.keys(env.apps)) {
-		add(app, environmentOpenUrl(env, app, options.urlHostSet));
+		add(app, environmentOpenUrl(env, app, options));
 	}
 
 	const serviceAccepts = options.connectionUrls ? isAnyUrl : isHttpUrl;
 	for (const service of Object.keys(env.services)) {
-		add(
-			service,
-			environmentOpenUrl(env, service, options.urlHostSet),
-			serviceAccepts,
-		);
+		add(service, environmentOpenUrl(env, service, options), serviceAccepts);
 	}
 
 	for (const [name, value] of Object.entries(env.captured)) add(name, value);
@@ -184,7 +180,11 @@ function resolveUrlResult(
 	warnings: string[];
 } {
 	const urlHostSet = !request.local && urlHost !== undefined;
-	const targets = openTargets(env, { connectionUrls: true, urlHostSet });
+	const targets = openTargets(env, {
+		connectionUrls: true,
+		urlHostSet,
+		local: request.local,
+	});
 	const loopbackOnly = (entries: [string, string][]) =>
 		urlHostSet
 			? entries
