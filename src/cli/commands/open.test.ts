@@ -206,6 +206,32 @@ describe("url with BUNCARGO_URL_HOST", () => {
 			urlOutput(named, { name: "api", local: false }, urlHost).warning,
 		).toBeUndefined();
 	});
+
+	it("honours --local while named hosts or public tunnels are active", () => {
+		const live = {
+			...env,
+			apps: { api: { entryPath: "/app/" }, web: {} },
+			hosts: { active: true },
+			urls: {
+				api: "https://api.worker.ts.net",
+				web: "https://web.app.localhost",
+			},
+			loopbackUrls: { ...env.loopbackUrls, web: "http://localhost:5173" },
+			publicUrls: { web: "https://tunnel.example.com" },
+		};
+		const all = { name: undefined, local: false };
+		expect(urlJson(live, all, urlHost).urls).toEqual({
+			api: "https://api.worker.ts.net/app/",
+			web: "https://tunnel.example.com",
+		});
+		expect(
+			urlOutput(live, { name: "API", local: true }, urlHost).lines,
+		).toEqual(["http://localhost:3000/app/"]);
+		expect(urlJson(live, { ...all, local: true }, undefined).urls).toEqual({
+			api: "http://localhost:3000/app/",
+			web: "http://localhost:5173",
+		});
+	});
 });
 
 // `firebase({ inspectFunctions })` describes where a debugger attaches as
