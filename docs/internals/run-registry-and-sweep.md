@@ -238,8 +238,9 @@ Tailscale Serve entries ([named hosts](./named-hosts.md#tailscale-mode)).
   after the same match: JavaScript handles SIGTERM only between calls, so a runner stuck in a hung
   synchronous `docker` would never exit. The replacement runs inside the `.spawn` hold without
   deadlocking: the old runner exits on SIGTERM without taking `.spawn`, and one already waiting for
-  `.spawn` in `exitUnlessClaimed` is killed while it waits. A test stand-in's pid file must record
-  the current version.
+  `.spawn` in `exitUnlessClaimed` is killed while it waits. An exiting runner can still match
+  its pid file after the kernel releases its lock. Startup waits for a live owner with a current
+  or newer version. A test stand-in's pid file must record the current version.
 - On Linux it starts in a systemd user scope of its own (`process/user-scope.ts`;
   `BUNCARGO_SYSTEMD_SCOPE=0` turns it off), like `dev --detach` and the sharing coordinator: an agent
   harness running as a `systemctl --user` service kills its whole cgroup on restart.

@@ -238,12 +238,12 @@ describe("isOutdatedWatchdog", () => {
 /**
  * A process that behaves like a runner as `ensureWatchdog` sees one: it
  * holds the runner lock, writes the pid file with the given version, and
- * exits on SIGTERM. Started and stopped by the test, so the only process
+ * normally exits on SIGTERM. Started and stopped by the test, so the only process
  * `ensureWatchdog` can signal is one this test owns.
  */
 async function startStubRunner(
 	version: string | undefined,
-	options: { identity?: boolean; ignoresTerm?: boolean } = {},
+	options: { identity?: boolean; onTerm?: "release" | "ignore" } = {},
 ) {
 	const script = join(home(), "stub-runner.ts");
 	writeFileSync(
@@ -252,14 +252,19 @@ async function startStubRunner(
 import { withFileLock } from ${JSON.stringify(join(import.meta.dir, "file-lock.ts"))};
 import { readCurrentProcessIdentityAsync } from ${JSON.stringify(join(import.meta.dir, "process-identity.ts"))};
 const [pidFile, lockFile, identity, version, ready, onTerm] = process.argv.slice(2);
-process.on("SIGTERM", () => { if (onTerm !== "ignore") process.exit(0); });
 await withFileLock(lockFile, async () => {
 	const processIdentity = identity === "yes" ? await readCurrentProcessIdentityAsync() : undefined;
 	writeFileSync(pidFile, JSON.stringify({ pid: process.pid, processIdentity, version: version || undefined }));
-	writeFileSync(ready, "");
-	// A pending timer holds this frame, and with it the lock's handle: with a
-	// promise nothing could resolve, GC closed the handle and freed the lock.
-	for (;;) await new Promise((resolve) => setTimeout(resolve, 60_000));
+	await new Promise<void>((release) => {
+		// Keep the process alive even after releasing the lock, until the test
+		// reaps it. Bound its lifetime in case the test itself goes away.
+		setTimeout(() => process.exit(1), 60_000);
+		process.on("SIGTERM", () => {
+			if (onTerm === "release") release();
+			else if (onTerm !== "ignore") process.exit(0);
+		});
+		writeFileSync(ready, "");
+	});
 }, { timeoutMs: 0 });
 `,
 	);
@@ -273,7 +278,7 @@ await withFileLock(lockFile, async () => {
 			options.identity === false ? "no" : "yes",
 			version ?? "",
 			ready,
-			options.ignoresTerm ? "ignore" : "exit",
+			options.onTerm ?? "exit",
 		],
 		{ stdio: ["ignore", "ignore", "inherit"] },
 	);
@@ -298,10 +303,12 @@ describe("ensureWatchdog and an older watchdog", () => {
 		// An older runner sweeps every checkout on the machine with its own
 		// rules for as long as it lives, whichever worktree started it.
 		await claimSomething();
-		const stub = await startStubRunner(undefined);
+		// The kernel can release the runner lock while the old pid still
+		// matches. Hold that window open through the replacement check.
+		const stub = await startStubRunner(undefined, { onTerm: "release" });
 		try {
 			await ensureWatchdog({ verbose: false });
-			expect(await stub.exited).toBe(0);
+			expect(stub.exitCode).toBeNull();
 			const pid = await getWatchdogPidAsync();
 			expect(pid).not.toBeNull();
 			expect(pid).not.toBe(stub.pid);
@@ -309,7 +316,7 @@ describe("ensureWatchdog and an older watchdog", () => {
 				JSON.parse(readFileSync(getWatchdogPidFile(), "utf8")).version,
 			).toBe(buncargoVersion());
 		} finally {
-			stub.kill();
+			stub.kill("SIGKILL");
 			await stub.exited;
 			await stopWatchdog();
 		}
@@ -332,7 +339,7 @@ describe("ensureWatchdog and an older watchdog", () => {
 		// left running with its old rules, and every later run signalled it,
 		// waited, and gave up again.
 		await claimSomething();
-		const stub = await startStubRunner("12.4.0", { ignoresTerm: true });
+		const stub = await startStubRunner("12.4.0", { onTerm: "ignore" });
 		try {
 			await ensureWatchdog({ verbose: false });
 			const pid = await getWatchdogPidAsync();
