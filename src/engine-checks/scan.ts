@@ -18,13 +18,15 @@ import {
 	type EngineViolation,
 } from "./types";
 
-const ID_MINTERS = new Set([
+const ID_MINTER_LIST = [
 	"asId",
 	"zId",
 	"createZId",
 	"parseId",
 	"safeParseId",
-]);
+] as const;
+
+const ID_MINTERS = new Set<string>(ID_MINTER_LIST);
 
 const ID_FIRST_ARG_MINTERS = new Set([
 	"zId",
@@ -86,6 +88,8 @@ function compilerOptionsFor(
 						{},
 						{
 							...ts.sys,
+							// Only `options` is used; skip walking the repo to build `fileNames`.
+							readDirectory: () => [],
 							onUnRecoverableConfigFileDiagnostic: () => {},
 						},
 					)?.options ?? defaultCompilerOptions(ts)),
@@ -118,30 +122,40 @@ function declaredBrandKeys(
 	checker: TS.TypeChecker,
 	node: TS.Node,
 ): string[] {
-	const keys: string[] = [];
-	const parentType = checker.getTypeAtLocation(node);
-	const parentProperties = checker.getPropertiesOfType(parentType);
-
-	const visit = (child: TS.Node) => {
+	// Most types/interfaces declare no computed identifier properties; skip
+	// TypeChecker property expansion until at least one candidate exists.
+	const candidates: Array<{
+		child: TS.PropertySignature | TS.PropertyDeclaration;
+		nameExpr: TS.Identifier;
+	}> = [];
+	const collect = (child: TS.Node) => {
 		if (
 			(ts.isPropertySignature(child) || ts.isPropertyDeclaration(child)) &&
 			ts.isComputedPropertyName(child.name) &&
 			ts.isIdentifier(child.name.expression)
 		) {
-			const nameExpr = child.name.expression;
-			const keyType = checker.getTypeAtLocation(nameExpr);
-			if ((keyType.flags & ts.TypeFlags.UniqueESSymbol) !== 0) {
-				const property = parentProperties.find(
-					(prop) => prop.valueDeclaration === child,
-				);
-				if (property) keys.push(String(property.escapedName));
-			}
+			candidates.push({ child, nameExpr: child.name.expression });
 		}
-
-		ts.forEachChild(child, visit);
+		ts.forEachChild(child, collect);
 	};
+	collect(node);
+	if (candidates.length === 0) return [];
 
-	visit(node);
+	const keys: string[] = [];
+	let parentProperties: readonly TS.Symbol[] | undefined;
+	for (const { child, nameExpr } of candidates) {
+		const keyType = checker.getTypeAtLocation(nameExpr);
+		if ((keyType.flags & ts.TypeFlags.UniqueESSymbol) === 0) continue;
+		if (parentProperties === undefined) {
+			parentProperties = checker.getPropertiesOfType(
+				checker.getTypeAtLocation(node),
+			);
+		}
+		const property = parentProperties.find(
+			(prop) => prop.valueDeclaration === child,
+		);
+		if (property) keys.push(String(property.escapedName));
+	}
 	return keys;
 }
 
@@ -424,15 +438,31 @@ function declaredNameOfNode(
 	return undefined;
 }
 
+function isDirectCallableDeclaration(
+	ts: ClassicTypescript,
+	decl: TS.Declaration,
+): boolean {
+	if (
+		ts.isFunctionDeclaration(decl) ||
+		ts.isMethodDeclaration(decl) ||
+		ts.isMethodSignature(decl)
+	) {
+		return true;
+	}
+	if (ts.isVariableDeclaration(decl) && decl.initializer) {
+		return (
+			ts.isArrowFunction(decl.initializer) ||
+			ts.isFunctionExpression(decl.initializer)
+		);
+	}
+	return false;
+}
+
 function idMinterName(
 	ts: ClassicTypescript,
 	checker: TS.TypeChecker,
 	node: TS.CallExpression,
 ): string | undefined {
-	const sigDeclaration = checker.getResolvedSignature(node)?.declaration;
-	const resolvedName = declaredNameOfNode(ts, sigDeclaration);
-	if (resolvedName && ID_MINTERS.has(resolvedName)) return resolvedName;
-
 	if (
 		ts.isIdentifier(node.expression) &&
 		ID_MINTERS.has(node.expression.text)
@@ -445,6 +475,30 @@ function idMinterName(
 	) {
 		return node.expression.name.text;
 	}
+
+	// Fast path via O(1) symbol lookup: avoids running full overload & generic
+	// signature resolution (`getResolvedSignature`) on every ordinary function
+	// or method call in the codebase.
+	const rawSymbol = checker.getSymbolAtLocation(node.expression);
+	const symbol =
+		rawSymbol && (rawSymbol.flags & ts.SymbolFlags.Alias) !== 0
+			? checker.getAliasedSymbol(rawSymbol)
+			: rawSymbol;
+	if (symbol) {
+		if (ID_MINTERS.has(symbol.name)) return symbol.name;
+		const declarations = symbol.declarations;
+		if (
+			declarations &&
+			declarations.length > 0 &&
+			declarations.every((decl) => isDirectCallableDeclaration(ts, decl))
+		) {
+			return undefined;
+		}
+	}
+
+	const sigDeclaration = checker.getResolvedSignature(node)?.declaration;
+	const resolvedName = declaredNameOfNode(ts, sigDeclaration);
+	if (resolvedName && ID_MINTERS.has(resolvedName)) return resolvedName;
 
 	return undefined;
 }
@@ -584,6 +638,7 @@ function scanProgram(
 	const capabilities = checkCapabilities
 		? collectCapabilities(ts, program, rel, inEnginePaths, true, report)
 		: [];
+	const hasCapabilities = checkCapabilities && capabilities.length > 0;
 	const capabilityBrandKeys = new Set(
 		capabilities.flatMap((cap) => [...cap.brands]),
 	);
@@ -591,6 +646,15 @@ function scanProgram(
 	const checkBrands =
 		config.enabledRules.has("brand-owner") && config.brandOwners.size > 0;
 	const declaredBrands = new Set(config.brandOwners.keys());
+	// A call expression cannot resolve to an ID minter (directly or via alias)
+	// unless at least one source file in the program mentions an ID minter name.
+	const programHasIdMinters =
+		checkBrands &&
+		program
+			.getSourceFiles()
+			.some((sourceFile) =>
+				ID_MINTER_LIST.some((name) => sourceFile.text.includes(name)),
+			);
 
 	const checkCasts = config.enabledRules.has("no-unlisted-cast");
 	const checkSwitches = config.enabledRules.has("no-default-switch");
@@ -656,22 +720,26 @@ function scanProgram(
 					}
 				}
 
-				const targetType = checker.getTypeFromTypeNode(node.type);
-				checkCapabilityTypes(node, [targetType], file, "type assertion");
+				if (hasCapabilities || checkBrands) {
+					const targetType = checker.getTypeFromTypeNode(node.type);
+					if (hasCapabilities) {
+						checkCapabilityTypes(node, [targetType], file, "type assertion");
+					}
 
-				if (checkBrands) {
-					const brands = new Set<string>();
-					collectBrandsFromType(checker, targetType, declaredBrands, brands);
-					collectBrandsFromTypeNode(ts, node.type, declaredBrands, brands);
-					for (const brand of brands) {
-						reportBrandIfUnowned(node, brand, file, "type assertion");
+					if (checkBrands) {
+						const brands = new Set<string>();
+						collectBrandsFromType(checker, targetType, declaredBrands, brands);
+						collectBrandsFromTypeNode(ts, node.type, declaredBrands, brands);
+						for (const brand of brands) {
+							reportBrandIfUnowned(node, brand, file, "type assertion");
+						}
 					}
 				}
 			}
 
 			if (
 				checkCoreRules &&
-				checkCapabilities &&
+				hasCapabilities &&
 				ts.isObjectLiteralExpression(node)
 			) {
 				const literalType = checker.getTypeAtLocation(node);
@@ -685,19 +753,22 @@ function scanProgram(
 			}
 
 			if (checkCoreRules && ts.isCallExpression(node)) {
-				const calleeText = node.expression.getText(source);
-				if (checkCapabilities && CLONE_OR_ASSIGN_CALLEES.has(calleeText)) {
-					const callType = checker.getTypeAtLocation(node);
-					const isUntypedReturn =
-						(callType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
-					const types: (TS.Type | undefined)[] = [
-						callType,
-						checker.getContextualType(node),
-						...(isUntypedReturn
-							? node.arguments.map((arg) => checker.getTypeAtLocation(arg))
-							: []),
-					];
-					checkCapabilityTypes(node, types, file, calleeText);
+				if (hasCapabilities) {
+					const calleeText = node.expression.getText(source);
+					if (CLONE_OR_ASSIGN_CALLEES.has(calleeText)) {
+						const callType = checker.getTypeAtLocation(node);
+						const isUntypedReturn =
+							(callType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !==
+							0;
+						const types: (TS.Type | undefined)[] = [
+							callType,
+							checker.getContextualType(node),
+							...(isUntypedReturn
+								? node.arguments.map((arg) => checker.getTypeAtLocation(arg))
+								: []),
+						];
+						checkCapabilityTypes(node, types, file, calleeText);
+					}
 				}
 
 				if (checkBrands) {
@@ -714,7 +785,9 @@ function scanProgram(
 						}
 					}
 
-					const minter = idMinterName(ts, checker, node);
+					const minter = programHasIdMinters
+						? idMinterName(ts, checker, node)
+						: undefined;
 					if (minter) {
 						const brands = new Set<string>();
 						if (declaredBrands.has("Id")) brands.add("Id");

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { useTempDirs } from "../core/test-env.testing";
+import { freePorts, useTempDirs } from "../core/test-env.testing";
 import type { DevEnvVarsApi } from "./env-vars";
 import {
 	resolveBunSeedSpecifier,
@@ -147,10 +147,11 @@ describe("runSeedIfNeeded", () => {
 	});
 
 	it("passes secrets: false in checkTable's internal exec call", async () => {
+		const [unusedPort] = freePorts(1);
 		const calls: { cmd: string; options?: Record<string, unknown> }[] = [];
 		const ctx: SeedContext = {
 			root: tmpdir(),
-			urls: { postgres: "postgres://localhost:5432/app" },
+			urls: { postgres: `postgres://127.0.0.1:${unusedPort}/app` },
 			output: TERMINAL_OUTPUT,
 			config: {
 				seed: {

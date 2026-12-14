@@ -400,4 +400,19 @@ describe("URLs a terminal wrapped", () => {
 			},
 		]);
 	});
+
+	it("keeps a preceding label line when a wrapped URL arrives across three chunks", () => {
+		const scanner = createOutputCaptureScanner({
+			preview: { pattern: /Preview URL:\s*(https?:\/\/\S+)/, as: "publicUrl" },
+		});
+		expect(scanner.push("│ Preview URL: │\r\n")).toEqual([]);
+		expect(scanner.push("│ https://foo-bar.trycloudfl │\r\n")).toEqual([]);
+		expect(scanner.push("│ are.com/path │\r\n")).toEqual([
+			{
+				name: "preview",
+				value: "https://foo-bar.trycloudflare.com",
+				as: "publicUrl",
+			},
+		]);
+	});
 });

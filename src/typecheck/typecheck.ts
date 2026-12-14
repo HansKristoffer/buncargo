@@ -278,23 +278,30 @@ async function resolveIncludedWorkspaces(
 /** The workspace paths `exclude` names: by path, by glob, or by basename. */
 function excludedPaths(
 	exclude: readonly string[],
-	root: string,
-	workspaces: readonly Workspace[],
+	candidatePaths: readonly string[],
 ): Set<string> {
 	const excluded = new Set<string>();
-	if (exclude.length === 0) return excluded;
-	const patterns = exclude.map((entry) =>
-		entry.replace(/^\.\//, "").replace(/\/$/, ""),
+	if (exclude.length === 0 || candidatePaths.length === 0) return excluded;
+	const normalize = (entry: string) =>
+		entry.replace(/^\.\//, "").replace(/\/+$/, "");
+	const positivePatterns = exclude
+		.filter((entry) => !entry.startsWith("!"))
+		.map(normalize);
+	const positiveGlobs = positivePatterns.map(
+		(pattern) => new Bun.Glob(pattern),
 	);
+	const negatedGlobs = exclude
+		.filter((entry) => entry.startsWith("!"))
+		.map((entry) => new Bun.Glob(normalize(entry.slice(1))));
 
-	for (const path of globPaths(patterns, root, { directories: true })) {
-		excluded.add(path);
-	}
-	for (const workspace of workspaces) {
+	for (const path of candidatePaths) {
 		const isNamed =
-			patterns.includes(workspace.path) ||
-			patterns.includes(basename(workspace.path));
-		if (isNamed) excluded.add(workspace.path);
+			positivePatterns.includes(path) ||
+			positivePatterns.includes(basename(path));
+		const matchesGlob =
+			positiveGlobs.some((glob) => glob.match(path)) &&
+			!negatedGlobs.some((glob) => glob.match(path));
+		if (isNamed || matchesGlob) excluded.add(path);
 	}
 
 	return excluded;
@@ -354,7 +361,10 @@ async function discoverWorkspaces(
 	}
 	for (const workspace of included.workspaces) seen.add(workspace.path);
 
-	const excluded = excludedPaths(selection.exclude ?? [], root, candidates);
+	const excluded = excludedPaths(selection.exclude ?? [], [
+		...candidates.map((workspace) => workspace.path),
+		...included.problems.map((problem) => problem.workspace),
+	]);
 	return {
 		workspaces: candidates.filter((workspace) => !excluded.has(workspace.path)),
 		problems: included.problems.filter(
@@ -538,13 +548,9 @@ export async function runWorkspaceTypecheck(
 	if (bail) workspaces = orderForFirstFailure(workspaces, concurrency);
 	const workspaceCount = fileCounts.size;
 
-	if (workspaces.length === 0) {
-		const configOnly = includeRootConfig
-			? await typecheckRootConfig({ root, verbose: false, signal })
-			: undefined;
+	if (workspaces.length === 0 && !includeRootConfig) {
 		signal?.throwIfAborted();
 		if (verbose) {
-			if (configOnly) logRootConfigResult(configOnly, verbose);
 			console.log(
 				changedFiles
 					? "Nothing to typecheck."
@@ -552,16 +558,15 @@ export async function runWorkspaceTypecheck(
 			);
 		}
 		return {
-			success: (configOnly?.success ?? true) && problemResults.length === 0,
+			success: problemResults.length === 0,
 			totalDuration: Number((totalElapsed() / 1000).toFixed(2)),
 			totalFiles: 0,
 			workspaceCount: 0,
 			results: problemResults,
-			...(configOnly ? { rootConfig: configOnly } : {}),
 		};
 	}
 
-	if (verbose) {
+	if (verbose && workspaces.length > 0) {
 		console.log(
 			`Running typecheck across ${workspaceCount} workspaces with concurrency limit of ${concurrency}...\n`,
 		);
@@ -682,20 +687,28 @@ export async function runWorkspaceTypecheck(
 		(rootConfig?.success ?? true);
 
 	if (verbose) {
-		if (notRun.size > 0) {
-			console.error(
-				`\nStopped at the first failure; not checked: ${[...notRun].join(", ")}`,
-			);
-		}
-		if (success) {
-			const checked = results.length + (rootConfig?.configFile ? 1 : 0);
-			const summary = reusedSummary(reused, checked, Date.now());
-			const reusedNote = summary ? `, ${summary}` : "";
+		if (workspaces.length === 0) {
 			console.log(
-				`\nAll typecheck checks passed! Total time: ${totalDuration}s (${totalFiles} files)${reusedNote}`,
+				changedFiles
+					? "Nothing to typecheck."
+					: "No workspaces with typecheck script found.",
 			);
 		} else {
-			console.error(`\nTypecheck failed. Total time: ${totalDuration}s`);
+			if (notRun.size > 0) {
+				console.error(
+					`\nStopped at the first failure; not checked: ${[...notRun].join(", ")}`,
+				);
+			}
+			if (success) {
+				const checked = results.length + (rootConfig?.configFile ? 1 : 0);
+				const summary = reusedSummary(reused, checked, Date.now());
+				const reusedNote = summary ? `, ${summary}` : "";
+				console.log(
+					`\nAll typecheck checks passed! Total time: ${totalDuration}s (${totalFiles} files)${reusedNote}`,
+				);
+			} else {
+				console.error(`\nTypecheck failed. Total time: ${totalDuration}s`);
+			}
 		}
 	}
 

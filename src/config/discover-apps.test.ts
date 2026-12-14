@@ -84,4 +84,18 @@ describe("discoverApps", () => {
 			'a/theme and b/theme both become app "theme"',
 		);
 	});
+
+	it("scopes ** globs to their static prefix and skips build/cache directories", () => {
+		const root = repo({
+			"extensions/nested/theme": { dev: "x" },
+			"extensions/dist/stale": { dev: "x" },
+			"extensions/.next/cache-pkg": { dev: "x" },
+			"other/ignored": { dev: "x" },
+		});
+		const apps = discoverApps({
+			root,
+			globs: ["extensions/**", "extensions/nested/**"],
+		});
+		expect(Object.keys(apps)).toEqual(["theme"]);
+	});
 });

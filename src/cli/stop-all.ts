@@ -1,4 +1,4 @@
-import { getErrorMessage } from "hanzio";
+import { getErrorMessage, pMap } from "hanzio";
 import {
 	availableContainerRuntimes,
 	type ContainerRuntimeAdapter,
@@ -63,32 +63,51 @@ export async function stopAllBuncargoEnvironments(
 	}
 
 	const by = removalActor();
-	for (const group of ours) {
-		const runtime = runtimes.find((entry) => entry.name === group.runtime);
-		if (!runtime) continue;
+	const completed: Array<{
+		group: (typeof ours)[number];
+		event: Parameters<typeof recordEvents>[0][number];
+	}> = [];
+	try {
+		await pMap(
+			ours,
+			async (group) => {
+				const runtime = runtimes.find((entry) => entry.name === group.runtime);
+				if (!runtime) return;
 
-		await runtime.down({
-			root: group.root,
-			projectName: group.projectName,
-			verbose: false,
-		});
+				await runtime.down({
+					root: group.root,
+					projectName: group.projectName,
+					verbose: false,
+				});
 
-		const owner = runs.find(
-			(run) => run.projectName === group.projectName && run.root === group.root,
-		);
-		await recordEvents([
-			{
-				kind: "containers",
-				at: new Date().toISOString(),
-				projectName: group.projectName,
-				root: group.root,
-				runtime: group.runtime,
-				reason: "dev --down --all removed every stack of this user's",
-				owner: removalOwner(owner),
-				by,
+				const owner = runs.find(
+					(run) =>
+						run.projectName === group.projectName && run.root === group.root,
+				);
+				completed.push({
+					group,
+					event: {
+						kind: "containers",
+						at: new Date().toISOString(),
+						projectName: group.projectName,
+						root: group.root,
+						runtime: group.runtime,
+						reason: "dev --down --all removed every stack of this user's",
+						owner: removalOwner(owner),
+						by,
+					},
+				});
 			},
-		]);
-		log.line(`  ${group.projectName}  ${group.root}`);
+			{ concurrency: 6 },
+		);
+	} finally {
+		// Always record and report stacks that came down even if a sibling failed.
+		if (completed.length > 0) {
+			await recordEvents(completed.map((entry) => entry.event));
+			for (const { group } of completed) {
+				log.line(`  ${group.projectName}  ${group.root}`);
+			}
+		}
 	}
 
 	if (others.length > 0) {

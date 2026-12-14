@@ -145,14 +145,25 @@ describe("buncargo prune --project", () => {
 
 		const result = prune(main, "--yes");
 		expect(result.exitCode).toBe(0);
-		expect(removals()).toEqual([
-			"rm c1",
-			"volume rm pp-app-ci_postgres-data",
+		const removed = removals();
+		expect([...removed].sort()).toEqual([
 			"network rm pp-app-ci_default",
+			"rm c1",
 			"rm c2",
-			"volume rm pp-gone_postgres-data",
+			"volume rm pp-app-ci_postgres-data",
 			"volume rm pp-gone-gone_postgres-data",
+			"volume rm pp-gone_postgres-data",
 		]);
+		// Within each stack, containers come down before volumes and networks.
+		expect(removed.indexOf("rm c1")).toBeLessThan(
+			removed.indexOf("volume rm pp-app-ci_postgres-data"),
+		);
+		expect(removed.indexOf("rm c1")).toBeLessThan(
+			removed.indexOf("network rm pp-app-ci_default"),
+		);
+		expect(removed.indexOf("rm c2")).toBeLessThan(
+			removed.indexOf("volume rm pp-gone_postgres-data"),
+		);
 	});
 
 	it("removes nothing when the runtime's listing fails", () => {
@@ -194,11 +205,15 @@ describe("buncargo prune --project", () => {
 		});
 		const result = prune(main, "--yes");
 		expect(result.exitCode).toBe(0);
-		expect(removals()).toEqual([
+		const removed = removals();
+		expect([...removed].sort()).toEqual([
 			"rm c1",
 			"rm c2",
 			"volume rm pp-gone_postgres-data",
 		]);
+		expect(removed.indexOf("rm c2")).toBeLessThan(
+			removed.indexOf("volume rm pp-gone_postgres-data"),
+		);
 	});
 });
 

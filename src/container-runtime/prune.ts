@@ -15,6 +15,7 @@
  * ({@link decideVolume}).
  */
 
+import { pMap } from "hanzio";
 import { checkoutDeleted } from "../core/checkout-presence";
 import { FileLockTimeoutError } from "../core/file-lock";
 import { type OffsetClaim, offsetClaimRoot } from "../core/offset-claims";
@@ -238,61 +239,70 @@ export async function removeListedVolumes(input: {
 			: [],
 	);
 
-	for (const project of new Set(listed.map((entry) => entry.project))) {
-		const ofProject = listed.filter((entry) => entry.project === project);
-		const [{ verdict: first }] = ofProject;
-		try {
-			await withProjectLifecycleLock(
-				project,
-				first.root,
-				async () => {
-					const fresh = await inventory();
-					if (!fresh) return;
+	const projects = [...new Set(listed.map((entry) => entry.project))];
+	await pMap(
+		projects,
+		async (project) => {
+			const ofProject = listed.filter((entry) => entry.project === project);
+			const [{ verdict: first }] = ofProject;
+			try {
+				await withProjectLifecycleLock(
+					project,
+					first.root,
+					async () => {
+						const fresh = await inventory();
+						if (!fresh) return;
 
-					for (const runtime of runtimes) {
-						const confirmed = ofProject.filter(({ volume }) => {
-							if (volume.runtime !== runtime.name) return false;
+						for (const runtime of runtimes) {
+							const confirmed = ofProject.filter(({ volume }) => {
+								if (volume.runtime !== runtime.name) return false;
 
-							const now = fresh.find(
-								(report) =>
-									report.volume.name === volume.name &&
-									report.volume.runtime === volume.runtime,
+								const now = fresh.find(
+									(report) =>
+										report.volume.name === volume.name &&
+										report.volume.runtime === volume.runtime,
+								);
+								if (now?.verdict.kind === "orphaned") return true;
+								if (now) {
+									onOutcome({
+										kind: "kept",
+										volume,
+										reason: now.verdict.reason,
+									});
+								}
+								return false;
+							});
+							if (confirmed.length === 0) continue;
+
+							const { refused } = await removeVolumesOf(
+								runtime,
+								confirmed.map(({ volume }) => volume.name),
+								{ projectName: project, root: first.root, actor },
 							);
-							if (now?.verdict.kind === "orphaned") return true;
-							if (now) {
-								onOutcome({ kind: "kept", volume, reason: now.verdict.reason });
+							for (const { volume, verdict } of confirmed) {
+								const error = refused.find(
+									(entry) => entry.name === volume.name,
+								)?.error;
+								const done = {
+									volume,
+									root: verdict.root,
+									reason: verdict.reason,
+								};
+								onOutcome(
+									error === undefined
+										? { kind: "removed", ...done }
+										: { kind: "refused", ...done, error },
+								);
 							}
-							return false;
-						});
-						if (confirmed.length === 0) continue;
-
-						const { refused } = await removeVolumesOf(
-							runtime,
-							confirmed.map(({ volume }) => volume.name),
-							{ projectName: project, root: first.root, actor },
-						);
-						for (const { volume, verdict } of confirmed) {
-							const error = refused.find(
-								(entry) => entry.name === volume.name,
-							)?.error;
-							const done = {
-								volume,
-								root: verdict.root,
-								reason: verdict.reason,
-							};
-							onOutcome(
-								error === undefined
-									? { kind: "removed", ...done }
-									: { kind: "refused", ...done, error },
-							);
 						}
-					}
-				},
-				{ timeoutMs: 0 },
-			);
-		} catch (error) {
-			if (!(error instanceof FileLockTimeoutError)) throw error;
-			onOutcome({ kind: "busy", project });
-		}
-	}
+					},
+					{ timeoutMs: 0 },
+				);
+			} catch (error) {
+				if (!(error instanceof FileLockTimeoutError)) throw error;
+				onOutcome({ kind: "busy", project });
+			}
+		},
+		{ concurrency: 6 },
+	);
 }

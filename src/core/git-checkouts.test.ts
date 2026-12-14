@@ -2,7 +2,11 @@ import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { type GitCheckout, listGitCheckouts } from "./git-checkouts";
+import {
+	type GitCheckout,
+	listGitCheckouts,
+	resolveGitCheckoutRepo,
+} from "./git-checkouts";
 import { checkoutProjectNames } from "./ports";
 import { useTempDirs } from "./test-env.testing";
 
@@ -36,6 +40,9 @@ function repository(base: string) {
 	return repo;
 }
 
+const checkoutsAt = (root: string) =>
+	listGitCheckouts(resolveGitCheckoutRepo(root));
+
 const byRoot = (checkouts: GitCheckout[]) =>
 	checkouts.sort((a, b) => a.root.localeCompare(b.root));
 
@@ -43,12 +50,12 @@ describe("listGitCheckouts", () => {
 	it("lists the main checkout and every worktree, deleted ones included", () => {
 		const base = tempDir("buncargo-git-");
 		const repo = repository(base);
-		expect(byRoot(listGitCheckouts(join(base, "kept")))).toEqual([
+		expect(byRoot(checkoutsAt(join(base, "kept")))).toEqual([
 			{ root: join(base, "kept"), worktree: "kept", exists: true },
 			{ root: join(base, "renamed"), worktree: "renamed", exists: false },
 			{ root: repo, worktree: null, exists: true },
 		]);
-		expect(listGitCheckouts(repo)).toHaveLength(3);
+		expect(checkoutsAt(repo)).toHaveLength(3);
 	});
 
 	// buncargo reads a worktree's name from the root's own `.git` file, so a
@@ -58,12 +65,12 @@ describe("listGitCheckouts", () => {
 		const repo = repository(base);
 		mkdirSync(join(base, "kept", "apps", "web"), { recursive: true });
 		const web = (top: string) => join(top, "apps", "web");
-		expect(byRoot(listGitCheckouts(web(repo)))).toEqual([
+		expect(byRoot(checkoutsAt(web(repo)))).toEqual([
 			{ root: web(join(base, "kept")), worktree: null, exists: true },
 			{ root: web(join(base, "renamed")), worktree: null, exists: false },
 			{ root: web(repo), worktree: null, exists: true },
 		]);
-		for (const checkout of listGitCheckouts(web(repo))) {
+		for (const checkout of checkoutsAt(web(repo))) {
 			if (!checkout.exists) continue;
 
 			expect(
@@ -81,7 +88,7 @@ describe("listGitCheckouts", () => {
 	it("counts a checkout whose root directory is missing as there, not deleted", () => {
 		const base = tempDir("buncargo-git-");
 		const repo = repository(base);
-		const kept = listGitCheckouts(join(repo, "apps", "web")).find((c) =>
+		const kept = checkoutsAt(join(repo, "apps", "web")).find((c) =>
 			c.root.startsWith(join(base, "kept")),
 		);
 		expect(kept?.exists).toBe(true);
@@ -89,6 +96,6 @@ describe("listGitCheckouts", () => {
 
 	it("throws outside a repository rather than listing nothing", () => {
 		const dir = tempDir("buncargo-nogit-");
-		expect(() => listGitCheckouts(dir)).toThrow(/git rev-parse/);
+		expect(() => checkoutsAt(dir)).toThrow(/git rev-parse/);
 	});
 });

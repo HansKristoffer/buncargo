@@ -137,14 +137,23 @@ export function resolveLinuxInodeOwners(
 	const snapshot = emptyListenerSnapshot();
 	if (inodesByPort.size === 0) return snapshot;
 
+	// A non-root process can only read `/proc/<pid>/fd` for its own UID, so
+	// sockets owned by other users (root daemons, sshd, Docker) never match
+	// any readable FD and need not trigger a `/proc` walk.
+	const currentUid = process.getuid?.();
+	const filterUid =
+		currentUid !== undefined && currentUid !== 0 ? currentUid : undefined;
+
 	const portsByInode = new Map<string, number[]>();
 	for (const [port, inodes] of inodesByPort) {
-		for (const inode of inodes.keys()) {
+		for (const [inode, uid] of inodes) {
+			if (filterUid !== undefined && uid !== filterUid) continue;
 			const list = portsByInode.get(inode);
 			if (!list) portsByInode.set(inode, [port]);
 			else if (!list.includes(port)) list.push(port);
 		}
 	}
+	if (portsByInode.size === 0) return snapshot;
 
 	let entries: string[];
 	try {

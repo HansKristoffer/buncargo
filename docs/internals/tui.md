@@ -84,9 +84,9 @@ and `run-tui.ts` is the controller.
   debounced by 60 ms.
 - With soft wrapping, `layoutOverview` styles and highlights only rows that fit in the pane.
   Printable ASCII has one cell per character, so a long line can jump to its first visible wrap.
-  For other text, a suffix that already overflows can save measuring the whole remaining
-  line on each wrap. It must start at a known grapheme boundary. Bun still slices and
-  measures every segment, so selection columns include the hidden rows.
+  For other text, `wrapTextSegments` slices each plain row directly with `Bun.sliceAnsi(rest, 0, budget)`
+  in O(budget) without measuring the entire remaining line on every wrap, while still keeping exact
+  selection columns across hidden rows.
 - `layoutSidebar` computes rows, scroll window, the `Tasks` divider, any pinned bottom notice box
   (`SidebarNotice`, used when `dev-attach.ts` connects to an existing running instance) and mouse
   hit-testing (`hitAt`, `hitAction`) in one pass, so narrow terminals never clip badges and short

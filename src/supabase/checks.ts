@@ -1,5 +1,6 @@
 import { relative } from "node:path";
 import { childProcessEnv } from "../core/child-env";
+import { sharedRead } from "../core/read-scope";
 import type { SetupCheck } from "../types";
 import { supabaseCli } from "./cli";
 import type { SupabaseProject } from "./project";
@@ -63,8 +64,12 @@ export function supabaseChecks(state: {
 			name: "Supabase CLI version is tested",
 			fast: false,
 			severity: "warning",
-			check: ({ root }) => {
-				const version = supabaseCli.version(supabaseCli.resolve([root]), root);
+			check: async ({ root }) => {
+				const bin = supabaseCli.resolve([root]);
+				const version = await sharedRead(
+					`supabase:version:${root}:${bin}`,
+					() => supabaseCli.versionAsync(bin, root),
+				);
 				if (!version) {
 					return { ok: false, detail: "`supabase --version` failed" };
 				}

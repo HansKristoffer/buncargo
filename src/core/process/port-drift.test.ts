@@ -32,6 +32,7 @@ describe("driftedPorts", () => {
 
 describe("checkPortDrift", () => {
 	const probe = (holder: boolean, tree: number[]): DriftProbe => ({
+		openPorts: async (ports) => new Set(ports),
 		listeners: async () => listeners({ 8022: [101], 9229: [100] }),
 		foreignHolder: async () => (holder ? { kind: "unidentified" } : null),
 		processTree: () => tree,
@@ -58,6 +59,27 @@ describe("checkPortDrift", () => {
 				new AbortController().signal,
 			),
 		).toBeUndefined();
+	});
+
+	it("skips the full listener scan when none of the target ports are open", async () => {
+		let listenersCalls = 0;
+		const idleProbe: DriftProbe = {
+			openPorts: async () => new Set(),
+			listeners: async () => {
+				listenersCalls++;
+				return emptyListenerSnapshot();
+			},
+			foreignHolder: async () => null,
+			processTree: () => [],
+		};
+		expect(
+			await checkPortDrift(
+				[marketing],
+				idleProbe,
+				new AbortController().signal,
+			),
+		).toBeUndefined();
+		expect(listenersCalls).toBe(0);
 	});
 
 	it("resolves once aborted, having reported nothing", async () => {
@@ -157,6 +179,7 @@ describe("startDevServers port drift", () => {
 		// The app answers on no port, so only the drift report can end its
 		// readiness check before the health timeout.
 		const probe: DriftProbe = {
+			openPorts: async (ports) => new Set(ports),
 			listeners: async () => {
 				const snapshot = emptyListenerSnapshot();
 				snapshot.pidsByPort.set(drifted, [appPid ?? -1]);

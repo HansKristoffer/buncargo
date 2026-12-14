@@ -5,7 +5,13 @@
  * read it as steps of the `firebase` app.
  */
 
-import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+	type Dirent,
+	readdirSync,
+	readFileSync,
+	type Stats,
+	statSync,
+} from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { isRecord, safeJsonParse, toError } from "hanzio";
@@ -125,6 +131,19 @@ export async function buildFunctions(
 
 const SKIPPED_WATCH_DIRS = new Set(["node_modules", ".git", ".buncargo"]);
 const MAX_HASHED_FILE_BYTES = 2 * 1024 * 1024;
+/** Only trust cached file digests for files untouched for at least this long. */
+const DIGEST_CACHE_SETTLE_MS = 1000;
+const MAX_DIGEST_CACHE_ENTRIES = 20_000;
+
+interface CachedFileDigest {
+	readonly size: number;
+	readonly mtimeMs: number;
+	readonly ctimeMs: number;
+	readonly ino: number;
+	readonly digest: Uint8Array;
+}
+
+const fileDigestCache = new Map<string, CachedFileDigest>();
 
 interface FunctionsBuildStamp {
 	readonly fingerprint: string;
@@ -134,6 +153,45 @@ interface FunctionsBuildStamp {
 function toPosixRelative(from: string, to: string): string {
 	const rel = relative(from, to);
 	return sep === "\\" ? rel.replaceAll("\\", "/") : rel;
+}
+
+function compareCodeUnits(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function fileContentDigest(
+	absPath: string,
+	stat: Stats,
+	safeBeforeMs: number,
+): Uint8Array {
+	const settled = stat.mtimeMs < safeBeforeMs && stat.ctimeMs < safeBeforeMs;
+	const cached = settled ? fileDigestCache.get(absPath) : undefined;
+	const cacheHit =
+		cached !== undefined &&
+		cached.size === stat.size &&
+		cached.mtimeMs === stat.mtimeMs &&
+		cached.ctimeMs === stat.ctimeMs &&
+		cached.ino === stat.ino;
+	if (cacheHit) return cached.digest;
+
+	const digest = new Bun.CryptoHasher("sha256")
+		.update(readFileSync(absPath))
+		.digest();
+	// Only cache files whose timestamps have settled past the filesystem clock
+	// granularity window so a same-ms overwrite can never poison later runs.
+	if (settled) {
+		if (fileDigestCache.size >= MAX_DIGEST_CACHE_ENTRIES) {
+			fileDigestCache.clear();
+		}
+		fileDigestCache.set(absPath, {
+			size: stat.size,
+			mtimeMs: stat.mtimeMs,
+			ctimeMs: stat.ctimeMs,
+			ino: stat.ino,
+			digest,
+		});
+	}
+	return digest;
 }
 
 /**
@@ -162,44 +220,53 @@ export function computeFunctionsBuildFingerprint(input: {
 		return ignoreGlobs.some((glob) => glob.match(relPath));
 	};
 
-	const files = new Set<string>();
-	const walk = (absPath: string): void => {
-		let stat: ReturnType<typeof statSync>;
-		try {
-			stat = statSync(absPath);
-		} catch {
-			return;
-		}
-		const relPath = toPosixRelative(input.watchDir, absPath);
-		if (relPath !== "" && isIgnored(relPath)) return;
+	const isIgnoredDir = (relPath: string): boolean =>
+		isIgnored(relPath) || isIgnored(`${relPath}/`);
 
-		if (stat.isFile()) {
-			files.add(absPath);
-			return;
-		}
-		if (!stat.isDirectory()) return;
-
+	// Map absPath -> POSIX relPath so overlapping watchPaths deduplicate
+	// without recomputing `relative()` during sort or hashing.
+	const files = new Map<string, string>();
+	const walkDir = (absDir: string, relDir: string): void => {
 		let entries: Dirent[];
 		try {
-			entries = readdirSync(absPath, { withFileTypes: true });
+			entries = readdirSync(absDir, { withFileTypes: true });
 		} catch {
 			return;
 		}
 		for (const entry of entries) {
-			if (entry.isDirectory() && SKIPPED_WATCH_DIRS.has(entry.name)) continue;
 			if (entry.isSymbolicLink()) continue;
-			walk(join(absPath, entry.name));
+			const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+			if (entry.isDirectory()) {
+				if (SKIPPED_WATCH_DIRS.has(entry.name)) continue;
+				if (isIgnoredDir(childRel)) continue;
+				walkDir(join(absDir, entry.name), childRel);
+			} else if (entry.isFile()) {
+				if (isIgnored(childRel)) continue;
+				files.set(join(absDir, entry.name), childRel);
+			}
 		}
 	};
 
 	for (const entry of watchPaths) {
-		walk(resolve(input.watchDir, entry));
+		const absPath = resolve(input.watchDir, entry);
+		let stat: Stats;
+		try {
+			stat = statSync(absPath);
+		} catch {
+			continue;
+		}
+		const relPath = toPosixRelative(input.watchDir, absPath);
+		if (stat.isFile()) {
+			if (relPath !== "" && isIgnored(relPath)) continue;
+			files.set(absPath, relPath);
+		} else if (stat.isDirectory()) {
+			if (relPath !== "" && isIgnoredDir(relPath)) continue;
+			walkDir(absPath, relPath);
+		}
 	}
 
-	const sorted = [...files].sort((a, b) =>
-		toPosixRelative(input.watchDir, a).localeCompare(
-			toPosixRelative(input.watchDir, b),
-		),
+	const sorted = [...files.entries()].sort(([, a], [, b]) =>
+		compareCodeUnits(a, b),
 	);
 
 	const hasher = new Bun.CryptoHasher("sha256");
@@ -208,19 +275,19 @@ export function computeFunctionsBuildFingerprint(input: {
 			command: input.build.command,
 			cwd: input.build.cwd ?? ".",
 			env: Object.entries(input.build.env ?? {}).sort(([a], [b]) =>
-				a.localeCompare(b),
+				compareCodeUnits(a, b),
 			),
 			outputDir: input.outputDir,
 		}),
 	);
 
-	for (const absPath of sorted) {
-		const relPath = toPosixRelative(input.watchDir, absPath);
+	const safeBeforeMs = Date.now() - DIGEST_CACHE_SETTLE_MS;
+	for (const [absPath, relPath] of sorted) {
 		try {
 			const stat = statSync(absPath);
 			hasher.update(`\0file:${relPath}\0${stat.size}\0`);
 			if (stat.size <= MAX_HASHED_FILE_BYTES) {
-				hasher.update(readFileSync(absPath));
+				hasher.update(fileContentDigest(absPath, stat, safeBeforeMs));
 			} else {
 				hasher.update(String(stat.mtimeMs));
 			}

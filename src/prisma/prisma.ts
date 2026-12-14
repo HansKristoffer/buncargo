@@ -517,7 +517,7 @@ Examples:
 	}
 
 	function generate(): Promise<number> {
-		return generatePrismaClient(env.root, cwd, () =>
+		return generatePrismaClient(env.root, cwd, resolved.schema, () =>
 			env.exec(config.generate ?? "bunx --no-install prisma generate", {
 				cwd,
 				verbose: true,
@@ -534,6 +534,7 @@ Examples:
 		newMigration,
 		cwd,
 		migrations: resolved.migrations,
+		schema: resolved.schema,
 		service,
 		generateCommand: config.generate,
 		generate,

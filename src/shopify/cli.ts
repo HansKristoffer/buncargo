@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isRecord, safeJsonParse } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
-import { cliTool } from "../core/integration-cli";
+import { cliTool, execEnvOverrides } from "../core/integration-cli";
 import { readJsonDocumentSync } from "../core/registry-file";
 
 /**
@@ -178,6 +178,41 @@ export function shopifyAppInfo(
 		} catch {
 			return { ok: true };
 		}
+	} catch {
+		return { ok: false };
+	}
+}
+
+/** Non-blocking counterpart of {@link shopifyAppInfo} for concurrent setup checks. */
+export async function shopifyAppInfoAsync(
+	root: string,
+	config: string,
+	options: { timeoutMs?: number } = {},
+): Promise<{
+	ok: boolean;
+	timedOut?: boolean;
+	info?: Record<string, unknown>;
+}> {
+	try {
+		const { execAsync } = await import("../core/process/exec");
+		const result = await execAsync(
+			[shopifyCli.resolve([root]), "app", "info", "--config", config, "--json"],
+			root,
+			{},
+			{
+				...execEnvOverrides(shopifyCli.env()),
+				timeoutMs: options.timeoutMs ?? APP_INFO_TIMEOUT_MS,
+				throwOnError: false,
+			},
+		);
+
+		if (result.timedOut) return { ok: false, timedOut: true };
+		if (result.exitCode !== 0) return { ok: false };
+
+		const parsed = safeJsonParse(result.stdout);
+		return parsed.ok && isRecord(parsed.data)
+			? { ok: true, info: parsed.data }
+			: { ok: true };
 	} catch {
 		return { ok: false };
 	}

@@ -11,7 +11,7 @@ import {
 	isShopifyAppLinked,
 	isShopifySessionExpired,
 	readShopifySession,
-	shopifyAppInfo,
+	shopifyAppInfoAsync,
 	shopifyCli,
 	shopifyLogin,
 } from "./cli";
@@ -106,8 +106,11 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 			name: "Shopify CLI version is tested (3.90 and newer, below 5)",
 			fast: false,
 			severity: "warning",
-			check: ({ root }) => {
-				const version = shopifyCli.version(shopifyCli.resolve([root]), root);
+			check: async ({ root }) => {
+				const bin = shopifyCli.resolve([root]);
+				const version = await sharedRead(`shopify:version:${root}:${bin}`, () =>
+					shopifyCli.versionAsync(bin, root),
+				);
 				return (
 					!version || shopifyCli.isTested(version) || failed(`found ${version}`)
 				);
@@ -157,12 +160,15 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 			name: `${input.config}'s client_id resolves to an app`,
 			fast: false,
 			severity: "warning",
-			check: ({ root }) => {
+			check: async ({ root }) => {
 				const config = read(root);
 				if (!isClientId(config.clientId)) return true;
 				if (isShopifyAppLinked(root, config.clientId)) return true;
 
-				const info = shopifyAppInfo(root, input.config);
+				const info = await sharedRead(
+					`shopify:appInfo:${root}:${input.config}`,
+					() => shopifyAppInfoAsync(root, input.config),
+				);
 				if (info.ok) return true;
 
 				return failed(

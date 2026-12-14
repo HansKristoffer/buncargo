@@ -21,6 +21,8 @@ export interface CliTool {
 	installed(dirs: readonly string[]): boolean;
 	/** The version `bin` reports, or undefined when it cannot run. */
 	version(bin: string, cwd: string): string | undefined;
+	/** Async counterpart so concurrent setup checks do not block the event loop. */
+	versionAsync(bin: string, cwd: string): Promise<string | undefined>;
 	/** Whether `version` is in the tested range. */
 	isTested(version: string): boolean;
 	/** The environment every run of this CLI gets. */
@@ -32,6 +34,25 @@ export interface CliTool {
  * machine (Firebase's is the slowest) stays well inside it.
  */
 const VERSION_TIMEOUT_MS = 30_000;
+
+/**
+ * Translate a full child environment (e.g. from `cliTool.env()`) into
+ * `execAsync`'s `{ env, unsetEnv }` options so variables intentionally omitted
+ * from `raw` are never resurrected from `process.env`.
+ */
+export function execEnvOverrides(raw: NodeJS.ProcessEnv): {
+	env: Record<string, string>;
+	unsetEnv: string[];
+} {
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(raw)) {
+		if (value !== undefined) env[key] = value;
+	}
+	const unsetEnv = Object.keys(process.env).filter(
+		(key) => raw[key] === undefined,
+	);
+	return { env, unsetEnv };
+}
 
 export function cliTool(options: {
 	name: string;
@@ -72,6 +93,27 @@ export function cliTool(options: {
 
 				if (result.exitCode !== 0) return undefined;
 				return parseVersion(result.stdout.toString());
+			} catch {
+				return undefined;
+			}
+		},
+		async versionAsync(bin, cwd) {
+			try {
+				// Lazy-loaded so integration config evaluation never pulls process
+				// supervision modules into the startup import graph.
+				const { execAsync } = await import("./process/exec");
+				const result = await execAsync(
+					[bin, ...versionArgs],
+					cwd,
+					{},
+					{
+						...execEnvOverrides(env()),
+						timeoutMs: VERSION_TIMEOUT_MS,
+						throwOnError: false,
+					},
+				);
+				if (result.exitCode !== 0) return undefined;
+				return parseVersion(result.stdout);
 			} catch {
 				return undefined;
 			}

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { join } from "node:path";
+import { useTempDirs } from "../core/test-env.testing";
 import { useFakeDocker } from "./fake-docker.testing";
 import {
 	listDockerVolumes,
@@ -7,6 +9,7 @@ import {
 } from "./volumes";
 
 const fakeDocker = useFakeDocker();
+const tempDir = useTempDirs();
 
 describe("listDockerVolumes", () => {
 	it("throws when Docker cannot list, rather than answering none", async () => {
@@ -62,6 +65,41 @@ describe("readDockerVolumeSizes", () => {
 				["empty", 0],
 			]),
 		);
+	});
+
+	it("queries GET /system/df?type=volume directly over a Unix DOCKER_HOST socket", async () => {
+		const dir = tempDir("buncargo-docker-sock-");
+		const sock = join(dir, "docker.sock");
+		let seenPath = "";
+		const server = Bun.serve({
+			unix: sock,
+			fetch(request) {
+				const url = new URL(request.url);
+				seenPath = `${url.pathname}${url.search}`;
+				return Response.json({
+					Volumes: [
+						{ Name: "app-a_db", UsageData: { Size: 12345 } },
+						{ Name: "app-b_db", UsageData: { Size: -1 } },
+					],
+				});
+			},
+		});
+		const previousHost = process.env.DOCKER_HOST;
+		const previousContext = process.env.DOCKER_CONTEXT;
+		process.env.DOCKER_HOST = `unix://${sock}`;
+		delete process.env.DOCKER_CONTEXT;
+		try {
+			expect(await readDockerVolumeSizes()).toEqual(
+				new Map([["app-a_db", 12345]]),
+			);
+			expect(seenPath).toBe("/system/df?type=volume");
+		} finally {
+			server.stop(true);
+			if (previousHost === undefined) delete process.env.DOCKER_HOST;
+			else process.env.DOCKER_HOST = previousHost;
+			if (previousContext === undefined) delete process.env.DOCKER_CONTEXT;
+			else process.env.DOCKER_CONTEXT = previousContext;
+		}
 	});
 
 	it("throws when Docker cannot answer", async () => {

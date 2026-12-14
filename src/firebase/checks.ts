@@ -508,12 +508,14 @@ export function firebaseChecks(state: {
 			name: "Firebase CLI version is tested",
 			fast: false,
 			severity: "warning",
-			check: whenActive(({ root }) => {
+			check: whenActive(async ({ root }) => {
 				const selected = cli(root);
 				// Prefer package.json metadata over spawning the Node CLI (~200ms).
 				const version =
 					readFirebaseToolsVersion(selected) ??
-					firebaseCli.version(selected.bin, root);
+					(await sharedRead(`firebase:version:${root}:${selected.bin}`, () =>
+						firebaseCli.versionAsync(selected.bin, root),
+					));
 				if (!version) {
 					return { ok: false, detail: "`firebase --version` failed" };
 				}
