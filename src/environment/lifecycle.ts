@@ -789,7 +789,11 @@ export function createLifecycleApi(
 			async function ensureSubset(
 				subset: Record<string, ResolvedService>,
 				noDeps = false,
-				subsetOptions: { quiet?: boolean; signal?: AbortSignal } = {},
+				subsetOptions: {
+					quiet?: boolean;
+					signal?: AbortSignal;
+					onServiceReady?: (name: string) => void;
+				} = {},
 			) {
 				const stepSignal = subsetOptions.signal ?? signal;
 				const stepVerbose = subsetOptions.quiet ? false : verbose;
@@ -823,6 +827,7 @@ export function createLifecycleApi(
 						autoStartRuntime: autoStartDocker,
 						runtimeStartCommand: config.docker?.startCommand,
 						assignedPorts: ctx.assignedPortTargets(Object.keys(compose)),
+						onServiceReady: subsetOptions.onServiceReady,
 					});
 					if (started) containersStartedInCurrentBoot = true;
 					// Before the dotenv, migrations and anything else that reads a
@@ -935,25 +940,89 @@ export function createLifecycleApi(
 					if (verbose) {
 						ctx.output.log(formatStep("🐳 Starting containers..."));
 					}
-					await ensureSubset(plan.earlyServices, false, {
+
+					// When every migration explicitly declares its `requiredServices`
+					// and they form a proper subset of `earlyServices` (e.g. Postgres
+					// ready before Cube), overlap preparation as soon as those services
+					// pass readiness instead of waiting for unrelated slow containers.
+					const earlyNames = Object.keys(plan.earlyServices);
+					const composeEarlySet = new Set(
+						Object.keys(composeServicesOf(plan.earlyServices)),
+					);
+					const hasAssignedPorts =
+						Object.keys(ctx.assignedPortTargets(earlyNames)).length > 0;
+					const canOverlapPrepare =
+						wait &&
+						!hasAssignedPorts &&
+						!plan.beforeMigrations &&
+						earlyNames.length > 1 &&
+						plan.migrations.length > 0 &&
+						plan.migrations.every(
+							(m) =>
+								Array.isArray(m.requiredServices) &&
+								m.requiredServices.length > 0 &&
+								m.requiredServices.every((s) => composeEarlySet.has(s)),
+						);
+					const neededForPrepare = canOverlapPrepare
+						? new Set(plan.migrations.flatMap((m) => m.requiredServices ?? []))
+						: undefined;
+					const overlapPrepare =
+						neededForPrepare !== undefined &&
+						neededForPrepare.size < earlyNames.length;
+
+					const readyEarly = new Set<string>();
+					let preparePromise: Promise<void> | undefined;
+					const launchPrepare = () =>
+						runPrepareSteps(plan, {
+							verbose,
+							production: productionBuild,
+							schema,
+							generate: true,
+							signal: bgSignal,
+							onPhase,
+							background: true,
+						});
+
+					const ensurePromise = ensureSubset(plan.earlyServices, false, {
 						quiet: true,
 						signal: bgSignal,
+						onServiceReady: overlapPrepare
+							? (name) => {
+									readyEarly.add(name);
+									if (
+										!preparePromise &&
+										[...neededForPrepare].every((s) => readyEarly.has(s))
+									) {
+										preparePromise = launchPrepare();
+										void preparePromise.catch(() => {});
+									}
+								}
+							: undefined,
 					});
+
+					if (overlapPrepare) {
+						const ensureResult = await Promise.allSettled([ensurePromise]);
+						if (ensureResult[0].status === "rejected") {
+							servicesController.abort(ensureResult[0].reason);
+							if (preparePromise) await Promise.allSettled([preparePromise]);
+							throw ensureResult[0].reason;
+						}
+						if (preparePromise) {
+							await preparePromise;
+						}
+					} else {
+						await ensurePromise;
+					}
+
 					if (verbose) {
 						ctx.output.log(formatDone("Containers started"));
 					}
-					serviceWatch.watch(Object.keys(plan.earlyServices));
-					if (wait) runClaim.servicesReady(Object.keys(plan.earlyServices));
+					serviceWatch.watch(earlyNames);
+					if (wait) runClaim.servicesReady(earlyNames);
 
-					await runPrepareSteps(plan, {
-						verbose,
-						production: productionBuild,
-						schema,
-						generate: true,
-						signal: bgSignal,
-						onPhase,
-						background: true,
-					});
+					if (!preparePromise) {
+						await launchPrepare();
+					}
 
 					const afterContainersReady = config.hooks?.afterContainersReady;
 					if (afterContainersReady && plan.afterContainersReady) {

@@ -1,5 +1,10 @@
-import { availableParallelism } from "node:os";
+import { availableParallelism, homedir, loadavg } from "node:os";
+import { join } from "node:path";
 import type { AppOptions } from "../types/app";
+
+function defaultCompileCacheDir(): string {
+	return join(homedir(), ".buncargo", "cache", "node-compile");
+}
 
 /** What {@link nextApp} takes: an app's options, with `next dev`'s instead of a command. */
 export interface NextAppOptions extends Omit<
@@ -23,9 +28,16 @@ export interface NextAppOptions extends Omit<
 	 * Cap Turbopack's worker threads (`TURBO_TASKS_AVAILABLE_PARALLELISM` and
 	 * `TOKIO_WORKER_THREADS`) when unset in the app's env or shell, preventing
 	 * many worktrees on high-core hosts from spawning hundreds of competing
-	 * threads. Default: `min(4, cpus)`. Set `false` to leave uncapped.
+	 * threads. Default: load-aware scaling up to 16 on high-core hosts. Set
+	 * `false` to leave uncapped.
 	 */
 	concurrency?: number | false;
+	/**
+	 * Directory for Node's persistent V8 bytecode cache (`NODE_COMPILE_CACHE`)
+	 * when unset in the app's env or shell. Default: buncargo's shared
+	 * `~/.buncargo/cache/node-compile`. Set `false` to disable.
+	 */
+	compileCache?: string | false;
 	/**
 	 * The command around `next dev`, given the command `nextApp` built:
 	 * `(dev) => \`${dev} | pnpm exec pino-pretty\`` to pipe its logs.
@@ -36,7 +48,7 @@ export interface NextAppOptions extends Omit<
 /** {@link nextApp}'s result: the app as the config takes it. */
 export type NextApp<T extends NextAppOptions> = Omit<
 	T,
-	"next" | "args" | "wrap" | "concurrency"
+	"next" | "args" | "wrap" | "concurrency" | "compileCache"
 > & {
 	devCommand: string;
 	host: string;
@@ -59,9 +71,20 @@ export const NEXT_TELEMETRY_OFF =
 export const NEXT_LOCAL_BIN =
 	"$([ -x ./node_modules/.bin/next ] && echo ./node_modules/.bin/next || echo next)";
 
-/** Default Turbopack / Tokio thread cap per Next dev server across worktrees. */
-export function defaultNextConcurrency(cpus = availableParallelism()): number {
-	return Math.max(1, Math.min(4, cpus));
+/**
+ * Default Turbopack / Tokio thread cap per Next dev server across worktrees.
+ * Scales up to 16 threads on idle high-core hosts (where Turbopack throughput
+ * peaks) while backing off gracefully when host CPU load is high.
+ */
+export function defaultNextConcurrency(
+	cpus = availableParallelism(),
+	load1m = loadavg()[0] ?? 0,
+): number {
+	if (cpus <= 4) return Math.max(1, cpus);
+	if (cpus < 16) return Math.max(4, Math.min(8, Math.floor(cpus / 2)));
+	const maxForHost = Math.min(16, Math.max(8, Math.floor(cpus / 2)));
+	const headroom = Math.max(4, Math.floor(cpus - load1m));
+	return Math.max(4, Math.min(maxForHost, headroom));
 }
 
 /** Shell env defaults for Turbopack worker threads, yielding to any explicit setting. */
@@ -70,6 +93,12 @@ export function nextConcurrencyEnv(concurrency: number): string {
 		`TURBO_TASKS_AVAILABLE_PARALLELISM=\${TURBO_TASKS_AVAILABLE_PARALLELISM-${concurrency}}`,
 		`TOKIO_WORKER_THREADS=\${TOKIO_WORKER_THREADS-${concurrency}}`,
 	].join(" ");
+}
+
+/** Shell env default for Node's V8 bytecode cache, yielding to any explicit setting. */
+export function nextCompileCacheEnv(dir = defaultCompileCacheDir()): string {
+	const escaped = dir.replace(/(["$`\\])/g, "\\$1");
+	return `NODE_COMPILE_CACHE="\${NODE_COMPILE_CACHE-${escaped}}"`;
 }
 
 /**
@@ -92,8 +121,10 @@ export function nextConcurrencyEnv(concurrency: number): string {
  *   no telemetry from a dev run, and no blocked `telemetry.nextjs.org`
  *   requests behind the egress guard.
  * - `TURBO_TASKS_AVAILABLE_PARALLELISM` and `TOKIO_WORKER_THREADS` capped to
- *   `concurrency` (default `min(4, cpus)`) unless already set, so concurrent
- *   worktrees do not thrash high-core hosts.
+ *   `concurrency` (load-aware default up to 16 on high-core hosts) unless
+ *   already set, so concurrent worktrees do not thrash busy hosts.
+ * - `NODE_COMPILE_CACHE` pointed at buncargo's shared V8 bytecode cache unless
+ *   already set (or `compileCache: false`), speeding up Next/PostCSS worker boot.
  * - `warm` (an app option every app takes) requests pages once the app is
  *   ready, so the first visit does not pay for compiling them.
  *
@@ -108,6 +139,7 @@ export function nextApp<const T extends NextAppOptions>(
 		args = [],
 		wrap,
 		concurrency = defaultNextConcurrency(),
+		compileCache = defaultCompileCacheDir(),
 		...rest
 	} = options;
 	if (
@@ -121,6 +153,7 @@ export function nextApp<const T extends NextAppOptions>(
 	const envPrefix = [
 		NEXT_TELEMETRY_OFF,
 		...(concurrency === false ? [] : [nextConcurrencyEnv(concurrency)]),
+		...(compileCache === false ? [] : [nextCompileCacheEnv(compileCache)]),
 	].join(" ");
 	const nextCmd = [
 		next,
