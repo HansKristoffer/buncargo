@@ -491,7 +491,7 @@ function coreChecks(
 			name: "Prisma client is generated",
 			fast: false,
 			check: ({ root }) => {
-				const current = prismaSchemaHash(dir);
+				const current = prismaSchemaHash(dir, prisma.schema);
 				const generated = readGeneratedPrismaHash(root);
 				if (!current || current === generated) return true;
 				return {

@@ -291,10 +291,10 @@ export function createLifecycleApi(
 
 		const generateCheck = config.prisma?.generateCheck;
 
-		const generateNeeded = async (cwd: string) => {
+		const generateNeeded = async (cwd: string, schema: string) => {
 			if (!generateCheck) return true;
 			if (generateCheck === "schema-hash") {
-				return prismaClientStale(ctx.root, cwd);
+				return prismaClientStale(ctx.root, cwd, schema);
 			}
 
 			return withDeadline(
@@ -304,11 +304,16 @@ export function createLifecycleApi(
 			);
 		};
 
+		const resolvedPrisma = config.prisma?.generate
+			? resolvePrismaConfig(config.prisma)
+			: undefined;
+
 		if (
 			options.generate &&
 			plan.prismaSelected &&
 			config.prisma?.generate &&
-			(await generateNeeded(resolvePrismaConfig(config.prisma).cwd))
+			resolvedPrisma &&
+			(await generateNeeded(resolvedPrisma.cwd, resolvedPrisma.schema))
 		) {
 			if (verbose) {
 				ctx.output.log(formatStep("📦 Generating Prisma client..."));
@@ -317,8 +322,8 @@ export function createLifecycleApi(
 			const elapsed = startTimer();
 			try {
 				const command = config.prisma.generate;
-				const { cwd } = resolvePrismaConfig(config.prisma);
-				await generatePrismaClient(ctx.root, cwd, () =>
+				const { cwd, schema } = resolvedPrisma;
+				await generatePrismaClient(ctx.root, cwd, schema, () =>
 					execute(command, {
 						cwd,
 						verbose,

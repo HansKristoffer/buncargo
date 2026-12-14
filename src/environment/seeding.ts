@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { withDeadline } from "../core/deadline";
+import { isRecord } from "hanzio";
+import { withDeadline, withSignal } from "../core/deadline";
 import { toUrlMap, type UrlMap } from "../core/ports";
 import { type ExecResult, execAsync } from "../core/process";
 import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
@@ -72,6 +73,62 @@ async function runSeedCommand(input: {
 	});
 }
 
+function isPostgresUrl(value: string): boolean {
+	try {
+		const protocol = new URL(value).protocol;
+		return protocol === "postgres:" || protocol === "postgresql:";
+	} catch {
+		return false;
+	}
+}
+
+const CHECK_TABLE_SQL_TIMEOUT_MS = 2000;
+
+/**
+ * Probe whether `tableName` has at least one row via native `Bun.SQL`,
+ * avoiding a `psql` subprocess and full-table `COUNT(*)`. Returns `undefined`
+ * when `Bun.SQL` cannot connect so callers can fall back to `exec`.
+ */
+async function tableHasRowsViaSql(
+	url: string,
+	tableName: string,
+	signal: AbortSignal,
+): Promise<boolean | undefined> {
+	if (!isPostgresUrl(url)) return undefined;
+	signal.throwIfAborted();
+
+	const escaped = tableName.replaceAll('"', '""');
+	try {
+		return await withDeadline(
+			async (querySignal) => {
+				// Node consumers can import the library without loading this Bun-only shortcut.
+				const { SQL } = await import("bun");
+				querySignal.throwIfAborted();
+				const sql = new SQL(url, { max: 1, connectionTimeout: 2 });
+				const query = sql
+					.unsafe(`SELECT 1 FROM "${escaped}" LIMIT 1`)
+					.execute();
+				const cancel = () => query.cancel();
+				querySignal.addEventListener("abort", cancel, { once: true });
+				try {
+					const rows = await withSignal(query, querySignal);
+					return Array.isArray(rows) && rows.length > 0;
+				} finally {
+					querySignal.removeEventListener("abort", cancel);
+					await sql.close({ timeout: 0 }).catch(() => {});
+				}
+			},
+			CHECK_TABLE_SQL_TIMEOUT_MS,
+			signal,
+		);
+	} catch (error) {
+		if (signal.aborted) throw error;
+		// SQLSTATE 42P01 = undefined_table: answered cleanly by Postgres, needs seed.
+		const code = isRecord(error) ? String(error.errno ?? error.code ?? "") : "";
+		return code === "42P01" ? false : undefined;
+	}
+}
+
 function createCheckTableHelper(
 	urls: UrlMap,
 	exec: (
@@ -84,6 +141,7 @@ function createCheckTableHelper(
 	}>,
 	defaultService: string,
 	log: (line: string) => void,
+	signal: AbortSignal,
 ): SeedCheckContext<AnyServices, AnyApps>["checkTable"] {
 	return async (tableName: string, service?: string): Promise<boolean> => {
 		const serviceName = service ?? defaultService;
@@ -95,16 +153,28 @@ function createCheckTableHelper(
 			return true;
 		}
 
+		const directHasRows = await tableHasRowsViaSql(
+			serviceUrl,
+			tableName,
+			signal,
+		);
+		if (directHasRows !== undefined) {
+			if (directHasRows) {
+				log(formatStep(`📊 Table "${tableName}" already has rows`));
+			}
+			return !directHasRows;
+		}
+
+		const escaped = tableName.replaceAll('"', '""');
 		const checkResult = await exec(
-			`psql "${serviceUrl}" -tAc 'SELECT COUNT(*) FROM "${tableName}" LIMIT 1'`,
+			`psql "${serviceUrl}" -tAc 'SELECT 1 FROM "${escaped}" LIMIT 1'`,
 			{ throwOnError: false, secrets: false },
 		);
 
-		const count = checkResult.stdout.trim();
-		const shouldSeed =
-			checkResult.exitCode !== 0 || count === "0" || count === "";
+		const out = checkResult.stdout.trim();
+		const shouldSeed = checkResult.exitCode !== 0 || out === "0" || out === "";
 		if (!shouldSeed) {
-			log(formatStep(`📊 Table "${tableName}" has ${count} rows`));
+			log(formatStep(`📊 Table "${tableName}" already has rows`));
 		}
 
 		return shouldSeed;
@@ -153,6 +223,7 @@ export async function runSeedIfNeeded(
 						}),
 					resolvePrismaConfig(ctx.config.prisma).service,
 					ctx.output.log,
+					signal,
 				);
 				const baseCtx = envVars.getHookContext(signal, selection);
 				const seedCtx = Object.defineProperties(

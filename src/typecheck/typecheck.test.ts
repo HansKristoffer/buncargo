@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { isProcessAlive } from "../core/process";
 import { removeTempDir, until } from "../core/test-env.testing";
 import { loadTypecheckConfig } from "../loader/config-settings";
+import { globPaths } from "./glob";
 import { runWorkspaceTypecheck } from "./typecheck";
 
 /**
@@ -445,6 +446,40 @@ describe("typecheck reuse", () => {
 		rmSync(join(root, "apps/one/generated.ts"));
 		await check();
 		expect(lines(runs)).toHaveLength(2);
+	});
+
+	it("reuses rootConfig passes even when the repository has no workspace scripts", async () => {
+		const root = makeFixture();
+		writeFileSync(
+			join(root, "package.json"),
+			JSON.stringify({ name: "single-pkg" }),
+		);
+		writeFileSync(join(root, "dev.config.ts"), "export const ok = 1;\n");
+		commitFixture(root);
+
+		const run = () =>
+			runWorkspaceTypecheck({
+				root,
+				verbose: false,
+				includeRootConfig: true,
+				reuse,
+			});
+		const first = await run();
+		expect(first.success).toBe(true);
+		expect(first.rootConfig?.reused).toBeUndefined();
+
+		const second = await run();
+		expect(second.success).toBe(true);
+		expect(second.rootConfig?.reused).toBeDefined();
+	});
+
+	it("globPaths matches recursive patterns without descending into node_modules", () => {
+		const root = makeFixture();
+		mkdirSync(join(root, "apps/web"), { recursive: true });
+		mkdirSync(join(root, "node_modules/pkg/nested"), { recursive: true });
+		writeFileSync(join(root, "apps/web/a.ts"), "");
+		writeFileSync(join(root, "node_modules/pkg/nested/b.ts"), "");
+		expect(globPaths(["**/*.ts"], root)).toEqual(["apps/web/a.ts"]);
 	});
 });
 

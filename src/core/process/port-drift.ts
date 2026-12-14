@@ -35,6 +35,11 @@ export interface DriftTarget {
 }
 
 export interface DriftProbe {
+	/** Subset of `ports` that currently have a TCP listener. */
+	openPorts(
+		ports: readonly number[],
+		signal: AbortSignal,
+	): Promise<ReadonlySet<number>>;
 	listeners(signal: AbortSignal): Promise<ListenerSnapshot>;
 	/** Who holds the port, when nothing in `listeners` is ours. */
 	foreignHolder(
@@ -81,9 +86,19 @@ export async function checkPortDrift(
 ): Promise<{ name: string; message: string } | undefined> {
 	if (targets.length === 0) return undefined;
 
+	// Drift only exists while something holds a target's assigned port. Pre-check
+	// the asked ports cheaply so idle boot ticks do not walk `/proc/*/fd` or fork
+	// an unfiltered `lsof`.
+	const open = await probe.openPorts(
+		targets.map((target) => target.port),
+		signal,
+	);
+	const occupied = targets.filter((target) => open.has(target.port));
+	if (occupied.length === 0) return undefined;
+
 	const listeners = await probe.listeners(signal);
 
-	for (const target of targets) {
+	for (const target of occupied) {
 		const holder = await probe.foreignHolder(target.port, listeners, signal);
 		if (!holder) continue;
 
@@ -113,11 +128,39 @@ function isListed(listeners: ListenerSnapshot, port: number): boolean {
 	return (listeners.pidsByPort.get(port)?.length ?? 0) > 0;
 }
 
+async function isLoopbackPortOpen(
+	port: number,
+	signal: AbortSignal,
+): Promise<boolean> {
+	const [ipv4, ipv6] = await Promise.all([
+		isTcpPortOpen(port, "127.0.0.1", 500, signal),
+		isTcpPortOpen(port, "::1", 500, signal),
+	]);
+	return ipv4 || ipv6;
+}
+
+async function readOpenPorts(
+	ports: readonly number[],
+	signal: AbortSignal,
+): Promise<ReadonlySet<number>> {
+	const results = await Promise.all(
+		ports.map(async (port) =>
+			(await isLoopbackPortOpen(port, signal)) ? port : undefined,
+		),
+	);
+	const open = new Set<number>();
+	for (const port of results) {
+		if (port !== undefined) open.add(port);
+	}
+	return open;
+}
+
 export function systemDriftProbe(options: {
 	root: string;
 	projectName: string;
 }): DriftProbe {
 	const probe: DriftProbe = {
+		openPorts: readOpenPorts,
 		listeners: (signal) => readListenerSnapshotAsync(signal),
 		async foreignHolder(port, listeners, signal) {
 			// Visible: ours (the app, or a server it detached) is no drift.

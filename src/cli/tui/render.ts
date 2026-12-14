@@ -11,8 +11,13 @@ import { colorizeName } from "../../core/style";
 export function fit(text: string, width: number): string {
 	if (width <= 0) return "";
 
+	// Long lines bypass full-string `Bun.stringWidth` because `Bun.sliceAnsi`
+	// stops once `width` columns have been emitted.
+	const needsDirectSlice = text.length > Math.max(width * 2, 256);
 	const cut =
-		Bun.stringWidth(text) > width ? Bun.sliceAnsi(text, 0, width, "…") : text;
+		needsDirectSlice || Bun.stringWidth(text) > width
+			? Bun.sliceAnsi(text, 0, width, "…")
+			: text;
 	const pad = width - Bun.stringWidth(cut);
 
 	return `${cut}\u001b[0m${" ".repeat(Math.max(0, pad))}`;
@@ -511,20 +516,6 @@ export function highlightMatches(
 }
 
 /**
- * An overflowing suffix proves that every longer remainder also needs a
- * wrap. Start between two printable ASCII characters or basic CJK ideographs
- * so a joined emoji or a combining mark cannot change the measured width.
- * For controls, lone surrogates or no safe break, measure each remainder.
- */
-function overflowingSuffix(text: string, cols: number): number {
-	const tail = text.slice(-2 * cols);
-	const pair = tail.search(/[\x20-\x7e\u4e00-\u9fff]{2}/);
-	if (pair < 0 || /[\p{Cc}\p{Cs}]/u.test(text)) return 0;
-	const start = text.length - tail.length + pair + 1;
-	return Bun.stringWidth(text.slice(start)) > cols ? start : 0;
-}
-
-/**
  * Split the body into rows, keeping display columns relative to the whole
  * line for selection. A narrow pane may have room only for the prefix on
  * the first row.
@@ -541,7 +532,6 @@ function wrapTextSegments(
 	let start = 0;
 	let end = prefixWidth;
 	let budget = firstCols;
-	let overflowUntil = 0;
 
 	// Printable ASCII uses one cell per character. Jump directly to the
 	// visible continuations of a long line, preserving the last partial row.
@@ -552,8 +542,6 @@ function wrapTextSegments(
 		start = prefixWidth + offset;
 		end = start;
 		budget = contCols;
-	} else if (plainText.length > capacity) {
-		overflowUntil = overflowingSuffix(plainText, contCols);
 	}
 
 	do {
@@ -561,10 +549,15 @@ function wrapTextSegments(
 		let text = rest;
 		if (budget === 0) {
 			text = "";
-		} else if (offset < overflowUntil || Bun.stringWidth(rest) > budget) {
+		} else {
+			// `plainText` has no ANSI sequences, so `Bun.sliceAnsi` stops after
+			// `budget` columns in O(budget) instead of measuring the full tail.
 			const slice = Bun.sliceAnsi(rest, 0, budget);
 			// A wide character can be wider than the pane. Always advance.
-			text = rest.slice(0, Math.max(1, slice.length));
+			text =
+				slice.length < rest.length
+					? rest.slice(0, Math.max(1, slice.length))
+					: rest;
 		}
 		end += Bun.stringWidth(text);
 		chunks.push({ text, start, end });

@@ -38,12 +38,18 @@ const HYPERLINK =
  * carries the URL only in the escape, and a long URL's text is often cut off.
  */
 export function stripTerminalOutput(text: string): string {
-	return text
-		.replace(HYPERLINK, (_, target: string, label: string) => target || label)
-		.replace(CURSOR_JUMP, "\n")
-		.replace(ANSI, "")
-		.replace(BOX_DRAWING, " ")
-		.replace(/\r\n?/g, "\n");
+	let out = text;
+	if (out.includes("\u001b")) {
+		out = out
+			.replace(HYPERLINK, (_, target: string, label: string) => target || label)
+			.replace(CURSOR_JUMP, "\n")
+			.replace(ANSI, "");
+	}
+	if (BOX_DRAWING.test(out)) {
+		BOX_DRAWING.lastIndex = 0;
+		out = out.replace(BOX_DRAWING, " ");
+	}
+	return out.includes("\r") ? out.replace(/\r\n?/g, "\n") : out;
 }
 
 /** A URL's origin, or undefined for anything that is not an http(s) URL. */
@@ -78,6 +84,7 @@ const UNFINISHED_ESCAPE =
 
 /** Where an escape sequence the chunk did not finish starts, or -1. */
 function openEscapeAt(raw: string): number {
+	if (!raw.includes("\u001b")) return -1;
 	const link = raw.search(UNCLOSED_LINK);
 	if (link !== -1) return link;
 	return raw.search(UNFINISHED_ESCAPE);
@@ -341,6 +348,29 @@ export function createStrippedLineFeed(
 	};
 }
 
+/**
+ * Keep at most `maxLines` trailing lines between pushes: enough for a label on
+ * one row followed by a wrapped URL arriving across subsequent chunks, without
+ * re-scanning a full 16 KB history on every line.
+ */
+const RETAINED_TAIL_LINES = 3;
+
+function trailingLines(text: string, maxLines: number): string {
+	if (!text) return "";
+	let pos = text.endsWith("\n") ? text.length - 1 : text.length;
+	for (let count = 0; count < maxLines && pos > 0; count++) {
+		const prevNl = text.lastIndexOf("\n", pos - 1);
+		if (prevNl === -1) {
+			pos = 0;
+			break;
+		}
+		pos = prevNl;
+		if (count + 1 === maxLines) pos = prevNl + 1;
+	}
+	const kept = text.slice(pos);
+	return kept.trim() === "" ? "" : kept.slice(-TAIL_BYTES);
+}
+
 export function createOutputCaptureScanner(
 	captures: Readonly<Record<string, CaptureConfig>>,
 ): OutputCaptureScanner {
@@ -355,8 +385,6 @@ export function createOutputCaptureScanner(
 
 	return {
 		push(chunk) {
-			// Only the tail's last line can wrap into `added`: every earlier line in
-			// `tail` was already joined on a previous push.
 			const added = lines(chunk);
 			if (!added) return [];
 			const prevNl = tail.endsWith("\n")
@@ -364,13 +392,11 @@ export function createOutputCaptureScanner(
 				: tail.lastIndexOf("\n");
 			const prefix = prevNl === -1 ? "" : tail.slice(0, prevNl + 1);
 			const lastLine = prevNl === -1 ? tail : tail.slice(prevNl + 1);
-			tail = `${prefix}${joinWrappedUrls(`${lastLine}${added}`)}`.slice(
-				-TAIL_BYTES,
-			);
+			const text = `${prefix}${joinWrappedUrls(`${lastLine}${added}`)}`;
 			const found: CapturedValue[] = [];
 			let consumed = 0;
 			for (const { name, capture, regex } of compiled) {
-				const match = lastMatch(capture, regex, tail);
+				const match = lastMatch(capture, regex, text);
 				if (match === undefined) continue;
 				const value =
 					capture.as === "publicUrl"
@@ -386,9 +412,10 @@ export function createOutputCaptureScanner(
 				found.push({ name, value, as: capture.as });
 			}
 			// Events are consumed, so the same line is not reported again when
-			// the next chunk arrives and the tail still contains it. Only up to
-			// the event: a URL row after it may still be waiting for its tail.
-			if (consumed > 0) tail = tail.slice(consumed);
+			// the next chunk arrives. Only up to the event: a URL row after it
+			// may still be waiting for its wrapped continuation.
+			const remaining = consumed > 0 ? text.slice(consumed) : text;
+			tail = trailingLines(remaining, RETAINED_TAIL_LINES);
 			return found;
 		},
 	};

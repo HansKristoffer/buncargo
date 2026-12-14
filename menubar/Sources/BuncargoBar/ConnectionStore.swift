@@ -26,10 +26,21 @@ final class ConnectionStore: ObservableObject {
     init(deps: ConnectionDependencies = ConnectionDependencies(), startTimer: Bool = true) {
         self.deps = deps
         if startTimer {
+            setPolling(true)
+        }
+    }
+
+    func setPolling(_ active: Bool) {
+        if active {
             refresh()
-            timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.refresh() }
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+                    Task { @MainActor in self?.refresh() }
+                }
             }
+        } else {
+            timer?.invalidate()
+            timer = nil
         }
     }
 
@@ -77,6 +88,7 @@ final class ConnectionStore: ObservableObject {
 
     func stop() {
         timer?.invalidate()
+        timer = nil
         generation += 1
         task?.cancel()
         task = nil

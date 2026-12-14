@@ -383,6 +383,12 @@ class DoctorReport {
 		this.issue(getErrorMessage(error));
 	}
 
+	merge(other: DoctorReport): void {
+		this.issues.push(...other.issues);
+		this.notes.push(...other.notes);
+		this.warnings.push(...other.warnings);
+	}
+
 	print(): void {
 		for (const line of doctorReportLines(this)) log.line(line);
 	}
@@ -1089,29 +1095,68 @@ async function doctor(
 			`Port offset ${env.portOffset} from ${env.portOffsetProvenance}`,
 		);
 
-		// Its ports are another checkout's: their owners say nothing about it.
-		if (env.portOffsetProvenance === "unallocated") {
-			report.warn(unallocatedPortsMessage(env.root));
+		const runPortAndContainerChecks = async (target: DoctorReport) => {
+			// Its ports are another checkout's: their owners say nothing about it.
+			if (env.portOffsetProvenance === "unallocated") {
+				target.warn(unallocatedPortsMessage(env.root));
+			} else {
+				const { root } = env;
+				const liveRuns = registry.runs
+					.filter(registry.alive)
+					.filter((run) => sameCheckoutPath(run.root, root));
+				await checkPortOwnership(
+					target,
+					env,
+					selected,
+					reachable,
+					liveRuns,
+					fix,
+				);
+			}
+			// Also without services: these cover the machine (another project's
+			// container on a port of ours, stacks no run owns), and say nothing
+			// when the runtime is down; only the runtime's own checks need services.
+			return checkOrphanedContainers(target, env, selected, reachable);
+		};
+
+		const runSetupAndProfileChecks = async (target: DoctorReport) => {
+			const results = await checkSetupChecks(target, env, reachable);
+			if (profile === undefined) await checkOtherProfiles(target, env, results);
+		};
+
+		if (fix) {
+			swept = await runPortAndContainerChecks(report);
+			await checkNamedHosts(report, env, hostsFix);
+			checkLinks(report, env, registry);
+			await runSetupAndProfileChecks(report);
 		} else {
-			const { root } = env;
-			const liveRuns = registry.runs
-				.filter(registry.alive)
-				.filter((run) => sameCheckoutPath(run.root, root));
-			await checkPortOwnership(report, env, selected, reachable, liveRuns, fix);
+			// Read-only checks are independent; buffer each phase and merge in
+			// original order so output stays deterministic while probes overlap.
+			const portsReport = new DoctorReport();
+			const hostsReport = new DoctorReport();
+			const setupReport = new DoctorReport();
+			const [sweptResult] = await Promise.all([
+				runPortAndContainerChecks(portsReport),
+				checkNamedHosts(hostsReport, env, hostsFix),
+				runSetupAndProfileChecks(setupReport),
+			]);
+			swept = sweptResult;
+			report.merge(portsReport);
+			report.merge(hostsReport);
+			checkLinks(report, env, registry);
+			report.merge(setupReport);
 		}
-		// Also without services: these cover the machine (another project's
-		// container on a port of ours, stacks no run owns), and say nothing
-		// when the runtime is down; only the runtime's own checks need services.
-		swept = await checkOrphanedContainers(report, env, selected, reachable);
-		await checkNamedHosts(report, env, hostsFix);
-		checkLinks(report, env, registry);
-		const results = await checkSetupChecks(report, env, reachable);
-		if (profile === undefined) await checkOtherProfiles(report, env, results);
 	}
 
 	const current = afterSweep(registry, swept);
-	await checkRunRegistry(report, env?.root, current);
-	await checkPrunableVolumes(report, reachable, swept, current.runs);
+	const registryReport = new DoctorReport();
+	const volumesReport = new DoctorReport();
+	await Promise.all([
+		checkRunRegistry(registryReport, env?.root, current),
+		checkPrunableVolumes(volumesReport, reachable, swept, current.runs),
+	]);
+	report.merge(registryReport);
+	report.merge(volumesReport);
 	checkMenuBarApp(report);
 	checkFileTable(report);
 	checkOffsetClaims(report);

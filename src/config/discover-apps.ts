@@ -42,13 +42,40 @@ interface WorkspaceManifest {
 	scripts: Readonly<Record<string, unknown>>;
 }
 
-const SKIP_WALK_DIRS = new Set(["node_modules", ".git"]);
+const SKIP_WALK_DIRS = new Set([
+	"node_modules",
+	".git",
+	".buncargo",
+	".next",
+	".nuxt",
+	".svelte-kit",
+	".turbo",
+	".venv",
+	"dist",
+	"build",
+	"out",
+	"target",
+	"coverage",
+	"Pods",
+]);
 
-function scanPackageJsonPaths(root: string, pattern: string): string[] {
-	if (!pattern.includes("**")) {
-		return [...new Bun.Glob(pattern).scanSync({ cwd: root, onlyFiles: true })];
+/** Leading directory segments of `pattern` before any glob metacharacter. */
+function staticGlobPrefix(pattern: string): string {
+	const cleaned = pattern.replace(/^\.\//, "");
+	const segments = cleaned.split("/");
+	const prefix: string[] = [];
+	for (const segment of segments) {
+		if (/[*?[{!]/.test(segment)) break;
+		if (segment) prefix.push(segment);
 	}
-	const matcher = new Bun.Glob(pattern);
+	return prefix.join("/");
+}
+
+function walkPackageJsonPaths(
+	root: string,
+	startPrefix: string,
+	matchers: readonly Bun.Glob[],
+): string[] {
 	const matched: string[] = [];
 	const walk = (prefix: string) => {
 		const dir = prefix ? join(root, prefix) : root;
@@ -66,13 +93,13 @@ function scanPackageJsonPaths(root: string, pattern: string): string[] {
 			} else if (
 				entry.isFile() &&
 				entry.name === "package.json" &&
-				matcher.match(rel)
+				matchers.some((matcher) => matcher.match(rel))
 			) {
 				matched.push(rel);
 			}
 		}
 	};
-	walk("");
+	walk(startPrefix);
 	return matched;
 }
 
@@ -82,18 +109,62 @@ function findWorkspaces(
 	globs: readonly string[],
 ): WorkspaceManifest[] {
 	const found = new Map<string, WorkspaceManifest>();
+	const recordPath = (path: string) => {
+		if (path.includes("node_modules")) return;
+		const dir = path.slice(0, -"/package.json".length);
+		if (found.has(dir)) return;
+		// Not a readable manifest: nothing to run.
+		const pkg = readPackageJson(join(root, dir));
+		if (!pkg) return;
+		const scripts = isRecord(pkg.scripts) ? pkg.scripts : {};
+		found.set(dir, { dir, scripts });
+	};
+
+	// Coalesce `**` globs by their static prefix so each subtree is walked at
+	// most once instead of walking from the repo root for every glob.
+	const recursiveByPrefix = new Map<string, Bun.Glob[]>();
 	for (const glob of globs) {
-		const pattern = `${trimTrailingSlash(glob)}/package.json`;
-		for (const path of scanPackageJsonPaths(root, pattern)) {
-			if (path.includes("node_modules")) continue;
-			const dir = path.slice(0, -"/package.json".length);
-			// Not a readable manifest: nothing to run.
-			const pkg = readPackageJson(join(root, dir));
-			if (!pkg) continue;
-			const scripts = isRecord(pkg.scripts) ? pkg.scripts : {};
-			found.set(dir, { dir, scripts });
+		const pattern = `${trimTrailingSlash(glob).replace(/^\.\//, "")}/package.json`;
+		if (!pattern.includes("**")) {
+			for (const path of new Bun.Glob(pattern).scanSync({
+				cwd: root,
+				onlyFiles: true,
+			})) {
+				recordPath(path);
+			}
+			continue;
+		}
+		const prefix = staticGlobPrefix(pattern);
+		const list = recursiveByPrefix.get(prefix);
+		const matcher = new Bun.Glob(pattern);
+		if (list) list.push(matcher);
+		else recursiveByPrefix.set(prefix, [matcher]);
+	}
+
+	// Collapse descendant prefixes under any already-scheduled ancestor prefix
+	// (e.g. `extensions/**` covers `extensions/nested/**`) so each subtree is
+	// walked at most once.
+	const prefixes = [...recursiveByPrefix.keys()].sort(
+		(a, b) => a.length - b.length,
+	);
+	const merged = new Map<string, Bun.Glob[]>();
+	for (const prefix of prefixes) {
+		const matchers = recursiveByPrefix.get(prefix) ?? [];
+		const ancestor = [...merged.keys()].find(
+			(existing) => existing === "" || prefix.startsWith(`${existing}/`),
+		);
+		if (ancestor !== undefined) {
+			merged.get(ancestor)?.push(...matchers);
+		} else {
+			merged.set(prefix, [...matchers]);
 		}
 	}
+	for (const [prefix, matchers] of merged) {
+		for (const path of walkPackageJsonPaths(root, prefix, matchers)) {
+			recordPath(path);
+		}
+	}
+
 	return [...found.values()].sort((a, b) => a.dir.localeCompare(b.dir));
 }
 

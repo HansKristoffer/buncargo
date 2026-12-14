@@ -52,6 +52,8 @@ function loadCompilerOptions(
 	let diagnosticMessage = "";
 	const host: TS.ParseConfigFileHost = {
 		...ts.sys,
+		// Only `options` is used; skip walking the repo to build `fileNames`.
+		readDirectory: () => [],
 		onUnRecoverableConfigFileDiagnostic(diagnostic) {
 			diagnosticMessage = ts.flattenDiagnosticMessageText(
 				diagnostic.messageText,

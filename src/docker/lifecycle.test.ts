@@ -40,7 +40,8 @@ describe("stopContainers", () => {
 			removeVolumes: true,
 			verbose: false,
 		});
-		expect(calls()).toEqual([
+		const recorded = calls();
+		expect(recorded.slice(0, 2)).toEqual([
 			["compose", "-p", "demo", "down"],
 			[
 				"volume",
@@ -49,6 +50,10 @@ describe("stopContainers", () => {
 				"--filter",
 				"label=com.docker.compose.project=demo",
 			],
+		]);
+		expect(
+			recorded.slice(2).sort((a, b) => (a[2] ?? "").localeCompare(b[2] ?? "")),
+		).toEqual([
 			["volume", "rm", "demo_postgres_data"],
 			["volume", "rm", "demo_redis_data"],
 		]);

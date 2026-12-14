@@ -1,4 +1,4 @@
-import { typedSwitch } from "hanzio";
+import { pMap, typedSwitch } from "hanzio";
 import {
 	availableContainerRuntimes,
 	type ContainerRuntimeAdapter,
@@ -15,7 +15,10 @@ import {
 	withProjectLifecycleLock,
 } from "../../container-runtime";
 import { FileLockTimeoutError } from "../../core/file-lock";
-import { listGitCheckouts } from "../../core/git-checkouts";
+import {
+	listGitCheckouts,
+	resolveGitCheckoutRepo,
+} from "../../core/git-checkouts";
 import { confirm, isInteractive } from "../../core/prompt";
 import { removalActor } from "../../core/removal-log";
 import { readLiveRuns } from "../../core/run-registry";
@@ -270,18 +273,21 @@ async function pruneProject(parsed: {
 		return 0;
 	}
 
+	const repo = resolveGitCheckoutRepo(env.root);
 	const inventory = async () => {
-		const checkouts = listGitCheckouts(env.root);
+		const checkouts = listGitCheckouts(repo);
+		const [resources, liveRuns] = await Promise.all([
+			runtime.listComposeProjectResources(),
+			readLiveRuns(),
+		]);
 		return {
 			checkouts,
 			plan: planProjectPrune({
 				projectPrefix: env.projectPrefix,
 				worktreeIsolation: env.worktreeIsolation,
 				checkouts,
-				resources: await runtime.listComposeProjectResources(),
-				liveProjects: new Set(
-					(await readLiveRuns()).map((run) => run.projectName),
-				),
+				resources,
+				liveProjects: new Set(liveRuns.map((run) => run.projectName)),
 			}),
 		};
 	};
@@ -333,10 +339,12 @@ async function pruneProject(parsed: {
 		}
 	}
 
-	let removed = 0;
-	for (const stack of plan.remove) {
-		if (await removeStack(runtime, stack, inventory)) removed++;
-	}
+	const outcomes = await pMap(
+		plan.remove,
+		(stack) => removeStack(runtime, stack, inventory),
+		{ concurrency: 6 },
+	);
+	const removed = outcomes.filter(Boolean).length;
 	log.done(`Removed ${removed} of ${plural(plan.remove.length, "stack")}`);
 
 	return 0;

@@ -1,4 +1,4 @@
-import { getErrorMessage } from "hanzio";
+import { getErrorMessage, pMap } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime";
 import {
 	readAllOffsetClaims,
@@ -284,9 +284,33 @@ async function stop({
 
 	if (parsed.all) {
 		let result: number = STOP_EXIT.ok;
-		for (const run of runs) {
-			const code = await stopWholeRun(run, parsed.force, sink);
-			if (code !== STOP_EXIT.ok) result = code;
+		// Group sessions by project so two live runs sharing a projectName never
+		// race through `tearDown`, while distinct projects stop concurrently.
+		const runsByProject = [
+			...Map.groupBy(runs, (run) => run.projectName).values(),
+		];
+		const canOverlapProjects =
+			runsByProject.length > 1 && (parsed.force || !sink.interactive);
+		const stopProjectRuns = async (projectRuns: readonly RunEntry[]) => {
+			let projectResult: number = STOP_EXIT.ok;
+			for (const run of projectRuns) {
+				const code = await stopWholeRun(run, parsed.force, sink);
+				if (code !== STOP_EXIT.ok) projectResult = code;
+			}
+			return projectResult;
+		};
+		if (canOverlapProjects) {
+			const codes = await pMap(runsByProject, stopProjectRuns, {
+				concurrency: 6,
+			});
+			for (const code of codes) {
+				if (code !== STOP_EXIT.ok) result = code;
+			}
+		} else {
+			for (const projectRuns of runsByProject) {
+				const code = await stopProjectRuns(projectRuns);
+				if (code !== STOP_EXIT.ok) result = code;
+			}
 		}
 		// A run left standing was declined or could not be stopped: its
 		// checkout's other leftovers are not this command's to judge then.
@@ -298,15 +322,19 @@ async function stop({
 				? held
 				: (await findCheckoutRuns(root)).held.filter(selected);
 		const byProject = Map.groupBy(finished, (run) => run.projectName);
-		for (const [projectName, entries] of byProject) {
-			const code = await stopHeldProject(root, projectName, entries, sink);
+		const heldCodes = await pMap(
+			[...byProject.entries()],
+			([projectName, entries]) =>
+				stopHeldProject(root, projectName, entries, sink),
+			{ concurrency: 6 },
+		);
+		for (const code of heldCodes) {
 			if (code !== STOP_EXIT.ok) result = code;
 		}
 		return finish(result);
 	}
 
-	let exitCode: number = STOP_EXIT.ok;
-	for (const name of parsed.names) {
+	const plannedTargets = parsed.names.flatMap((name) => {
 		// The run whose app of that name is up, else any run that knows the name;
 		// failing both, the first run, so `stopTarget` reports the unknown name.
 		const run =
@@ -325,10 +353,40 @@ async function stop({
 			) ??
 			runs[0] ??
 			held[0];
-		if (!run) continue;
+		return run ? [{ name, run }] : [];
+	});
 
-		const code = await stopTarget(run, name, parsed.force, sink);
-		if (code !== STOP_EXIT.ok) exitCode = code;
+	// Attached apps and reused apps (`pid === undefined`) prompt interactively
+	// unless `--force` is passed; keep those sequential so stdin prompts never collide.
+	const hasInteractivePrompt =
+		!parsed.force &&
+		sink.interactive &&
+		plannedTargets.some(({ name, run }) =>
+			run.apps.some(
+				(app) => app.name === name && (app.attached || app.pid === undefined),
+			),
+		);
+	const uniqueNames = new Set(plannedTargets.map((entry) => entry.name));
+	const canOverlapTargets =
+		plannedTargets.length > 1 &&
+		uniqueNames.size === plannedTargets.length &&
+		!hasInteractivePrompt;
+
+	let exitCode: number = STOP_EXIT.ok;
+	if (canOverlapTargets) {
+		const codes = await pMap(
+			plannedTargets,
+			({ run, name }) => stopTarget(run, name, parsed.force, sink),
+			{ concurrency: 6 },
+		);
+		for (const code of codes) {
+			if (code !== STOP_EXIT.ok) exitCode = code;
+		}
+	} else {
+		for (const { run, name } of plannedTargets) {
+			const code = await stopTarget(run, name, parsed.force, sink);
+			if (code !== STOP_EXIT.ok) exitCode = code;
+		}
 	}
 
 	return finish(exitCode);

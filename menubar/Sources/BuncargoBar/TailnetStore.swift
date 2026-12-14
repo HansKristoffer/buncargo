@@ -142,10 +142,21 @@ final class TailnetStore: ObservableObject {
     init(deps: TailnetDependencies = TailnetDependencies(), startTimer: Bool = true) {
         self.deps = deps
         if startTimer {
+            setPolling(true)
+        }
+    }
+
+    func setPolling(_ active: Bool) {
+        if active {
             refresh()
-            timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.refresh() }
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+                    Task { @MainActor in self?.refresh() }
+                }
             }
+        } else {
+            timer?.invalidate()
+            timer = nil
         }
     }
 

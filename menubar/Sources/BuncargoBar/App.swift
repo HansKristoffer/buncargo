@@ -124,8 +124,8 @@ struct BuncargoBarApp: App {
 final class AppModel: ObservableObject {
     let store: RunStore
     let stopper: StopCoordinator
-    let remote = ConnectionStore()
-    let tailnet = TailnetStore()
+    let remote = ConnectionStore(startTimer: false)
+    let tailnet = TailnetStore(startTimer: false)
 
     init() {
         let store = RunStore()
@@ -217,6 +217,14 @@ struct MenuContentView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
             }
+        }
+        .onAppear {
+            tailnet.setPolling(true)
+            remote.setPolling(true)
+        }
+        .onDisappear {
+            tailnet.setPolling(false)
+            remote.setPolling(false)
         }
     }
 }

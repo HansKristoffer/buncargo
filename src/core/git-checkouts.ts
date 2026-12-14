@@ -37,22 +37,39 @@ function gitOrThrow(cwd: string, args: string[]): string {
 	return result.stdout.trim();
 }
 
+export interface GitCheckoutRepo {
+	readonly inside: string;
+	readonly commonDir: string;
+}
+
+/** Resolve the repo's common git dir and relative root once for repeated scans. */
+export function resolveGitCheckoutRepo(root: string): GitCheckoutRepo {
+	const raw = gitOrThrow(root, [
+		"rev-parse",
+		"--show-toplevel",
+		"--git-common-dir",
+	]);
+	const [top, rawCommonDir] = raw.split(/\r?\n/);
+	if (!top || !rawCommonDir) {
+		throw new Error(`git rev-parse returned unexpected output in ${root}`);
+	}
+	return {
+		inside: relative(realpathSync(top), realpathSync(root)),
+		commonDir: resolve(root, rawCommonDir),
+	};
+}
+
 /**
- * Every checkout of the repository `root` is in: the main one, and each
+ * Every checkout of the repository `repo` names: the main one, and each
  * worktree in Git's metadata, including deleted ones Git has not pruned yet
  * (their `gitdir` file outlives the directory).
  *
  * `root` may sit below the repository's top level; each checkout's root is
- * the same path inside that checkout. Throws when Git cannot answer, so a
- * caller deciding what is disposable never decides from an empty list.
+ * the same path inside that checkout. Reads `.git/worktrees` directly without
+ * spawning `git`, so repeated checks inside a prune loop stay cheap.
  */
-export function listGitCheckouts(root: string): GitCheckout[] {
-	const top = gitOrThrow(root, ["rev-parse", "--show-toplevel"]);
-	const inside = relative(realpathSync(top), realpathSync(root));
-	const commonDir = resolve(
-		root,
-		gitOrThrow(root, ["rev-parse", "--git-common-dir"]),
-	);
+export function listGitCheckouts(repo: GitCheckoutRepo): GitCheckout[] {
+	const { inside, commonDir } = repo;
 
 	const at = (checkoutTop: string, worktree: string | null): GitCheckout => {
 		const checkoutRoot = join(checkoutTop, inside);

@@ -87,6 +87,8 @@ export interface PrismaRunner {
 	readonly cwd: string;
 	/** `prisma.migrations`, relative to {@link cwd}. */
 	readonly migrations: string;
+	/** `prisma.schema`, relative to {@link cwd}. */
+	readonly schema: string;
 	/** `prisma.service`: the database's service key. */
 	readonly service: string;
 	/** `prisma.generate`, when configured. */
