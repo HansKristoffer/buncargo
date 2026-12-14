@@ -99,7 +99,8 @@
     }
   },
   "scripts": {
-    "build": "rm -rf dist && bun run build:js && bun run build:daemon && bun scripts/fix-sourcemap-sources.ts dist && bun run build:types",
+    "build": "rm -rf dist && bun run build:js && bun run build:assets && bun run build:daemon && bun scripts/fix-sourcemap-sources.ts dist && bun run build:types",
+    "build:assets": "mkdir -p dist/next/assets && cp src/next/assets/* dist/next/assets/",
     "build:daemon": "bun build ./src/cli/hostsd.ts --outdir ./dist --target bun --minify --sourcemap=linked && bun build ./src/cli/connectd.ts --outdir ./dist --target bun --minify --sourcemap=linked",
     "build:js": "bun build ./src/index.ts ./src/api/index.ts ./src/cli/bin.ts ./src/core/watchdog-runner.ts ./src/vite/index.ts ./src/next/index.ts ./src/expo/index.ts ./src/shopify/index.ts ./src/supabase/index.ts ./src/firebase/index.ts ./src/client/index.ts ./src/runtime/index.ts ./src/engine-checks/index.ts --outdir ./dist --root ./src --target node --packages external --splitting --minify-syntax --sourcemap=linked",
     "build:types": "tsc -p tsconfig.build.json",

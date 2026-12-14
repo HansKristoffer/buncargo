@@ -1,9 +1,23 @@
+import { existsSync } from "node:fs";
 import { availableParallelism, homedir, loadavg } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AppOptions } from "../types/app";
 
 function defaultCompileCacheDir(): string {
 	return join(homedir(), ".buncargo", "cache", "node-compile");
+}
+
+function shellDoubleQuote(value: string): string {
+	return value.replace(/(["$`\\])/g, "\\$1");
+}
+
+/** Resolve a standalone Next dev runtime asset under `next/assets/`. */
+export function nextAssetPath(file: string): string {
+	const base = dirname(fileURLToPath(import.meta.url));
+	const direct = join(base, "assets", file);
+	if (existsSync(direct)) return direct;
+	return join(base, "next", "assets", file);
 }
 
 /** What {@link nextApp} takes: an app's options, with `next dev`'s instead of a command. */
@@ -39,6 +53,34 @@ export interface NextAppOptions extends Omit<
 	 */
 	compileCache?: string | false;
 	/**
+	 * Load buncargo's dependency-free Next dev adapter (`NEXT_ADAPTER_PATH`)
+	 * when unset, auto-enabling Rust React Compiler on Next 16.3+, modularizing
+	 * installed `@fortawesome/*-svg-icons` packs (imports and re-exports), and
+	 * transpiling `react-day-picker` when paired with `date-fns`. Default: true.
+	 */
+	adapter?: boolean;
+	/**
+	 * Preload buncargo's cross-worktree Tailwind v3 / PostCSS full-CSS and token
+	 * cache (`~/.buncargo/cache/tailwind`) via `NODE_OPTIONS`. Auto-skips apps
+	 * without Tailwind v3 or with custom PostCSS pipelines. Default: true.
+	 */
+	tailwindCache?: boolean;
+	/**
+	 * Seed `.next/dev/cache/turbopack` from clean ancestor worktree snapshots
+	 * under `~/.buncargo/cache/next/` and publish after warming. Default: true.
+	 */
+	turbopackCache?: boolean;
+	/**
+	 * Watch a clean tracked `next-env.d.ts` and restore it when Next 16 appends
+	 * only generated `.next/dev/types/*.ts` imports. Default: true.
+	 */
+	preserveNextEnv?: boolean;
+	/**
+	 * Learn compiled route templates and precompile them via Next 16's local
+	 * `/_next/mcp` `compile_route` endpoint after warming. Default: true.
+	 */
+	routeHints?: boolean;
+	/**
 	 * The command around `next dev`, given the command `nextApp` built:
 	 * `(dev) => \`${dev} | pnpm exec pino-pretty\`` to pipe its logs.
 	 */
@@ -48,11 +90,21 @@ export interface NextAppOptions extends Omit<
 /** {@link nextApp}'s result: the app as the config takes it. */
 export type NextApp<T extends NextAppOptions> = Omit<
 	T,
-	"next" | "args" | "wrap" | "concurrency" | "compileCache"
+	| "next"
+	| "args"
+	| "wrap"
+	| "concurrency"
+	| "compileCache"
+	| "adapter"
+	| "tailwindCache"
+	| "turbopackCache"
+	| "preserveNextEnv"
+	| "routeHints"
 > & {
 	devCommand: string;
 	host: string;
 	readyWhen: RegExp;
+	nextDev?: AppOptions["nextDev"];
 };
 
 /**
@@ -97,8 +149,24 @@ export function nextConcurrencyEnv(concurrency: number): string {
 
 /** Shell env default for Node's V8 bytecode cache, yielding to any explicit setting. */
 export function nextCompileCacheEnv(dir = defaultCompileCacheDir()): string {
-	const escaped = dir.replace(/(["$`\\])/g, "\\$1");
+	const escaped = shellDoubleQuote(dir);
 	return `NODE_COMPILE_CACHE="\${NODE_COMPILE_CACHE-${escaped}}"`;
+}
+
+/** Shell env default for buncargo's Next dev adapter, yielding to any explicit setting. */
+export function nextAdapterEnv(
+	adapterPath = nextAssetPath("dev-adapter.mjs"),
+): string {
+	const escaped = shellDoubleQuote(adapterPath);
+	return `NEXT_ADAPTER_PATH="\${NEXT_ADAPTER_PATH-${escaped}}"`;
+}
+
+/** Shell env default appending buncargo's Tailwind/PostCSS cache preload to `NODE_OPTIONS`. */
+export function nextTailwindCacheEnv(
+	preloadPath = nextAssetPath("tailwind-cache.cjs"),
+): string {
+	const escaped = shellDoubleQuote(preloadPath);
+	return `NODE_OPTIONS="\${NODE_OPTIONS:+$NODE_OPTIONS }--require=\\"${escaped}\\""`;
 }
 
 /**
@@ -140,6 +208,11 @@ export function nextApp<const T extends NextAppOptions>(
 		wrap,
 		concurrency = defaultNextConcurrency(),
 		compileCache = defaultCompileCacheDir(),
+		adapter = true,
+		tailwindCache = true,
+		turbopackCache = true,
+		preserveNextEnv = true,
+		routeHints = true,
 		...rest
 	} = options;
 	if (
@@ -150,10 +223,13 @@ export function nextApp<const T extends NextAppOptions>(
 			`nextApp concurrency must be a positive integer or false (received ${String(concurrency)})`,
 		);
 	}
+	const adapterPath = adapter ? nextAssetPath("dev-adapter.mjs") : undefined;
 	const envPrefix = [
 		NEXT_TELEMETRY_OFF,
 		...(concurrency === false ? [] : [nextConcurrencyEnv(concurrency)]),
 		...(compileCache === false ? [] : [nextCompileCacheEnv(compileCache)]),
+		...(adapterPath ? [nextAdapterEnv(adapterPath)] : []),
+		...(tailwindCache ? [nextTailwindCacheEnv()] : []),
 	].join(" ");
 	const nextCmd = [
 		next,
@@ -165,5 +241,20 @@ export function nextApp<const T extends NextAppOptions>(
 	const devCommand = wrap
 		? wrap(`${envPrefix} ${nextCmd}`)
 		: `${envPrefix} exec ${nextCmd}`;
-	return { host: "127.0.0.1", readyWhen: /Ready in/, ...rest, devCommand };
+	const nextDev =
+		turbopackCache || preserveNextEnv || routeHints
+			? {
+					turbopackCache,
+					preserveNextEnv,
+					routeHints,
+					...(adapterPath ? { adapterPath } : {}),
+				}
+			: undefined;
+	return {
+		host: "127.0.0.1",
+		readyWhen: /Ready in/,
+		...(nextDev ? { nextDev } : {}),
+		...rest,
+		devCommand,
+	};
 }

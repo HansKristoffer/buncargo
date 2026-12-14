@@ -7,8 +7,11 @@ import {
 	defaultNextConcurrency,
 	NEXT_LOCAL_BIN,
 	NEXT_TELEMETRY_OFF,
+	nextAdapterEnv,
+	nextAssetPath,
 	nextCompileCacheEnv,
 	nextConcurrencyEnv,
+	nextTailwindCacheEnv,
 } from "./app";
 import { nextApp, readBuncargoNextOrigins, withBuncargo } from "./index";
 
@@ -110,6 +113,9 @@ describe("withBuncargo", () => {
 describe("nextApp", () => {
 	const defaultConcurrency = nextConcurrencyEnv(defaultNextConcurrency());
 	const defaultCompileCache = nextCompileCacheEnv();
+	const defaultAdapter = nextAdapterEnv();
+	const defaultTailwindCache = nextTailwindCacheEnv();
+	const defaultEnvPrefix = `${NEXT_TELEMETRY_OFF} ${defaultConcurrency} ${defaultCompileCache} ${defaultAdapter} ${defaultTailwindCache}`;
 
 	it("starts next dev on the app's port and host, ready at its ready line", () => {
 		const app = nextApp({ cwd: "apps/web", port: 3000 });
@@ -118,7 +124,13 @@ describe("nextApp", () => {
 			port: 3000,
 			host: "127.0.0.1",
 			readyWhen: /Ready in/,
-			devCommand: `${NEXT_TELEMETRY_OFF} ${defaultConcurrency} ${defaultCompileCache} exec ${NEXT_LOCAL_BIN} dev --port=$PORT --hostname=$HOST`,
+			nextDev: {
+				turbopackCache: true,
+				preserveNextEnv: true,
+				routeHints: true,
+				adapterPath: nextAssetPath("dev-adapter.mjs"),
+			},
+			devCommand: `${defaultEnvPrefix} exec ${NEXT_LOCAL_BIN} dev --port=$PORT --hostname=$HOST`,
 		});
 	});
 
@@ -129,6 +141,8 @@ describe("nextApp", () => {
 			args: ["--turbopack"],
 			concurrency: 2,
 			compileCache: "/tmp/custom-cache",
+			adapter: false,
+			tailwindCache: false,
 			host: "0.0.0.0",
 			essential: false,
 		});
@@ -141,16 +155,24 @@ describe("nextApp", () => {
 		expect(app).not.toHaveProperty("args");
 		expect(app).not.toHaveProperty("concurrency");
 		expect(app).not.toHaveProperty("compileCache");
+		expect(app).not.toHaveProperty("adapter");
+		expect(app).not.toHaveProperty("tailwindCache");
 
 		const uncapped = nextApp({
 			port: 4000,
 			next: "pnpm exec next",
 			concurrency: false,
 			compileCache: false,
+			adapter: false,
+			tailwindCache: false,
+			turbopackCache: false,
+			preserveNextEnv: false,
+			routeHints: false,
 		});
 		expect(uncapped.devCommand).toBe(
 			`${NEXT_TELEMETRY_OFF} exec pnpm exec next dev --port=$PORT --hostname=$HOST`,
 		);
+		expect(uncapped).not.toHaveProperty("nextDev");
 		expect(() => nextApp({ port: 4000, concurrency: 0 })).toThrow(RangeError);
 		expect(() => nextApp({ port: 4000, concurrency: 1.5 })).toThrow(RangeError);
 	});
@@ -209,7 +231,7 @@ describe("nextApp", () => {
 			wrap: (dev) => `${dev} | pnpm exec pino-pretty`,
 		});
 		expect(app.devCommand).toBe(
-			`${NEXT_TELEMETRY_OFF} ${defaultConcurrency} ${defaultCompileCache} pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty`,
+			`${defaultEnvPrefix} pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty`,
 		);
 		expect(app).not.toHaveProperty("wrap");
 	});

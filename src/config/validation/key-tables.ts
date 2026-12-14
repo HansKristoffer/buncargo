@@ -101,6 +101,7 @@ export const APP_KEYS = {
 	actions: "shape",
 	needsPublicUrls: "boolean",
 	overlay: "shape",
+	nextDev: "shape",
 	envVars: "function",
 } as const satisfies Record<
 	keyof AppOptions | keyof Extract<AppConfig, { kind: "worker" }>,

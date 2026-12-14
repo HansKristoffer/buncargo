@@ -165,6 +165,17 @@ export interface AppOptions<TStatic extends EnvValues = EnvValues> {
 	 * app's URL env vars stay origins.
 	 */
 	entryPath?: string;
+	/**
+	 * Optional Next.js dev runtime hooks attached by `nextApp()` (cross-worktree
+	 * Turbopack cache seeding, tracked `next-env.d.ts` guard, and Next MCP
+	 * `compile_route` hints).
+	 */
+	nextDev?: {
+		turbopackCache?: boolean;
+		preserveNextEnv?: boolean;
+		adapterPath?: string;
+		routeHints?: boolean;
+	};
 	/** Constant env vars injected only into this app's own processes */
 	staticEnv?: TStatic;
 	/**

@@ -92,6 +92,22 @@ export {
 export { createDevEnvironment } from "../environment/index";
 export { clearDevEnvCache, loadDevEnv } from "../loader/index";
 export {
+	closeNextEnvGuard,
+	createNextEnvGuard,
+	type NextEnvGuard,
+	restoreNextEnvIfChanged,
+} from "../next/next-env-guard";
+export {
+	type PrepareTurbopackCacheOptions,
+	prepareTurbopackCache,
+} from "../next/turbopack-cache";
+export {
+	compileNextRoutes,
+	createNextRouteHints,
+	discoverNextWarmPaths,
+	type NextRouteHints,
+} from "../next/warm";
+export {
 	runWorkspaceTypecheck,
 	type TypecheckResult,
 	type WorkspaceTypecheckOptions,

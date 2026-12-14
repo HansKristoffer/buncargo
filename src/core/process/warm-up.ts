@@ -56,6 +56,8 @@ export async function warmUp(input: {
 	after?: Promise<unknown>;
 	/** Optional gate (such as a check slot) held across the warm requests. */
 	gate?: <T>(work: () => Promise<T>) => Promise<T>;
+	/** Called after each path warms without a 5xx response. */
+	onWarmed?: (path: string, requestedAt: number) => void;
 }): Promise<void> {
 	if (input.after) {
 		try {
@@ -69,6 +71,7 @@ export async function warmUp(input: {
 	const runPaths = async (): Promise<void> => {
 		for (const path of input.paths) {
 			if (input.signal.aborted || !input.current()) return;
+			const requestedAt = Date.now();
 			const elapsed = startTimer();
 			const took = () => `${(elapsed() / 1000).toFixed(1)}s`;
 			try {
@@ -89,6 +92,7 @@ export async function warmUp(input: {
 					);
 				} else {
 					input.report(`warmed ${path} in ${took()}`, false);
+					input.onWarmed?.(path, requestedAt);
 				}
 			} catch (error) {
 				if (input.signal.aborted || !input.current()) return;
