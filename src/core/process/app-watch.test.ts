@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveApps } from "../../config/resolve";
 import { until, useTempDirs } from "../test-env.testing";
-import { compileIgnoreMatcher } from "./app-watch";
+import { compileIgnoreMatcher, createChangeCoalescer } from "./app-watch";
 import { startDevServers, stopDevServers } from "./dev-servers";
 import { RunOutput } from "./run-output";
 
@@ -17,6 +17,55 @@ describe("compileIgnoreMatcher", () => {
 		expect(ignored("dist/server.js")).toBe(true);
 		expect(ignored("dist")).toBe(true);
 		expect(ignored("src/routes/a.ts")).toBe(false);
+	});
+});
+
+describe("createChangeCoalescer", () => {
+	it("drops a late duplicate event when the file signature has not changed", async () => {
+		const signatures = new Map<string, string | undefined>([
+			["/api/src/index.ts", "1:9:100"],
+			["/api/src/other.ts", "2:5:100"],
+			["/api/src", undefined],
+		]);
+		const reasons: string[] = [];
+		const coalescer = createChangeCoalescer({
+			ignored: compileIgnoreMatcher(["dist/**"]),
+			signature: (absPath) => signatures.get(absPath),
+			debounceMs: 5,
+			onChange: (reason) => reasons.push(reason),
+		});
+
+		try {
+			coalescer.schedule("src/index.ts", "/api/src/index.ts");
+			await until(() => reasons.length === 1, { what: "first change" });
+
+			// Duplicate OS notification after the debounce window closed.
+			coalescer.schedule("src/index.ts", "/api/src/index.ts");
+			// A distinct change proves the duplicate above was dropped without sleeping.
+			coalescer.schedule("src/other.ts", "/api/src/other.ts");
+			await until(() => reasons.length === 2, { what: "other file change" });
+
+			// A real subsequent edit to the same file fires again.
+			signatures.set("/api/src/index.ts", "1:12:200");
+			coalescer.schedule("src/index.ts", "/api/src/index.ts");
+			await until(() => reasons.length === 3, { what: "updated file change" });
+
+			// Directory events (undefined signature) are never suppressed.
+			coalescer.schedule("src", "/api/src");
+			await until(() => reasons.length === 4, { what: "first dir event" });
+			coalescer.schedule("src", "/api/src");
+			await until(() => reasons.length === 5, { what: "second dir event" });
+
+			expect(reasons).toEqual([
+				"src/index.ts changed",
+				"src/other.ts changed",
+				"src/index.ts changed",
+				"src changed",
+				"src changed",
+			]);
+		} finally {
+			coalescer.cancel();
+		}
 	});
 });
 

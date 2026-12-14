@@ -1,4 +1,4 @@
-import { existsSync, type FSWatcher, watch } from "node:fs";
+import { existsSync, type FSWatcher, statSync, watch } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { debounce } from "hanzio";
 import type { AppWatchConfig } from "../../types";
@@ -53,6 +53,71 @@ function getDefaultIgnoreMatcher(): (path: string) => boolean {
 	return cachedDefaultIgnoreMatcher;
 }
 
+function fileSignature(absPath: string): string | undefined {
+	try {
+		const stat = statSync(absPath, { bigint: true });
+		if (stat.isDirectory()) return undefined;
+		return `${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+	} catch (error) {
+		const code =
+			error instanceof Error && "code" in error ? error.code : undefined;
+		if (code === "ENOENT") return "missing";
+		return undefined;
+	}
+}
+
+/**
+ * Collapse a burst of filesystem events into one `onChange` call, and drop
+ * late duplicate events (such as macOS FSEvents delivering create + metadata
+ * callbacks more than `debounceMs` apart) when the file's stat signature has
+ * not changed since the last fire.
+ */
+export function createChangeCoalescer(input: {
+	ignored(path: string): boolean;
+	signature(absPath: string): string | undefined;
+	debounceMs: number;
+	onChange(reason: string): void;
+}): {
+	schedule(relPath: string, absPath: string): void;
+	cancel(): void;
+} {
+	let changed: string | undefined;
+	const pending = new Map<string, string>();
+	const lastFired = new Map<string, string>();
+
+	// Names the first file of the burst, not the last.
+	const fire = debounce(() => {
+		const reason = `${changed} changed`;
+		changed = undefined;
+		for (const [relPath, absPath] of pending) {
+			const sig = input.signature(absPath);
+			if (sig !== undefined) lastFired.set(relPath, sig);
+			else lastFired.delete(relPath);
+		}
+		pending.clear();
+		input.onChange(reason);
+	}, input.debounceMs);
+
+	return {
+		schedule(relPath: string, absPath: string) {
+			if (input.ignored(relPath)) return;
+			const previous = lastFired.get(relPath);
+			if (previous !== undefined && input.signature(absPath) === previous) {
+				return;
+			}
+			changed ??= relPath;
+			pending.set(relPath, absPath);
+			fire();
+		},
+		cancel() {
+			fire.cancel();
+			changed = undefined;
+			pending.clear();
+			lastFired.clear();
+		},
+	};
+}
+
 /**
  * Watch an app's paths until `signal` aborts. `onChange` gets one call per
  * burst of changes (an editor's save is several events), naming a file.
@@ -70,20 +135,14 @@ export function watchApp(input: {
 	const ignored = config.ignore?.length
 		? compileIgnoreMatcher(config.ignore)
 		: getDefaultIgnoreMatcher();
-	let changed: string | undefined;
-
-	// Names the first file of the burst, not the last.
-	const fire = debounce(() => {
-		const reason = `${changed} changed`;
-		changed = undefined;
-		if (!signal.aborted) input.onChange(reason);
-	}, config.debounceMs ?? DEFAULT_DEBOUNCE_MS);
-
-	const schedule = (path: string) => {
-		if (signal.aborted || ignored(path)) return;
-		changed ??= path;
-		fire();
-	};
+	const coalescer = createChangeCoalescer({
+		ignored,
+		signature: fileSignature,
+		debounceMs: config.debounceMs ?? DEFAULT_DEBOUNCE_MS,
+		onChange: (reason) => {
+			if (!signal.aborted) input.onChange(reason);
+		},
+	});
 
 	for (const path of config.paths) {
 		const target = resolve(dir, path);
@@ -95,9 +154,9 @@ export function watchApp(input: {
 		}
 
 		const watcher = watch(target, { recursive: true }, (_event, filename) => {
-			schedule(
-				relative(dir, filename ? join(target, String(filename)) : target),
-			);
+			if (signal.aborted) return;
+			const absPath = filename ? join(target, String(filename)) : target;
+			coalescer.schedule(relative(dir, absPath), absPath);
 		});
 
 		watcher.on("error", (error) => {
@@ -112,7 +171,7 @@ export function watchApp(input: {
 	signal.addEventListener(
 		"abort",
 		() => {
-			fire.cancel();
+			coalescer.cancel();
 			for (const watcher of watchers) watcher.close();
 		},
 		{ once: true },
