@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, jest, spyOn } from "bun:test";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import * as deadline from "./deadline";
 import {
 	FileLockTimeoutError,
 	withFileLock,
@@ -76,6 +77,46 @@ describe("withFileLock", () => {
 			),
 		);
 		expect(maxActive).toBe(1);
+	});
+
+	it("skips a cancelled waiter and wakes the next on release without a poll", async () => {
+		const target = tempTarget();
+		const cancel = new AbortController();
+		let waiting = Promise.withResolvers<void>();
+		const sleep = deadline.abortableSleep;
+		const poll = spyOn(deadline, "abortableSleep").mockImplementation(
+			(...args) => {
+				waiting.resolve();
+				return sleep(...args);
+			},
+		);
+		let next: Promise<void> | undefined;
+		const entered: string[] = [];
+
+		jest.useFakeTimers();
+		try {
+			await withFileLock(target, async () => {
+				const first = withFileLock(target, async () => entered.push("first"), {
+					signal: cancel.signal,
+				});
+				await waiting.promise;
+				waiting = Promise.withResolvers<void>();
+				next = withFileLock(target, async () => {
+					entered.push("next");
+				});
+				await waiting.promise;
+				cancel.abort(new Error("cancelled"));
+				await expect(first).rejects.toThrow("cancelled");
+				expect(jest.getTimerCount()).toBe(1);
+			});
+			expect(jest.getTimerCount()).toBe(0);
+		} finally {
+			poll.mockRestore();
+			jest.runOnlyPendingTimers();
+			jest.useRealTimers();
+			await next;
+		}
+		expect(entered).toEqual(["next"]);
 	});
 
 	it("times out without running the operation or stealing a live lock", async () => {

@@ -3,10 +3,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { useTempDirs } from "../test-env.testing";
-import { AppLogs, listRunLogDirs } from "./app-logs";
+import { AppLogs, listRunLogDirs, readLogLines } from "./app-logs";
 import { MAX_LINE_CHARS } from "./line-splitter";
 import {
 	createErrorFilter,
+	errorContextStart,
 	lastErrorLines,
 	lineLevel,
 	printStream,
@@ -135,6 +136,40 @@ describe("RunOutput", () => {
 		expect(lineLevel("info about the failed job")).toBe("error");
 	});
 
+	it("recognizes complete, marked level words within the logger prefix", () => {
+		expect(lineLevel("   info  42\t[api] (<Notice>): failed")).toBeUndefined();
+		expect(lineLevel("one two three four INFO: failed")).toBe("error");
+		expect(lineLevel("one two three four CRIT")).toBeUndefined();
+		expect(lineLevel("[noticeboard] failed")).toBe("error");
+		expect(lineLevel("LOGINFO: failed")).toBe("error");
+		expect(lineLevel("<eRr>, retry")).toBe("error");
+		expect(lineLevel("[WARN] level=info failed")).toBeUndefined();
+		// Inherited object fields are not logger levels.
+		expect(lineLevel("[constructor] failed")).toBe("error");
+		expect(lineLevel("level=constructor failed")).toBe("error");
+		expect(lineLevel("__proto__: ready")).toBeUndefined();
+	});
+
+	it("uses a live line's level, including no level, while tracking blocks and stacks", () => {
+		const filter = createErrorFilter({ includeWarnings: true });
+		const matches = (text: string, level?: "warn" | "error") =>
+			filter({
+				app: "api",
+				raw: text,
+				text,
+				event: false,
+				time: new Date(),
+				level,
+			});
+		expect(matches("retrying {", "warn")).toBe(true);
+		expect(matches("  attempt: 2")).toBe(true);
+		expect(matches("}")).toBe(true);
+		expect(matches("  at retry")).toBe(true);
+		expect(matches("error count = 0")).toBe(false);
+		expect(matches("  at retry")).toBe(false);
+		expect(matches("timeout", "error")).toBe(true);
+	});
+
 	it("keeps the structured block an error line opens, and drops an INFO block's", () => {
 		const lines = [
 			"[INFO] job.started {",
@@ -153,6 +188,118 @@ describe("RunOutput", () => {
 			'  error_type: "Error",',
 			"  details: { attempt: 2 },",
 			"}",
+		]);
+	});
+
+	it("skips closed blocks before a cutoff but replays an open nested error", () => {
+		const logs = new AppLogs(tempDir("buncargo-log-context-"), "session");
+		const old = new Date(0);
+		const now = new Date(1);
+		for (let i = 0; i < 500; i++) {
+			for (const text of ["[INFO] ok {", '  detail: "error",', "}"]) {
+				logs.write("api", text, old);
+			}
+		}
+		for (const text of ["[ERROR] failed {", "  jobs: [", "  ]"]) {
+			logs.write("api", text, old);
+		}
+		logs.write("api", "}", now);
+		logs.write("api", "    at request", now);
+		logs.flush();
+
+		const read = readLogLines(logs.file("api"), undefined, {
+			since: now.toISOString(),
+			context: {
+				start: errorContextStart,
+				createFilter: createErrorFilter,
+				follow: false,
+			},
+		});
+		const lines = read.lines.map((line) => line.text);
+		expect(lines).toHaveLength(5);
+		expect(lines.filter(createErrorFilter())).toEqual(lines);
+	});
+
+	it("replays only the old stack needed for a later follow read", () => {
+		const logs = new AppLogs(tempDir("buncargo-log-context-"), "session");
+		const old = new Date(0);
+		const since = new Date(1).toISOString();
+		for (let i = 0; i < 500; i++) logs.write("api", "ok", old);
+		logs.write("api", "Error: failed", old);
+		for (let i = 0; i < 300; i++) logs.write("api", "    at request", old);
+		logs.flush();
+
+		const filter = createErrorFilter();
+		const file = logs.file("api");
+		const once = readLogLines(file, undefined, {
+			since,
+			context: {
+				start: errorContextStart,
+				createFilter: createErrorFilter,
+				follow: false,
+			},
+		});
+		expect(once.lines).toEqual([]);
+		const first = readLogLines(file, undefined, {
+			since,
+			context: {
+				start: errorContextStart,
+				createFilter: createErrorFilter,
+				follow: true,
+			},
+		});
+		expect(once.cursor).toEqual(first.cursor);
+		expect(first.lines).toHaveLength(301);
+		expect(
+			first.lines.filter((line) => filter(line.text) && line.time >= since),
+		).toEqual([]);
+
+		logs.write("api", "Caused by: timeout", new Date(2));
+		logs.flush();
+		const next = readLogLines(file, first.cursor);
+		expect(next.lines.filter((line) => filter(line.text))).toEqual([
+			{ time: new Date(2).toISOString(), text: "Caused by: timeout" },
+		]);
+	});
+
+	it("finds the last matching rows in a large error log without losing follow state", () => {
+		const logs = new AppLogs(tempDir("buncargo-log-context-"), "session");
+		const time = new Date(0);
+		for (let i = 0; i < 1_000; i++) {
+			for (const text of [
+				"[INFO] ok {",
+				"  Error: data",
+				"}",
+				"Error: retry",
+			]) {
+				logs.write("api", text, time);
+			}
+		}
+		logs.write("api", "[ERROR] failed {", time);
+		logs.write("api", "  reason: timeout", time);
+		logs.write("api", "}", time);
+		logs.flush();
+
+		const file = logs.file("api");
+		const first = readLogLines(file, undefined, {
+			tailLines: 2,
+			context: {
+				start: errorContextStart,
+				createFilter: createErrorFilter,
+				follow: true,
+			},
+		});
+		expect(first.lines.length).toBeLessThan(3_000);
+		const filter = createErrorFilter();
+		const hits = first.lines.map((line) => line.text).filter(filter);
+		expect(hits.slice(-2)).toEqual(["  reason: timeout", "}"]);
+		expect(hits).not.toContain("  Error: data");
+
+		logs.write("api", "    at request", time);
+		logs.flush();
+		const next = readLogLines(file, first.cursor);
+		expect(next.lines.map((line) => line.text).filter(filter)).toEqual([
+			"    at request",
 		]);
 	});
 });

@@ -13,7 +13,7 @@ import {
 	typedSwitch,
 	typedSwitchGroup,
 } from "hanzio";
-import { git } from "../git";
+import { git, gitIgnoreBatch } from "../git";
 import {
 	readJsonDocumentSync,
 	writeFileAtomicSync,
@@ -289,17 +289,12 @@ export function gitignoreRefusals(
 	paths: readonly string[],
 ): Map<string, string> {
 	const refusals = new Map<string, string>();
-	if (paths.length === 0) return refusals;
-	// Exit 1: none of them is ignored.
-	const ignored = git(root, ["check-ignore", "--stdin", "-z"], {
-		input: `${paths.join("\0")}\0`,
-	});
-	if (ignored.exitCode !== 0 && ignored.exitCode !== 1) {
+	const ignoredPaths = gitIgnoreBatch(root, paths);
+	if (!ignoredPaths) {
 		for (const path of paths)
 			refusals.set(path, "could not be checked against .gitignore");
 		return refusals;
 	}
-	const ignoredPaths = new Set(ignored.stdout.split("\0"));
 	const rest = paths.filter((path) => !ignoredPaths.has(path));
 	if (rest.length === 0) return refusals;
 	const tracked = new Set(

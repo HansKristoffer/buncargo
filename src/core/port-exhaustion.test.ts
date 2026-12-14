@@ -183,6 +183,47 @@ it("lists every holder in the way with its state and age, and the commands that 
 	expect(message).toContain("`buncargo ports pin 400`");
 });
 
+it("reads each holder's activity once per report, preserving scan order on ties", () => {
+	const root = tempDir("buncargo-reclaim-");
+	let reads = 0;
+	const holder = {
+		...claim(200, 9),
+		get usedAt() {
+			reads++;
+			return daysAgo(9);
+		},
+	};
+	const report = () =>
+		describePortExhaustion(
+			{
+				root: "/w/new",
+				range: { min: 100, max: 300, hashed: 200 },
+				blocked: [
+					blockedBy(200, root),
+					blockedBy(300, "/w/older"),
+					blockedBy(100, root),
+				],
+				claims: { [root]: holder, "/w/older": claims["/w/older"] },
+				pinnable: 400,
+			},
+			{ reclaim: "not-tried" },
+			now,
+		);
+	expect(report()).toContain(
+		`${root} (last used 9d ago)\n    300  /w/older (last used 9d ago)`,
+	);
+	expect(reads).toBe(1);
+
+	mkdirSync(join(root, ".buncargo"));
+	noteCheckoutCommand(root);
+	const yesterday = new Date(now - DAY);
+	utimesSync(join(root, ".buncargo", "last-command"), yesterday, yesterday);
+	expect(report()).toContain(
+		`/w/older (last used 9d ago)\n    200  ${root} (last used 24h ago)`,
+	);
+	expect(reads).toBe(2);
+});
+
 it("counts a buncargo command in the checkout as use, not only the run's start", () => {
 	const root = tempDir("buncargo-reclaim-");
 	// Started 40 days ago, but a command ran there two days ago.

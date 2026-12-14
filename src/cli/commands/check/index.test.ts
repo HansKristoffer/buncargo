@@ -1,5 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import {
 	type EnvOverrides,
@@ -90,6 +96,35 @@ describe("check --list", () => {
 		expect(result.stderr).toContain("Unknown check step: lint");
 		expect(result.stderr).toContain("codegen, i18n");
 	});
+
+	it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+		"does not scan a test directory when the tests step is filtered out",
+		() => {
+			const testAlso = [{ when: ["src/**"], tests: ["locked/*.test.ts"] }];
+			const root = repo(
+				{ testAlso },
+				{
+					"src/a.ts": "",
+					"locked/extra.test.ts": "",
+					".gitignore": "locked/\n",
+				},
+			);
+			chmodSync(join(root, "locked"), 0o000);
+
+			const list = ["--base=HEAD", "--list", "--json"];
+			const enabled = check(root, [...list, "--only=tests"]);
+			expect(enabled.exitCode).toBe(1);
+			expect(enabled.stderr).toContain("locked");
+
+			for (const filter of ["--skip=tests", "--only=typecheck"]) {
+				const result = check(root, [...list, filter]);
+				expect(result.exitCode).toBe(0);
+				const plan = JSON.parse(result.stdout) as CheckPlanJson;
+				expect(plan.steps.map((step) => step.name)).toEqual(["typecheck"]);
+				expect(plan.deferredTests).toBeNull();
+			}
+		},
+	);
 });
 
 describe("check testDeferred", () => {

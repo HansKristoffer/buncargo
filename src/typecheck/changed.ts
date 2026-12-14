@@ -29,11 +29,18 @@ export function isRootWideFile(file: string): boolean {
 	return ROOT_WIDE_FILE.test(file) || CONFIG_FILES.includes(file);
 }
 
-function containingPath(file: string, paths: readonly string[]) {
-	// Longest match first, so `packages/a/b` beats `packages/a`.
-	return [...paths]
-		.sort((a, b) => b.length - a.length)
-		.find((path) => path === "." || file.startsWith(`${path}/`));
+function containingPath(file: string, paths: ReadonlySet<string>) {
+	// Try the nearest directory first. An included root is the fallback,
+	// even when a workspace name is as short as ".".
+	for (
+		let end = file.lastIndexOf("/");
+		end > 0;
+		end = file.lastIndexOf("/", end - 1)
+	) {
+		const directory = file.slice(0, end);
+		if (paths.has(directory)) return directory;
+	}
+	return paths.has(".") ? "." : undefined;
 }
 
 export function selectChangedWorkspaces(
@@ -41,16 +48,8 @@ export function selectChangedWorkspaces(
 	graph: readonly WorkspaceNode[],
 	checkablePaths: readonly string[],
 ): ChangedSelection {
-	const graphPaths = graph.map((node) => node.path);
-	// A `typecheck.include` of "." contains everything; it must not hide a
-	// root-wide file.
-	const nestedPaths = [...graphPaths, ...checkablePaths].filter(
-		(path) => path !== ".",
-	);
-	const rootWide = changedFiles.some(
-		(file) => !containingPath(file, nestedPaths) && isRootWideFile(file),
-	);
-	if (rootWide) return { kind: "all" };
+	// Only bare filenames are root-wide, even when typecheck.include has ".".
+	if (changedFiles.some(isRootWideFile)) return { kind: "all" };
 
 	const pathByName = new Map(
 		graph.flatMap((node) => (node.name ? [[node.name, node.path]] : [])),
@@ -70,8 +69,10 @@ export function selectChangedWorkspaces(
 		affected.add(path);
 		for (const dependent of dependents.get(path) ?? []) visit(dependent);
 	};
+
+	const paths = new Set([...graph.map((node) => node.path), ...checkablePaths]);
 	for (const file of changedFiles) {
-		const path = containingPath(file, [...graphPaths, ...checkablePaths]);
+		const path = containingPath(file, paths);
 		if (path) visit(path);
 	}
 

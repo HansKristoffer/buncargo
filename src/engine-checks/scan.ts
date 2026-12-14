@@ -829,9 +829,22 @@ export async function scanEngineSources(
 
 	const optionsCache = new Map<string, TS.CompilerOptions>();
 	const violations: EngineViolation[] = [];
+	const castsOnly =
+		enabledRules.size === 1 && enabledRules.has("no-unlisted-cast");
 
 	for (const [tsconfig, rootNames] of groups) {
-		const options = compilerOptionsFor(ts, tsconfig, optionsCache);
+		const configured = compilerOptionsFor(ts, tsconfig, optionsCache);
+		// Casts depend only on syntax and their enclosing functions. Keep the
+		// project's parser settings without loading dependencies or ambient types.
+		const options = castsOnly
+			? {
+					...configured,
+					noResolve: true,
+					noLib: true,
+					lib: undefined,
+					types: [],
+				}
+			: configured;
 		const program = ts.createProgram({ rootNames, options });
 		violations.push(
 			...scanProgram(ts, program, rootNames, rootDir, normalizedConfig),

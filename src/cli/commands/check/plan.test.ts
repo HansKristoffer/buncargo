@@ -1,5 +1,5 @@
-import { describe, expect, it } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { describe, expect, it, spyOn } from "bun:test";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { useTempDirs } from "../../../core/test-env.testing";
 import {
@@ -71,6 +71,98 @@ describe("check gates", () => {
 });
 
 describe("tests next to changed files", () => {
+	it("uses one test glob per ordinary directory and matches complete stems", async () => {
+		const root = tree([
+			"src/a.test.ts",
+			"src/a.extra.test.js",
+			"src/a.deep.extra.test.tsx",
+			"src/ab.test.ts",
+			"src/a.test.mts",
+			"src/user.name.db.test.jsx",
+			"src/user.test.ts",
+			"src/nested/a.test.ts",
+			"src/nested/b.test.ts",
+			"src/nested/c.test.ts",
+		]);
+		const changed = [
+			"src/a.ts",
+			"src/a.extra.tsx",
+			"src/a.mjs",
+			"src/user.name.cts",
+			"src/nested/b.ts",
+			"src/nested/c.js",
+			"src/nested/c.test.ts",
+		];
+
+		const scans = spyOn(Bun.Glob.prototype, "scan");
+		const direct = spyOn(Bun.Glob.prototype, "scanSync");
+		try {
+			expect(await testsFor(root, changed, {})).toEqual([
+				"src/a.deep.extra.test.tsx",
+				"src/a.extra.test.js",
+				"src/a.test.ts",
+				"src/nested/b.test.ts",
+				"src/nested/c.test.ts",
+				"src/user.name.db.test.jsx",
+			]);
+			// A glob starting at the root also lists every ancestor on the way.
+			const calls = [...scans.mock.calls, ...direct.mock.calls];
+			expect(calls.map(([cwd]) => cwd)).toEqual([
+				join(root, "src"),
+				join(root, "src/nested"),
+			]);
+		} finally {
+			direct.mockRestore();
+			scans.mockRestore();
+		}
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"keeps literal directory symlinks and ignores missing folders",
+		async () => {
+			const root = tree(["src/a.test.ts", "lib/b.test.ts"]);
+			symlinkSync("src", join(root, "alias"), "dir");
+			const changed = ["alias/a.ts", "lib/b.ts", "missing/a.ts"];
+
+			expect(await testsFor(root, changed, {})).toEqual([
+				"alias/a.test.ts",
+				"lib/b.test.ts",
+			]);
+		},
+	);
+
+	it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+		"preserves a scan failure at an unreadable ancestor",
+		async () => {
+			const root = tree(["src/a.test.ts", "limited/lib/b.test.ts"]);
+			// The child can be opened by name, but listing its parent fails.
+			chmodSync(join(root, "limited"), 0o100);
+
+			await expect(
+				testsFor(root, ["src/a.ts", "limited/lib/b.ts"], {}),
+			).rejects.toThrow("limited");
+		},
+	);
+
+	it("keeps the existing glob semantics alongside ordinary source names", async () => {
+		const root = tree([
+			"routes/i.test.ts",
+			"routes/data.test.ts",
+			"routes/data.db.test.js",
+			"routes/other.test.ts",
+			"routes/[id].test.ts",
+			".hidden/page.test.tsx",
+		]);
+		const changed = ["routes/[id].ts", "routes/data.js", ".hidden/page.ts"];
+
+		expect(await testsFor(root, changed, {})).toEqual([
+			".hidden/page.test.tsx",
+			"routes/data.db.test.js",
+			"routes/data.test.ts",
+			"routes/i.test.ts",
+		]);
+	});
+
 	it("finds a changed test and the tests beside a changed source", async () => {
 		const root = tree([
 			"src/a.ts",

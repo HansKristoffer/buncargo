@@ -3,8 +3,10 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveApps, resolveServices } from "../config/resolve";
 import type { ContainerRuntimeAdapter } from "../container-runtime/types";
+import { FULL_RANGE_BASE_PORT, fillPortRange } from "./full-port-range.testing";
 import {
 	claimOffset,
+	indexOffsetClaims,
 	markOffsetClaimsReclaimed,
 	type OffsetClaim,
 	offsetClaimKey,
@@ -494,8 +496,10 @@ describe("chooseBlock", () => {
 	])(
 		"$name",
 		({ candidates, claims = {}, busy = [], chosen, blocked = [] }) => {
-			const choice = chooseBlock(candidates, claims, (offset) =>
-				busy.includes(offset) ? `held at ${offset}` : undefined,
+			const choice = chooseBlock(
+				candidates,
+				indexOffsetClaims(claims),
+				(offset) => (busy.includes(offset) ? `held at ${offset}` : undefined),
 			);
 			if (chosen !== undefined) expect(choice).toEqual({ offset: chosen });
 			else
@@ -509,7 +513,7 @@ describe("chooseBlock", () => {
 		const probed: number[] = [];
 		chooseBlock(
 			[block(300), block(64_000), block(400)],
-			{ "/a": claimed(300) },
+			indexOffsetClaims({ "/a": claimed(300) }),
 			(offset) => {
 				probed.push(offset);
 				return "held";
@@ -675,6 +679,26 @@ describe("offset claims", () => {
 		expect(() => plan(nested, "lullu-playground")).toThrow(
 			`${nested} is below the top of Git worktree feature-x`,
 		);
+	});
+
+	it("suggests the first pin clear of both offsets and ports above a full range", () => {
+		const root = tempDir("buncargo-full-range-");
+		fillPortRange(root, [1, 2, 3]);
+		pinClaim(tempDir("buncargo-pinned-"), "pinned", 9100, [12_100]);
+		pinClaim(tempDir("buncargo-cross-"), "cross", 9500, [
+			FULL_RANGE_BASE_PORT + 9200,
+		]);
+		const before = readAllOffsetClaims();
+		expect(() =>
+			allocate({
+				projectPrefix: "lullu",
+				projectName: "lullu-a",
+				root,
+				services: { db: { port: FULL_RANGE_BASE_PORT } },
+				getOwner: () => null,
+			}),
+		).toThrow("buncargo ports pin 9300");
+		expect(readAllOffsetClaims()).toEqual(before);
 	});
 
 	it("never gives two checkouts overlapping blocks, whatever their offsets", async () => {

@@ -3,7 +3,9 @@
 `src/core/process/` holds, by concern:
 
 - **Commands run to completion:** `exec.ts` (`runSync`, `execAsync`) is how a command is run and
-  read; both count toward `--timing`'s subprocesses. The exceptions spawn directly on purpose:
+  read. Both count toward `--timing`'s subprocesses. A failed launch defaults to exit 1.
+  The Git helper asks `runSync` for 127 there because `check-ignore` uses 1 for a valid
+  negative answer. The exceptions spawn directly on purpose:
   interactive `stdio: "inherit"` children, streaming children, and leaf modules every config load
   imports (`gitignore.ts`), where `exec.ts`'s graph would cost each load.
 - **Starting apps:** `dev-servers.ts` (waves, port preparation, readiness, captures, restarts, late
@@ -55,7 +57,15 @@ while service-free apps start immediately. A blocking `AfterAppsTask` (`seed.aft
   URL. For the same reason it joins rows an app wrapped itself (Ink at a narrow pane) back onto a
   line ending in a URL, holds a trailing `\r` for its `\n`, never takes an incomplete `publicUrl`
   (`looksLikeCompleteUrl`), and lets a URL ending the newest line wait for the row that may
-  continue it.
+  continue it. A new labelled link such as `Preview URL: https://…` starts its own row,
+  even after a cut-off host. Otherwise the label can become part of a false public URL.
+  Even a scheme split across two rows contains `:/` or `//`. Chunks with neither
+  bypass the wrap check. Otherwise `urlWrapPoint` finds the last word and its frame padding
+  once, then looks for the scheme in that word. Searching for a URL from every
+  character of a long JSON line can delay `readyWhen` even when the app is already serving.
+  Redrawn frames can repeat the same links throughout the tail. Value captures first
+  validate the last occurrence, replaying earlier matches if the last URL is cut off.
+  Events and patterns that stop advancing use the full match iterator.
 - Scanners read the raw text, not `AppScreen`'s lines, because `AppScreen` holds a redrawn footer
   back until the app exits, which is where Shopify CLI prints its tunnel URL.
   `createStrippedLineFeed` is their one feed: an escape still open at a chunk's end waits for the

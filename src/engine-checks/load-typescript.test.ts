@@ -25,6 +25,7 @@ describe("loadTypescript", () => {
 		expect(typeof ts.createProgram).toBe("function");
 		expect(typeof ts.preProcessFile).toBe("function");
 		expect(typeof ts.resolveModuleName).toBe("function");
+		expect(typeof ts.createModuleResolutionCache).toBe("function");
 	});
 
 	it("throws an actionable error when TypeScript 7 (without classic compiler API) is installed", async () => {
@@ -56,6 +57,7 @@ describe("loadTypescript", () => {
 		expect(message).not.toContain("createSourceFile");
 		expect(message).toContain("preProcessFile");
 		expect(message).toContain("resolveModuleName");
+		expect(message).toContain("createModuleResolutionCache");
 		expect(message).toContain("createProgram");
 	});
 

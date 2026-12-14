@@ -50,7 +50,7 @@ function commandFailure(cmd: string, result: ExecResult): Error {
 /**
  * Run a command (argv, no shell) to completion and read what it printed: the
  * one way buncargo probes a tool synchronously. Never throws: the exit code
- * is 128 plus a killing signal, or 1 when it never started. Counts toward
+ * is 128 plus a killing signal, or by default 1 when it never started. Counts toward
  * `--timing`'s subprocesses.
  */
 export function runSync(
@@ -59,6 +59,8 @@ export function runSync(
 		cwd?: string;
 		env?: NodeJS.ProcessEnv;
 		timeoutMs?: number;
+		/** A probe can use exit 1 for a valid answer. Keep failure to launch distinct. */
+		spawnFailureExitCode?: number;
 		/** Written to stdin; without it stdin is closed. */
 		input?: string;
 		maxBufferBytes?: number;
@@ -81,7 +83,7 @@ export function runSync(
 	return {
 		exitCode:
 			error && result.status === null && !result.signal
-				? 1
+				? (options.spawnFailureExitCode ?? 1)
 				: shellExitCode(result.status, result.signal),
 		stdout: result.stdout ?? "",
 		stderr: result.stderr ?? error?.message ?? "",

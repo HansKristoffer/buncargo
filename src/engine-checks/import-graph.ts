@@ -92,6 +92,13 @@ export async function inspectImportGraph(
 		entryFile,
 		options.tsconfig,
 	);
+	// Share lookups between importers during this walk only. A later check
+	// must see edits to sources, package metadata and previously missing files.
+	const resolutions = ts.createModuleResolutionCache(
+		rootDir,
+		(name) => (ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase()),
+		compilerOptions,
+	);
 
 	const files = new Set<string>();
 	const external = new Set<string>();
@@ -112,6 +119,7 @@ export async function inspectImportGraph(
 				file,
 				compilerOptions,
 				ts.sys,
+				resolutions,
 			).resolvedModule;
 			const resolvedPath = resolved?.resolvedFileName;
 

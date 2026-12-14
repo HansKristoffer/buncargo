@@ -106,6 +106,11 @@ All library source lives under `src/`; tests sit beside the module they test.
   import graphs tiny.
 - `engine-checks/`: opt-in `buncargo/engine-checks` subpath providing import-graph and AST checks
   over classic TypeScript (5.x/6.x), loaded lazily so `src/index.ts` never pulls in `typescript`.
+  Each `inspectImportGraph` walk uses its own TypeScript module resolution cache. The next walk
+  resolves from disk again, including imports that previously had no matching file.
+  When `no-unlisted-cast` is the only rule, `scanEngineSources` parses the selected files with
+  the project's settings and leaves dependencies, ambient types and libraries out of the program.
+  The other rules need type information and keep the full program.
 - `menubar/` (Swift), `server/` (connect relay), `example/` (configs and playground), `scripts/`
   (CI, benchmarks, package verification).
 

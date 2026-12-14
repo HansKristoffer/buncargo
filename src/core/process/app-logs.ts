@@ -38,6 +38,11 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const FLUSH_MS = 200;
 /** Flush early once buffered lines reach this size so noisy bursts stay bounded in memory. */
 const MAX_PENDING_BYTES = 256 * 1024;
+/** Limit the search for a safe starting line. If none turns up, read the full history once. */
+const MAX_CONTEXT_SEARCH = 1_000;
+/** How much of a large file to sample for a filtered tail. */
+const TAIL_SAMPLE_BYTES = 64 * 1024;
+const LOG_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 /** What starts a line buncargo said about an app, rather than the app itself. */
 export const LOG_EVENT_PREFIX = "[buncargo] ";
@@ -72,11 +77,118 @@ function tailStart(fd: number, size: number, count: number): number {
 	return 0;
 }
 
+/**
+ * Skip the old prefix without decoding every line. ISO timestamps are ASCII,
+ * so the first differing byte decides. The clock can move backwards: callers
+ * still test every timestamp from the first possible match on.
+ */
+function sinceStart(complete: Buffer, since: string, inclusive = true): number {
+	const cutoff = Buffer.from(since);
+	let start = 0;
+	while (start < complete.length) {
+		let i = 0;
+		while (i < cutoff.length && complete[start + i] === cutoff[i]) i++;
+		const next = complete[start + i];
+		if (i === cutoff.length) {
+			// A longer, malformed timestamp isn't a tie.
+			if (inclusive || next !== 0x20) break;
+		} else {
+			if (next > cutoff[i]) break;
+			// The final tail uses localeCompare. A digit below another digit
+			// sorts earlier, but punctuation in a damaged time may not.
+			const orderedDigits = next >= 0x30 && cutoff[i] <= 0x39;
+			if (!orderedDigits) break;
+		}
+		// The buffer ends with a newline, including when every row is old.
+		start = complete.indexOf(0x0a, start) + 1;
+	}
+	return start;
+}
+
+function parseLogLine(line: string): LogFileLine {
+	const space = line.indexOf(" ");
+	return { time: line.slice(0, space), text: line.slice(space + 1) };
+}
+
+function parseLogLines(complete: Buffer, start: number): LogFileLine[] {
+	const raw = complete.toString("utf8", start, complete.length - 1);
+	return raw.split("\n").filter(Boolean).map(parseLogLine);
+}
+
+/** A stateful filter can ask for earlier rows, newest first, until it can safely start. */
+export type LogContextStart = (
+	previous: Iterable<{ offset: number; text: string }>,
+) => number;
+
+interface LogReadOptions {
+	tailBytes?: number;
+	tailLines?: number;
+	/** Initial lower bound from --since or the merged tail of earlier apps. */
+	since?: string;
+	context?: {
+		start: LogContextStart;
+		createFilter: () => (text: string) => boolean;
+		follow: boolean;
+	};
+}
+
+function* precedingLines(complete: Buffer, before: number) {
+	for (let i = 0; before > 0 && i < MAX_CONTEXT_SEARCH; i++) {
+		const end = before - 1;
+		const offset = end === 0 ? 0 : complete.lastIndexOf(0x0a, end - 1) + 1;
+		if (offset < end) {
+			const { text } = parseLogLine(complete.toString("utf8", offset, end));
+			yield { offset, text };
+		}
+		before = offset;
+	}
+}
+
+/**
+ * An app with N matches near the end cannot contribute an older row to the
+ * merged tail. Prove that with a fresh filter so probing never changes the
+ * caller's follow state. A newer timestamp can still occur earlier in the file.
+ */
+function filteredStart(complete: Buffer, options: LogReadOptions): number {
+	const { since, tailLines, context } = options;
+	const first =
+		since === undefined || !LOG_TIMESTAMP.test(since)
+			? 0
+			: sinceStart(complete, since);
+	if (first === complete.length && !context?.follow) return first;
+
+	const replay = (offset: number) =>
+		context && offset > 0
+			? context.start(precedingLines(complete, offset))
+			: offset;
+	if (tailLines === undefined || complete.length - first <= TAIL_SAMPLE_BYTES)
+		return replay(first);
+
+	const cut = complete.indexOf(0x0a, complete.length - TAIL_SAMPLE_BYTES) + 1;
+	if (cut === complete.length) return replay(first);
+	const sample = replay(cut);
+	if (sample <= first) return replay(first);
+
+	const rows = parseLogLines(complete, sample);
+	const matches = context?.createFilter();
+	const hits = matches ? rows.filter((row) => matches(row.text)) : rows;
+	if (hits.length < tailLines) return replay(first);
+
+	// If any of these rows are too old for --since, so is everything
+	// we skip. Equal times in the prefix lose ties to these later rows.
+	const last = hits.slice(-tailLines);
+	if (last.some((row) => !LOG_TIMESTAMP.test(row.time))) return replay(first);
+	const floor = last.reduce((a, b) => (a.time < b.time ? a : b)).time;
+	const prefix = complete.subarray(first, sample);
+	const earlier = first + sinceStart(prefix, floor, false);
+	return earlier === sample ? sample : replay(earlier);
+}
+
 /** Read complete records from one open file. A partial final row waits for the next read. */
 export function readLogLines(
 	file: string,
 	previous?: LogCursor,
-	options: { tailBytes?: number; tailLines?: number } = {},
+	options: LogReadOptions = {},
 ): { lines: LogFileLine[]; cursor: LogCursor } {
 	const fd = openSync(file, "r");
 	try {
@@ -87,8 +199,10 @@ export function readLogLines(
 		const cut = !previous && tailBytes !== undefined && size > tailBytes;
 		// Include the preceding byte so an exact line boundary keeps its whole row.
 		if (cut) from = size - tailBytes - 1;
-		if (!previous && tailLines !== undefined)
-			from = tailStart(fd, size, tailLines);
+		const filtered =
+			options.since !== undefined || options.context !== undefined;
+		const plainTail = !previous && !filtered && tailLines !== undefined;
+		if (plainTail) from = tailStart(fd, size, tailLines);
 		const cursor = { ino, offset: from };
 		if (size === from) return { lines: [], cursor };
 
@@ -109,13 +223,14 @@ export function readLogLines(
 		const lastNewline = buf.subarray(0, bytesRead).lastIndexOf(0x0a);
 		if (lastNewline < 0) return { lines: [], cursor };
 		cursor.offset = from + lastNewline + 1;
-		const raw = buf.subarray(0, lastNewline).toString("utf8").split("\n");
-		if (cut) raw.shift();
-		const lines = raw.filter(Boolean).map((line) => {
-			const space = line.indexOf(" ");
-			return { time: line.slice(0, space), text: line.slice(space + 1) };
-		});
-		return { lines, cursor };
+		// Exclude a cut row before looking for the time boundary.
+		const fromLine = cut ? buf.indexOf(0x0a) + 1 : 0;
+		const complete = buf.subarray(fromLine, lastNewline + 1);
+		if (complete.length === 0) return { lines: [], cursor };
+
+		const start = !previous && filtered ? filteredStart(complete, options) : 0;
+		if (start === complete.length) return { lines: [], cursor };
+		return { lines: parseLogLines(complete, start), cursor };
 	} finally {
 		closeSync(fd);
 	}

@@ -3,7 +3,7 @@
 `bun run test` runs the hermetic suite with its files in parallel (`bun test --parallel`, about 15
 s); plain `bun test` runs the same suite one file after another. `bunfig.toml` preloads
 `scripts/test-runtime-isolation.ts`, which keeps unit tests off the developer's machine: failing
-`docker` and `container` stubs first on `PATH`, `DOCKER_HOST` pointed at nothing, a temporary `HOME`
+`docker`, `container` and `tailscale` stubs first on `PATH`, `DOCKER_HOST` pointed at nothing, a temporary `HOME`
 for the run, `BUNCARGO_WATCHDOG_PARENT`, so every watchdog a test starts ends with the run, and
 `BUNCARGO_TEMP_PARENTS` at an empty folder, so a test's `gc` never scans the real `/tmp` for
 checkouts' temp folders. Tests are co-located with their module as `*.test.ts`; test helpers shared
@@ -11,6 +11,10 @@ across files are `*.testing.ts` and excluded from the package. The preload also 
 `BUNCARGO_*` flags (only `BUNCARGO_TEST_*` pass through), and a test takes every port it listens on
 or starts an app on from `freePorts` (`src/core/test-env.testing.ts`); the architecture test rejects
 a literal or `+ 1` port.
+
+With `--rerun-each`, Bun runs the preload's cleanup after each pass of the last file but loads the
+preload only once. Cleanup keeps `HOME` pointed at the test directory. Before Bun loads the repeated
+file, the preload gives it fresh directories and stubs.
 
 ## Shared helpers
 
@@ -81,8 +85,15 @@ For smaller regressions, compare with a saved successful run on the same platfor
 ```sh
 bun scripts/benchmark-startup.ts --scenario=allocation --parallel=4 --apps=2
 bun scripts/benchmark-startup.ts --scenario=reuse --same-checkout --parallel=4
+bun scripts/benchmark-startup.ts --scenario=output --samples=10 --app-delay=0
 bun run benchmark:startup --samples=10 --baseline=.buncargo/benchmarks/baseline.json
 ```
+
+The standalone `output` scenario starts an HTTP app that prints eight large JSON records before
+its `readyWhen` message. Compare `entryToHttpReadyMs` with `entryToCliReadyMs` to estimate the
+delay between serving requests and reporting readiness. The benchmark polls HTTP from the
+parent process and the CLI measures its own startup. Pass `--cli=path/to/dist/cli/bin.js` to
+time another build with the same fixture.
 
 For reproducible overhead measurements, run `bun run build` followed by `bun scripts/benchmark-startup.ts --samples=10 --parallel=1`. Use `--parallel=5` or `--parallel=20` for contention. The fixture uses real CLI/app processes and a fake runtime; it excludes image pulls, real database readiness, migrations, HTTPS, and external tunnel latency. Reports are generated locally and uploaded as CI artifacts; they are not checked into Git.
 
