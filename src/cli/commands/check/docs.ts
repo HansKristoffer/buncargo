@@ -1,7 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { git } from "../../../core/git";
-import { isGitIgnored } from "../../../core/gitignore";
+import { git, gitIgnoredPaths } from "../../../core/git";
 import type { CheckConfig, DocPathsCheckConfig } from "../../../types";
 
 /**
@@ -124,10 +123,7 @@ function missingPaths(
 			continue;
 		}
 
-		// Gitignored outputs (`.env`, `test-results/`) are absent from a fresh clone.
-		if (isGitIgnored(root, written)) continue;
-
-		missing.push(path);
+		missing.push(written);
 	}
 
 	return missing;
@@ -138,7 +134,10 @@ export function findDocProblems(
 	files: readonly string[],
 	paths: DocPathsCheckConfig | false,
 ): DocProblem[] {
-	const problems: DocProblem[] = [];
+	const problems: (
+		DocProblem | { file: string; line: number; written: string }
+	)[] = [];
+	const missing = new Set<string>();
 	const directories = paths ? topLevelDirectories(root) : new Set<string>();
 
 	for (const file of files) {
@@ -165,18 +164,15 @@ export function findDocProblems(
 			if (inCodeFence) continue;
 
 			if (paths) {
-				for (const missing of missingPaths(
+				for (const written of missingPaths(
 					root,
 					file,
 					text,
 					directories,
 					paths,
 				)) {
-					problems.push({
-						file,
-						line,
-						message: `\`${missing}\` does not exist`,
-					});
+					missing.add(written);
+					problems.push({ file, line, written });
 				}
 			}
 
@@ -192,7 +188,16 @@ export function findDocProblems(
 		}
 	}
 
-	return problems;
+	// Generated outputs can be absent from a fresh clone. Ask once across all
+	// docs, keeping each mention in place among the other diagnostics.
+	const ignored = gitIgnoredPaths(root, [...missing]);
+	return problems.flatMap((problem) => {
+		if ("message" in problem) return problem;
+		const { file, line, written } = problem;
+		if (ignored.has(written)) return [];
+		const path = written.replace(/\/$/, "");
+		return { file, line, message: `\`${path}\` does not exist` };
+	});
 }
 
 export function formatDocProblem(problem: DocProblem): string {

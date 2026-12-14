@@ -12,7 +12,13 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { sha256Hex } from "../sha256";
-import { NOT_CI, useEnv, useTempDirs, useTempHome } from "../test-env.testing";
+import {
+	NOT_CI,
+	useEnv,
+	useTempDirs,
+	useTempHome,
+	withEnv,
+} from "../test-env.testing";
 import {
 	type CheckoutFileSpec,
 	checkoutFileErrors,
@@ -28,6 +34,7 @@ import {
 import {
 	dotenvKeyDiff,
 	fileState,
+	gitignoreRefusals,
 	inspectCheckoutFiles,
 	mergeCheckoutFile,
 	saveCheckoutFiles,
@@ -378,6 +385,28 @@ describe("syncCheckoutFiles", () => {
 });
 
 describe("refusals", () => {
+	it("distinguishes a missing git executable from a negative answer with tracing", () => {
+		const { root } = makeRepo();
+		const missing = withEnv({ PATH: tempDir("no-git-") }, () =>
+			gitignoreRefusals(root, [ENV]),
+		);
+		const checked = withEnv({ GIT_TRACE: "1" }, () =>
+			gitignoreRefusals(root, ["config.env"]),
+		);
+
+		expect(missing.get(ENV)).toBe("could not be checked against .gitignore");
+		expect(checked.get("config.env")).toBe("is not gitignored");
+	});
+
+	it("refuses even ignored files if git cannot check the whole batch", () => {
+		const { root } = makeRepo();
+		symlinkSync(".", join(root, "link"));
+		const paths = [ENV, ".env.a", "link/.env", ".env.b"];
+		expect([...gitignoreRefusals(root, paths)]).toEqual(
+			paths.map((path) => [path, "could not be checked against .gitignore"]),
+		);
+	});
+
 	it("refuses a file git does not ignore", async () => {
 		const repo = makeRepo();
 		writeLocal(repo, "A=1\n", "config.env");

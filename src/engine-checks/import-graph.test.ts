@@ -165,6 +165,32 @@ export const dynamicValue = join("a", "b");
 		});
 	});
 
+	it("resolves each import from its own directory and sees new files on the next walk", async () => {
+		const root = tempDir("buncargo-import-resolution-");
+		writeFiles(root, {
+			"entry.ts": 'import "./a"; import "./b";',
+			"a/index.ts": 'import "./local"; import "./optional";',
+			"a/local.ts": 'import "one";',
+			"b/index.ts": 'import "./local"; import "./optional";',
+			"b/local.ts": 'import "two";',
+		});
+		const options = { root, entry: "entry.ts" };
+		const before = await inspectImportGraph(options);
+		expect(before.files).toEqual([
+			"a/index.ts",
+			"a/local.ts",
+			"b/index.ts",
+			"b/local.ts",
+			"entry.ts",
+		]);
+		expect(before.external).toEqual(["one", "two"]);
+
+		writeFiles(root, { "b/optional.ts": 'import "three";' });
+		const after = await inspectImportGraph(options);
+		expect(after.files).toEqual([...before.files, "b/optional.ts"].sort());
+		expect(after.external).toEqual(["one", "three", "two"]);
+	});
+
 	it("throws clear errors when the entry or explicit tsconfig is missing", async () => {
 		const root = tempDir("buncargo-import-errors-");
 		writeFiles(root, { "src/index.ts": "export const x = 1;\n" });

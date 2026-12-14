@@ -36,6 +36,7 @@ import {
 	type CheckRun,
 	filterPlan,
 	type InlineStep,
+	includesStep,
 	planCheck,
 	stepNames,
 	testsFor,
@@ -287,8 +288,9 @@ async function check({
 
 	// Deleted paths select workspaces and gates; the formatters cannot read them.
 	const existing = changed.filter((file) => existsSync(join(root, file)));
+	const filter = { only, skip };
 	const tests =
-		mode === "changed"
+		mode === "changed" && includesStep(filter, "tests")
 			? await testsFor(root, changed, {
 					exclude: config.testExclude,
 					also: config.testAlso,
@@ -309,7 +311,7 @@ async function check({
 			},
 			run,
 		),
-		{ only, skip },
+		filter,
 	);
 
 	if (list) {

@@ -278,6 +278,76 @@ describe("highlightMatches, layoutOverview wrap & renderInfo", () => {
 		expect(nonBlank.join("")).toContain("gamma-end");
 	});
 
+	it("keeps the original selection columns when only the last wraps fit", () => {
+		const line = { app: "api", raw: "", time: new Date(), event: false };
+		// 19 columns of prefix, 5 of body on row one, then 22 per wrap.
+		const text = `first${"x".repeat(2200)}${"y".repeat(22)}END`;
+		const { rows, rowMap } = layoutOverview(
+			[
+				{ ...line, text },
+				{ ...line, text: "next" },
+			],
+			{
+				width: 24,
+				height: 3,
+				scroll: 0,
+				nameWidth: 8,
+				wrap: true,
+				query: "end",
+			},
+		);
+		expect(rows.map((row) => Bun.stripANSI(row).trim()).slice(0, 2)).toEqual([
+			"y".repeat(22),
+			"END",
+		]);
+		expect(rows[1]).toContain("\u001b[43;30mEND");
+		expect(rowMap).toEqual([
+			{ lineIndex: 0, plainStart: 2224, plainEnd: 2246, visualIndent: 2 },
+			{ lineIndex: 0, plainStart: 2246, plainEnd: 2249, visualIndent: 2 },
+			{ lineIndex: 1, plainStart: 0, plainEnd: 23, visualIndent: 0 },
+		]);
+	});
+
+	it("keeps the continuation indent when only the prefix is hidden", () => {
+		const line = { app: "api", raw: "", time: new Date(), event: false };
+		for (const text of ["abcdef", "表表e\u0301!"]) {
+			const { rows, rowMap } = layoutOverview([{ ...line, text }], {
+				width: 8,
+				height: 1,
+				scroll: 0,
+				nameWidth: 8,
+				wrap: true,
+			});
+			expect(Bun.stripANSI(rows[0])).toBe(`  ${text}`);
+			expect(rowMap).toEqual([
+				{ lineIndex: 0, plainStart: 19, plainEnd: 25, visualIndent: 2 },
+			]);
+		}
+	});
+
+	it("keeps Unicode wraps and selection spans when earlier rows are hidden", () => {
+		const options = {
+			width: 24,
+			scroll: 0,
+			nameWidth: 8,
+			wrap: true,
+			query: "表",
+		};
+		const line = { app: "api", raw: "", time: new Date(), event: false };
+		for (const text of [
+			"👩🏽‍💻 表 e\u0301cran 1234".repeat(40),
+			"進捗表示".repeat(80),
+			"👩🏽‍💻\u200b".repeat(40),
+			"ab\t表\u0301".repeat(40),
+		]) {
+			const lines = [{ ...line, text }];
+			const full = layoutOverview(lines, { ...options, height: 100 });
+			const visible = layoutOverview(lines, { ...options, height: 2 });
+			expect(visible.rows).toEqual(full.rows.slice(-2));
+			expect(visible.rowMap).toEqual(full.rowMap.slice(-2));
+		}
+	});
+
 	it("renders scrollable info rows at exact width", () => {
 		const rows = renderInfo(["line 0", "line 1", "line 2"], 20, 2, 1);
 		expect(rows.map((r) => Bun.stripANSI(r).trim())).toEqual([

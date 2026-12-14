@@ -46,6 +46,8 @@ agentgate syncs file stores between machines without buncargo's code. Everything
   always the contract's. Only a write takes the lock, reads again and runs `git check-ignore`.
 - **`dev` reports, it does not fork again.** Its fast check reads the load's report
   (`lastSyncReport`). The gitignore check forks, so only `setup` and `doctor` run it.
+  A failed `git check-ignore` refuses the complete batch. When Git cannot start,
+  `setup` reports the failed check and leaves those entries out of the proposed fix.
 - **Never values.** Output names files and dotenv keys, never values. Only `files export` writes
   values, to stdout.
 - **`machine` is written with the entry.** Changing it in the config takes effect at the next

@@ -11,11 +11,8 @@ import {
 } from "../core/checkout-files";
 import { childProcessEnv } from "../core/child-env";
 import { supportsNodeEnvProxy } from "../core/egress-guard";
-import {
-	appendToGitignore,
-	gitignoreCovers,
-	isGitIgnored,
-} from "../core/gitignore";
+import { gitIgnoredPaths } from "../core/git";
+import { appendToGitignore, gitignoreCovers } from "../core/gitignore";
 import { describeStrayLoopbackUrl } from "../core/loopback-env";
 import {
 	describeNodeInstall,
@@ -460,34 +457,29 @@ function coreChecks(
 		},
 	});
 
-	const ignored = (env.generatedFiles ?? []).filter(
-		(file) => file.gitignore && !isAbsolute(file.path),
-	);
-	if (ignored.length > 0) {
+	const generated = (env.generatedFiles ?? [])
+		.filter((file) => file.gitignore && !isAbsolute(file.path))
+		.map((file) => file.path);
+	if (generated.length > 0) {
+		// Read again for the fix and recheck: setup can change .gitignore between them.
+		const notIgnored = (root: string) => {
+			const ignored = gitIgnoredPaths(root, generated);
+			return generated.filter((path) => !ignored.has(path));
+		};
 		checks.push({
 			name: "Generated files are gitignored",
 			severity: "warning",
-			// `git check-ignore` rather than reading .gitignore: patterns, nested
-			// ignore files and negations all count, and only git knows them.
 			fast: false,
 			check: ({ root }) => {
-				const tracked = ignored
-					.map((file) => file.path)
-					.filter((path) => !isGitIgnored(root, path));
+				const missing = notIgnored(root);
 				return (
-					tracked.length === 0 || {
+					missing.length === 0 || {
 						ok: false,
-						detail: `not ignored: ${tracked.join(", ")}`,
+						detail: `not ignored: ${missing.join(", ")}`,
 					}
 				);
 			},
-			fix: ({ root }) =>
-				appendToGitignore(
-					root,
-					ignored
-						.map((file) => file.path)
-						.filter((path) => !isGitIgnored(root, path)),
-				),
+			fix: ({ root }) => appendToGitignore(root, notIgnored(root)),
 			fixDescription: "add them to .gitignore",
 		});
 	}

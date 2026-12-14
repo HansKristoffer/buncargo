@@ -10,8 +10,20 @@ and prunes `dev --detach`'s per-run files). Apps print into it; the supervisor r
 - `readLogLines` follows a file by inode and byte offset. A rotated file starts at byte zero,
   even if it has already grown past the old offset. An unfinished line waits for the next read.
   Attach limits the initial replay by bytes. A plain `logs --tail` scans backwards for the last
-  complete rows per app before merging by time. Filters still see the full history so structured
-  error blocks and time cutoffs keep their meaning.
+  complete rows per app before merging by time. On the first `logs --since` read, the reader
+  skips older timestamps before decoding rows and keeps checking times after the first match
+  because the clock can move backwards. For `--errors`, `errorContextStart` walks back to a
+  line outside any earlier structured block that resets stack state. It checks which openers
+  could still reach that line using bracket counts and the 200-line block limit. If the last
+  1,000 rows have no safe starting point, the reader replays the full file. When every line
+  is old, only `--follow` needs the context, since a later read can continue the same stack.
+- For a large filtered `logs --tail=N` read, the last 64 KiB can establish a tighter time
+  bound. If they contain N matches, an earlier row must be newer than the oldest of those
+  matches to make the merged tail. The reader checks the prefix for those clock changes
+  before skipping it. A separate filter tests the sample so follow state sees each row once.
+  When earlier apps have contributed at least 2N matching errors, the command keeps the
+  newest N and uses the oldest of them to narrow the next initial read. Later apps win
+  ties. Damaged timestamps stay for the final sort, and follow reads keep the original cutoff.
 - A stream-mode attached app's output is fed marked `echoed`: logged, not printed again.
 - Run events reach stream mode only when `announce`d: the caller says once what a line is and each
   view decides how to show it. The supervisor never checks which view is open and prints a second
@@ -61,8 +73,20 @@ and `run-tui.ts` is the controller.
 
 - Each app screen keeps 3,000 lines of scrollback (`SCREEN_SCROLLBACK`) to bound multi-app heap;
   full logs live on disk for `$PAGER` (`l`).
+- App search reuses lowercase rows for edits and `n`/`N`. Only the searched pane has a
+  snapshot. After a parsed write the screen is read again, even for a redraw that emitted
+  no lines. A marker on the last scrollback row identifies the older rows that survived
+  trimming. For plain attached logs the tail length and number of appended lines give
+  the same information. A resize, buffer change, clear, pane switch or TUI stop releases
+  the snapshot. Rows over 2,048 UTF-16 code units are searched in full each time to bound
+  the memory held for long log records.
 - Frames wrap row diffs in synchronized output (DEC mode 2026) against tearing; resize reflows are
   debounced by 60 ms.
+- With soft wrapping, `layoutOverview` styles and highlights only rows that fit in the pane.
+  Printable ASCII has one cell per character, so a long line can jump to its first visible wrap.
+  For other text, a suffix that already overflows can save measuring the whole remaining
+  line on each wrap. It must start at a known grapheme boundary. Bun still slices and
+  measures every segment, so selection columns include the hidden rows.
 - `layoutSidebar` computes rows, scroll window, the `Tasks` divider, any pinned bottom notice box
   (`SidebarNotice`, used when `dev-attach.ts` connects to an existing running instance) and mouse
   hit-testing (`hitAt`, `hitAction`) in one pass, so narrow terminals never clip badges and short
@@ -81,8 +105,9 @@ and `run-tui.ts` is the controller.
   Esc nothing follows within 30 ms is the Esc key. Interact mode forwards every key except Esc and
   `Ctrl-]`, which leave it; `q`/`Ctrl-C` outside it sends the run SIGINT, the terminal Ctrl-C path.
   App-declared actions (`AppConfig.actions`) take precedence over convenience keys.
-- Overview `e` uses one `createErrorFilter({ includeWarnings: true })` per app, so error blocks and
-  stack frames stay attached, as in `buncargo logs --errors`.
+- Overview `e` feeds the levels already read by `RunOutput.line` to one
+  `createErrorFilter({ includeWarnings: true })` per app, so error blocks and stack frames stay
+  attached, as in `buncargo logs --errors`. Only plain text from logs and tails needs classifying.
 - `s` stops and parks an owned app without ending the run (`AppSupervision.stopApp`) or cancels a
   running reactive task. `r` and `s` await their outcome and report reused or failed apps rather
   than swallowing rejections.

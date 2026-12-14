@@ -5,7 +5,11 @@ import {
 	formatSection,
 	isBlankLogLine,
 } from "../style";
-import { type AppLogs, LOG_EVENT_PREFIX } from "./app-logs";
+import {
+	type AppLogs,
+	LOG_EVENT_PREFIX,
+	type LogContextStart,
+} from "./app-logs";
 import { AppScreen, HEADLESS_SCREEN_SCROLLBACK } from "./app-screen";
 import { forEachLine } from "./line-splitter";
 import { type CapturedValue, stripTerminalOutput } from "./output-capture";
@@ -87,6 +91,12 @@ const LEVEL_WORDS: Record<string, OutputLine["level"] | "info"> = {
 	panic: "error",
 };
 
+/** A whole level word with any logger punctuation, e.g. `[warn]` or `INFO:`. */
+const LEVEL_WORD = new RegExp(
+	String.raw`(?:^|\s)[[(<]*(${Object.keys(LEVEL_WORDS).join("|")})[\])>:,]*(?=\s|$)`,
+	"i",
+);
+
 /** Pino's numeric levels: 40 is warn, 50 error, 60 fatal. */
 function numericLevel(value: number): OutputLine["level"] | "info" {
 	if (value >= 50) return "error";
@@ -114,17 +124,19 @@ function explicitLevel(text: string): OutputLine["level"] | "info" | undefined {
 		const asNumber = Number(keyed);
 		if (!Number.isNaN(asNumber)) return numericLevel(asNumber);
 
-		const level = LEVEL_WORDS[keyed.toLowerCase()];
-		if (level !== undefined) return level;
+		const key = keyed.toLowerCase();
+		if (Object.hasOwn(LEVEL_WORDS, key)) return LEVEL_WORDS[key];
 	}
 
 	const head = text.trimStart().slice(0, LEVEL_SEARCH_CHARS);
-	const words = head.split(/\s+/, LEVEL_SEARCH_WORDS);
-	for (const word of words) {
-		const bare = word.replace(/^[[(<]+|[\])>:,]+$/g, "");
-		const marked = bare !== word || /^[A-Z]+$/.test(bare);
-		const level = LEVEL_WORDS[bare.toLowerCase()];
-		if (marked && level !== undefined) return level;
+	// Most app output has no level. Avoid splitting and normalizing the first
+	// four words on every line of a build or HTTP access log.
+	if (!LEVEL_WORD.test(head)) return undefined;
+	for (const word of head.split(/\s+/, LEVEL_SEARCH_WORDS)) {
+		const bare = LEVEL_WORD.exec(word)?.[1];
+		if (!bare) continue;
+		if (bare !== word || /^[A-Z]+$/.test(bare))
+			return LEVEL_WORDS[bare.toLowerCase()];
 	}
 	return undefined;
 }
@@ -160,23 +172,59 @@ function bracketBalance(text: string): number {
 /** Indented stack frame or chained cause following an error/warning line. */
 const STACK_CONTINUATION = /^(?:\s+at\s|\s*Caused by:)/i;
 
+function opensBlock(text: string): boolean {
+	return /[{[]$/.test(text.trimEnd());
+}
+
+/**
+ * Replay from a line outside any earlier block that also resets stack state.
+ * An opener can only reach that line if its initial depth plus every intervening
+ * bracket change is still positive. Check every possible opener within the
+ * block limit, even one that might itself be inside another block.
+ */
+export const errorContextStart: LogContextStart = (previous) => {
+	let reset: number | undefined;
+	let older = 0;
+	let balance = 0;
+	for (const { offset, text } of previous) {
+		if (reset !== undefined) {
+			const change = /[{}[\]]/.test(text) ? bracketBalance(text) : 0;
+			const reachesReset =
+				opensBlock(text) && Math.max(change, 1) + balance > 0;
+			if (!reachesReset) {
+				balance += change;
+				if (++older === MAX_BLOCK_LINES) return reset;
+				continue;
+			}
+		}
+
+		// A stack trace can run arbitrarily far back.
+		reset = STACK_CONTINUATION.test(text) ? undefined : offset;
+		older = 0;
+		balance = 0;
+	}
+	return 0;
+};
+
 /**
  * A filter for one app's lines, in order, that keeps its errors (and warnings
  * when `includeWarnings` is set). A line that opens a structured block
  * (`[ERROR] job.completed {`) keeps the block with it, and stack frames right
  * after an error stay attached: `error_type: "Error",` alone is a fragment,
- * and inside an INFO block it is no error at all.
+ * and inside an INFO block it is no error at all. Live output already has
+ * its level, even when that level is undefined. Only classify plain text.
  */
 export function createErrorFilter(
 	options: { includeWarnings?: boolean } = {},
-): (text: string) => boolean {
+): (line: string | OutputLine) => boolean {
 	const includeWarnings = options.includeWarnings === true;
 	let depth = 0;
 	let blockLines = 0;
 	let keepBlock = false;
 	let inStack = false;
 
-	return (text) => {
+	return (line) => {
+		const text = typeof line === "string" ? line : line.text;
 		if (depth > 0 && blockLines < MAX_BLOCK_LINES) {
 			depth += bracketBalance(text);
 			blockLines++;
@@ -184,15 +232,14 @@ export function createErrorFilter(
 		}
 
 		depth = 0;
-		const level = lineLevel(text);
+		const level = typeof line === "string" ? lineLevel(text) : line.level;
 		const isMatch = level === "error" || (includeWarnings && level === "warn");
 		if (!isMatch && inStack && STACK_CONTINUATION.test(text)) {
 			return true;
 		}
 		inStack = isMatch;
 
-		const opensBlock = /[{[]$/.test(text.trimEnd());
-		if (opensBlock) {
+		if (opensBlock(text)) {
 			depth = Math.max(bracketBalance(text), 1);
 			blockLines = 0;
 			keepBlock = isMatch;

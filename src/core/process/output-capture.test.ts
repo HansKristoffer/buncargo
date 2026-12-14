@@ -52,6 +52,23 @@ describe("createOutputCaptureScanner", () => {
 		]);
 	});
 
+	it("finds readiness and a wrapped URL after a burst of long JSON lines", () => {
+		const scanner = createOutputCaptureScanner(captures);
+		const record = JSON.stringify({ manifest: "x".repeat(12_000) });
+		const ready = "Ready, watching for changes in your app";
+		const burst = `${record}\n`.repeat(8);
+		expect(
+			scanner.push(`${burst}${ready}\nUsing URL: https://demo.trycloudfl|\n`),
+		).toEqual([{ name: "ready", value: ready, as: "event" }]);
+		expect(scanner.push("   | are.com/path\n")).toEqual([
+			{
+				name: "appUrl",
+				value: "https://demo.trycloudflare.com",
+				as: "publicUrl",
+			},
+		]);
+	});
+
 	it("joins a value split across chunks", () => {
 		const scanner = createOutputCaptureScanner(captures);
 		// A prefix of the host is a valid URL too, so nothing is reported
@@ -74,6 +91,41 @@ describe("createOutputCaptureScanner", () => {
 		);
 		expect(scanner.push("Using URL: https://two.example\n")).toEqual([
 			{ name: "appUrl", value: "https://two.example", as: "publicUrl" },
+		]);
+	});
+
+	it("keeps the newest complete URL when the last redraw cuts off its host", () => {
+		const scanner = createOutputCaptureScanner(captures);
+		const lines = [
+			"Using URL: https://one.example",
+			"Using URL: https://two.example/api",
+			"Using URL: https://three.trycloudfl",
+			"",
+		];
+		expect(scanner.push(lines.join("\n"))).toEqual([
+			{ name: "appUrl", value: "https://two.example", as: "publicUrl" },
+		]);
+		expect(scanner.push("are.com/preview\n")).toEqual([
+			{
+				name: "appUrl",
+				value: "https://three.trycloudflare.com",
+				as: "publicUrl",
+			},
+		]);
+	});
+
+	it("advances past empty matches and preserves sticky and indexed captures", () => {
+		const scanner = createOutputCaptureScanner({
+			lookahead: { pattern: /(?=item (\S+))/gu, as: "value" },
+			sticky: { pattern: /item (\S+)\n/y, as: "value" },
+			link: { pattern: /link (https?:\/\/\S+) end/d, as: "value" },
+		});
+		const lines =
+			"item 🍒\nitem two\nother\nitem three\nlink http://devbox end\n";
+		expect(scanner.push(lines)).toEqual([
+			{ name: "lookahead", value: "three", as: "value" },
+			{ name: "sticky", value: "two", as: "value" },
+			{ name: "link", value: "http://devbox", as: "value" },
 		]);
 	});
 
@@ -203,6 +255,19 @@ describe("joinWrappedUrls", () => {
 		expect(joinWrappedUrls(text)).toBe(text);
 	});
 
+	it("distinguishes a long URL token from a word containing a capital", () => {
+		const url = "https://example.com/data/";
+		const token = `${"A".repeat(8192)}1`;
+		expect(joinWrappedUrls(`${url}\n${token}\nreStarted`)).toBe(
+			`${url}${token}\nreStarted`,
+		);
+	});
+
+	it("leaves a partial scheme or a URL followed by another column alone", () => {
+		const text = "htt|\nps://example.com\nhttps://example.com|status\nnext";
+		expect(joinWrappedUrls(text)).toBe(text);
+	});
+
 	it("joins a URL wrapped inside its scheme", () => {
 		for (const cut of ["h", "htt", "https", "https:", "https:/"])
 			expect(
@@ -256,6 +321,43 @@ describe("URLs a terminal wrapped", () => {
 				"Using URL: https://foo-bar.trycloudflare\n\nsomething else\n",
 			),
 		).toEqual([]);
+	});
+
+	it("keeps the next labelled link separate from a cut-off host", () => {
+		const cut = "│ Using URL: https://foo-bar.trycloudfl │\r\n";
+		const link = "http://localhost:3457/graphiql";
+		for (const row of [
+			`│ GraphiQL URL (Admin API): ${link} │\r\n`,
+			`│ Preview URL: ${link} │\r\n`,
+			`│ Preview URL: │\r\n│ ${link} │\r\n`,
+			`│ Preview URL: htt │\r\n│ ${link.slice(3)} │\r\n`,
+		]) {
+			for (const chunks of [[cut + row], [cut, row]]) {
+				const scanner = createOutputCaptureScanner({
+					...appUrl,
+					next: { pattern: /^\s*\w+ URL[^:]*:\s*(http:\/\/\S+)/m, as: "value" },
+				});
+				expect(chunks.flatMap((chunk) => scanner.push(chunk))).toEqual([
+					{ name: "next", value: link, as: "value" },
+				]);
+			}
+		}
+	});
+
+	it("still joins a host fragment followed by another column with a link", () => {
+		for (const text of [
+			"Using URL: https://demo.trycloudfl\n  are.com/path | Docs: https://example.com\n",
+			"│ Using URL: https://demo.trycloudflare. │\n│ com │ URL: http://localhost:3457 │\n",
+		]) {
+			const scanner = createOutputCaptureScanner(appUrl);
+			expect(scanner.push(text)).toEqual([
+				{
+					name: "appUrl",
+					value: "https://demo.trycloudflare.com",
+					as: "publicUrl",
+				},
+			]);
+		}
 	});
 
 	it("replaces a URL that looked whole once its wrapped tail arrives", () => {

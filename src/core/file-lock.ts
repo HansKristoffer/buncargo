@@ -126,6 +126,35 @@ function lockAttempt(target: string, timeoutMs = LOCK_TIMEOUT_MS) {
 	};
 }
 
+// Workers started together contend for the same registry. Wake just one local
+// waiter when we release it. It still has to take flock, and the timed retry
+// still covers a different process or another path to the same inode.
+const waiters = new Map<string, Set<AbortController>>();
+
+async function waitForRetry(
+	target: string,
+	delay: number,
+	signal?: AbortSignal,
+): Promise<void> {
+	let pending = waiters.get(target);
+	if (!pending) {
+		pending = new Set();
+		waiters.set(target, pending);
+	}
+
+	const wake = new AbortController();
+	pending.add(wake);
+	try {
+		const until = signal ? AbortSignal.any([signal, wake.signal]) : wake.signal;
+		await abortableSleep(delay, until);
+	} catch (error) {
+		if (!wake.signal.aborted) throw error;
+	} finally {
+		pending.delete(wake);
+		if (pending.size === 0) waiters.delete(target);
+	}
+}
+
 /** Run a mutation exclusively, or reject on bounded contention without running it. */
 export async function withFileLock<T>(
 	target: string,
@@ -141,17 +170,20 @@ export async function withFileLock<T>(
 	const handle = await open(lockPath, "a+", 0o600);
 	chownToInvokingUser(lockPath);
 
+	let acquired = false;
 	try {
 		for (;;) {
 			options.signal?.throwIfAborted();
 			const delay = attempt(handle.fd);
 			if (delay === 0) break;
-			await abortableSleep(delay, options.signal);
+			await waitForRetry(target, delay, options.signal);
 		}
+		acquired = true;
 		return await operation();
 	} finally {
 		// Closing releases the lock, after a throw too; no unlink or pid check.
 		await handle.close();
+		if (acquired) waiters.get(target)?.values().next().value?.abort();
 	}
 }
 

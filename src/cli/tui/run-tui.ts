@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { format } from "node:util";
-import type { IMarker } from "@xterm/headless";
+import type { IBuffer, IMarker } from "@xterm/headless";
 import { clamp, getErrorMessage, typedSwitch } from "hanzio";
 import { pc } from "../../core/colors";
 import { openUrl } from "../../core/open-url";
@@ -104,6 +104,8 @@ const MESSAGE_TTL_MS = 3_000;
 const OVERVIEW_LINES = 10_000;
 /** Slack before trimming Overview lines, avoiding O(N) `shift()` per line. */
 const OVERVIEW_TRIM_SLACK = 500;
+/** A plain tail can contain very long lines. Search those in full without retaining a second copy. */
+const MAX_CACHED_ROW_CHARS = 2048;
 /**
  * Leaving interact mode: Esc on its own, or Ctrl-] (what Turborepo and telnet
  * use, but out of reach on layouts where `]` needs Option). Arrow keys, Alt
@@ -184,6 +186,35 @@ interface SelectionEnd {
 	line?: OutputLine;
 	marker?: IMarker;
 	row?: number;
+}
+
+interface SearchSnapshot {
+	app: string;
+	source: IBuffer | readonly string[];
+	rows: (string | undefined)[];
+	/** Size of the old scrollback or plain tail, before new output. */
+	length: number;
+	/** The last scrollback row. Rows on screen can be redrawn in place. */
+	marker?: IMarker;
+	changes: number;
+}
+
+/** Reuse only rows known to have survived since the previous search. */
+function survivingRows(
+	snapshot: SearchSnapshot | undefined,
+	source: SearchSnapshot["source"],
+): SearchSnapshot["rows"] {
+	if (!snapshot || snapshot.source !== source) return [];
+	const { length, marker, rows } = snapshot;
+	if ("getLine" in source) {
+		if (!marker || marker.isDisposed) return [];
+		const trimmed = length - (marker.line + 1);
+		return rows.slice(trimmed, length);
+	}
+
+	// Each non-event line appends one row, shifting the full tail in place.
+	const trimmed = length + snapshot.changes - source.length;
+	return rows.slice(trimmed);
 }
 
 type SigintListener = (signal: "SIGINT") => void;
@@ -297,6 +328,8 @@ export class RunTui {
 	private searchQuery = "";
 	private searchMatchRows: number[] = [];
 	private searchMatchCursor = -1;
+	/** Lowercase rows of just the app being searched. */
+	private searchSnapshot?: SearchSnapshot;
 	/** Text selected in a pane, in display columns. */
 	private selection?: {
 		pane: string;
@@ -324,7 +357,7 @@ export class RunTui {
 	private unread = new Set<string>();
 	private lines: OutputLine[] = [];
 	/** Per-app stateful block/stack filters so `e` keeps structured error blocks whole. */
-	private errorFilters = new Map<string, (text: string) => boolean>();
+	private errorFilters = new Map<string, (line: OutputLine) => boolean>();
 	private errorMatched = new WeakSet<OutputLine>();
 	private filteredOverviewCache?: OutputLine[];
 	/** Cached snapshot of `i`/`?` info lines so log chatter never runs sync disk I/O. */
@@ -429,11 +462,24 @@ export class RunTui {
 		};
 	}
 
+	private forgetSearchRows(app?: string): void {
+		if (app !== undefined && this.searchSnapshot?.app !== app) return;
+		this.searchSnapshot?.marker?.dispose();
+		this.searchSnapshot = undefined;
+	}
+
+	private noteSearchOutput(app: string): void {
+		if (this.searchSnapshot?.app === app) this.searchSnapshot.changes++;
+	}
+
 	private hookScreen(name: string, screen: AppScreen): void {
 		if (this.hooked.has(screen)) return;
 		this.hooked.add(screen);
 		this.writeDisposables.push(
+			screen.term.onResize(() => this.forgetSearchRows(name)),
+			screen.term.buffer.onBufferChange(() => this.forgetSearchRows(name)),
 			screen.term.onWriteParsed(() => {
+				this.noteSearchOutput(name);
 				if (this.selectedApp() === name && this.mode.kind !== "info") {
 					this.invalidate();
 				}
@@ -452,6 +498,7 @@ export class RunTui {
 
 		this.unsubscribe = output.subscribe({
 			line: (line) => {
+				if (!line.event) this.noteSearchOutput(line.app);
 				// Overview renders `line.text`, never `line.raw`: dropping `raw`
 				// roughly halves the memory the buffered lines hold.
 				const stored = line.raw ? { ...line, raw: "" } : line;
@@ -524,6 +571,7 @@ export class RunTui {
 				this.invalidate();
 			},
 			screen: (name, screen) => {
+				this.forgetSearchRows(name);
 				this.hookScreen(name, screen);
 				if (this.selectedApp() === name && this.mode.kind !== "info") {
 					this.invalidate();
@@ -554,6 +602,7 @@ export class RunTui {
 		this.cleanupPagerTemp();
 		this.releaseInterrupts?.();
 		clearTimeout(this.timer);
+		this.timer = undefined;
 		clearTimeout(this.escTimer);
 		clearTimeout(this.messageTimer);
 		clearTimeout(this.resizeTimer);
@@ -565,6 +614,8 @@ export class RunTui {
 		this.anchors.clear();
 		for (const disposable of this.writeDisposables) disposable.dispose();
 		this.writeDisposables = [];
+		this.hooked = new WeakSet();
+		this.forgetSearchRows();
 		this.clearSelection();
 		this.lines = [];
 		this.errorFilters.clear();
@@ -590,7 +641,7 @@ export class RunTui {
 			filter = createErrorFilter({ includeWarnings: true });
 			this.errorFilters.set(line.app, filter);
 		}
-		return filter(line.text);
+		return filter(line);
 	}
 
 	private matchesOverviewFilter(line: OutputLine): boolean {
@@ -1249,15 +1300,19 @@ export class RunTui {
 		} else {
 			this.options.output.clearTail(app);
 		}
+		this.clearAppMatches();
+		this.flash(`Cleared ${app}`);
+	}
+
+	private clearAppMatches(): void {
+		this.forgetSearchRows();
 		this.searchMatchRows = [];
 		this.searchMatchCursor = -1;
-		this.flash(`Cleared ${app}`);
 	}
 
 	private clearSearch(): void {
 		this.searchQuery = "";
-		this.searchMatchRows = [];
-		this.searchMatchCursor = -1;
+		this.clearAppMatches();
 		this.filteredOverviewCache = undefined;
 	}
 
@@ -1271,27 +1326,52 @@ export class RunTui {
 		this.refreshAppSearch(app, true);
 	}
 
-	private refreshAppSearch(app: string, jumpToLatest: boolean): void {
-		if (!this.searchQuery) {
-			this.searchMatchRows = [];
-			this.searchMatchCursor = -1;
-			return;
+	private matchingAppRows(app: string): number[] {
+		const { output } = this.options;
+		const term = output.screens.get(app)?.term;
+		const buffer = term?.buffer.active;
+		const source = buffer ?? output.tail(app);
+		if (this.searchSnapshot?.source !== source || this.searchSnapshot.changes) {
+			const rows = survivingRows(this.searchSnapshot, source);
+			this.forgetSearchRows();
+			const hasHistory = buffer?.type === "normal" && buffer.baseY > 0;
+			this.searchSnapshot = {
+				app,
+				source,
+				rows,
+				length: buffer?.baseY ?? source.length,
+				marker: hasHistory
+					? term?.registerMarker(-buffer.cursorY - 1)
+					: undefined,
+				changes: 0,
+			};
 		}
-		const screen = this.options.output.screens.get(app);
+
+		// Translating and lowercasing the whole scrollback on every key stalls a paste.
+		const { rows } = this.searchSnapshot;
 		const needle = this.searchQuery.toLowerCase();
 		const matches: number[] = [];
-		if (screen) {
-			const buffer = screen.term.buffer.active;
-			for (let row = 0; row < buffer.length; row++) {
-				const text = buffer.getLine(row)?.translateToString(true) ?? "";
-				if (text.toLowerCase().includes(needle)) matches.push(row);
+		for (let row = 0; row < source.length; row++) {
+			let text = rows[row];
+			if (text === undefined) {
+				const raw =
+					"getLine" in source
+						? (source.getLine(row)?.translateToString(true) ?? "")
+						: source[row];
+				text = raw.toLowerCase();
+				if (text.length <= MAX_CACHED_ROW_CHARS) rows[row] = text;
 			}
-		} else {
-			const tail = this.options.output.tail(app);
-			for (const [row, line] of tail.entries()) {
-				if (line.toLowerCase().includes(needle)) matches.push(row);
-			}
+			if (text.includes(needle)) matches.push(row);
 		}
+		return matches;
+	}
+
+	private refreshAppSearch(app: string, jumpToLatest: boolean): void {
+		if (!this.searchQuery) {
+			this.clearAppMatches();
+			return;
+		}
+		const matches = this.matchingAppRows(app);
 		this.searchMatchRows = matches;
 		if (matches.length === 0) {
 			this.searchMatchCursor = -1;

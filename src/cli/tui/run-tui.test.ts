@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { HEADLESS_SCREEN_SCROLLBACK } from "../../core/process/app-screen";
 import { RunOutput, type StartReply } from "../../core/process/run-output";
 import {
 	fakeBinary,
@@ -1135,6 +1136,181 @@ describe("RunTui state", () => {
 			).toContain("api");
 		} finally {
 			tui.stop();
+		}
+	});
+
+	it("reads the app screen once for a search until its contents change", async () => {
+		const { tui, output, frame, terminal } = setup();
+		try {
+			tui.start();
+			await write(output, `${lines(0, 40)}Invoice #42\r\n`);
+			const buffer = output.screen("api").term.buffer.active;
+			const getLine = buffer.getLine;
+			let reads = 0;
+			buffer.getLine = (row) => {
+				reads++;
+				return getLine.call(buffer, row);
+			};
+			try {
+				type(tui, "1/invoice\rnN");
+				expect(reads).toBe(buffer.length);
+			} finally {
+				buffer.getLine = getLine;
+			}
+			await frame("/invoice (1/1)");
+
+			await write(output, "invoice #99\r\n");
+			const since = terminal.writes.length;
+			type(tui, "n");
+			await frame("/invoice (2/2)", since);
+		} finally {
+			tui.stop();
+			output.dispose();
+		}
+	});
+
+	it("keeps searchable scrollback through a trim and drops it on terminal reset", async () => {
+		const { tui, output, frame, terminal } = setup();
+		try {
+			tui.start();
+			const term = output.screen("api").term;
+			const buffer = term.buffer.active;
+			const height = term.rows;
+			const depth = HEADLESS_SCREEN_SCROLLBACK;
+			await write(
+				output,
+				`invoice first\r\n${lines(0, depth - 2)}invoice last\r\n${lines(depth, height - 1)}`,
+			);
+			expect(buffer.baseY).toBe(depth);
+			type(tui, "1/invoice\r");
+			await frame("/invoice (2/2)");
+
+			await write(output, "another line\r\n");
+			let since = terminal.writes.length;
+			const getLine = buffer.getLine;
+			let reads = 0;
+			buffer.getLine = (row) => {
+				reads++;
+				return getLine.call(buffer, row);
+			};
+			try {
+				type(tui, "n");
+				// Only the line leaving the screen and the mutable screen itself.
+				expect(reads).toBe(height + 1);
+			} finally {
+				buffer.getLine = getLine;
+			}
+			await frame("/invoice (1/1)", since);
+
+			await write(output, "\u001b[?1049halt screen");
+			since = terminal.writes.length;
+			type(tui, "n");
+			await frame("/invoice (0 matches)", since);
+			await write(output, "\u001b[?1049l");
+			since = terminal.writes.length;
+			type(tui, "n");
+			await frame("/invoice (1/1)", since);
+
+			// A full reset can replace the buffer and refill it in one write.
+			await write(output, `\u001bc${lines(0, depth + height)}`);
+			since = terminal.writes.length;
+			type(tui, "N");
+			await frame("/invoice (0 matches)", since);
+		} finally {
+			tui.stop();
+			output.dispose();
+		}
+	});
+
+	it("reuses short attached rows and rereads oversized rows on each edit", () => {
+		const { tui, output } = setup();
+		output.line("api", "A".repeat(2048));
+		output.line("api", "A".repeat(2049));
+		const tail = output.tail("api");
+		const reads = [0, 0];
+		for (const [index, text] of tail.entries()) {
+			Object.defineProperty(tail, index, {
+				get() {
+					reads[index]++;
+					return text;
+				},
+			});
+		}
+		try {
+			tui.start();
+			type(tui, "1/aa");
+			output.line("api", "appended");
+			type(tui, "a");
+			expect(reads).toEqual([1, 3]);
+		} finally {
+			tui.stop();
+			output.dispose();
+		}
+	});
+
+	it("keeps attached search current as a full tail shifts and finds matches past long prefixes", async () => {
+		const { tui, output, frame, terminal } = setup();
+		try {
+			tui.start();
+			output.line("api", "invoice #42");
+			for (let i = 1; i < 50; i++) output.line("api", `request ${i}`);
+			type(tui, "1/invoice\r");
+			await frame("/invoice (1/1)");
+
+			// The same array now holds different rows at every index.
+			let since = terminal.writes.length;
+			output.line("api", "no match");
+			type(tui, "n");
+			await frame("/invoice (0 matches)", since);
+
+			since = terminal.writes.length;
+			output.line("api", `${"x".repeat(4096)}Invoice #99`);
+			type(tui, "N");
+			await frame("/invoice (1/1)", since);
+		} finally {
+			tui.stop();
+			output.dispose();
+		}
+	});
+
+	it("resumes searching a redrawn app after stopping with a frame pending", async () => {
+		const { tui, output, frame, terminal } = setup();
+		try {
+			tui.start();
+			await write(output, "invoice");
+			type(tui, "1/invoice\r");
+			tui.stop();
+
+			tui.start();
+			type(tui, "n");
+			await frame("/invoice (1/1)");
+			// A redraw can change the search results without emitting a line.
+			await write(output, "\r\u001b[Kpayment");
+			const since = terminal.writes.length;
+			type(tui, "n");
+			await frame("/invoice (0 matches)", since);
+		} finally {
+			tui.stop();
+			output.dispose();
+		}
+	});
+
+	it("refreshes search when an app row wraps differently after a resize", async () => {
+		const { tui, output, frame, terminal } = setup();
+		try {
+			tui.start();
+			await write(output, `${".".repeat(36)}invoice\r\n`);
+			type(tui, "1/invoice\r");
+			await frame("/invoice (1/1)");
+
+			const screen = output.screen("api");
+			screen.resize(39, screen.term.rows);
+			const since = terminal.writes.length;
+			type(tui, "n");
+			await frame("/invoice (0 matches)", since);
+		} finally {
+			tui.stop();
+			output.dispose();
 		}
 	});
 

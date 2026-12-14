@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { isOneOf, promiseTimeout, startTimer } from "hanzio";
 import { computeBaseOffset } from "../src/core/port-allocation";
+import { forEachLine } from "../src/core/process/line-splitter";
 import { terminateOwnedProcess } from "../src/core/process/terminate";
 import { readProcessIdentity } from "../src/core/process-identity";
 import { startFakeInfisical } from "../src/core/secrets/fake-infisical.testing";
@@ -49,6 +50,7 @@ const knownScenario = isOneOf(
 	[
 		"services",
 		"apps",
+		"output",
 		"allocation",
 		"workers",
 		"preparation",
@@ -61,6 +63,7 @@ const knownScenario = isOneOf(
 	scenario,
 );
 if (!knownScenario) throw new Error(`Unknown scenario: ${scenario}`);
+const isAppOnly = ["apps", "output", "workers", "reuse"].includes(scenario);
 
 for (const [name, value] of Object.entries({
 	samples,
@@ -190,9 +193,21 @@ console.log((listing?['bench1','postgres','running','Up (healthy)','',project,'F
 	});
 
 	const app = join(project, "app.ts");
+	// A build can print large, single-line JSON records before its ready
+	// message. Measure when the supervisor sees it alongside the HTTP probe.
+	const buildOutput =
+		scenario === "output"
+			? `
+const files = Array.from({ length: 120 }, (_, id) => ({
+  id, client: "web", module: "src/components/dev/app-" + id + ".ts", timestamp: new Date().toISOString()
+}));
+for (let i = 0; i < 8; i++) console.log(JSON.stringify({ name: "sync", files, i }));
+setTimeout(() => console.log("application ready"), ${delay});
+`
+			: "";
 	writeFileSync(
 		app,
-		`const began=performance.now(); Bun.serve({port:Number(process.env.PORT), hostname:'127.0.0.1', fetch(){return new Response('ready',{status:performance.now()-began>=${scenario === "cancel" ? 60000 : scenario.startsWith("seed-") ? 200 : delay}?200:503});}});`,
+		`const began=performance.now(); Bun.serve({port:Number(process.env.PORT), hostname:'127.0.0.1', fetch(){return new Response('ready',{status:performance.now()-began>=${scenario === "cancel" ? 60000 : scenario.startsWith("seed-") ? 200 : delay}?200:503});}});${buildOutput}`,
 	);
 	writeFileSync(
 		join(project, "package.json"),
@@ -218,8 +233,7 @@ console.log((listing?['bench1','postgres','running','Up (healthy)','',project,'F
 				: {
 						port: appPort - offset,
 						devCommand: `${quote(process.execPath)} ${quote(app)}`,
-						requiredServices:
-							scenario === "apps" || scenario === "reuse" ? [] : ["postgres"],
+						requiredServices: isAppOnly ? [] : ["postgres"],
 						healthEndpoint: "/ready",
 						...(infisical
 							? {
@@ -232,9 +246,14 @@ console.log((listing?['bench1','postgres','running','Up (healthy)','',project,'F
 					};
 	}
 
+	// A RegExp cannot travel through the JSON config below.
+	const outputReadiness =
+		scenario === "output"
+			? "for (const app of Object.values(config.apps)) app.readyWhen = /application ready/;"
+			: "";
 	writeFileSync(
 		join(project, "dev.config.ts"),
-		`export default ${JSON.stringify({
+		`const config = ${JSON.stringify({
 			projectPrefix: `bench-${index}`,
 			services: { postgres: { port: servicePort, healthCheck: false } },
 			apps,
@@ -271,7 +290,9 @@ console.log((listing?['bench1','postgres','running','Up (healthy)','',project,'F
 				verbose: false,
 				worktreeIsolation: false,
 			},
-		})};`,
+		})};
+${outputReadiness}
+export default config;`,
 	);
 
 	if (scenario === "reuse") {
@@ -349,21 +370,25 @@ console.log((listing?['bench1','postgres','running','Up (healthy)','',project,'F
 			child.on("error", (error) => {
 				output += String(error);
 			});
-			child.stdout.on("data", (data) => {
-				output += data;
+			forEachLine(child.stdout, {
+				onText(text) {
+					output += text;
+				},
+				onLine(line) {
+					// Only a complete supervisor announcement identifies an app we
+					// can stop. A stdout chunk can end halfway through its pid.
+					const pid = /^\s+(\S+)\s+PID: (\d+)\s*$/.exec(Bun.stripANSI(line));
+					if (pid && Object.hasOwn(apps, pid[1]))
+						ownedAppPids.add(Number(pid[2]));
 
-				for (const match of output.matchAll(/PID:\s*(\d+)/g)) {
-					ownedAppPids.add(Number(match[1]));
-				}
-
-				for (const line of output.split("\n")) {
+					if (!line.startsWith("{")) return;
 					try {
 						const value = JSON.parse(line);
 						if (value.type === "buncargo.startup") report = value;
 					} catch {
 						/* Rich CLI output. */
 					}
-				}
+				},
 			});
 			child.stderr.on("data", (data) => {
 				output += data;
@@ -463,7 +488,6 @@ console.log((listing?['bench1','postgres','running','Up (healthy)','',project,'F
 			.filter(Boolean)
 			.map((line) => JSON.parse(line) as string[]);
 
-		const isAppOnly = ["apps", "workers", "reuse"].includes(scenario);
 		if (isAppOnly && runtimeCalls.length > 0) {
 			throw new Error(
 				`App-only scenario invoked a runtime ${runtimeCalls.length} times`,

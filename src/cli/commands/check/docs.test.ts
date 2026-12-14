@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { useTempDirs } from "../../../core/test-env.testing";
+import { useTempDirs, withEnv } from "../../../core/test-env.testing";
 import { docPathsConfig, findDocProblems, formatDocProblem } from "./docs";
 
 const tempDir = useTempDirs();
@@ -14,6 +14,12 @@ function docs(files: Record<string, string>) {
 	}
 
 	return root;
+}
+
+function ignoreChecks(trace: string): number {
+	return readFileSync(trace, "utf8")
+		.split("\n")
+		.filter((line) => line.includes('"name":"check-ignore"')).length;
 }
 
 describe("docs check", () => {
@@ -78,6 +84,118 @@ describe("docs check", () => {
 				exempt: [{ file: "**", reason: "another repository's paths" }],
 			}),
 		).toEqual([]);
+	});
+
+	it("asks git once across docs and reports each broken reference in order", () => {
+		const root = docs({
+			"readme.md": "`docs/out/` `docs/lost.ts` [bad](gone)\n`docs/out`",
+			"docs/api.md": "`docs/test.ts` `docs/lost.ts:2` `docs/out/`",
+			"docs/.gitignore": "out/\n*.ts\n!lost.ts\n",
+		});
+		Bun.spawnSync(["git", "init", "-q"], { cwd: root });
+		const trace = join(root, "git-trace");
+
+		const problems = withEnv({ GIT_TRACE2_EVENT: trace }, () =>
+			findDocProblems(root, ["readme.md", "docs/api.md"], {}),
+		);
+		expect(problems.map(formatDocProblem)).toEqual([
+			"readme.md:1: `docs/lost.ts` does not exist",
+			"readme.md:1: broken link to gone",
+			"readme.md:2: `docs/out` does not exist",
+			"docs/api.md:1: `docs/lost.ts` does not exist",
+		]);
+		expect(ignoreChecks(trace)).toBe(1);
+	});
+
+	it("batches the remaining paths even when the first two cross symlinks", () => {
+		const generated = Array.from(
+			{ length: 30 },
+			(_, i) => `\`docs/${i}.generated.ts\``,
+		);
+		const root = docs({
+			"readme.md": [
+				"`docs/link/file` `docs/alias/nested/file` `docs/out/`",
+				generated.join(" "),
+				"`docs/missing/../link/other` `docs/after.ts` `docs/end.generated.ts`",
+			].join("\n"),
+			".gitignore": "docs/out/\n*.generated.ts\n",
+		});
+		Bun.spawnSync(["git", "init", "-q"], { cwd: root });
+		symlinkSync(".", join(root, "docs/link"));
+		symlinkSync(".", join(root, "docs/alias"));
+		const trace = join(root, "git-trace");
+
+		const problems = withEnv({ GIT_TRACE2_EVENT: trace }, () =>
+			findDocProblems(root, ["readme.md"], {}),
+		);
+		expect(problems.map(formatDocProblem)).toEqual([
+			"readme.md:1: `docs/link/file` does not exist",
+			"readme.md:1: `docs/alias/nested/file` does not exist",
+			"readme.md:3: `docs/missing/../link/other` does not exist",
+			"readme.md:3: `docs/after.ts` does not exist",
+		]);
+		expect(ignoreChecks(trace)).toBeLessThanOrEqual(5);
+	});
+
+	it("keeps checking unrelated paths together across a missing submodule and a link", () => {
+		const root = docs({
+			"readme.md": [
+				"`docs/sub/ignored.ts` `docs/link/ignored.ts` `docs/subdir/ignored.ts`",
+				Array.from({ length: 30 }, (_, i) => `\`docs/${i}.ts\``).join(" "),
+				"`docs//sub/a.ts` `docs/./sub/b.ts` `docs/lost.ts`",
+			].join("\n"),
+			".gitignore": "*.ts\n!lost.ts\n",
+		});
+		Bun.spawnSync(["git", "init", "-q"], { cwd: root });
+		const oid = Bun.spawnSync(["git", "hash-object", "readme.md"], {
+			cwd: root,
+		})
+			.stdout.toString()
+			.trim();
+		expect(
+			Bun.spawnSync(
+				[
+					"git",
+					"update-index",
+					"--add",
+					"--cacheinfo",
+					`160000,${oid},docs/sub`,
+				],
+				{ cwd: root },
+			).success,
+		).toBe(true);
+		symlinkSync(".", join(root, "docs/link"));
+		const trace = join(root, "git-trace");
+
+		const problems = withEnv({ GIT_TRACE2_EVENT: trace }, () =>
+			findDocProblems(root, ["readme.md"], {}),
+		);
+		expect(problems.map(formatDocProblem)).toEqual([
+			"readme.md:1: `docs/sub/ignored.ts` does not exist",
+			"readme.md:1: `docs/link/ignored.ts` does not exist",
+			"readme.md:3: `docs//sub/a.ts` does not exist",
+			"readme.md:3: `docs/./sub/b.ts` does not exist",
+			"readme.md:3: `docs/lost.ts` does not exist",
+		]);
+		expect(ignoreChecks(trace)).toBeLessThanOrEqual(7);
+	});
+
+	it("keeps a leading dash in a path checked individually after a failed batch", () => {
+		const root = docs({
+			"readme.md":
+				"`docs/link/a` `docs/out/` `docs/link/b` `-src/../-src/ok.ts`",
+			".gitignore": "docs/out/\n*.ts\n",
+		});
+		Bun.spawnSync(["git", "init", "-q"], { cwd: root });
+		mkdirSync(join(root, "-src"));
+		symlinkSync(".", join(root, "docs/link"));
+
+		expect(
+			findDocProblems(root, ["readme.md"], {}).map(formatDocProblem),
+		).toEqual([
+			"readme.md:1: `docs/link/a` does not exist",
+			"readme.md:1: `docs/link/b` does not exist",
+		]);
 	});
 
 	it("reads the path check from check.docs", () => {

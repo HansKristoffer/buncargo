@@ -13,6 +13,7 @@ import {
 	heldOffsetClaims,
 	indexOffsetClaims,
 	type OffsetClaim,
+	type OffsetClaimIndex,
 	offsetClaimConflict,
 	offsetClaimHoldsBlock,
 	offsetClaimKey,
@@ -364,10 +365,9 @@ export interface BlockCandidate {
  */
 export function chooseBlock(
 	candidates: Iterable<BlockCandidate>,
-	claims: Record<string, OffsetClaim>,
+	claims: OffsetClaimIndex,
 	busy: (offset: number) => string | undefined,
 ): { offset: number } | { blocked: BlockedOffset[] } {
-	const claimIndex = indexOffsetClaims(claims);
 	const blocked: BlockedOffset[] = [];
 	for (const { offset, ports } of candidates) {
 		if (ports.some((port) => port > 65535)) {
@@ -379,7 +379,7 @@ export function chooseBlock(
 			});
 			continue;
 		}
-		const claimed = claimIndex.conflicts({ offset, ports });
+		const claimed = claims.conflicts({ offset, ports });
 		const [first] = claimed;
 		if (first) {
 			blocked.push({
@@ -532,10 +532,10 @@ export function readPortPlan(input: PortPlanInput): PortPlan {
 	if (matches && offsetClaimHoldsBlock(own))
 		return claimPlan(layout, own.offset);
 
-	const others = existingCheckoutClaims(
-		heldOffsetClaims(otherClaims(all, key)),
+	const others = indexOffsetClaims(
+		existingCheckoutClaims(heldOffsetClaims(otherClaims(all, key))),
 	);
-	if (matches && !offsetClaimConflict(others, layout.candidate(own.offset))) {
+	if (matches && !others.conflicts(layout.candidate(own.offset)).length) {
 		return claimPlan(layout, own.offset);
 	}
 
@@ -628,7 +628,7 @@ function allocateBlock(
 	// Other claims are skipped whether or not their runs are running; only a
 	// claiming run writes its own.
 	const claims = heldOffsetClaims(existingClaims);
-	const others = otherClaims(claims, layout.claimKey);
+	const others = indexOffsetClaims(otherClaims(claims, layout.claimKey));
 	const conflictAt = (offset: number) =>
 		findForeignConflict(
 			probedPorts(layout.withExtras(layout.at(offset)), input.probeNames),
@@ -780,12 +780,7 @@ function allocateBlock(
 		},
 		blocked: choice.blocked,
 		claims,
-		pinnable: pinnableOffsetAbove(layout.maxOffset, layout.step, (offset) => {
-			const block = layout.candidate(offset);
-			return block.ports.some((port) => port > 65535)
-				? "overflow"
-				: offsetClaimConflict(others, block);
-		}),
+		pinnable: pinnableOffsetAbove(layout, others),
 	});
 }
 
@@ -830,14 +825,14 @@ function sharedProjectNameRefusal(
  * by hand, it is a way out, not a default.
  */
 function pinnableOffsetAbove(
-	max: number,
-	step: number,
-	problemAt: (offset: number) => string | undefined,
+	layout: PortLayout,
+	claims: OffsetClaimIndex,
 ): number | undefined {
-	for (let offset = max + step; ; offset += step) {
-		const problem = problemAt(offset);
-		if (problem === "overflow") return undefined;
-		if (!problem) return offset;
+	const { maxOffset, step } = layout;
+	for (let offset = maxOffset + step; ; offset += step) {
+		const block = layout.candidate(offset);
+		if (block.ports.some((port) => port > 65535)) return undefined;
+		if (!claims.conflicts(block).length) return offset;
 	}
 }
 

@@ -445,6 +445,52 @@ export const badCast = "x" as unknown as number;
 		expect(noSwitchPaths.map((v) => v.rule)).toEqual(["no-unlisted-cast"]);
 	});
 
+	it("checks casts in TSX without loading imports, libraries or ambient types", async () => {
+		const root = tempDir("buncargo-syntax-casts-");
+		const compiler = Bun.resolveSync("typescript", import.meta.dir);
+		writeFiles(root, {
+			"tsconfig.json": JSON.stringify({
+				compilerOptions: { jsx: "preserve", lib: ["DOM"], types: ["ambient"] },
+			}),
+			// Observe the real compiler through the checkout's optional peer.
+			"node_modules/typescript/index.js": `
+const ts = require(${JSON.stringify(compiler)});
+module.exports = {
+	...ts,
+	createProgram(args) {
+		const program = ts.createProgram(args);
+		const extra = program.getSourceFiles().find(file => !args.rootNames.includes(file.fileName));
+		if (extra) throw new Error("Unnecessary source loaded: " + extra.fileName);
+		return program;
+	},
+};`,
+			"node_modules/@types/ambient/index.d.ts": "type Label = string;",
+			"shared.ts": "export type Name = Label;",
+			"src/card.tsx": [
+				'/// <reference lib="dom" />',
+				'import type { Name } from "../shared";',
+				"const decode = (x: unknown) => x as Name;",
+				"const Card = (x: unknown) => <span>{(x as unknown) as Name}</span>;",
+			].join("\n"),
+		});
+
+		const violations = await scanEngineSources(root, {
+			paths: ["src"],
+			rules: ["no-unlisted-cast"],
+			castAllowlist: [
+				{ file: "src/card.tsx", function: "decode", reason: "boundary" },
+			],
+		});
+		expect(violations).toEqual([
+			{
+				file: "src/card.tsx",
+				line: 4,
+				rule: "no-unlisted-cast",
+				detail: "Type assertion in `Card` is not in castAllowlist",
+			},
+		]);
+	});
+
 	it("detects per-brand ID minting without declaring the broad Id owner", async () => {
 		const root = tempDir("buncargo-per-brand-id-");
 		writeFiles(root, {

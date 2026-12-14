@@ -197,7 +197,10 @@ export function formatClaimAge(
 	claim: OffsetClaim,
 	now: number,
 ): string {
-	const time = lastUsedMs(key, claim);
+	return formatAge(lastUsedMs(key, claim), now);
+}
+
+function formatAge(time: number, now: number): string {
 	if (time === 0) return "unknown";
 	const minutes = Math.max(0, Math.round((now - time) / 60_000));
 	if (minutes < 60) return `${minutes}m`;
@@ -226,15 +229,16 @@ export function describePortExhaustion(
 	const { root, range, blocked, claims } = input;
 	const { states } = outcome;
 
-	const keys = [...new Set(blocked.flatMap((block) => block.claimKeys))].sort(
-		(a, b) => lastUsedMs(a, claims[a]) - lastUsedMs(b, claims[b]),
-	);
-	const holderLines = keys.map((key) => {
+	// Reading the last command touches disk. Sort and display the same reading.
+	const holders = [...new Set(blocked.flatMap((block) => block.claimKeys))]
+		.map((key) => ({ key, time: lastUsedMs(key, claims[key]) }))
+		.sort((a, b) => a.time - b.time);
+	const holderLines = holders.map(({ key, time }) => {
 		const claim = claims[key];
 		const state = states?.[key];
 		const label = state ? `${CLAIM_STATE_LABELS[state]}, ` : "";
 		const offset = String(claim.offset).padStart(5);
-		return `  ${offset}  ${offsetClaimHolder(key, claim)} (${label}last used ${formatClaimAge(key, claim, now)} ago)`;
+		return `  ${offset}  ${offsetClaimHolder(key, claim)} (${label}last used ${formatAge(time, now)} ago)`;
 	});
 
 	// Blocks with no claim on them are held by a process or out of range.

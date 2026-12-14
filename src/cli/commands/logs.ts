@@ -8,7 +8,10 @@ import {
 	listRunLogDirs,
 	readLogLines,
 } from "../../core/process/app-logs";
-import { createErrorFilter } from "../../core/process/run-output";
+import {
+	createErrorFilter,
+	errorContextStart,
+} from "../../core/process/run-output";
 import { findRunsByRoot, type RunEntry } from "../../core/run-registry";
 import { cliName } from "../../core/runtime-flags";
 import { colorizeName } from "../../core/style";
@@ -78,18 +81,6 @@ async function readLogs(input: {
 	// One filter per app: an error's structured block follows it in its own
 	// file, and the apps' lines are merged only after.
 	const errorFilters = new Map<string, (text: string) => boolean>();
-	const isError = (line: LogLine) => {
-		let filter = errorFilters.get(line.app);
-		if (!filter) {
-			filter = createErrorFilter();
-			errorFilters.set(line.app, filter);
-		}
-		return filter(line.text);
-	};
-
-	const keep = (line: LogLine) =>
-		(!errorsOnly || isError(line)) &&
-		(after === undefined || line.time >= after);
 
 	const print = (line: LogLine) => {
 		const time = line.time.slice(11, 19);
@@ -101,27 +92,57 @@ async function readLogs(input: {
 	};
 
 	const cursors = new Map<string, LogCursor>();
-	// Each app can contribute at most N rows to a plain tail. Filters need
-	// the earlier rows too, including the start of a structured error block.
-	const tailLines = errorsOnly || after !== undefined ? undefined : tail;
+	const context = errorsOnly
+		? {
+				start: errorContextStart,
+				createFilter: createErrorFilter,
+				follow: input.follow,
+			}
+		: undefined;
 	const read = (
 		name: string,
 		emit: (line: LogLine) => void,
 		limit?: number,
+		earliest = after,
 	) => {
 		const file = join(dir, `${name}.log`);
-		const next = readLogLines(file, cursors.get(name), { tailLines: limit });
+		const next = readLogLines(file, cursors.get(name), {
+			tailLines: limit,
+			since: earliest,
+			context,
+		});
 		cursors.set(name, next.cursor);
+		let isError = errorFilters.get(name);
+		if (errorsOnly && !isError) {
+			isError = createErrorFilter();
+			errorFilters.set(name, isError);
+		}
 		for (const row of next.lines) {
-			const line = { app: name, ...row };
-			if (keep(line)) emit(line);
+			// Earlier rows can open a block that continues past the cutoff.
+			if (isError && !isError(row.text)) continue;
+			if (after !== undefined && row.time < after) continue;
+			emit({ app: name, ...row });
 		}
 	};
 
 	const lines: LogLine[] = [];
-	for (const name of selected)
-		read(name, (line) => lines.push(line), tailLines);
-	lines.sort((a, b) => a.time.localeCompare(b.time));
+	const collect = (line: LogLine) => lines.push(line);
+	const byTime = (a: LogLine, b: LogLine) => a.time.localeCompare(b.time);
+	let oldest: string | undefined;
+	for (const name of selected) {
+		// Sparse errors can fill a tail across apps even when no one file
+		// has enough. Sort early only when we can discard at least half.
+		// The next app wins ties, so it must still read the oldest time.
+		const trimMergedTail =
+			errorsOnly && tail !== undefined && lines.length >= 2 * tail;
+		if (trimMergedTail) {
+			lines.sort(byTime);
+			lines.splice(0, lines.length - tail);
+			oldest = lines[0].time;
+		}
+		read(name, collect, tail, oldest);
+	}
+	lines.sort(byTime);
 	const printable = tail !== undefined ? lines.slice(-tail) : lines;
 	if (input.json) {
 		const document = {

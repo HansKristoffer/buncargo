@@ -10,6 +10,7 @@ const REQUIRED_CLASSIC_APIS = [
 	"createProgram",
 	"preProcessFile",
 	"resolveModuleName",
+	"createModuleResolutionCache",
 	"getParsedCommandLineOfConfigFile",
 ] as const;
 

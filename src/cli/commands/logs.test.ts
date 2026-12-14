@@ -70,6 +70,53 @@ it("keeps an error's structured block together, and skips a notice that says fai
 	]);
 });
 
+it("keeps block and stack context across --since even when clocks go backwards", () => {
+	const root = tempDir("buncargo-logs-since-");
+	const written = new AppLogs(root, "since");
+	const old = new Date(0);
+	const now = new Date();
+	for (const app of ["api", "worker"]) {
+		for (let i = 0; i < 250; i++) written.write(app, "ok", old);
+	}
+	written.write("api", "[ERROR] job failed {  ", old);
+	for (let i = 0; i < 199; i++) written.write("api", "  field: 1,", old);
+	written.write("api", "}", now);
+	written.write("api", "Error: too early to print", old);
+	written.write("api", "    at request", now);
+	written.write("worker", "[INFO] request [", old);
+	written.write("worker", '  "Error: just data"', now);
+	written.write("worker", "]", now);
+	written.flush();
+
+	const result = logs(root, "--since=5m", "--errors", "--tail=2", "--json");
+	expect(result.exitCode).toBe(0);
+	expect(JSON.parse(result.stdout).lines).toEqual([
+		{ app: "api", time: now.toISOString(), text: "}" },
+		{ app: "api", time: now.toISOString(), text: "    at request" },
+	]);
+});
+
+it("keeps the later app's tied block when earlier apps already fill the error tail", () => {
+	const root = tempDir("buncargo-logs-ties-");
+	const written = new AppLogs(root, "ties");
+	const old = new Date(0);
+	const now = new Date(1_000);
+	for (const app of ["api", "web", "worker"]) {
+		for (let i = 0; i < 250; i++) written.write(app, "Error: stale", old);
+		written.write(app, "[ERROR] response {", old);
+		written.write(app, `  app: ${app},`, now);
+		written.write(app, "}", now);
+		written.write(app, "Error: clock moved back", old);
+	}
+	written.flush();
+
+	const all = logs(root, "--errors", "--json");
+	const tail = logs(root, "--errors", "--tail=2", "--json");
+	expect(JSON.parse(tail.stdout).lines).toEqual(
+		JSON.parse(all.stdout).lines.slice(-2),
+	);
+});
+
 /** A live run of `apps` in `root`, owned by this test process, with a log line each. */
 async function liveRun(
 	root: string,

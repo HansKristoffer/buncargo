@@ -45,6 +45,46 @@ describe("selectChangedWorkspaces", () => {
 		});
 	});
 
+	it("uses an included root only when no closer directory owns the file", () => {
+		for (const paths of [
+			[".", "a"],
+			["a", "."],
+		]) {
+			expect(select(["a/x.ts"], paths)).toEqual({
+				kind: "workspaces",
+				paths: ["a"],
+			});
+			expect(select(["ab/x.ts"], paths)).toEqual({
+				kind: "workspaces",
+				paths: ["."],
+			});
+		}
+	});
+
+	it("prepares workspace paths once and keeps every job of the deepest match", () => {
+		const nested = "packages/utils/examples";
+		const paths = [".", ...checkable, nested, nested];
+		let reads = 0;
+		Object.defineProperty(paths, 0, {
+			get() {
+				reads++;
+				return ".";
+			},
+		});
+		const files = Array.from({ length: 100 }, (_, i) => `${nested}/${i}.ts`);
+
+		expect(select(files, paths)).toEqual({
+			kind: "workspaces",
+			paths: [nested, nested],
+		});
+		expect(reads).toBeLessThan(files.length);
+		// A similarly named sibling belongs to the package and affects its importers.
+		expect(select([`${nested}-other/main.ts`], paths)).toEqual({
+			kind: "workspaces",
+			paths: ["packages/utils", "apps/backend", "apps/platform"],
+		});
+	});
+
 	it("follows dependents through a package that has nothing to check", () => {
 		expect(select(["packages/tsconfig/base.json"])).toEqual({
 			kind: "workspaces",

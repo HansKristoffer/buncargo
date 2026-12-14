@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { useTempDirs } from "../src/core/test-env.testing";
+import { envWith, useTempDirs } from "../src/core/test-env.testing";
 
 const tempDir = useTempDirs();
 
@@ -25,18 +25,32 @@ it.skipIf(process.platform === "win32")(
 // `bun run test` runs files in parallel workers, each file in a fresh global:
 // the preload, and its isolation, has to reach every one of them.
 it.skipIf(process.platform === "win32")(
-	"gives every file of a parallel run its own HOME and no reachable Docker",
+	"keeps every parallel file isolated on every repetition",
 	async () => {
 		const dir = tempDir("buncargo-isolation-probe-");
-		const probe = `import { test } from "bun:test";
-test("probe", () => console.log("PROBE" + JSON.stringify({ home: process.env.HOME, docker: process.env.DOCKER_HOST, binary: Bun.which("docker") })));`;
+		const probe = `import { beforeAll, expect, test } from "bun:test";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+const home = process.env.HOME;
+const ready = existsSync(home) && existsSync(process.env.BUNCARGO_TEMP_PARENTS);
+beforeAll(() => {
+    expect(ready).toBe(true);
+    mkdirSync(join(home, ".buncargo"), { recursive: true });
+});
+test("probe", () => {
+    expect(process.env.HOME).toBe(home);
+	const child = Bun.spawnSync(["sh", "-c", 'command -v docker']);
+	const binary = child.stdout.toString().trim();
+	console.log("PROBE" + JSON.stringify({ home, docker: process.env.DOCKER_HOST, binary }));
+});`;
 		const files = ["a", "b"].map((name) => join(dir, `${name}.probe.ts`));
 		for (const file of files) writeFileSync(file, probe);
 
 		const run = Bun.spawn(
-			[process.execPath, "test", "--parallel=2", ...files],
+			[process.execPath, "test", "--parallel=2", "--rerun-each=2", ...files],
 			{
 				cwd: join(import.meta.dir, ".."),
+				env: envWith({ HOME: dir, BUNCARGO_TEST_APPLE_CONTAINER: "0" }),
 				stdout: "pipe",
 				stderr: "pipe",
 			},
@@ -46,7 +60,7 @@ test("probe", () => console.log("PROBE" + JSON.stringify({ home: process.env.HOM
 			new Response(run.stderr).text(),
 		]);
 
-		expect(await run.exited).toBe(0);
+		expect(await run.exited, stderr).toBe(0);
 
 		const seen = `${stdout}${stderr}`
 			.split("\n")
@@ -60,8 +74,8 @@ test("probe", () => console.log("PROBE" + JSON.stringify({ home: process.env.HOM
 					},
 			);
 
-		expect(seen).toHaveLength(2);
-		expect(new Set(seen.map((file) => file.home)).size).toBe(2);
+		expect(seen).toHaveLength(4);
+		expect(new Set(seen.map((file) => file.home)).size).toBe(4);
 		for (const file of seen) {
 			expect(file.home).toStartWith(join(tmpdir(), "buncargo-test-home-"));
 			expect(file.docker).toBe("unix:///nonexistent/buncargo-test.sock");

@@ -511,35 +511,74 @@ export function highlightMatches(
 }
 
 /**
- * Split plain text into display-width chunks (`firstCols` for row 0, `contCols`
- * for continuation rows). When `firstCols` is 0 (narrow pane), row 0 is `""`
- * and all text wraps cleanly onto continuation rows without dropping characters.
+ * An overflowing suffix proves that every longer remainder also needs a
+ * wrap. Start between two printable ASCII characters or basic CJK ideographs
+ * so a joined emoji or a combining mark cannot change the measured width.
+ * For controls, lone surrogates or no safe break, measure each remainder.
+ */
+function overflowingSuffix(text: string, cols: number): number {
+	const tail = text.slice(-2 * cols);
+	const pair = tail.search(/[\x20-\x7e\u4e00-\u9fff]{2}/);
+	if (pair < 0 || /[\p{Cc}\p{Cs}]/u.test(text)) return 0;
+	const start = text.length - tail.length + pair + 1;
+	return Bun.stringWidth(text.slice(start)) > cols ? start : 0;
+}
+
+/**
+ * Split the body into rows, keeping display columns relative to the whole
+ * line for selection. A narrow pane may have room only for the prefix on
+ * the first row.
  */
 function wrapTextSegments(
 	plainText: string,
+	prefixWidth: number,
 	firstCols: number,
 	contCols: number,
-): string[] {
-	if (!plainText) return [""];
-	const chunks: string[] = [];
-	let rest = plainText;
-	if (firstCols <= 0) {
-		chunks.push("");
+	limit: number,
+) {
+	const chunks: Array<{ text: string; start: number; end: number }> = [];
+	let offset = 0;
+	let start = 0;
+	let end = prefixWidth;
+	let budget = firstCols;
+	let overflowUntil = 0;
+
+	// Printable ASCII uses one cell per character. Jump directly to the
+	// visible continuations of a long line, preserving the last partial row.
+	const capacity = firstCols + (limit - 1) * contCols;
+	if (plainText.length > capacity && !/[^\x20-\x7e]/.test(plainText)) {
+		const hidden = Math.ceil((plainText.length - capacity) / contCols);
+		offset = firstCols + (hidden - 1) * contCols;
+		start = prefixWidth + offset;
+		end = start;
+		budget = contCols;
+	} else if (plainText.length > capacity) {
+		overflowUntil = overflowingSuffix(plainText, contCols);
 	}
-	let budget = firstCols <= 0 ? Math.max(1, contCols) : firstCols;
-	while (rest.length > 0) {
-		if (Bun.stringWidth(rest) <= budget) {
-			chunks.push(rest);
-			break;
+
+	do {
+		const rest = plainText.slice(offset);
+		let text = rest;
+		if (budget === 0) {
+			text = "";
+		} else if (offset < overflowUntil || Bun.stringWidth(rest) > budget) {
+			const slice = Bun.sliceAnsi(rest, 0, budget);
+			// A wide character can be wider than the pane. Always advance.
+			text = rest.slice(0, Math.max(1, slice.length));
 		}
-		const slice = Bun.sliceAnsi(rest, 0, budget);
-		// Guard against zero-progress on a wide character wider than `budget`.
-		const cut = slice.length > 0 ? slice.length : 1;
-		chunks.push(rest.slice(0, cut));
-		rest = rest.slice(cut);
-		budget = Math.max(1, contCols);
-	}
+		end += Bun.stringWidth(text);
+		chunks.push({ text, start, end });
+		offset += text.length;
+		start = end;
+		budget = contCols;
+	} while (offset < plainText.length);
 	return chunks;
+}
+
+function overviewPrefix(line: OutputLine, nameWidth: number): string {
+	const time = pc.dim(line.time.toTimeString().slice(0, 8));
+	const namePad = " ".repeat(Math.max(0, nameWidth - line.app.length));
+	return `${time} ${colorizeName(line.app)}${namePad}  `;
 }
 
 function styleOverviewText(line: OutputLine, text: string): string {
@@ -591,13 +630,9 @@ export function layoutOverview(
 		const first = Math.max(0, end - options.height);
 		const visible = lines.slice(first, end);
 		const rows = visible.map((line) => {
-			const time = pc.dim(line.time.toTimeString().slice(0, 8));
-			const namePad = " ".repeat(
-				Math.max(0, options.nameWidth - line.app.length),
-			);
-			const name = `${colorizeName(line.app)}${namePad}`;
+			const prefix = overviewPrefix(line, options.nameWidth);
 			const text = styleOverviewText(line, line.text);
-			return highlight(fit(`${time} ${name}  ${text}`, options.width));
+			return highlight(fit(prefix + text, options.width));
 		});
 		const rowMap: Array<OverviewRowMap | undefined> = visible.map((_, i) => ({
 			lineIndex: first + i,
@@ -624,60 +659,33 @@ export function layoutOverview(
 	for (let i = end - 1; i >= 0 && collectedRows.length < options.height; i--) {
 		const line = lines[i];
 		if (!line) continue;
-		const time = pc.dim(line.time.toTimeString().slice(0, 8));
-		const namePad = " ".repeat(
-			Math.max(0, options.nameWidth - line.app.length),
-		);
-		const name = `${colorizeName(line.app)}${namePad}`;
-		const prefix = `${time} ${name}  `;
 
-		const plainBody = Bun.stripANSI(line.text);
-		const segments = wrapTextSegments(plainBody, firstBodyCols, contBodyCols);
-		const lineEntries: Array<{ row: string; map: OverviewRowMap }> = [];
-		let plainCol = prefixWidth;
-		for (const [s, part] of segments.entries()) {
-			const segWidth = Bun.stringWidth(part);
-			if (s === 0) {
-				lineEntries.push({
-					row: highlight(
-						fit(`${prefix}${styleOverviewText(line, part)}`, options.width),
-					),
-					map: {
-						lineIndex: i,
-						plainStart: 0,
-						plainEnd: prefixWidth + segWidth,
-						visualIndent: 0,
-					},
-				});
-			} else {
-				lineEntries.push({
-					row: highlight(
-						fit(`${indent}${styleOverviewText(line, part)}`, options.width),
-					),
-					map: {
-						lineIndex: i,
-						plainStart: plainCol,
-						plainEnd: plainCol + segWidth,
-						visualIndent: indentCols,
-					},
-				});
-			}
-			plainCol += segWidth;
-		}
-		for (let r = lineEntries.length - 1; r >= 0; r--) {
-			const entry = lineEntries[r];
-			if (!entry) continue;
-			collectedRows.push(entry.row);
-			collectedMap.push(entry.map);
+		const remaining = options.height - collectedRows.length;
+		const segments = wrapTextSegments(
+			Bun.stripANSI(line.text),
+			prefixWidth,
+			firstBodyCols,
+			contBodyCols,
+			remaining,
+		);
+		const firstVisible = Math.max(0, segments.length - remaining);
+		for (let r = segments.length - 1; r >= firstVisible; r--) {
+			const { text, start, end } = segments[r];
+			const lead =
+				start === 0 ? overviewPrefix(line, options.nameWidth) : indent;
+			const row = fit(lead + styleOverviewText(line, text), options.width);
+			collectedRows.push(highlight(row));
+			collectedMap.push({
+				lineIndex: i,
+				plainStart: start,
+				plainEnd: end,
+				visualIndent: start === 0 ? 0 : indentCols,
+			});
 		}
 	}
 
-	collectedRows.reverse();
-	collectedMap.reverse();
-	const rows = collectedRows.slice(-options.height);
-	const rowMap: Array<OverviewRowMap | undefined> = collectedMap.slice(
-		-options.height,
-	);
+	const rows = collectedRows.reverse();
+	const rowMap: Array<OverviewRowMap | undefined> = collectedMap.reverse();
 	while (rows.length < options.height) {
 		rows.unshift(" ".repeat(options.width));
 		rowMap.unshift(undefined);

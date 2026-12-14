@@ -102,6 +102,35 @@ it("setup only reports without a terminal, and fixes with --yes", () => {
 	expect(buncargo(root, "setup").exitCode).toBe(0);
 });
 
+it("setup batches generated paths once per check, fix and recheck", () => {
+	const root = tempDir("buncargo-setup-");
+	const trace = join(root, "git-trace");
+	const ignore = join(root, ".gitignore");
+	const before = ".buncargo/\n*.generated.ts\n!keep.generated.ts\n";
+	writeFileSync(ignore, before);
+	writeFileSync(join(root, "package.json"), "{}");
+	writeFileSync(
+		join(root, "dev.config.ts"),
+		`export default {
+			projectPrefix: "setup", services: {}, apps: {},
+			generatedFiles: ["a.generated.ts", "keep.generated.ts", "src/b.generated.ts"]
+				.map(path => ({ path, gitignore: true, render: () => "" })),
+		};`,
+	);
+	Bun.spawnSync(["git", "init", "-q"], { cwd: root });
+
+	const result = runCli(root, ["setup", "--yes"], {
+		env: { GIT_TRACE2_EVENT: trace },
+	});
+	expect(result.exitCode).toBe(0);
+	expect(result.stderr).toContain("not ignored: keep.generated.ts");
+	expect(result.stdout).toContain("All 3 checks pass.");
+	expect(readFileSync(ignore, "utf8")).toBe(`${before}keep.generated.ts\n`);
+	expect(
+		readFileSync(trace, "utf8").match(/"name":"check-ignore"/g),
+	).toHaveLength(3);
+});
+
 it("skips Infisical when a task declares secrets: false", () => {
 	const root = fixture();
 	writeFileSync(

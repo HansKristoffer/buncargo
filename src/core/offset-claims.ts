@@ -421,10 +421,8 @@ export interface OffsetClaimIndex {
 	): { key: string; reason: string }[];
 }
 
-/** Pre-indexed view of `claims` for O(ports) conflict checks across many candidate blocks. */
-export function indexOffsetClaims(
-	claims: Record<string, OffsetClaim>,
-): OffsetClaimIndex {
+/** Claims in file order, also grouped by each way their blocks can collide. */
+function offsetClaimBuckets(claims: Record<string, OffsetClaim>) {
 	const entries = Object.entries(claims).map(([key, claim]) => ({
 		key,
 		claim,
@@ -442,7 +440,14 @@ export function indexOffsetClaims(
 			else byPort.set(port, [entry]);
 		}
 	}
+	return { entries, byOffset, byPort };
+}
 
+/** Pre-indexed view of `claims` for O(ports) conflict checks across many candidate blocks. */
+export function indexOffsetClaims(
+	claims: Record<string, OffsetClaim>,
+): OffsetClaimIndex {
+	const { entries, byOffset, byPort } = offsetClaimBuckets(claims);
 	return {
 		conflicts(block, key) {
 			const found = new Map<string, string>();
@@ -619,18 +624,27 @@ export interface OffsetClaimOverlap {
 export function overlappingOffsetClaims(
 	claims: Record<string, OffsetClaim>,
 ): OffsetClaimOverlap[] {
-	const entries = Object.entries(claims);
+	const { entries, byOffset, byPort } = offsetClaimBuckets(claims);
+	// Most blocks are disjoint. Only compare possible participants, keeping
+	// file order even when a pair shares both the offset and several ports.
+	const shared = (bucket: typeof entries | undefined) =>
+		bucket !== undefined && bucket.length > 1;
+	const candidates = entries.filter(
+		({ claim }) =>
+			shared(byOffset.get(claim.offset)) ||
+			claim.ports.some((port) => shared(byPort.get(port))),
+	);
+
 	const overlaps: OffsetClaimOverlap[] = [];
-	for (const [index, [key, claim]] of entries.entries()) {
-		for (const [otherKey, other] of entries.slice(index + 1)) {
-			const ports = sharedPorts(claim, other);
-			if (claim.offset !== other.offset && ports.length === 0) continue;
+	for (const [index, first] of candidates.entries()) {
+		for (let i = index + 1; i < candidates.length; i++) {
+			const second = candidates[i];
+			const ports = sharedPorts(first.claim, second.claim);
+			if (first.claim.offset !== second.claim.offset && ports.length === 0)
+				continue;
 			overlaps.push({
-				holders: [
-					offsetClaimHolder(key, claim),
-					offsetClaimHolder(otherKey, other),
-				],
-				offsets: [claim.offset, other.offset],
+				holders: [first.holder, second.holder],
+				offsets: [first.claim.offset, second.claim.offset],
 				ports,
 			});
 		}

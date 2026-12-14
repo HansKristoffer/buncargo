@@ -89,14 +89,18 @@ function openEscapeAt(raw: string): number {
  * often than they continue one.
  */
 const URL_CONTINUATION = /^[\w\-.~:/?#[\]@!$&*+=%]+/;
-/** A line ending in a URL: the token, then only padding (box frames are spaces by now). */
-const TRAILING_URL = /(\S*:\/\/[^\s|]*)[\s|]*$/;
-/** A line's last token, then only padding. */
-const TRAILING_TOKEN = /(\S+)[\s|]*$/;
+/** A new link label. Its scheme may wrap, and wider gaps can separate columns. */
+const URL_LABEL = /^(?:[A-Z][A-Za-z]* )?URL(?: \([^)]+\))?:/;
+/**
+ * The last word and its padding. Start only at the beginning of a word
+ * and end on a non-padding character. Retrying every suffix of a long
+ * JSON line while looking for `://` can hold up the whole supervisor.
+ */
+const TRAILING_TOKEN = /(?:^|\s)(\S*[^\s|])([\s|]*)$/;
 /** Leading padding of a continuation row: spaces, and `|` column separators. */
 const ROW_PADDING = /^[\s|]*/;
-/** A capitalised word on its own is the next line of prose, not a URL's tail. */
-const PROSE_WORD = /^[A-Za-z]*[A-Z][A-Za-z]*$/;
+/** A word containing a capital. Match the first one so the prefix cannot backtrack past it. */
+const PROSE_WORD = /^[a-z]*[A-Z][A-Za-z]*$/;
 
 /**
  * Tunnel domains a cut-off host can look complete inside of:
@@ -158,6 +162,32 @@ export function looksLikeCompleteUrl(value: string): boolean {
 	return true;
 }
 
+/** Where to append `content` to the previous row if it continues a URL. */
+function urlWrapPoint(previous: string, content: string): number | undefined {
+	const token = URL_CONTINUATION.exec(content)?.[0];
+	if (!token) return undefined;
+	const last = TRAILING_TOKEN.exec(previous);
+	if (!last) return undefined;
+
+	const [, word, padding] = last;
+	const end = previous.length - padding.length;
+	const scheme = word.lastIndexOf("://");
+	if (scheme === -1) {
+		// A pipe touching a partial scheme interrupts it, as in `htt|\nps://…`.
+		if (padding.startsWith("|")) return undefined;
+		return /^https?:\/\/./i.test(word + token) ? end : undefined;
+	}
+
+	// A frame can touch the end of a URL, but no pipe belongs inside it.
+	if (word.lastIndexOf("|") > scheme || token.includes("://")) return undefined;
+	// Appending the first word of the next label can invent a plausible host.
+	if (!looksLikeCompleteUrl(word))
+		return URL_LABEL.test(content) ? undefined : end;
+
+	const wholeRow = token === content.trimEnd();
+	return wholeRow && !PROSE_WORD.test(token) ? end : undefined;
+}
+
 /**
  * Put back together URLs a terminal wrapped onto the next row.
  *
@@ -172,6 +202,10 @@ export function looksLikeCompleteUrl(value: string): boolean {
  * make `http://` or `https://`. Nothing else is touched.
  */
 export function joinWrappedUrls(text: string): string {
+	// Even a scheme split across two rows leaves either `:/` or `//`
+	// together. Most build and request logs need no per-row inspection.
+	if (!text.includes(":/") && !text.includes("//")) return text;
+
 	const joined: string[] = [];
 
 	for (const line of text.split("\n")) {
@@ -182,32 +216,9 @@ export function joinWrappedUrls(text: string): string {
 		}
 
 		const content = line.replace(ROW_PADDING, "");
-		const token = URL_CONTINUATION.exec(content)?.[0];
-		const lastToken = TRAILING_TOKEN.exec(previous);
-		const trailingUrl = TRAILING_URL.exec(previous);
-
-		const splitScheme =
-			lastToken?.[1] &&
-			token &&
-			!lastToken[1].includes("://") &&
-			/^https?:\/\/./i.test(lastToken[1] + token);
-		if (splitScheme) {
-			const keep = lastToken.index + lastToken[1].length;
-			joined[joined.length - 1] = previous.slice(0, keep) + content;
-			continue;
-		}
-
-		if (trailingUrl?.[1] && token && !token.includes("://")) {
-			const isWholeRow = token === content.trimEnd();
-			const isIncomplete = !looksLikeCompleteUrl(trailingUrl[1]);
-			if (isIncomplete || (isWholeRow && !PROSE_WORD.test(token))) {
-				const keep = trailingUrl.index + trailingUrl[1].length;
-				joined[joined.length - 1] = previous.slice(0, keep) + content;
-				continue;
-			}
-		}
-
-		joined.push(line);
+		const keep = urlWrapPoint(previous, content);
+		if (keep === undefined) joined.push(line);
+		else joined[joined.length - 1] = previous.slice(0, keep) + content;
 	}
 
 	return joined.join("\n");
@@ -215,8 +226,6 @@ export function joinWrappedUrls(text: string): string {
 
 interface Match {
 	value: string;
-	/** Where the value ends in the scanned text. */
-	end: number;
 	/** Where the whole match ends. */
 	matchEnd: number;
 }
@@ -229,19 +238,48 @@ function compileCaptureRegex(pattern: RegExp): RegExp {
 }
 
 /**
- * The last match worth reporting.
- *
- * A URL that ends the newest complete line may continue on a row that has
- * not arrived yet; while it cannot be complete it waits for that row rather
- * than being reported cut off. A public URL is only ever taken whole: a cut
- * one would render files and restart apps with a host that does not exist.
+ * A redraw can repeat the same links dozens of times in the tail. Find
+ * the final match's search position without parsing each URL, then check
+ * that match first. Events need no URL checks.
  */
 function lastMatch(
 	capture: CaptureConfig,
 	global: RegExp,
 	text: string,
 ): Match | undefined {
+	if (capture.as === "event")
+		return lastCompleteMatch(capture, global, text, 0);
+
 	global.lastIndex = 0;
+	let from: number | undefined;
+	for (;;) {
+		const start = global.lastIndex;
+		if (!global.test(text)) break;
+		// matchAll knows how to advance past an empty match, including in Unicode mode.
+		if (global.lastIndex === start)
+			return lastCompleteMatch(capture, global, text, 0);
+		from = start;
+	}
+	if (from === undefined) return undefined;
+	const last = lastCompleteMatch(capture, global, text, from);
+	if (last || from === 0) return last;
+	// A cut-off last URL must not hide an earlier complete one.
+	return lastCompleteMatch(capture, global, text, 0);
+}
+
+/**
+ * A URL that ends the newest complete line may continue on a row that has
+ * not arrived yet; while it cannot be complete it waits for that row rather
+ * than being reported cut off. A public URL is only ever taken whole: a cut
+ * one would render files and restart apps with a host that does not exist.
+ */
+function lastCompleteMatch(
+	capture: CaptureConfig,
+	global: RegExp,
+	text: string,
+	from: number,
+): Match | undefined {
+	global.lastIndex = from;
 	let found: Match | undefined;
 
 	for (const match of text.matchAll(global)) {
@@ -258,7 +296,7 @@ function lastMatch(
 			if (/^[ \t|]*\n?$/.test(text.slice(end))) continue;
 		}
 
-		found = { value, end, matchEnd: match.index + match[0].length };
+		found = { value, matchEnd: match.index + match[0].length };
 	}
 
 	return found;

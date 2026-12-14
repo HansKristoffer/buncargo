@@ -71,7 +71,9 @@ well-known such key (`ELASTIC_CLOUD_ID`).
 - `file-lock.ts` uses kernel flock on a persistent `.lock.v2` inode. Never unlink that inode or steal
   a live holder: death releases the lock, and acquisition times out with an error, never running
   unlocked. Both entry points retry contention after 1–2 ms, then double the delay with jitter
-  up to 20–40 ms, bounded by the remaining time. Bun FFI loads lazily. Windows needs WSL.
+  up to 20–40 ms, bounded by the remaining time. On closing a held async lock, one local
+  waiter for the same path retries immediately. It still has to acquire the kernel lock.
+  Bun FFI loads lazily. Windows needs WSL.
 
 ## Tools and startup cost
 

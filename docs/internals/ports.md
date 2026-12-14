@@ -32,7 +32,8 @@ per port.
 - Every probing allocation skips a block another existing checkout claims by its offset **or any
   of its ports** (offsets alone miss collisions between configs: api 3000 at offset 1100 and admin
   4000 at offset 100 are both 4100). `ports` and `usedAt` are required; a claim without them reads as
-  no claim. `doctor` and `ports` report overlaps by the same rule.
+  no claim. `doctor` and `ports` use the allocator's offset and port groups to skip disjoint
+  blocks, then report each overlapping pair once in claim order with all its shared ports.
 - A suffixed environment claims under `offsetClaimKey(root, suffix)`, with `root` and `suffix`
   stored (the key is never parsed), so it never replaces the dev claim, and parallel CI jobs whose
   checkouts share a directory name (and so a hash) never take the same block.
@@ -43,7 +44,9 @@ per port.
 - The hash spreads checkouts over 100 to 9000 and must stay there: widening it moves every
   unclaimed checkout. The free-block search climbs from the hash to `maxPortOffset` (keeping the
   highest port below 32768, Linux's ephemeral range; never below 9000), then wraps to 100, so a
-  checkout that hashed high still sees the whole range.
+  checkout that hashed high still sees the whole range. Each search indexes the other claims
+  once, including when it checks a previous claim or suggests a free pin above a full range.
+  An actual `ports pin` reads claims again under the lock before writing.
 - `options.portMode: "slab"` (`BUNCARGO_PORT_MODE=slab`) switches layout from sparse `base + offset`
   to contiguous 32-port slabs (`SLAB_PORT_MIN = 10000`, `SLAB_STRIDE_BASE = 32`, growing in
   multiples of 32 for stacks with more than 32 ports). Services, secondary ports, apps, and each
@@ -97,7 +100,8 @@ A developer's dev claim lives as long as its directory; that is what tells "stop
   runtime that fails to list makes every claim unreadable, not idle), and not used in the last hour
   (a start allocates before it records its run). A block a process holds is never reclaimed. The
   synchronous `prepareStart` does not reclaim: it has no liveness to read. All of this is paid only
-  on a full range.
+  on a full range. The report reads each holder's last use once for both sorting and display.
+  Reclamation checks activity independently.
 - `ports release --idle` marks the same idle claims on request; `ports release --root` deletes
   (freeing the name is its purpose), confirming first and refusing while that checkout has a live
   run or held containers. None touches a deleted checkout's claim, a container or a volume.

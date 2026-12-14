@@ -44,6 +44,31 @@ describe("readLogLines", () => {
 		]);
 	});
 
+	it("skips only the old prefix, preserving equal and out-of-order rows and the byte cursor", () => {
+		const file = join(tempDir("buncargo-log-lines-"), "api.log");
+		const old = "2026-12-11T09:00:00.000Z";
+		const since = "2026-12-11T09:00:01.000Z";
+		writeFileSync(
+			file,
+			`${old} ø\n\n${since} first\n${old} late\n${since} par`,
+		);
+
+		const read = readLogLines(file, undefined, { since });
+		expect(read.lines).toEqual([
+			{ time: since, text: "first" },
+			{ time: old, text: "late" },
+		]);
+		appendFileSync(file, "tial\n");
+		expect(readLogLines(file, read.cursor).lines).toEqual([
+			{ time: since, text: "partial" },
+		]);
+		const last = readLogLines(file, undefined, {
+			since,
+			tailBytes: Buffer.byteLength(`${since} partial\n`),
+		});
+		expect(last.lines).toEqual([{ time: since, text: "partial" }]);
+	});
+
 	it("detects rotation even when the new file already exceeds the old offset", () => {
 		const file = join(tempDir("buncargo-log-lines-"), "api.log");
 		writeFileSync(file, "1 old\n");
@@ -53,6 +78,57 @@ describe("readLogLines", () => {
 		expect(readLogLines(file, first.cursor).lines).toEqual([
 			{ time: "2", text: "already longer" },
 		]);
+	});
+
+	it("keeps a newer timestamp before a long filtered tail and follows a partial row", () => {
+		const file = join(tempDir("buncargo-log-lines-"), "api.log");
+		const since = "2026-12-11T09:00:00.000Z";
+		const newer = "2026-12-11T09:00:01.000Z";
+		const history = `${since} same ø\n`.repeat(3_000);
+		writeFileSync(
+			file,
+			`${history}${newer} first\n${history}${since} last\n${newer} par`,
+		);
+
+		const read = readLogLines(file, undefined, { since, tailLines: 2 });
+		expect(read.lines[0]).toEqual({ time: newer, text: "first" });
+		expect(read.lines.at(-1)).toEqual({ time: since, text: "last" });
+		appendFileSync(file, "tial\n");
+		expect(readLogLines(file, read.cursor).lines).toEqual([
+			{ time: newer, text: "partial" },
+		]);
+	});
+
+	it("does not use a malformed time as the cutoff for a sorted tail", () => {
+		const file = join(tempDir("buncargo-log-lines-"), "api.log");
+		const since = "2026-12-11T09:00:00.000Z";
+		const newer = "2026-12-11T09:00:01.000Z";
+		const history = `${since} ordinary\n`.repeat(3_000);
+		writeFileSync(file, `${newer} keep\n${history}? damaged\n`);
+		const read = readLogLines(file, undefined, { since, tailLines: 1 });
+		expect(read.lines[0]).toEqual({ time: newer, text: "keep" });
+	});
+
+	it("leaves a damaged earlier timestamp for the final sort", () => {
+		const file = join(tempDir("buncargo-log-lines-"), "api.log");
+		const since = "2026-12-11T08:00:00.000Z";
+		const damaged = "2026-12-11T090000.000Z";
+		const history = "2026-12-11T09:00:00.000Z ordinary\n".repeat(3_000);
+		writeFileSync(file, `${damaged} keep\n${history}`);
+		const read = readLogLines(file, undefined, { since, tailLines: 1 });
+		expect(read.lines[0]).toEqual({ time: damaged, text: "keep" });
+	});
+
+	it("keeps damaged times when the initial cutoff comes from another app", () => {
+		const file = join(tempDir("buncargo-log-lines-"), "api.log");
+		const time = "2026-12-11T09:00:00.000Z";
+		const damaged = "2026-12-11T090000.000Z";
+		writeFileSync(file, `${damaged} keep\n${time} later\n`);
+		expect(readLogLines(file, undefined, { since: time }).lines[0]).toEqual({
+			time: damaged,
+			text: "keep",
+		});
+		expect(readLogLines(file, undefined, { since: "?" }).lines).toHaveLength(2);
 	});
 
 	it("starts over on a rotated file, and drops the cut line of a capped first read", () => {

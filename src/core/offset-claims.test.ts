@@ -326,6 +326,51 @@ describe("claims that collide", () => {
 		).toEqual(["/a and /b both claim offset 300"]);
 	});
 
+	it("skips disjoint blocks and reports each collision once in claim order", () => {
+		const block = (offset: number, ports: number[]): OffsetClaim => ({
+			offset,
+			ports,
+			projectName: "demo",
+			updatedAt: "",
+			usedAt: "",
+		});
+		const claims: Record<string, OffsetClaim> = {
+			"/z": block(100, [4100, 4200, 4300]),
+		};
+		let reads = 0;
+		const separate = 40;
+		for (let i = 0; i < separate; i++) {
+			const base = 10000 + i * 32;
+			const ports = [base, base + 1];
+			claims[`/apart-${i}`] = {
+				...block(base, ports),
+				get ports() {
+					reads++;
+					return ports;
+				},
+			};
+		}
+		claims[offsetClaimKey("/b", "ci")] = {
+			...block(200, [4100, 4300]),
+			root: "/b",
+			suffix: "ci",
+		};
+		claims["/c"] = block(100, [4200, 4300]);
+		claims["/d"] = block(100, [6000]);
+
+		expect(
+			overlappingOffsetClaims(claims).map(describeOffsetClaimOverlap),
+		).toEqual([
+			"/z (offset 100) and /b (ci) (offset 200) both claim ports 4100, 4300",
+			"/z and /c both claim offset 100 (ports 4200, 4300)",
+			"/z and /d both claim offset 100",
+			"/b (ci) (offset 200) and /c (offset 100) both claim port 4300",
+			"/c and /d both claim offset 100",
+		]);
+		// A few passes over the distinct blocks are fine. Comparing every pair isn't.
+		expect(reads).toBeLessThan(6 * separate);
+	});
+
 	it("lists the project names more than one existing checkout claims", () => {
 		const first = checkout("shared-a-");
 		const second = checkout("shared-b-");
