@@ -43,7 +43,11 @@ seed decision cannot drift between them (a parity test in `run-cli.test.ts` comp
   and at least one startable app declares no `requiredServices`, `prepare()` syncs dotenv and
   generated files first and starts containers + migrations + `afterContainersReady` (plus any
   `afterPreparation` late services) in the background as `Prepared.servicesReady`, so service-free
-  apps spawn immediately while service-requiring apps, seeds and `onReady` wait on it. Integration
+  apps spawn immediately while service-requiring apps, seeds and `onReady` wait on it. When every
+  migration explicitly declares Compose `requiredServices` forming a proper subset of
+  `earlyServices` (and no `beforeMigrations` hook or runtime-assigned ports apply), `ensureSubset`
+  notifies `onServiceReady` per container so migrations start as soon as their required services
+  pass readiness instead of waiting for slower sibling containers. Integration
   per-app setup (`BuncargoIntegration.beforeApp`, e.g. Firebase's `functionsBuild` and
   `functionsEnv`) runs inside each app's own DAG node in `startPhase` alongside per-app `prebuild`,
   so it neither blocks sibling apps nor disables container/app overlap. Early exits and `stop()`

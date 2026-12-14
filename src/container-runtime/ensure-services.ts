@@ -183,6 +183,12 @@ export interface EnsureServicesRunningRequest {
 	 * back after `up`.
 	 */
 	assignedPorts?: Readonly<Record<string, AssignedPortTarget>>;
+	/**
+	 * Called as soon as an individual service passes readiness and post-ready
+	 * initialization (e.g. bucket creation), allowing dependent preparation
+	 * steps to overlap slower sibling containers.
+	 */
+	onServiceReady?: (name: string) => void;
 }
 
 /**
@@ -340,9 +346,15 @@ export async function ensureServicesRunning(
 					.filter((state) => state.serving && state.healthy === true)
 					.map((state) => state.service),
 			),
-		});
-		await initializeReadyServices(waitFor, effectivePorts, {
-			signal: request.signal,
+			onServiceReady: async (name) => {
+				const svc = waitFor[name];
+				if (svc) {
+					await initializeReadyServices({ [name]: svc }, effectivePorts, {
+						signal: request.signal,
+					});
+				}
+				request.onServiceReady?.(name);
+			},
 		});
 	}
 

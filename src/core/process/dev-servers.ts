@@ -1,6 +1,8 @@
 import { resolve } from "node:path";
 import { anySignal, mapValues, pick, toError, typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
+import type { NextEnvGuard } from "../../next/next-env-guard";
+import type { NextRouteHints } from "../../next/warm";
 import { startableApps } from "../../planning";
 import type {
 	AppReadyTools,
@@ -900,6 +902,29 @@ export async function startDevServers(
 	const spared = (name: string) =>
 		supervisor.life(name).standing !== "essential";
 	let pendingWave1Owners = options.initialPortOwners;
+	const nextEnvGuards = new Map<string, NextEnvGuard | null>();
+	const nextCachePublishers = new Map<
+		string,
+		(route: string, requestedAt?: number) => boolean
+	>();
+	const nextRouteHintsMap = new Map<string, NextRouteHints>();
+	let closeEnvGuardFn: ((guard: NextEnvGuard | null) => void) | undefined;
+	let compileNextRoutesFn:
+		| ((
+				routes: readonly string[],
+				origin: string,
+				signal?: AbortSignal,
+		  ) => Promise<void>)
+		| undefined;
+	const closeNextEnvGuards = () => {
+		if (closeEnvGuardFn) {
+			for (const guard of nextEnvGuards.values()) closeEnvGuardFn(guard);
+		}
+		nextEnvGuards.clear();
+	};
+	supervisor.signal.addEventListener("abort", closeNextEnvGuards, {
+		once: true,
+	});
 
 	async function prepareBatchPorts(
 		wave: Record<string, ResolvedApp>,
@@ -977,6 +1002,35 @@ export async function startDevServers(
 
 		const attached = name === attachedName;
 		const onText = scannerFor(name, config);
+
+		const nextDev = config.nextDev;
+		if (nextDev) {
+			const appDir = config.cwd ? resolve(root, config.cwd) : root;
+			if (nextDev.preserveNextEnv !== false) {
+				const mod = await import("../../next/next-env-guard");
+				closeEnvGuardFn = mod.closeNextEnvGuard;
+				mod.closeNextEnvGuard(nextEnvGuards.get(name) ?? null);
+				nextEnvGuards.set(name, mod.createNextEnvGuard(appDir));
+			}
+			if (nextDev.turbopackCache !== false) {
+				const { prepareTurbopackCache } =
+					await import("../../next/turbopack-cache");
+				const publish = prepareTurbopackCache(appDir, {
+					adapterPath: nextDev.adapterPath,
+					warmPaths: config.warm?.map(warmPathOf),
+					onLog: (msg) =>
+						output.announce(name, msg, { raw: formatStep(`${name}: ${msg}`) }),
+				});
+				if (publish) nextCachePublishers.set(name, publish);
+				else nextCachePublishers.delete(name);
+			}
+			if (nextDev.routeHints !== false && !nextRouteHintsMap.has(name)) {
+				const { compileNextRoutes, createNextRouteHints } =
+					await import("../../next/warm");
+				compileNextRoutesFn = compileNextRoutes;
+				nextRouteHintsMap.set(name, createNextRouteHints(appDir));
+			}
+		}
 
 		const spawnOnce = () => {
 			// The supervisor's pid once it knows this process (a server
@@ -1153,6 +1207,19 @@ export async function startDevServers(
 		const current = () => supervisor.life(name).generation === life.generation;
 		const report = (text: string, failed: boolean) =>
 			reportStep(name, pid, text, failed);
+		const hints = nextRouteHintsMap.get(name);
+		const onWarmed = (path: string, requestedAt: number) => {
+			const publisher = nextCachePublishers.get(name);
+			if (publisher?.(path, requestedAt)) nextCachePublishers.delete(name);
+			hints?.observe();
+		};
+		const compileHints = () => {
+			if (!hints || !compileNextRoutesFn || warmSignal.aborted || !current())
+				return;
+			const routes = hints.read();
+			if (routes.length > 0)
+				void compileNextRoutesFn(routes, origin, warmSignal);
+		};
 
 		const canDefer =
 			life.generation === 1 && !startupSeedDone && seedPromise !== undefined;
@@ -1164,7 +1231,8 @@ export async function startDevServers(
 				current,
 				report,
 				gate,
-			});
+				onWarmed,
+			}).then(compileHints);
 			return;
 		}
 
@@ -1181,6 +1249,7 @@ export async function startDevServers(
 						current,
 						report,
 						gate,
+						onWarmed,
 					})
 				: undefined;
 		if (afterSeed.length > 0) {
@@ -1195,7 +1264,10 @@ export async function startDevServers(
 				report,
 				after,
 				gate,
-			});
+				onWarmed,
+			}).then(compileHints);
+		} else if (immediateDone) {
+			void immediateDone.then(compileHints);
 		}
 	}
 
@@ -1831,6 +1903,7 @@ export async function startDevServers(
 			try {
 				await supervisor.stop();
 			} finally {
+				closeNextEnvGuards();
 				await reactiveTasks?.stop();
 			}
 		} else {
@@ -1867,6 +1940,7 @@ export async function startDevServers(
 			try {
 				await supervisor.stop();
 			} finally {
+				closeNextEnvGuards();
 				await reactiveTasks?.stop();
 			}
 		} catch (cleanupError) {

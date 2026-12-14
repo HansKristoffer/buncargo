@@ -462,9 +462,17 @@ export async function waitForAllServices(
 	options: WaitForServiceOptions & {
 		/** Compose service names the runtime already reports healthy. */
 		healthyServices?: Set<string>;
+		/** Called as soon as an individual service passes its readiness check. */
+		onServiceReady?: (name: string) => void | Promise<void>;
 	},
 ): Promise<void> {
-	const { verbose = true, healthyServices, runtime, ...rest } = options;
+	const {
+		verbose = true,
+		healthyServices,
+		onServiceReady,
+		runtime,
+		...rest
+	} = options;
 	const controller = new AbortController();
 	const signal = options.signal
 		? AbortSignal.any([options.signal, controller.signal])
@@ -501,14 +509,15 @@ export async function waitForAllServices(
 
 	try {
 		await Promise.all(
-			Object.entries(services).map(([name, config]) => {
-				return waitForService(
+			Object.entries(services).map(async ([name, config]) => {
+				await waitForService(
 					name,
 					config,
 					ports[name],
 					waitOptions,
 					healthyServices?.has(config.serviceName),
 				);
+				await onServiceReady?.(name);
 			}),
 		);
 	} finally {

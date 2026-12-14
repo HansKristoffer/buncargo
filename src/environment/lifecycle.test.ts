@@ -1247,3 +1247,70 @@ it("overlaps when seed.afterApps is service-free, and stays serial for user befo
 	});
 	expect(serial.servicesReady).toBeUndefined();
 });
+
+it("overlaps migrations with slower unrelated containers as soon as their requiredServices are ready", async () => {
+	const root = tempDir("buncargo-overlap-migration-");
+	const events: string[] = [];
+	let releaseSlow!: () => void;
+	const slowReady = new Promise<void>((resolve) => {
+		releaseSlow = resolve;
+	});
+
+	const runtime = fakeRuntime({
+		containers: async () => [],
+		up: async () => {},
+	});
+	const { ctx, envVars, lifecycle } = fixture({ root, runtime });
+	ctx.config.prisma = undefined;
+	ctx.config.hooks = undefined;
+	ctx.config.seed = undefined;
+	ctx.ports.db = 5432;
+	ctx.ports.slow = 4001;
+	ctx.services.db = resolveService("db", {
+		port: 5432,
+		healthCheck: async () => {
+			events.push("db-ready");
+			return true;
+		},
+	});
+	ctx.services.slow = resolveService("slow", {
+		port: 4001,
+		healthCheck: async () => {
+			await slowReady;
+			events.push("slow-ready");
+			return true;
+		},
+	});
+	ctx.config.migrations = [
+		{
+			name: "db-migrate",
+			requiredServices: ["db"],
+			command: "run-db-migrate",
+		},
+	];
+	ctx.apps = resolveApps({
+		admin: { kind: "worker", devCommand: "true" },
+		api: {
+			kind: "worker",
+			requiredServices: ["db", "slow"],
+			devCommand: "true",
+		},
+	});
+	envVars.exec = async (cmd) => {
+		events.push(`exec:${cmd}`);
+		// Release the slow service AFTER migration has already started & finished,
+		// proving the migration overlapped while `slow` was still waiting!
+		releaseSlow();
+		return { exitCode: 0, stdout: "", stderr: "" };
+	};
+
+	const prepared = await lifecycle.prepare({
+		wait: true,
+		verbose: false,
+		watchdog: false,
+		productionBuild: false,
+	});
+	expect(prepared.servicesReady).toBeDefined();
+	await prepared.servicesReady?.promise;
+	expect(events).toEqual(["db-ready", "exec:run-db-migrate", "slow-ready"]);
+});

@@ -7,7 +7,11 @@ import {
 	defaultNextConcurrency,
 	NEXT_LOCAL_BIN,
 	NEXT_TELEMETRY_OFF,
+	nextAdapterEnv,
+	nextAssetPath,
+	nextCompileCacheEnv,
 	nextConcurrencyEnv,
+	nextTailwindCacheEnv,
 } from "./app";
 import { nextApp, readBuncargoNextOrigins, withBuncargo } from "./index";
 
@@ -108,6 +112,10 @@ describe("withBuncargo", () => {
 
 describe("nextApp", () => {
 	const defaultConcurrency = nextConcurrencyEnv(defaultNextConcurrency());
+	const defaultCompileCache = nextCompileCacheEnv();
+	const defaultAdapter = nextAdapterEnv();
+	const defaultTailwindCache = nextTailwindCacheEnv();
+	const defaultEnvPrefix = `${NEXT_TELEMETRY_OFF} ${defaultConcurrency} ${defaultCompileCache} ${defaultAdapter} ${defaultTailwindCache}`;
 
 	it("starts next dev on the app's port and host, ready at its ready line", () => {
 		const app = nextApp({ cwd: "apps/web", port: 3000 });
@@ -116,36 +124,55 @@ describe("nextApp", () => {
 			port: 3000,
 			host: "127.0.0.1",
 			readyWhen: /Ready in/,
-			devCommand: `${NEXT_TELEMETRY_OFF} ${defaultConcurrency} exec ${NEXT_LOCAL_BIN} dev --port=$PORT --hostname=$HOST`,
+			nextDev: {
+				turbopackCache: true,
+				preserveNextEnv: true,
+				routeHints: true,
+				adapterPath: nextAssetPath("dev-adapter.mjs"),
+			},
+			devCommand: `${defaultEnvPrefix} exec ${NEXT_LOCAL_BIN} dev --port=$PORT --hostname=$HOST`,
 		});
 	});
 
-	it("takes the way to run Next, more arguments, concurrency, and the app's own options", () => {
+	it("takes the way to run Next, more arguments, concurrency, compileCache, and the app's own options", () => {
 		const app = nextApp({
 			port: 4000,
 			next: "pnpm exec next",
 			args: ["--turbopack"],
 			concurrency: 2,
+			compileCache: "/tmp/custom-cache",
+			adapter: false,
+			tailwindCache: false,
 			host: "0.0.0.0",
 			essential: false,
 		});
 		expect(app.devCommand).toBe(
-			`${NEXT_TELEMETRY_OFF} ${nextConcurrencyEnv(2)} exec pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack`,
+			`${NEXT_TELEMETRY_OFF} ${nextConcurrencyEnv(2)} ${nextCompileCacheEnv("/tmp/custom-cache")} exec pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack`,
 		);
 		expect(app.host).toBe("0.0.0.0");
 		expect(app.essential).toBe(false);
 		expect(app).not.toHaveProperty("next");
 		expect(app).not.toHaveProperty("args");
 		expect(app).not.toHaveProperty("concurrency");
+		expect(app).not.toHaveProperty("compileCache");
+		expect(app).not.toHaveProperty("adapter");
+		expect(app).not.toHaveProperty("tailwindCache");
 
 		const uncapped = nextApp({
 			port: 4000,
 			next: "pnpm exec next",
 			concurrency: false,
+			compileCache: false,
+			adapter: false,
+			tailwindCache: false,
+			turbopackCache: false,
+			preserveNextEnv: false,
+			routeHints: false,
 		});
 		expect(uncapped.devCommand).toBe(
 			`${NEXT_TELEMETRY_OFF} exec pnpm exec next dev --port=$PORT --hostname=$HOST`,
 		);
+		expect(uncapped).not.toHaveProperty("nextDev");
 		expect(() => nextApp({ port: 4000, concurrency: 0 })).toThrow(RangeError);
 		expect(() => nextApp({ port: 4000, concurrency: 1.5 })).toThrow(RangeError);
 	});
@@ -165,12 +192,36 @@ describe("nextApp", () => {
 		expect(reportedPid).toBe(child.pid);
 	});
 
-	it("caps default Turbopack worker threads sensibly across core counts", () => {
-		expect(defaultNextConcurrency(1)).toBe(1);
-		expect(defaultNextConcurrency(2)).toBe(2);
-		expect(defaultNextConcurrency(4)).toBe(4);
-		expect(defaultNextConcurrency(16)).toBe(4);
-		expect(defaultNextConcurrency(64)).toBe(4);
+	it("scales default Turbopack worker threads with core count and backs off under load", () => {
+		expect(defaultNextConcurrency(1, 0)).toBe(1);
+		expect(defaultNextConcurrency(2, 0)).toBe(2);
+		expect(defaultNextConcurrency(4, 0)).toBe(4);
+		expect(defaultNextConcurrency(8, 0)).toBe(4);
+		expect(defaultNextConcurrency(16, 1)).toBe(8);
+		expect(defaultNextConcurrency(32, 2)).toBe(16);
+		expect(defaultNextConcurrency(64, 2)).toBe(16);
+		expect(defaultNextConcurrency(64, 58)).toBe(6);
+		expect(defaultNextConcurrency(64, 62)).toBe(4);
+	});
+
+	it("sets NODE_COMPILE_CACHE unless the app's env already sets it", async () => {
+		const { devCommand } = nextApp({
+			port: 1,
+			compileCache: "/tmp/buncargo compile cache",
+			next: `sh -c 'echo "$NODE_COMPILE_CACHE"' next`,
+		});
+		const run = async (env: Record<string, string>) => {
+			const child = Bun.spawn(["/bin/sh", "-c", devCommand], {
+				env: { PATH: process.env.PATH ?? "", PORT: "1", HOST: "x", ...env },
+				stdout: "pipe",
+			});
+			return (await new Response(child.stdout).text()).trim();
+		};
+		expect(await run({})).toBe("/tmp/buncargo compile cache");
+		expect(await run({ NODE_COMPILE_CACHE: "/custom/dir" })).toBe(
+			"/custom/dir",
+		);
+		expect(await run({ NODE_COMPILE_CACHE: "" })).toBe("");
 	});
 
 	it("wraps the command it builds, so the config need not rebuild it", () => {
@@ -180,7 +231,7 @@ describe("nextApp", () => {
 			wrap: (dev) => `${dev} | pnpm exec pino-pretty`,
 		});
 		expect(app.devCommand).toBe(
-			`${NEXT_TELEMETRY_OFF} ${defaultConcurrency} pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty`,
+			`${defaultEnvPrefix} pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty`,
 		);
 		expect(app).not.toHaveProperty("wrap");
 	});

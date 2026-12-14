@@ -99,6 +99,13 @@ export function barOfferOptedOut(
 	return env.BUNCARGO_BAR === "0";
 }
 
+/** `BUNCARGO_NEXT_STOCK=1` - bypass buncargo's Next.js dev adapter and caches. */
+export function nextStockModeEnabled(
+	env: NodeJS.ProcessEnv = process.env,
+): boolean {
+	return env.BUNCARGO_NEXT_STOCK === "1";
+}
+
 /**
  * `BUNCARGO_CLI_NAME` - the wrapper command name shown in user-facing hints
  * (e.g. `kanpla-buncargo`), defaulting to `"buncargo"`.
