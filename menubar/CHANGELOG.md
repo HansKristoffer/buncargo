@@ -1,5 +1,12 @@
 # Changelog
 
+## [15.6.1](https://github.com/HansKristoffer/buncargo/compare/bar-v15.6.0...bar-v15.6.1) (2026-12-14)
+
+
+### Performance Improvements
+
+* **cli:** speed up dev boot, checks, cleanup and bar polling ([#216](https://github.com/HansKristoffer/buncargo/issues/216)) ([9bfdfd5](https://github.com/HansKristoffer/buncargo/commit/9bfdfd5e1790647484eacd6d4e65e3e6c01ffec8))
+
 ## [15.6.0](https://github.com/HansKristoffer/buncargo/compare/bar-v15.5.0...bar-v15.6.0) (2026-11-30)
 
 

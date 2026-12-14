@@ -1,5 +1,23 @@
 # Changelog
 
+## [17.15.0](https://github.com/HansKristoffer/buncargo/compare/v17.14.1...v17.15.0) (2026-12-14)
+
+
+### Features
+
+* **next:** add Next dev caches, adapter, MCP hints, and overlap migrations ([#215](https://github.com/HansKristoffer/buncargo/issues/215)) ([5504de1](https://github.com/HansKristoffer/buncargo/commit/5504de18f1553f4e5ed31e5175f9bc6f120dd64e))
+
+
+### Bug Fixes
+
+* **process:** deduplicate unchanged file events in app watcher ([#217](https://github.com/HansKristoffer/buncargo/issues/217)) ([0e9926f](https://github.com/HansKristoffer/buncargo/commit/0e9926f1f3245a0ac27fd4d87fb3a2fa9292323d))
+
+
+### Performance Improvements
+
+* **cli:** speed up checks, startup and log handling ([#213](https://github.com/HansKristoffer/buncargo/issues/213)) ([b519bf4](https://github.com/HansKristoffer/buncargo/commit/b519bf49787178f6b9506e6c48284932c83c84f5))
+* **cli:** speed up dev boot, checks, cleanup and bar polling ([#216](https://github.com/HansKristoffer/buncargo/issues/216)) ([9bfdfd5](https://github.com/HansKristoffer/buncargo/commit/9bfdfd5e1790647484eacd6d4e65e3e6c01ffec8))
+
 ## [17.14.1](https://github.com/HansKristoffer/buncargo/compare/v17.14.0...v17.14.1) (2026-12-13)
 
 
