@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Clock } from "./clock";
 import { pollUntil } from "./deadline";
 import { CI_ENV_VARS } from "./runtime-flags";
 
@@ -262,4 +263,80 @@ export function freePorts(count: number): number[] {
 	const ports = listeners.map((listener) => listener.port);
 	for (const listener of listeners) listener.stop(true);
 	return ports;
+}
+
+/** Controllable virtual clock for deterministic time-based tests (Effect's `TestClock` pattern). */
+export interface TestClock extends Clock {
+	/** Advance virtual time by `ms`, firing due timers in chronological order. */
+	advance(ms: number): void;
+	/**
+	 * Advance virtual time by `ms`, flushing microtasks after each timer fires
+	 * so async retry/poll chains can schedule subsequent timers in zero wall time.
+	 */
+	advanceAsync(ms: number): Promise<void>;
+	/** Number of scheduled timers still pending. */
+	pendingTimers(): number;
+}
+
+/** A deterministic virtual clock that advances only when told. */
+export function createTestClock(initialNow = 0): TestClock {
+	let current = initialNow;
+	let nextId = 1;
+	const timers: { id: number; at: number; fire: () => void }[] = [];
+
+	const takeNextDue = (limit: number) => {
+		let bestIndex = -1;
+		for (let i = 0; i < timers.length; i++) {
+			const entry = timers[i];
+			if (entry.at > limit) continue;
+			if (
+				bestIndex === -1 ||
+				entry.at < timers[bestIndex].at ||
+				(entry.at === timers[bestIndex].at && entry.id < timers[bestIndex].id)
+			) {
+				bestIndex = i;
+			}
+		}
+		if (bestIndex === -1) return undefined;
+		return timers.splice(bestIndex, 1)[0];
+	};
+
+	const flushMicrotasks = async () => {
+		for (let i = 0; i < 6; i++) await Promise.resolve();
+	};
+
+	return {
+		now: () => current,
+		setTimer(fire, ms) {
+			const entry = { id: nextId++, at: current + Math.max(0, ms), fire };
+			timers.push(entry);
+			return () => {
+				const index = timers.indexOf(entry);
+				if (index !== -1) timers.splice(index, 1);
+			};
+		},
+		advance(ms) {
+			const target = current + ms;
+			for (;;) {
+				const next = takeNextDue(target);
+				if (!next) break;
+				current = Math.max(current, next.at);
+				next.fire();
+			}
+			current = target;
+		},
+		async advanceAsync(ms) {
+			const target = current + ms;
+			await flushMicrotasks();
+			for (;;) {
+				const next = takeNextDue(target);
+				if (!next) break;
+				current = Math.max(current, next.at);
+				next.fire();
+				await flushMicrotasks();
+			}
+			current = target;
+		},
+		pendingTimers: () => timers.length,
+	};
 }

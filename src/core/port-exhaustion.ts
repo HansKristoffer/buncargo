@@ -1,4 +1,5 @@
 import { typedSwitch } from "hanzio";
+import type { RunFailureCode, TaggedError } from "./errors";
 import {
 	type OffsetClaim,
 	offsetClaimHolder,
@@ -34,8 +35,20 @@ export interface BlockedOffset {
 	unusable: boolean;
 }
 
+interface PortBlockExhaustedInput {
+	readonly root: string;
+	readonly range: { min: number; max: number; hashed: number };
+	readonly blocked: BlockedOffset[];
+	/** The claims the scan read, by key. */
+	readonly claims: Record<string, OffsetClaim>;
+	/** The first claim-free offset above the range whose ports stay valid, for `ports pin`. */
+	readonly pinnable: number | undefined;
+}
+
 /** Every block of the range is taken. What a full range reclaims from. */
-export class PortBlockExhaustedError extends Error {
+export class PortBlockExhaustedError extends Error implements TaggedError {
+	readonly _tag = "PortBlockExhausted";
+	readonly failureCode: RunFailureCode = "PORT_EXHAUSTED";
 	readonly root: string;
 	readonly range: { min: number; max: number; hashed: number };
 	readonly blocked: BlockedOffset[];
@@ -45,7 +58,7 @@ export class PortBlockExhaustedError extends Error {
 	readonly pinnable: number | undefined;
 
 	constructor(
-		input: Omit<PortBlockExhaustedError, keyof Error>,
+		input: PortBlockExhaustedInput,
 		outcome: {
 			reclaim: ReclaimOutcome;
 			states?: Record<string, ClaimState>;
@@ -219,7 +232,7 @@ export const CLAIM_STATE_LABELS: Record<ClaimState, string> = {
  * reader has found them, its state, then the commands that free a block.
  */
 export function describePortExhaustion(
-	input: Omit<PortBlockExhaustedError, keyof Error>,
+	input: PortBlockExhaustedInput,
 	outcome: {
 		reclaim: ReclaimOutcome;
 		states?: Record<string, ClaimState>;

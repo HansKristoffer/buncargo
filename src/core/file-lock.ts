@@ -1,14 +1,17 @@
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
-import { abortableSleep } from "./deadline";
+import { abortableSleep, exponentialBackoff } from "./deadline";
+import type { TaggedError } from "./errors";
 import { recordStartupMetric } from "./startup-metrics";
 import { chownToInvokingUser } from "./state-paths";
 
 const MAX_LOCK_POLL_MS = 20;
 const LOCK_TIMEOUT_MS = 5000;
 
-export class FileLockTimeoutError extends Error {
+export class FileLockTimeoutError extends Error implements TaggedError {
+	readonly _tag = "FileLockTimeout";
+	readonly timeout = true as const;
 	readonly code = "BUNCARGO_LOCK_TIMEOUT";
 	constructor(
 		readonly target: string,
@@ -107,7 +110,12 @@ function lockAttempt(target: string, timeoutMs = LOCK_TIMEOUT_MS) {
 	const startedAt = performance.now();
 	const deadline = startedAt + timeoutMs;
 	const flock = flockOperation();
-	let delayMs = 1;
+	const backoff = exponentialBackoff({
+		initialMs: 1,
+		maxMs: MAX_LOCK_POLL_MS,
+		jitter: "equal",
+	});
+	let attempt = 0;
 	return (fd: number) => {
 		if (flock(fd)) {
 			recordStartupMetric("lock wait ms", performance.now() - startedAt);
@@ -120,9 +128,7 @@ function lockAttempt(target: string, timeoutMs = LOCK_TIMEOUT_MS) {
 			throw new FileLockTimeoutError(target, timeoutMs);
 		}
 
-		const wait = Math.min(remaining, delayMs * (1 + Math.random()));
-		delayMs = Math.min(MAX_LOCK_POLL_MS, delayMs * 2);
-		return wait;
+		return Math.min(remaining, backoff(attempt++));
 	};
 }
 

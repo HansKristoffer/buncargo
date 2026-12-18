@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import type { TaggedError } from "./errors";
 import { isCI } from "./runtime-flags";
 import { chownToInvokingUser, getStateDir, stateFilePath } from "./state-paths";
 
@@ -48,7 +49,10 @@ export interface PromptChoice<T> {
 }
 
 /** Ctrl-C or Ctrl-D at a prompt: the question has no answer. */
-export class PromptInterruptedError extends Error {
+export class PromptInterruptedError extends Error implements TaggedError {
+	readonly _tag = "PromptInterrupted";
+	readonly cancelled = true as const;
+
 	constructor() {
 		super("Interrupted.");
 		this.name = "PromptInterruptedError";

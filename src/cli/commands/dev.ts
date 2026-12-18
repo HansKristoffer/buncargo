@@ -1,6 +1,10 @@
 import type { RunEntry } from "../../core/run-registry";
 import { cliName, detachedRunMode } from "../../core/runtime-flags";
-import { createNoopPhaseTimer, createPhaseTimer } from "../../core/timing";
+import {
+	createNoopPhaseTimer,
+	createPhaseTimer,
+	withPhase,
+} from "../../core/timing";
 import { defineCommand } from "../command-spec";
 import {
 	assertDevArgs,
@@ -230,23 +234,25 @@ export const devCommand = defineCommand({
 			: createNoopPhaseTimer();
 
 		try {
-			// Overlap loading run-cli with config evaluation so the CLI runtime
-			// module graph is ready the moment `loadDevEnv` returns.
-			const runCliModule = import("../run-cli");
-			runCliModule.catch(() => {});
+			await timer.run(async () => {
+				// Overlap loading run-cli with config evaluation so the CLI runtime
+				// module graph is ready the moment `loadDevEnv` returns.
+				const runCliModule = import("../run-cli");
+				runCliModule.catch(() => {});
 
-			// The runtime has to be known before the environment is built, so it is
-			// read here rather than inside runCli, which is handed a finished env.
-			const env = await timer.measure("config and ports", async () =>
-				(await import("../../loader")).loadDevEnv({
-					configPath: parsed.values.config,
-					containerRuntime: parsed.values.runtime,
-					profile: parsed.values.profile,
-					onlyApps: requestedApps(parsed),
-				}),
-			);
+				// The runtime has to be known before the environment is built, so it is
+				// read here rather than inside runCli, which is handed a finished env.
+				const env = await withPhase("config and ports", async () =>
+					(await import("../../loader")).loadDevEnv({
+						configPath: parsed.values.config,
+						containerRuntime: parsed.values.runtime,
+						profile: parsed.values.profile,
+						onlyApps: requestedApps(parsed),
+					}),
+				);
 
-			await (await runCliModule).runCli(env, { parsed, timer });
+				await (await runCliModule).runCli(env, { parsed, timer });
+			});
 		} catch (error) {
 			timer.report();
 			throw error;

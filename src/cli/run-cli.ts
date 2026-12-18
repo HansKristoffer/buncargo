@@ -10,6 +10,7 @@ import {
 } from "../container-runtime";
 import { describeLeaseRefusal, leaseTakeoverHints } from "../core/app-leases";
 import { environmentOpenUrl } from "../core/app-url";
+import { MONOTONIC_CLOCK } from "../core/clock";
 import { withSignal } from "../core/deadline";
 import {
 	getRoutesPath,
@@ -34,6 +35,7 @@ import {
 	recordRunCapture,
 } from "../core/run-publish";
 import { detachedRunMode, isCI } from "../core/runtime-flags";
+import { ResourceScope, scopeFailure, withScope } from "../core/scope";
 import {
 	formatDone,
 	formatStep,
@@ -323,7 +325,7 @@ async function runDevCommand<
 	// The first SIGINT/SIGTERM/SIGHUP aborts the run with `RunInterrupted`; a
 	// second exits, unless apps are still stopping (`dev-interrupts.ts`).
 	const interrupts = listenForInterrupts({
-		clock: () => performance.now(),
+		clock: MONOTONIC_CLOCK.now,
 		stopping: () => [...runningApps],
 		warn: (apps) => {
 			const names = apps.join(", ");
@@ -381,70 +383,110 @@ async function runDevCommand<
 	let reachedReady = false;
 	let pendingServices: BackgroundServices | undefined;
 	const failureContext: DevFailureContext = { setupHints: [] };
+	let caughtError: unknown;
+	let didThrow = false;
+
+	// Registered outer-to-inner so close() unwinds LIFO: drain background
+	// services, tear down incomplete boot, report timing, release hosts/tunnels/
+	// leases/run, print any failure last, then detach signal & crash listeners.
+	const commandScope = new ResourceScope();
+	commandScope.defer(() => {
+		interrupts.dispose();
+		process.off("uncaughtException", onCrash);
+		process.off("unhandledRejection", onCrash);
+	});
+	commandScope.defer(() => {
+		// Last, after teardown's own messages: agents read `dev | tail`.
+		if (failure) {
+			const { message, hints } = formatRunFailure(failure);
+			log.errorNow(message, hints);
+		}
+	});
+	commandScope.defer(() => teardown(activeEnv, tunnels, connect));
+	commandScope.defer(() => {
+		// A run interrupted before it was ready ends here too; its breakdown
+		// is the one `--timing` was asked for.
+		timer.report();
+	});
+	commandScope.defer(async () => {
+		if (failure && !reachedReady && !isOneShot(args.values)) {
+			await internalsOf(activeEnv).teardownFailedBoot();
+		}
+	});
+	commandScope.defer(async () => {
+		if (pendingServices) {
+			await pendingServices.interrupt();
+		}
+	});
+
 	try {
-		const requestedProfile = args.values.profile;
-		if (requestedProfile !== undefined) {
-			// Validate profile existence with hints inside `try` so listeners and
-			// detached failure reports still settle cleanly on an unknown profile.
-			selectProfileApps(env, requestedProfile);
-			const envInternals = internalsOf(env);
-			if (envInternals.activeProfile !== requestedProfile) {
-				activeEnv = envInternals.withProfile(requestedProfile);
+		await timer.run(async () => {
+			const requestedProfile = args.values.profile;
+			if (requestedProfile !== undefined) {
+				// Validate profile existence with hints inside `try` so listeners and
+				// detached failure reports still settle cleanly on an unknown profile.
+				selectProfileApps(env, requestedProfile);
+				const envInternals = internalsOf(env);
+				if (envInternals.activeProfile !== requestedProfile) {
+					activeEnv = envInternals.withProfile(requestedProfile);
+				}
 			}
-		}
 
-		// Explicitly named apps (also programmatic `runCli(env, { args: ["firebase"] })`)
-		// and `seed.afterApps` for `--seed` stay in `activeApps` even when the
-		// profile omits them.
-		const explicitApps = requestedApps(args);
-		const activeInternals = internalsOf(activeEnv);
-		const requiredActiveApps =
-			explicitApps ??
-			(args.values.seed && activeInternals.config.seed?.afterApps?.length
-				? [
-						...(activeInternals.activeApps ?? []),
-						...activeInternals.config.seed.afterApps,
-					]
-				: undefined);
-		if (
-			requiredActiveApps !== undefined &&
-			activeInternals.activeApps !== undefined &&
-			requiredActiveApps.some((app) => !activeInternals.activeApps?.has(app))
-		) {
-			activeEnv = activeInternals.withOnlyApps(requiredActiveApps);
-		}
+			// Explicitly named apps (also programmatic `runCli(env, { args: ["firebase"] })`)
+			// and `seed.afterApps` for `--seed` stay in `activeApps` even when the
+			// profile omits them.
+			const explicitApps = requestedApps(args);
+			const activeInternals = internalsOf(activeEnv);
+			const requiredActiveApps =
+				explicitApps ??
+				(args.values.seed && activeInternals.config.seed?.afterApps?.length
+					? [
+							...(activeInternals.activeApps ?? []),
+							...activeInternals.config.seed.afterApps,
+						]
+					: undefined);
+			if (
+				requiredActiveApps !== undefined &&
+				activeInternals.activeApps !== undefined &&
+				requiredActiveApps.some((app) => !activeInternals.activeApps?.has(app))
+			) {
+				activeEnv = activeInternals.withOnlyApps(requiredActiveApps);
+			}
 
-		tunnels = createTunnelCoordinator(
-			activeEnv,
-			{ resolveExposeTargets, startPublicTunnels, stopPublicTunnels },
-			{
-				exposeRequested: exposeRequested(args.values),
+			tunnels = createTunnelCoordinator(
+				activeEnv,
+				{ resolveExposeTargets, startPublicTunnels, stopPublicTunnels },
+				{
+					exposeRequested: exposeRequested(args.values),
+					signal: controller.signal,
+				},
+			);
+
+			if (!isOneShot(args.values) && !args.values.down && !args.values.reset) {
+				connect = createDevConnect();
+			}
+
+			exitCode = await runDevFlow(activeEnv, args, tunnels, {
+				watchdog,
+				connect,
+				timer,
 				signal: controller.signal,
-			},
-		);
-
-		if (!isOneShot(args.values) && !args.values.down && !args.values.reset) {
-			connect = createDevConnect();
-		}
-
-		exitCode = await runDevFlow(activeEnv, args, tunnels, {
-			watchdog,
-			connect,
-			timer,
-			signal: controller.signal,
-			failureContext,
-			runningApps,
-			setPendingServices: (services) => {
-				pendingServices = services;
-			},
-			markReady: () => {
-				reachedReady = true;
-			},
+				failureContext,
+				runningApps,
+				setPendingServices: (services) => {
+					pendingServices = services;
+				},
+				markReady: () => {
+					reachedReady = true;
+				},
+			});
+			// A run that only held services returns normally from the abort.
+			if (crash) throw crash.error;
 		});
-		// A run that only held services returns normally from the abort.
-		if (crash) throw crash.error;
 	} catch (thrown) {
+		didThrow = true;
 		const error = crash ? crash.error : thrown;
+		caughtError = error;
 		controller.abort(error);
 		exitCode = 1;
 		// The prompt re-raises SIGINT, which arrives after this.
@@ -458,28 +500,9 @@ async function runDevCommand<
 			appendDetachedReport(activeEnv.root, "failures", [failure]);
 		}
 	} finally {
-		if (pendingServices) {
-			pendingServices.cancel();
-			await pendingServices.settled();
-		}
-		if (failure && !reachedReady && !isOneShot(args.values)) {
-			await internalsOf(activeEnv).teardownFailedBoot();
-		}
-		// A run interrupted before it was ready ends here too; its breakdown
-		// is the one `--timing` was asked for.
-		timer.report();
-		try {
-			await teardown(activeEnv, tunnels, connect);
-		} finally {
-			// Last, after teardown's own messages: agents read `dev | tail`.
-			if (failure) {
-				const { message, hints } = formatRunFailure(failure);
-				log.errorNow(message, hints);
-			}
-			interrupts.dispose();
-			process.off("uncaughtException", onCrash);
-			process.off("unhandledRejection", onCrash);
-		}
+		await commandScope.close(
+			didThrow ? scopeFailure(caughtError, controller.signal) : { ok: true },
+		);
 	}
 
 	// 128 + the signal however an interrupted run ended: one that only held
@@ -508,25 +531,35 @@ async function teardown<
 	connect?: DevConnect,
 ): Promise<void> {
 	await flushRunPatches(env);
-	const hosts = releaseNamedHosts(namedHostsOf(env));
-	const results = await Promise.allSettled([
-		tunnels?.stop(),
-		connect?.stop(),
-		hosts,
-		releaseLeases(env.sessionId),
+	const warnings: string[] = [];
+	const scope = new ResourceScope();
+	scope.deferParallel([
+		() => tunnels?.stop(),
+		() => connect?.stop(),
+		async () => {
+			warnings.push(...(await releaseNamedHosts(namedHostsOf(env))));
+		},
+		() => releaseLeases(env.sessionId),
 		// Releases rather than withdraws: a run that owns containers leaves
 		// its entry behind, because that entry is what tells the sweep the
 		// containers may still be reused and for how long. A run with none
 		// is withdrawn outright, there being nothing to come back for.
-		env.releaseRun(),
+		() => env.releaseRun(),
 	]);
-	for (const result of results) {
-		if (result.status === "rejected") {
-			log.warn(`Cleanup failed: ${String(result.reason)}`);
-		}
-	}
+	await scope.close(
+		{ ok: true },
+		{
+			onError: (error) => {
+				const reasons =
+					error instanceof AggregateError ? error.errors : [error];
+				for (const reason of reasons) {
+					log.warn(`Cleanup failed: ${String(reason)}`);
+				}
+			},
+		},
+	);
 
-	for (const warning of await hosts.catch(() => [])) log.warn(warning);
+	for (const warning of warnings) log.warn(warning);
 }
 
 /** Ask, or refuse without a terminal, before `--reset` or `--down --all`. */
@@ -1025,54 +1058,61 @@ async function runDevFlow<
 				);
 			}
 
-			let view: Awaited<ReturnType<typeof openDevOutput>> | undefined;
-			let spawnedPids: Record<string, number> = {};
-			try {
-				const pids = await pipeline.seedWithPrerequisites(prepared, {
-					apps: startablePrereqs,
-					reused: prereqClassified.reusedApps,
-					leasePolicy: cliLeasePolicy({
-						takeover: () => initialTakeover(false),
-					}),
-					signal,
-					open: async (claimed) => {
-						const [firstSkip] = claimed.skipped;
-						if (firstSkip) {
-							throw new CliError(
-								`--seed cannot start ${firstSkip.app}: ${firstSkip.key} is in use by another run.`,
-								[
-									...describeLeaseRefusal(firstSkip),
-									...leaseTakeoverHints(firstSkip),
-								],
-							);
-						}
-						view = await openDevOutput(env, claimed.apps, { tui: "off" });
-						failureContext.output = view.output;
-						signal.throwIfAborted();
-						view.start();
-						return view.output;
-					},
-					reactiveTasks: false,
-					onAppPhase: (name, life, previous) => {
-						trackRunning(options.runningApps, name, life, previous);
-					},
-				});
-				spawnedPids = Object.fromEntries(
-					Object.entries(pids).filter(
-						(entry): entry is [string, number] => entry[1] !== undefined,
-					),
-				);
-			} finally {
-				try {
+			await withScope(
+				async (seedScope) => {
+					const pids = await pipeline.seedWithPrerequisites(prepared, {
+						apps: startablePrereqs,
+						reused: prereqClassified.reusedApps,
+						leasePolicy: cliLeasePolicy({
+							takeover: () => initialTakeover(false),
+						}),
+						signal,
+						open: async (claimed) => {
+							const [firstSkip] = claimed.skipped;
+							if (firstSkip) {
+								throw new CliError(
+									`--seed cannot start ${firstSkip.app}: ${firstSkip.key} is in use by another run.`,
+									[
+										...describeLeaseRefusal(firstSkip),
+										...leaseTakeoverHints(firstSkip),
+									],
+								);
+							}
+							const view = await openDevOutput(env, claimed.apps, {
+								tui: "off",
+							});
+							seedScope.defer(() => view.stop());
+							failureContext.output = view.output;
+							signal.throwIfAborted();
+							view.start();
+							return view.output;
+						},
+						reactiveTasks: false,
+						onAppPhase: (name, life, previous) => {
+							trackRunning(options.runningApps, name, life, previous);
+						},
+					});
+					const spawnedPids = Object.fromEntries(
+						Object.entries(pids).filter(
+							(entry): entry is [string, number] => entry[1] !== undefined,
+						),
+					);
 					if (Object.keys(spawnedPids).length > 0) {
-						await stopDevServers(spawnedPids);
+						seedScope.defer(() => {
+							for (const name of Object.keys(spawnedPids)) {
+								options.runningApps.delete(name);
+							}
+						});
+						seedScope.defer(() => stopDevServers(spawnedPids));
 					}
-				} finally {
-					for (const name of Object.keys(spawnedPids))
-						options.runningApps.delete(name);
-					await view?.stop();
-				}
-			}
+				},
+				{
+					signal,
+					onCleanupError: (error) => {
+						log.warn(`Cleanup failed: ${getErrorMessage(error)}`);
+					},
+				},
+			);
 
 			signal.throwIfAborted();
 			log.line();
@@ -1370,268 +1410,281 @@ async function runDevFlow<
 		}
 	};
 
-	let downstreamLinksTask: Promise<unknown> | undefined;
-	try {
-		// After every prompt and the banner, which stay in the scrollback, and
-		// never for a run already interrupted.
-		signal.throwIfAborted();
-		view.start();
-		// Route progress lines (such as overlapping migrations and post-app seed status)
-		// through RunOutput while the view is active so they never write raw text over the TUI.
-		pipeline.reportTo({
-			log: (line) =>
-				view.output.announce("buncargo", stripTerminalOutput(line).trim(), {
-					raw: line,
-				}),
-			commandLine: (line) => view.output.line("buncargo", line),
-		});
-		// The TUI covers that scrollback: repeat why an app is missing, and why
-		// the URLs are `localhost:port`, in its Overview (events are not
-		// printed again in stream mode).
-		for (const warning of printedHostsWarnings) {
-			view.output.event("buncargo", warning, "warn");
-		}
-		for (const warning of linkWarnings) {
-			view.output.event("buncargo", warning, "warn");
-		}
-		for (const skip of leaseSkips) {
-			for (const line of leaseSkipLines(skip)) {
-				view.output.event(skip.app, line, "warn");
-			}
-		}
+	return withScope(
+		async (viewScope) => {
+			viewScope.defer(() => view.stop());
+			// First, so teardown's messages land on the user's own screen.
+			viewScope.defer(() => pipeline.reportTo(TERMINAL_OUTPUT));
 
-		const publishSource = {
-			sessionId: env.sessionId,
-			urls: env.urls,
-			loopbackUrls: env.loopbackUrls,
-			publicUrls: env.publicUrls,
-			hosts: env.hosts,
-			apps: env.apps,
-			details: env.details,
-			exportedEnv: (selection?: {
-				apps?: readonly string[];
-				services?: readonly string[];
-				production?: boolean;
-			}) =>
-				pipeline.exportedEnv({
-					apps: [
-						...new Set([
-							...Object.keys(appsForDev),
-							...[...view.output.states.keys()].filter(
-								(name) => name in env.apps,
-							),
-						]),
-					],
-					services: plan.requiredServiceKeys,
-					production: false,
-					...selection,
-				}),
-		};
-
-		options.setPendingServices(undefined);
-		await pipeline.spawn(claimed, {
-			signal,
-			initialPortOwners: wave1PortOwners,
-			prepare: holds
-				? async (sessionSignal) => {
-						await tunnels.openOwnedTunnels(sessionSignal);
-						void recordAppUrls(publishSource, Object.keys(appsForDev));
-					}
-				: undefined,
-			onSeedReady: () => {
-				if (!holds) {
-					view.output.announce("buncargo", "All servers ready", {
-						raw: formatDone("All servers ready"),
-					});
-				}
-			},
-			stayOpen: holds ? untilAborted : undefined,
-			onReady: async (readySignal) => {
-				options.markReady();
-				if (!holds) timer.record("app readiness", appsElapsed());
-				timer.report();
-				if (servicesOnly) {
-					log.success("Services ready. Press Ctrl-C to end the run.");
-				}
-				if (args.values["with-links"] && checkingLinks) {
-					// Flush our `ready` app rows before launching downstream companions
-					// that list this checkout as `required: true`. In the background:
-					// this run is up whether or not they start.
-					await flushRunPatches(env);
-					const inspections = await resolveLinks();
-					downstreamLinksTask = startLinks(
-						inspections,
-						"after",
-						readySignal ?? signal,
-						view.output,
-					).catch(() => {});
-				}
-			},
-			attach: args.values.attach,
-			extraArgs: [...args.passthrough],
-			output: view.output,
-			waitForExit: true,
-			reseedAfterRestart: reseeding,
-			onSeedRuns: (runs) => {
-				seedRuns = runs;
-			},
-			onSignal: () => {
-				// Teardown releases again and reports a failure that stays.
-				void env
-					.releaseRun()
-					.catch((error) =>
-						log.warn(
-							`Could not release this run in ~/.buncargo/runs.json: ${String(error)}. Retrying as the run ends.`,
-						),
-					);
-			},
-			// A developer's other apps should not go down with one that
-			// never came up; `ci` and library starts keep failing the run.
-			keepOthersOnFailure: env.onAppFailure !== "stop-run",
-			watch: !args.values["no-watch"],
-			onAppPhase: async (name, life, previous) => {
-				const spawned = trackRunning(options.runningApps, name, life, previous);
-				if (spawned && !firstSpawn) {
-					firstSpawn = true;
-					timer.record("entry to first app spawn", timer.elapsedMs());
-				}
-				const failure = life.end?.failure;
-				const newFailure = failure !== previous.end?.failure;
-				// Never came up while the rest goes on: recorded before the
-				// registry says it failed, which `dev --detach` waits on.
-				const sparedFailure =
-					newFailure &&
-					failure?.kind === "not-ready" &&
-					life.standing !== "essential";
-				if (sparedFailure) {
-					const reported = describeAppFailure({
-						app: name,
-						reason: failure.message,
-						tail: view.output.tail(name),
-						setupHints: failureContext.setupHints,
-					});
-					detached?.appendDetachedReport(env.root, "failures", [reported]);
-				}
-
-				// A non-zero code is the app falling over.
-				const exit = life.end?.exit;
-				if (life.phase === "down" && exit !== previous.end?.exit) {
-					if (exit && exit.code !== null && exit.code !== 0) void explainLoss();
-				}
-				// Activation claimed the first spawn's route; a restart claims
-				// it again in case a takeover moved it away and its run ended.
-				// Done before the new process spawns: its config reads its URL
-				// from the registry as it loads (`getEnvVar`).
-				if (life.phase === "restarting" && previous.phase !== "restarting") {
-					const warning = await reclaimAppRoute(env, name);
-					if (warning) view.output.event(name, warning, "warn");
-				}
-			},
-			onAfterWave1: async (signal) => {
-				await timer.measure("tunnels", () => tunnels.openOwnedTunnels(signal));
-				void recordAppUrls(publishSource, Object.keys(appsForDev));
-			},
-			onCapture: async (app, captured) => {
-				void recordRunCapture(publishSource, app, captured);
-			},
-			// Nothing to wait for without --expose, so needsPublicUrls apps
-			// join wave 1 and get health-checked like everything else.
-			deferPublicUrlApps: exposeRequested(args.values),
-			onLateStart: (start) => {
-				if (leftOut.length === 0) return;
-
-				const { output } = view;
-				const preflightedApps = new Set(Object.keys(appsForDev));
-				const activeRunServices = new Set(plan.requiredServiceKeys);
-				let servicesPreparedForPendingStart = false;
-				bindLateStarts(output, {
-					apps: env.apps,
-					services: env.services,
-					runServices: activeRunServices,
-					running: () => [
-						...[...output.states.keys()].filter((name) => name in env.apps),
-						...Object.keys(classifiedApps.reusedApps),
-					],
-					prepareServices: async (missingServices) => {
-						output.announce(
-							"buncargo",
-							`Starting services for late apps: ${missingServices.join(", ")}`,
-							{
-								raw: formatStep(
-									`Starting services for late apps: ${missingServices.join(", ")}`,
-								),
-							},
-						);
-						const allServices = [
-							...new Set([...activeRunServices, ...missingServices]),
-						];
-						await pipeline.prepare({
-							onlyServices: allServices,
-							prepare: "migrate",
-							startServers: false,
-							seed: "skip",
-							verbose: false,
-							checkLinks: false,
-							claim: prepareOptions.claim,
-							signal,
-						});
-						for (const service of missingServices) {
-							activeRunServices.add(service);
-						}
-						servicesPreparedForPendingStart = true;
-					},
-					servedElsewhere: async (apps) => {
-						const classified = await classify(apps);
-						const [sick] = classified.unhealthy;
-						if (sick) throw new CliError(unhealthyAppMessage(sick));
-						return {
-							reused: Object.keys(classified.reusedApps),
-							portOwners: classified.portOwners,
-						};
-					},
-					preflight: async (names) => {
-						const ran = await runLatePreflight(
-							env as unknown as AnyDevEnvironment,
-							pipeline.config.preflight,
-							names,
-							[...preflightedApps],
-						);
-						for (const name of names) preflightedApps.add(name);
-						return ran;
-					},
-					start: async (more, options) => {
-						const startedServices = servicesPreparedForPendingStart;
-						servicesPreparedForPendingStart = false;
-						for (const name of Object.keys(more)) {
-							const warning = await reclaimAppRoute(env, name);
-							if (warning) output.event(name, warning, "warn");
-						}
-						return start(more, {
-							...options,
-							serviceNames: [...activeRunServices],
-							runBeforeServers:
-								startedServices &&
-								pipeline.config.hooks?.beforeServers !== undefined,
-						});
-					},
-					// Never a prompt over the TUI; `--takeover` still takes one over.
-					leasePolicy: cliLeasePolicy({
-						takeover: () => takeover,
-						interactive: false,
+			// After every prompt and the banner, which stay in the scrollback, and
+			// never for a run already interrupted.
+			signal.throwIfAborted();
+			view.start();
+			// Route progress lines (such as overlapping migrations and post-app seed status)
+			// through RunOutput while the view is active so they never write raw text over the TUI.
+			pipeline.reportTo({
+				log: (line) =>
+					view.output.announce("buncargo", stripTerminalOutput(line).trim(), {
+						raw: line,
 					}),
-					signal,
-				});
+				commandLine: (line) => view.output.line("buncargo", line),
+			});
+			// The TUI covers that scrollback: repeat why an app is missing, and why
+			// the URLs are `localhost:port`, in its Overview (events are not
+			// printed again in stream mode).
+			for (const warning of printedHostsWarnings) {
+				view.output.event("buncargo", warning, "warn");
+			}
+			for (const warning of linkWarnings) {
+				view.output.event("buncargo", warning, "warn");
+			}
+			for (const skip of leaseSkips) {
+				for (const line of leaseSkipLines(skip)) {
+					view.output.event(skip.app, line, "warn");
+				}
+			}
+
+			const publishSource = {
+				sessionId: env.sessionId,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				publicUrls: env.publicUrls,
+				hosts: env.hosts,
+				apps: env.apps,
+				details: env.details,
+				exportedEnv: (selection?: {
+					apps?: readonly string[];
+					services?: readonly string[];
+					production?: boolean;
+				}) =>
+					pipeline.exportedEnv({
+						apps: [
+							...new Set([
+								...Object.keys(appsForDev),
+								...[...view.output.states.keys()].filter(
+									(name) => name in env.apps,
+								),
+							]),
+						],
+						services: plan.requiredServiceKeys,
+						production: false,
+						...selection,
+					}),
+			};
+
+			options.setPendingServices(undefined);
+			await pipeline.spawn(claimed, {
+				signal,
+				initialPortOwners: wave1PortOwners,
+				prepare: holds
+					? async (sessionSignal) => {
+							await tunnels.openOwnedTunnels(sessionSignal);
+							void recordAppUrls(publishSource, Object.keys(appsForDev));
+						}
+					: undefined,
+				onSeedReady: () => {
+					if (!holds) {
+						view.output.announce("buncargo", "All servers ready", {
+							raw: formatDone("All servers ready"),
+						});
+					}
+				},
+				stayOpen: holds ? untilAborted : undefined,
+				onReady: async (readySignal) => {
+					options.markReady();
+					if (!holds) timer.record("app readiness", appsElapsed());
+					timer.report();
+					if (servicesOnly) {
+						log.success("Services ready. Press Ctrl-C to end the run.");
+					}
+					if (args.values["with-links"] && checkingLinks) {
+						// Flush our `ready` app rows before launching downstream companions
+						// that list this checkout as `required: true`. In the background:
+						// this run is up whether or not they start.
+						await flushRunPatches(env);
+						const inspections = await resolveLinks();
+						viewScope.fork(
+							(linkSignal) =>
+								startLinks(inspections, "after", linkSignal, view.output).then(
+									() => {},
+								),
+							{ parent: readySignal ?? signal },
+						);
+					}
+				},
+				attach: args.values.attach,
+				extraArgs: [...args.passthrough],
+				output: view.output,
+				waitForExit: true,
+				reseedAfterRestart: reseeding,
+				onSeedRuns: (runs) => {
+					seedRuns = runs;
+				},
+				onSignal: () => {
+					// Teardown releases again and reports a failure that stays.
+					void env
+						.releaseRun()
+						.catch((error) =>
+							log.warn(
+								`Could not release this run in ~/.buncargo/runs.json: ${String(error)}. Retrying as the run ends.`,
+							),
+						);
+				},
+				// A developer's other apps should not go down with one that
+				// never came up; `ci` and library starts keep failing the run.
+				keepOthersOnFailure: env.onAppFailure !== "stop-run",
+				watch: !args.values["no-watch"],
+				onAppPhase: async (name, life, previous) => {
+					const spawned = trackRunning(
+						options.runningApps,
+						name,
+						life,
+						previous,
+					);
+					if (spawned && !firstSpawn) {
+						firstSpawn = true;
+						timer.record("entry to first app spawn", timer.elapsedMs());
+					}
+					const failure = life.end?.failure;
+					const newFailure = failure !== previous.end?.failure;
+					// Never came up while the rest goes on: recorded before the
+					// registry says it failed, which `dev --detach` waits on.
+					const sparedFailure =
+						newFailure &&
+						failure?.kind === "not-ready" &&
+						life.standing !== "essential";
+					if (sparedFailure) {
+						const reported = describeAppFailure({
+							app: name,
+							reason: failure.message,
+							tail: view.output.tail(name),
+							setupHints: failureContext.setupHints,
+						});
+						detached?.appendDetachedReport(env.root, "failures", [reported]);
+					}
+
+					// A non-zero code is the app falling over.
+					const exit = life.end?.exit;
+					if (life.phase === "down" && exit !== previous.end?.exit) {
+						if (exit && exit.code !== null && exit.code !== 0)
+							void explainLoss();
+					}
+					// Activation claimed the first spawn's route; a restart claims
+					// it again in case a takeover moved it away and its run ended.
+					// Done before the new process spawns: its config reads its URL
+					// from the registry as it loads (`getEnvVar`).
+					if (life.phase === "restarting" && previous.phase !== "restarting") {
+						const warning = await reclaimAppRoute(env, name);
+						if (warning) view.output.event(name, warning, "warn");
+					}
+				},
+				onAfterWave1: async (signal) => {
+					await timer.measure("tunnels", () =>
+						tunnels.openOwnedTunnels(signal),
+					);
+					void recordAppUrls(publishSource, Object.keys(appsForDev));
+				},
+				onCapture: async (app, captured) => {
+					void recordRunCapture(publishSource, app, captured);
+				},
+				// Nothing to wait for without --expose, so needsPublicUrls apps
+				// join wave 1 and get health-checked like everything else.
+				deferPublicUrlApps: exposeRequested(args.values),
+				onLateStart: (start) => {
+					if (leftOut.length === 0) return;
+
+					const { output } = view;
+					const preflightedApps = new Set(Object.keys(appsForDev));
+					const activeRunServices = new Set(plan.requiredServiceKeys);
+					let servicesPreparedForPendingStart = false;
+					bindLateStarts(output, {
+						apps: env.apps,
+						services: env.services,
+						runServices: activeRunServices,
+						running: () => [
+							...[...output.states.keys()].filter((name) => name in env.apps),
+							...Object.keys(classifiedApps.reusedApps),
+						],
+						prepareServices: async (missingServices) => {
+							output.announce(
+								"buncargo",
+								`Starting services for late apps: ${missingServices.join(", ")}`,
+								{
+									raw: formatStep(
+										`Starting services for late apps: ${missingServices.join(", ")}`,
+									),
+								},
+							);
+							const allServices = [
+								...new Set([...activeRunServices, ...missingServices]),
+							];
+							await pipeline.prepare({
+								onlyServices: allServices,
+								prepare: "migrate",
+								startServers: false,
+								seed: "skip",
+								verbose: false,
+								checkLinks: false,
+								claim: prepareOptions.claim,
+								signal,
+							});
+							for (const service of missingServices) {
+								activeRunServices.add(service);
+							}
+							servicesPreparedForPendingStart = true;
+						},
+						servedElsewhere: async (apps) => {
+							const classified = await classify(apps);
+							const [sick] = classified.unhealthy;
+							if (sick) throw new CliError(unhealthyAppMessage(sick));
+							return {
+								reused: Object.keys(classified.reusedApps),
+								portOwners: classified.portOwners,
+							};
+						},
+						preflight: async (names) => {
+							const ran = await runLatePreflight(
+								env as unknown as AnyDevEnvironment,
+								pipeline.config.preflight,
+								names,
+								[...preflightedApps],
+							);
+							for (const name of names) preflightedApps.add(name);
+							return ran;
+						},
+						start: async (more, options) => {
+							const startedServices = servicesPreparedForPendingStart;
+							servicesPreparedForPendingStart = false;
+							for (const name of Object.keys(more)) {
+								const warning = await reclaimAppRoute(env, name);
+								if (warning) output.event(name, warning, "warn");
+							}
+							return start(more, {
+								...options,
+								serviceNames: [...activeRunServices],
+								runBeforeServers:
+									startedServices &&
+									pipeline.config.hooks?.beforeServers !== undefined,
+							});
+						},
+						// Never a prompt over the TUI; `--takeover` still takes one over.
+						leasePolicy: cliLeasePolicy({
+							takeover: () => takeover,
+							interactive: false,
+						}),
+						signal,
+					});
+				},
+			});
+			return undefined;
+		},
+		{
+			signal,
+			onCleanupError: (error) => {
+				log.warn(`Cleanup failed: ${getErrorMessage(error)}`);
 			},
-		});
-		return undefined;
-	} finally {
-		if (downstreamLinksTask) {
-			await Promise.allSettled([downstreamLinksTask]);
-		}
-		// First, so teardown's messages land on the user's own screen.
-		pipeline.reportTo(TERMINAL_OUTPUT);
-		await view.stop();
-	}
+		},
+	);
 }
 
 /**

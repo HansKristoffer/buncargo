@@ -10,6 +10,7 @@ import {
 import { basename, join } from "node:path";
 import { isBoolean, isOneOf, isRecord, isString } from "hanzio";
 import { canonicalCheckoutPath } from "../core/canonical-path";
+import { RUN_FAILURE_CODES } from "../core/errors";
 import {
 	arrayOf,
 	isFiniteNumber,
@@ -60,7 +61,6 @@ import {
 	describeAppFailure,
 	describeSeedFailure,
 	formatRunFailure,
-	RUN_FAILURE_CODES,
 	type RunFailure,
 } from "./run-failure";
 
@@ -125,7 +125,13 @@ export interface DetachedReport {
 
 const isStartupTiming = object({
 	totalMs: isFiniteNumber,
-	phases: arrayOf(object({ name: isString, durationMs: isFiniteNumber })),
+	phases: arrayOf(
+		object({
+			name: isString,
+			durationMs: isFiniteNumber,
+			parent: optional(isString),
+		}),
+	),
 	counters: recordOf(isFiniteNumber),
 });
 

@@ -1,6 +1,7 @@
 import { isRecord, typedSwitch } from "hanzio";
 import type { NamedHost } from "../../types";
 import { checkoutDeleted } from "../checkout-presence";
+import type { TaggedError } from "../errors";
 import { withFileLock } from "../file-lock";
 import { isProcessAlive } from "../process/lifecycle";
 import {
@@ -77,7 +78,8 @@ const pidOwnerAlive: RouteOwnerCheck = (route) => isProcessAlive(route.pid);
 export const pidRouteOwners: RouteOwners = async () => pidOwnerAlive;
 
 /** A hostname a live route of another checkout, or another port, holds. */
-export class HostsRouteConflictError extends Error {
+export class HostsRouteConflictError extends Error implements TaggedError {
+	readonly _tag = "HostsRouteConflict";
 	readonly hostname: string;
 	readonly ownerRoot: string;
 	readonly ownerPid?: number;

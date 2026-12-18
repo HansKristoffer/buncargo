@@ -155,6 +155,30 @@ describe("describeDevFailure", () => {
 			next: [],
 		});
 	});
+
+	it("preserves primary failure code and output when wrapped with a cleanup error in AggregateError", () => {
+		const primary = new AppFailure(
+			"api",
+			"exited",
+			'App "api" exited with code 1',
+		);
+		const cleanup = new Error("failed to close proxy");
+		const failure = describeDevFailure(
+			new AggregateError([primary, cleanup], "Operation and cleanup failed"),
+			{
+				setupHints: [],
+				output: output({ api: ["booting", "fatal error"] }),
+			},
+		);
+
+		expect(failure.code).toBe("APP_FAILED");
+		expect(failure.step).toBe("api");
+		expect(failure.cause).toBe('App "api" exited with code 1');
+		expect(failure.output).toEqual(["booting", "fatal error"]);
+		expect(failure.hints).toEqual([
+			"Cleanup also failed: failed to close proxy",
+		]);
+	});
 });
 
 describe("formatRunFailure", () => {

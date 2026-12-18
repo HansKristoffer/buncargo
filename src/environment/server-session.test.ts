@@ -193,3 +193,27 @@ it("marks each app ready as its health check passes, not with its wave", async (
 		await stopDevServers(pids);
 	}
 });
+
+it("keeps propagating caller abort to stayOpen after an overlapping seed finishes", async () => {
+	const controller = new AbortController();
+	let stayedOpenAborted = false;
+
+	await startServerSession(source(), resolveApps({}), {
+		signal: controller.signal,
+		seed: async () => ({ status: "not-needed" }),
+		stayOpen: (signal) =>
+			new Promise<void>((resolve) => {
+				signal.addEventListener(
+					"abort",
+					() => {
+						stayedOpenAborted = true;
+						resolve();
+					},
+					{ once: true },
+				);
+				queueMicrotask(() => controller.abort());
+			}),
+	});
+
+	expect(stayedOpenAborted).toBe(true);
+});

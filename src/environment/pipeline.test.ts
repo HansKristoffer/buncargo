@@ -6,10 +6,12 @@ import { RunOutput } from "../core/process/run-output";
 import type { RunSeedEntry } from "../core/run-registry";
 import { until, useTempDirs } from "../core/test-env.testing";
 import type { ResolvedApp, SeedOutcome } from "../types";
+import { libraryLeasePolicy } from "./app-leases";
 import type { DevEnvVarsApi } from "./env-vars";
 import {
 	type AppPipelineDeps,
 	createAppPipeline,
+	type LateStart,
 	type Prepared,
 } from "./pipeline";
 import { createServerHookRunner } from "./servers";
@@ -224,6 +226,95 @@ it("cancels a seed a restart of its app interrupts, and reruns it once the app i
 		expect(seeds).toHaveLength(2);
 	} finally {
 		controller.abort();
+		output.dispose();
+	}
+});
+
+it("closes an egress proxy started by a late-started app when the supervised session ends", async () => {
+	const root = tempDir("buncargo-late-egress-");
+	const apps = resolveApps({
+		open: {
+			kind: "worker",
+			devCommand: "bun -e 'setInterval(() => {}, 60000)'",
+		},
+		guarded: {
+			kind: "worker",
+			devCommand: "bun -e 'setInterval(() => {}, 60000)'",
+		},
+	});
+	const proxyEvents: string[] = [];
+	let activeProxy: Awaited<Parameters<AppPipelineDeps["setEgressProxy"]>[0]>;
+	const pipeline = createAppPipeline({
+		root,
+		ports: {},
+		projectName: "test-late-egress",
+		unsetEnv: undefined,
+		egressGuard: {
+			enabled: true,
+			mode: "block",
+			apps: ["guarded"],
+			allow: [],
+			allowHostsOf: [],
+		},
+		hasActiveEgressProxy: () => activeProxy !== undefined,
+		egressProxy: () => activeProxy,
+		setEgressProxy: async (proxy) => {
+			if (proxy) {
+				proxyEvents.push("started");
+				activeProxy = proxy;
+			} else {
+				proxyEvents.push("closed");
+				await activeProxy?.close();
+				activeProxy = undefined;
+			}
+		},
+		primeGuardedNodeVersion: async () => {},
+		runtime: () => ({}) as ContainerRuntimeAdapter,
+		appEnv: () => ({}),
+		runHook: createServerHookRunner({ config: {} }, vars),
+		waitForHealth: async () => {},
+		recordCapture: async () => [],
+		renderGeneratedFiles: () => [],
+		runSeed: async () => ({ status: "not-configured" }),
+		seedCommand: undefined,
+		claim: {
+			claimApps: async (selected) => ({ apps: selected, skipped: [] }),
+			appEvents: {},
+			abandonApps: async () => {},
+			flushPatches: async () => {},
+			recordSeed: async () => {},
+		},
+		ensureWatchdog: () => {},
+		ownedServerPids: {},
+	});
+
+	const claimed = await pipeline.claimApps(prepared({ open: apps.open }));
+	const controller = new AbortController();
+	const output = new RunOutput({ terminals: "pipe" });
+	const lateReady = Promise.withResolvers<LateStart>();
+	try {
+		const run = pipeline.spawn(claimed, {
+			signal: controller.signal,
+			output,
+			waitForExit: true,
+			onLateStart: (start) => lateReady.resolve(start),
+		});
+
+		const startLate = await lateReady.promise;
+		expect(proxyEvents).toEqual([]);
+		const res = await startLate(
+			{ guarded: apps.guarded },
+			{ leasePolicy: libraryLeasePolicy, signal: controller.signal },
+		);
+		expect(res).toEqual({ status: "started", apps: ["guarded"] });
+		expect(proxyEvents).toEqual(["started"]);
+
+		controller.abort();
+		await run.catch(() => {});
+		expect(proxyEvents).toEqual(["started", "closed"]);
+	} finally {
+		controller.abort();
+		await activeProxy?.close();
 		output.dispose();
 	}
 });

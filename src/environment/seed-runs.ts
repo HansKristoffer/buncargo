@@ -1,6 +1,7 @@
 import { anySignal, getErrorMessage, startTimer } from "hanzio";
 import type { AppLife } from "../core/process/app-lifecycle";
 import type { RunSeedEntry } from "../core/run-registry";
+import { KeyedSerializer } from "../core/scope";
 import { appClosure } from "../planning";
 import type { ResolvedApp, SeedOutcome } from "../types";
 import type { PreparedSeed } from "./pipeline";
@@ -111,7 +112,7 @@ class NeededAppFailed extends Error {}
 
 export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 	const { needs } = options;
-	let chain: Promise<unknown> = Promise.resolve();
+	const queue = new KeyedSerializer();
 	// A rerun that has not begun yet: another restart joins it.
 	let queued: { apps: Set<string> } | undefined;
 	const readyOnce = new Set<string>();
@@ -270,9 +271,7 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 	}
 
 	function enqueue<T>(work: () => Promise<T>): Promise<T> {
-		const done = chain.then(work);
-		chain = done.catch(() => {});
-		return done;
+		return queue.run("seed", work);
 	}
 
 	function rerun(app: string): void {
@@ -372,6 +371,6 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 				!ownSeedBegan
 			);
 		},
-		idle: () => chain.then(() => {}),
+		idle: () => queue.drain(),
 	};
 }
