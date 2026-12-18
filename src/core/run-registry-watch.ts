@@ -1,4 +1,5 @@
 import { mkdirSync, watch } from "node:fs";
+import { type Clock, WALL_CLOCK } from "./clock";
 import {
 	findRunsByRoot,
 	type LivenessMemo,
@@ -45,10 +46,7 @@ export interface RegistryWaker {
 }
 
 /** The clock and file watcher a waker runs on; tests inject both. */
-export interface RegistryWatchDeps {
-	now: () => number;
-	/** Call `fire` after `ms`; returns the cancel. */
-	setTimer: (fire: () => void, ms: number) => () => void;
+export interface RegistryWatchDeps extends Clock {
 	/**
 	 * Watch `dir`, calling `onEvent` with each event's filename (`undefined`
 	 * when the platform gives none). Throws when the directory is unwatchable.
@@ -60,11 +58,7 @@ export interface RegistryWatchDeps {
 }
 
 const SYSTEM_REGISTRY_WATCH_DEPS: RegistryWatchDeps = {
-	now: Date.now,
-	setTimer: (fire, ms) => {
-		const timer = setTimeout(fire, ms);
-		return () => clearTimeout(timer);
-	},
+	...WALL_CLOCK,
 	watchDir: (dir, onEvent) => {
 		mkdirSync(dir, { recursive: true });
 		const watcher = watch(dir, { persistent: false }, (_event, filename) =>

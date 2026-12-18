@@ -1,5 +1,6 @@
 import { anySignal, getErrorMessage, timeoutSignal } from "hanzio";
 import { registerAbortCleanup } from "../deadline";
+import { isTimeoutError } from "../errors";
 import { formatStep, formatWarn } from "../style";
 import {
 	clearAuthCache,
@@ -134,10 +135,14 @@ export async function fetchScopeSecrets(
 	try {
 		return filterScopeKeys(scope, await pending);
 	} catch (error) {
-		if (timeout.aborted && !options.signal?.aborted)
+		if (
+			(timeout.aborted || isTimeoutError(error)) &&
+			!options.signal?.aborted
+		) {
 			throw new SecretsError(
 				`Infisical did not answer within ${LOAD_TIMEOUT_MS}ms.`,
 			);
+		}
 		throw error;
 	}
 }

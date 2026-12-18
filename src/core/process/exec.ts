@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import type { ExecOptions, ExecResult } from "../../types";
 import { childProcessEnv } from "../child-env";
 import { abortError, registerAbortCleanup } from "../deadline";
+import type { TaggedError } from "../errors";
 import { recordStartupMetric } from "../startup-metrics";
 import { formatPrefixedLine, isBlankLogLine } from "../style";
 import { forEachLine } from "./line-splitter";
@@ -11,13 +12,19 @@ import { terminateOwnedProcess } from "./terminate";
 
 export type { ExecResult };
 
-export class CommandSignalError extends Error {
+export class CommandSignalError extends Error implements TaggedError {
+	readonly _tag = "CommandSignal";
+	readonly cancelled = true as const;
+
 	constructor(readonly signal: NodeJS.Signals) {
 		super(`Command interrupted by ${signal}`);
 	}
 }
 
-class CommandTimeoutError extends Error {}
+class CommandTimeoutError extends Error implements TaggedError {
+	readonly _tag = "CommandTimeout";
+	readonly timeout = true as const;
+}
 
 /** What `execAsync` resolves with and `runSync` returns. */
 export interface CommandResult extends ExecResult {

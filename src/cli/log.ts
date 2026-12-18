@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { writeSync } from "node:fs";
 import { pc } from "../core/colors";
 import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
@@ -8,27 +9,22 @@ import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
  * `src/environment/logging.ts`.
  */
 
-let jsonOutputDepth = 0;
+const jsonOutput = new AsyncLocalStorage<boolean>();
 
 /**
  * Route progress lines (`info`, `done`, `success`) to stderr while a `--json`
- * command runs so stdout stays pure JSON.
+ * command runs so stdout stays pure JSON, isolated per async context.
  */
 export async function withJsonOutput<T>(
 	enabled: boolean,
 	work: () => Promise<T> | T,
 ): Promise<T> {
 	if (!enabled) return await work();
-	jsonOutputDepth += 1;
-	try {
-		return await work();
-	} finally {
-		jsonOutputDepth -= 1;
-	}
+	return await jsonOutput.run(true, work);
 }
 
 function writeStatus(message: string): void {
-	if (jsonOutputDepth > 0) console.error(message);
+	if (jsonOutput.getStore() === true) console.error(message);
 	else console.log(message);
 }
 

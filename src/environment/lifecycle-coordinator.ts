@@ -1,4 +1,5 @@
 import { abortError } from "../core/deadline";
+import { CancelledError } from "../core/errors";
 
 /** Coordinates mutations of one environment; independent environments never share it. */
 export class LifecycleCoordinator {
@@ -88,14 +89,16 @@ export class LifecycleCoordinator {
 	private cancelStartup(): Promise<unknown> | undefined {
 		const startup = this.startup;
 
-		this.startupController?.abort(new Error("Startup cancelled by stop"));
+		this.startupController?.abort(
+			new CancelledError("Startup cancelled by stop"),
+		);
 		return startup?.catch(() => {});
 	}
 
 	private releaseSessions(): void {
 		for (const session of this.sessions) {
 			session.detach();
-			session.controller.abort(new Error("Environment stopped"));
+			session.controller.abort(new CancelledError("Environment stopped"));
 		}
 		this.sessions.clear();
 	}

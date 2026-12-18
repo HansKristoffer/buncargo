@@ -6,17 +6,15 @@ import {
 	replaceStaleStacksOn,
 	withProjectLifecycleLock,
 } from "../container-runtime";
-import {
-	abortError,
-	registerAbortCleanup,
-	withDeadline,
-} from "../core/deadline";
+import { registerAbortCleanup, withDeadline } from "../core/deadline";
+import { CancelledError } from "../core/errors";
 import { withdrawHostRoutes } from "../core/hosts";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import { describeNodeInstall } from "../core/node-installs";
 import { toPortMap, toUrlMap } from "../core/ports";
 import { stopDevServers } from "../core/process/dev-servers";
 import { cliName, isCI } from "../core/runtime-flags";
+import { startBackgroundTask } from "../core/scope";
 import { formatDone, formatStep, formatWarn, plural } from "../core/style";
 import { resolveComposeServiceNames, startableApps } from "../planning";
 import { resolvePrismaConfig } from "../prisma/config";
@@ -491,8 +489,7 @@ export function createLifecycleApi(
 					return pids;
 				} catch (error) {
 					if (!handedToSpawn && prepared.servicesReady) {
-						prepared.servicesReady.cancel(error);
-						await prepared.servicesReady.settled();
+						await prepared.servicesReady.interrupt(error);
 					}
 					await teardownFailedBoot();
 					throw error;
@@ -713,30 +710,32 @@ export function createLifecycleApi(
 
 		ctx.onSecretsWait = (ms) => onPhase?.("secrets", ms);
 		containersStartedInCurrentBoot = false;
-		const prefetchController = new AbortController();
-		const prefetchSignal = anySignal(signal, prefetchController.signal);
-		const preflightPromise = plan.secrets
-			? preflightStartSecrets({
-					...plan.secrets,
-					signal: prefetchSignal,
-					appEnv: (name) => envVars.buildPreflightAppEnv(name, productionBuild),
-					requiredApps: startServers
-						? startableApps(apps, productionBuild)
-						: {},
-				})
+		const secretsPlan = plan.secrets;
+		const preflightTask = secretsPlan
+			? startBackgroundTask(
+					(prefetchSignal) =>
+						preflightStartSecrets({
+							...secretsPlan,
+							signal: prefetchSignal,
+							appEnv: (name) =>
+								envVars.buildPreflightAppEnv(name, productionBuild),
+							requiredApps: startServers
+								? startableApps(apps, productionBuild)
+								: {},
+						}),
+					{ parent: signal },
+				)
 			: undefined;
-		if (preflightPromise) {
-			void preflightPromise.catch(() => {});
-			if (signal)
-				registerAbortCleanup(signal, Promise.allSettled([preflightPromise]));
+		if (preflightTask && signal) {
+			registerAbortCleanup(signal, preflightTask.settled());
 		}
 
 		try {
 			// Before the port block, the claim and the first container: an
 			// expired Infisical session, HTTP 401, or missing required secret
 			// stops the start here instead of creating orphan containers.
-			if (preflightPromise) {
-				await preflightPromise;
+			if (preflightTask) {
+				await preflightTask.promise;
 			}
 
 			// After the session: an expired one changes nothing on the way out.
@@ -932,158 +931,143 @@ export function createLifecycleApi(
 							),
 						);
 
-				const servicesController = new AbortController();
-				const onCallerAbort = () =>
-					servicesController.abort(abortError(signal));
-				if (signal?.aborted) onCallerAbort();
-				else signal?.addEventListener("abort", onCallerAbort, { once: true });
+				const servicesReady = startBackgroundTask(
+					async (bgSignal) => {
+						try {
+							if (verbose) {
+								ctx.output.log(formatStep("🐳 Starting containers..."));
+							}
 
-				const bgSignal = servicesController.signal;
-				let bgSettled = false;
-				let servicesReadyRef: BackgroundServices | undefined;
-				const bgPromise = (async () => {
-					if (verbose) {
-						ctx.output.log(formatStep("🐳 Starting containers..."));
-					}
+							// When every migration explicitly declares its `requiredServices`
+							// and they form a proper subset of `earlyServices` (e.g. Postgres
+							// ready before Cube), overlap preparation as soon as those services
+							// pass readiness instead of waiting for unrelated slow containers.
+							const earlyNames = Object.keys(plan.earlyServices);
+							const composeEarlySet = new Set(
+								Object.keys(composeServicesOf(plan.earlyServices)),
+							);
+							const hasAssignedPorts =
+								Object.keys(ctx.assignedPortTargets(earlyNames)).length > 0;
+							const canOverlapPrepare =
+								wait &&
+								!hasAssignedPorts &&
+								!plan.beforeMigrations &&
+								earlyNames.length > 1 &&
+								plan.migrations.length > 0 &&
+								plan.migrations.every(
+									(m) =>
+										Array.isArray(m.requiredServices) &&
+										m.requiredServices.length > 0 &&
+										m.requiredServices.every((s) => composeEarlySet.has(s)),
+								);
+							const neededForPrepare = canOverlapPrepare
+								? new Set(
+										plan.migrations.flatMap((m) => m.requiredServices ?? []),
+									)
+								: undefined;
+							const overlapPrepare =
+								neededForPrepare !== undefined &&
+								neededForPrepare.size < earlyNames.length;
 
-					// When every migration explicitly declares its `requiredServices`
-					// and they form a proper subset of `earlyServices` (e.g. Postgres
-					// ready before Cube), overlap preparation as soon as those services
-					// pass readiness instead of waiting for unrelated slow containers.
-					const earlyNames = Object.keys(plan.earlyServices);
-					const composeEarlySet = new Set(
-						Object.keys(composeServicesOf(plan.earlyServices)),
-					);
-					const hasAssignedPorts =
-						Object.keys(ctx.assignedPortTargets(earlyNames)).length > 0;
-					const canOverlapPrepare =
-						wait &&
-						!hasAssignedPorts &&
-						!plan.beforeMigrations &&
-						earlyNames.length > 1 &&
-						plan.migrations.length > 0 &&
-						plan.migrations.every(
-							(m) =>
-								Array.isArray(m.requiredServices) &&
-								m.requiredServices.length > 0 &&
-								m.requiredServices.every((s) => composeEarlySet.has(s)),
-						);
-					const neededForPrepare = canOverlapPrepare
-						? new Set(plan.migrations.flatMap((m) => m.requiredServices ?? []))
-						: undefined;
-					const overlapPrepare =
-						neededForPrepare !== undefined &&
-						neededForPrepare.size < earlyNames.length;
+							const readyEarly = new Set<string>();
+							let prepareTask:
+								ReturnType<typeof startBackgroundTask> | undefined;
+							const launchPrepare = (stepSignal: AbortSignal) =>
+								runPrepareSteps(plan, {
+									verbose,
+									production: productionBuild,
+									schema,
+									generate: true,
+									signal: stepSignal,
+									onPhase,
+									background: true,
+								});
 
-					const readyEarly = new Set<string>();
-					let preparePromise: Promise<void> | undefined;
-					const launchPrepare = () =>
-						runPrepareSteps(plan, {
-							verbose,
-							production: productionBuild,
-							schema,
-							generate: true,
-							signal: bgSignal,
-							onPhase,
-							background: true,
-						});
+							const ensurePromise = ensureSubset(plan.earlyServices, false, {
+								quiet: true,
+								signal: bgSignal,
+								onServiceReady: overlapPrepare
+									? (name) => {
+											readyEarly.add(name);
+											if (
+												!prepareTask &&
+												[...neededForPrepare].every((s) => readyEarly.has(s))
+											) {
+												prepareTask = startBackgroundTask(launchPrepare, {
+													parent: bgSignal,
+												});
+											}
+										}
+									: undefined,
+							});
 
-					const ensurePromise = ensureSubset(plan.earlyServices, false, {
-						quiet: true,
-						signal: bgSignal,
-						onServiceReady: overlapPrepare
-							? (name) => {
-									readyEarly.add(name);
-									if (
-										!preparePromise &&
-										[...neededForPrepare].every((s) => readyEarly.has(s))
-									) {
-										preparePromise = launchPrepare();
-										void preparePromise.catch(() => {});
-									}
+							if (overlapPrepare) {
+								const ensureResult = await Promise.allSettled([ensurePromise]);
+								if (ensureResult[0].status === "rejected") {
+									await prepareTask?.interrupt(ensureResult[0].reason);
+									throw ensureResult[0].reason;
 								}
-							: undefined,
-					});
+								if (prepareTask) {
+									await prepareTask.promise;
+								}
+							} else {
+								await ensurePromise;
+							}
 
-					if (overlapPrepare) {
-						const ensureResult = await Promise.allSettled([ensurePromise]);
-						if (ensureResult[0].status === "rejected") {
-							servicesController.abort(ensureResult[0].reason);
-							if (preparePromise) await Promise.allSettled([preparePromise]);
-							throw ensureResult[0].reason;
-						}
-						if (preparePromise) {
-							await preparePromise;
-						}
-					} else {
-						await ensurePromise;
-					}
+							if (verbose) {
+								ctx.output.log(formatDone("Containers started"));
+							}
+							serviceWatch.watch(earlyNames);
+							if (wait) runClaim.servicesReady(earlyNames);
 
-					if (verbose) {
-						ctx.output.log(formatDone("Containers started"));
-					}
-					serviceWatch.watch(earlyNames);
-					if (wait) runClaim.servicesReady(earlyNames);
+							if (!prepareTask) {
+								await launchPrepare(bgSignal);
+							}
 
-					if (!preparePromise) {
-						await launchPrepare();
-					}
-
-					const afterContainersReady = config.hooks?.afterContainersReady;
-					if (afterContainersReady && plan.afterContainersReady) {
-						await phase(
-							"container hooks",
-							() =>
-								withDeadline(
-									(hookSignal) => afterContainersReady(hookContext(hookSignal)),
-									STEP_TIMEOUT_MS,
+							const afterContainersReady = config.hooks?.afterContainersReady;
+							if (afterContainersReady && plan.afterContainersReady) {
+								await phase(
+									"container hooks",
+									() =>
+										withDeadline(
+											(hookSignal) =>
+												afterContainersReady(hookContext(hookSignal)),
+											STEP_TIMEOUT_MS,
+											bgSignal,
+										),
 									bgSignal,
-								),
-							bgSignal,
-						);
-					}
+								);
+							}
 
-					if (needsBackgroundSeed) {
-						const outcome = await phase(
-							"seed",
-							() => runSeed({ verbose, productionBuild, signal: bgSignal }),
-							bgSignal,
-						);
-						assertSeedSucceeded(outcome);
-					}
+							if (needsBackgroundSeed) {
+								const outcome = await phase(
+									"seed",
+									() => runSeed({ verbose, productionBuild, signal: bgSignal }),
+									bgSignal,
+								);
+								assertSeedSucceeded(outcome);
+							}
 
-					if (hasLateServices) {
-						await ensureSubset(plan.lateServices, true, {
-							quiet: true,
-							signal: bgSignal,
-						});
-						serviceWatch.watch(Object.keys(plan.lateServices));
-						if (wait) runClaim.servicesReady(Object.keys(plan.lateServices));
-					}
-				})()
-					.catch(async (error) => {
-						await teardownFailedBoot();
-						throw error;
-					})
-					.finally(() => {
-						bgSettled = true;
-						signal?.removeEventListener("abort", onCallerAbort);
-						if (pendingBackgroundServices === servicesReadyRef) {
-							pendingBackgroundServices = undefined;
+							if (hasLateServices) {
+								await ensureSubset(plan.lateServices, true, {
+									quiet: true,
+									signal: bgSignal,
+								});
+								serviceWatch.watch(Object.keys(plan.lateServices));
+								if (wait)
+									runClaim.servicesReady(Object.keys(plan.lateServices));
+							}
+						} catch (error) {
+							await teardownFailedBoot();
+							throw error;
+						} finally {
+							if (pendingBackgroundServices === servicesReady) {
+								pendingBackgroundServices = undefined;
+							}
 						}
-					});
-				void bgPromise.catch(() => {});
-
-				const servicesReady: BackgroundServices = {
-					promise: bgPromise,
-					cancel: (error?: unknown) => {
-						if (!bgSettled) servicesController.abort(error);
 					},
-					settled: async () => {
-						await Promise.allSettled([bgPromise]);
-					},
-				};
-				servicesReadyRef = servicesReady;
+					{ parent: signal },
+				);
 				pendingBackgroundServices = servicesReady;
 
 				const result = prepared(seed, servicesReady);
@@ -1172,8 +1156,7 @@ export function createLifecycleApi(
 				throw error;
 			}
 		} catch (error) {
-			prefetchController.abort(error);
-			if (preflightPromise) await Promise.allSettled([preflightPromise]);
+			await preflightTask?.interrupt(error);
 			throw error;
 		}
 	}
@@ -1302,8 +1285,9 @@ export function createLifecycleApi(
 		// Before anything comes down: cancel any overlapping preparation so it
 		// releases the project lock, and mute container-loss notices.
 		if (pendingBackgroundServices) {
-			pendingBackgroundServices.cancel(new Error("Environment stopped"));
-			await pendingBackgroundServices.settled();
+			await pendingBackgroundServices.interrupt(
+				new CancelledError("Environment stopped"),
+			);
 		}
 		serviceWatch.stop();
 

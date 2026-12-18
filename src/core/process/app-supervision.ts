@@ -1,6 +1,7 @@
 import { toError } from "hanzio";
 import { abortError, withSignal } from "../deadline";
 import { appPorts } from "../ports";
+import { KeyedSerializer } from "../scope";
 import {
 	type AppEvent,
 	AppFailure,
@@ -130,10 +131,8 @@ export class AppSupervision {
 	private replaced = new WeakSet<OwnedChild>();
 	/** The handling of each child's exit, while it runs. */
 	private exits = new Map<OwnedChild, Promise<void>>();
-	private restarts = new Set<Promise<boolean>>();
-	/** Per app: the restart in flight, and one waiting behind it. */
-	private running = new Map<string, Promise<boolean>>();
-	private queued = new Map<string, Promise<boolean>>();
+	/** Per app: serialized restarts/stops with single-queued restart coalescing. */
+	private readonly operations = new KeyedSerializer<string, boolean>();
 	private warnedDetaches = new Set<string>();
 	private sealed = false;
 	private readonly done = Promise.withResolvers<void>();
@@ -358,35 +357,7 @@ export class AppSupervision {
 		name: string,
 		reason = "a value it restarts on changed",
 	): Promise<boolean> {
-		const queued = this.queued.get(name);
-		if (queued) return queued;
-
-		const operation = this.serialize(name, () => {
-			this.queued.delete(name);
-			return this.replace(name, reason);
-		});
-		this.queued.set(name, operation);
-		return operation;
-	}
-
-	/** Run `op` for `name` once the operation in flight for it has settled. */
-	private serialize(
-		name: string,
-		op: () => Promise<boolean>,
-	): Promise<boolean> {
-		const previous = this.running.get(name) ?? Promise.resolve();
-		const operation = previous.catch(() => {}).then(op);
-		this.running.set(name, operation);
-		this.restarts.add(operation);
-
-		void operation
-			.finally(() => {
-				if (this.running.get(name) === operation) this.running.delete(name);
-				this.restarts.delete(operation);
-			})
-			.catch(() => {});
-
-		return operation;
+		return this.operations.runCoalesced(name, () => this.replace(name, reason));
 	}
 
 	private async replace(name: string, reason: string): Promise<boolean> {
@@ -431,7 +402,7 @@ export class AppSupervision {
 	 * is already down, reused from another terminal, or the run is ending.
 	 */
 	stopApp(name: string): Promise<boolean> {
-		return this.serialize(name, () => this.performStop(name));
+		return this.operations.run(name, () => this.performStop(name));
 	}
 
 	private async performStop(name: string): Promise<boolean> {
@@ -499,7 +470,7 @@ export class AppSupervision {
 		this.cleanup ??= (async () => {
 			this.controller.abort(new RunInterrupted("Run stopped"));
 
-			await Promise.allSettled([...this.restarts]);
+			await this.operations.drain();
 			await Promise.allSettled([...this.exits.values()]);
 
 			const results = await Promise.allSettled(

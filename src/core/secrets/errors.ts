@@ -1,17 +1,25 @@
+import type { RunFailureCode, TaggedError } from "../errors";
+
 /**
- * A secrets failure with its fix. Its own module, free of imports, so the
- * CLI's error reporting can recognise one without loading the fetcher.
+ * A secrets failure with its fix. Its own module, free of value imports, so
+ * callers can recognise one without loading the fetcher.
  *
  * Never put a secret value, the Infisical CLI's output or a response body in
  * one.
  */
-export class SecretsError extends Error {
+export class SecretsError extends Error implements TaggedError {
+	readonly _tag: string = "SecretsError";
+
 	constructor(
 		message: string,
 		readonly fix?: string,
 	) {
 		super(message);
 		this.name = "SecretsError";
+	}
+
+	get hints(): readonly string[] {
+		return this.fix ? [`Fix: ${this.fix}`] : [];
 	}
 }
 
@@ -25,7 +33,9 @@ export class SecretsError extends Error {
  * prints only that; the CLI shows `reason` and `login` on two lines.
  */
 export class InfisicalLoginError extends SecretsError {
+	override readonly _tag = "InfisicalLogin";
 	readonly code = "INFISICAL_AUTH_EXPIRED";
+	readonly failureCode: RunFailureCode = "INFISICAL_AUTH_EXPIRED";
 	readonly login: string;
 
 	constructor(
@@ -38,6 +48,14 @@ export class InfisicalLoginError extends SecretsError {
 		);
 		this.name = "InfisicalLoginError";
 		this.login = login;
+	}
+
+	get cliMessage(): string {
+		return `INFISICAL_AUTH_EXPIRED: ${this.reason}`;
+	}
+
+	override get hints(): readonly string[] {
+		return [`Fix: ${this.login} (or configure a Machine Identity)`];
 	}
 }
 

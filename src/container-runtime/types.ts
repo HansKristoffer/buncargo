@@ -1,3 +1,4 @@
+import type { TaggedError } from "../core/errors";
 import type { ComposeDocument } from "../docker-compose";
 import type { BuncargoVolume, ContainerRuntimeName } from "../types";
 import type { ContainerState } from "./container-state";
@@ -341,7 +342,11 @@ export interface ContainerRuntimeAdapter {
 }
 
 /** Thrown when the selected runtime cannot be used, with a fix in the message. */
-export class ContainerRuntimeUnavailableError extends Error {
+export class ContainerRuntimeUnavailableError
+	extends Error
+	implements TaggedError
+{
+	readonly _tag: string = "ContainerRuntimeUnavailable";
 	readonly runtime: ContainerRuntimeName;
 	readonly remediation: string;
 

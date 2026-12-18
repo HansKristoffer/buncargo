@@ -19,7 +19,10 @@ of these anywhere else has written a second owner: flag it and name the first.
 | A child process's environment | `src/core/child-env.ts` |
 | Running a command to completion and reading what it printed | `runSync` / `execAsync` in `src/core/process/exec.ts` (both count toward `--timing`) |
 | Asking git something | `git` in `src/core/git.ts` |
-| Waiting until a condition holds, with a deadline | `pollUntil` in `src/core/deadline.ts` (tests: `until` in `src/core/test-env.testing.ts`) |
+| Waiting until a condition holds, with a deadline and backoff policy | `pollUntil` / `pollWith` / `exponentialBackoff` in `src/core/deadline.ts` (tests: `until` and `createTestClock` in `src/core/test-env.testing.ts`) |
+| Monotonic and wall clocks for deadlines, timers and watchers | `Clock` (`MONOTONIC_CLOCK`, `WALL_CLOCK`) in `src/core/clock.ts` |
+| Structured domain error tags, failure codes and cancellation classification | `TaggedError`, `CancelledError`, `isCancellation`, `isTimeoutError`, `classifyErrorOutcome` and `RUN_FAILURE_CODES` in `src/core/errors.ts` |
+| LIFO resource scopes, backpressured background tasks and per-key async serialization | `ResourceScope`, `withScope`, `startBackgroundTask`, `acquireChecked` and `KeyedSerializer` in `src/core/scope.ts` |
 | A count with its noun in output (`2 apps`) | `plural` in `src/core/style.ts` |
 | Terminal colors and whether stdout gets them | `pc` and `colorEnabled` in `src/core/colors.ts` |
 | A one-shot SHA-256 hex digest (a multi-part one is a `Bun.CryptoHasher`) | `sha256Hex` in `src/core/sha256.ts` |

@@ -1,4 +1,5 @@
 import { typedSwitch } from "hanzio";
+import type { RunFailureCode, TaggedError } from "../errors";
 import type { AppStateDetail } from "./run-output";
 
 /**
@@ -84,7 +85,10 @@ export type AppFailureKind =
 	| "start";
 
 /** An error about one app: what ends a run, or parks the app, names it here. */
-export class AppFailure extends Error {
+export class AppFailure extends Error implements TaggedError {
+	readonly _tag = "AppFailure";
+	readonly failureCode: RunFailureCode = "APP_FAILED";
+
 	constructor(
 		readonly app: string,
 		readonly kind: AppFailureKind,
@@ -95,10 +99,16 @@ export class AppFailure extends Error {
 	}
 }
 
-export class RunInterrupted extends Error {}
+export class RunInterrupted extends Error implements TaggedError {
+	readonly _tag = "RunInterrupted";
+	readonly cancelled = true as const;
+}
 
 /** Sentinel abort reason for an intentional per-app stop (`AppSupervision.stopApp`). */
-export class AppStopped extends Error {
+export class AppStopped extends Error implements TaggedError {
+	readonly _tag = "AppStopped";
+	readonly cancelled = true as const;
+
 	constructor(readonly app: string) {
 		super(`App "${app}" stopped`);
 	}

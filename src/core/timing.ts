@@ -1,4 +1,6 @@
-import { observeStartupMetrics } from "./startup-metrics";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { MONOTONIC_CLOCK } from "./clock";
+import { withStartupMetrics } from "./startup-metrics";
 import { formatSection } from "./style";
 
 /**
@@ -9,14 +11,26 @@ import { formatSection } from "./style";
  * (or whatever) runs the command.
  */
 
+interface StartupPhase {
+	name: string;
+	durationMs: number;
+	/** Enclosing phase name when recorded inside another measured phase. */
+	parent?: string;
+}
+
 /** A finished startup breakdown, as `--timing-json` prints it (without its `type`). */
 export interface StartupTiming {
 	totalMs: number;
-	phases: Array<{ name: string; durationMs: number }>;
+	phases: StartupPhase[];
 	counters: Record<string, number>;
 }
 
 export interface PhaseTimer {
+	/**
+	 * Run `operation` with this timer and its metric counters scoped to the
+	 * current async context so concurrent runs never bleed counters.
+	 */
+	run<T>(operation: () => T): T;
 	/** Time `operation`, recording it under `name`. */
 	measure<T>(name: string, operation: () => Promise<T>): Promise<T>;
 	/** Time a synchronous step. */
@@ -24,7 +38,7 @@ export interface PhaseTimer {
 	/** Record a phase whose duration was measured elsewhere. */
 	record(name: string, durationMs: number): void;
 	/** Completed phases, in the order they finished. */
-	phases(): ReadonlyArray<{ name: string; durationMs: number }>;
+	phases(): ReadonlyArray<StartupPhase>;
 	/** Milliseconds since the timer was created. */
 	elapsedMs(): number;
 	/** Print the report, or nothing when timing is off. */
@@ -33,9 +47,22 @@ export interface PhaseTimer {
 	reported(): StartupTiming | undefined;
 }
 
+const activeTimer = new AsyncLocalStorage<PhaseTimer>();
+const activeParentPhase = new AsyncLocalStorage<string>();
+
+/** Time `operation` against the enclosing {@link PhaseTimer.run} timer, if any. */
+export function withPhase<T>(
+	name: string,
+	operation: () => Promise<T>,
+): Promise<T> {
+	const timer = activeTimer.getStore();
+	return timer ? timer.measure(name, operation) : operation();
+}
+
 /** A timer that records nothing, so callers never branch on whether it is on. */
 export function createNoopPhaseTimer(): PhaseTimer {
 	return {
+		run: (operation) => operation(),
 		measure: (_name, operation) => operation(),
 		measureSync: (_name, operation) => operation(),
 		record: () => {},
@@ -54,52 +81,71 @@ export function createPhaseTimer(
 		json?: boolean;
 	} = {},
 ): PhaseTimer {
-	const now = deps.now ?? (() => performance.now());
+	const now = deps.now ?? MONOTONIC_CLOCK.now;
 	const log = deps.log ?? ((message: string) => console.log(message));
 	const startedAt = deps.startedAt ?? now();
 	let reported: StartupTiming | undefined;
 
 	const counters: Record<string, number> = {};
-	const stopObserving = observeStartupMetrics((name, amount) => {
+	const recordCounter = (name: string, amount: number) => {
+		if (reported) return;
 		counters[name] = (counters[name] ?? 0) + amount;
-	});
+	};
 
-	const recorded: Array<{ name: string; durationMs: number }> = [];
+	const recorded: StartupPhase[] = [];
 
-	function record(name: string, durationMs: number): void {
+	function record(name: string, durationMs: number, parent?: string): void {
 		const previous =
 			name === "secrets"
 				? recorded.find((phase) => phase.name === name)
 				: undefined;
-		if (previous) previous.durationMs += Math.round(durationMs);
-		else recorded.push({ name, durationMs: Math.round(durationMs) });
+		if (previous) {
+			previous.durationMs += Math.round(durationMs);
+			return;
+		}
+		recorded.push(
+			parent
+				? { name, durationMs: Math.round(durationMs), parent }
+				: { name, durationMs: Math.round(durationMs) },
+		);
 	}
 
-	return {
+	const timer: PhaseTimer = {
+		run(operation) {
+			return withStartupMetrics(recordCounter, () =>
+				activeTimer.run(timer, operation),
+			);
+		},
 		async measure(name, operation) {
+			const parent = activeParentPhase.getStore();
 			const start = now();
 			try {
-				return await operation();
+				return await withStartupMetrics(recordCounter, () =>
+					activeParentPhase.run(name, operation),
+				);
 			} finally {
 				// Recorded even when the phase threw: a run that failed slowly is
 				// exactly the one worth seeing a breakdown for.
-				record(name, now() - start);
+				record(name, now() - start, parent);
 			}
 		},
 		measureSync(name, operation) {
+			const parent = activeParentPhase.getStore();
 			const start = now();
 			try {
-				return operation();
+				return withStartupMetrics(recordCounter, () =>
+					activeParentPhase.run(name, operation),
+				);
 			} finally {
-				record(name, now() - start);
+				record(name, now() - start, parent);
 			}
 		},
-		record,
+		record: (name, durationMs) =>
+			record(name, durationMs, activeParentPhase.getStore()),
 		phases: () => recorded,
 		elapsedMs: () => now() - startedAt,
 		report() {
 			if (reported) return;
-			stopObserving();
 			reported = {
 				totalMs: Math.round(now() - startedAt),
 				phases: recorded,
@@ -111,6 +157,8 @@ export function createPhaseTimer(
 		},
 		reported: () => reported,
 	};
+
+	return timer;
 }
 
 /**
@@ -125,8 +173,10 @@ export function formatStartupTiming(
 		return [JSON.stringify({ type: "buncargo.startup", ...timing })];
 	}
 
+	const label = (phase: StartupPhase) =>
+		phase.parent ? `${phase.parent} > ${phase.name}` : phase.name;
 	const width = timing.phases.reduce(
-		(widest, phase) => Math.max(widest, phase.name.length),
+		(widest, phase) => Math.max(widest, label(phase).length),
 		5,
 	);
 	const row = (name: string, ms: number) =>
@@ -134,7 +184,7 @@ export function formatStartupTiming(
 	return [
 		"",
 		formatSection("Startup"),
-		...timing.phases.map((phase) => row(phase.name, phase.durationMs)),
+		...timing.phases.map((phase) => row(label(phase), phase.durationMs)),
 		row("total", timing.totalMs),
 		...Object.entries(timing.counters).map(
 			([name, amount]) => `  ${name}: ${Math.round(amount)}`,

@@ -1,6 +1,7 @@
 import {
 	abortableSleep,
 	DeadlineExceededError,
+	exponentialBackoff,
 	remainingTime,
 	withDeadline,
 } from "../core/deadline";
@@ -202,11 +203,10 @@ async function pollUntilReady(
 ): Promise<void> {
 	const { serviceName, runtime, probe, port } = context;
 	const { timeoutMs, pollInterval, signal } = options;
-	const maxPollInterval = Math.max(
-		pollInterval,
-		options.maxPollInterval ?? pollInterval,
-	);
-	let currentDelay = pollInterval;
+	const backoff = exponentialBackoff({
+		initialMs: pollInterval,
+		maxMs: options.maxPollInterval ?? pollInterval,
+	});
 	let lastObservation: Observation | undefined;
 	let restartsInARow = 0;
 
@@ -289,11 +289,7 @@ async function pollUntilReady(
 			}
 		}
 
-		await abortableSleep(
-			Math.min(currentDelay, remainingTime(deadline)),
-			signal,
-		);
-		currentDelay = Math.min(maxPollInterval, currentDelay * 2);
+		await abortableSleep(Math.min(backoff(i), remainingTime(deadline)), signal);
 	}
 
 	signal?.throwIfAborted();

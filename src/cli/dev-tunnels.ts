@@ -1,6 +1,8 @@
 import { anySignal } from "hanzio";
+import { CancelledError } from "../core/errors";
 import { patchCurrentRun } from "../core/run-publish";
 import { findRunsByRoot, type RunEntry } from "../core/run-registry";
+import { acquireChecked } from "../core/scope";
 import {
 	type PublicExposeTarget,
 	type PublicTunnel,
@@ -246,15 +248,11 @@ export function createTunnelCoordinator<
 			return;
 		}
 
-		const started = await tunnelApi.startPublicTunnels(pendingTargets, {
+		const started = await acquireChecked(
 			signal,
-		});
-		if (signal.aborted) {
-			// Opened while being cancelled: closed here, never left for a
-			// retry to replace.
-			await tunnelApi.stopPublicTunnels(started);
-			signal.throwIfAborted();
-		}
+			() => tunnelApi.startPublicTunnels(pendingTargets, { signal }),
+			(opened) => tunnelApi.stopPublicTunnels(opened),
+		);
 		tunnels = started;
 		openedPublicUrls = Object.fromEntries(
 			tunnels.map((tunnel) => [tunnel.name, tunnel.publicUrl] as const),
@@ -268,7 +266,7 @@ export function createTunnelCoordinator<
 	}
 
 	async function stop(): Promise<void> {
-		openingController.abort(new Error("Tunnel startup stopped"));
+		openingController.abort(new CancelledError("Tunnel startup stopped"));
 		await opening?.catch(() => {});
 
 		const current = env.publicUrls as Record<string, string>;

@@ -17,6 +17,7 @@ import {
 } from "node:fs/promises";
 import { dirname } from "node:path";
 import { getErrorMessage, isRecord, safeJsonParse } from "hanzio";
+import type { TaggedError } from "./errors";
 import type { Guard } from "./json-shape";
 
 /**
@@ -250,7 +251,8 @@ export function readJsonDocumentStrictSync<T>(
  * collapsed, a registry full of routes the hosts daemon could not read would
  * serve as no routes at all.
  */
-export class StateFileUnreadableError extends Error {
+export class StateFileUnreadableError extends Error implements TaggedError {
+	readonly _tag: string = "StateFileUnreadable";
 	readonly path: string;
 
 	constructor(path: string, reason: string) {
@@ -261,6 +263,8 @@ export class StateFileUnreadableError extends Error {
 }
 
 export class StateFileVersionError extends StateFileUnreadableError {
+	override readonly _tag = "StateFileVersion";
+
 	constructor(
 		path: string,
 		readonly foundVersion: number,

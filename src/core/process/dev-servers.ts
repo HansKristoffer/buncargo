@@ -16,8 +16,10 @@ import {
 } from "../check-slots";
 import { abortableSleep, abortError } from "../deadline";
 import { readEnvOverrides, warnShadowedSecrets } from "../env-overrides";
+import { isCancellation } from "../errors";
 import { waitForDevServers } from "../network";
 import { allocatedExtraPorts } from "../port-allocation";
+import { ResourceScope, scopeFailure } from "../scope";
 import {
 	formatMissingRequiredSecrets,
 	loadAppSecrets,
@@ -768,7 +770,6 @@ export async function startDevServers(
 	}
 
 	const pids = supervisor.pids;
-	let handedOff = false;
 
 	/** The rows: stream mode, the TUI and the log files, through `output`. */
 	function showPhase(
@@ -1837,6 +1838,17 @@ export async function startDevServers(
 		supervisor.signal.throwIfAborted();
 	}
 
+	// Every resource owned by this server session, closed LIFO on exit, error,
+	// or (for a handed-off library `start()`) once the background session ends.
+	const sessionScope = new ResourceScope();
+	sessionScope.defer(() => closeOwnOutput());
+	sessionScope.defer(() => interrupts.dispose());
+	sessionScope.defer(() => supervisor.dispose());
+	sessionScope.defer(() => reactiveTasks?.stop());
+	sessionScope.defer(() => closeNextEnvGuards());
+	sessionScope.defer(() => supervisor.stop());
+
+	let closeOnExit = false;
 	try {
 		overlapTask?.startIfReady();
 
@@ -1900,19 +1912,16 @@ export async function startDevServers(
 
 		if (waitForExit) {
 			await supervisor.wait();
-			try {
-				await supervisor.stop();
-			} finally {
-				closeNextEnvGuards();
-				await reactiveTasks?.stop();
-			}
+			closeOnExit = true;
 		} else {
-			handedOff = true;
+			// Transfer ownership of the session resources into the background
+			// closer so `stopDevServers()` awaits full teardown later.
+			const handoff = sessionScope.move();
 			const closing = (async () => {
 				try {
 					await supervisor.wait();
 				} catch (error) {
-					if (!(error instanceof RunInterrupted) && !options.signal?.aborted) {
+					if (!isCancellation(error, options.signal)) {
 						if (options.onFailure) {
 							options.onFailure(error);
 						} else {
@@ -1920,29 +1929,16 @@ export async function startDevServers(
 						}
 					}
 				} finally {
-					try {
-						await supervisor.stop();
-					} finally {
-						await reactiveTasks?.stop();
-						interrupts.dispose();
-						await closeOwnOutput();
-					}
+					await handoff.close({ ok: true });
 				}
 			})().catch((error) => console.error(error));
 			supervisor.closeWith(closing);
 		}
-
-		return pids;
 	} catch (error) {
 		overlapTask?.cancel(error);
 		await overlapTask?.settled();
 		try {
-			try {
-				await supervisor.stop();
-			} finally {
-				closeNextEnvGuards();
-				await reactiveTasks?.stop();
-			}
+			await sessionScope.close(scopeFailure(error, supervisor.signal));
 		} catch (cleanupError) {
 			throw new AggregateError(
 				[error, cleanupError],
@@ -1956,11 +1952,10 @@ export async function startDevServers(
 		}
 
 		throw error;
-	} finally {
-		if (!handedOff) {
-			supervisor.dispose();
-			interrupts.dispose();
-			await closeOwnOutput();
-		}
 	}
+
+	if (closeOnExit) {
+		await sessionScope.close({ ok: true });
+	}
+	return pids;
 }

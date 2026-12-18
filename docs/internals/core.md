@@ -21,6 +21,26 @@ Traps in the cross-cutting modules of `src/core/`. Who owns which concern is the
   version manager's shim, whose answer depends on the directory it runs in.
 - `read-scope.ts`: inside `shareReads` (doctor), each `sharedRead` key is read once across every
   profile's checks. Outside a scope every read is fresh, because a `dev` process lives for hours.
+  `startup-metrics.ts`, `timing.ts` (`PhaseTimer.run` / `withPhase`) and `cli/log.ts`
+  (`withJsonOutput`) use `AsyncLocalStorage` the same way so concurrent runs in one process never
+  bleed counters, nested phase parents, or stdout/stderr JSON routing.
+- `errors.ts` is a zero-import leaf that owns `RUN_FAILURE_CODES`, `TaggedError`, `CancelledError`
+  and the three-way outcome split (`classifyErrorOutcome`: `interrupted` | `expected` | `defect`).
+  Deliberate cancellations (`CancelledError`, `RunInterrupted`, `AppStopped`,
+  `PromptInterruptedError`, `CommandSignalError`, `AbortError`) are distinct from timeouts
+  (`DeadlineExceededError`, `CommandTimeoutError`, `FileLockTimeoutError`, `TimeoutError`), which
+  stay expected failures. `cli/errors.ts` and `cli/run-failure.ts` read `_tag`, `failureCode`,
+  `cliMessage` and `hints` generically so adding a domain error does not pull its subsystem into
+  the CLI's static import graph.
+- `scope.ts` owns `ResourceScope` (`withScope`, LIFO finalizers, `onFailure` rollback,
+  `deferParallel`, `move()` ownership handoff for library `start()`), `startBackgroundTask`
+  (parent-signal cleanup plus backpressured `interrupt()` that aborts and drains), `acquireChecked`
+  (releases a resource if the signal aborted mid-acquire), and `KeyedSerializer` (per-key
+  serialization and single-queued coalescing for restarts, seeds and reactive links).
+- `clock.ts` (`Clock`, `MONOTONIC_CLOCK`, `WALL_CLOCK`) and `deadline.ts` (`sleepWith`, `pollWith`,
+  `fixedBackoff`, `exponentialBackoff`) share one timer and backoff seam across readiness polling,
+  file locking, registry watches and timing; tests drive them deterministically with
+  `createTestClock` (`test-env.testing.ts`).
 - `state-paths.ts` owns `~/.buncargo` (machine-wide), `<root>/.buncargo` (per checkout),
   `~/.buncargo/configs` (repo-matched external configs) and `~/.buncargo/external/<workspaceId>`
   (per-checkout state when running from an external config so zero files land in `root`; marked
@@ -86,7 +106,8 @@ well-known such key (`ELASTIC_CLOUD_ID`).
   the single file a root launchd job executes. `promiseTimeout` rejects a negative or non-finite
   `ms`, so a deadline loop returns on `remaining <= 0` before it sleeps.
 - `timing.ts` measures CLI entry through app readiness. Keep diagnostics free of commands, secrets
-  and environment values; counters stay dormant when unobserved. A detached run's parent prints the
+  and environment values; counters stay dormant when unobserved, and `timer.run()` isolates
+  counters and nested `withPhase` parents per async context. A detached run's parent prints the
   breakdown the run measured (`reported()`, `formatStartupTiming`).
 
 ## Shared answers

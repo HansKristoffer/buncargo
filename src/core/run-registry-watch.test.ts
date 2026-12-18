@@ -5,20 +5,15 @@ import {
 	watchCheckoutRuns,
 	watchRegistryFiles,
 } from "./run-registry-watch";
-import { useTempDirs, useTempHome } from "./test-env.testing";
+import { createTestClock, useTempDirs, useTempHome } from "./test-env.testing";
 
 /** A clock that only moves when told, timers on it, and scripted watchers. */
 function fakeDeps(unwatchable: readonly string[] = []) {
-	let now = 1_000;
-	const timers: { at: number; fire: () => void }[] = [];
+	const clock = createTestClock(1_000);
 	const listeners = new Map<string, (filename: string | undefined) => void>();
 	const deps: RegistryWatchDeps = {
-		now: () => now,
-		setTimer: (fire, ms) => {
-			const timer = { at: now + ms, fire };
-			timers.push(timer);
-			return () => timers.splice(timers.indexOf(timer), 1);
-		},
+		now: clock.now,
+		setTimer: clock.setTimer,
 		watchDir: (dir, onEvent) => {
 			if (unwatchable.includes(dir)) throw new Error("ENOSYS");
 			listeners.set(dir, onEvent);
@@ -29,13 +24,7 @@ function fakeDeps(unwatchable: readonly string[] = []) {
 		deps,
 		event: (dir: string, filename: string | undefined) =>
 			listeners.get(dir)?.(filename),
-		advance(ms: number) {
-			now += ms;
-			for (const timer of timers.filter((entry) => entry.at <= now)) {
-				timers.splice(timers.indexOf(timer), 1);
-				timer.fire();
-			}
-		},
+		advance: (ms: number) => clock.advance(ms),
 		watching: () => [...listeners.keys()],
 	};
 }

@@ -34,6 +34,7 @@ export type DockerRuntime =
  * `dockerRuntime` names what runs the daemon.
  */
 export class DockerUnavailableError extends ContainerRuntimeUnavailableError {
+	override readonly _tag = "DockerUnavailable";
 	readonly dockerRuntime: DockerRuntime;
 
 	constructor(

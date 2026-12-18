@@ -1,22 +1,10 @@
-import { PortBlockExhaustedError } from "../core/port-exhaustion";
+import { getErrorMessage } from "hanzio";
+import { isTaggedError, type RunFailureCode } from "../core/errors";
 import { AppFailure } from "../core/process/app-lifecycle";
 import type { AppStateDetail } from "../core/process/run-output";
 import { cliName, interpolateCliName } from "../core/runtime-flags";
-import { InfisicalLoginError } from "../core/secrets/errors";
 import { SeedFailedError } from "../environment/seed-startup";
 import { toCliError } from "./errors";
-
-/** Machine-readable failure classification values for JSON consumers. */
-export const RUN_FAILURE_CODES = [
-	"INFISICAL_AUTH_EXPIRED",
-	"APP_FAILED",
-	"SEED_FAILED",
-	"PORT_EXHAUSTED",
-	"PROFILE_CONFLICT",
-] as const;
-
-/** Machine-readable failure classification for JSON consumers. */
-type RunFailureCode = (typeof RUN_FAILURE_CODES)[number];
 
 /**
  * Why a dev run failed, as one block at the end of its output.
@@ -78,10 +66,10 @@ function classifyFailureCode(
 	error: unknown,
 	app: string | undefined,
 ): RunFailureCode | undefined {
-	if (error instanceof InfisicalLoginError) return "INFISICAL_AUTH_EXPIRED";
-	if (error instanceof PortBlockExhaustedError) return "PORT_EXHAUSTED";
-	if (error instanceof SeedFailedError) return "SEED_FAILED";
-	if (error instanceof AppFailure || app !== undefined) return "APP_FAILED";
+	if (isTaggedError(error) && error.failureCode !== undefined) {
+		return error.failureCode;
+	}
+	if (app !== undefined) return "APP_FAILED";
 	return undefined;
 }
 
@@ -90,6 +78,17 @@ export function describeDevFailure(
 	error: unknown,
 	context: DevFailureContext,
 ): RunFailure {
+	// A cleanup failure wrapped alongside the primary error must never mask
+	// the primary failure's code, failing app, or seed tail.
+	if (error instanceof AggregateError && error.errors.length > 0) {
+		const [primary, ...secondary] = error.errors;
+		const base = describeDevFailure(primary, context);
+		const cleanupNotes = secondary.map(
+			(item) => `Cleanup also failed: ${getErrorMessage(item)}`,
+		);
+		return { ...base, hints: [...base.hints, ...cleanupNotes] };
+	}
+
 	const setup = setupHintLines(context.setupHints);
 	if (error instanceof SeedFailedError) {
 		const cause = `The seed failed with exit code ${error.exitCode}: \`${error.command}\``;

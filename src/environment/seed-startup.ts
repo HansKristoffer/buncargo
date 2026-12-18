@@ -1,3 +1,4 @@
+import type { RunFailureCode, TaggedError } from "../core/errors";
 import type { ResolvedService, SeedOutcome } from "../types";
 
 type SeedSelection = {
@@ -28,7 +29,9 @@ export function seedCanOverlap(
  * A seed that exited non-zero. Carries the command and its last lines, so the
  * CLI can say which step failed and show why at the end of its output.
  */
-export class SeedFailedError extends Error {
+export class SeedFailedError extends Error implements TaggedError {
+	readonly _tag = "SeedFailed";
+	readonly failureCode: RunFailureCode = "SEED_FAILED";
 	readonly exitCode: number;
 	readonly command: string;
 	readonly tail: readonly string[];
