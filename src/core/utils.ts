@@ -88,8 +88,19 @@ export function getEnvVar<
 
 	// Live state is read once per call: a run that starts or ends between two
 	// loads of a config changes it.
-	const live = readLiveNamedUrls(root, view.hostPlan, view.portPlan.ports);
-	const hosts = namedHostsRuntime(resolved.options?.hosts, view.hostPlan, live);
+	const live = readLiveNamedUrls(
+		root,
+		view.hostPlan,
+		view.portPlan.ports,
+		resolved.requireLocalHttps,
+	);
+	const hosts = namedHostsRuntime(
+		resolved.options?.hosts,
+		view.hostPlan,
+		live,
+		view.hostWarnings,
+		resolved.requireLocalHttps,
+	);
 	const served = live?.hostnames ? new Set(live.hostnames) : undefined;
 	const urls = asComputedUrls(namedUrls(view.plainUrls, hosts, served));
 	const liveRuns = readLiveRunsSync();

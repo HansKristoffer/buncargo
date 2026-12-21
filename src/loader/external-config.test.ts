@@ -75,8 +75,10 @@ export default defineDevConfig((ctx) => ({
 	projectPrefix: ${JSON.stringify(projectPrefix)},
 	services: { postgres: { port: 5432 } },
 	apps: { web: { port: 3000, devCommand: "echo web" } },
-	env: () => ({
+	profiles:{login:{}},
+ env: () => ({
 		FACTORY_ROOT: ctx.root,
+		FACTORY_PROFILE: ctx.profile ?? "none",
 		FACTORY_CONFIG_DIR: ctx.configDir,
 	}),
 }));
@@ -194,6 +196,14 @@ describe("factory configs and external state isolation", () => {
 		const varsA: Record<string, string> = envA.buildEnvVars();
 		expect(envA.root).toBe(checkout);
 		expect(varsA.FACTORY_ROOT).toBe(checkout);
+		expect(varsA.FACTORY_PROFILE).toBe("none");
+		const login = await loadDevEnv({
+			cwd: subDir,
+			configPath: defineFactoryPath,
+			profile: "login",
+		});
+		const loginVars: Record<string, string> = login.buildEnvVars();
+		expect(loginVars.FACTORY_PROFILE).toBe("login");
 		expect(varsA.FACTORY_CONFIG_DIR).toBe(
 			realpathSync(dirname(defineFactoryPath)),
 		);

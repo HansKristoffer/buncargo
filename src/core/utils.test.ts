@@ -233,6 +233,36 @@ describe("getEnvVar", () => {
 		});
 	});
 
+	it("reads live loopback routes even in a Tailscale shell and scopes local policy to one profile", async () => {
+		const config = defineDevConfig({
+			projectPrefix: "serpier",
+			services: {},
+			apps: { api: { port: 3000, devCommand: "bun run api" } },
+			options: { hosts: true },
+			profiles: { login: { requireLocalHttps: true } },
+		});
+		process.env.BUNCARGO_HOSTS = "tailscale";
+		process.env.BUNCARGO_URL_HOST = "box.example";
+		await withServingRun(config, () => {
+			expect(getEnvVar(config, "API_URL")).toMatch(/\.localhost$/);
+			expect(getEnvVar(config, "API_URL", { profile: "login" })).toMatch(
+				/\.localhost$/,
+			);
+			const local = createDevEnvironment(config, { profile: "login" });
+			expect(local.hosts?.mode).toBe("loopback");
+			expect(local.localIp).toBe("127.0.0.1");
+			expect(local.urls.api).not.toContain("box.example");
+			expect(
+				local.buildEnvVars().__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS,
+			).not.toBe("box.example");
+			expect(createDevEnvironment(config).hosts?.mode).toBe("tailscale");
+		});
+		const env = createDevEnvironment(config, { profile: "login" });
+		await expect(env.start({ watchdog: false })).rejects.toThrow(
+			"requires local HTTPS",
+		);
+	});
+
 	it("keeps localhost URLs when BUNCARGO_HOSTS=0", () => {
 		process.env.BUNCARGO_HOSTS = "0";
 		withEnv(NOT_CI, () => {
@@ -294,6 +324,10 @@ describe("getEnvVar", () => {
 				ownersAlive: () => () => true,
 			},
 		);
+		expect(withEnv(NOT_CI, () => getEnvVar(config, "API_URL"))).toBe(
+			`https://${host}:${port + 20_000}`,
+		);
+		process.env.BUNCARGO_HOSTS = "loopback";
 		expect(withEnv(NOT_CI, () => getEnvVar(config, "API_URL"))).toBe(
 			`https://${host}:${port + 20_000}`,
 		);

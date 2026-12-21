@@ -412,6 +412,8 @@ interface ProfileConfigBase<
 	TAppKey extends string,
 > {
 	description?: string;
+	/** Require the local HTTPS proxy for all planned names. Fail dev if any are unavailable. */
+	requireLocalHttps?: boolean;
 	/** Shared env overlay (static values or builder) applied on top of `config.env` when this profile is active. */
 	env?: EnvValues | EnvVarsBuilder<TServices, TApps, EnvValues, TLinks>;
 	/** Infisical scope override merged over config-level `secrets` (or `false` to disable secrets) when this profile is active. */

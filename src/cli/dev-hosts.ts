@@ -15,6 +15,7 @@ import {
 	withdrawHostRoutes,
 } from "../core/hosts";
 import type { DaemonRouteCheck } from "../core/hosts/daemon-client";
+import { isCaTrusted } from "../core/hosts/mkcert";
 import type { HostsEnableResult } from "../core/hosts/onboarding";
 import { certificateHostnames } from "../core/hosts/plan";
 import type { HostsRoute, RouteOwners } from "../core/hosts/registry";
@@ -38,7 +39,7 @@ export interface NamedHostsTarget {
 
 /** The machine edges of {@link activateNamedHosts}: the daemon, certificate and owners. */
 export interface NamedHostsDeps {
-	ensureHostsReady: () => Promise<HostsEnableResult>;
+	ensureHostsReady: (required: boolean) => Promise<HostsEnableResult>;
 	syncCertificateForRoutes: (options?: {
 		include?: string[];
 		root?: string;
@@ -48,7 +49,17 @@ export interface NamedHostsDeps {
 }
 
 export const machineNamedHostsDeps: NamedHostsDeps = {
-	ensureHostsReady: () => ensureHostsReady({ hosts: true }),
+	ensureHostsReady: async (requireLocalHttps) => {
+		const result = await ensureHostsReady({ hosts: true, requireLocalHttps });
+		if (requireLocalHttps && result.ok && (!result.caPath || !isCaTrusted())) {
+			return {
+				ok: false,
+				reason: "failed",
+				message: "Local CA missing or untrusted. Run `buncargo hosts install`.",
+			};
+		}
+		return result;
+	},
 	syncCertificateForRoutes: (options) =>
 		syncCertificateForRoutes(machineMkcert, options),
 	waitForDaemonRoutes,
@@ -68,8 +79,8 @@ function isCertUnchanged(sync: SyncCertificateResult): boolean {
 /**
  * Claim this run's named `.localhost` routes and switch `env.urls` over to them.
  *
- * Never throws: when the daemon, certificate or registry is unavailable the run
- * continues on `http://localhost:port`.
+ * A profile requiring local HTTPS fails after withdrawing its routes. Other
+ * profiles continue on `http://localhost:port` when activation fails.
  *
  * Returns the warnings to surface rather than printing them, because a run that
  * goes on to take over another one activates a second time, and only the last
@@ -91,6 +102,7 @@ export async function activateNamedHosts(
 	if (!env.hosts) return [];
 
 	const { hosts } = env;
+	const required = hosts.requireLocalHttps === true;
 	if (hosts.mode === "tailscale") {
 		return options.enabled ? activateTailscaleHosts(env, hosts, options) : [];
 	}
@@ -109,21 +121,33 @@ export async function activateNamedHosts(
 			// An unreadable registry: activation reports it, or had nothing to.
 		}
 		env.setNamedHostsActive(false);
+		if (required) {
+			const detail =
+				reason ??
+				notes.at(-1) ??
+				"Check options.hosts and run `buncargo hosts install`.";
+			throw new Error(`This profile requires local HTTPS. ${detail}`);
+		}
 
 		return reason === undefined
 			? notes
 			: [...notes, `${HOSTS_FALLBACK} ${reason}`];
 	};
 
-	if (!options.enabled) return fallBack();
+	if (!options.enabled)
+		return fallBack(required ? "Remove --no-hosts." : undefined);
+	if (required && hosts.plan.length === 0)
+		return fallBack("No named hosts are configured.");
 	notes.push(...(hosts.warnings ?? []));
 
 	options.signal?.throwIfAborted();
-	const result = await deps.ensureHostsReady();
+	const result = await deps.ensureHostsReady(required);
 	options.signal?.throwIfAborted();
 
 	if (!result.ok) {
-		return fallBack(result.reason === "disabled" ? undefined : result.message);
+		return fallBack(
+			!required && result.reason === "disabled" ? undefined : result.message,
+		);
 	}
 
 	notes.push(...(result.notes ?? []));
@@ -162,7 +186,8 @@ export async function activateNamedHosts(
 		const hostnames = hosts.plan
 			.map((entry) => entry.hostname)
 			.filter((hostname) => !held.has(hostname));
-		if (hostnames.length === 0) return fallBack();
+		if (hostnames.length === 0 || (required && held.size > 0))
+			return fallBack();
 
 		// Mint again now that this run's routes are on disk, unless the first
 		// pass did not mint and the leaf file's `(mtimeMs, ino)` is unchanged

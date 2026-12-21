@@ -82,6 +82,11 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
 
 ## Activating a run's hosts (`cli/dev-hosts.ts`)
 
+- `requireLocalHttps` is resolved per environment. It overrides Tailscale defaults without
+  changing the shell, respects disabled hosts, and makes activation withdraw and fail on even
+  one conflict. Ordinary activation still allows partial success. Live readers use owned Serve
+  entries before loopback routes (service routes can outlive a run). A required local profile
+  only considers loopback. Browser NSS probes run in diagnostics only.
 - **Mint before publish.** The plan's hostnames are minted (`syncCertificateForRoutes({ include })`)
   before they reach the registry; published first, the daemon's next poll serves them with a
   certificate that omits them. A second `syncCertificateForRoutes` after publishing, under the same

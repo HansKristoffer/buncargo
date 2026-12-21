@@ -241,4 +241,5 @@ export type ResolvedDevConfig<
 	egressGuard?: ResolvedEgressGuardConfig;
 	/** Set when the active profile restricts the config to a subset of apps (expanded with dependencies). */
 	activeApps?: ReadonlySet<string>;
+	requireLocalHttps?: boolean;
 };

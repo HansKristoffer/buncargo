@@ -18,6 +18,7 @@ const RUNTIME_PROFILE_FIELDS = [
 	"secrets",
 	"links",
 	"egressGuard",
+	"requireLocalHttps",
 	"integrations",
 	"tasks",
 ] as const;
@@ -90,7 +91,11 @@ export async function loadStartPlan(
 	}
 	const raw = evaluateConfigExport(
 		mod.default,
-		{ root: location.root, configDir: location.configDir },
+		{
+			root: location.root,
+			configDir: location.configDir,
+			profile: request.profile,
+		},
 		location.configPath,
 	) as unknown as IntegrationConfig;
 	const config = applyProfileIntegrations(raw, {

@@ -189,7 +189,7 @@ async function importAndBuild(
 
 	const loaded = evaluateConfigExport(
 		mod.default,
-		{ root, configDir },
+		{ root, configDir, profile: options?.profile },
 		configPath,
 	);
 	const envFiles = (loaded.options as { envFiles?: unknown } | undefined)

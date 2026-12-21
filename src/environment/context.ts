@@ -7,6 +7,7 @@ import {
 	resolveContainerRuntimeBinary,
 } from "../container-runtime";
 import {
+	liveHostMode,
 	namedHostsRuntime,
 	namedUrls,
 	resolveCheckoutView,
@@ -44,10 +45,10 @@ import {
 } from "../core/process";
 import { readAllRuns } from "../core/run-registry";
 import {
-	hostsMode,
 	isCI,
 	portOffsetOverride,
-	urlHostOverride,
+	profileHostsMode,
+	profileUrlHost,
 } from "../core/runtime-flags";
 import { projectStateFilePath } from "../core/state-paths";
 import type { PublicTunnel } from "../core/tunnel";
@@ -317,6 +318,7 @@ export function createDevEnvContext(
 		hostsPlan,
 		undefined,
 		view.hostWarnings,
+		config.requireLocalHttps,
 	);
 	const urls: UrlMap = { ...plainUrls };
 	const publicUrls: UrlMap = {};
@@ -362,7 +364,13 @@ export function createDevEnvContext(
 	function refreshPorts() {
 		Object.assign(
 			plainUrls,
-			computeUrls(services, apps, portMap, localIp, urlHostOverride()),
+			computeUrls(
+				services,
+				apps,
+				portMap,
+				localIp,
+				profileUrlHost(config.requireLocalHttps),
+			),
 		);
 		Object.assign(loopbackUrls, computeLoopbackUrls(services, apps, portMap));
 		for (const host of hostsPlan) {
@@ -405,7 +413,7 @@ export function createDevEnvContext(
 			runtime: selectedRuntime,
 			probeNames: selectedRuntime ? undefined : plan.appNames,
 			companionPorts: tailscaleBlockPorts({
-				mode: hostsMode(),
+				mode: profileHostsMode(config.requireLocalHttps),
 				hosts: Boolean(config.options?.hosts),
 				appNames: Object.keys(apps),
 			}),
@@ -761,6 +769,7 @@ export function createDevEnvContext(
 				return;
 			}
 			hosts.active = active;
+			if (active) hosts.mode = liveHostMode(extras);
 			hosts.caPath = extras.caPath;
 			hosts.tailscaleUrls = active ? (extras.tailscaleUrls ?? {}) : {};
 			servedHostnames =

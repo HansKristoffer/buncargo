@@ -312,6 +312,19 @@ export function hostsMode(env: NodeJS.ProcessEnv = process.env): HostsMode {
 	return "loopback";
 }
 
+/** A profile may require the local daemon, but never overrides an explicit opt-out. */
+export function profileHostsMode(required: boolean | undefined): HostsMode {
+	const mode = hostsMode();
+	return required && mode !== "off" ? "loopback" : mode;
+}
+
+/** A local HTTPS profile never advertises the machine's remote host. */
+export function profileUrlHost(
+	required: boolean | undefined,
+): string | undefined {
+	return required ? undefined : urlHostOverride();
+}
+
 /**
  * `BUNCARGO_URL_HOST` - the host in app URLs, for a machine people reach from
  * another one (a Tailscale name, say). Service URLs and health checks stay on

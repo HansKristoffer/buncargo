@@ -32,7 +32,7 @@ import {
 import { allocatedExtraPorts } from "../core/port-allocation";
 import { unallocatedPortsMessage } from "../core/port-exhaustion";
 import { type ExecResult, execAsync } from "../core/process";
-import { isCI, urlHostOverride } from "../core/runtime-flags";
+import { isCI, profileUrlHost } from "../core/runtime-flags";
 import {
 	describeSecretsError,
 	loadScopeSecrets,
@@ -234,7 +234,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			localIp: ctx.localIp,
 			tld: ctx.hosts?.tld,
 			tailscaleUrls: ctx.hosts?.tailscaleUrls,
-			urlHost: urlHostOverride(),
+			urlHost: profileUrlHost(ctx.hosts?.requireLocalHttps),
 		});
 		return egressGuardEnv(proxyUrl, buildNoProxyList(exempt));
 	}

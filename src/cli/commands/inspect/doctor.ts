@@ -28,7 +28,8 @@ import {
 	reloadAge,
 	unservedHostnames,
 } from "../../../core/hosts";
-import { isCaTrusted } from "../../../core/hosts/mkcert";
+import { browserTrustWarnings } from "../../../core/hosts/browser-trust";
+import { getCaPath, isCaTrusted } from "../../../core/hosts/mkcert";
 import { hasDeclinedHosts } from "../../../core/hosts/onboarding";
 import { describeStaleHostsService } from "../../../core/hosts/service";
 import {
@@ -68,7 +69,7 @@ import {
 	type RunEntry,
 	readRunsAndLiveness,
 } from "../../../core/run-registry";
-import { type HostsMode, hostsMode } from "../../../core/runtime-flags";
+import { type HostsMode, profileHostsMode } from "../../../core/runtime-flags";
 import { invokingUserIdentity } from "../../../core/state-paths";
 import { plural } from "../../../core/style";
 import { describeSwept } from "../../../core/watchdog-loop";
@@ -761,7 +762,14 @@ async function checkNamedHosts(
 	const reported = new Set(fixed?.issues.map((issue) => issue.kind));
 	const identity = invokingUserIdentity();
 	const hasOverlay = env.hosts.plan.some((entry) => entry.overlay?.length);
-	const other = await namedHostsModeReport(hostsMode(), tailscaleServeDeps(), {
+	const mode = profileHostsMode(env.hosts.requireLocalHttps);
+	if (env.hosts.requireLocalHttps && mode === "off") {
+		report.issue(
+			"This profile requires local HTTPS. Unset BUNCARGO_HOSTS=0 and run outside CI.",
+		);
+		return;
+	}
+	const other = await namedHostsModeReport(mode, tailscaleServeDeps(), {
 		name: identity.user,
 		uid: identity.uid,
 		platform: process.platform,
@@ -770,7 +778,7 @@ async function checkNamedHosts(
 		for (const note of other.notes) report.note(note);
 		for (const warning of other.warnings) report.warn(warning);
 		for (const issue of other.issues) report.issue(issue);
-		if (hasOverlay && hostsMode() === "tailscale") {
+		if (hasOverlay && mode === "tailscale") {
 			report.warn(
 				"app.overlay only injects scripts through the local hostsd proxy and is ignored in Tailscale mode.",
 			);
@@ -779,6 +787,12 @@ async function checkNamedHosts(
 	}
 	// Every run checks this before anything else, so nothing below reaches it.
 	if (hasDeclinedHosts()) {
+		if (env.hosts.requireLocalHttps) {
+			report.issue(
+				"This profile requires local HTTPS. Run `buncargo hosts install` to enable it.",
+			);
+			return;
+		}
 		report.note(
 			"Named hosts were declined on this machine: apps use http://localhost:port. Run `buncargo hosts install` to enable them.",
 		);
@@ -808,6 +822,7 @@ async function checkNamedHosts(
 			"Named-hosts CA is not trusted. Run `buncargo hosts install`.",
 		);
 	}
+	for (const warning of browserTrustWarnings(getCaPath())) report.warn(warning);
 	const staleService = describeStaleHostsService();
 	if (staleService && !reported.has("service")) {
 		report.issue(staleService);
@@ -1033,7 +1048,7 @@ async function loadDoctorEnv(profile: string | undefined): Promise<DevEnv> {
 	const internals = internalsOf(env);
 	return internals.activeProfile === profile
 		? env
-		: (internals.withProfile(profile) as DevEnv);
+		: await loadDevEnv({ profile, syncCheckoutFiles: false });
 }
 
 async function doctor(
@@ -1085,7 +1100,9 @@ async function doctor(
 	// the fix left it; a check ahead of its repair would report one problem as
 	// both fixed and broken.
 	const hostsFix =
-		fix && hostsMode() === "loopback" ? await doctorFixHosts() : undefined;
+		fix && profileHostsMode(env?.hosts?.requireLocalHttps) === "loopback"
+			? await doctorFixHosts()
+			: undefined;
 	for (const line of hostsFix?.fixed ?? []) report.note(line);
 	for (const issue of hostsFix?.issues ?? []) report.issue(issue.message);
 

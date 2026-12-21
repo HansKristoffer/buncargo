@@ -345,11 +345,14 @@ interface PublishRunInput {
  * started with `--keep`. Not in Tailscale mode, where named hosts are served
  * by Tailscale and no request passes buncargo's proxy to be counted.
  */
-function detachedFields(): Pick<RunEntry, "detached" | "idleLimitMs"> {
+function detachedFields(
+	hosts: RunSource["hosts"],
+): Pick<RunEntry, "detached" | "idleLimitMs"> {
 	const mode = detachedRunMode();
 	if (mode === undefined) return {};
 
-	const limited = mode === "idle-limit" && hostsMode() !== "tailscale";
+	const limited =
+		mode === "idle-limit" && (hosts?.mode ?? hostsMode()) !== "tailscale";
 	return {
 		detached: true,
 		...(limited ? { idleLimitMs: DETACHED_IDLE_LIMIT_MS } : {}),
@@ -393,7 +396,7 @@ async function writeRun(
 			isWorktree: env.isWorktree,
 		})),
 		branch: readGitBranch(env.root),
-		...detachedFields(),
+		...detachedFields(env.hosts),
 		primaryApp: env.resolvePrimaryApp(Object.keys(input.apps)),
 		hosts: env.hosts ? { active: env.hosts.active, tld: env.hosts.tld } : null,
 		...(input.seedPlanned ? { seedPlanned: true } : {}),

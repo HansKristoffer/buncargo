@@ -46,7 +46,7 @@ import {
 	computeUrls,
 	type UrlMap,
 } from "./ports";
-import { hostsMode, urlHostOverride } from "./runtime-flags";
+import { hostsMode, profileHostsMode, profileUrlHost } from "./runtime-flags";
 import { workspaceId } from "./workspace-identity";
 
 /** The parts of a resolved config (integrations applied) a checkout view reads. */
@@ -55,6 +55,7 @@ export interface CheckoutConfig<
 	TApps extends Record<string, AppConfig>,
 > {
 	projectPrefix: string;
+	requireLocalHttps?: boolean;
 	services: ResolvedServices<TServices>;
 	apps: ResolvedApps<TApps>;
 	links?: Readonly<Record<string, ResolvedLinkConfig>>;
@@ -132,9 +133,14 @@ export function resolveCheckoutView<
 		worktreeIsolation: config.options?.worktreeIsolation,
 		portMode: config.options?.portMode,
 	});
-	const localIp = getLocalIp();
+	const localIp = config.requireLocalHttps ? "127.0.0.1" : getLocalIp();
 	const envOverrides = readEnvOverrides(root);
 	const hosts = config.options?.hosts;
+	if (config.requireLocalHttps && !hosts) {
+		throw new Error(
+			"This profile requires local HTTPS. Enable options.hosts in dev.config.ts.",
+		);
+	}
 
 	return {
 		root,
@@ -153,7 +159,7 @@ export function resolveCheckoutView<
 			apps,
 			portPlan.ports,
 			localIp,
-			urlHostOverride(),
+			profileUrlHost(config.requireLocalHttps),
 		),
 		loopbackUrls: asComputedLoopbackUrls<TServices, TApps>(
 			computeLoopbackUrls(services, apps, portPlan.ports),
@@ -192,21 +198,24 @@ export function readLiveNamedUrls(
 	root: string,
 	plan: readonly NamedHost[],
 	ports: Readonly<Record<string, number>>,
+	requireLocalHttps?: boolean,
 ): NamedHostsActivation | undefined {
-	const mode = hostsMode();
-	if (mode === "tailscale") {
+	if (plan.length === 0 || hostsMode() === "off") return undefined;
+	// A live Serve owner takes precedence over service routes that can outlive
+	// a previous loopback run. The caller's shell may use either mode.
+	if (!requireLocalHttps) {
 		const tailscaleUrls = readServedTailscaleUrlsSync(root, ports);
-		return Object.keys(tailscaleUrls).length > 0
-			? { tailscaleUrls }
-			: undefined;
+		if (Object.keys(tailscaleUrls).length > 0) return { tailscaleUrls };
 	}
-
-	if (mode === "off") return undefined;
 
 	const hostnames = readLiveNamedHostsSync(root, plan).map(
 		(entry) => entry.hostname,
 	);
 	return hostnames.length > 0 ? { caPath: getCaPath(), hostnames } : undefined;
+}
+
+export function liveHostMode(live: NamedHostsActivation) {
+	return live.tailscaleUrls ? "tailscale" : "loopback";
 }
 
 /**
@@ -218,13 +227,19 @@ export function namedHostsRuntime(
 	plan: NamedHost[],
 	live: NamedHostsActivation | undefined,
 	warnings?: readonly string[],
+	requireLocalHttps?: boolean,
 ): HostsRuntime | null {
 	if (!hosts) return null;
 	return {
 		plan,
 		active: live !== undefined,
 		tld: typeof hosts === "object" ? (hosts.tld ?? "localhost") : "localhost",
-		mode: hostsMode() === "tailscale" ? "tailscale" : "loopback",
+		...(requireLocalHttps ? { requireLocalHttps: true } : {}),
+		mode: live
+			? liveHostMode(live)
+			: profileHostsMode(requireLocalHttps) === "tailscale"
+				? "tailscale"
+				: "loopback",
 		caPath: live?.caPath,
 		tailscaleUrls: live?.tailscaleUrls ?? {},
 		...(warnings?.length ? { warnings } : {}),
@@ -367,7 +382,10 @@ export function sharedEnv<
 	// Vite answers 403 to a Host it does not know. Comma-separated: the
 	// buncargo Vite plugin splits the list.
 	const allowedHosts = [
-		...new Set([...namedAllowedHosts(extras.hosts), urlHostOverride()]),
+		...new Set([
+			...namedAllowedHosts(extras.hosts),
+			profileUrlHost(extras.hosts?.requireLocalHttps),
+		]),
 	].filter(isDefined);
 	if (allowedHosts.length > 0) {
 		shared.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS = allowedHosts.join(",");
