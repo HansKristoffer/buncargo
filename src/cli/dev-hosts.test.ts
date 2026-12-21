@@ -148,6 +148,68 @@ describe("activateNamedHosts", () => {
 		return { env, switches };
 	}
 
+	it("requires every route before activating local HTTPS, with cleanup on failure", async () => {
+		const { env, switches } = loopbackEnv();
+		env.hosts.requireLocalHttps = true;
+		await expect(
+			activateNamedHosts(env, { enabled: false }, readyMachine()),
+		).rejects.toThrow("Remove --no-hosts");
+		await expect(
+			activateNamedHosts(
+				env,
+				{ enabled: true },
+				readyMachine({
+					ensureHostsReady: async (required) => {
+						expect(required).toBe(true);
+						return { ok: false, reason: "disabled", message: "Disabled by CI" };
+					},
+				}),
+			),
+		).rejects.toThrow("Disabled by CI");
+		await expect(
+			activateNamedHosts(
+				env,
+				{ enabled: true },
+				readyMachine({
+					waitForDaemonRoutes: async () => ({
+						ok: false,
+						reason: "daemon unavailable",
+					}),
+				}),
+			),
+		).rejects.toThrow("daemon unavailable");
+		expect(await loadHostRoutes()).toEqual([]);
+		expect(switches.map((s) => s.active)).toEqual([false, false, false]);
+		expect(
+			await activateNamedHosts(env, { enabled: true }, readyMachine()),
+		).toEqual([]);
+		expect(switches.at(-1)?.active).toBe(true);
+	});
+
+	it("keeps the existing owner and withdraws partial claims on a required hostname conflict", async () => {
+		const { env } = loopbackEnv();
+		env.hosts.requireLocalHttps = true;
+		await upsertHostRoutes(
+			[
+				{
+					hostname: "web.fixture.localhost",
+					port: 9876,
+					kind: "app",
+					name: "web",
+					root: "/another",
+					pid: process.ppid,
+				},
+			],
+			{ owners: pidRouteOwners },
+		);
+		await expect(
+			activateNamedHosts(env, { enabled: true }, readyMachine()),
+		).rejects.toThrow("web.fixture.localhost");
+		expect(await loadHostRoutes()).toMatchObject([
+			{ root: "/another", pid: process.ppid },
+		]);
+	});
+
 	// An earlier run's service route outlives it; a run that then fell back
 	// printed localhost:port while getEnvVar read the named URL as live.
 	it("withdraws the checkout's service routes when the daemon is unavailable", async () => {

@@ -7,7 +7,7 @@ import {
 	declineMarker,
 	isInteractive,
 } from "../prompt";
-import { hostsMode } from "../runtime-flags";
+import { profileHostsMode } from "../runtime-flags";
 import { getCertNamesPath } from "./cert-names";
 import { machineMkcert, syncCertificateForRoutes } from "./certificates";
 import {
@@ -325,6 +325,7 @@ export function setupNeedsConsent(input: {
 
 export async function ensureHostsReady(input: {
 	hosts: boolean | HostsOptions | undefined;
+	requireLocalHttps?: boolean;
 	interactive?: boolean;
 }): Promise<HostsEnableResult> {
 	if (!input.hosts) {
@@ -336,12 +337,13 @@ export async function ensureHostsReady(input: {
 	}
 
 	// Tailscale mode never reaches here, but must never install the daemon.
-	if (hostsMode() !== "loopback") {
+	if (profileHostsMode(input.requireLocalHttps) !== "loopback") {
 		return {
 			ok: false,
 			reason: "disabled",
-			message:
-				"Loopback named hosts are off (CI, BUNCARGO_HOSTS=0 or BUNCARGO_HOSTS=tailscale).",
+			message: input.requireLocalHttps
+				? "Unset BUNCARGO_HOSTS=0 and run outside CI."
+				: "Loopback named hosts are off (CI, BUNCARGO_HOSTS=0 or BUNCARGO_HOSTS=tailscale).",
 		};
 	}
 

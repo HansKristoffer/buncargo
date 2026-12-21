@@ -737,7 +737,7 @@ const cases: [
 			"apps.web.captures.token.secret must be a boolean",
 			"secrets.only must be an array of secret names",
 			"tasks.gen.requiredService is not an option (command, description, app, secrets, egressGuard, cwd, requiredServices, onAppReady, watch)",
-			"profiles.full.app is not an option (apps, description, env, secrets, links, egressGuard, tasks, integrations)",
+			"profiles.full.app is not an option (requireLocalHttps, apps, description, env, secrets, links, egressGuard, tasks, integrations)",
 		],
 	],
 	[

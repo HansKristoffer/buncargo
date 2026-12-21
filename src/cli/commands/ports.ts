@@ -28,7 +28,7 @@ import {
 } from "../../core/process";
 import { confirm, isInteractive } from "../../core/prompt";
 import { findCheckoutRuns, findRunsByRoot } from "../../core/run-registry";
-import { hostsMode } from "../../core/runtime-flags";
+import { profileHostsMode } from "../../core/runtime-flags";
 import { plural } from "../../core/style";
 import { loadDevEnv } from "../../loader";
 import type { PortAllocationMode } from "../../types";
@@ -154,7 +154,7 @@ async function pinPorts(value: string): Promise<number> {
 		runtime: runtime.name,
 		getOwner: withBindProbe((port) => owners.owner(port)),
 		companionPorts: tailscaleBlockPorts({
-			mode: hostsMode(),
+			mode: profileHostsMode(env?.hosts?.requireLocalHttps),
 			hosts: env.hosts !== null,
 			appNames: Object.keys(env.apps),
 		}),

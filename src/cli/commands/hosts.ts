@@ -12,6 +12,7 @@ import {
 	syncHostsFile,
 	unservedHostnames,
 } from "../../core/hosts";
+import { browserTrustWarnings } from "../../core/hosts/browser-trust";
 import {
 	getCaPath,
 	isCaTrusted,
@@ -195,6 +196,7 @@ async function printHostsStatus(): Promise<void> {
 	let ca = "missing";
 	if (caPath) ca = isCaTrusted(mkcertPath) ? caPath : `${caPath} (not trusted)`;
 	log.line(`ca: ${ca}`);
+	for (const warning of browserTrustWarnings(caPath)) log.warn(warning);
 
 	// Down: who holds the daemon's port. Up: whether loopback traffic reaches it.
 	const portProblem = health

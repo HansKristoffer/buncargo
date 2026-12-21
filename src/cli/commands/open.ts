@@ -4,7 +4,7 @@ import {
 	type OpenUrlOptions,
 } from "../../core/app-url";
 import { openUrl } from "../../core/open-url";
-import { cliName, urlHostOverride } from "../../core/runtime-flags";
+import { cliName, profileUrlHost } from "../../core/runtime-flags";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import { CliError } from "../errors";
 import type { UrlJson } from "../json-documents";
@@ -317,7 +317,7 @@ export const urlCommand = defineCommand({
 			const document = urlJson(
 				env,
 				{ name, local: values.local },
-				urlHostOverride(),
+				profileUrlHost(env.hosts?.requireLocalHttps),
 			);
 			log.line(JSON.stringify(document, null, 2));
 			return 0;
@@ -325,7 +325,7 @@ export const urlCommand = defineCommand({
 		const { lines, warning } = urlOutput(
 			env,
 			{ name, local: values.local },
-			urlHostOverride(),
+			profileUrlHost(env.hosts?.requireLocalHttps),
 		);
 		for (const line of lines) log.line(line);
 		if (warning) log.warn(warning);
@@ -381,7 +381,7 @@ export const openCommand = defineCommand({
 
 		const targets = openTargets(env, {
 			connectionUrls: false,
-			urlHostSet: urlHostOverride() !== undefined,
+			urlHostSet: profileUrlHost(env.hosts?.requireLocalHttps) !== undefined,
 		});
 
 		const target = name ?? env.resolvePrimaryApp();

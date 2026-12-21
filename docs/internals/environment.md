@@ -2,7 +2,7 @@
 
 `createDevEnvironment()` lives in `src/environment/`. It applies integrations (again for a profile
 that overrides `integrations`, `mergeProfileIntegrations`), then `resolveConfig` composes the
-requested or `default` profile's `env`, `secrets`, `links`, `egressGuard`, `tasks` and active apps
+requested or `default` profile's `env`, `secrets`, `links`, `egressGuard`, `requireLocalHttps`, `tasks` and active apps
 before `applySecretDefaults`. A named profile replaces `default`; it never layers on it.
 
 `context.ts` resolves identity, ports and URLs once into a `DevEnvContext` that holds only the

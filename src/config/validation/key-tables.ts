@@ -266,6 +266,7 @@ export const EGRESS_GUARD_KEYS = {
 } as const satisfies Record<keyof EgressGuardConfig, FieldCheck>;
 
 export const PROFILE_KEYS = {
+	requireLocalHttps: "boolean",
 	apps: "shape",
 	description: "string",
 	env: "shape",

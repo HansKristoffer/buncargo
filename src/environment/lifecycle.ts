@@ -119,6 +119,7 @@ export interface DevLifecycleApi {
 export type LifecycleContext = Pick<
 	DevEnvContext,
 	| "config"
+	| "hosts"
 	| "services"
 	| "runtime"
 	| "getStartPlan"
@@ -621,6 +622,11 @@ export function createLifecycleApi(
 	async function prepareEnvironment(
 		options: PrepareOptions,
 	): Promise<Prepared> {
+		if (config.requireLocalHttps && !ctx.hosts?.active) {
+			throw new Error(
+				"This profile requires local HTTPS. Start it with buncargo dev --profile=<name> so the hosts daemon can serve its routes.",
+			);
+		}
 		const { signal, onPhase, prepare: mode = "all" } = options;
 		signal?.throwIfAborted();
 

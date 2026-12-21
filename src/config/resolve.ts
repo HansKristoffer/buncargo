@@ -355,7 +355,7 @@ export function applyProfileTasks(
 
 /**
  * A validated config, integrations applied, with its services, active profile
- * overrides (`env`, `secrets`, `links`, `egressGuard` and `tasks`), and apps
+ * overrides (`env`, `secrets`, `links`, `egressGuard`, `requireLocalHttps` and `tasks`), and apps
  * resolved: each app's `secrets` scope carries the effective config-level
  * defaults.
  * Runs once per environment; everything downstream reads this.
@@ -379,6 +379,7 @@ export function resolveConfig<
 	apps: ResolvedApps<NonNullable<TConfig["apps"]>>;
 	links?: Readonly<Record<string, ResolvedLinkConfig>>;
 	egressGuard?: ResolvedEgressGuardConfig;
+	requireLocalHttps?: boolean;
 	activeApps?: ReadonlySet<string>;
 } {
 	const activeProfile = selectActiveProfile(config.profiles, options?.profile);
@@ -419,6 +420,7 @@ export function resolveConfig<
 		...(effectiveLinks !== undefined ? { links: effectiveLinks } : {}),
 		...(effectiveTasks !== undefined ? { tasks: effectiveTasks } : {}),
 		egressGuard: effectiveEgressGuard,
+		...(activeProfile?.requireLocalHttps ? { requireLocalHttps: true } : {}),
 		...(activeApps !== undefined ? { activeApps } : {}),
 		services: resolveServices(config.services),
 		apps: resolvedApps,

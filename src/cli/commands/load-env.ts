@@ -142,6 +142,7 @@ export async function loadCommandEnv(options?: {
 				env.root,
 				env.hosts.plan,
 				env.ports as Record<string, number>,
+				env.hosts.requireLocalHttps,
 			)
 		: undefined;
 	if (live) internalsOf(env).setNamedHostsActive(true, live);

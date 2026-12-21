@@ -33,6 +33,15 @@ describe("checkProfileCompatibility", () => {
 		},
 	};
 
+	it("keeps a local HTTPS profile out of an ordinary supervisor", () => {
+		expect(
+			checkProfileCompatibility(
+				{ login: { requireLocalHttps: true } },
+				undefined,
+				"login",
+			),
+		).toEqual({ compatible: false, diffFields: ["requireLocalHttps"] });
+	});
 	it("allows additive profiles that only change selected apps", () => {
 		expect(checkProfileCompatibility(profiles, "minimal", "full")).toEqual({
 			compatible: true,

@@ -293,6 +293,7 @@ function validateProfileShape(
 	if (!ENTRY_NAME.test(name)) errors.push(`${path} has an invalid name`);
 	if (!record(entry, path)) return;
 	unknownKeys(entry, path, PROFILE_KEYS);
+	fields(entry, `${path}.`, ["requireLocalHttps"], "boolean");
 	fields(entry, `${path}.`, ["description"], "string");
 
 	const appsValid =

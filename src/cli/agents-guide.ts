@@ -118,6 +118,8 @@ const TOPICS: readonly Topic[] = [
   whose \`seed.afterApps\` still runs reports it later (with \`--json\`,
   \`startup\` is absent and \`seed.status\` is \`running\`); add
   \`--wait-seed\` to wait for both.
+- A profile with \`requireLocalHttps\` needs the local proxy even on Tailscale.
+  Run \`bunx buncargo doctor --profile=<name>\` for trust and daemon checks.
 - \`bunx buncargo start <app...>\` or \`bunx buncargo start --profile=<name>\`
   (alias \`up\`) adds apps to the live run (lazily starting any missing
   services and migrations in parallel) or starts a fresh detached run if none

@@ -86,6 +86,24 @@ function writeProfileConfig(): void {
 }
 
 describe("buncargo doctor", () => {
+	it("checks required local hosts in a Tailscale shell and reports explicit opt-out", async () => {
+		writeFileSync(
+			join(dir, "dev.config.ts"),
+			`export default {projectPrefix:"local", services:{}, apps:{web:{port:5173,devCommand:"true"}}, options:{hosts:true}, profiles:{login:{requireLocalHttps:true}}};`,
+		);
+		const args = ["--profile=login"];
+		const report = await doctor({ BUNCARGO_HOSTS: "tailscale" }, args);
+		expect(report).toContain("Named-hosts CA is not trusted");
+		expect(report).not.toContain("Tailscale is not reachable");
+		const off = await doctorRun({ BUNCARGO_HOSTS: "0" }, args);
+		expect(off.code).toBe(1);
+		expect(off.report).toContain("requires local HTTPS");
+		const dev = await spawnCli(dir, ["dev", ...args, "--no-hosts"], {
+			env: NOT_CI,
+		});
+		expect(dev.exitCode).not.toBe(0);
+		expect(dev.stderr + dev.stdout).toContain("Remove --no-hosts");
+	}, 30000);
 	it("says named hosts are off with BUNCARGO_HOSTS=0, rather than failing the daemon and CA", async () => {
 		const report = await doctor({ BUNCARGO_HOSTS: "0" });
 		expect(report).toContain("✓ Named hosts are off");

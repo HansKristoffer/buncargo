@@ -190,6 +190,8 @@ export interface NamedHost {
 
 /** Runtime named-hosts state on a {@link DevEnvironment}. */
 export interface HostsRuntime {
+	/** The active profile requires every planned route on the local HTTPS daemon. */
+	requireLocalHttps?: boolean;
 	plan: NamedHost[];
 	active: boolean;
 	tld: string;
@@ -552,6 +554,8 @@ export type AnyDevConfig = Omit<
 
 /** Context passed to a config factory (`defineDevConfig((ctx) => ({ ... }))`). */
 export interface DevConfigContext {
+	/** Profile requested when loading this config, before applying the default. */
+	readonly profile?: string;
 	/** Canonical path of the active checkout / monorepo root. */
 	readonly root: string;
 	/** Directory containing the config file being loaded. */

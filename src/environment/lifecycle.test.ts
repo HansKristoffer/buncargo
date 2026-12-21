@@ -96,6 +96,7 @@ function fixture(
 		},
 	};
 	const ctx: LifecycleContext & { apps: Record<string, ResolvedApp> } = {
+		hosts: null,
 		config,
 		services,
 		apps,
