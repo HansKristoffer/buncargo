@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.16.0](https://github.com/HansKristoffer/buncargo/compare/v17.15.0...v17.16.0) (2026-12-21)
+
+
+### Features
+
+* **hosts:** let profiles require local HTTPS ([#219](https://github.com/HansKristoffer/buncargo/issues/219)) ([aeb59a4](https://github.com/HansKristoffer/buncargo/commit/aeb59a4854088a572dc88c2bd7bfdc46b0e6c2a4))
+
 ## [17.15.0](https://github.com/HansKristoffer/buncargo/compare/v17.14.1...v17.15.0) (2026-12-14)
 
 
