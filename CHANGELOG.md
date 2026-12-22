@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.16.1](https://github.com/HansKristoffer/buncargo/compare/v17.16.0...v17.16.1) (2026-12-22)
+
+
+### Performance Improvements
+
+* **cli:** start dev faster and simplify the codebase ([#221](https://github.com/HansKristoffer/buncargo/issues/221)) ([387f04c](https://github.com/HansKristoffer/buncargo/commit/387f04cf22ea3f0ff7f552562d8d328578c20bd6))
+
 ## [17.16.0](https://github.com/HansKristoffer/buncargo/compare/v17.15.0...v17.16.0) (2026-12-21)
 
 
