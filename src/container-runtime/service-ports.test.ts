@@ -57,16 +57,20 @@ describe("a service port the project's own containers do not hold", () => {
 	});
 
 	// A listener on another address, or this project's container on the host's
-	// own network: `up` works, and says so better when it does not.
-	it("is left to `up` when nothing says who holds it", async () => {
-		const getuid = spyOn(process, "getuid").mockReturnValue(1);
-		try {
-			expect((await claim("/repo", [])).refusal).toBeUndefined();
-			expect((await claim("/repo", ["mine"])).refusal).toBeUndefined();
-		} finally {
-			getuid.mockRestore();
-		}
-	});
+	// own network: `up` works, and says so better when it does not. Linux only:
+	// `lsof` names the holder on macOS, whoever this process says it is.
+	it.skipIf(process.platform !== "linux")(
+		"is left to `up` when nothing says who holds it",
+		async () => {
+			const getuid = spyOn(process, "getuid").mockReturnValue(1);
+			try {
+				expect((await claim("/repo", [])).refusal).toBeUndefined();
+				expect((await claim("/repo", ["mine"])).refusal).toBeUndefined();
+			} finally {
+				getuid.mockRestore();
+			}
+		},
+	);
 
 	it("asks for no listing once it is free", async () => {
 		held.stop(true);

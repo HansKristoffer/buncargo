@@ -169,27 +169,31 @@ describe("port-snapshot live introspection", () => {
 	});
 
 	// A leftover on 127.0.0.1 answers before the app beside it on another
-	// address: naming the app alone hid it.
-	it("names everyone on a port, the likely process not alone on it", async () => {
-		const [port] = freePorts(1);
-		const listen = (hostname: string) =>
-			`Bun.serve({ hostname: "${hostname}", port: ${port}, fetch: () => new Response() }); console.log("up");`;
-		const pids: number[] = [];
-		const children = ["127.0.0.1", "127.0.0.2"].map((hostname) =>
-			spawn(process.execPath, ["-e", listen(hostname)]),
-		);
-		try {
-			for (const child of children) {
-				if (child.pid) pids.push(child.pid);
-				await once(child.stdout, "data");
-			}
+	// address: naming the app alone hid it. `likelyPids` is read on Linux only,
+	// and macOS has no 127.0.0.2 to listen on.
+	it.skipIf(process.platform !== "linux")(
+		"names everyone on a port, the likely process not alone on it",
+		async () => {
+			const [port] = freePorts(1);
+			const listen = (hostname: string) =>
+				`Bun.serve({ hostname: "${hostname}", port: ${port}, fetch: () => new Response() }); console.log("up");`;
+			const pids: number[] = [];
+			const children = ["127.0.0.1", "127.0.0.2"].map((hostname) =>
+				spawn(process.execPath, ["-e", listen(hostname)]),
+			);
+			try {
+				for (const child of children) {
+					if (child.pid) pids.push(child.pid);
+					await once(child.stdout, "data");
+				}
 
-			const sockets = readLinuxListeningInodes([port]);
-			if (!sockets) return;
-			const holders = resolveLinuxInodeOwners(sockets, pids.slice(1));
-			expect(new Set(holders.pidsByPort.get(port))).toEqual(new Set(pids));
-		} finally {
-			for (const child of children) child.kill();
-		}
-	});
+				const sockets = readLinuxListeningInodes([port]);
+				if (!sockets) return;
+				const holders = resolveLinuxInodeOwners(sockets, pids.slice(1));
+				expect(new Set(holders.pidsByPort.get(port))).toEqual(new Set(pids));
+			} finally {
+				for (const child of children) child.kill();
+			}
+		},
+	);
 });
