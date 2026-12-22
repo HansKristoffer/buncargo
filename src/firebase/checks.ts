@@ -17,7 +17,6 @@ import {
 	findLockfile,
 	readPackageJson,
 } from "../core/package-manager";
-import { execAsync } from "../core/process/exec";
 import {
 	missingWatchPaths,
 	type WatchPathsOwner,
@@ -34,23 +33,16 @@ import {
 	uiEnabled,
 } from "./emulators";
 import { resolveFunctionsSourceDir } from "./functions-env";
+import { JAVA_EMULATORS } from "./jvm";
 import { type FirebaseProject, functionsCodebases } from "./project";
-
-/** The emulators `firebase-tools` runs on the JVM. */
-const JAVA_EMULATORS: readonly FirebaseEmulator[] = [
-	"firestore",
-	"database",
-	"storage",
-	"pubsub",
-];
 
 /**
  * Where `firebase-tools` keeps the emulators' jars and zips, as it decides:
  * `FIREBASE_EMULATORS_PATH`, else `~/.cache/firebase/emulators`.
  */
-function emulatorCacheEntries(env: NodeJS.ProcessEnv): string[] {
+function emulatorCacheEntries(): string[] {
 	const dir =
-		env.FIREBASE_EMULATORS_PATH ||
+		process.env.FIREBASE_EMULATORS_PATH ||
 		join(homedir(), ".cache", "firebase", "emulators");
 	try {
 		return readdirSync(dir);
@@ -179,14 +171,10 @@ export function evaluateJavaVersion(
  */
 function readJdkReleaseMajor(javaBin: string): number | undefined {
 	try {
-		const releasePath = join(
-			dirname(dirname(realpathSync(javaBin))),
-			"release",
-		);
-		if (!existsSync(releasePath)) return undefined;
-		return parseJavaMajorVersion(readFileSync(releasePath, "utf8"));
+		const jdk = dirname(dirname(realpathSync(javaBin)));
+		return parseJavaMajorVersion(readFileSync(join(jdk, "release"), "utf8"));
 	} catch {
-		// Unresolvable symlink or unreadable release file; fall through to `java -version`.
+		// Unresolvable symlink or no readable release file; fall through to `java -version`.
 		return undefined;
 	}
 }
@@ -198,6 +186,8 @@ async function detectJavaMajorVersion(
 	const fromRelease = readJdkReleaseMajor(javaBin);
 	if (fromRelease !== undefined) return fromRelease;
 
+	// Loaded here: process supervision stays off the imports of a config load.
+	const { execAsync } = await import("../core/process/exec");
 	const result = await execAsync(
 		[javaBin, "-version"],
 		process.cwd(),
@@ -223,21 +213,18 @@ function readFirebaseToolsVersion({
 		if (version) return version;
 	}
 
-	if (existsSync(bin)) {
-		try {
-			let dir = dirname(realpathSync(bin));
-			for (let depth = 0; depth < 6; depth += 1) {
-				const version = readFirebaseToolsPackageVersion(dir);
-				if (version) return version;
-				const parent = dirname(dir);
-				if (parent === dir) break;
-				dir = parent;
-			}
-		} catch {
-			// Unresolvable symlink: fall back to undefined without spawning Node.
+	try {
+		let dir = dirname(realpathSync(bin));
+		for (let depth = 0; depth < 6; depth += 1) {
+			const version = readFirebaseToolsPackageVersion(dir);
+			if (version) return version;
+			const parent = dirname(dir);
+			if (parent === dir) break;
+			dir = parent;
 		}
+	} catch {
+		// No such binary, or a symlink to nowhere: unknown, without spawning Node.
 	}
-
 	return undefined;
 }
 
@@ -268,11 +255,11 @@ export function functionsNodeFix(
 	const install = pickNodeInstall(installs, request, (binDir) =>
 		existsSync(join(binDir, "node")),
 	);
-	if (install && projectNode === "off") {
-		return `Node ${install.version} is installed under ${install.manager}: set \`node: "project"\` in dev.config.ts with ${major} in .nvmrc`;
-	}
-	if (install && projectNode === "unmatched") {
-		return `Node ${install.version} is installed under ${install.manager}: pin ${major} in .nvmrc, which \`node: "project"\` runs the checkout on`;
+	if (install) {
+		const found = `Node ${install.version} is installed under ${install.manager}`;
+		return projectNode === "off"
+			? `${found}: set \`node: "project"\` in dev.config.ts with ${major} in .nvmrc`
+			: `${found}: pin ${major} in .nvmrc, which \`node: "project"\` runs the checkout on`;
 	}
 	const manager = managers[0] ?? "nvm";
 	const setting =
@@ -318,7 +305,7 @@ export function firebaseChecks(state: {
 		missingEmulatorDownloads(
 			state.emulators(root),
 			uiEnabled(state.project(root).raw),
-			emulatorCacheEntries(process.env),
+			emulatorCacheEntries(),
 		);
 	const downloadCommand = (root: string, name: string) => {
 		const args = [`setup:emulators:${name}`];
@@ -346,8 +333,29 @@ export function firebaseChecks(state: {
 			return fn(ctx);
 		};
 
-	const buildWatch = state.functionsBuildWatch;
-	const checks: SetupCheck[] = [
+	/** Something the suite fills that must not be committed. */
+	const gitignored = (
+		name: string,
+		pathOf: (root: string) => string | undefined,
+		{ directory = false, why = "" },
+	): SetupCheck => ({
+		name,
+		severity: "warning",
+		fast: false,
+		check: whenActive(({ root }) => {
+			const path = pathOf(root);
+			if (!path || isGitIgnored(root, path, { directory })) return true;
+			return { ok: false, detail: `${path} is not gitignored${why}` };
+		}),
+		fix: ({ root }) => {
+			const path = pathOf(root);
+			if (path) appendToGitignore(root, [`/${path}`]);
+		},
+		fixDescription: "add it to .gitignore",
+	});
+
+	const { functionsBuildWatch: buildWatch, functionsEnvPath } = state;
+	return [
 		...(buildWatch
 			? [
 					{
@@ -410,10 +418,10 @@ export function firebaseChecks(state: {
 		{
 			name: "Java is installed for the Firebase emulators",
 			check: whenActive(async ({ root }) => {
-				const needsJava = state
-					.emulators(root)
-					.some((name) => JAVA_EMULATORS.includes(name));
-				if (!needsJava) return true;
+				const selected = state.emulators(root);
+				if (!JAVA_EMULATORS.some((name) => selected.includes(name))) {
+					return true;
+				}
 
 				const env = childProcessEnv();
 				const javaBin = lookupOnPath("java", env);
@@ -429,15 +437,13 @@ export function firebaseChecks(state: {
 				const javaMajor = await sharedRead(`java-major:${javaBin}`, () =>
 					detectJavaMajorVersion(javaBin),
 				);
-				if (javaMajor !== undefined && (javaMajor < 11 || javaMajor >= 21)) {
-					return evaluateJavaVersion(javaMajor, undefined);
-				}
-
-				const cliVersion =
-					javaMajor === undefined
-						? undefined
-						: readFirebaseToolsVersion(cli(root));
-				return evaluateJavaVersion(javaMajor, cliVersion);
+				// Below 11 and from 21 on, the CLI's version makes no difference.
+				const cliDecides =
+					javaMajor !== undefined && javaMajor >= 11 && javaMajor < 21;
+				return evaluateJavaVersion(
+					javaMajor,
+					cliDecides ? readFirebaseToolsVersion(cli(root)) : undefined,
+				);
 			}),
 		},
 		{
@@ -483,27 +489,9 @@ export function firebaseChecks(state: {
 					? "run `firebase setup:emulators:<name>` for each missing download, through the project's package manager"
 					: "run the configured Firebase CLI to fetch each missing emulator",
 		},
-		{
-			name: "Firebase emulator data is gitignored",
-			severity: "warning",
-			fast: false,
-			check: whenActive(({ root }) => {
-				const dir = state.dataDir(root);
-				if (!dir) return true;
-
-				return (
-					isGitIgnored(root, dir, { directory: true }) || {
-						ok: false,
-						detail: `${dir} is not gitignored`,
-					}
-				);
-			}),
-			fix: ({ root }) => {
-				const dir = state.dataDir(root);
-				if (dir) appendToGitignore(root, [`/${dir}`]);
-			},
-			fixDescription: "add it to .gitignore",
-		},
+		gitignored("Firebase emulator data is gitignored", state.dataDir, {
+			directory: true,
+		}),
 		{
 			name: "Firebase CLI version is tested",
 			fast: false,
@@ -514,7 +502,7 @@ export function firebaseChecks(state: {
 				const version =
 					readFirebaseToolsVersion(selected) ??
 					(await sharedRead(`firebase:version:${root}:${selected.bin}`, () =>
-						firebaseCli.versionAsync(selected.bin, root),
+						firebaseCli.version(selected.bin, root),
 					));
 				if (!version) {
 					return { ok: false, detail: "`firebase --version` failed" };
@@ -528,71 +516,53 @@ export function firebaseChecks(state: {
 				);
 			}),
 		},
-	];
-
-	checks.push({
-		name: "Cloud Functions run on the Node they ask for",
-		severity: "warning",
-		fast: false,
-		check: whenActive(async ({ root, env }) => {
-			if (!state.emulators(root).includes("functions")) return true;
-
-			const project = state.project(root);
-			const source = join(
-				dirname(project.path),
-				resolveFunctionsSourceDir(project.raw),
-			);
-			const requested = requestedFunctionsNode(
-				project.raw,
-				readPackageJson(source),
-			);
-			if (!requested) return true;
-
-			// `node: "project"` runs the CLI, and with it the functions, on the
-			// chosen Node; without a match, on PATH's.
-			const chosen = env.projectNode?.install;
-			const runsOn = chosen
-				? { major: majorVersionOf(chosen.version), from: chosen.manager }
-				: {
-						major: majorVersionOf(await detectNodeVersion(childProcessEnv())),
-						from: "PATH",
-					};
-			if (runsOn.major === undefined) return true;
-			// A detail on a pass tells it from the vacuous one above, which
-			// `doctor` needs to say the check a profile makes relevant.
-			if (runsOn.major === requested.major) {
-				return { ok: true, detail: `Node ${runsOn.major} (${runsOn.from})` };
-			}
-			return {
-				ok: false,
-				detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${runsOn.major}, from ${runsOn.from}. ${functionsNodeFix(requested.major, chosen ? "chosen" : env.projectNode ? "unmatched" : "off", process.env, process.platform)}`,
-			};
-		}),
-	});
-
-	if (state.functionsEnvPath) {
-		const resolvePath = state.functionsEnvPath;
-		checks.push({
-			name: "Firebase functions .env is gitignored",
+		{
+			name: "Cloud Functions run on the Node they ask for",
 			severity: "warning",
 			fast: false,
-			check: whenActive(({ root }) => {
-				const rel = resolvePath(root);
-				if (!rel) return true;
-				return (
-					isGitIgnored(root, rel) || {
-						ok: false,
-						detail: `${rel} is not gitignored (firebase functionsEnv writes secrets there)`,
-					}
-				);
-			}),
-			fix: ({ root }) => {
-				const rel = resolvePath(root);
-				if (rel) appendToGitignore(root, [`/${rel}`]);
-			},
-			fixDescription: "add it to .gitignore",
-		});
-	}
+			check: whenActive(async ({ root, env }) => {
+				if (!state.emulators(root).includes("functions")) return true;
 
-	return checks;
+				const project = state.project(root);
+				const source = join(
+					dirname(project.path),
+					resolveFunctionsSourceDir(project.raw),
+				);
+				const requested = requestedFunctionsNode(
+					project.raw,
+					readPackageJson(source),
+				);
+				if (!requested) return true;
+
+				// `node: "project"` runs the CLI, and with it the functions, on the
+				// chosen Node; without a match, on PATH's.
+				const chosen = env.projectNode?.install;
+				const runsOn = chosen
+					? { major: majorVersionOf(chosen.version), from: chosen.manager }
+					: {
+							major: majorVersionOf(await detectNodeVersion(childProcessEnv())),
+							from: "PATH",
+						};
+				if (runsOn.major === undefined) return true;
+				// A detail on a pass tells it from the vacuous one above, which
+				// `doctor` needs to say the check a profile makes relevant.
+				if (runsOn.major === requested.major) {
+					return { ok: true, detail: `Node ${runsOn.major} (${runsOn.from})` };
+				}
+				return {
+					ok: false,
+					detail: `The functions ask for Node ${requested.major} (${requested.from}), and the Functions emulator runs them on the Node that runs the Firebase CLI: Node ${runsOn.major}, from ${runsOn.from}. ${functionsNodeFix(requested.major, chosen ? "chosen" : env.projectNode ? "unmatched" : "off", process.env, process.platform)}`,
+				};
+			}),
+		},
+		...(functionsEnvPath
+			? [
+					gitignored(
+						"Firebase functions .env is gitignored",
+						functionsEnvPath,
+						{ why: " (firebase functionsEnv writes secrets there)" },
+					),
+				]
+			: []),
+	];
 }

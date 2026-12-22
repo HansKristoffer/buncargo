@@ -1,3 +1,4 @@
+import { mapValues } from "hanzio";
 import type { ServiceConfig } from "../../types";
 import {
 	defineDockerService,
@@ -94,12 +95,9 @@ export const postgresDockerService = defineDockerService<
 	},
 	build: ({ serviceKey, config, runtime, ports, healthcheck }) => {
 		// Filled by `resolveConfig`; a hand-resolved service may leave them out.
-		const user = composeLiteral(config.credentials?.user ?? CREDENTIALS.user);
-		const password = composeLiteral(
-			config.credentials?.password ?? CREDENTIALS.password,
-		);
-		const database = composeLiteral(
-			config.credentials?.database ?? CREDENTIALS.database,
+		const { user, password, database } = mapValues(
+			config.credentials ?? CREDENTIALS,
+			composeLiteral,
 		);
 
 		const overrideImage =

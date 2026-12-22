@@ -1,4 +1,3 @@
-import { syncConfiguredCheckoutFiles } from "../core/checkout-files";
 import { markExternalCheckout } from "../core/state-paths";
 import { sameEnv } from "../core/utils";
 import { createDevEnvironment } from "../environment";
@@ -93,46 +92,51 @@ interface LoadDevEnvOptions {
  * the widened {@link AnyDevEnvironment} shape.
  */
 export async function loadDevEnv<TConfig extends DevConfigLike = AnyDevConfig>(
-	options?: LoadDevEnvOptions,
+	options: LoadDevEnvOptions = {},
 ): Promise<DevEnvironmentFor<TConfig>> {
-	const requested = options?.containerRuntime;
+	// The config is imported untyped: the caller's TConfig is all that is
+	// known of its shape.
+	return (await loadUntyped(options)) as DevEnvironmentFor<TConfig>;
+}
 
-	const location = requireConfigLocation(options?.cwd ?? process.cwd(), {
-		configPath: options?.configPath,
+async function loadUntyped(
+	options: LoadDevEnvOptions,
+): Promise<AnyDevEnvironment> {
+	const location = requireConfigLocation(options.cwd ?? process.cwd(), {
+		configPath: options.configPath,
 	});
 
 	const { configPath, root, external } = location;
 	markExternalCheckout(root, external);
 
 	const shared =
-		!options?.reload && !options?.fresh && isConfigCacheable(configPath);
-	const variables: EnvironmentVariables | undefined = options?.fresh
+		!options.reload && !options.fresh && isConfigCacheable(configPath);
+	const variables: EnvironmentVariables | undefined = options.fresh
 		? undefined
 		: { ...process.env };
 	const identity = JSON.stringify([
 		configPath,
 		root,
 		external,
-		requested ?? null,
-		options?.profile ?? null,
-		options?.onlyApps ?? null,
+		options.containerRuntime ?? null,
+		options.profile ?? null,
+		options.onlyApps ?? null,
 	]);
 	if (shared && variables) {
 		const cached = cachedFor(identity, variables);
-		if (cached) return cached as DevEnvironmentFor<TConfig>;
+		if (cached) return cached;
 		// A load of this identity already under way builds the one environment
 		// both callers get: two would each claim a session of their own.
 		const pending = inflight.get(identity);
 		if (pending && sameEnv(pending.variables, variables))
-			return (await pending.loading) as DevEnvironmentFor<TConfig>;
+			return pending.loading;
 	}
 
 	const loading = importAndBuild(location, identity, variables, options);
-	if (!shared || !variables)
-		return (await loading) as DevEnvironmentFor<TConfig>;
+	if (!shared || !variables) return loading;
 	inflight.set(identity, { loading, variables });
 	try {
-		return (await loading) as DevEnvironmentFor<TConfig>;
+		return await loading;
 	} finally {
 		if (inflight.get(identity)?.loading === loading) inflight.delete(identity);
 	}
@@ -142,10 +146,9 @@ async function importAndBuild(
 	location: ResolvedConfigLocation,
 	identity: string,
 	variables: EnvironmentVariables | undefined,
-	options: LoadDevEnvOptions | undefined,
+	options: LoadDevEnvOptions,
 ): Promise<AnyDevEnvironment> {
 	const { configPath, root, configDir, external } = location;
-	const requested = options?.containerRuntime;
 	// Bun canonicalizes file: URLs before considering their query string.
 	// An absolute path specifier preserves the revision and refreshes the entry.
 	let moduleState = configModules.get(configPath);
@@ -153,16 +156,16 @@ async function importAndBuild(
 		moduleState = { url: configPath, revision: 0 };
 		configModules.set(configPath, moduleState);
 	}
-	const revision = options?.reload
+	const revision = options.reload
 		? ++moduleState.revision
 		: moduleState.revision;
-	const moduleUrl = options?.reload
+	const moduleUrl = options.reload
 		? `${configPath}?buncargo-reload=${crypto.randomUUID()}`
 		: moduleState.url;
 	const mod = await import(moduleUrl);
 	const isCurrentRevision =
 		revision === moduleState.revision &&
-		(options?.reload || moduleUrl === moduleState.url);
+		(options.reload || moduleUrl === moduleState.url);
 	if (!("default" in mod) || mod.default === undefined) {
 		throw new Error(
 			`Invalid config in "${configPath}". Use defineDevConfig() and export as default.`,
@@ -172,14 +175,14 @@ async function importAndBuild(
 	// or invalidate the environment that the newer reload already published.
 	if (isCurrentRevision) {
 		moduleState.url = moduleUrl;
-		if (options?.reload) invalidateConfigEnvironments(configPath);
+		if (options.reload) invalidateConfigEnvironments(configPath);
 	}
 
 	// Concurrent consumers can finish the same import together. The first one
 	// resolves the environment; subsequent consumers reuse that exact object.
 	if (
-		!options?.reload &&
-		!options?.fresh &&
+		!options.reload &&
+		!options.fresh &&
 		variables &&
 		isConfigCacheable(configPath)
 	) {
@@ -189,22 +192,25 @@ async function importAndBuild(
 
 	const loaded = evaluateConfigExport(
 		mod.default,
-		{ root, configDir, profile: options?.profile },
+		{ root, configDir, profile: options.profile },
 		configPath,
 	);
-	const envFiles = (loaded.options as { envFiles?: unknown } | undefined)
-		?.envFiles;
+	const { envFiles, checkoutFiles } = (loaded.options ?? {}) as {
+		envFiles?: unknown;
+		checkoutFiles?: unknown;
+	};
 	const cacheable = !Array.isArray(envFiles) || envFiles.length === 0;
 	if (isCurrentRevision) setConfigCacheable(configPath, cacheable);
 
 	// Before the environment is built: it reads required `envFiles`, which a
 	// fresh checkout only has once they are copied in.
-	if (options?.syncCheckoutFiles !== false)
+	if (checkoutFiles && options.syncCheckoutFiles !== false) {
+		// Loaded here: most configs list none, and every command loads this module.
+		const { syncConfiguredCheckoutFiles } =
+			await import("../core/checkout-files");
 		await syncConfiguredCheckoutFiles(root, loaded);
+	}
 
-	// The dynamic import is untyped, so the caller's TConfig is the only source
-	// of shape information. This cast is the single trust boundary for it.
-	//
 	// `AnyDevConfig` is deliberately not the cast target: its callbacks carry
 	// placeholder signatures so every concrete config stays assignable to it,
 	// which also means it cannot be handed to something that calls them.
@@ -214,15 +220,15 @@ async function importAndBuild(
 			Record<string, AppConfig>
 		>,
 		{
-			containerRuntime: requested,
+			containerRuntime: options.containerRuntime,
 			root,
 			externalConfig: external,
-			profile: options?.profile,
-			onlyApps: options?.onlyApps,
+			profile: options.profile,
+			onlyApps: options.onlyApps,
 		},
 	);
 	if (variables) builtUnder.set(env, variables);
-	if (isCurrentRevision && !options?.fresh && cacheable) {
+	if (isCurrentRevision && !options.fresh && cacheable) {
 		setCachedDevEnv(env, identity);
 	}
 	return env;

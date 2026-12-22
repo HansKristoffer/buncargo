@@ -1,7 +1,4 @@
-import {
-	type CheckoutPresence,
-	checkoutPresence,
-} from "../core/checkout-presence";
+import { checkoutDeleted, checkoutPresence } from "../core/checkout-presence";
 import {
 	dropDeletedOffsetClaims,
 	type OffsetClaim,
@@ -15,7 +12,7 @@ import { staleDeletedClaims } from "./gc";
 import { isContainerUp } from "./inventory";
 import {
 	availableContainerRuntimes,
-	containerRuntimesNotDown,
+	containerRuntimeCandidates,
 } from "./resolve";
 import type { ContainerRuntimeAdapter } from "./types";
 
@@ -35,7 +32,10 @@ export async function readClaimStates(
 ): Promise<Record<string, ClaimState>> {
 	const { live, held } = await readRunsWithLiveness();
 
-	const { containers, failed } = await readRuntimes(containerRuntimesNotDown());
+	const notDown = containerRuntimeCandidates().filter(
+		(runtime) => runtime.availability().state !== "down",
+	);
+	const { containers, failed } = await readRuntimes(notDown);
 	const [failure] = failed;
 	if (failure) throw failure.error;
 	const runningProjects = new Set(
@@ -58,12 +58,10 @@ export async function readClaimStates(
  */
 export async function gcDeletedOffsetClaims(options?: {
 	runtimes?: readonly ContainerRuntimeAdapter[];
-	presence?: (root: string) => CheckoutPresence;
 }): Promise<string[]> {
 	const allClaims = readAllOffsetClaims();
-	const presence = options?.presence ?? checkoutPresence;
-	const hasDeleted = Object.entries(allClaims).some(
-		([key, claim]) => presence(offsetClaimRoot(key, claim)) === "deleted",
+	const hasDeleted = Object.entries(allClaims).some(([key, claim]) =>
+		checkoutDeleted(offsetClaimRoot(key, claim)),
 	);
 	if (!hasDeleted) return [];
 
@@ -78,7 +76,7 @@ export async function gcDeletedOffsetClaims(options?: {
 
 	const stale = staleDeletedClaims({
 		claims: allClaims,
-		checkoutPresence: presence,
+		checkoutPresence,
 		remainingRuns: [...live, ...held],
 		remainingContainers: reading.containers,
 		remainingVolumes: reading.volumes,

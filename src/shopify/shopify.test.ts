@@ -198,8 +198,11 @@ describe("shopify CLI runs", () => {
 		const root = withFakeShopify("exec sleep 30");
 		const started = performance.now();
 		expect(
-			shopifyAppInfo(root, "shopify.app.toml", { timeoutMs: 200 }),
-		).toEqual({ ok: false, timedOut: true });
+			shopifyAppInfo(root, "shopify.app.toml", {
+				terminal: false,
+				timeoutMs: 200,
+			}),
+		).toBe(false);
 		expect(performance.now() - started).toBeLessThan(5000);
 	});
 

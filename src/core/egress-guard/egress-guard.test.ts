@@ -11,9 +11,7 @@ import { startFakeInfisical } from "../secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../secrets/fetch";
 import { freePorts, until, useEnv, useTempHome } from "../test-env.testing";
 import {
-	type BlockedEgressEvent,
 	createBlockedEgressReporter,
-	type EgressGuardProxy,
 	formatBlockedEgress,
 	parseConnectAuthority,
 	startEgressGuardProxy,
@@ -298,15 +296,12 @@ describe("egressGuard proxy", () => {
 		});
 	}
 
-	it("blocks non-allowlisted HTTP and CONNECT requests with 403 and notifies", async () => {
-		const blocked: BlockedEgressEvent[] = [];
-		const proxy: EgressGuardProxy = await startEgressGuardProxy({
-			allow: ["allowed.example.com"],
-			mode: "block",
-			onBlocked: (event) => blocked.push(event),
-			allowHostsOf: [],
-			onEnvWarning: () => {},
-		});
+	it("blocks non-allowlisted HTTP and CONNECT requests with 403 and says so", async () => {
+		const said: string[] = [];
+		const proxy = await startEgressGuardProxy(
+			{ allow: ["allowed.example.com"], allowHostsOf: [], mode: "block" },
+			(line) => said.push(line),
+		);
 		closers.push(() => proxy.close());
 
 		const httpRes = await sendRaw(
@@ -323,21 +318,28 @@ describe("egressGuard proxy", () => {
 		expect(connectRes).toContain("403 Forbidden");
 		expect(connectRes).toContain("X-Buncargo-Egress-Blocked: 1");
 
-		expect(blocked).toEqual([
-			{ method: "GET", host: "api.mailjet.com", port: 80, mode: "block" },
-			{ method: "CONNECT", host: "api.stripe.com", port: 443, mode: "block" },
+		expect(said).toEqual([
+			formatBlockedEgress({
+				method: "GET",
+				host: "api.mailjet.com",
+				port: 80,
+				mode: "block",
+			}),
+			formatBlockedEgress({
+				method: "CONNECT",
+				host: "api.stripe.com",
+				port: 443,
+				mode: "block",
+			}),
 		]);
 	});
 
-	it("lets a host learned with allowHosts through, and still blocks the rest", async () => {
-		const blocked: BlockedEgressEvent[] = [];
-		const proxy = await startEgressGuardProxy({
-			allow: [],
-			mode: "block",
-			onBlocked: (event) => blocked.push(event),
-			allowHostsOf: [],
-			onEnvWarning: () => {},
-		});
+	it("lets a host learned from a process's env through, and still blocks the rest", async () => {
+		const said: string[] = [];
+		const proxy = await startEgressGuardProxy(
+			{ allow: [], allowHostsOf: ["UNLEASH_URL"], mode: "block" },
+			(line) => said.push(line),
+		);
 		closers.push(() => proxy.close());
 		// `.invalid` never resolves (RFC 6761): let through, the dial fails with a 502.
 		const connect = (host: string) =>
@@ -347,27 +349,25 @@ describe("egressGuard proxy", () => {
 			);
 
 		expect(await connect("unleash.invalid")).toContain("403 Forbidden");
-		proxy.allowHosts(["unleash.invalid"]);
+		proxy.learnEnv("api", { UNLEASH_URL: "https://unleash.invalid/api" });
 
 		expect(await connect("unleash.invalid")).toContain("502 Bad Gateway");
 		expect(await connect("other.invalid")).toContain("403 Forbidden");
 		// A learned host is an exact name, never a pattern.
-		proxy.allowHosts(["*.invalid"]);
+		proxy.learnEnv("web", { UNLEASH_URL: "https://*.invalid/" });
 		expect(await connect("third.invalid")).toContain("403 Forbidden");
-		expect(blocked.map((event) => event.host)).toEqual([
-			"unleash.invalid",
-			"other.invalid",
-			"third.invalid",
-		]);
+		expect(said).toEqual(
+			["unleash.invalid", "other.invalid", "third.invalid"].map((host) =>
+				expect.stringContaining(`Blocked outbound CONNECT to ${host}:443`),
+			),
+		);
 	});
 
 	it("rejects missing Host headers and self-proxy loops with 400", async () => {
-		const proxy = await startEgressGuardProxy({
-			allow: [],
-			mode: "block",
-			allowHostsOf: [],
-			onEnvWarning: () => {},
-		});
+		const proxy = await startEgressGuardProxy(
+			{ allow: [], allowHostsOf: [], mode: "block" },
+			() => {},
+		);
 		closers.push(() => proxy.close());
 
 		const missingHost = await sendRaw(
@@ -403,12 +403,10 @@ describe("egressGuard proxy", () => {
 			() => new Promise<void>((resolve) => echo.close(() => resolve())),
 		);
 
-		const proxy = await startEgressGuardProxy({
-			allow: [],
-			mode: "block",
-			allowHostsOf: [],
-			onEnvWarning: () => {},
-		});
+		const proxy = await startEgressGuardProxy(
+			{ allow: [], allowHostsOf: [], mode: "block" },
+			() => {},
+		);
 		closers.push(() => proxy.close());
 
 		const result = await new Promise<string>((resolve, reject) => {

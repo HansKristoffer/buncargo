@@ -109,7 +109,7 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 			check: async ({ root }) => {
 				const bin = shopifyCli.resolve([root]);
 				const version = await sharedRead(`shopify:version:${root}:${bin}`, () =>
-					shopifyCli.versionAsync(bin, root),
+					shopifyCli.version(bin, root),
 				);
 				return (
 					!version || shopifyCli.isTested(version) || failed(`found ${version}`)
@@ -125,7 +125,7 @@ export function shopifyChecks(input: { config: string }): SetupCheck[] {
 
 				// An expired token is often refreshed by the CLI itself; `dev`
 				// makes sure before it starts (its login preflight).
-				return isShopifySessionExpired(session)
+				return isShopifySessionExpired(session, Date.now())
 					? {
 							ok: false,
 							severity: "warning",

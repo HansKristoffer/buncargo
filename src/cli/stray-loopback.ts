@@ -33,15 +33,11 @@ export function strayLoopbackUrls(
 			})),
 			{
 				source: "the injected environment",
-				values: env.buildEnvVars() as Record<string, string>,
+				values: env.buildEnvVars(),
 			},
 		],
-		ports: env.ports as Record<string, number>,
-		extraPorts: allocatedExtraPorts(
-			env.apps,
-			env.ports as Record<string, number>,
-			env.portMode,
-		),
+		ports: env.ports,
+		extraPorts: allocatedExtraPorts(env.apps, env.ports, env.portMode),
 		allowedPorts: linkedPortsOf(links),
 		isListening: (port) => !canBindPort(port),
 	});

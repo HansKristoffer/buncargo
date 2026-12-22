@@ -2,8 +2,6 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import type {
 	AppConfig,
-	ComputedLoopbackUrls,
-	ComputedPorts,
 	ComputedUrls,
 	ResolvedService,
 	ServiceConfig,
@@ -28,8 +26,7 @@ export function appPorts(app: {
  * `ComputedPorts` is an intersection of mapped types with no index signature,
  * which is what makes `ports.typo` an error, so it cannot flow into helpers that
  * legitimately work over unknown keys. `PortMap` is that untyped shape, and
- * {@link toPortMap} / {@link asComputedPorts} are the only two places the
- * conversion happens.
+ * {@link toPortMap} is the only place the conversion happens.
  */
 export type PortMap = Record<string, number>;
 
@@ -55,33 +52,17 @@ export function toUrlMap<T extends Record<keyof T, string>>(urls: T): UrlMap {
 }
 
 /**
- * Key a {@link PortMap} on a config's services and apps.
+ * Key a {@link UrlMap} on a config's services and apps.
  *
- * The allocator builds ports by iterating the config at runtime, so the
- * keys it produces are only known to the type system through the config that
- * was passed in. This is the single place that correspondence is asserted.
+ * URLs are built by iterating the config at runtime, so the keys are only
+ * known to the type system through the config that was passed in. This is the
+ * single place that correspondence is asserted.
  */
-export function asComputedPorts<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(ports: PortMap): ComputedPorts<TServices, TApps> {
-	return ports as ComputedPorts<TServices, TApps>;
-}
-
-/** Key a {@link UrlMap} on a config's services and apps. See {@link asComputedPorts}. */
 export function asComputedUrls<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
 >(urls: UrlMap): ComputedUrls<TServices, TApps> {
 	return urls as ComputedUrls<TServices, TApps>;
-}
-
-/** Key a loopback {@link UrlMap}. See {@link asComputedPorts}. */
-export function asComputedLoopbackUrls<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(urls: UrlMap): ComputedLoopbackUrls<TServices, TApps> {
-	return urls as ComputedLoopbackUrls<TServices, TApps>;
 }
 
 /**

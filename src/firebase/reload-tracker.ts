@@ -1,30 +1,10 @@
-/**
- * Which of the Functions emulator's reloads read a rebuilt bundle.
- *
- * firebase-tools reloads the function list on every burst of changes in
- * `functions.source` (chokidar, debounced by 1 s), and reloads run side by
- * side. A build that writes its output over a few seconds (Nx writes
- * `package.json` seconds before `index.js`) starts a reload of the old bundle
- * mid-build, whose "Loaded functions definitions" line is printed after the
- * build has ended, just like the one that read the new bundle. Waiting for
- * the first such line, a script would test the old code.
- *
- * Every reload that read the old bundle started before the build exited, and
- * a reload takes about as long as the process's first load. So once the
- * build has exited, a debounce plus a little more than one load later every
- * load that started before it has been printed: the last load seen then is
- * the new bundle's, and one that comes after that time is too.
- */
-export interface ReloadTrackerClock {
-	now(): number;
-	setTimer(callback: () => void, ms: number): () => void;
-}
+import type { Clock } from "../core/clock";
 
-const systemClock: ReloadTrackerClock = {
+/** Monotonic; a wait for a reload that may never come keeps no process alive. */
+const systemClock: Clock = {
 	now: () => performance.now(),
-	setTimer: (callback, ms) => {
-		const timer = setTimeout(callback, ms);
-		timer.unref?.();
+	setTimer: (fire, ms) => {
+		const timer = setTimeout(fire, ms).unref();
 		return () => clearTimeout(timer);
 	},
 };
@@ -53,6 +33,23 @@ interface PendingReload {
 	cancelTimer: () => void;
 }
 
+/**
+ * Which of the Functions emulator's reloads read a rebuilt bundle.
+ *
+ * firebase-tools reloads the function list on every burst of changes in
+ * `functions.source` (chokidar, debounced by 1 s), and reloads run side by
+ * side. A build that writes its output over a few seconds (Nx writes
+ * `package.json` seconds before `index.js`) starts a reload of the old bundle
+ * mid-build, whose "Loaded functions definitions" line is printed after the
+ * build has ended, just like the one that read the new bundle. Waiting for
+ * the first such line, a script would test the old code.
+ *
+ * Every reload that read the old bundle started before the build exited, and
+ * a reload takes about as long as the process's first load. So once the
+ * build has exited, a debounce plus a little more than one load later every
+ * load that started before it has been printed: the last load seen then is
+ * the new bundle's, and one that comes after that time is too.
+ */
 export class FunctionsReloadTracker {
 	private loadStartedAt: number | undefined;
 	/** The function count of the last load printed, the first included. */
@@ -60,7 +57,7 @@ export class FunctionsReloadTracker {
 	private loadMs: number | undefined;
 	private pending: PendingReload | undefined;
 
-	constructor(private readonly clock: ReloadTrackerClock = systemClock) {}
+	constructor(private readonly clock: Clock = systemClock) {}
 
 	/** The emulator began its first load ("Watching … for Cloud Functions"). */
 	firstLoadStarted(): void {
@@ -125,9 +122,7 @@ export class FunctionsReloadTracker {
 
 	private finish(count: number): void {
 		const pending = this.pending;
-		if (!pending) return;
-		pending.cancelTimer();
-		this.pending = undefined;
-		pending.onReloaded(count);
+		this.cancel();
+		pending?.onReloaded(count);
 	}
 }

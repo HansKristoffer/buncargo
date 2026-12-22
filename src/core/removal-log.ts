@@ -15,9 +15,10 @@
  * in its own home, which is why an unexplained loss points at those logs.
  */
 
+import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname } from "node:path";
-import { isOneOf, isString, truncate } from "hanzio";
+import { isOneOf, isRecord, isString, truncate, typedSwitch } from "hanzio";
 import { withFileLock } from "./file-lock";
 import {
 	arrayOf,
@@ -181,37 +182,41 @@ function currentUser(): string {
 }
 
 /**
- * The parent process's executable name, or undefined (no `ps` on `PATH`): a
- * removal record without it is still a record.
+ * The parent process's executable name, or undefined when it cannot be read: a
+ * removal record without it is still a record. From `/proc` on Linux, where
+ * `ps` reads every process on the machine to name one.
  */
 function parentCommand(): string | undefined {
-	const result = runSync(["ps", "-p", String(process.ppid), "-o", "comm="]);
-	const command = result.exitCode === 0 ? result.stdout.trim() : "";
-	return command ? basename(command) : undefined;
+	const { ppid } = process;
+	try {
+		const command =
+			process.platform === "linux"
+				? readFileSync(`/proc/${ppid}/comm`, "utf8")
+				: runSync(["ps", "-p", String(ppid), "-o", "comm="]).stdout;
+		return basename(command.trim()) || undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** This process, as the actor of a removal. */
 export function removalActor(
 	command = invocationCommand(process.argv),
 ): RemovalActor {
-	const parent = parentCommand();
 	return {
 		command,
 		pid: process.pid,
 		user: currentUser(),
 		version: buncargoVersion(),
-		...(parent ? { parent } : {}),
+		parent: parentCommand(),
 	};
 }
 
+/** The events this version knows, whatever else a newer one recorded. */
 function validateLog(value: unknown): LogEvent[] | undefined {
-	if (typeof value !== "object" || value === null) return undefined;
-
-	const document = value as { version?: unknown; events?: unknown };
-	if (document.version !== EVENT_LOG_VERSION) return undefined;
-
-	return Array.isArray(document.events)
-		? document.events.filter(isLogEvent)
+	if (!isRecord(value) || value.version !== EVENT_LOG_VERSION) return undefined;
+	return Array.isArray(value.events)
+		? value.events.filter(isLogEvent)
 		: undefined;
 }
 
@@ -309,20 +314,18 @@ export function describeRemoval(record: RemovalRecord): string {
 }
 
 function removalAction(record: RemovalRecord): { verb: string; what: string } {
-	switch (record.kind) {
-		case "containers":
-			return { verb: "removed", what: "containers" };
-		case "volumes":
-			return { verb: "removed", what: `volumes ${record.volumes.join(", ")}` };
-		case "services": {
-			// A service stop leaves its container, stopped, for the next run.
-			const noun = record.services.length === 1 ? "container" : "containers";
-			return {
-				verb: "stopped",
-				what: `${record.services.join(", ")} ${noun}`,
-			};
-		}
-	}
+	return typedSwitch(record, "kind", {
+		containers: () => ({ verb: "removed", what: "containers" }),
+		volumes: ({ volumes }) => ({
+			verb: "removed",
+			what: `volumes ${volumes.join(", ")}`,
+		}),
+		// A service stop leaves its container, stopped, for the next run.
+		services: ({ services }) => {
+			const noun = services.length === 1 ? "container" : "containers";
+			return { verb: "stopped", what: `${services.join(", ")} ${noun}` };
+		},
+	});
 }
 
 /**

@@ -1,7 +1,23 @@
 import { describe, expect, it } from "bun:test";
 import { resolveApps } from "../config/resolve";
+import type { PortOwner } from "../core/process/port-owner";
 import { freePorts } from "../core/test-env.testing";
 import { classifyCliApps, type UnhealthyHolder } from "./port-reuse";
+
+/** A machine where these ports are held. */
+const heldBy = (owners: Record<number, PortOwner>) => async () => ({
+	owner: (port: number) => owners[port] ?? null,
+	isBusy: (port: number) => port in owners,
+});
+const devServer: PortOwner = { kind: "process", pids: [4242] };
+const options = {
+	signal: new AbortController().signal,
+	context: { root: "/work/shop", projectName: "shop" },
+	runtime: undefined,
+	skipContainers: true,
+	portMode: "offset" as const,
+	waitForServer: async () => {},
+};
 
 describe("classifyCliApps", () => {
 	it("reuses busy healthy apps and starts the rest", async () => {
@@ -19,7 +35,8 @@ describe("classifyCliApps", () => {
 			}),
 			{ api: 3000, web: 3001 },
 			{
-				isPortBusy: (port) => port === 3000,
+				...options,
+				readPortOwners: heldBy({ 3000: devServer }),
 				waitForServer: async (url) => {
 					expect(url).toBe("http://localhost:3000/health");
 				},
@@ -42,10 +59,12 @@ describe("classifyCliApps", () => {
 				}),
 				{ api: 3000 },
 				{
-					isPortBusy: () => true,
+					...options,
+					readPortOwners: heldBy({ 3000: devServer }),
 					waitForServer: async () => {
 						throw new Error("unhealthy");
 					},
+					inspectHolder: async () => undefined,
 				},
 			),
 		).rejects.toThrow(
@@ -60,11 +79,12 @@ describe("classifyCliApps", () => {
 			}),
 			{ web: 4321 },
 			{
-				isPortBusy: () => true,
+				...options,
+				readPortOwners: heldBy({ 4321: devServer }),
 				waitForServer: async () => {
 					throw new Error("unhealthy");
 				},
-				inspectUnhealthyHolder: async () => holder,
+				inspectHolder: async () => holder,
 			},
 		);
 
@@ -74,6 +94,8 @@ describe("classifyCliApps", () => {
 		expect(Object.keys(result.startApps)).toEqual(["web"]);
 		expect(Object.keys(result.reusedApps)).toEqual([]);
 		expect(result.unhealthy).toEqual([]);
+		// It still lists the server that was just stopped.
+		expect(result.portOwners).toBeUndefined();
 	});
 
 	it("reports an unhealthy app a sibling run serves", async () => {
@@ -108,10 +130,17 @@ describe("classifyCliApps", () => {
 				}),
 				{ api: 3000 },
 				{
-					isPortBusy: () => true,
-					waitForServer: async () => {},
-					describePortConflict: () =>
-						"port 3000 held by container other-api-1 (project other)",
+					...options,
+					readPortOwners: heldBy({
+						3000: {
+							kind: "container",
+							container: {
+								id: "c1",
+								name: "other-api-1",
+								composeProject: "other",
+							},
+						},
+					}),
 				},
 			),
 		).rejects.toThrow(
@@ -128,9 +157,7 @@ describe("classifyCliApps", () => {
 				},
 			}),
 			{ api: 3000 },
-			{
-				isPortBusy: () => true,
-			},
+			{ ...options, readPortOwners: heldBy({ 3000: devServer }) },
 		);
 
 		expect(Object.keys(result.startApps)).toEqual([]);
@@ -155,7 +182,7 @@ describe("classifyCliApps", () => {
 					},
 				}),
 				{ firebase: appPort },
-				{ skipContainers: true },
+				options,
 			);
 			expect(Object.keys(result.startApps)).toEqual(["firebase"]);
 			expect(result.portOwners?.isBusy(appPort)).toBe(false);

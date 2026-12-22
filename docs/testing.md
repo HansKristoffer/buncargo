@@ -31,9 +31,11 @@ One way for each recurring piece of a test, so a fix to it lands everywhere:
 - `src/core/run-registry.testing.ts` builds `runs.json` entries; `src/docker/fake-docker.testing.ts`
   and `src/container-runtime/fake-runtime.testing.ts` stand in for container runtimes.
 
-`bun run lint` also runs `knip --production` with `knip.production.jsonc`, which leaves tests and
-`*.testing.ts` out: production code that only a test reaches fails it. A test reaches a module through
-the seams it already takes; the two test seams it allows are listed there with their reasons.
+`bun run lint` runs its steps side by side and reports every failure at once; `tsc` keeps its
+incremental state in `.buncargo/tsc.tsbuildinfo`, so a repeat takes seconds. It also runs
+`knip --production` with `knip.production.jsonc`, which leaves tests and `*.testing.ts` out:
+production code that only a test reaches fails it. A test reaches a module through the seams it
+already takes; the two test seams it allows are listed there with their reasons.
 
 ## What CI runs
 

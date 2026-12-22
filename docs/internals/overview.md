@@ -49,6 +49,14 @@ app-only `start()` is visible to all three. The user-facing list is in `docs/ref
   `process.getBuiltinModule`); a digest is `sha256Hex` (`src/core/sha256.ts`); color is decided in
   `src/core/colors.ts` without reading `process.stdout`, which builds the stream. The
   architecture test holds the CLI, loader and environment graphs to this.
+- The build bundles hanzio, with `--target bun` (`build:js`). Left external, hanzio resolves to its
+  TypeScript source under Bun, and Bun transpiles again on every start any file without the
+  `// @bun` marker that target writes; together they were a quarter of the CPU a `dev` spends
+  loading code. Never add the marker to another target's output: Bun reads a marked file as ASCII,
+  and only this target escapes `✓` and `❌`. With the marker Bun also reads the shipped source maps,
+  so a stack trace names `src/` files. It rejects a map without `sourcesContent`, hence the nulls
+  `scripts/fix-sourcemap-sources.ts` writes. The entries loaded inside users' apps still load under
+  Node. `verify:package` checks all of it on the packed tarball.
 - Build and write one Compose artifact per start. Publish generated YAML atomically and keep its
   inode when unchanged. Never hash a different model from the file handed to Docker.
 - Startup plan validation precedes hosts and runtime mutations. `requiredApps` expands the

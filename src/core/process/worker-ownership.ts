@@ -90,14 +90,14 @@ export async function spawnOwnedWorker(
 	root: string,
 	name: string,
 	spawn: () => AppChild,
-	signal?: AbortSignal,
+	signal: AbortSignal | undefined,
 	options: {
 		/**
 		 * Hand back a worker that exited before it could be claimed instead
 		 * of failing: a non-essential app's crash is the supervisor's to report.
 		 */
-		allowEarlyExit?: boolean;
-	} = {},
+		allowEarlyExit: boolean;
+	},
 ): Promise<AppChild> {
 	const path = pathFor(root);
 

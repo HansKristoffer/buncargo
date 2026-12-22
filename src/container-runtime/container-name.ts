@@ -1,11 +1,7 @@
 import { typedSwitch } from "hanzio";
 import { sha256Hex } from "../core/sha256";
-import { interpolate } from "../docker-compose/interpolate";
-import type {
-	ContainerRuntimeName,
-	DockerComposeServiceRaw,
-	ResolvedComposeService,
-} from "../types";
+import { interpolate, interpolationEnv } from "../docker-compose/interpolate";
+import type { ContainerRuntimeName, ResolvedComposeService } from "../types";
 
 /**
  * The name a service's container has on each runtime: what `docker exec`,
@@ -41,27 +37,6 @@ export function containerNameFor(
 	return `${name.slice(0, MAX_CONTAINER_NAME_LENGTH - hash.length - 1)}-${hash}`;
 }
 
-function composeContainerName(
-	docker: ResolvedComposeService["docker"] | undefined,
-): DockerComposeServiceRaw["container_name"] {
-	if (docker === undefined) return undefined;
-	return docker.kind === "raw"
-		? docker.service.container_name
-		: docker.override?.container_name;
-}
-
-/** The variables `docker compose` interpolates `container_name` with that a run can know. */
-function composeNameEnv(projectName: string): Record<string, string> {
-	return {
-		...Object.fromEntries(
-			Object.entries(process.env).filter(
-				(entry): entry is [string, string] => entry[1] !== undefined,
-			),
-		),
-		COMPOSE_PROJECT_NAME: projectName,
-	};
-}
-
 /**
  * The container `service` runs as on `runtime` in Compose project
  * `projectName`. Docker Compose names it `<project>-<service>-1` (buncargo
@@ -81,10 +56,12 @@ export function serviceContainerName(
 ): string {
 	return typedSwitch(runtime, {
 		docker: () => {
-			const named = composeContainerName(service.docker);
-			return named === undefined
+			const { docker } = service;
+			const written =
+				docker?.kind === "preset" ? docker.override : docker?.service;
+			return written?.container_name === undefined
 				? `${projectName}-${service.serviceName}-1`
-				: interpolate(named, composeNameEnv(projectName));
+				: interpolate(written.container_name, interpolationEnv(projectName));
 		},
 		apple: () => containerNameFor(projectName, service.serviceName),
 	});

@@ -12,7 +12,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute } from "node:path";
-import { getErrorMessage, typedSwitch } from "hanzio";
+import { getErrorMessage, once, typedSwitch } from "hanzio";
 import {
 	type CheckoutPresence,
 	checkoutDeleted,
@@ -30,7 +30,6 @@ import {
 	markOffsetClaimsReclaimed,
 	type OffsetClaim,
 	offsetClaimHoldsBlock,
-	offsetClaimRoot,
 	RECLAIM_MIN_IDLE_MS,
 	readAllOffsetClaims,
 	releaseSuffixedClaimsOf,
@@ -57,6 +56,7 @@ import {
 	type RunStackEntry,
 	readAllRuns,
 	readRunsAndLiveness,
+	recordedContainerRuntimes,
 	retireRuns,
 	runLivenessAsync,
 } from "../core/run-registry";
@@ -78,13 +78,19 @@ import {
 	parseContainerState,
 } from "./container-state";
 import { listVolumesOf, readRuntimes } from "./containers";
+import { type StackId, sameStack } from "./foreign-stack";
 import {
 	type ContainerGroup,
 	groupBuncargoContainers,
 	manualDownCommand,
 } from "./inventory";
 import { withProjectLifecycleLock } from "./project-lock";
-import { claimedCheckouts, removeVolumesOf, volumeStateOf } from "./prune";
+import {
+	claimedCheckouts,
+	claimedStack,
+	removeVolumesOf,
+	volumeStateOf,
+} from "./prune";
 import {
 	containerRuntimeCandidates,
 	getContainerRuntimeAdapter,
@@ -194,6 +200,16 @@ function foreignReason({
 	});
 }
 
+/** The port claims that name a stack. */
+function claimsOf(
+	stack: StackId,
+	claims: Record<string, OffsetClaim>,
+): OffsetClaim[] {
+	return Object.entries(claims)
+		.filter(([key, claim]) => sameStack(claimedStack(key, claim), stack))
+		.map(([, claim]) => claim);
+}
+
 /**
  * Whether this user's own state names a stack: a run in `runs.json` (any
  * session, live or not) or a port claim in `offsets.json` with its project
@@ -205,45 +221,25 @@ function foreignReason({
  * under a home this user cannot read, looks deleted.
  */
 export function isKnownStack(
-	stack: { projectName: string; root: string },
-	runs: readonly Pick<RunEntry, "projectName" | "root">[],
+	stack: StackId,
+	runs: readonly StackId[],
 	claims: Record<string, OffsetClaim>,
 ): boolean {
 	return (
-		runs.some(
-			(run) => run.projectName === stack.projectName && run.root === stack.root,
-		) ||
-		Object.entries(claims).some(
-			([key, claim]) =>
-				claim.projectName === stack.projectName &&
-				offsetClaimRoot(key, claim) === stack.root,
-		)
+		runs.some((run) => sameStack(run, stack)) ||
+		claimsOf(stack, claims).length > 0
 	);
 }
 
 /** A stack the sweep found and left alone because this user's state does not name it. */
-export interface ForeignStack {
-	projectName: string;
-	root: string;
+export interface ForeignStack extends StackId {
 	runtime: ContainerRuntimeName;
 	reason: string;
 	/** What removes it by hand, if it really is orphaned. Keeps its volumes. */
 	command: string;
 }
 
-function foreignStack(group: ContainerGroup, reason: string): ForeignStack {
-	return {
-		projectName: group.projectName,
-		root: group.root,
-		runtime: group.runtime,
-		reason,
-		command: manualDownCommand(group),
-	};
-}
-
-export interface SweptStack {
-	projectName: string;
-	root: string;
+export interface SweptStack extends StackId {
 	/** The container runtime, or the integration stack's name (`supabase`). */
 	runtime: ContainerRuntimeName | string;
 	reason: string;
@@ -252,9 +248,6 @@ export interface SweptStack {
 	/** Set when volumes were removed rather than containers. */
 	volumes?: string[];
 }
-
-/** Record a removal in the result and in the removal log. */
-type NoteSwept = (stack: Omit<SweptStack, "volumes">) => Promise<void>;
 
 export interface SweepResult {
 	swept: SweptStack[];
@@ -288,18 +281,14 @@ export interface SweepResult {
  * checkout, and the last proxied request. Undefined when none is on record.
  */
 export function stackLastActivityAt(
-	stack: { projectName: string; root: string },
+	stack: StackId,
 	claims: Record<string, OffsetClaim>,
 	proxy: ProxyActivity | undefined,
 	commandAt: number | undefined,
 ): number | undefined {
-	const claimTimes = Object.entries(claims)
-		.filter(
-			([key, claim]) =>
-				claim.projectName === stack.projectName &&
-				offsetClaimRoot(key, claim) === stack.root,
-		)
-		.map(([, claim]) => Date.parse(claim.usedAt));
+	const claimTimes = claimsOf(stack, claims).map((claim) =>
+		Date.parse(claim.usedAt),
+	);
 	const times = [...claimTimes, commandAt, proxy?.get(stack.root)].filter(
 		(time): time is number => time !== undefined && !Number.isNaN(time),
 	);
@@ -308,7 +297,7 @@ export function stackLastActivityAt(
 
 export interface SweepOptions {
 	/** The project the caller itself is running; never touched. */
-	except?: { projectName: string; root: string };
+	except?: StackId;
 	/** Defaults to every backend, unprobed: a failed listing is the probe. */
 	runtimes?: ContainerRuntimeAdapter[];
 	now?: number;
@@ -327,14 +316,12 @@ function hasRecordedStacks(run: RunEntry): boolean {
 
 /** The run that owns a stack: a live session if there is one, else the one that ended last. */
 export function runFor(
-	group: Pick<RunEntry, "projectName" | "root">,
+	stack: StackId,
 	runs: readonly RunEntry[],
 	alive: (run: RunEntry) => boolean,
 ): RunEntry | null {
 	const candidates = runs
-		.filter(
-			(run) => run.projectName === group.projectName && run.root === group.root,
-		)
+		.filter((run) => sameStack(run, stack))
 		.sort(newestLifecycleFirst);
 	// A live owner speaks for the stack even when a released entry is newer:
 	// a second session in the same checkout keeps the containers alive.
@@ -414,17 +401,30 @@ function adapterFor(
 	run: RunEntry | null,
 ): ContainerRuntimeAdapter {
 	const pinned = run?.services.find(
-		(service) =>
-			service.container?.runtime === group.runtime && service.container.binary,
-	)?.container;
-	if (pinned?.binary) {
-		return getContainerRuntimeAdapter(group.runtime, { binary: pinned.binary });
+		({ container }) => container?.runtime === group.runtime && container.binary,
+	)?.container?.binary;
+	if (pinned) {
+		return getContainerRuntimeAdapter(group.runtime, { binary: pinned });
 	}
 
 	return (
 		runtimes.find((runtime) => runtime.name === group.runtime) ??
 		getContainerRuntimeAdapter(group.runtime)
 	);
+}
+
+/** What one pass read, and where it says what it did. */
+interface SweepPass {
+	runtimes: ContainerRuntimeAdapter[];
+	runs: RunEntry[];
+	alive: (run: RunEntry) => boolean;
+	claims: Record<string, OffsetClaim>;
+	now: number;
+	unownedIdleLimitMs: number;
+	proxyActivity: () => ProxyActivity | undefined;
+	/** Who removes. Asked on the first removal: naming it forks a `ps`. */
+	actor: () => RemovalActor;
+	result: SweepResult;
 }
 
 /**
@@ -446,164 +446,117 @@ export async function sweepOrphanedContainers(
 	// A runtime that fails to list is not up, or not installed: it has
 	// nothing for us this pass.
 	const reading = await readRuntimes(runtimes);
-	const { containers } = reading;
 	const answered = reading.answered.map((runtime) => runtime.name);
 
 	// Shared with the rest of a doctor run; read afresh anywhere else.
 	const { runs, alive } = await readRunsAndLiveness();
-	const claims = readAllOffsetClaims();
 	const now = options.now ?? Date.now();
-	const unownedIdleLimitMs =
-		options.unownedIdleLimitMs ?? DETACHED_IDLE_LIMIT_MS;
-	const groups = groupBuncargoContainers(containers);
-	const owners = new Map(
-		groups.map((group) => [group, runFor(group, runs, alive)]),
-	);
-	let proxyActivityRead = false;
-	let cachedProxyActivity: ProxyActivity | undefined;
-	const getProxyActivity = (): ProxyActivity | undefined => {
-		if (!proxyActivityRead) {
-			proxyActivityRead = true;
-			cachedProxyActivity = readProxyActivity(now);
-		}
-		return cachedProxyActivity;
-	};
+	const groups = groupBuncargoContainers(reading.containers);
+	const owned = groups.map((group) => ({
+		group,
+		owner: runFor(group, runs, alive),
+	}));
 	const stackRuns = runs.filter(hasRecordedStacks);
-	await stampLostOwners([...owners.values(), ...stackRuns], runs, alive, now);
+	const live = runs.filter(alive);
 
 	const result: SweepResult = {
 		swept: [],
 		failed: [],
-		containers: containers.length,
-		liveRuns: runs.filter(alive).length,
+		containers: reading.containers.length,
+		liveRuns: live.length,
 		pendingStacks: 0,
 		answered,
 		remaining: [],
 		foreign: [],
 		runs,
-		liveSessions: new Set(runs.filter(alive).map((run) => run.sessionId)),
+		liveSessions: new Set(live.map((run) => run.sessionId)),
 		retired: [],
 	};
-	// Read on the first removal: naming the actor forks a `ps`, which a sweep
-	// that removes nothing (most `ls`) has no reason to pay for.
-	let actor = options.actor;
-	const getActor = () => {
-		actor ??= removalActor();
-		return actor;
+	const pass: SweepPass = {
+		runtimes,
+		runs,
+		alive,
+		claims: readAllOffsetClaims(),
+		now,
+		unownedIdleLimitMs: options.unownedIdleLimitMs ?? DETACHED_IDLE_LIMIT_MS,
+		proxyActivity: once(() => readProxyActivity(now)),
+		actor: once(() => options.actor ?? removalActor()),
+		result,
 	};
-	const swept: NoteSwept = async (stack) => {
-		result.swept.push(stack);
-		await recordEvents([
-			{
-				kind: "containers",
-				at: new Date().toISOString(),
-				...stack,
-				by: getActor(),
-			},
-		]);
-	};
+	await stampLostOwners(pass, [
+		...owned.map(({ owner }) => owner),
+		...stackRuns,
+	]);
 
-	const isExcepted = (stack: { projectName: string; root: string }) =>
-		options.except?.projectName === stack.projectName &&
-		options.except.root === stack.root;
+	const { except } = options;
+	const isExcepted = (stack: StackId) =>
+		except !== undefined && sameStack(except, stack);
 
-	for (const group of groups) {
-		const run = owners.get(group) ?? null;
+	for (const { group, owner } of owned) {
 		const removed =
-			!isExcepted(group) &&
-			(await sweepGroup(
-				group,
-				run,
-				claims,
-				alive,
-				now,
-				getProxyActivity,
-				unownedIdleLimitMs,
-				runtimes,
-				result,
-				swept,
-			));
+			!isExcepted(group) && (await sweepGroup(pass, group, owner));
 		if (!removed) result.remaining.push(group);
 	}
 
 	for (const run of stackRuns) {
-		if (!isExcepted(run)) {
-			await sweepStacks(run, runs, alive, now, runtimes, result, swept);
-		}
+		if (!isExcepted(run)) await sweepStacks(pass, run);
 	}
 	// sweepStacks clears `stacks` on the runs it brought down.
 	result.pendingStacks = stackRuns.filter(hasRecordedStacks).length;
 
-	try {
-		await settleDeletedCheckouts({
-			runtimes: reading.answered,
-			runs,
-			stacks: result.remaining,
-			containers: result.remaining.flatMap((group) => group.containers),
-			result,
-			now,
-			actor: getActor,
-		});
-	} catch (error) {
-		// A busy claims file: the deleted checkouts are still there next pass.
+	// A busy claims file: what these would settle is still there next pass.
+	const unlessBusy = (error: unknown) => {
 		if (!(error instanceof FileLockTimeoutError)) throw error;
-	}
+	};
+	await settleDeletedCheckouts({
+		runtimes: reading.answered,
+		runs,
+		stacks: result.remaining,
+		containers: result.remaining.flatMap((group) => group.containers),
+		result,
+		now,
+		actor: pass.actor,
+	}).catch(unlessBusy);
 
 	const finished = finishedRuns(runs, groups, answered, alive);
-	try {
-		await settleThrowawayClaims({
-			runtimes: reading.answered,
-			runs,
-			finished,
-			stacks: result.remaining,
-			except: options.except,
-			now,
-		});
-	} catch (error) {
-		// A busy claims file: these are still abandoned next pass.
-		if (!(error instanceof FileLockTimeoutError)) throw error;
-	}
+	await settleThrowawayClaims({
+		runtimes: reading.answered,
+		runs,
+		finished,
+		// The caller's own project counts as standing, containers or not.
+		standing: except ? [...result.remaining, except] : result.remaining,
+		now,
+	}).catch(unlessBusy);
 
-	try {
-		result.retired = await retireRuns(finished);
-	} catch {
-		// A busy registry: these are still finished next pass.
-	}
+	// A busy registry: these are still finished next pass.
+	result.retired = await retireRuns(finished).catch(() => []);
 	return result;
 }
 
 /**
- * Free the blocks of throwaway runs that left nothing
- * ({@link abandonedThrowawayClaims}), and retire the throwaway claims nothing
- * of whose project is left ({@link spentThrowawayClaims}). A throwaway run
- * claims under a new suffix every time (`ci-<id>`), so a claim kept for good
- * would fill `offsets.json`.
+ * Free the blocks of throwaway runs that left nothing, and retire the
+ * throwaway claims nothing of whose project is left
+ * ({@link throwawayClaimsDue}). A throwaway run claims under a new suffix
+ * every time (`ci-<id>`), so a claim kept for good would fill `offsets.json`.
  */
 async function settleThrowawayClaims(input: {
 	runtimes: readonly ContainerRuntimeAdapter[];
 	runs: readonly RunEntry[];
 	finished: readonly RunEntry[];
-	stacks: readonly Pick<ContainerGroup, "projectName" | "root">[];
-	except?: { projectName: string; root: string };
+	standing: readonly StackId[];
 	now: number;
 }): Promise<void> {
 	const { runtimes, now } = input;
-	const claims = readAllOffsetClaims();
-	await markOffsetClaimsReclaimed(
-		abandonedThrowawayClaims({
-			...input,
-			claims,
-			runtimeAnswered: runtimes.length > 0,
-		}),
-		new Date(now).toISOString(),
-	);
+	const { abandoned, spent } = throwawayClaimsDue({
+		...input,
+		claims: readAllOffsetClaims(),
+		runtimeAnswered: runtimes.length > 0,
+	});
+	await markOffsetClaimsReclaimed(abandoned, new Date(now).toISOString());
+
 	// Volumes are listed only when a claim could be retired, and only from
 	// runtimes that answered: from one that is down, no volume means nothing.
-	const spent = (volumeProjects: ReadonlySet<string>) =>
-		spentThrowawayClaims({ ...input, claims, volumeProjects });
-	if (runtimes.length === 0 || Object.keys(spent(new Set())).length === 0) {
-		return;
-	}
+	if (runtimes.length === 0 || Object.keys(spent).length === 0) return;
 
 	let volumes: BuncargoVolume[];
 	try {
@@ -612,90 +565,72 @@ async function settleThrowawayClaims(input: {
 		// A runtime that cannot list its volumes may hold the project's.
 		return;
 	}
+	const volumeProjects = new Set(volumes.map((volume) => volume.project));
 	await retireOffsetClaimsIfUnchanged(
-		spent(new Set(volumes.flatMap((volume) => volume.project ?? []))),
+		Object.fromEntries(
+			Object.entries(spent).filter(
+				([, claim]) => !volumeProjects.has(claim.projectName),
+			),
+		),
 	);
 }
 
 /**
- * The throwaway claims (a CI dev run's, a suffixed environment's) that still
- * hold a block their run left nothing behind on: no live run, no container
- * still listed, and every run of the environment on record retired by this
- * pass. A run killed before its teardown gave up the block would otherwise
- * keep it until the range filled: a CI runner's directory never goes, and an
- * app-only run has no stack whose removal releases it.
+ * The throwaway claims (a CI dev run's, a suffixed environment's) of existing
+ * checkouts with no container left standing, by what is due:
+ *
+ * - `abandoned` still hold a block their run left behind: every run of the
+ *   environment on record is retired by this pass. A run killed before its
+ *   teardown gave up the block would otherwise keep it until the range
+ *   filled: a CI runner's directory never goes, and an app-only run has no
+ *   stack whose removal releases it.
+ * - `spent` gave up their block and have no run on record. Until their project
+ *   has no volume either, the claim is the record that those volumes are this
+ *   checkout's, which the sweep needs once the checkout is deleted
+ *   ({@link settleDeletedCheckouts}).
  *
  * A claim used after its run started is a new job's, which allocates before it
  * publishes its run. With no run on record nothing dates the claim, so one
  * used within {@link RECLAIM_MIN_IDLE_MS} is taken for such a job's, and stays,
- * as does every one while no runtime answers to say no container is left. A
- * deleted checkout's claim is the sweep's record of its volumes
- * ({@link settleDeletedCheckouts}).
+ * as does every one while no runtime answers to say no container is left.
  */
-function abandonedThrowawayClaims(input: {
+function throwawayClaimsDue(input: {
 	claims: Record<string, OffsetClaim>;
 	runs: readonly RunEntry[];
 	finished: readonly RunEntry[];
-	stacks: readonly Pick<ContainerGroup, "projectName" | "root">[];
-	except?: { projectName: string; root: string };
+	standing: readonly StackId[];
 	runtimeAnswered: boolean;
 	now: number;
-}): Record<string, OffsetClaim> {
-	const { runs, finished, stacks, except, now } = input;
-	const abandoned = ([key, claim]: [string, OffsetClaim]) => {
-		if (claim.throwaway !== true || !offsetClaimHoldsBlock(claim)) return false;
-		const root = offsetClaimRoot(key, claim);
-		const ofClaim = (stack: { projectName: string; root: string }) =>
-			stack.projectName === claim.projectName && stack.root === root;
-		if (
-			(except && ofClaim(except)) ||
-			stacks.some(ofClaim) ||
-			checkoutDeleted(root)
-		)
-			return false;
-		const envRuns = runs.filter(ofClaim).sort(newestLifecycleFirst);
-		const lastUsed = claim.usedAt;
-		const [newest] = envRuns;
-		if (newest)
-			return (
-				envRuns.every((run) => finished.includes(run)) &&
-				lastUsed <= newest.startedAt
-			);
-		const idleFor = now - Date.parse(lastUsed);
-		return input.runtimeAnswered && idleFor >= RECLAIM_MIN_IDLE_MS;
-	};
-	return Object.fromEntries(Object.entries(input.claims).filter(abandoned));
-}
+}) {
+	const abandoned: Record<string, OffsetClaim> = {};
+	const spent: Record<string, OffsetClaim> = {};
 
-/**
- * The throwaway claims of existing checkouts that gave up their block and
- * name a project nothing is left of: no container listed, no run on record
- * and no volume (`volumeProjects`). Until then the claim is the record that
- * those volumes are this checkout's, which the sweep needs once the checkout
- * is deleted ({@link settleDeletedCheckouts}).
- */
-function spentThrowawayClaims(input: {
-	claims: Record<string, OffsetClaim>;
-	runs: readonly Pick<RunEntry, "projectName" | "root">[];
-	stacks: readonly Pick<ContainerGroup, "projectName" | "root">[];
-	volumeProjects: ReadonlySet<string>;
-	except?: { projectName: string; root: string };
-}): Record<string, OffsetClaim> {
-	const { runs, stacks, volumeProjects, except } = input;
-	const spent = ([key, claim]: [string, OffsetClaim]) => {
-		if (claim.throwaway !== true || offsetClaimHoldsBlock(claim)) return false;
-		const root = offsetClaimRoot(key, claim);
-		const ofClaim = (stack: { projectName: string; root: string }) =>
-			stack.projectName === claim.projectName && stack.root === root;
-		return (
-			!(except && ofClaim(except)) &&
-			!stacks.some(ofClaim) &&
-			!runs.some(ofClaim) &&
-			!volumeProjects.has(claim.projectName) &&
-			!checkoutDeleted(root)
-		);
-	};
-	return Object.fromEntries(Object.entries(input.claims).filter(spent));
+	for (const [key, claim] of Object.entries(input.claims)) {
+		const stack = claimedStack(key, claim);
+		const isLeftover =
+			claim.throwaway === true &&
+			!input.standing.some((other) => sameStack(other, stack)) &&
+			!checkoutDeleted(stack.root);
+		if (!isLeftover) continue;
+
+		const runs = input.runs
+			.filter((run) => sameStack(run, stack))
+			.sort(newestLifecycleFirst);
+		const [newest] = runs;
+		if (!offsetClaimHoldsBlock(claim)) {
+			if (!newest) spent[key] = claim;
+			continue;
+		}
+
+		const idleFor = input.now - Date.parse(claim.usedAt);
+		const isAbandoned = newest
+			? runs.every((run) => input.finished.includes(run)) &&
+				claim.usedAt <= newest.startedAt
+			: input.runtimeAnswered && idleFor >= RECLAIM_MIN_IDLE_MS;
+		if (isAbandoned) abandoned[key] = claim;
+	}
+
+	return { abandoned, spent };
 }
 
 /**
@@ -787,93 +722,116 @@ export async function withdrawStoppedRoutes(
 	}
 }
 
-/**
- * Decide one stack and tear it down if it is condemned. True when removed.
- *
- * A stack condemned from the pass's snapshot is decided again from a fresh
- * read, under its lock, before anything is removed. The snapshot predates the
- * lock, and a new run publishes its claim before it takes the lock to reuse
- * these containers, so without the recheck a pass busy with other stacks
- * could tear down containers a run had claimed in the meantime.
- */
-async function sweepGroup(
-	group: ContainerGroup,
-	run: RunEntry | null,
-	claims: Record<string, OffsetClaim>,
-	alive: (run: RunEntry) => boolean,
-	now: number,
-	getProxyActivity: () => ProxyActivity | undefined,
-	unownedIdleLimitMs: number,
-	runtimes: ContainerRuntimeAdapter[],
-	result: SweepResult,
-	swept: NoteSwept,
-): Promise<boolean> {
-	const decide = (
-		owner: RunEntry | null,
-		isAlive: (run: RunEntry) => boolean,
-		claims: Record<string, OffsetClaim>,
-	) =>
-		stackVerdict(group, owner, {
-			alive: isAlive,
-			claims,
-			checkout: checkoutPresence(group.root),
-			lastActivityAt: () =>
-				stackLastActivityAt(
-					group,
-					claims,
-					getProxyActivity(),
-					lastCheckoutCommandAt(group.root),
-				),
-			now,
-			unownedIdleLimitMs,
-		});
-	const verdict = decide(run, alive, claims);
-	if (verdict.kind === "foreign") {
-		result.foreign.push(foreignStack(group, verdict.reason));
-		return false;
-	}
-	if (verdict.kind !== "down") return false;
+/** Record a removal in the result and in the removal log. */
+async function noteSwept(
+	{ result, actor }: SweepPass,
+	stack: SweptStack,
+): Promise<void> {
+	result.swept.push(stack);
+	await recordEvents([
+		{
+			kind: "containers",
+			at: new Date().toISOString(),
+			...stack,
+			by: actor(),
+		},
+	]);
+}
 
+/**
+ * Run `remove` under the stack's lifecycle lock, with the runs read afresh.
+ * True when it removed the stack.
+ *
+ * A stack condemned from the pass's snapshot is decided again there, before
+ * anything is removed. The snapshot predates the lock, and a new run publishes
+ * its claim before it takes the lock to reuse these containers, so without the
+ * recheck a pass busy with other stacks could tear down containers a run had
+ * claimed in the meantime.
+ */
+async function removeUnderLock(
+	{ result }: SweepPass,
+	{ projectName, root }: StackId,
+	remove: (
+		runs: RunEntry[],
+		alive: (run: RunEntry) => boolean,
+	) => Promise<boolean>,
+): Promise<boolean> {
 	try {
 		return await withProjectLifecycleLock(
-			group.projectName,
-			group.root,
+			projectName,
+			root,
 			async () => {
-				const fresh = await readAllRuns();
-				const freshAlive = await runLivenessAsync(fresh);
-				const owner = runFor(group, fresh, freshAlive);
-				const freshClaims = readAllOffsetClaims();
-				const verdict = decide(owner, freshAlive, freshClaims);
-				if (verdict.kind !== "down") return false;
-				await adapterFor(group, runtimes, owner).down({
-					root: group.root,
-					projectName: group.projectName,
-					verbose: false,
-				});
-				await swept({
-					projectName: group.projectName,
-					root: group.root,
-					runtime: group.runtime,
-					reason: verdict.reason,
-					owner: removalOwner(owner),
-				});
-				await releaseSuffixedClaimsOf(group, freshClaims, owner, now);
-				await withdrawStoppedRoutes(group.root, owner?.pid);
-				return true;
+				const runs = await readAllRuns();
+				return remove(runs, await runLivenessAsync(runs));
 			},
 			{ timeoutMs: 0 },
 		);
 	} catch (error) {
 		// A run is starting or stopping there; it will be decided next pass.
 		if (!(error instanceof FileLockTimeoutError)) {
-			result.failed.push({
-				projectName: group.projectName,
-				root: group.root,
-				error: getErrorMessage(error),
-			});
+			result.failed.push({ projectName, root, error: getErrorMessage(error) });
 		}
 		return false;
 	}
+}
+
+/** Decide one stack and tear it down if it is condemned. True when removed. */
+async function sweepGroup(
+	pass: SweepPass,
+	group: ContainerGroup,
+	owner: RunEntry | null,
+): Promise<boolean> {
+	const { projectName, root, runtime } = group;
+	const decide = (
+		run: RunEntry | null,
+		{ alive, claims }: Pick<SweepPass, "alive" | "claims">,
+	) =>
+		stackVerdict(group, run, {
+			alive,
+			claims,
+			checkout: checkoutPresence(root),
+			lastActivityAt: () =>
+				stackLastActivityAt(
+					group,
+					claims,
+					pass.proxyActivity(),
+					lastCheckoutCommandAt(root),
+				),
+			now: pass.now,
+			unownedIdleLimitMs: pass.unownedIdleLimitMs,
+		});
+
+	const verdict = decide(owner, pass);
+	if (verdict.kind === "foreign") {
+		const { reason } = verdict;
+		const command = manualDownCommand(group);
+		pass.result.foreign.push({ projectName, root, runtime, reason, command });
+		return false;
+	}
+	if (verdict.kind !== "down") return false;
+
+	return removeUnderLock(pass, group, async (runs, alive) => {
+		const run = runFor(group, runs, alive);
+		const claims = readAllOffsetClaims();
+		const verdict = decide(run, { alive, claims });
+		if (verdict.kind !== "down") return false;
+
+		await adapterFor(group, pass.runtimes, run).down({
+			root,
+			projectName,
+			verbose: false,
+		});
+		await noteSwept(pass, {
+			projectName,
+			root,
+			runtime,
+			reason: verdict.reason,
+			owner: removalOwner(run),
+		});
+		await releaseSuffixedClaimsOf(group, claims, run, pass.now);
+		await withdrawStoppedRoutes(root, run?.pid);
+		return true;
+	});
 }
 
 /**
@@ -906,7 +864,7 @@ async function sweepGroup(
 export async function settleDeletedCheckouts(input: {
 	runtimes: ContainerRuntimeAdapter[];
 	runs: RunEntry[];
-	stacks: readonly Pick<ContainerGroup, "projectName" | "root">[];
+	stacks: readonly StackId[];
 	/** The containers still standing, as this pass listed them. */
 	containers: readonly BuncargoContainer[];
 	result: Pick<SweepResult, "failed" | "swept">;
@@ -919,27 +877,23 @@ export async function settleDeletedCheckouts(input: {
 	// volumes are left.
 	if (runtimes.length === 0) return;
 	const claims = Object.entries(readAllOffsetClaims()).map(([key, claim]) => ({
+		...claimedStack(key, claim),
 		key,
-		root: offsetClaimRoot(key, claim),
-		claim,
+		deletedSeenAt: claim.deletedSeenAt,
 	}));
 	const deleted = claims.filter(
-		({ root, claim }) =>
-			checkoutDeleted(root) &&
-			!stacks.some(
-				(stack) =>
-					stack.projectName === claim.projectName && stack.root === root,
-			),
+		(claim) =>
+			checkoutDeleted(claim.root) &&
+			!stacks.some((stack) => sameStack(stack, claim)),
 	);
 	// A checkout that is back starts over: its next deletion is a first sighting.
 	const back = claims.filter(
-		({ root, claim }) =>
-			claim.deletedSeenAt !== undefined && checkoutPresence(root) === "present",
+		({ root, deletedSeenAt }) =>
+			deletedSeenAt !== undefined && checkoutPresence(root) === "present",
 	);
-	if (deleted.length === 0 && back.length === 0) return;
 	await markDeletedOffsetClaims({
 		seen: deleted
-			.filter(({ claim }) => claim.deletedSeenAt === undefined)
+			.filter(({ deletedSeenAt }) => deletedSeenAt === undefined)
 			.map(({ key }) => key),
 		back: back.map(({ key }) => key),
 		at: new Date(now).toISOString(),
@@ -960,47 +914,34 @@ export async function settleDeletedCheckouts(input: {
 		runs,
 		// Read again: the first sightings were stamped just now.
 		checkouts: claimedCheckouts(readAllOffsetClaims()),
-		...(prune
-			? { deletedFor: { ms: DELETED_CHECKOUT_SETTLE_MS, now } }
-			: undefined),
+		deletedFor: prune ? { ms: DELETED_CHECKOUT_SETTLE_MS, now } : undefined,
 	});
 	const settled: string[] = [];
-	for (const {
-		key,
-		root,
-		claim: { projectName },
-	} of deleted) {
-		const decided = runtimes.map((runtime) => ({
-			runtime,
-			volumes: volumes
-				.filter(
-					(volume) =>
-						volume.runtime === runtime.name && volume.project === projectName,
-				)
-				.map((volume) => ({
-					name: volume.name,
-					decision: decideVolume(volume, state),
-				})),
-		}));
-		const all = decided.flatMap(({ volumes }) => volumes);
+	for (const { key, root, projectName } of deleted) {
+		const decided = volumes
+			.filter((volume) => volume.project === projectName)
+			.map((volume) => ({ volume, decision: decideVolume(volume, state) }));
 		// A container, a run or a recent deletion: a later pass decides.
-		if (all.some(({ decision }) => !decision.propose && decision.wait)) {
+		if (decided.some(({ decision }) => !decision.propose && decision.wait)) {
 			continue;
 		}
-		if (!all.some(({ decision }) => decision.propose)) {
+		const proposed = decided
+			.filter(({ decision }) => decision.propose)
+			.map(({ volume }) => volume);
+		if (proposed.length === 0) {
 			settled.push(key);
 			continue;
 		}
 		if (!prune) continue;
 
 		let refusedAny = false;
-		for (const { runtime, volumes } of decided) {
-			const ours = volumes
-				.filter(({ decision }) => decision.propose)
-				.map(({ name }) => name);
-			if (ours.length === 0) continue;
+		for (const runtime of runtimes) {
+			const names = proposed
+				.filter((volume) => volume.runtime === runtime.name)
+				.map((volume) => volume.name);
+			if (names.length === 0) continue;
 
-			const { removed, refused } = await removeVolumesOf(runtime, ours, {
+			const { removed, refused } = await removeVolumesOf(runtime, names, {
 				projectName,
 				root,
 				actor,
@@ -1039,63 +980,39 @@ export async function settleDeletedCheckouts(input: {
  * crash grace and a deleted checkout decide. Any live session in the checkout
  * shares the stack (it runs under the project's name) and keeps it.
  */
-async function sweepStacks(
-	run: RunEntry,
-	runs: RunEntry[],
-	alive: (run: RunEntry) => boolean,
-	now: number,
-	runtimes: ContainerRuntimeAdapter[],
-	result: SweepResult,
-	swept: NoteSwept,
-): Promise<void> {
-	const decide = (runs: RunEntry[], isAlive: (run: RunEntry) => boolean) =>
+async function sweepStacks(pass: SweepPass, run: RunEntry): Promise<void> {
+	const { projectName, root } = run;
+	const decide = ({ runs, alive }: Pick<SweepPass, "runs" | "alive">) =>
 		integrationStackVerdict(run, runs, {
-			alive: isAlive,
-			checkout: checkoutPresence(run.root),
-			now,
+			alive,
+			checkout: checkoutPresence(root),
+			now: pass.now,
 		});
-	if (decide(runs, alive).verdict.kind !== "down") return;
+	if (decide(pass).verdict.kind !== "down") return;
 
-	try {
-		await withProjectLifecycleLock(
-			run.projectName,
-			run.root,
-			async () => {
-				const fresh = await readAllRuns();
-				const freshAlive = await runLivenessAsync(fresh);
-				const { owner, verdict } = decide(fresh, freshAlive);
-				const stacked = fresh.find(
-					(entry) => entry.sessionId === run.sessionId,
-				);
-				if (verdict.kind !== "down" || !stacked?.stacks?.length) return;
-				await runStackDowns(
-					stacked,
-					(stack) =>
-						swept({
-							projectName: run.projectName,
-							root: run.root,
-							runtime: stack.name,
-							reason: verdict.reason,
-							owner: removalOwner(owner),
-						}),
-					runtimes,
-				);
-				await clearRunStacks([stacked]);
-				await withdrawStoppedRoutes(run.root, owner?.pid);
-				// Retirable this pass, like an entry whose containers are gone.
-				run.stacks = undefined;
-			},
-			{ timeoutMs: 0 },
+	await removeUnderLock(pass, run, async (runs, alive) => {
+		const { owner, verdict } = decide({ runs, alive });
+		const stacked = runs.find((entry) => entry.sessionId === run.sessionId);
+		if (verdict.kind !== "down" || !stacked?.stacks?.length) return false;
+
+		await runStackDowns(
+			stacked,
+			(stack) =>
+				noteSwept(pass, {
+					projectName,
+					root,
+					runtime: stack.name,
+					reason: verdict.reason,
+					owner: removalOwner(owner),
+				}),
+			pass.runtimes,
 		);
-	} catch (error) {
-		if (!(error instanceof FileLockTimeoutError)) {
-			result.failed.push({
-				projectName: run.projectName,
-				root: run.root,
-				error: getErrorMessage(error),
-			});
-		}
-	}
+		await clearRunStacks([stacked]);
+		await withdrawStoppedRoutes(root, owner?.pid);
+		// Retirable this pass, like an entry whose containers are gone.
+		run.stacks = undefined;
+		return true;
+	});
 }
 
 /**
@@ -1107,10 +1024,8 @@ async function sweepStacks(
  * waits a pass longer rather than coming down early.
  */
 async function stampLostOwners(
+	{ runs, alive, now }: SweepPass,
 	owners: readonly (RunEntry | null)[],
-	runs: readonly RunEntry[],
-	alive: (run: RunEntry) => boolean,
-	now: number,
 ): Promise<void> {
 	const lost = [...new Set(owners)].filter(
 		(run): run is RunEntry =>
@@ -1138,25 +1053,18 @@ function finishedRuns(
 	answered: ContainerRuntimeName[],
 	alive: (run: RunEntry) => boolean,
 ): RunEntry[] {
-	const stillHasContainers = (run: RunEntry) =>
-		groups.some(
-			(group) =>
-				group.projectName === run.projectName && group.root === run.root,
-		);
 	const runtimeAnswered = (run: RunEntry) => {
-		const recorded = run.services.flatMap((service) =>
-			service.container ? [service.container.runtime] : [],
-		);
+		const recorded = recordedContainerRuntimes(run);
 		return recorded.length > 0
-			? recorded.every((name) => answered.includes(name))
+			? recorded.every(({ runtime }) => answered.includes(runtime))
 			: answered.length > 0;
 	};
 	return runs.filter(
 		(run) =>
 			!alive(run) &&
-			!stillHasContainers(run) &&
+			!groups.some((group) => sameStack(group, run)) &&
 			// Its stacks are only recorded here; retiring would orphan them.
-			(run.stacks?.length ?? 0) === 0 &&
+			!hasRecordedStacks(run) &&
 			(runtimeAnswered(run) || checkoutDeleted(run.root)),
 	);
 }

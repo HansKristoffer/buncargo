@@ -179,11 +179,11 @@ const TOPICS: readonly Topic[] = [
   and the emulator reloads it, in a checkout under a hidden folder too.
 - An app the running \`dev\` left out (not in its \`--apps\` or profile) is
   started in that run by \`bunx buncargo restart <app>\` (\`r\` on it in the
-  TUI), with the \`requiredApps\` it has not started; then
+  TUI), with the \`requiredApps\` and services it has not started; then
   \`wait --app=<app>\` waits for it. It never ends the run if it goes down.
-  Exit 3 means the run refused: the app needs a service the run did not
-  start (it names the \`dev --apps=\` to restart with), another run holds
-  its lease, or its preflight needs a terminal (a login). Asked while the
+  Exit 3 means the run refused: another run holds the app's lease, its
+  port is taken, a service it needs did not come up, or its preflight
+  failed or needs a terminal (a login); the message says which. Asked while the
   run is still starting (its seed, a later wave), the run queues it and
   \`restart\` waits until it can start it (it says so); exit 1 when the run
   ended first, or when several runs of the checkout could start it (pick one

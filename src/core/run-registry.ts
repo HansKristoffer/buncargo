@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { isRecord, typedSwitch } from "hanzio";
+import { isRecord, pick, typedSwitch } from "hanzio";
 import { sameCheckoutPath } from "./canonical-path";
 import { buncargoCli } from "./cli-entry";
 import { withFileLock } from "./file-lock";
@@ -34,30 +34,11 @@ import {
 	type RunServiceEntry,
 	type RunServiceStatus,
 	type RunStackEntry,
-	readLiveRunsSync,
 	runPhase,
 	runsRegistry,
 } from "./run-registry-read";
 
-export {
-	CHECKOUT_HOLD,
-	getRunsPath,
-	LIVE,
-	MAX_APP_MILESTONES,
-	REGISTRY_VERSION,
-	type RunAppEntry,
-	type RunAppMilestone,
-	type RunAppStatus,
-	type RunDetailEntry,
-	type RunEntry,
-	type RunHold,
-	type RunServiceEntry,
-	type RunSeedEntry,
-	type RunServiceStatus,
-	type RunStackEntry,
-	readLiveRunsSync,
-	runPhase,
-};
+export * from "./run-registry-read";
 
 /**
  * What is running on this machine (`~/.buncargo/runs.json`): each run's
@@ -141,11 +122,10 @@ function olderRegistryOnDisk(): boolean {
  */
 export async function runLivenessAsync(
 	runs: readonly RunEntry[],
-	signal?: AbortSignal,
 ): Promise<(run: RunEntry) => boolean> {
 	const checkable = runs.filter((run) => run.lifecycle.state !== "released");
 	if (checkable.length === 0) return () => false;
-	const matches = await processIdentityMatcherAsync(checkable, signal);
+	const matches = await processIdentityMatcherAsync(checkable);
 	return (run) =>
 		runPhase(run, matches(run.pid, run.processIdentity)) === "live";
 }
@@ -200,8 +180,8 @@ export function buildRunEntry(input: {
 				: readCurrentProcessIdentity(),
 		projectPrefix: input.projectPrefix,
 		projectName: input.projectName,
-		...(input.suffix !== undefined ? { suffix: input.suffix } : {}),
-		...(input.profile !== undefined ? { profile: input.profile } : {}),
+		suffix: input.suffix,
+		profile: input.profile,
 		root: input.root,
 		worktree: input.isWorktree
 			? (getWorktreeName(input.root) ?? basename(input.root))
@@ -228,135 +208,117 @@ export async function buildRunEntryAsync(
 	});
 }
 
-/**
- * Liveness of the registry's entries, read before its lock is taken: it forks
- * `ps`, and every run on the machine writes under that one lock, so a fork
- * inside it stalls every starting run. An entry that is new since this read,
- * or now names another process, reads as alive, like a process whose identity
- * cannot be read. Only the entries `relevant` keeps are read; with none,
- * nothing forks.
- */
-async function livenessBeforeLock(
-	path: string,
-	relevant: (run: RunEntry) => boolean,
-): Promise<(run: RunEntry) => boolean> {
-	const checked = (await runsRegistry.read(path)).filter(relevant);
-	if (checked.length === 0) return () => true;
-	const alive = await runLivenessAsync(checked);
-	const bySession = new Map(checked.map((run) => [run.sessionId, run]));
-	return (run) => {
-		const seen = bySession.get(run.sessionId);
-		const sameProcess =
-			seen?.pid === run.pid && seen.processIdentity === run.processIdentity;
-		return !sameProcess || alive(run);
-	};
-}
-
 /** Read, change and write the registry under its lock, skipping no-op writes. */
 async function updateRuns(
-	path: string,
-	change: (
-		runs: RunEntry[],
-	) => RunEntry[] | undefined | Promise<RunEntry[] | undefined>,
+	change: (runs: RunEntry[]) => RunEntry[] | undefined,
 ): Promise<void> {
+	const path = getRunsPath();
 	await withFileLock(path, () => runsRegistry.update(path, change));
 }
 
-/**
- * The two ways a session's own process writes its whole entry.
- *
- * - `claim`: the containers are this run's from now (`run-claim.ts`). It
- *   decides the lifecycle: the selected services, their stacks, the hold, and
- *   that the run is live again.
- * - `describe`: what the run serves (`run-publish.ts`): apps, hosts, URLs,
- *   tasks. It never touches the lifecycle, so a describe that lands after a
- *   release cannot reopen it, and it never drops what other writers recorded:
- *   app rows' processes and states, captures, a service's `problem`, the seed.
- */
-type RunPublishKind = "claim" | "describe";
+/** {@link updateRuns}, entry by entry: one returned as it came is unchanged. */
+async function updateEachRun(
+	change: (run: RunEntry) => RunEntry,
+): Promise<void> {
+	await updateRuns((runs) => {
+		const next = runs.map(change);
+		const changed = next.some((run, index) => run !== runs[index]);
+		return changed ? next : undefined;
+	});
+}
 
 /**
- * The entry a publish leaves, from the one it lands on.
- *
- * Every write of an entry is its owner's, so a publish turns `lost` back to
- * `live`: the owner is demonstrably alive.
+ * Claim a session's entry (`run-claim.ts`): the containers are this run's from
+ * now. Inserted, or made the claim's over the one already there.
  */
-function mergePublishedRun(
-	existing: RunEntry | undefined,
+export async function publishRun(run: RunEntry): Promise<void> {
+	await publish(run, claimedOver);
+}
+
+/** Describe what a session serves (`run-publish.ts`), over its claim. */
+export async function describeRun(run: RunEntry): Promise<void> {
+	await publish(run, describedOver);
+}
+
+/**
+ * Write a session's whole entry, `over` the one already there. Every write of
+ * an entry is its owner's, so either kind turns `lost` back to `live`: the
+ * owner is demonstrably alive.
+ */
+async function publish(
 	run: RunEntry,
-	kind: RunPublishKind,
-): RunEntry {
-	if (!existing) return run;
-	return typedSwitch(kind, {
-		claim: (): RunEntry => {
-			const {
-				stacks: _stacks,
-				exports: _exports,
-				suffix: _suffix,
-				profile: _profile,
-				seed,
-				seedPlanned,
-				...kept
-			} = existing;
-			// A claim reopening a finished entry (`releaseRun()`, then `start()`
-			// again) starts a new run: ranking (`newestLifecycleFirst`) and the
-			// claims a teardown releases date from it. Its seed is the old run's.
-			const reopens = existing.lifecycle.state !== "live";
-			const stacks = mergedStacks(existing.stacks, run.stacks);
-			return {
-				...kept,
-				...(reopens ? { startedAt: run.startedAt } : {}),
-				...(reopens || seed === undefined ? {} : { seed }),
-				...(reopens || seedPlanned === undefined ? {} : { seedPlanned }),
-				sessionId: run.sessionId,
-				processIdentity: run.processIdentity,
-				projectPrefix: run.projectPrefix,
-				projectName: run.projectName,
-				...(run.suffix !== undefined ? { suffix: run.suffix } : {}),
-				...(run.profile !== undefined ? { profile: run.profile } : {}),
-				root: run.root,
-				worktree: run.worktree,
-				pid: run.pid,
-				updatedAt: run.updatedAt,
-				cli: run.cli,
-				lifecycle: LIVE,
-				hold: run.hold,
-				...(run.exports !== undefined ? { exports: run.exports } : {}),
-				...(stacks === undefined ? {} : { stacks }),
-				// The claim's selection, over what a describe said about each.
-				services: run.services.map((service) => {
-					const described = existing.services.find(
-						(entry) => entry.name === service.name,
-					);
-					const { problem: _problem, ...rest } = described ?? service;
-					return { ...rest, ...service };
-				}),
-			};
-		},
-		describe: (): RunEntry => ({
-			...run,
-			startedAt: existing.startedAt,
-			...(run.suffix === undefined && existing.suffix !== undefined
-				? { suffix: existing.suffix }
-				: {}),
-			...(run.profile === undefined && existing.profile !== undefined
-				? { profile: existing.profile }
-				: {}),
-			lifecycle:
-				existing.lifecycle.state === "released" ? existing.lifecycle : LIVE,
-			hold: existing.hold,
-			...(existing.stacks === undefined ? {} : { stacks: existing.stacks }),
-			...(existing.captures === undefined
-				? {}
-				: { captures: existing.captures }),
-			...(run.details === undefined && existing.details !== undefined
-				? { details: existing.details }
-				: {}),
-			...(existing.seed === undefined ? {} : { seed: existing.seed }),
-			apps: run.apps.map((app) => describedApp(existing.apps, app)),
-			services: describedServices(existing.services, run.services),
-		}),
+	over: (existing: RunEntry, run: RunEntry) => RunEntry,
+): Promise<void> {
+	await updateRuns((runs) => {
+		const next = prunedForPublish(runs);
+		const index = next.findIndex((entry) => entry.sessionId === run.sessionId);
+		if (index === -1) return [...next, run];
+
+		next[index] = over(next[index], run);
+		return next;
 	});
+}
+
+/**
+ * A claim decides the lifecycle: the selected services, their stacks, the
+ * hold, and that the run is live again. The rest of the entry stays.
+ */
+function claimedOver(existing: RunEntry, run: RunEntry): RunEntry {
+	// A claim reopening a finished entry (`releaseRun()`, then `start()`
+	// again) starts a new run: ranking (`newestLifecycleFirst`) and the
+	// claims a teardown releases date from it. Its seed is the old run's.
+	const reopened =
+		existing.lifecycle.state === "live"
+			? {}
+			: { startedAt: run.startedAt, seed: undefined, seedPlanned: undefined };
+	return {
+		...existing,
+		...reopened,
+		processIdentity: run.processIdentity,
+		projectPrefix: run.projectPrefix,
+		projectName: run.projectName,
+		suffix: run.suffix,
+		profile: run.profile,
+		root: run.root,
+		worktree: run.worktree,
+		pid: run.pid,
+		updatedAt: run.updatedAt,
+		cli: run.cli,
+		lifecycle: LIVE,
+		hold: run.hold,
+		exports: run.exports,
+		stacks: mergedStacks(existing.stacks, run.stacks),
+		// The claim's selection, over what a describe said about each.
+		services: run.services.map((service) => ({
+			...existing.services.find((entry) => entry.name === service.name),
+			problem: undefined,
+			...service,
+		})),
+	};
+}
+
+/**
+ * A describe says what the run serves: apps, hosts, URLs, tasks. It never
+ * touches the lifecycle, so one that lands after a release cannot reopen it,
+ * and it never drops what other writers recorded: app rows' processes and
+ * states, captures, a service's `problem`, the seed.
+ */
+function describedOver(existing: RunEntry, run: RunEntry): RunEntry {
+	const { lifecycle } = existing;
+	return {
+		...run,
+		startedAt: existing.startedAt,
+		suffix: run.suffix ?? existing.suffix,
+		profile: run.profile ?? existing.profile,
+		lifecycle: lifecycle.state === "released" ? lifecycle : LIVE,
+		hold: existing.hold,
+		stacks: existing.stacks ?? run.stacks,
+		captures: existing.captures ?? run.captures,
+		details: run.details ?? existing.details,
+		seed: existing.seed ?? run.seed,
+		apps: run.apps.map((app) => describedApp(existing.apps, app)),
+		services: describedServices(existing.services, run.services),
+	};
 }
 
 /**
@@ -386,29 +348,18 @@ function describedApp(
 	const previous = current.find((entry) => entry.name === app.name);
 	if (!previous) return app;
 	// Only the tunnel coordinator writes it, and a describe never says it.
-	const tunnel =
-		app.tunnelUrl === undefined && previous.tunnelUrl !== undefined
-			? { tunnelUrl: previous.tunnelUrl }
-			: {};
-
+	const tunnelUrl = app.tunnelUrl ?? previous.tunnelUrl;
 	if (app.status === "reused" || previous.status === "reused") {
-		return { ...app, ...tunnel };
+		return { ...app, tunnelUrl };
 	}
 
 	const keepsPublicUrl =
 		app.publicUrl === undefined && previous.publicUrl !== undefined;
 	return {
 		...app,
-		...tunnel,
-		...(keepsPublicUrl
-			? { publicUrl: previous.publicUrl, openUrl: previous.openUrl }
-			: {}),
-		...(previous.pid === undefined
-			? {}
-			: { pid: previous.pid, processIdentity: previous.processIdentity }),
-		...(previous.milestones === undefined
-			? {}
-			: { milestones: previous.milestones }),
+		tunnelUrl,
+		...(keepsPublicUrl ? pick(previous, ["publicUrl", "openUrl"]) : {}),
+		...pick(previous, ["pid", "processIdentity", "milestones", "exit"]),
 		attached: app.attached ?? previous.attached,
 		status: previous.status,
 	};
@@ -424,46 +375,10 @@ function describedServices(
 	current: readonly RunServiceEntry[],
 	described: readonly RunServiceEntry[],
 ): RunServiceEntry[] {
-	const merged = current.map((service) => {
-		const update = described.find((entry) => entry.name === service.name);
-		if (!update) return service;
-		return {
-			...service,
-			...update,
-			status: nextServiceStatus(service.status, update.status),
-			...(service.problem === undefined ? {} : { problem: service.problem }),
-		};
-	});
 	const added = described.filter(
 		(entry) => !current.some((service) => service.name === entry.name),
 	);
-	return [...merged, ...added];
-}
-
-/**
- * Claim a session's entry: insert it, or make it the claim's over the one
- * already there (see {@link RunPublishKind}).
- */
-export async function publishRun(run: RunEntry): Promise<void> {
-	await publish(run, "claim");
-}
-
-/** Describe what a session serves, over its claim (see {@link RunPublishKind}). */
-export async function describeRun(run: RunEntry): Promise<void> {
-	await publish(run, "describe");
-}
-
-async function publish(run: RunEntry, kind: RunPublishKind): Promise<void> {
-	await updateRuns(getRunsPath(), (runs) => {
-		const next = prunedForPublish(runs);
-		const index = next.findIndex((entry) => entry.sessionId === run.sessionId);
-		const merged = mergePublishedRun(next[index], run, kind);
-
-		if (index === -1) next.push(merged);
-		else next[index] = merged;
-
-		return next;
-	});
+	return [...mergeServices(current, described), ...added];
 }
 
 /**
@@ -476,25 +391,20 @@ async function publish(run: RunEntry, kind: RunPublishKind): Promise<void> {
  * anything that forgot to filter.
  */
 export async function releaseRun(sessionId: string): Promise<void> {
-	await updateRuns(getRunsPath(), (runs) => {
-		const index = runs.findIndex((entry) => entry.sessionId === sessionId);
-		const current = runs[index];
+	await updateRuns((runs) => {
+		const current = runs.find((entry) => entry.sessionId === sessionId);
 		if (!current || current.lifecycle.state === "released") return undefined;
-
-		const next = [...runs];
-		const now = new Date().toISOString();
-
 		if (current.services.length === 0) {
-			next.splice(index, 1);
-		} else {
-			next[index] = {
-				...current,
-				lifecycle: { state: "released", at: now },
-				updatedAt: now,
-			};
+			return runs.filter((entry) => entry !== current);
 		}
 
-		return next;
+		const at = new Date().toISOString();
+		const released: RunEntry = {
+			...current,
+			lifecycle: { state: "released", at },
+			updatedAt: at,
+		};
+		return runs.map((entry) => (entry === current ? released : entry));
 	});
 }
 
@@ -548,11 +458,6 @@ export function holdToInherit(
 
 type LifecycleFields = Pick<RunEntry, "sessionId" | "startedAt" | "lifecycle">;
 
-function sameLifecycle(a: RunLifecycle, b: RunLifecycle): boolean {
-	if (a.state === "live" || b.state === "live") return a.state === b.state;
-	return a.state === b.state && a.at === b.at;
-}
-
 /**
  * Whether an entry is still one of those read: it has not started again,
  * released or been found gone since. A session that released and claimed
@@ -566,7 +471,8 @@ function unchangedSince(
 	return (
 		expected !== undefined &&
 		expected.startedAt === current.startedAt &&
-		sameLifecycle(expected.lifecycle, current.lifecycle)
+		expected.lifecycle.state === current.lifecycle.state &&
+		runLifecycleAt(expected) === runLifecycleAt(current)
 	);
 }
 
@@ -576,18 +482,21 @@ export async function retireRuns(
 ): Promise<RunEntry[]> {
 	if (entries.length === 0) return [];
 	let retired: RunEntry[] = [];
-	await updateRuns(getRunsPath(), (runs) => {
+	await updateRuns((runs) => {
 		retired = runs.filter((entry) => unchangedSince(entries, entry));
 		if (retired.length === 0) return undefined;
-		return runs.filter((entry) => !unchangedSince(entries, entry));
+		return runs.filter((entry) => !retired.includes(entry));
 	});
 	return retired;
 }
 
-/** A runtime, and the binary, a teardown took a project's containers down through. */
-type ContainerRuntimeRef = NonNullable<RunServiceEntry["container"]>;
+/** A runtime, and the binary, a project's containers go up or down through. */
+type ContainerRuntimeRef = Pick<
+	NonNullable<RunServiceEntry["container"]>,
+	"runtime" | "binary"
+>;
 
-function runtimeKey(ref: Pick<ContainerRuntimeRef, "runtime" | "binary">) {
+function runtimeKey(ref: ContainerRuntimeRef) {
 	return `${ref.runtime}\0${ref.binary ?? ""}`;
 }
 
@@ -616,7 +525,7 @@ export function recordedContainerRuntimes(
  */
 export function heldOnlyOn(
 	run: Pick<RunEntry, "services">,
-	downed: readonly Pick<ContainerRuntimeRef, "runtime" | "binary">[],
+	downed: readonly ContainerRuntimeRef[],
 ): boolean {
 	const keys = new Set(downed.map(runtimeKey));
 	return (
@@ -636,23 +545,25 @@ export async function retireProjectRuns(target: {
 	projectName: string;
 	root: string;
 	sessionId: string;
-	downed: readonly Pick<ContainerRuntimeRef, "runtime" | "binary">[];
+	downed: readonly ContainerRuntimeRef[];
 }): Promise<void> {
-	const ofProject = (entry: RunEntry) =>
-		entry.projectName === target.projectName && entry.root === target.root;
-	// Liveness is read only for these, so a teardown that downed nothing forks
-	// no `ps`.
-	const retirable = (entry: RunEntry) =>
-		ofProject(entry) &&
-		entry.sessionId !== target.sessionId &&
-		heldOnlyOn(entry, target.downed);
-	const alive = await livenessBeforeLock(getRunsPath(), retirable);
-	await updateRuns(getRunsPath(), (runs) => {
-		const retired = (entry: RunEntry) =>
-			ofProject(entry) &&
-			(entry.sessionId === target.sessionId ||
-				(retirable(entry) && !alive(entry)));
-		const next = runs.filter((entry) => !retired(entry));
+	const others = (await loadRuns()).filter(
+		(entry) =>
+			entry.projectName === target.projectName &&
+			entry.root === target.root &&
+			entry.sessionId !== target.sessionId &&
+			heldOnlyOn(entry, target.downed),
+	);
+	// Before the lock, which every run on the machine writes under: it forks
+	// `ps` (none for no `others`), and a fork inside stalls every start.
+	const alive = await runLivenessAsync(others);
+	const finished = others.filter((entry) => !alive(entry));
+	await updateRuns((runs) => {
+		const next = runs.filter(
+			(entry) =>
+				entry.sessionId !== target.sessionId &&
+				!unchangedSince(finished, entry),
+		);
 		return next.length === runs.length ? undefined : next;
 	});
 }
@@ -665,20 +576,11 @@ export async function retireProjectRuns(target: {
 export async function clearRunStacks(
 	entries: readonly LifecycleFields[],
 ): Promise<void> {
-	if (entries.length === 0) return;
-	await updateRuns(getRunsPath(), (runs) => {
-		let changed = false;
-		const next = runs.map((entry) => {
-			const isStillRead = unchangedSince(entries, entry);
-			if (entry.stacks === undefined || !isStillRead) return entry;
-
-			changed = true;
-			const { stacks: _stacks, ...rest } = entry;
-			return rest;
-		});
-
-		return changed ? next : undefined;
-	});
+	await updateEachRun((entry) =>
+		entry.stacks !== undefined && unchangedSince(entries, entry)
+			? { ...entry, stacks: undefined }
+			: entry,
+	);
 }
 
 /**
@@ -716,28 +618,19 @@ export async function markOwnersLost(input: {
 	const lost = new Set(input.lost.map((run) => run.sessionId));
 	const back = new Set(input.back.map((run) => run.sessionId));
 	const stamped: RunLifecycle = { state: "lost", at: input.at };
-	const moved = (entry: RunEntry): RunLifecycle | undefined => {
+	await updateEachRun((entry) => {
 		if (lost.has(entry.sessionId) && ownerChange(entry, false) === "lost")
-			return stamped;
+			return { ...entry, lifecycle: stamped };
 		if (back.has(entry.sessionId) && ownerChange(entry, true) === "back")
-			return LIVE;
-		return undefined;
-	};
-	await updateRuns(getRunsPath(), (runs) => {
-		let changed = false;
-		const next = runs.map((entry) => {
-			const lifecycle = moved(entry);
-			if (lifecycle === undefined) return entry;
-			changed = true;
-			return { ...entry, lifecycle };
-		});
-		return changed ? next : undefined;
+			return { ...entry, lifecycle: LIVE };
+		return entry;
 	});
 	for (const run of input.lost) run.lifecycle = stamped;
 	for (const run of input.back) run.lifecycle = LIVE;
 }
 
 type RunAppUpdate = Partial<RunAppEntry> & { name: string };
+type RunServiceUpdate = Partial<RunServiceEntry> & { name: string };
 
 export interface RunPatch {
 	/**
@@ -749,9 +642,7 @@ export interface RunPatch {
 	 */
 	restarting?: string[];
 	apps?: RunAppUpdate[];
-	services?: Array<Partial<RunServiceEntry> & { name: string }>;
-	hosts?: { active: boolean; tld: string } | null;
-	primaryApp?: string;
+	services?: RunServiceUpdate[];
 	/**
 	 * Steps apps' processes reached (`AppConfig.milestones`, and steps
 	 * integrations report), appended to each app's row while it still shows
@@ -788,21 +679,19 @@ function nextAppRow(row: RunAppEntry, update: RunAppUpdate): RunAppEntry {
 	}
 	// `stop <app>` signals from outside, so its run sees an unasked exit,
 	// recorded before or after the stop's own: stopped is what happened.
-	const { exit, ...rest } = update;
-	const stoppedAlready = row.status === "stopped" && exit !== undefined;
+	const stoppedAlready = row.status === "stopped" && update.exit !== undefined;
 	return {
 		...row,
-		...rest,
-		...(stoppedAlready || !("exit" in update) ? {} : { exit }),
-		status: nextAppStatus(row.status, update),
+		...update,
+		...(stoppedAlready ? { exit: row.exit } : {}),
+		status: nextAppStatus(row.status, update.status),
 	};
 }
 
 function nextAppStatus(
 	current: RunAppStatus,
-	update: RunAppUpdate,
+	incoming: RunAppStatus | undefined,
 ): RunAppStatus {
-	const incoming = update.status;
 	if (incoming === undefined) return current;
 	return typedSwitch(current, {
 		stopped: () => current,
@@ -843,9 +732,7 @@ function withMilestones(
 	if (reached.length === 0) return row;
 	const appended = [
 		...(row.milestones ?? []),
-		...reached.map(({ text, at, failed }) =>
-			failed ? { text, at, failed } : { text, at },
-		),
+		...reached.map(({ text, at, failed }) => ({ text, at, failed })),
 	];
 	return { ...row, milestones: appended.slice(-MAX_APP_MILESTONES) };
 }
@@ -867,24 +754,23 @@ function nextServiceStatus(
 	return incoming;
 }
 
+function nextServiceRow(
+	row: RunServiceEntry,
+	update: RunServiceUpdate,
+): RunServiceEntry {
+	const status = nextServiceStatus(row.status, update.status);
+	return { ...row, ...update, status };
+}
+
 function mergeServices(
-	current: RunServiceEntry[],
-	updates: Array<Partial<RunServiceEntry> & { name: string }>,
+	current: readonly RunServiceEntry[],
+	updates: readonly RunServiceUpdate[],
 ): RunServiceEntry[] {
-	return current.map((service) => {
-		let row = service;
-
-		for (const update of updates) {
-			if (update.name !== service.name) continue;
-			row = {
-				...row,
-				...update,
-				status: nextServiceStatus(row.status, update.status),
-			};
-		}
-
-		return row;
-	});
+	return current.map((service) =>
+		updates
+			.filter((update) => update.name === service.name)
+			.reduce(nextServiceRow, service),
+	);
 }
 
 /**
@@ -906,116 +792,48 @@ export async function patchRunBatch(
 	sessionId: string,
 	patches: readonly RunPatch[],
 ): Promise<void> {
-	if (patches.length === 0) return;
-	await updateRuns(getRunsPath(), (runs) => {
-		const index = runs.findIndex((entry) => entry.sessionId === sessionId);
-		const current = runs[index];
-		if (!current) return undefined;
-		const patched = patches.reduce(applyRunPatch, current);
-		if (JSON.stringify(patched) === JSON.stringify(current)) return undefined;
-		const next = [...runs];
-		next[index] = { ...patched, updatedAt: new Date().toISOString() };
-		return next;
+	await updateEachRun((entry) => {
+		if (entry.sessionId !== sessionId) return entry;
+		const patched = patches.reduce(applyRunPatch, entry);
+		if (JSON.stringify(patched) === JSON.stringify(entry)) return entry;
+		return { ...patched, updatedAt: new Date().toISOString() };
 	});
 }
 
 function applyRunPatch(current: RunEntry, patch: RunPatch): RunEntry {
-	const base =
-		patch.exports !== undefined && Object.keys(patch.exports).length === 0
-			? (() => {
-					const { exports: _exports, ...rest } = current;
-					return rest;
-				})()
-			: current;
-	const nextExports =
-		patch.exports !== undefined && Object.keys(patch.exports).length > 0
-			? { exports: patch.exports }
-			: {};
+	const exports = patch.exports ?? current.exports ?? {};
 	return {
-		...base,
-		...(patch.hosts !== undefined ? { hosts: patch.hosts } : {}),
-		...(patch.primaryApp !== undefined ? { primaryApp: patch.primaryApp } : {}),
-		...(patch.captures
-			? { captures: { ...current.captures, ...patch.captures } }
-			: {}),
-		...nextExports,
-		...(patch.details ? { details: patch.details } : {}),
-		...(patch.seed ? { seed: patch.seed } : {}),
+		...current,
+		captures: patch.captures
+			? { ...current.captures, ...patch.captures }
+			: current.captures,
+		exports: Object.keys(exports).length > 0 ? exports : undefined,
+		details: patch.details ?? current.details,
+		seed: patch.seed ?? current.seed,
 		apps: mergeApps(current.apps, patch),
-		services: patch.services
-			? mergeServices(current.services, patch.services)
-			: current.services,
+		services: mergeServices(current.services, patch.services ?? []),
 	};
 }
 
 /** Runs grouped by project, main checkout first, then worktrees by start time. */
 export function groupRunsByProject(runs: RunEntry[]): Map<string, RunEntry[]> {
-	const groups = new Map<string, RunEntry[]>();
-	for (const run of runs) {
-		const key = run.projectPrefix || run.projectName;
-		groups.set(key, [...(groups.get(key) ?? []), run]);
-	}
-	for (const [key, entries] of groups) {
-		groups.set(
-			key,
-			[...entries].sort((a, b) => {
-				if (!a.worktree && b.worktree) return -1;
-				if (a.worktree && !b.worktree) return 1;
-				return a.startedAt.localeCompare(b.startedAt);
-			}),
-		);
+	const groups = Map.groupBy(
+		runs,
+		(run) => run.projectPrefix || run.projectName,
+	);
+	for (const entries of groups.values()) {
+		entries.sort((a, b) => {
+			if (!a.worktree && b.worktree) return -1;
+			if (a.worktree && !b.worktree) return 1;
+			return a.startedAt.localeCompare(b.startedAt);
+		});
 	}
 	return groups;
 }
 
-/**
- * The liveness a waiting reader last read, by each entry's process and
- * lifecycle: re-read only for an entry it has not seen or after
- * {@link LivenessMemo.forget}. A reader that re-reads `runs.json` on every
- * change otherwise forks a `ps` per change on macOS.
- */
-export interface LivenessMemo {
-	forget(): void;
-	liveness(runs: readonly RunEntry[]): Promise<(run: RunEntry) => boolean>;
-}
-
-export function newLivenessMemo(): LivenessMemo {
-	let known = new Map<string, boolean>();
-	const key = (run: RunEntry) =>
-		[
-			run.sessionId,
-			run.pid,
-			run.processIdentity ?? "",
-			run.lifecycle.state,
-		].join("\0");
-	return {
-		forget: () => known.clear(),
-		async liveness(runs) {
-			if (!runs.every((run) => known.has(key(run)))) {
-				const alive = await runLivenessAsync(runs);
-				known = new Map(runs.map((run) => [key(run), alive(run)]));
-			}
-			return (run) => known.get(key(run)) ?? false;
-		},
-	};
-}
-
-/**
- * Every independent live session using this checkout. With `memo`, liveness
- * is asked only of entries it has not seen since it was last forgotten.
- */
-export async function findRunsByRoot(
-	root: string,
-	memo?: LivenessMemo,
-): Promise<RunEntry[]> {
-	const candidates = (await readAllRuns()).filter((run) =>
-		sameCheckoutPath(run.root, root),
-	);
-	if (candidates.length === 0) return [];
-	const alive = memo
-		? await memo.liveness(candidates)
-		: await runLivenessAsync(candidates);
-	return candidates.filter(alive);
+/** Every independent live session using this checkout. */
+export async function findRunsByRoot(root: string): Promise<RunEntry[]> {
+	return (await findCheckoutRuns(root)).live;
 }
 
 /** {@link readRunsWithLiveness} for one checkout's entries. */

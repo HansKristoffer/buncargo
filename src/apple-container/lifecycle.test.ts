@@ -1,10 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { resolveServices } from "../config/resolve";
+import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
 import { freePorts } from "../core/test-env.testing";
 import { buildComposeModel } from "../docker-compose";
 import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
 import type { ComposeDocument, ServiceConfig } from "../types";
-import type { AppleCliResult, AppleContainerCli } from "./cli";
+import type { AppleContainerCli } from "./cli";
 import { appleDown, appleUp } from "./lifecycle";
 import { buildAppleRunPlan } from "./run-plan";
 
@@ -33,19 +34,24 @@ function recordingCli(
 	const calls: string[][] = [];
 	const cli: RecordingCli = {
 		calls,
-		binary: "container",
 		found: true,
-		run(args): AppleCliResult {
+		run(args): RuntimeCliResult {
 			calls.push(args);
 			const configured = args[0] ? failures[args[0]] : undefined;
 			const failure = Array.isArray(configured)
 				? configured.shift()
 				: configured;
 			if (failure !== undefined) {
-				return { ok: false, exitCode: 1, stdout: "", stderr: failure };
+				return {
+					status: "exit",
+					ok: false,
+					exitCode: 1,
+					stdout: "",
+					stderr: failure,
+				};
 			}
 			const stdout = args[0] === "ls" ? JSON.stringify(lsRecords) : "";
-			return { ok: true, exitCode: 0, stdout, stderr: "" };
+			return { status: "ok", ok: true, exitCode: 0, stdout, stderr: "" };
 		},
 		async runAsync(args) {
 			return cli.run(args);
@@ -79,6 +85,8 @@ function postgresConfigHash(): string {
 		projectName: "gey-main",
 		model: modelFor({ postgres: { port: 5432 } }),
 		root: "/repo",
+		env: {},
+		serviceNames: ["postgres"],
 	});
 
 	return plan.services[0]?.configHash ?? "";
@@ -557,11 +565,11 @@ describe("appleDown", () => {
 			cli.calls.push(args);
 			const killed = "Command timed out after 5000ms: container system status";
 			return {
+				status: "timedOut",
 				ok: false,
 				exitCode: 1,
 				stdout: "",
 				stderr: killed,
-				timedOut: true,
 			};
 		};
 

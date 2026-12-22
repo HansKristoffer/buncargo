@@ -1,14 +1,16 @@
 import { isRecord } from "hanzio";
 import {
 	describeUnknownProfile,
+	profileAppLimit,
 	resolveConfig,
 	selectActiveProfile,
 } from "../config";
 import { applyProfileIntegrations } from "../config/integrations";
 import type { RunEntry } from "../core/run-registry";
 import { cliName } from "../core/runtime-flags";
-import { evaluateConfigExport, type ResolvedConfigLocation } from "../loader";
-import { assertOnlyAppNames, planStart, startableApps } from "../planning";
+import { evaluateConfigExport } from "../loader/evaluate-config";
+import type { ResolvedConfigLocation } from "../loader/find-config-file";
+import { planStart, startableApps } from "../planning";
 import type { AnyProfileConfig, IntegrationConfig } from "../types";
 import { CliError } from "./errors";
 import type { RunFailure } from "./run-failure";
@@ -113,32 +115,18 @@ export async function loadStartPlan(
 		services: config.services ?? {},
 		apps: config.apps ?? {},
 	});
-	const allStartableApps = Object.keys(startableApps(resolved.apps, false));
-
-	let selected: string[] | undefined;
-	if (request.apps !== undefined) {
-		try {
-			assertOnlyAppNames(resolved.apps, request.apps);
-		} catch (error) {
-			throw new CliError(
-				error instanceof Error ? error.message : String(error),
-			);
-		}
-		selected = [...request.apps];
-	} else {
-		const active = selectActiveProfile(config.profiles, request.profile);
-		selected = active?.apps ? [...active.apps] : undefined;
-	}
-
+	const active = selectActiveProfile(profiles, request.profile);
+	const selected = request.apps ?? profileAppLimit(active);
+	// Throws for a name in `request.apps` that is no app.
 	const planned = planStart(resolved.apps, resolved.services, {
-		onlyApps: selected,
+		onlyApps: selected && [...selected],
 	});
 	return {
 		root: location.root,
 		profiles,
 		request,
 		targetApps: Object.keys(startableApps(planned.apps, false)),
-		allStartableApps,
+		allStartableApps: Object.keys(startableApps(resolved.apps, false)),
 	};
 }
 

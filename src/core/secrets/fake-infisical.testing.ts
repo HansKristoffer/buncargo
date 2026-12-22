@@ -12,12 +12,21 @@ import { fakeBinary, removeTempDir } from "../test-env.testing";
 
 /**
  * A session token whose claims name an organization; the signature is fake.
- * `session` tells apart the tokens of successive logins.
+ * `session` tells apart the tokens of successive logins, `exchange` those one
+ * login was exchanged for.
  */
-export function sessionToken(organizationId: string, session = 0): string {
+export function sessionToken(
+	organizationId: string,
+	session = 0,
+	exchange = 0,
+): string {
 	const encode = (value: object) =>
 		Buffer.from(JSON.stringify(value)).toString("base64url");
-	const claims = session ? { organizationId, session } : { organizationId };
+	const claims = {
+		organizationId,
+		session: session || undefined,
+		exchange: exchange || undefined,
+	};
 	return `${encode({ alg: "none" })}.${encode(claims)}.sig`;
 }
 
@@ -62,6 +71,8 @@ export interface FakeInfisical {
 	rotateSession(): void;
 	/** Revoke the CLI's session token while the CLI keeps handing it out. */
 	revokeSession(): void;
+	/** Expire the tokens exchanged for other organizations; the session holds. */
+	expireExchanges(): void;
 	/** Sign the CLI in, as `infisical login` does: a `cliFails` CLI hands out a session from now on. */
 	signIn(): void;
 	/** Secrets per project; `imports` are listed as imported folders. */
@@ -113,6 +124,8 @@ export function startFakeInfisical(
 	const signedOut = join(dir, "signed-out");
 	const organization = options.cliOrganization ?? "org-a";
 	let session = 0;
+	let exchange = 0;
+	const exchanged = new Set<string>();
 	const revoked = new Set<string>();
 	writeFileSync(tokenFile, sessionToken(organization));
 	const loginFlow =
@@ -164,9 +177,9 @@ ${options.holdCli ? `while [ ! -e ${JSON.stringify(releaseFile)} ]; do sleep 0.0
 				if (options.mfaOrganizations?.includes(organizationId)) {
 					return Response.json({ token: "x", isMfaEnabled: true });
 				}
-				return Response.json({
-					token: sessionToken(organizationId, sessionOf(auth)),
-				});
+				const token = sessionToken(organizationId, sessionOf(auth), exchange);
+				exchanged.add(token);
+				return Response.json({ token });
 			}
 			if (url.pathname === "/api/v1/organization" && options.organizations) {
 				return Response.json({
@@ -225,6 +238,10 @@ ${options.holdCli ? `while [ ! -e ${JSON.stringify(releaseFile)} ]; do sleep 0.0
 		},
 		revokeSession: () => {
 			revoked.add(sessionToken(organization, session));
+		},
+		expireExchanges: () => {
+			for (const token of exchanged) revoked.add(token);
+			exchange++;
 		},
 		signIn: () => {
 			rmSync(signedOut, { force: true });

@@ -1,4 +1,5 @@
 import { isRecord, safeJsonParse, toArray } from "hanzio";
+import { cliFailure } from "../container-runtime/runtime-cli";
 import type { BuncargoVolume } from "../types";
 import type { AppleContainerCli } from "./cli";
 
@@ -41,11 +42,7 @@ export async function listAppleVolumes(
 	cli: AppleContainerCli,
 ): Promise<BuncargoVolume[]> {
 	const result = await cli.runAsync(["volume", "ls", "--format", "json"]);
-	if (!result.ok) {
-		throw new Error(
-			result.stderr.trim() || `container volume ls exited ${result.exitCode}`,
-		);
-	}
+	if (!result.ok) throw new Error(cliFailure(result, "container volume ls"));
 
 	return parseAppleVolumeNames(result.stdout).map((name) => ({
 		name,

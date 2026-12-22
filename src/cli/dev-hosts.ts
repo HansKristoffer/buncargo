@@ -4,7 +4,6 @@ import {
 	loadHostRoutes,
 	machineMkcert,
 	OVERLAY_HOSTS_PROTOCOL,
-	readCertStat,
 	removeHostRoutes,
 	routesFromPlan,
 	type SyncCertificateResult,
@@ -14,6 +13,7 @@ import {
 	waitForDaemonRoutes,
 	withdrawHostRoutes,
 } from "../core/hosts";
+import { certificateFingerprint } from "../core/hosts/certificate-inspect";
 import type { DaemonRouteCheck } from "../core/hosts/daemon-client";
 import { isCaTrusted } from "../core/hosts/mkcert";
 import type { HostsEnableResult } from "../core/hosts/onboarding";
@@ -27,30 +27,29 @@ import {
 import { readCurrentProcessIdentityAsync } from "../core/process-identity";
 import type { HostsRuntime, NamedHostsActivation } from "../types";
 
-const HOSTS_FALLBACK = "Named URLs unavailable:";
+const unavailable = (reason: string) => `Named URLs unavailable: ${reason}`;
 
 /** The environment whose named hosts a run switches: its plan, and the switch. */
 export interface NamedHostsTarget {
 	readonly root: string;
 	readonly hosts: HostsRuntime | null;
-	readonly ports: object;
+	readonly ports: Readonly<Record<string, number>>;
 	setNamedHostsActive(active: boolean, extras?: NamedHostsActivation): void;
 }
 
 /** The machine edges of {@link activateNamedHosts}: the daemon, certificate and owners. */
 export interface NamedHostsDeps {
 	ensureHostsReady: (required: boolean) => Promise<HostsEnableResult>;
-	syncCertificateForRoutes: (options?: {
-		include?: string[];
-		root?: string;
-	}) => Promise<SyncCertificateResult>;
+	syncCertificateForRoutes: (
+		options: Parameters<typeof syncCertificateForRoutes>[1],
+	) => Promise<SyncCertificateResult>;
 	waitForDaemonRoutes: (hostnames: string[]) => Promise<DaemonRouteCheck>;
 	owners: RouteOwners;
 }
 
 export const machineNamedHostsDeps: NamedHostsDeps = {
 	ensureHostsReady: async (requireLocalHttps) => {
-		const result = await ensureHostsReady({ hosts: true, requireLocalHttps });
+		const result = await ensureHostsReady(requireLocalHttps);
 		if (requireLocalHttps && result.ok && (!result.caPath || !isCaTrusted())) {
 			return {
 				ok: false,
@@ -65,16 +64,6 @@ export const machineNamedHostsDeps: NamedHostsDeps = {
 	waitForDaemonRoutes,
 	owners: identityRouteOwners,
 };
-
-function isCertUnchanged(sync: SyncCertificateResult): boolean {
-	if (sync.minted || !sync.certStat) return false;
-	const current = readCertStat();
-	return (
-		current !== undefined &&
-		current.mtimeMs === sync.certStat.mtimeMs &&
-		current.ino === sync.certStat.ino
-	);
-}
 
 /**
  * Claim this run's named `.localhost` routes and switch `env.urls` over to them.
@@ -129,9 +118,7 @@ export async function activateNamedHosts(
 			throw new Error(`This profile requires local HTTPS. ${detail}`);
 		}
 
-		return reason === undefined
-			? notes
-			: [...notes, `${HOSTS_FALLBACK} ${reason}`];
+		return reason === undefined ? notes : [...notes, unavailable(reason)];
 	};
 
 	if (!options.enabled)
@@ -163,6 +150,7 @@ export async function activateNamedHosts(
 			// project not running.
 			include: certificateHostnames(hosts.plan, hosts.tld),
 			root: env.root,
+			signal: options.signal,
 		});
 
 		// App routes die with this process; service routes outlive it. A
@@ -179,9 +167,7 @@ export async function activateNamedHosts(
 		);
 
 		const held = new Set(conflicts.map((conflict) => conflict.hostname));
-		notes.push(
-			...conflicts.map((conflict) => `${HOSTS_FALLBACK} ${conflict.message}`),
-		);
+		notes.push(...conflicts.map((conflict) => unavailable(conflict.message)));
 
 		const hostnames = hosts.plan
 			.map((entry) => entry.hostname)
@@ -190,11 +176,14 @@ export async function activateNamedHosts(
 			return fallBack();
 
 		// Mint again now that this run's routes are on disk, unless the first
-		// pass did not mint and the leaf file's `(mtimeMs, ino)` is unchanged
-		// (proving no concurrent run reminted in the gap).
+		// pass did not mint and the pair is still the one it found (proving no
+		// concurrent run reminted in the gap).
 		options.signal?.throwIfAborted();
-		if (!isCertUnchanged(firstSync)) {
-			await deps.syncCertificateForRoutes();
+		if (
+			firstSync.minted ||
+			firstSync.fingerprint !== certificateFingerprint()
+		) {
+			await deps.syncCertificateForRoutes({ signal: options.signal });
 		}
 		options.signal?.throwIfAborted();
 
@@ -239,8 +228,6 @@ async function activateTailscaleHosts(
 	hosts: HostsRuntime,
 	options: { signal?: AbortSignal; takeover?: readonly string[] },
 ): Promise<string[]> {
-	const unavailable = (reason: string) => `${HOSTS_FALLBACK} ${reason}`;
-
 	options.signal?.throwIfAborted();
 	const apps = hosts.plan
 		.filter((entry) => entry.kind === "app")
@@ -253,7 +240,7 @@ async function activateTailscaleHosts(
 				pid: process.pid,
 				processIdentity: await readCurrentProcessIdentityAsync(),
 				apps,
-				blockPorts: Object.values(env.ports as Record<string, number>),
+				blockPorts: Object.values(env.ports),
 				takeover: new Set(options.takeover),
 			},
 			tailscaleServeDeps(),
@@ -338,9 +325,9 @@ export async function reclaimAppRoute(
 		const [conflict] = await upsertHostRoutes(routes, {
 			owners: identityRouteOwners,
 		});
-		return conflict && `${HOSTS_FALLBACK} ${conflict.message}`;
+		return conflict && unavailable(conflict.message);
 	} catch (error) {
-		return `${HOSTS_FALLBACK} ${toHostsUserMessage(error)}`;
+		return unavailable(toHostsUserMessage(error));
 	}
 }
 

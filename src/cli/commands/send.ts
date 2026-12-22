@@ -1,5 +1,6 @@
 import { findMonorepoRoot } from "../../core/ports";
 import { findRunsByRoot } from "../../core/run-registry";
+import { cliName } from "../../core/runtime-flags";
 import { defineCommand } from "../command-spec";
 import { argumentsError, CliError } from "../errors";
 import * as log from "../log";
@@ -31,6 +32,7 @@ async function sendKeys(input: {
 		throw argumentsError(["Give the keys to send."], "send");
 	}
 
+	const bin = cliName();
 	const run = (await findRunsByRoot(root)).find(
 		(entry) =>
 			(!session || entry.sessionId === session) &&
@@ -38,14 +40,14 @@ async function sendKeys(input: {
 	);
 	if (!run) {
 		log.error(`No run of ${root} started "${name}".`);
-		log.hint("`buncargo runs` shows what is active.");
+		log.hint(`\`${bin} runs\` shows what is active.`);
 		return SEND_EXIT.notFound;
 	}
 
 	const status = run.apps.find((app) => app.name === name)?.status;
 	if (status === "stopped" || status === "failed") {
 		log.error(`Cannot send to ${name}: it is not running (${status}).`);
-		log.hint(`Start it again: buncargo restart ${name}`);
+		log.hint(`Start it again: ${bin} restart ${name}`);
 		return SEND_EXIT.refused;
 	}
 
@@ -62,7 +64,7 @@ async function sendKeys(input: {
 		const waitedSeconds = Math.round(REPLY_TIMEOUT_MS / 1000);
 		throw new CliError(
 			`The run (pid ${run.pid}) did not answer within ${waitedSeconds}s; the keys may still arrive.`,
-			[`Check what ${name} did: buncargo logs ${name} -f`],
+			[`Check what ${name} did: ${bin} logs ${name} -f`],
 		);
 	}
 
@@ -70,7 +72,7 @@ async function sendKeys(input: {
 		log.error(`Cannot send to ${name}: ${reply.reason}.`);
 		return SEND_EXIT.refused;
 	}
-	log.success(`Sent to ${name}. Its output: buncargo logs ${name} -f`);
+	log.success(`Sent to ${name}. Its output: ${bin} logs ${name} -f`);
 	return SEND_EXIT.ok;
 }
 

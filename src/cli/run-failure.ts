@@ -96,27 +96,23 @@ export function describeDevFailure(
 	}
 
 	// As `bin.ts` prints any other failure: a secrets error carries its fix.
-	const { message, hints: ownHints } = toCliError(error);
-	const [cause = "The run failed.", ...rest] = message.split("\n");
+	const { message, hints } = toCliError(error);
+	const [cause, ...rest] = message.split("\n");
 	const { output } = context;
 	const app = output && failedApp(error, output.states);
-	const code = classifyFailureCode(error, app);
-	if (!output || app === undefined) {
-		return {
-			...(code ? { code } : {}),
-			cause,
-			output: rest,
-			hints: [...ownHints, ...setup],
-			next: [],
-		};
-	}
-
-	return {
-		...(code ? { code } : {}),
+	const failure: RunFailure = {
+		code: classifyFailureCode(error, app),
 		cause,
 		step: app,
+		output: rest,
+		hints: [...hints, ...setup],
+		next: [],
+	};
+	if (!output || app === undefined) return failure;
+
+	return {
+		...failure,
 		output: [...rest, ...output.tail(app)].slice(-FAILURE_OUTPUT_LINES),
-		hints: [...ownHints, ...setup],
 		next: [`\`${cliName()} logs ${app}\` has its whole output`],
 	};
 }

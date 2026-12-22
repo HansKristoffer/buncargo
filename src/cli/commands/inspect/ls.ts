@@ -64,6 +64,8 @@ export function buildLsJson(
 	for (const group of result.remaining) {
 		const first = group.containers[0];
 		if (!first) continue;
+		// The registry says who each stack belongs to, which the labels cannot:
+		// whether a run is still using it, or it is only being held for the next.
 		const owners = result.runs.filter(
 			(run) => run.projectName === group.projectName && run.root === group.root,
 		);
@@ -133,10 +135,10 @@ export function buildLsJson(
 	};
 }
 
-async function ls(options: { json: boolean }): Promise<void> {
+async function ls(json: boolean): Promise<void> {
 	// Tailscale Serve entries of runs that ended: one file read when there are none.
 	const serve = await sweepTailscaleServe(tailscaleServeDeps());
-	if (!options.json) {
+	if (!json) {
 		for (const line of serve.removed) log.info(line);
 		for (const line of serve.failures) log.warn(line);
 	}
@@ -157,98 +159,66 @@ async function ls(options: { json: boolean }): Promise<void> {
 	}
 
 	const now = Date.now();
-	const stops = recentRunStops(readRunStops(), result.runs, now);
-	if (options.json) {
-		const proxy = readProxyActivity(now);
-		const connections = await readRunConnections(
-			result.runs.filter((run) => result.liveSessions.has(run.sessionId)),
-			now,
-		);
-		const document = buildLsJson(result, {
-			now,
-			proxy,
-			connections,
-			recentStops: stops,
-		});
-		log.line(JSON.stringify(document, null, 2));
-		return;
+	// An idle limit is only shown beside a stack.
+	const limited =
+		result.remaining.length > 0
+			? result.runs.filter((run) => result.liveSessions.has(run.sessionId))
+			: [];
+	const document = buildLsJson(result, {
+		now,
+		proxy: readProxyActivity(now),
+		connections: await readRunConnections(limited, now),
+		recentStops: recentRunStops(readRunStops(), result.runs, now),
+	});
+	if (json) log.line(JSON.stringify(document, null, 2));
+	else printEnvironments(document);
+}
+
+function printEnvironments(document: LsJson): void {
+	const { answered, environments, swept, recentStops, failed } = document;
+	for (const stack of swept) log.info(stack.description);
+	for (const stop of recentStops) log.info(stop.description);
+	for (const { projectName, error } of failed) {
+		log.warn(`Could not remove ${projectName}: ${error}`);
 	}
 
-	for (const stack of result.swept) log.info(describeSwept(stack));
-	for (const record of stops) log.info(describeRunStop(record));
-	for (const failure of result.failed) {
-		log.warn(`Could not remove ${failure.projectName}: ${failure.error}`);
-	}
-
-	if (result.remaining.length === 0) {
+	if (environments.length === 0) {
 		log.info("No buncargo environments found.");
 		return;
 	}
 
-	const proxy = readProxyActivity(now);
-	const connections = await readRunConnections(
-		result.runs.filter((run) => result.liveSessions.has(run.sessionId)),
-		now,
-	);
-	const multipleRuntimes = result.answered.length > 1;
+	for (const { run, foreign, containers, ...stack } of environments) {
+		log.line(stack.projectName);
+		log.line(`  root: ${stack.root || "(unknown)"}`);
+		if (stack.worktree) log.line(`  worktree: ${stack.worktree}`);
+		if (answered.length > 1) log.line(`  runtime: ${stack.runtime}`);
 
-	for (const group of result.remaining) {
-		const first = group.containers[0];
-		if (!first) continue;
-		const up = group.containers.filter(isContainerUp);
-
-		// The registry says who each stack belongs to, which the labels cannot:
-		// whether a run is still using it, or it is only being held for the next.
-		const owners = result.runs.filter(
-			(run) => run.projectName === group.projectName && run.root === group.root,
-		);
-		const live = owners.find((run) => result.liveSessions.has(run.sessionId));
-		const [newest] = owners.sort(newestLifecycleFirst);
-
-		log.line(group.projectName);
-		log.line(`  root: ${group.root || "(unknown)"}`);
-		if (first.worktree) log.line(`  worktree: ${first.worktree}`);
-		if (multipleRuntimes) log.line(`  runtime: ${group.runtime}`);
-
-		if (live) {
-			const idle = describeIdleState(
-				readIdleState(live, proxy, connections),
-				now,
-			);
-			const limit = idle ? `; ${idle}` : "";
-			log.line(`  run: active, pid ${live.pid}${limit}`);
-		} else if (newest) {
-			log.line(`  run: ${describeFinishedRun(newest, now)}`);
+		if (run?.state === "active") {
+			const limit = run.idle ? `; ${run.idle}` : "";
+			log.line(`  run: active, pid ${run.pid}${limit}`);
+		} else if (run) {
+			log.line(`  run: ${run.description}`);
 		}
-
-		const foreign = foreignStackOf(result, group);
 		if (foreign) {
 			log.line(`  owner: not this user's (${foreign.reason})`);
 			log.line(`  remove by hand: ${foreign.command}`);
 		}
 
-		log.line(`  containers: ${up.length}/${group.containers.length} up`);
-		for (const item of group.containers) {
-			log.line(
-				`    ${item.service || item.name}  ${item.status}  ${item.ports}`,
-			);
+		const up = containers.filter((item) => item.up);
+		log.line(`  containers: ${up.length}/${containers.length} up`);
+		for (const item of containers) {
+			log.line(`    ${item.service}  ${item.status}  ${item.ports}`);
 		}
-
 		log.line();
 	}
 
-	if (result.foreign.length > 0) logForeignStacks();
-}
-
-/**
- * Stacks this user's `runs.json` and `offsets.json` do not name are left alone:
- * on a daemon several users share, the stack of another user's run looks
- * unowned from here, however alive it is.
- */
-function logForeignStacks(): void {
-	log.hint(
-		"Stacks marked \"not this user's\" belong to another user's buncargo, or to buncargo state that was wiped, so the sweep leaves them alone. If one really is orphaned, remove it with the command shown; its volumes stay.",
-	);
+	// On a daemon several users share, the stack of another user's run looks
+	// unowned from here, however alive it is.
+	if (environments.some((stack) => stack.foreign)) {
+		log.hint(
+			"Stacks marked \"not this user's\" belong to another user's buncargo, or to buncargo state that was wiped, so the sweep leaves them alone. If one really is orphaned, remove it with the command shown; its volumes stay.",
+		);
+	}
 }
 
 export const lsCommand = defineCommand({
@@ -262,7 +232,7 @@ export const lsCommand = defineCommand({
 	exits: BASE_EXITS,
 	json: "LsJson (--json)",
 	run: async ({ values }) => {
-		await ls({ json: values.json });
+		await ls(values.json);
 		return 0;
 	},
 });

@@ -8,9 +8,9 @@ import {
 	sharedEnv,
 } from "../core/checkout-view";
 import { childProcessEnv, pathWithNodeFirst } from "../core/child-env";
+import { withDeadline } from "../core/deadline";
 import {
 	buildNoProxyList,
-	createBlockedEgressReporter,
 	EGRESS_GUARD_ENV_KEYS,
 	type EgressGuardProxy,
 	egressGuardEnv,
@@ -46,19 +46,47 @@ import type {
 	ExecOptions,
 	HookContext,
 	ResolvedApp,
-	ResolvedLink,
 	SecretsScopeInput,
 	TaskConfig,
 } from "../types";
-import type {
-	AnyApps,
-	AnyServices,
-	DevEnvContext,
-	StartSelection,
+import {
+	type AnyApps,
+	type AnyServices,
+	type DevEnvContext,
+	type StartSelection,
+	withSelectedApps,
 } from "./context";
+
+/** How long one preparation step, hook or stack `up` may run before it is cut off. */
+export const STEP_TIMEOUT_MS = 600_000;
+
+/** What a config's hooks, checks and integrations are handed. */
+type AnyHookContext = HookContext<AnyServices, AnyApps>;
+
+export type HookCallback<T> = (context: AnyHookContext) => T | Promise<T>;
+
+/**
+ * Run a hook or check with its context, cut off after {@link STEP_TIMEOUT_MS}
+ * or once `signal` aborts. Without a `selection` it sees the prepared one.
+ */
+export function runHook<T>(
+	envVars: Pick<DevEnvVarsApi, "getHookContext">,
+	hook: HookCallback<T>,
+	signal: AbortSignal | undefined,
+	selection?: StartSelection,
+): Promise<T> {
+	return withDeadline(
+		async (hookSignal) => hook(envVars.getHookContext(hookSignal, selection)),
+		STEP_TIMEOUT_MS,
+		signal,
+	);
+}
 
 /** {@link ExecOptions}, plus where a verbose command's lines go. */
 type CommandOptions = ExecOptions & { onOutputLine?: (line: string) => void };
+
+/** One reading of the links, so an environment never mixes two snapshots. */
+type LiveLinks = DevEnvContext["links"];
 
 /** Active selection passed to `exportedEnv` so integrations only publish live endpoints. */
 interface ExportedEnvSelection {
@@ -70,12 +98,12 @@ interface ExportedEnvSelection {
 export interface DevEnvVarsApi {
 	buildEnvVars(
 		production?: boolean,
-		liveLinks?: Readonly<Record<string, ResolvedLink | undefined>>,
+		liveLinks?: LiveLinks,
 	): Record<string, string>;
 	buildAppEnvVars(
 		appName: string,
 		production?: boolean,
-		liveLinks?: Readonly<Record<string, ResolvedLink | undefined>>,
+		liveLinks?: LiveLinks,
 	): Record<string, string>;
 	/**
 	 * Side-effect-free app env for preflighting `secrets.required` before port
@@ -97,7 +125,7 @@ export interface DevEnvVarsApi {
 	getHookContext(
 		signal?: AbortSignal,
 		selection?: StartSelection,
-	): HookContext<AnyServices, AnyApps>;
+	): AnyHookContext;
 	/**
 	 * `production` builds the env a production start gives its processes.
 	 * With `verbose`, `onOutputLine` takes each line instead of the terminal.
@@ -158,8 +186,8 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 	const { config, services, apps, ports, urls, loopbackUrls, publicUrls } = ctx;
 
 	function extras(
-		production = false,
-		liveLinks: Readonly<Record<string, ResolvedLink | undefined>> = ctx.links,
+		production: boolean,
+		liveLinks: LiveLinks = ctx.links,
 	): SharedEnvExtras {
 		return {
 			production,
@@ -172,7 +200,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 
 	function buildEnvVars(
 		production = false,
-		liveLinks: Readonly<Record<string, ResolvedLink | undefined>> = ctx.links,
+		liveLinks: LiveLinks = ctx.links,
 	): Record<string, string> {
 		const vars = stringifyEnvValues(
 			sharedEnv(ctx, extras(production, liveLinks)),
@@ -241,27 +269,34 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 
 	/** What points `appName` at the run's egress proxy, when the guard covers it and one is up. */
 	function appEgressEnv(appName: string): Record<string, string> | undefined {
-		const guarded =
-			ctx.egressProxyUrl !== undefined &&
-			config.egressGuard?.enabled === true &&
-			guardsApp(config.egressGuard, appName);
-		return guarded && ctx.egressProxyUrl
-			? egressEnvFor(ctx.egressProxyUrl)
+		const guard = config.egressGuard;
+		const proxy = ctx.egressProxy;
+		return guard && proxy && guardsApp(guard, appName)
+			? egressEnvFor(proxy.url)
 			: undefined;
+	}
+
+	/** What an app's own `envVars` sets. */
+	function declaredEnvVars(
+		appConfig: ResolvedApp | undefined,
+		production: boolean,
+		liveLinks: LiveLinks,
+	): Record<string, string> {
+		// A resolved app's builder takes `never`: it was written for its own config's keys.
+		const builder = appConfig?.envVars as
+			EnvVarsBuilder<AnyServices, AnyApps> | undefined;
+		if (!builder) return {};
+		const overlay = envOverlayContext(ctx, extras(production, liveLinks));
+		return stringifyEnvValues(builder(ports, urls, overlay));
 	}
 
 	function buildAppEnvVarsWithShared(
 		appName: string,
 		production: boolean,
-		liveLinks: Readonly<Record<string, ResolvedLink | undefined>>,
+		liveLinks: LiveLinks,
 		shared: Record<string, string>,
 	): Record<string, string> {
-		const envExtras = extras(production, liveLinks);
 		const appConfig = apps[appName];
-
-		// A resolved app's builder takes `never`: it was written for its own config's keys.
-		const appEnvBuilder = appConfig?.envVars as
-			EnvVarsBuilder<AnyServices, AnyApps> | undefined;
 		const appPort = ports[appName];
 		// Integrations sit beneath everything the app's config sets itself,
 		// `staticEnv` and `envVars` alike: the user's values win.
@@ -321,11 +356,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		// Last writer wins: an app's own `envVars` may override PORT/HOST.
 		Object.assign(
 			processEnv,
-			appEnvBuilder
-				? stringifyEnvValues(
-						appEnvBuilder(ports, urls, envOverlayContext(ctx, envExtras)),
-					)
-				: {},
+			declaredEnvVars(appConfig, production, liveLinks),
 		);
 
 		// Above the app's own `envVars` too: an override is the checkout's last word.
@@ -379,7 +410,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 	function buildAppEnvVars(
 		appName: string,
 		production = false,
-		liveLinks: Readonly<Record<string, ResolvedLink | undefined>> = ctx.links,
+		liveLinks: LiveLinks = ctx.links,
 	): Record<string, string> {
 		return buildAppEnvVarsWithShared(
 			appName,
@@ -394,26 +425,12 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		production = false,
 	): Record<string, string> {
 		const liveLinks = ctx.links;
-		const shared = buildEnvVars(production, liveLinks);
 		const appConfig = apps[appName];
-		const appEnvBuilder = appConfig?.envVars as
-			EnvVarsBuilder<AnyServices, AnyApps> | undefined;
 		const processEnv: Record<string, string> = {
-			...shared,
-			...(appConfig?.staticEnv ? stringifyEnvValues(appConfig.staticEnv) : {}),
+			...buildEnvVars(production, liveLinks),
+			...stringifyEnvValues(appConfig?.staticEnv ?? {}),
+			...declaredEnvVars(appConfig, production, liveLinks),
 		};
-		if (appEnvBuilder) {
-			Object.assign(
-				processEnv,
-				stringifyEnvValues(
-					appEnvBuilder(
-						ports,
-						urls,
-						envOverlayContext(ctx, extras(production, liveLinks)),
-					),
-				),
-			);
-		}
 		applyEnvOverrides(processEnv, ctx.envOverrides, ctx.inputEnv.declared);
 		return processEnv;
 	}
@@ -423,11 +440,6 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		const linkedNames = Object.values(liveLinks).flatMap((link) =>
 			link ? [link.root, link.projectName] : [],
 		);
-		const egressProxyPort =
-			ctx.egressProxy?.port ??
-			(ctx.egressProxyUrl
-				? Number(new URL(ctx.egressProxyUrl).port)
-				: undefined);
 		// Without `PATH`: it names this machine's directories, and a cache key
 		// shared between machines would never match.
 		const { PATH: _path, ...vars } = buildAppEnvVars(
@@ -439,7 +451,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			ports: [
 				...Object.values(ports),
 				...linkedPortsOf(liveLinks),
-				...(egressProxyPort ? [egressProxyPort] : []),
+				...(ctx.egressProxy ? [ctx.egressProxy.port] : []),
 			],
 			names: [ctx.root, ctx.projectName, ctx.workspaceId, ...linkedNames],
 		});
@@ -572,9 +584,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			guardsApp(config.egressGuard, task.app);
 		// Beneath what the task's env sets itself, as for an app; an opt-out
 		// removes only the values the guard put there.
-		const guardEnv = ctx.egressProxyUrl
-			? egressEnvFor(ctx.egressProxyUrl)
-			: undefined;
+		const guardEnv = ctx.egressProxy && egressEnvFor(ctx.egressProxy.url);
 		if (guarded && guardEnv) {
 			for (const [key, value] of Object.entries(guardEnv)) {
 				computed[key] ??= value;
@@ -613,18 +623,8 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		const guard = config.egressGuard;
 		if (!guard || !guardsTask(guard, task)) return undefined;
 
-		const reporter = createBlockedEgressReporter((line) =>
-			console.warn(formatWarn(line)),
-		);
 		const [proxy] = await Promise.all([
-			startEgressGuardProxy({
-				allow: guard.allow,
-				mode: guard.mode,
-				onBlocked: reporter.report,
-				onClose: reporter.flush,
-				allowHostsOf: guard.allowHostsOf,
-				onEnvWarning: (line) => console.warn(formatWarn(line)),
-			}),
+			startEgressGuardProxy(guard, (line) => console.warn(formatWarn(line))),
 			primeGuardedNodeVersion(),
 		]);
 		try {
@@ -651,35 +651,19 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		return { env, close: () => proxy.close() };
 	}
 
-	// Created once, then reused so hooks observe a stable identity.
-	let hookContext: HookContext<AnyServices, AnyApps> | null = null;
-
-	const scopedContexts = new WeakMap<
-		AbortSignal,
-		HookContext<AnyServices, AnyApps>
-	>();
-
-	function createHookContext(
-		signal: AbortSignal | undefined,
-		selection: StartSelection | undefined,
-	): HookContext<AnyServices, AnyApps> {
-		const execForHook: HookContext<AnyServices, AnyApps>["exec"] = signal
+	function getHookContext(
+		signal?: AbortSignal,
+		selection: StartSelection | undefined = ctx.selection,
+	): AnyHookContext {
+		const execForHook: AnyHookContext["exec"] = signal
 			? (cmd, options) =>
 					exec(cmd, {
 						...options,
-						timeoutMs: options?.timeoutMs ?? 600000,
+						timeoutMs: options?.timeoutMs ?? STEP_TIMEOUT_MS,
 						signal: anySignal(signal, options?.signal),
 					})
-			: async (cmd, opts) => exec(cmd, opts);
-		const hookActiveApps = (() => {
-			if (config.activeApps === undefined) return undefined;
-			if (!selection || selection.appNames.length === 0) return ctx.activeApps;
-			const base = ctx.activeApps ?? config.activeApps;
-			if (!selection.appNames.some((app) => !base.has(app))) return base;
-			const next = new Set(base);
-			for (const app of selection.appNames) next.add(app);
-			return next;
-		})();
+			: (cmd, options) => exec(cmd, options);
+		const activeApps = withSelectedApps(ctx.activeApps, selection?.appNames);
 		return {
 			selectedApps: selection ? [...selection.appNames] : Object.keys(apps),
 			selectedServices: selection
@@ -719,42 +703,15 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			get links() {
 				return ctx.links;
 			},
-			...(hookActiveApps !== undefined ? { activeApps: hookActiveApps } : {}),
+			...(activeApps !== undefined ? { activeApps } : {}),
 			...(config.secrets !== undefined ? { secrets: config.secrets } : {}),
 			...(signal ? { signal } : {}),
 			get egressProxyUrl() {
-				return ctx.egressProxyUrl;
+				return ctx.egressProxy?.url;
 			},
 			egressEnv: appEgressEnv,
 			exec: execForHook,
 		};
-	}
-
-	function getHookContext(
-		signal?: AbortSignal,
-		selection: StartSelection | undefined = ctx.selection,
-	): HookContext<AnyServices, AnyApps> {
-		if (selection) {
-			return createHookContext(signal, selection);
-		}
-		return scopedHookContext(signal);
-	}
-
-	function scopedHookContext(
-		signal?: AbortSignal,
-	): HookContext<AnyServices, AnyApps> {
-		if (!signal) {
-			hookContext ??= createHookContext(undefined, undefined);
-			return hookContext;
-		}
-
-		let scoped = scopedContexts.get(signal);
-		if (!scoped) {
-			scoped = createHookContext(signal, undefined);
-			scopedContexts.set(signal, scoped);
-		}
-
-		return scoped;
 	}
 
 	return {

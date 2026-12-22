@@ -17,22 +17,18 @@ export const SUPABASE_SECRET_KEY = "sb_secret_N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz";
 /** The CLI's demo claims; `exp` is fixed so the keys never change. */
 const DEMO_EXPIRY = 1983812996;
 
-function base64url(value: string | Buffer): string {
-	return Buffer.from(value).toString("base64url");
-}
-
 export function signSupabaseKey(
 	role: "anon" | "service_role",
 	secret = SUPABASE_DEFAULT_JWT_SECRET,
 ): string {
-	const header = base64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-	const payload = base64url(
-		JSON.stringify({ iss: "supabase-demo", role, exp: DEMO_EXPIRY }),
-	);
+	const base64url = (value: object) =>
+		Buffer.from(JSON.stringify(value)).toString("base64url");
+	const header = base64url({ alg: "HS256", typ: "JWT" });
+	const payload = base64url({ iss: "supabase-demo", role, exp: DEMO_EXPIRY });
 	const signature = new Bun.CryptoHasher("sha256", secret)
 		.update(`${header}.${payload}`)
-		.digest();
-	return `${header}.${payload}.${base64url(signature)}`;
+		.digest("base64url");
+	return `${header}.${payload}.${signature}`;
 }
 
 export interface SupabaseKeys {

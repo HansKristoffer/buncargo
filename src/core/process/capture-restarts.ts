@@ -1,6 +1,7 @@
 import { getErrorMessage } from "hanzio";
 import type { ResolvedApp } from "../../types";
 import { withSignal } from "../deadline";
+import { KeyedSerializer } from "../scope";
 import { formatWarn } from "../style";
 import {
 	type CapturedValue,
@@ -12,14 +13,32 @@ export function createCaptureRestarts(
 	apps: Record<string, ResolvedApp>,
 	options: {
 		signal: AbortSignal;
-		onCapture?: (
+		/** Resolves with the `restartOn` keys the value changed. */
+		onCapture(
 			app: string,
 			captured: CapturedValue,
-		) => readonly string[] | Promise<readonly string[]>;
+		): readonly string[] | Promise<readonly string[]>;
 		restart(name: string): Promise<void>;
 	},
 ): (name: string, config: ResolvedApp) => ((text: string) => void) | undefined {
-	let queue = Promise.resolve();
+	const { signal } = options;
+	const queue = new KeyedSerializer();
+
+	const apply = async (app: string, captured: CapturedValue) => {
+		signal.throwIfAborted();
+		const recorded = Promise.resolve().then(() =>
+			options.onCapture(app, captured),
+		);
+		const changed = await withSignal(recorded, signal);
+
+		for (const [other, { restartOn }] of Object.entries(apps)) {
+			const dependsOnChange = restartOn?.some((key) => changed.includes(key));
+			if (other === app || !dependsOnChange) continue;
+
+			signal.throwIfAborted();
+			await options.restart(other);
+		}
+	};
 
 	return (name, config) => {
 		if (!config.captures || !Object.keys(config.captures).length)
@@ -28,36 +47,18 @@ export function createCaptureRestarts(
 		const scanner = createOutputCaptureScanner(config.captures);
 
 		return (text) => {
-			if (options.signal.aborted) return;
+			if (signal.aborted) return;
 
 			for (const captured of scanner.push(text)) {
-				queue = queue
-					.then(async () => {
-						options.signal.throwIfAborted();
-
-						const changed = await withSignal(
-							Promise.resolve().then(
-								() => options.onCapture?.(name, captured) ?? [],
-							),
-							options.signal,
-						);
-
-						for (const [other, app] of Object.entries(apps)) {
-							const dependsOnChange = app.restartOn?.some((key) =>
-								changed.includes(key),
-							);
-							if (other === name || !dependsOnChange) continue;
-
-							options.signal.throwIfAborted();
-							await options.restart(other);
-						}
-					})
+				void queue
+					.run("captures", () => apply(name, captured))
 					.catch((error: unknown) => {
-						if (options.signal.aborted) return;
+						if (signal.aborted) return;
 
+						const message = getErrorMessage(error);
 						console.warn(
 							formatWarn(
-								`Handling ${name}'s ${captured.name} failed: ${getErrorMessage(error)}`,
+								`Handling ${name}'s ${captured.name} failed: ${message}`,
 							),
 						);
 					});

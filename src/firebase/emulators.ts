@@ -73,8 +73,10 @@ function ownPort(value: unknown): number | undefined {
 	return Number.isInteger(port) && port > 0 ? port : undefined;
 }
 
-function basePort(block: Json, key: string, fallback: number): number {
-	return ownPort(record(block[key]).port) ?? fallback;
+type PortName = keyof typeof FIREBASE_DEFAULT_PORTS;
+
+function basePort(block: Json, name: PortName): number {
+	return ownPort(record(block[name]).port) ?? FIREBASE_DEFAULT_PORTS[name];
 }
 
 /**
@@ -103,15 +105,16 @@ export function uiEnabled(raw: Json): boolean {
 }
 
 /**
- * The port the integration's app is given: the Emulator UI, the one a person
- * opens, or the hub when the UI is off. Every other port moves by the same
- * offset.
+ * What the integration's app stands for: the Emulator UI, the one a person
+ * opens, or the hub when the UI is off.
  */
+function anchorName(raw: Json): "ui" | "hub" {
+	return uiEnabled(raw) ? "ui" : "hub";
+}
+
+/** The port the integration's app is given; every other moves by the same offset. */
 export function anchorPort(raw: Json): number {
-	const block = emulatorsBlock(raw);
-	return uiEnabled(raw)
-		? basePort(block, "ui", FIREBASE_DEFAULT_PORTS.ui)
-		: basePort(block, "hub", FIREBASE_DEFAULT_PORTS.hub);
+	return basePort(emulatorsBlock(raw), anchorName(raw));
 }
 
 /** Where each started emulator listens in this checkout. */
@@ -125,18 +128,14 @@ export interface FirebaseEmulatorPorts {
 	eventarc?: number;
 	tasks?: number;
 	dataconnectPostgres?: number;
+	/** The shared Functions worker's inspector (`inspectFunctions`). */
+	inspector?: number;
 }
 
-/**
- * Where the suite listens when `firebase.json` names no host: loopback, or
- * every interface for `firebase({ reachable: true })`.
- */
-export function suiteListenHost(reachable: boolean): string {
-	return reachable ? "0.0.0.0" : "127.0.0.1";
-}
-
-/** How a client reaches the suite (see {@link emulatorPorts}). */
-export interface EmulatorDialOptions {
+/** What {@link emulatorPorts} needs besides the config. */
+export interface SuitePortOptions {
+	/** The base port of the Functions inspector, when the run starts it. */
+	inspectorBase?: number;
 	/** The listen host for an emulator `firebase.json` gives none. Default: `127.0.0.1` */
 	listenHost?: string;
 	/**
@@ -168,13 +167,59 @@ function dialHost(host: unknown, wildcardHost = "127.0.0.1"): string {
  */
 export function anchorListenHost(
 	raw: Json,
-	listenHost = "127.0.0.1",
+	listenHost: string,
 ): string | undefined {
-	const block = emulatorsBlock(raw);
-	const own = record(block[uiEnabled(raw) ? "ui" : "hub"]).host;
+	const own = record(emulatorsBlock(raw)[anchorName(raw)]).host;
 	const host = typeof own === "string" && own !== "" ? own : listenHost;
 	if (WILDCARD_HOSTS.includes(host)) return host;
 	return isLoopbackBind(host) ? "127.0.0.1" : undefined;
+}
+
+/**
+ * Every port the suite listens on, where `place` puts it. It is asked in the
+ * order {@link suitePorts} declares them, which is what makes a slab's
+ * consecutive ports the ones the allocator claimed.
+ */
+function placeSuite(
+	raw: Json,
+	selected: readonly FirebaseEmulator[],
+	options: SuitePortOptions,
+	place: (name: string, base: number) => number,
+): FirebaseEmulatorPorts {
+	const block = emulatorsBlock(raw);
+	const at = (name: PortName) => place(name, basePort(block, name));
+	/** A second socket of an emulator's, under a field of its block. */
+	const beside = (emulator: FirebaseEmulator, field: string, name: PortName) =>
+		place(
+			name,
+			ownPort(record(block[emulator])[field]) ?? FIREBASE_DEFAULT_PORTS[name],
+		);
+	const has = (name: FirebaseEmulator) => selected.includes(name);
+
+	return {
+		host: recordFromKeys(selected, (name) =>
+			dialHost(
+				record(block[name]).host ?? options.listenHost,
+				options.wildcardHost,
+			),
+		),
+		port: recordFromKeys(selected, at),
+		hub: at("hub"),
+		logging: at("logging"),
+		ui: uiEnabled(raw) ? at("ui") : undefined,
+		firestoreWebsocket: has("firestore")
+			? beside("firestore", "websocketPort", "firestoreWebsocket")
+			: undefined,
+		eventarc: has("functions") ? at("eventarc") : undefined,
+		tasks: has("functions") ? at("tasks") : undefined,
+		dataconnectPostgres: has("dataconnect")
+			? beside("dataconnect", "postgresPort", "dataconnectPostgres")
+			: undefined,
+		inspector:
+			options.inspectorBase === undefined
+				? undefined
+				: place("inspector", options.inspectorBase),
+	};
 }
 
 /** Every port of the selected emulators, moved by this checkout's offset. */
@@ -182,88 +227,25 @@ export function emulatorPorts(
 	raw: Json,
 	selected: readonly FirebaseEmulator[],
 	offset: number,
-	dial: EmulatorDialOptions = {},
+	options: SuitePortOptions = {},
 ): FirebaseEmulatorPorts {
-	const block = emulatorsBlock(raw);
-	const at = (key: string, fallback: number) =>
-		basePort(block, key, fallback) + offset;
-	const has = (name: FirebaseEmulator) => selected.includes(name);
-	const firestore = record(block.firestore);
-	const dataconnect = record(block.dataconnect);
-
-	return {
-		host: recordFromKeys(selected, (name) =>
-			dialHost(record(block[name]).host ?? dial.listenHost, dial.wildcardHost),
-		),
-		port: recordFromKeys(selected, (name) =>
-			at(name, FIREBASE_DEFAULT_PORTS[name]),
-		),
-		hub: at("hub", FIREBASE_DEFAULT_PORTS.hub),
-		logging: at("logging", FIREBASE_DEFAULT_PORTS.logging),
-		ui: uiEnabled(raw) ? at("ui", FIREBASE_DEFAULT_PORTS.ui) : undefined,
-		firestoreWebsocket: has("firestore")
-			? (ownPort(firestore.websocketPort) ??
-					FIREBASE_DEFAULT_PORTS.firestoreWebsocket) + offset
-			: undefined,
-		eventarc: has("functions")
-			? at("eventarc", FIREBASE_DEFAULT_PORTS.eventarc)
-			: undefined,
-		tasks: has("functions")
-			? at("tasks", FIREBASE_DEFAULT_PORTS.tasks)
-			: undefined,
-		dataconnectPostgres: has("dataconnect")
-			? (ownPort(dataconnect.postgresPort) ??
-					FIREBASE_DEFAULT_PORTS.dataconnectPostgres) + offset
-			: undefined,
-	};
+	return placeSuite(raw, selected, options, (_name, base) => base + offset);
 }
 
 /**
- * Contiguous emulator ports packed directly after `anchor` (`anchor + 1`,
- * `anchor + 2`, …) in the exact order {@link suitePorts} declares `extraPorts`,
- * for `portMode: "slab"`. `nextPort` is the slot immediately following the
- * suite ports (used for `inspectFunctions` when enabled).
+ * The suite's ports packed directly after `anchor`, the app's own (`anchor + 1`,
+ * `anchor + 2`, …), for `portMode: "slab"`.
  */
 export function emulatorPortsInSlab(
 	raw: Json,
 	selected: readonly FirebaseEmulator[],
 	anchor: number,
-	dial: EmulatorDialOptions = {},
-): { ports: FirebaseEmulatorPorts; nextPort: number } {
-	const block = emulatorsBlock(raw);
-	const has = (name: FirebaseEmulator) => selected.includes(name);
-	const hasUi = uiEnabled(raw);
+	options: SuitePortOptions,
+): FirebaseEmulatorPorts {
 	let next = anchor + 1;
-	const take = () => next++;
-
-	const port = recordFromKeys(selected, () => take());
-	const hub = hasUi ? take() : anchor;
-	const logging = take();
-	const ui = hasUi ? anchor : undefined;
-	const firestoreWebsocket = has("firestore") ? take() : undefined;
-	const eventarc = has("functions") ? take() : undefined;
-	const tasks = has("functions") ? take() : undefined;
-	const dataconnectPostgres = has("dataconnect") ? take() : undefined;
-
-	return {
-		ports: {
-			host: recordFromKeys(selected, (name) =>
-				dialHost(
-					record(block[name]).host ?? dial.listenHost,
-					dial.wildcardHost,
-				),
-			),
-			port,
-			hub,
-			logging,
-			ui,
-			firestoreWebsocket,
-			eventarc,
-			tasks,
-			dataconnectPostgres,
-		},
-		nextPort: next,
-	};
+	return placeSuite(raw, selected, options, (name) =>
+		name === anchorName(raw) ? anchor : next++,
+	);
 }
 
 /**
@@ -391,89 +373,51 @@ const FIREBASE_RELATIVE_PATH_FIELDS: Readonly<
 };
 
 /**
- * Prefix one relative `firebase.json` path with `linkName` so it stays
+ * Prefix one relative `firebase.json` path with the link's name so it stays
  * relative inside the external wrapper directory (`"."` -> `"project"`,
  * `"./apps/functions"` -> `"project/apps/functions"`).
  */
-export function prefixExternalFirebasePath(
-	value: string,
-	linkName: string = EXTERNAL_FIREBASE_PROJECT_LINK,
-): string {
+export function prefixExternalFirebasePath(value: string): string {
 	const trimmed = value.trim();
 	if (trimmed === "" || isAbsolute(trimmed)) return value;
 	const normalized = posix.normalize(trimmed.replaceAll("\\", "/"));
-	if (normalized === "..") return value;
-	if (normalized.startsWith("../")) return value;
-	return normalized === "." ? linkName : posix.join(linkName, normalized);
+	if (normalized === ".." || normalized.startsWith("../")) return value;
+	return posix.join(EXTERNAL_FIREBASE_PROJECT_LINK, normalized);
 }
 
-function rewriteRelativePathField(value: unknown, linkName: string): unknown {
-	if (typeof value !== "string") return value;
-	return prefixExternalFirebasePath(value, linkName);
-}
-
-function rewriteSectionPaths(
-	section: string,
-	entry: unknown,
-	fields: readonly string[],
-	linkName: string,
-): unknown {
+function rewriteSectionPaths(section: string, entry: unknown): unknown {
 	if (Array.isArray(entry)) {
-		return entry.map((item) =>
-			rewriteSectionPaths(section, item, fields, linkName),
-		);
+		return entry.map((item) => rewriteSectionPaths(section, item));
 	}
 	if (!isRecord(entry)) return entry;
 
-	let changed = false;
 	const next: Json = { ...entry };
-	for (const field of fields) {
-		if (!(field in next)) {
-			// `firebase-tools` defaults `functions.source` to `"functions"` relative
-			// to `projectDir`; make it explicit under the project symlink so it does
-			// not look inside the external wrapper dir.
-			if (section === "functions" && field === "source") {
-				next[field] = posix.join(linkName, "functions");
-				changed = true;
-			}
-			continue;
-		}
-		const rewritten = rewriteRelativePathField(next[field], linkName);
-		if (rewritten !== next[field]) {
-			next[field] = rewritten;
-			changed = true;
+	// `firebase-tools` defaults `functions.source` to `"functions"` relative to
+	// `projectDir`; written out, it goes through the link rather than into the
+	// external wrapper dir.
+	if (section === "functions" && !("source" in next)) next.source = "functions";
+	for (const field of FIREBASE_RELATIVE_PATH_FIELDS[section]) {
+		const path = next[field];
+		if (typeof path === "string") {
+			next[field] = prefixExternalFirebasePath(path);
 		}
 	}
-	return changed ? next : entry;
+	return next;
 }
 
 /**
- * Rewrite relative file/directory paths in a `firebase.json` object to go
- * through `linkName` (default `"project"`), keeping every path relative inside
- * `projectDir` for `firebase-tools`' `Config.path()` check.
+ * A `firebase.json` with its relative file and directory paths going through
+ * {@link EXTERNAL_FIREBASE_PROJECT_LINK}, for an external config, whose copy
+ * is written outside the checkout.
  */
-export function rewriteFirebaseConfigPaths(
-	raw: Json,
-	linkName: string = EXTERNAL_FIREBASE_PROJECT_LINK,
-): Json {
-	let changed = false;
+export function rewriteFirebaseConfigPaths(raw: Json): Json {
 	const next: Json = { ...raw };
-	for (const [section, fields] of Object.entries(
-		FIREBASE_RELATIVE_PATH_FIELDS,
-	)) {
-		if (!(section in next)) continue;
-		const updated = rewriteSectionPaths(
-			section,
-			next[section],
-			fields,
-			linkName,
-		);
-		if (updated !== next[section]) {
-			next[section] = updated;
-			changed = true;
+	for (const section of Object.keys(FIREBASE_RELATIVE_PATH_FIELDS)) {
+		if (section in next) {
+			next[section] = rewriteSectionPaths(section, next[section]);
 		}
 	}
-	return changed ? next : raw;
+	return next;
 }
 
 /**
@@ -481,61 +425,41 @@ export function rewriteFirebaseConfigPaths(
  *
  * Every port is written out, because the CLI picks a free one for an unset
  * hub, UI, logging or Eventarc port, and nothing could then tell the apps
- * where it went. Listen hosts `firebase.json` leaves out default to
- * `listenHost` (see {@link suiteListenHost}).
- *
- * When `options.projectLink` is given (external configs where
- * `firebase.buncargo.json` is written outside the checkout), relative paths
- * (`firestore.rules`, `firestore.indexes`, `functions.source`, `storage.rules`,
- * etc.) are rewritten beneath that child symlink so `firebase-tools`'
- * `Config.path()` stays inside `projectDir` without writing any file in the
- * target checkout.
+ * where it went. Listen hosts `firebase.json` leaves out are `listenHost`.
  */
 export function generatedFirebaseConfig(
 	raw: Json,
 	selected: readonly FirebaseEmulator[],
 	ports: FirebaseEmulatorPorts,
 	projectId: string,
-	listenHost = "127.0.0.1",
-	options?: { projectLink?: string },
+	listenHost: string,
 ): Json {
 	const block = emulatorsBlock(raw);
 	const emulators: Json = { ...block };
-	const listen = (key: string, port: number | undefined, extra: Json = {}) => {
+	const listen = (key: string, port: number | undefined, extra?: Json) => {
 		if (port === undefined) return;
 		const own = record(block[key]);
 		emulators[key] = { ...own, host: own.host ?? listenHost, port, ...extra };
 	};
 
-	for (const name of selected) listen(name, ports.port[name]);
+	const besides: Partial<Record<FirebaseEmulator, Json>> = {
+		firestore: { websocketPort: ports.firestoreWebsocket },
+		dataconnect: { postgresPort: ports.dataconnectPostgres },
+	};
+	for (const name of selected) listen(name, ports.port[name], besides[name]);
 	listen("hub", ports.hub);
 	listen("logging", ports.logging);
 	listen("ui", ports.ui);
 	listen("eventarc", ports.eventarc);
 	listen("tasks", ports.tasks);
 
-	if (ports.firestoreWebsocket !== undefined) {
-		listen("firestore", ports.port.firestore, {
-			websocketPort: ports.firestoreWebsocket,
-		});
-	}
-	if (ports.dataconnectPostgres !== undefined) {
-		listen("dataconnect", ports.port.dataconnect, {
-			postgresPort: ports.dataconnectPostgres,
-		});
-	}
-
-	const generated: Json = {
+	return {
 		...raw,
 		...(raw.storage !== undefined
 			? { storage: normalizeDemoStorage(raw.storage, projectId) }
 			: {}),
 		emulators,
 	};
-
-	return options?.projectLink
-		? rewriteFirebaseConfigPaths(generated, options.projectLink)
-		: generated;
 }
 
 /**

@@ -48,11 +48,6 @@ describe("reactive task selection", () => {
 			},
 		};
 
-		expect(Object.keys(selectReactiveTasks(tasks, new Set(["api"])))).toEqual([
-			"genApi",
-			"genSchemas",
-			"genDb",
-		]);
 		expect(
 			Object.keys(selectReactiveTasks(tasks, new Set(["api"]), new Set())),
 		).toEqual(["genApi", "genSchemas"]);
@@ -62,7 +57,13 @@ describe("reactive task selection", () => {
 			),
 		).toEqual(["genApi", "genSchemas", "genDb"]);
 		expect(
-			Object.keys(selectReactiveTasks(tasks, new Set(["api", "auth", "web"]))),
+			Object.keys(
+				selectReactiveTasks(
+					tasks,
+					new Set(["api", "auth", "web"]),
+					new Set(["postgres"]),
+				),
+			),
 		).toEqual(["genApi", "genBoth", "genWeb", "genSchemas", "genDb"]);
 		expect(
 			Object.keys(selectReactiveTasks(tasks, new Set(), new Set())),
@@ -96,6 +97,7 @@ describe("reactive tasks of a profile", () => {
 					internalsOf(createDevEnvironment(config, { root, profile })).config
 						.tasks,
 					new Set(["api"]),
+					new Set(),
 				),
 			);
 
@@ -299,6 +301,42 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		const logText = readFileSync(logs.file("gen"), "utf8");
 		expect(logText).toContain("syntax boom");
 		expect(logText).toContain("generated ok");
+	});
+
+	it("shows a task on a screen of its own in the TUI, each line from the first column", async () => {
+		const root = makeTempDir("buncargo-reactive-screen-");
+		const output = new RunOutput({ terminals: "pty" });
+		output.screenSize = () => ({ cols: 80, rows: 10 });
+		const lines: string[] = [];
+		output.subscribe({
+			line: (line) => {
+				if (!line.event) lines.push(line.text.replace(/\d+ms/, "0ms"));
+			},
+		});
+		const controller = new AbortController();
+		const script = `console.log("one\\ntwo\\r\\nthree"); console.error("héllo"); process.exit(3)`;
+		const runner = new ReactiveTaskRunner({
+			root,
+			apps: {},
+			tasks: { gen: { command: `bun -e '${script}'`, onAppReady: ["api"] } },
+			buildEnv: () => ({}),
+			output,
+			signal: controller.signal,
+		});
+		cleanups.push(async () => {
+			controller.abort();
+			await runner.stop();
+			await output.close();
+		});
+
+		runner.trigger("gen", "requested");
+		await until(() => output.states.get("gen")?.state === "failed", {
+			what: "the task to fail",
+		});
+		expect(output.states.get("gen")?.detail).toBe("exit 3");
+		expect(lines[0]?.trim()).toBe("running gen (requested)");
+		expect(lines.slice(1, -1).sort()).toEqual(["héllo", "one", "three", "two"]);
+		expect(lines.at(-1)).toBe("✗ gen failed (exit 3, 0ms)");
 	});
 
 	it("runs finite file-watched tasks on change, respects ignore, and honors --no-watch", async () => {
@@ -621,7 +659,6 @@ writeFileSync(${JSON.stringify(generatedFile)}, yaml + "|" + process.env.MODE);
 			buildEnv: () => ({}),
 			output,
 			signal: controller.signal,
-			shutdownGraceMs: 200,
 		});
 		cleanups.push(async () => {
 			controller.abort();

@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-import { isRecord, must, toArray } from "hanzio";
+import { isRecord, toArray } from "hanzio";
 import {
 	containerNameFor,
 	sanitizeContainerName,
@@ -87,6 +87,8 @@ export interface ContainerRunPlan {
 	publishedPorts: number[];
 	/** The image platform to pull, so a pull fetches only the one `run` uses. */
 	platform: string;
+	/** Compose keys the service sets that Apple has no equivalent for. */
+	unsupportedKeys: string[];
 	/** Full `container` argv, excluding the binary itself. */
 	runArgs: string[];
 }
@@ -133,27 +135,6 @@ function resolvePathSource(source: string, root: string): string {
 	return isAbsolute(source) ? source : resolve(root, source);
 }
 
-function asStringArray(value: DockerComposeNode | undefined): string[] {
-	if (value === undefined) return [];
-	if (Array.isArray(value)) return value.map((entry) => String(entry));
-	return [String(value)];
-}
-
-function asRecord(
-	value: DockerComposeNode | undefined,
-): Record<string, string> {
-	if (!isRecord(value)) return {};
-
-	const record: Record<string, string> = {};
-	for (const [key, entry] of Object.entries(value)) {
-		if (entry === undefined || entry === null) continue;
-		if (typeof entry === "object") continue;
-		record[key] = String(entry);
-	}
-
-	return record;
-}
-
 /**
  * Compose's two `command` / `entrypoint` forms as one argv.
  *
@@ -166,15 +147,7 @@ function asRecord(
 function commandWords(value: DockerComposeNode | undefined): string[] {
 	if (typeof value === "string") return splitCommandLine(value);
 
-	return asStringArray(value);
-}
-
-function field(node: DockerComposeNode, key: string): string | undefined {
-	if (!isRecord(node)) return undefined;
-	const value = node[key];
-	return value === undefined || value === null || value === ""
-		? undefined
-		: String(value);
+	return toArray(value).map(String);
 }
 
 /** The host port of a `--publish` spec: `[ip:]host:container[/proto]`. */
@@ -227,28 +200,6 @@ function memoryArg(value: DockerComposeNode): string {
 	return `${Math.ceil(Number(amount) / 1024 / 1024)}M`;
 }
 
-function ulimitArgs(value: DockerComposeNode | undefined): string[] {
-	const args: string[] = [];
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		return args;
-	}
-
-	for (const [name, limit] of Object.entries(value)) {
-		if (typeof limit === "number") {
-			args.push("--ulimit", `${name}=${limit}`);
-			continue;
-		}
-		if (isRecord(limit)) {
-			const { soft, hard } = limit;
-			if (soft !== undefined && hard !== undefined) {
-				args.push("--ulimit", `${name}=${soft}:${hard}`);
-			}
-		}
-	}
-
-	return args;
-}
-
 /**
  * Order services so a dependency starts before its dependents.
  *
@@ -290,14 +241,10 @@ export function orderServices(
 }
 
 function buildServicePlan(
-	projectName: string,
+	{ projectName, model, root, env }: BuildAppleRunPlanOptions,
 	serviceName: string,
-	raw: DockerComposeServiceRaw,
-	root: string,
-	env: Record<string, string>,
-	unsupportedKeys: Set<string>,
-	configHash: string,
 ): ContainerRunPlan {
+	const raw = model.services[serviceName];
 	// Passing what `interpolate` cannot read on as literal text would start a
 	// container with `${VAR:+x}` in its environment and no error.
 	const uninterpolable = findUninterpolable(raw);
@@ -306,7 +253,7 @@ function buildServicePlan(
 		throw new Error(message);
 	}
 
-	const service = interpolateNode(raw, env) as DockerComposeServiceRaw;
+	const service = interpolateNode(raw, env);
 	const image = service.image;
 	if (!image) {
 		throw new Error(
@@ -315,17 +262,18 @@ function buildServicePlan(
 	}
 
 	const containerName = containerNameFor(projectName, serviceName);
-	// The list form carries buncargo's own labels too: dropping it would leave
-	// a container that `down`, `ls` and the sweep cannot find by project.
-	const userLabels = asRecord(
-		normalizeComposeLabels(service.labels) as DockerComposeNode,
-	);
 	// One hash for both questions: the service fingerprint `ensureServicesRunning`
 	// compares to skip `up`, and whether an existing container still matches.
 	// Computed here rather than read off the label so a caller that did not
 	// interpolate it gets the same value, not a second hash that disagrees and
 	// recreates the container on the next run.
-	const labels = { ...userLabels, [BUNCARGO_LABELS.serviceHash]: configHash };
+	const configHash = serviceFingerprint(model, serviceName, env);
+	// The list form carries buncargo's own labels too: dropping it would leave
+	// a container that `down`, `ls` and the sweep cannot find by project.
+	const labels = {
+		...normalizeComposeLabels(service.labels),
+		[BUNCARGO_LABELS.serviceHash]: configHash,
+	};
 	const namedVolumes: string[] = [];
 	// `--progress none` keeps the pull and boot progress lines out of the
 	// stderr that ends up in an error message.
@@ -351,13 +299,9 @@ function buildServicePlan(
 
 	// Compose reads env files relative to the compose file's directory; the
 	// generated file lives in the root's state, so the root is the user's anchor.
-	const envFiles = toArray(service.env_file).flatMap((entry) => {
-		const path =
-			typeof entry === "object" ? field(entry, "path") : String(entry);
-		return path ? [path] : [];
-	});
-	for (const path of envFiles) {
-		args.push("--env-file", resolvePathSource(path, root));
+	for (const entry of toArray(service.env_file)) {
+		const path = isRecord(entry) ? entry.path : entry;
+		if (path) args.push("--env-file", resolvePathSource(String(path), root));
 	}
 
 	for (const [key, value] of Object.entries(service.environment ?? {})) {
@@ -365,13 +309,22 @@ function buildServicePlan(
 	}
 
 	for (const [key, value] of Object.entries(labels)) {
+		// A label is one value; Compose has none for a null or a nested one.
+		if (typeof value === "object") continue;
 		args.push("--label", `${key}=${value}`);
 	}
 
-	args.push(...ulimitArgs(service.ulimits));
+	for (const [name, limit] of Object.entries(service.ulimits ?? {})) {
+		if (typeof limit === "number") {
+			args.push("--ulimit", `${name}=${limit}`);
+		} else if (limit?.soft !== undefined && limit.hard !== undefined) {
+			// Nothing holds a config to its types: half a limit is left out.
+			args.push("--ulimit", `${name}=${limit.soft}:${limit.hard}`);
+		}
+	}
 
-	for (const path of asStringArray(service.tmpfs)) {
-		args.push("--tmpfs", path);
+	for (const path of toArray(service.tmpfs)) {
+		args.push("--tmpfs", String(path));
 	}
 
 	if (service.working_dir) args.push("--workdir", String(service.working_dir));
@@ -389,9 +342,11 @@ function buildServicePlan(
 		args.push("--cpus", String(Math.max(1, Math.ceil(Number(service.cpus)))));
 	}
 
-	for (const cap of asStringArray(service.cap_add)) args.push("--cap-add", cap);
-	for (const cap of asStringArray(service.cap_drop)) {
-		args.push("--cap-drop", cap);
+	for (const cap of toArray(service.cap_add)) {
+		args.push("--cap-add", String(cap));
+	}
+	for (const cap of toArray(service.cap_drop)) {
+		args.push("--cap-drop", String(cap));
 	}
 
 	// Apple's `--entrypoint` takes one command, so compose's list form splits:
@@ -399,12 +354,6 @@ function buildServicePlan(
 	// arguments the way compose prepends it to `command`.
 	const [executable, ...entrypointArgs] = commandWords(service.entrypoint);
 	if (executable !== undefined) args.push("--entrypoint", executable);
-
-	for (const key of Object.keys(service)) {
-		if (!TRANSLATED_KEYS.has(key) && service[key] !== undefined) {
-			unsupportedKeys.add(key);
-		}
-	}
 
 	args.push(image, ...entrypointArgs, ...commandWords(service.command));
 
@@ -419,6 +368,9 @@ function buildServicePlan(
 			return port === undefined ? [] : [port];
 		}),
 		platform: service.platform ? String(service.platform) : "linux/arm64",
+		unsupportedKeys: Object.keys(service).filter(
+			(key) => !TRANSLATED_KEYS.has(key),
+		),
 		runArgs: args,
 	};
 }
@@ -428,44 +380,24 @@ export interface BuildAppleRunPlanOptions {
 	model: ComposeDocument;
 	root: string;
 	/** Values for `${VAR}` substitution, as compose would receive them. */
-	env?: Record<string, string>;
-	/** Compose service names to include; omit for every service in the model. */
-	serviceNames?: string[];
+	env: Record<string, string>;
+	/** Compose service names to include. */
+	serviceNames: string[];
 }
 
 export function buildAppleRunPlan(
 	options: BuildAppleRunPlanOptions,
 ): AppleRunPlan {
-	const { projectName, model, root, env = {}, serviceNames } = options;
-	const wanted = serviceNames ? new Set(serviceNames) : null;
-	const unsupportedKeys = new Set<string>();
+	const wanted = new Set(options.serviceNames);
+	const services = orderServices(options.model.services)
+		.filter((name) => wanted.has(name))
+		.map((name) => buildServicePlan(options, name));
 
-	const services = orderServices(model.services)
-		.filter((name) => !wanted || wanted.has(name))
-		.map((name) => {
-			const service = must(
-				model.services[name],
-				`Service "${name}" is not in the generated model`,
-			);
-			return buildServicePlan(
-				projectName,
-				name,
-				service,
-				root,
-				env,
-				unsupportedKeys,
-				serviceFingerprint(model, name, env),
-			);
-		});
-
-	const volumes = Array.from(
-		new Set(services.flatMap((service) => service.volumes)),
-	);
-
+	const unsupported = services.flatMap((service) => service.unsupportedKeys);
 	return {
 		services,
-		volumes,
-		unsupportedKeys: Array.from(unsupportedKeys).sort(),
+		volumes: [...new Set(services.flatMap((service) => service.volumes))],
+		unsupportedKeys: [...new Set(unsupported)].sort(),
 	};
 }
 

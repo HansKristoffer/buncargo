@@ -73,7 +73,7 @@ const simCommand = defineCommand({
 		openSimulator(values.root ?? findMonorepoRoot(), values.run, name),
 });
 
-export function handleSim(args: string[] = []): Promise<number> {
+export function handleSim(args: string[]): Promise<number> {
 	return runCommand(simCommand, args);
 }
 

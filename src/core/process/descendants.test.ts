@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import type { Clock } from "../clock";
 import { type DescendantDeps, Descendants } from "./descendants";
 import { isProcessAlive } from "./lifecycle";
 import { terminateOwnedProcess } from "./terminate";
@@ -60,6 +61,19 @@ describe("terminateOwnedProcess with descendants", () => {
 	});
 });
 
+/** A clock that jumps ahead instead of waiting. */
+function steppedClock(): Clock {
+	let at = 0;
+	return {
+		now: () => at,
+		setTimer(fire, ms) {
+			at += ms;
+			queueMicrotask(fire);
+			return () => {};
+		},
+	};
+}
+
 describe("Descendants", () => {
 	/** A process table the test edits, and the signals sent into it. */
 	function table(initial: Record<number, string>) {
@@ -67,8 +81,6 @@ describe("Descendants", () => {
 			Object.entries(initial).map(([pid, id]) => [Number(pid), id]),
 		);
 		const sent: string[] = [];
-		// A clock that moves only when the code under test sleeps.
-		let at = 0;
 		const deps: DescendantDeps = {
 			tree: (root) => [root, ...identities.keys()],
 			identities: async (pids) =>
@@ -83,10 +95,7 @@ describe("Descendants", () => {
 				sent.push(`${signal} ${pid}`);
 				identities.delete(pid);
 			},
-			sleep: async (ms) => {
-				at += ms;
-			},
-			now: () => at,
+			clock: steppedClock(),
 		};
 		return { identities, sent, deps };
 	}
@@ -131,9 +140,12 @@ describe("Descendants", () => {
 				if (signal === "SIGKILL") killedFor = 3;
 			},
 			alive: (pid) => identities.has(pid),
-			sleep: async (ms) => {
-				await deps.sleep(ms);
-				if (killedFor > 0 && --killedFor === 0) identities.delete(11);
+			clock: {
+				now: deps.clock.now,
+				setTimer(fire, ms) {
+					if (killedFor > 0 && --killedFor === 0) identities.delete(11);
+					return deps.clock.setTimer(fire, ms);
+				},
 			},
 		};
 		const descendants = new Descendants(10, lingering);

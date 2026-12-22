@@ -10,27 +10,23 @@
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { isNumber, isString } from "hanzio";
 import { pollUntil } from "./deadline";
 import { FileLockTimeoutError, withFileLock } from "./file-lock";
 import { object, optional } from "./json-shape";
 import { inOwnUserScope } from "./process/user-scope";
-import {
-	checkProcessIdentityAsync,
-	matchesProcessIdentityAsync,
-} from "./process-identity";
+import { matchesProcessIdentityAsync } from "./process-identity";
 import { readJsonDocument } from "./registry-file";
 import { getStateDir } from "./state-paths";
 import { formatWarn } from "./style";
-import { buncargoVersion, compareVersions } from "./version";
+import { buncargoPackage, buncargoVersion, compareVersions } from "./version";
 import {
 	getWatchdogLockFile,
 	getWatchdogLogFile,
 	getWatchdogPidFile,
+	getWatchdogSpawnLockFile,
 } from "./watchdog-constants";
-import { getWatchdogSpawnLockFile } from "./watchdog-loop";
 
 export { getWatchdogLockFile, getWatchdogLogFile, getWatchdogPidFile };
 
@@ -107,18 +103,12 @@ async function retireOutdatedWatchdog(
 	owner: WatchdogOwner,
 	signal: "SIGTERM" | "SIGKILL",
 ): Promise<boolean> {
-	if (owner.pid === process.pid || owner.processIdentity === undefined) {
-		return false;
-	}
-
-	const identity = await checkProcessIdentityAsync(
-		owner.pid,
-		owner.processIdentity,
-	);
-	if (identity !== "match") return false;
+	const { pid, processIdentity } = owner;
+	if (pid === process.pid || processIdentity === undefined) return false;
+	if (!(await matchesProcessIdentityAsync(pid, processIdentity))) return false;
 
 	try {
-		process.kill(owner.pid, signal);
+		process.kill(pid, signal);
 		return true;
 	} catch {
 		// Gone already, or another user's: either way not ours to replace.
@@ -158,27 +148,14 @@ async function runnerOutOfTheWay(
 	return runnerLockFree(WATCHDOG_REPLACE_TIMEOUT_MS);
 }
 
+/** The runner of this same buncargo: its source from source, its build from a build. */
 export function resolveWatchdogRunnerPath(): string {
-	const moduleDir = dirname(fileURLToPath(import.meta.url));
-	const candidates = [
-		join(moduleDir, "watchdog-runner.js"),
-		join(moduleDir, "watchdog-runner.ts"),
-		join(moduleDir, "core", "watchdog-runner.js"),
-		join(moduleDir, "core", "watchdog-runner.ts"),
-	];
-
-	let dir = moduleDir;
-	for (let i = 0; i < 6; i++) {
-		candidates.push(join(dir, "dist/core/watchdog-runner.js"));
-		candidates.push(join(dir, "src/core/watchdog-runner.ts"));
-		const parent = dirname(dir);
-		if (parent === dir) break;
-		dir = parent;
-	}
-
-	for (const candidate of candidates) {
-		if (existsSync(candidate)) return candidate;
-	}
+	const runner = import.meta.url.endsWith(".ts")
+		? "src/core/watchdog-runner.ts"
+		: "dist/core/watchdog-runner.js";
+	const own = buncargoPackage();
+	const path = own && join(own.dir, runner);
+	if (path && existsSync(path)) return path;
 
 	throw new Error(
 		"Watchdog runner not found. Rebuild buncargo so dist/core/watchdog-runner.js is emitted.",
@@ -238,10 +215,10 @@ export async function ensureWatchdog(
 			[process.execPath, "-e", bootstrap],
 			"buncargo watchdog",
 		);
-		const proc = spawn(command as string, args, {
+		const proc = spawn(command, args, {
 			cwd: stateDir,
 			detached: true,
-			stdio: ["ignore", "ignore", "ignore"],
+			stdio: "ignore",
 			env: process.env,
 		});
 

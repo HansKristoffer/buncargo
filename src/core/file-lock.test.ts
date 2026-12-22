@@ -194,15 +194,19 @@ describe("withFileLock", () => {
 describe("withFileLockSync", () => {
 	it("shares the lock with withFileLock and runs once it is free", async () => {
 		const target = tempTarget();
-		const marker = `${target}.held`;
+		const held = `${target}.held`;
+		const release = `${target}.release`;
 		const child = holder(
 			target,
-			`require("node:fs").writeFileSync(${JSON.stringify(marker)}, ""); await Bun.sleep(400);`,
+			`const { existsSync, writeFileSync } = require("node:fs");
+			writeFileSync(${JSON.stringify(held)}, "");
+			while (!existsSync(${JSON.stringify(release)})) await Bun.sleep(5);`,
 		);
-		await waitForFile(marker);
+		await waitForFile(held);
 		expect(() =>
 			withFileLockSync(target, () => "early", { timeoutMs: 50 }),
 		).toThrow(FileLockTimeoutError);
+		writeFileSync(release, "");
 		await child.exited;
 		expect(withFileLockSync(target, () => "free")).toBe("free");
 	});

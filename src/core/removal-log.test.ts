@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
 	EVENT_LOG_LIMIT,
 	explainContainerLoss,
@@ -13,6 +13,7 @@ import {
 	readRunStops,
 	recentRunStops,
 	recordEvents,
+	removalActor,
 	runStopRecord,
 } from "./removal-log";
 import { useTempHome } from "./test-env.testing";
@@ -83,6 +84,19 @@ describe("invocationCommand", () => {
 		expect(invocationCommand(["bun", "/repo/tools/bin.ts"])).toBe(
 			"bin.ts (library)",
 		);
+	});
+});
+
+describe("removalActor", () => {
+	it("names what started this process, as `ps` does", () => {
+		const { stdout } = Bun.spawnSync([
+			"ps",
+			"-p",
+			String(process.ppid),
+			"-o",
+			"comm=",
+		]);
+		expect(removalActor().parent).toBe(basename(stdout.toString().trim()));
 	});
 });
 

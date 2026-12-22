@@ -1,3 +1,4 @@
+import { isDefined, mapValues } from "hanzio";
 import {
 	environmentOpenUrl,
 	isInsecureRemoteUrl,
@@ -24,7 +25,7 @@ interface OpenSource {
 	apps: Readonly<Record<string, unknown>>;
 	services: Readonly<Record<string, unknown>>;
 	urls: Readonly<Record<string, string | undefined>>;
-	loopbackUrls?: Readonly<Record<string, string | undefined>>;
+	loopbackUrls: Readonly<Record<string, string | undefined>>;
 	publicUrls: Readonly<Record<string, string | undefined>>;
 	hosts?: { active: boolean } | null;
 	captured: Readonly<Record<string, string>>;
@@ -105,7 +106,13 @@ function insecureWarning(names: string[]): string | undefined {
 }
 
 /** Plain HTTP on this machine's own address: what an app bound to loopback gets. */
-const LOOPBACK_ADDRESS = /^(localhost|127(\.\d+){3}|\[::1\])$/;
+function isLoopbackHttp(url: string): boolean {
+	const parsed = URL.parse(url);
+	return (
+		parsed?.protocol === "http:" &&
+		/^(localhost|127(\.\d+){3}|\[::1\])$/.test(parsed.hostname)
+	);
+}
 
 /**
  * The warning for apps that keep a loopback URL although `BUNCARGO_URL_HOST`
@@ -165,69 +172,51 @@ export function resolveTarget(
 	throw new CliError(`The service "${name}" has ${why}.`, [available]);
 }
 
-/**
- * Resolve `url`'s output and warnings for either prose ({@link urlOutput}) or
- * JSON ({@link urlJson}).
- */
-function resolveUrlResult(
+/** What `url` was asked: one name or every URL, and `--local`. */
+interface UrlRequest {
+	name: string | undefined;
+	local: boolean;
+}
+
+/** The URLs a request names and the warnings about them, for prose and `--json`. */
+function resolveUrls(
 	env: OpenSource,
-	request: { name: string | undefined; local: boolean },
+	request: UrlRequest,
 	urlHost: string | undefined,
-): {
-	urls: Record<string, string>;
-	name?: string;
-	url?: string;
-	warnings: string[];
-} {
+): { urls: Record<string, string>; name?: string; warnings: string[] } {
 	const urlHostSet = !request.local && urlHost !== undefined;
 	const targets = openTargets(env, {
 		connectionUrls: true,
 		urlHostSet,
 		local: request.local,
 	});
-	const loopbackOnly = (entries: [string, string][]) =>
-		urlHostSet
-			? entries
-					.filter(([key, url]) => {
-						const parsed = URL.parse(url);
-						return (
-							key in env.apps &&
-							parsed?.protocol === "http:" &&
-							LOOPBACK_ADDRESS.test(parsed.hostname)
-						);
-					})
-					.map(([key]) => key)
-			: [];
-	const warningList = (insecure: string[], local: string[]) =>
-		[insecureWarning(insecure), loopbackOnlyWarning(local)].filter(
-			(value): value is string => value !== undefined,
-		);
+
+	let urls = targets;
+	let name: string | undefined;
 	if (request.name !== undefined) {
 		const url = resolveTarget(env, targets, request.name, "url");
 		// The key it matched: `url Firebase` is the `firebase` app.
-		const key = targetKey(targets, request.name) ?? request.name;
-		const insecure = isInsecureRemoteUrl(url) ? [key] : [];
-		return {
-			urls: { [key]: url },
-			name: key,
-			url,
-			warnings: warningList(insecure, loopbackOnly([[key, url]])),
-		};
-	}
-
-	const entries = Object.entries(targets);
-	if (entries.length === 0) {
+		name = targetKey(targets, request.name) ?? request.name;
+		urls = { [name]: url };
+	} else if (Object.keys(targets).length === 0) {
 		throw new CliError(
 			`Nothing has a URL yet: is \`${cliName()} dev\` running?`,
 		);
 	}
 
-	const insecure = entries
-		.filter(([, url]) => isInsecureRemoteUrl(url))
-		.map(([key]) => key);
+	const keysWhere = (test: (url: string, key: string) => boolean) =>
+		Object.keys(urls).filter((key) => test(urls[key], key));
+	const insecure = keysWhere(isInsecureRemoteUrl);
+	const loopbackOnly = keysWhere(
+		(url, key) => urlHostSet && key in env.apps && isLoopbackHttp(url),
+	);
 	return {
-		urls: targets,
-		warnings: warningList(insecure, loopbackOnly(entries)),
+		urls,
+		name,
+		warnings: [
+			insecureWarning(insecure),
+			loopbackOnlyWarning(loopbackOnly),
+		].filter(isDefined),
 	};
 }
 
@@ -238,15 +227,14 @@ function resolveUrlResult(
  */
 export function urlOutput(
 	env: OpenSource,
-	request: { name: string | undefined; local: boolean },
+	request: UrlRequest,
 	urlHost: string | undefined,
 ): { lines: string[]; warning?: string } {
-	const resolved = resolveUrlResult(env, request, urlHost);
-	const warning = resolved.warnings.join("\n") || undefined;
-	if (resolved.url !== undefined) {
-		return { lines: [resolved.url], warning };
-	}
-	const entries = Object.entries(resolved.urls);
+	const { urls, name, warnings } = resolveUrls(env, request, urlHost);
+	const warning = warnings.join("\n") || undefined;
+	if (name !== undefined) return { lines: [urls[name]], warning };
+
+	const entries = Object.entries(urls);
 	const width = Math.max(...entries.map(([key]) => key.length));
 	return {
 		lines: entries.map(([key, url]) => `${key.padEnd(width)}  ${url}`),
@@ -257,26 +245,22 @@ export function urlOutput(
 /** What `url --json` prints on stdout. */
 export function urlJson(
 	env: OpenSource,
-	request: { name: string | undefined; local: boolean },
+	request: UrlRequest,
 	urlHost: string | undefined,
 ): UrlJson {
-	const resolved = resolveUrlResult(env, request, urlHost);
-	const loopbackUrls = Object.fromEntries(
-		Object.entries(resolved.urls).map(([key, url]) => [
-			key,
-			env.loopbackUrls?.[key] ?? url,
-		]),
+	const { urls, name, warnings } = resolveUrls(env, request, urlHost);
+	const loopbackUrls = mapValues(
+		urls,
+		(url, key) => env.loopbackUrls[key] ?? url,
 	);
-	const loopbackUrl =
-		resolved.name !== undefined ? loopbackUrls[resolved.name] : undefined;
 	return {
 		version: 1,
-		urls: resolved.urls,
+		urls,
 		loopbackUrls,
-		...(resolved.name !== undefined ? { name: resolved.name } : {}),
-		...(resolved.url !== undefined ? { url: resolved.url } : {}),
-		...(loopbackUrl !== undefined ? { loopbackUrl } : {}),
-		warnings: resolved.warnings,
+		...(name !== undefined
+			? { name, url: urls[name], loopbackUrl: loopbackUrls[name] }
+			: {}),
+		warnings,
 	};
 }
 
@@ -313,20 +297,13 @@ export const urlCommand = defineCommand({
 	json: "UrlJson (--json)",
 	run: async ({ values, positionals: [name] }) => {
 		const env = await loadLiveEnv();
+		const request = { name, local: values.local };
+		const urlHost = profileUrlHost(env.hosts?.requireLocalHttps);
 		if (values.json) {
-			const document = urlJson(
-				env,
-				{ name, local: values.local },
-				profileUrlHost(env.hosts?.requireLocalHttps),
-			);
-			log.line(JSON.stringify(document, null, 2));
+			log.line(JSON.stringify(urlJson(env, request, urlHost), null, 2));
 			return 0;
 		}
-		const { lines, warning } = urlOutput(
-			env,
-			{ name, local: values.local },
-			profileUrlHost(env.hosts?.requireLocalHttps),
-		);
+		const { lines, warning } = urlOutput(env, request, urlHost);
 		for (const line of lines) log.line(line);
 		if (warning) log.warn(warning);
 
@@ -363,7 +340,7 @@ export const openCommand = defineCommand({
 	run: async ({ positionals: [name, capture] }) => {
 		const env = await loadLiveEnv();
 		if (name !== undefined && capture !== undefined) {
-			const url = (env.captured as Record<string, string | undefined>)[capture];
+			const url = env.captured[capture];
 			if (!(name in env.apps)) {
 				throw new CliError(`"${name}" is not an app of this config.`, [
 					`Configured apps: ${Object.keys(env.apps).join(", ") || "none"}`,

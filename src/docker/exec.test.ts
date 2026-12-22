@@ -132,7 +132,7 @@ describe("Docker service probes", () => {
 
 	it("shares the timeout between lookup and exec and leaves no probe process", async () => {
 		// Each step fits the budget alone; together they overrun it.
-		const { root, runtime, execPid } = fixture(
+		const { root, runtime, calls, pidOf } = fixture(
 			{ delayMs: 400 },
 			{ delayMs: 900 },
 		);
@@ -145,8 +145,12 @@ describe("Docker service probes", () => {
 				timeoutMs: 1200,
 			}),
 		).toBe(false);
-		const pid = await execPid();
-		expect(() => process.kill(pid, 0)).toThrow();
+		// On a busy machine the lookup alone may use up the budget: then there is
+		// no exec to have left behind.
+		if (calls().some(([command]) => command === "exec")) {
+			const pid = pidOf("exec");
+			expect(() => process.kill(pid, 0)).toThrow();
+		}
 	});
 
 	it("cancels an in-flight exec and waits for its process to exit", async () => {

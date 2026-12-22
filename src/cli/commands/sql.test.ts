@@ -26,16 +26,23 @@ function runSql(argv: string[], deps: SqlDeps): Promise<number> {
 const credentials = { user: "app", password: "secret", database: "appdb" };
 const psql = ["env", "PGPASSWORD=secret", "psql", "-X", "-U", "app", "-d"];
 
+/** One client's argv, without `--json` or client arguments unless given. */
+function client(
+	preset: Parameters<typeof sqlClientCommand>[0],
+	credentials: Parameters<typeof sqlClientCommand>[1],
+	options: Partial<Parameters<typeof sqlClientCommand>[2]> = {},
+) {
+	const defaults = { json: false, clientArgs: [] };
+	return sqlClientCommand(preset, credentials, { ...defaults, ...options });
+}
+
 describe("sqlClientCommand", () => {
 	it("opens psql with the service's own credentials", () => {
-		expect(sqlClientCommand("postgres", credentials, {}).command).toEqual([
-			...psql,
-			"appdb",
-		]);
+		expect(client("postgres", credentials).command).toEqual([...psql, "appdb"]);
 	});
 
 	it("wraps a single SELECT as one JSON array of rows", () => {
-		const invocation = sqlClientCommand("postgres", credentials, {
+		const invocation = client("postgres", credentials, {
 			input: { kind: "query", text: "select id from users;" },
 			json: true,
 		});
@@ -48,7 +55,7 @@ describe("sqlClientCommand", () => {
 	});
 
 	it("runs an UPDATE plain under --json, and says why", () => {
-		const update = sqlClientCommand("postgres", credentials, {
+		const update = client("postgres", credentials, {
 			input: { kind: "query", text: "update users set name = 'x'" },
 			json: true,
 		});
@@ -64,7 +71,7 @@ describe("sqlClientCommand", () => {
 	it("feeds a script on stdin and passes client arguments through", () => {
 		const bytes = new TextEncoder().encode("\\timing on\nselect 1;");
 		expect(
-			sqlClientCommand("postgres", credentials, {
+			client("postgres", credentials, {
 				input: { kind: "script", bytes },
 				database: "scratch_perf",
 				clientArgs: ["-tA"],
@@ -87,12 +94,12 @@ describe("sqlClientCommand", () => {
 
 	it("splits a redis command into words and refuses --json there", () => {
 		expect(
-			sqlClientCommand("redis", undefined, {
+			client("redis", undefined, {
 				input: { kind: "query", text: 'SET k "a b"' },
 			}).command,
 		).toEqual(["redis-cli", "SET", "k", "a b"]);
 		expect(() =>
-			sqlClientCommand("redis", undefined, {
+			client("redis", undefined, {
 				input: { kind: "query", text: "GET k" },
 				json: true,
 			}),
@@ -100,12 +107,10 @@ describe("sqlClientCommand", () => {
 	});
 
 	it("needs SQL for --json, and a preset it knows", () => {
-		expect(() =>
-			sqlClientCommand("postgres", credentials, { json: true }),
-		).toThrow("--json needs SQL");
-		expect(() => sqlClientCommand("mailpit", undefined, {})).toThrow(
-			"no client for mailpit",
+		expect(() => client("postgres", credentials, { json: true })).toThrow(
+			"--json needs SQL",
 		);
+		expect(() => client("mailpit", undefined)).toThrow("no client for mailpit");
 	});
 });
 

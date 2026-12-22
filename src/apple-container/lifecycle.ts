@@ -1,7 +1,8 @@
 import {
+	isContainerLive,
 	isContainerServing,
-	isContainerStopped,
 } from "../container-runtime/container-state";
+import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
 import type {
 	ContainerDownRequest,
 	ContainerUpRequest,
@@ -14,7 +15,7 @@ import {
 	type PortOwnerSnapshot,
 } from "../core/process";
 import { formatDone, formatStep, formatWarn } from "../core/style";
-import type { AppleCliResult, AppleContainerCli } from "./cli";
+import type { AppleContainerCli } from "./cli";
 import {
 	isAlreadyExistsMessage,
 	isAlreadyRunningMessage,
@@ -26,7 +27,7 @@ import {
 	type ContainerRunPlan,
 	projectVolumeNames,
 } from "./run-plan";
-import { appleContainers, LIST_ARGS, readContainerListing } from "./status";
+import { appleContainers, LIST_ARGS, listedContainers } from "./status";
 
 /**
  * Run one `container` argv against the operation's shared deadline; `stream`
@@ -35,7 +36,7 @@ import { appleContainers, LIST_ARGS, readContainerListing } from "./status";
 type AppleRun = (
 	args: string[],
 	options?: { stream?: true },
-) => Promise<AppleCliResult>;
+) => Promise<RuntimeCliResult>;
 /** Who holds each of these ports, read once when a start fails on one. */
 type PortOwnerLookup = (ports: number[]) => Promise<PortOwnerSnapshot>;
 
@@ -48,11 +49,17 @@ type PortOwnerLookup = (ports: number[]) => Promise<PortOwnerSnapshot>;
  * does not throw away a database volume's warm state.
  */
 
-function failed(result: AppleCliResult, action: string): never {
+function failed(result: RuntimeCliResult, action: string): never {
 	const detail = result.stderr.trim() || result.stdout.trim();
 	const suffix = detail ? `: ${detail}` : "";
 
 	throw new Error(`${action} failed (exit ${result.exitCode})${suffix}`);
+}
+
+/** {@link failed}, unless it worked or what it was to end is gone already. */
+function failedUnlessGone(result: RuntimeCliResult, action: string): void {
+	if (result.ok || isMissingResourceMessage(result.stderr)) return;
+	failed(result, action);
 }
 
 /**
@@ -62,7 +69,7 @@ function failed(result: AppleCliResult, action: string): never {
  * 48)`), so the candidates are the ports this container publishes.
  */
 async function translatePortError(
-	result: AppleCliResult,
+	result: RuntimeCliResult,
 	action: string,
 	publishedPorts: number[],
 	ownersOf: PortOwnerLookup,
@@ -88,7 +95,7 @@ async function translatePortError(
  * Apple sometimes reports the container it is creating as missing, seen when
  * the same name was deleted moments before. A second `run` succeeds.
  */
-function isTransientRunFailure(result: AppleCliResult): boolean {
+function isTransientRunFailure(result: RuntimeCliResult): boolean {
 	return /container with id .* not found/i.test(result.stderr);
 }
 
@@ -103,15 +110,6 @@ async function ensureVolume(run: AppleRun, name: string): Promise<void> {
 	const result = await run(["volume", "create", "-s", VOLUME_SIZE, name]);
 	if (result.ok || isAlreadyExistsMessage(result.stderr)) return;
 	failed(result, `create volume ${name}`);
-}
-
-async function removeContainer(
-	run: AppleRun,
-	containerName: string,
-): Promise<void> {
-	const result = await run(["delete", "--force", containerName]);
-	if (result.ok || isMissingResourceMessage(result.stderr)) return;
-	failed(result, `delete container ${containerName}`);
 }
 
 /**
@@ -167,15 +165,16 @@ async function startService(
 			// Only a container known to be stopped skips it. One in a state
 			// Apple did not say may refuse the stop for being stopped already,
 			// which is no reason to fail.
-			if (!isContainerStopped(state)) {
+			if (isContainerLive(state)) {
 				const stopped = await run(["stop", plan.containerName]);
-				const refused =
-					!stopped.ok && !isMissingResourceMessage(stopped.stderr);
-				if (refused && isContainerServing(state)) {
-					failed(stopped, `stop container ${plan.containerName}`);
+				if (isContainerServing(state)) {
+					failedUnlessGone(stopped, `stop container ${plan.containerName}`);
 				}
 			}
-			await removeContainer(run, plan.containerName);
+			failedUnlessGone(
+				await run(["delete", "--force", plan.containerName]),
+				`delete container ${plan.containerName}`,
+			);
 		}
 	}
 
@@ -198,12 +197,28 @@ async function startService(
 	}
 }
 
-async function up(
-	run: AppleRun,
+export async function appleUp(
+	cli: AppleContainerCli,
 	request: ContainerUpRequest,
-	ownersOf: PortOwnerLookup,
 ): Promise<void> {
-	const { verbose = true } = request;
+	const { verbose = true, signal } = request;
+	const run = appleRunner(cli, {
+		signal,
+		timeoutMs: request.timeoutMs ?? 600_000,
+	});
+	// Asked of Apple itself: its port forwarder holds the socket, so the host
+	// lookup alone names the forwarder rather than the container behind it.
+	const runtime = {
+		name: "apple" as const,
+		containers: (listing?: AbortSignal) => appleContainers(cli, listing),
+	};
+	const ownersOf = (ports: number[]) =>
+		createPortOwnerSnapshotAsync({
+			runtime,
+			ports,
+			alwaysReadContainers: true,
+			signal,
+		});
 
 	const plan = buildAppleRunPlan({
 		projectName: request.projectName,
@@ -233,10 +248,10 @@ async function up(
 		run(LIST_ARGS),
 		...plan.volumes.map((volume) => ensureVolume(run, volume)),
 	]);
-	const listing = readContainerListing(inventory);
-	if (!listing.listed) failed(inventory, "read container inventory");
+	const containers = listedContainers(inventory);
+	if (!containers) failed(inventory, "read container inventory");
 	const existing = new Map(
-		listing.containers.map((container) => [container.id, container]),
+		containers.map((container) => [container.id, container]),
 	);
 
 	for (const service of plan.services) {
@@ -252,14 +267,17 @@ async function up(
 	if (verbose) console.log(formatDone("Containers started"));
 }
 
-async function down(
-	run: AppleRun,
+export async function appleDown(
+	cli: AppleContainerCli,
 	request: ContainerDownRequest,
 ): Promise<void> {
 	const { verbose = true, removeVolumes = false } = request;
+	const run = appleRunner(cli, {
+		signal: request.signal,
+		timeoutMs: request.timeoutMs ?? 120_000,
+	});
 
 	const inventory = await run(LIST_ARGS);
-	const listing = readContainerListing(inventory);
 	if (!inventory.ok) {
 		// A stopped system service runs no containers, so there is nothing to
 		// stop, as with Docker's daemon. Asked only after the listing failed,
@@ -288,9 +306,10 @@ async function down(
 	}
 
 	// Answered, but not with JSON: nothing here says the project is empty.
-	if (!listing.listed) failed(inventory, "read container inventory");
+	const containers = listedContainers(inventory);
+	if (!containers) failed(inventory, "read container inventory");
 
-	const records = listing.containers.filter(
+	const records = containers.filter(
 		(container) => container.labels.project === request.projectName,
 	);
 
@@ -320,27 +339,27 @@ async function down(
 			.map((record) => record.id);
 		const unsure = records
 			.filter(
-				({ state }) => !isContainerServing(state) && !isContainerStopped(state),
+				({ state }) => isContainerLive(state) && !isContainerServing(state),
 			)
 			.map((record) => record.id);
 
 		// Reporting "Containers stopped" over a failed stop would send the caller
 		// away believing the ports are free.
 		if (running.length > 0) {
-			const stopped = await run(["stop", ...running]);
-			if (!stopped.ok && !isMissingResourceMessage(stopped.stderr)) {
-				failed(stopped, `stop containers ${running.join(", ")}`);
-			}
+			failedUnlessGone(
+				await run(["stop", ...running]),
+				`stop containers ${running.join(", ")}`,
+			);
 		}
 
 		// Asked apart: one that was stopped already may fail the stop, and the
 		// delete below still removes it.
 		if (unsure.length > 0) await run(["stop", ...unsure]);
 
-		const removed = await run(["delete", "--force", ...ids]);
-		if (!removed.ok && !isMissingResourceMessage(removed.stderr)) {
-			failed(removed, `delete containers ${ids.join(", ")}`);
-		}
+		failedUnlessGone(
+			await run(["delete", "--force", ...ids]),
+			`delete containers ${ids.join(", ")}`,
+		);
 	}
 
 	if (removeVolumes) {
@@ -383,9 +402,7 @@ export async function appleStopByIds(
 	});
 
 	// As in `appleDown`: a failed stop must not read as freed ports.
-	if (!result.ok && !isMissingResourceMessage(result.stderr)) {
-		failed(result, `stop containers ${ids.join(", ")}`);
-	}
+	failedUnlessGone(result, `stop containers ${ids.join(", ")}`);
 }
 
 /** One runner per operation, so every step it takes shares one deadline. */
@@ -406,40 +423,4 @@ function appleRunner(
 			timeoutMs: remainingTime(deadline),
 		});
 	};
-}
-
-export function appleUp(
-	cli: AppleContainerCli,
-	request: ContainerUpRequest,
-): Promise<void> {
-	// Asked of Apple itself: its port forwarder holds the socket, so the host
-	// lookup alone names the forwarder rather than the container behind it.
-	const runtime = {
-		name: "apple" as const,
-		containers: (signal?: AbortSignal) => appleContainers(cli, signal),
-	};
-	const ownersOf = (ports: number[]) =>
-		createPortOwnerSnapshotAsync({
-			runtime,
-			ports,
-			alwaysReadContainers: true,
-			signal: request.signal,
-		});
-	const run = appleRunner(cli, {
-		signal: request.signal,
-		timeoutMs: request.timeoutMs ?? 600000,
-	});
-
-	return up(run, request, ownersOf);
-}
-
-export function appleDown(
-	cli: AppleContainerCli,
-	request: ContainerDownRequest,
-): Promise<void> {
-	const run = appleRunner(cli, {
-		signal: request.signal,
-		timeoutMs: request.timeoutMs ?? 120000,
-	});
-	return down(run, request);
 }

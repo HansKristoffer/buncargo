@@ -2,7 +2,6 @@ import {
 	type Dirent,
 	lstatSync,
 	readdirSync,
-	readFileSync,
 	realpathSync,
 	rmSync,
 	type Stats,
@@ -17,9 +16,15 @@ import {
 	resolve,
 	sep,
 } from "node:path";
-import { getErrorMessage, isRecord, isString, safeJsonParse } from "hanzio";
+import { getErrorMessage, isRecord, isString } from "hanzio";
 import type { CheckoutPresence } from "./checkout-presence";
-import { arrayOf, type Guarded, object, optional } from "./json-shape";
+import {
+	arrayOf,
+	type Guarded,
+	isPositiveInteger,
+	object,
+	optional,
+} from "./json-shape";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
 import { tempParentsOverride } from "./runtime-flags";
 import { getStateDir } from "./state-paths";
@@ -247,18 +252,11 @@ function isSocket(path: string): boolean {
 	}
 }
 
+/** The `pid` a JSON file holds, when it holds one. */
 function pidIn(path: string): number | undefined {
-	let content: string;
-	try {
-		content = readFileSync(path, "utf8");
-	} catch {
-		return undefined;
-	}
-	const parsed = safeJsonParse(content);
-	const pid = parsed.ok && isRecord(parsed.data) ? parsed.data.pid : undefined;
-	return typeof pid === "number" && Number.isInteger(pid) && pid > 0
-		? pid
-		: undefined;
+	return readJsonDocumentSync(path, (value) =>
+		isRecord(value) && isPositiveInteger(value.pid) ? value.pid : undefined,
+	);
 }
 
 /** Whether the Unix socket at `path` accepts a connection. */

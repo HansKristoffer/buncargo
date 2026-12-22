@@ -77,8 +77,34 @@ export async function readLeases(): Promise<LeaseEntry[]> {
 	return liveOnly(await registry.read(getLeasesPath()));
 }
 
-function transferGate(path: string, key: string): string {
-	return `${path}.transfer-${sha256Hex(key)}`;
+type LeaseOptions = { signal?: AbortSignal };
+
+/** Hold one key's gate: a takeover keeps every other claim of the key out until it is decided. */
+function withTransferGate<T>(
+	key: string,
+	{ signal }: LeaseOptions,
+	operation: () => Promise<T>,
+): Promise<T> {
+	const gate = `${getLeasesPath()}.transfer-${sha256Hex(key)}`;
+	return withFileLock(gate, operation, { signal, timeoutMs: 30_000 });
+}
+
+/** Under the registry lock: the leases held now, and who holds `key`. */
+function withHolder<T>(
+	key: string,
+	options: LeaseOptions,
+	operation: (holder: LeaseEntry | undefined, live: LeaseEntry[]) => Promise<T>,
+): Promise<T> {
+	const path = getLeasesPath();
+	return withFileLock(
+		path,
+		async () => {
+			const live = await liveOnly(await registry.read(path));
+			const holder = live.find((entry) => entry.key === key);
+			return operation(holder, live);
+		},
+		options,
+	);
 }
 
 function sameHolder(left: LeaseEntry, right: LeaseEntry): boolean {
@@ -92,11 +118,10 @@ function sameHolder(left: LeaseEntry, right: LeaseEntry): boolean {
 }
 
 async function writeLease(
-	path: string,
 	live: LeaseEntry[],
 	request: LeaseRequest,
 ): Promise<void> {
-	await registry.write(path, [
+	await registry.write(getLeasesPath(), [
 		...live.filter((entry) => entry.key !== request.key),
 		{
 			...request,
@@ -107,8 +132,6 @@ async function writeLease(
 	]);
 }
 
-type LeaseOptions = { signal?: AbortSignal };
-
 /**
  * Take a lease, or report who holds it. Re-acquiring your own is a no-op, and
  * a holder whose process is gone is dropped on the way.
@@ -117,29 +140,18 @@ export async function acquireLease(
 	request: LeaseRequest,
 	options: LeaseOptions = {},
 ): Promise<LeaseResult> {
-	const path = getLeasesPath();
-	return withFileLock(
-		transferGate(path, request.key),
-		() =>
-			withFileLock(
-				path,
-				async () => {
-					const live = await liveOnly(await registry.read(path));
-					const holder = live.find((entry) => entry.key === request.key);
+	return withTransferGate(request.key, options, () =>
+		withHolder(request.key, options, async (holder, live) => {
+			if (holder) {
+				return holder.sessionId === request.sessionId
+					? { ok: true }
+					: { ok: false, holder };
+			}
 
-					if (holder) {
-						return holder.sessionId === request.sessionId
-							? { ok: true }
-							: { ok: false, holder };
-					}
-
-					options.signal?.throwIfAborted();
-					await writeLease(path, live, request);
-					return { ok: true };
-				},
-				options,
-			),
-		{ signal: options.signal, timeoutMs: 30_000 },
+			options.signal?.throwIfAborted();
+			await writeLease(live, request);
+			return { ok: true };
+		}),
 	);
 }
 
@@ -159,46 +171,26 @@ export async function transferLease(
 	stop: (holder: LeaseEntry) => Promise<boolean>,
 	options: LeaseOptions = {},
 ): Promise<TransferResult> {
-	const path = getLeasesPath();
-	return withFileLock(
-		transferGate(path, request.key),
-		async () => {
-			const holder = await withFileLock(
-				path,
-				async () =>
-					(await liveOnly(await registry.read(path))).find(
-						(entry) => entry.key === request.key,
-					),
-				options,
-			);
+	return withTransferGate(request.key, options, async () => {
+		const holder = await withHolder(request.key, options, async (held) => held);
+		if (!holder || !sameHolder(holder, expected)) {
+			return { ok: false, reason: "changed", holder };
+		}
+		options.signal?.throwIfAborted();
 
-			if (!holder || !sameHolder(holder, expected)) {
-				return { ok: false, reason: "changed", holder };
+		if (!(await stop(holder))) {
+			return { ok: false, reason: "stop-refused", holder };
+		}
+
+		return withHolder(request.key, options, async (current, live) => {
+			if (current && !sameHolder(current, expected)) {
+				return { ok: false, reason: "changed", holder: current };
 			}
 			options.signal?.throwIfAborted();
-
-			if (!(await stop(holder))) {
-				return { ok: false, reason: "stop-refused", holder };
-			}
-
-			return withFileLock(
-				path,
-				async () => {
-					const live = await liveOnly(await registry.read(path));
-					const current = live.find((entry) => entry.key === request.key);
-
-					if (current && !sameHolder(current, expected)) {
-						return { ok: false, reason: "changed", holder: current };
-					}
-					options.signal?.throwIfAborted();
-					await writeLease(path, live, request);
-					return { ok: true };
-				},
-				options,
-			);
-		},
-		{ signal: options.signal, timeoutMs: 30_000 },
-	);
+			await writeLease(live, request);
+			return { ok: true };
+		});
+	});
 }
 
 /** Give up every lease a session holds, or only the `keys` named. */

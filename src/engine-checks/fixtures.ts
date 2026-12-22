@@ -21,10 +21,8 @@ function parseExpectedAnnotations(
 		const relFile = toPosixPath(relative(rootDir, file));
 		const lines = readFileSync(file, "utf8").split("\n");
 
-		for (let index = 0; index < lines.length; index++) {
-			const line = lines[index] ?? "";
-			const match = EXPECT_COMMENT.exec(line);
-			const ruleList = match?.[1];
+		for (const [index, line] of lines.entries()) {
+			const ruleList = EXPECT_COMMENT.exec(line)?.[1];
 			if (!ruleList) continue;
 
 			for (const rawRule of ruleList.split(",")) {

@@ -9,11 +9,12 @@ import {
 } from "../core/state-paths";
 import type {
 	ComposeDocument,
+	ComposeIdentity,
 	ContainerRuntimeName,
 	DockerComposeGenerationOptions,
 	ResolvedService,
 } from "../types";
-import { buildComposeModel, type ComposeIdentity } from "./model";
+import { buildComposeModel } from "./model";
 import { composeToYaml } from "./yaml";
 
 const GENERATED_COMPOSE_FILENAME = "docker-compose.generated.yml";
@@ -25,11 +26,9 @@ export function getGeneratedComposePath(
 ): { absolutePath: string; composeFileArg: string } {
 	const generatedFile = docker?.generatedFile;
 	const absolutePath =
-		generatedFile !== undefined
-			? isAbsolute(generatedFile)
-				? generatedFile
-				: resolve(root, generatedFile)
-			: projectStateFilePath(root, GENERATED_COMPOSE_FILENAME);
+		generatedFile === undefined
+			? projectStateFilePath(root, GENERATED_COMPOSE_FILENAME)
+			: resolve(root, generatedFile);
 
 	const relativePath = relative(root, absolutePath);
 	const composeFileArg =

@@ -1,29 +1,5 @@
 import type { RunFailureCode, TaggedError } from "../core/errors";
-import type { ResolvedService, SeedOutcome } from "../types";
-
-type SeedSelection = {
-	beforeApps?: boolean;
-	requiredServices?: readonly string[];
-};
-
-/**
- * Whether the seed runs beside the apps: it opted out of `beforeApps`, its
- * services are selected, and no selected service waits for preparation to
- * finish.
- */
-export function seedCanOverlap(
-	seed: SeedSelection | undefined,
-	services: Record<string, ResolvedService>,
-	selected: readonly string[],
-): boolean {
-	return (
-		seed?.beforeApps === false &&
-		(seed.requiredServices
-			? seed.requiredServices.every((name) => selected.includes(name))
-			: selected.length > 0) &&
-		!selected.some((name) => services[name]?.afterPreparation)
-	);
-}
+import type { SeedOutcome } from "../types";
 
 /**
  * A seed that exited non-zero. Carries the command and its last lines, so the

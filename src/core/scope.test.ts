@@ -29,28 +29,25 @@ describe("ResourceScope & withScope", () => {
 		expect(events).toEqual(["second:handle:true", "first:true"]);
 	});
 
-	it("runs rollback and unconditional finalizers with classified failure exit", async () => {
+	it("runs rollback and unconditional finalizers with the error it failed on", async () => {
 		const seen: ScopeExit[] = [];
-		const rollbacks: string[] = [];
+		const rollbacks: unknown[] = [];
+		const failure = new CancelledError("stop now");
 
 		await expect(
 			withScope(async (scope) => {
 				scope.defer((exit) => {
 					seen.push(exit);
 				});
-				scope.onFailure((_error, outcome) => {
-					rollbacks.push(outcome);
+				scope.onFailure((error) => {
+					rollbacks.push(error);
 				});
-				throw new CancelledError("stop now");
+				throw failure;
 			}),
 		).rejects.toThrow("stop now");
 
-		expect(rollbacks).toEqual(["interrupted"]);
-		expect(seen).toHaveLength(1);
-		expect(seen[0]?.ok).toBe(false);
-		if (seen[0] && !seen[0].ok) {
-			expect(seen[0].outcome).toBe("interrupted");
-		}
+		expect(rollbacks).toEqual([failure]);
+		expect(seen).toEqual([{ ok: false, error: failure }]);
 	});
 
 	it("runs every finalizer even when one throws and preserves the root error", async () => {

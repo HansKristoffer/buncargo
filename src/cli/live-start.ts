@@ -8,6 +8,14 @@ import { healthVerdict, pollRuns, seedWaitVerdict } from "./commands/wait";
 import { printFailure, seedFailure, warmWaitState } from "./dev-detach";
 import { describeAppFailure, type RunFailure } from "./run-failure";
 
+/** A failure that is only its cause: no step's output, nothing to run next. */
+export function plainFailure(
+	cause: string,
+	hints: readonly string[] = [],
+): RunFailure {
+	return { cause, output: [], hints, next: [] };
+}
+
 export interface LiveStart {
 	run: RunEntry;
 	targetApps: readonly string[];
@@ -60,12 +68,11 @@ export async function startInLiveRun(input: LiveStart) {
 				if (failures.length) exitCode = RESTART_EXIT.notReady;
 			} else {
 				exitCode = RESTART_EXIT.timedOut;
-				failures.push({
-					cause: "Timed out waiting for the live run to finish starting.",
-					output: [],
-					hints: [],
-					next: [],
-				});
+				failures.push(
+					plainFailure(
+						"Timed out waiting for the live run to finish starting.",
+					),
+				);
 			}
 		} finally {
 			watch.close();
@@ -76,12 +83,7 @@ export async function startInLiveRun(input: LiveStart) {
 
 	if (!latest && exitCode === RESTART_EXIT.ok) {
 		exitCode = wait === undefined ? RESTART_EXIT.failed : RESTART_EXIT.notReady;
-		failures.push({
-			cause: "The active run ended during startup.",
-			output: [],
-			hints: [],
-			next: [],
-		});
+		failures.push(plainFailure("The active run ended during startup."));
 	}
 	if (!json) for (const failure of failures) printFailure(failure);
 	return { run: latest, exitCode, results: started.results, failures };

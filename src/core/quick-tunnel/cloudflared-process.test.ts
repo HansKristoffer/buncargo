@@ -33,6 +33,7 @@ describe("parseQuickTunnelUrlFromOutput", () => {
 });
 
 const LOCAL_URL = "http://localhost:3000";
+const LIMITS = { timeoutMs: 10_000, graceMs: 60 };
 
 describe("cloudflared process ownership", () => {
 	const tunnels: ReturnType<typeof startCloudflaredTunnel>[] = [];
@@ -59,9 +60,9 @@ describe("cloudflared process ownership", () => {
 	}
 	it("terminates a child ignoring TERM before reporting URL timeout", async () => {
 		const tunnel = startCloudflaredTunnel(LOCAL_URL, {
+			...LIMITS,
 			binary: fixture(),
 			timeoutMs: 100,
-			graceMs: 60,
 		});
 		tunnels.push(tunnel);
 		await expect(tunnel.url).rejects.toThrow("timed out");
@@ -70,9 +71,9 @@ describe("cloudflared process ownership", () => {
 	it("cancels URL startup and waits for owned child termination", async () => {
 		const controller = new AbortController();
 		const tunnel = startCloudflaredTunnel(LOCAL_URL, {
+			...LIMITS,
 			binary: fixture(),
 			signal: controller.signal,
-			graceMs: 60,
 		});
 		tunnels.push(tunnel);
 		setTimeout(() => controller.abort(new Error("cancelled")), 50);
@@ -81,8 +82,8 @@ describe("cloudflared process ownership", () => {
 	});
 	it("closes a ready tunnel idempotently with confirmed exit", async () => {
 		const tunnel = startCloudflaredTunnel(LOCAL_URL, {
+			...LIMITS,
 			binary: fixture('console.log("https://fixture.trycloudflare.com");'),
-			graceMs: 60,
 		});
 		tunnels.push(tunnel);
 		expect(await tunnel.url).toBe("https://fixture.trycloudflare.com");
@@ -91,7 +92,7 @@ describe("cloudflared process ownership", () => {
 	});
 	it("stops cloudflared itself, not only its guard, on close", async () => {
 		const binary = fixture('console.log("https://fixture.trycloudflare.com");');
-		const tunnel = startCloudflaredTunnel(LOCAL_URL, { binary, graceMs: 60 });
+		const tunnel = startCloudflaredTunnel(LOCAL_URL, { ...LIMITS, binary });
 		tunnels.push(tunnel);
 		await tunnel.url;
 		const pid = stubPid(binary);
@@ -107,7 +108,7 @@ describe("cloudflared process ownership", () => {
 		writeFileSync(
 			script,
 			`import { startCloudflaredTunnel } from ${JSON.stringify(join(import.meta.dir, "cloudflared-process.ts"))};
-startCloudflaredTunnel("http://localhost:3000", { binary: ${JSON.stringify(binary)}, timeoutMs: 0 }).url.catch(() => {});
+startCloudflaredTunnel("http://localhost:3000", { binary: ${JSON.stringify(binary)}, timeoutMs: 0, graceMs: 60 }).url.catch(() => {});
 setInterval(() => {}, 1000);`,
 		);
 		const parent = spawn(process.execPath, [script], { stdio: "ignore" });
@@ -134,10 +135,10 @@ setInterval(() => {}, 1000);`,
 	it("keeps the connect tokens out of cloudflared's environment", async () => {
 		const tunnel = withEnv({ BUNCARGO_CONNECT_TOKENS: "bc_share_secret" }, () =>
 			startCloudflaredTunnel(LOCAL_URL, {
+				...LIMITS,
 				binary: fixture(
 					'console.log("https://" + (process.env.BUNCARGO_CONNECT_TOKENS ? "leaked" : "clean") + ".trycloudflare.com");',
 				),
-				graceMs: 60,
 			}),
 		);
 		tunnels.push(tunnel);

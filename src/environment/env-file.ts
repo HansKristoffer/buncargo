@@ -13,10 +13,10 @@
  */
 
 import { readFile } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
-import { buildSharedEnvValues } from "../core/env";
+import { resolve } from "node:path";
+import { buildSharedEnvValues, stringifyEnvValues } from "../core/env";
 import type { PortMap, UrlMap } from "../core/ports";
-import { writeFileAtomic } from "../core/registry-file";
+import { isMissingFile, writeFileAtomic } from "../core/registry-file";
 import type { EnvFileOption, EnvFileOptions, ResolvedService } from "../types";
 
 /** `.env` line: optional `export`, a key, `=`, then the value. */
@@ -94,22 +94,18 @@ export function buildEnvFileUpdates(input: {
 	ports: PortMap;
 	loopbackUrls: UrlMap;
 }): Record<string, string> {
-	const shared = buildSharedEnvValues({
-		projectName: input.projectName,
-		services: input.services,
-		ports: input.ports,
-		// Deliberately the loopback map in the `urls` slot, so `<NAME>_URL` and
-		// the service aliases (`DATABASE_URL`, ...) land on localhost.
-		urls: input.loopbackUrls,
-		loopbackUrls: input.loopbackUrls,
-		publicUrls: {},
-	});
-
-	const updates: Record<string, string> = {};
-	for (const [key, value] of Object.entries(shared)) {
-		if (value !== undefined) updates[key] = String(value);
-	}
-	return updates;
+	return stringifyEnvValues(
+		buildSharedEnvValues({
+			projectName: input.projectName,
+			services: input.services,
+			ports: input.ports,
+			// Deliberately the loopback map in the `urls` slot, so `<NAME>_URL` and
+			// the service aliases (`DATABASE_URL`, ...) land on localhost.
+			urls: input.loopbackUrls,
+			loopbackUrls: input.loopbackUrls,
+			publicUrls: {},
+		}),
+	);
 }
 
 type NormalizedEnvFileOptions = Required<Pick<EnvFileOptions, "path">> &
@@ -132,8 +128,14 @@ function resolveEnvFileList(
 	return [normalizeEnvFileEntry(envFile as string | EnvFileOptions)];
 }
 
-function isMissing(error: unknown): boolean {
-	return (error as NodeJS.ErrnoException).code === "ENOENT";
+/** A file's text, or undefined when there is no such file. */
+async function readIfPresent(path: string): Promise<string | undefined> {
+	try {
+		return await readFile(path, "utf-8");
+	} catch (error) {
+		if (isMissingFile(error)) return undefined;
+		throw error;
+	}
 }
 
 export interface EnvFileSyncResult {
@@ -156,45 +158,22 @@ async function syncOneEnvFile(
 		baseUpdates: Record<string, string>;
 	},
 ): Promise<EnvFileSyncResult> {
-	const path = isAbsolute(options.path)
-		? options.path
-		: resolve(input.root, options.path);
-
-	let contents: string;
-	let created = false;
-	try {
-		contents = await readFile(path, "utf-8");
-	} catch (error) {
-		if (!isMissing(error)) throw error;
-		if (!options.createFrom) {
-			// Never conjure a dotenv the repo did not ask for.
-			return { path, changed: [], created: false, absent: true };
-		}
-
-		const template = isAbsolute(options.createFrom)
-			? options.createFrom
-			: resolve(input.root, options.createFrom);
-
-		try {
-			contents = await readFile(template, "utf-8");
-			created = true;
-		} catch (error) {
-			if (!isMissing(error)) throw error;
-			return { path, changed: [], created: false, absent: true };
-		}
+	const path = resolve(input.root, options.path);
+	let contents = await readIfPresent(path);
+	const created = contents === undefined;
+	// Never conjure a dotenv the repo did not ask for.
+	if (contents === undefined && options.createFrom) {
+		contents = await readIfPresent(resolve(input.root, options.createFrom));
+	}
+	if (contents === undefined) {
+		return { path, changed: [], created: false, absent: true };
 	}
 
-	let updates = input.baseUpdates;
-	if (options.values) {
-		updates = { ...input.baseUpdates };
-		for (const [key, value] of Object.entries(
-			options.values(input.ports, input.loopbackUrls) ?? {},
-		)) {
-			if (value !== undefined) updates[key] = String(value);
-		}
-	}
-
-	const { contents: next, changed } = rewriteEnvValues(contents, updates);
+	const values = options.values?.(input.ports, input.loopbackUrls);
+	const { contents: next, changed } = rewriteEnvValues(contents, {
+		...input.baseUpdates,
+		...stringifyEnvValues(values ?? {}),
+	});
 
 	if (changed.length === 0 && !created) {
 		return { path, changed, created };

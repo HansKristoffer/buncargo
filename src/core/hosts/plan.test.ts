@@ -153,6 +153,7 @@ describe("planNamedHosts", () => {
 	it("names apps and default HTTP services on the main checkout", () => {
 		const plan = planNamedHosts({
 			projectPrefix: "serpier",
+			root: "/repo",
 			apps,
 			services,
 			ports,
@@ -193,6 +194,7 @@ describe("planNamedHosts", () => {
 	it("prefixes worktree directory names, not git branches", () => {
 		const plan = planNamedHosts({
 			projectPrefix: "serpier",
+			root: "/repo",
 			worktreeSuffix: "fix-ui",
 			apps,
 			services,
@@ -210,6 +212,7 @@ describe("planNamedHosts", () => {
 	it("collapses primaryApp to the bare project hostname", () => {
 		const plan = planNamedHosts({
 			projectPrefix: "serpier",
+			root: "/repo",
 			apps,
 			services,
 			ports,
@@ -227,6 +230,7 @@ describe("planNamedHosts", () => {
 	it("collapses primaryApp under a worktree", () => {
 		const plan = planNamedHosts({
 			projectPrefix: "serpier",
+			root: "/repo",
 			worktreeSuffix: "fix-ui",
 			apps,
 			services,
@@ -242,6 +246,7 @@ describe("planNamedHosts", () => {
 	it("does not name TCP services even when services is true", () => {
 		const plan = planNamedHosts({
 			projectPrefix: "serpier",
+			root: "/repo",
 			apps,
 			services,
 			ports,
@@ -253,6 +258,7 @@ describe("planNamedHosts", () => {
 	it("uses a custom multi-label TLD", () => {
 		const plan = planNamedHosts({
 			projectPrefix: "serpier",
+			root: "/repo",
 			apps: { api: apps.api },
 			services: { postgres: services.postgres },
 			ports,
@@ -356,7 +362,7 @@ describe("certificateHostnames", () => {
 			"fix-ui.api.myapp.localhost",
 			"fix-ui.myapp.localhost",
 		]) {
-			expect(certificateCovers(main, hostname)).toBe(true);
+			expect(certificateCovers(new Set(main), hostname)).toBe(true);
 		}
 	});
 
@@ -374,31 +380,39 @@ describe("certificateHostnames", () => {
 describe("certificateCovers", () => {
 	it("matches an exact name", () => {
 		expect(
-			certificateCovers(["api.myapp.localhost"], "api.myapp.localhost"),
+			certificateCovers(
+				new Set(["api.myapp.localhost"]),
+				"api.myapp.localhost",
+			),
 		).toBe(true);
 	});
 
 	it("matches one label under a wildcard", () => {
 		expect(
-			certificateCovers(["*.myapp.localhost"], "api.myapp.localhost"),
+			certificateCovers(new Set(["*.myapp.localhost"]), "api.myapp.localhost"),
 		).toBe(true);
 	});
 
 	// The rule browsers apply: a wildcard is one label, not a suffix match.
 	it("does not let a wildcard span two labels", () => {
 		expect(
-			certificateCovers(["*.myapp.localhost"], "fix-ui.api.myapp.localhost"),
+			certificateCovers(
+				new Set(["*.myapp.localhost"]),
+				"fix-ui.api.myapp.localhost",
+			),
 		).toBe(false);
 	});
 
 	it("does not match a different domain", () => {
 		expect(
-			certificateCovers(["*.myapp.localhost"], "api.other.localhost"),
+			certificateCovers(new Set(["*.myapp.localhost"]), "api.other.localhost"),
 		).toBe(false);
 	});
 
 	it("handles a single-label name", () => {
-		expect(certificateCovers(["*.myapp.localhost"], "localhost")).toBe(false);
-		expect(certificateCovers(["localhost"], "localhost")).toBe(true);
+		expect(certificateCovers(new Set(["*.myapp.localhost"]), "localhost")).toBe(
+			false,
+		);
+		expect(certificateCovers(new Set(["localhost"]), "localhost")).toBe(true);
 	});
 });

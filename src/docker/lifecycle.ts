@@ -1,10 +1,18 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import {
+	cliFailure,
+	type RuntimeCliResult,
+} from "../container-runtime/runtime-cli";
+import type {
+	ContainerDownRequest,
+	ContainerUpRequest,
+} from "../container-runtime/types";
 import { createPortOwnerSnapshotAsync, formatPortOwner } from "../core/process";
 import { formatDone, formatStep } from "../core/style";
 import { dockerRuntimeAdapter } from "./adapter";
-import { type DockerRunResult, runDockerAsync } from "./binary";
+import { runDockerAsync } from "./binary";
 import {
 	type DockerDaemonState,
 	dockerDaemonState,
@@ -12,25 +20,6 @@ import {
 	dockerUnavailableError,
 } from "./preflight";
 import { removeDockerVolumes } from "./volumes";
-
-export interface StartContainersOptions {
-	noDeps?: boolean;
-	signal?: AbortSignal;
-	timeoutMs?: number;
-	verbose?: boolean;
-	composeFile?: string;
-	services?: string[];
-	binary?: string;
-}
-
-export interface StopContainersOptions {
-	signal?: AbortSignal;
-	timeoutMs?: number;
-	verbose?: boolean;
-	removeVolumes?: boolean;
-	composeFile?: string;
-	binary?: string;
-}
 
 /**
  * The `docker compose` prefix as argv, the binary excluded. The project is
@@ -47,17 +36,13 @@ function composeArgs(projectName: string, composeFile?: string): string[] {
 }
 
 /**
- * The Docker CLI's words when it has no Compose plugin to hand.
+ * What to say for Docker's own "'compose' is not a docker command".
  *
  * Docker Desktop installs Compose under `~/.docker/cli-plugins`, found through
  * `HOME`, so a process started with a different `HOME` has Docker but not
- * Compose. Every `up` and teardown then fails the same way, and a raw "not a docker
- * command" says nothing about why.
+ * Compose. Every `up` and teardown then fails the same way, and Docker's words
+ * say nothing about why.
  */
-function isComposeMissingMessage(message: string): boolean {
-	return /'compose' is not a docker command/i.test(message);
-}
-
 const COMPOSE_MISSING =
 	"Docker Compose is not available to this process. Docker Desktop provides it through ~/.docker/cli-plugins, which is found through HOME; run buncargo with your usual HOME, or install the compose plugin system-wide.";
 
@@ -69,18 +54,21 @@ const COMPOSE_MISSING =
  * run streamed compose's own output to the terminal already.
  */
 async function translateComposeFailure(
-	result: DockerRunResult,
+	result: RuntimeCliResult,
 	binary: string | undefined,
 ): Promise<never> {
-	const message = result.stderr.trim();
-	if (isComposeMissingMessage(message)) throw new Error(COMPOSE_MISSING);
+	const { stderr } = result;
+	if (/'compose' is not a docker command/i.test(stderr)) {
+		throw new Error(COMPOSE_MISSING);
+	}
 
-	const allocated =
-		message.match(/Bind for .+:(\d+) failed: port is already allocated/i) ??
-		message.match(/address already in use/i);
-	const portMatch = message.match(/:(\d{2,5})/);
-	if (allocated && portMatch?.[1]) {
-		const port = Number.parseInt(portMatch[1], 10);
+	const isPortTaken =
+		/Bind for .+:\d+ failed: port is already allocated|address already in use/i.test(
+			stderr,
+		);
+	const portMatch = /:(\d{2,5})/.exec(stderr);
+	if (isPortTaken && portMatch) {
+		const port = Number(portMatch[1]);
 		// Asked of the same `docker` that failed, so a pinned binary's container
 		// is found rather than one on whatever `docker` PATH names.
 		const owners = await createPortOwnerSnapshotAsync({
@@ -93,7 +81,7 @@ async function translateComposeFailure(
 		);
 	}
 	throw new Error(
-		message || `docker compose exited with code ${result.exitCode}`,
+		stderr.trim() || `docker compose exited with code ${result.exitCode}`,
 	);
 }
 
@@ -103,37 +91,28 @@ async function translateComposeFailure(
  * a second, weaker copy of it.
  */
 export async function startContainers(
-	root: string,
-	projectName: string,
-	envVars: Record<string, string>,
-	options: StartContainersOptions = {},
+	request: ContainerUpRequest,
+	binary?: string,
 ): Promise<void> {
-	const {
-		verbose = true,
-		composeFile,
-		services = [],
-		binary,
-		signal,
-		timeoutMs = 600000,
-	} = options;
+	const { projectName, verbose = true } = request;
 
 	if (verbose) console.log(formatStep("🐳 Starting Docker containers..."));
 
 	const result = await runDockerAsync(
 		binary,
 		[
-			...composeArgs(projectName, composeFile),
+			...composeArgs(projectName, request.composeFile),
 			"up",
 			"-d",
-			...(options.noDeps ? ["--no-deps"] : []),
-			...services,
+			...(request.noDeps ? ["--no-deps"] : []),
+			...request.serviceNames,
 		],
 		{
-			cwd: root,
-			env: { ...envVars, COMPOSE_PROJECT_NAME: projectName },
+			cwd: request.root,
+			env: { ...request.envVars, COMPOSE_PROJECT_NAME: projectName },
 			inherit: verbose,
-			signal,
-			timeoutMs,
+			signal: request.signal,
+			timeoutMs: request.timeoutMs ?? 600_000,
 		},
 	);
 	if (!result.ok) await translateComposeFailure(result, binary);
@@ -146,7 +125,7 @@ export async function startContainers(
  * classified came from a daemon that answered, so it reads as up and the
  * teardown's own failure is reported.
  */
-function daemonStateFromTeardown(result: DockerRunResult): DockerDaemonState {
+function daemonStateFromTeardown(result: RuntimeCliResult): DockerDaemonState {
 	// A binary that is not there never reached the daemon, so it cannot say
 	// nothing runs: the containers another binary listed may still be up.
 	if (result.status === "notFound") return { state: "up" };
@@ -164,25 +143,26 @@ function daemonStateFromTeardown(result: DockerRunResult): DockerDaemonState {
  * volumes by Compose's project label instead.
  */
 export async function stopContainers(
-	root: string,
-	projectName: string,
-	options: StopContainersOptions = {},
+	request: ContainerDownRequest,
+	binary?: string,
 ): Promise<void> {
 	const {
+		root,
+		projectName,
+		composeFile,
+		signal,
 		verbose = true,
 		removeVolumes = false,
-		composeFile,
-		binary,
-		signal,
-		timeoutMs = 120000,
-	} = options;
+	} = request;
 
 	if (verbose) console.log(formatStep("🛑 Stopping containers..."));
 
 	// `composeFile` is relative to the checkout, as compose reads it from
 	// `cwd: root` below; the caller's own cwd can be anywhere.
-	const composePath = composeFile ? resolve(root, composeFile) : undefined;
-	const file = composePath && existsSync(composePath) ? composeFile : undefined;
+	const file =
+		composeFile && existsSync(resolve(root, composeFile))
+			? composeFile
+			: undefined;
 
 	const result = await runDockerAsync(
 		binary,
@@ -196,7 +176,7 @@ export async function stopContainers(
 			env: { COMPOSE_PROJECT_NAME: projectName },
 			inherit: verbose,
 			signal,
-			timeoutMs,
+			timeoutMs: request.timeoutMs ?? 120_000,
 		},
 	);
 	if (!result.ok) {
@@ -208,26 +188,23 @@ export async function stopContainers(
 		const daemon = captured
 			? daemonStateFromTeardown(result)
 			: dockerDaemonState(binary);
+		if (daemon.state === "up") return translateComposeFailure(result, binary);
 
 		// Only a daemon that is really down has nothing running: one that
 		// refuses this user or does not answer may hold every container.
-		if (daemon.state !== "up" && daemon.state !== "down") {
+		if (daemon.state !== "down") {
 			const unavailable = dockerUnavailableError(daemon, binary).message;
 			const message = `Could not stop ${projectName}'s containers. ${unavailable}`;
 			throw new Error(message);
 		}
 
-		if (daemon.state === "down") {
-			const keptVolumes = `Docker is not running, so the volumes of ${projectName} were not removed. Start Docker, then run again.`;
-			if (removeVolumes) throw new Error(keptVolumes);
+		const keptVolumes = `Docker is not running, so the volumes of ${projectName} were not removed. Start Docker, then run again.`;
+		if (removeVolumes) throw new Error(keptVolumes);
 
-			if (verbose) {
-				console.log(formatStep("ℹ Docker is not running. Nothing to stop."));
-			}
-			return;
+		if (verbose) {
+			console.log(formatStep("ℹ Docker is not running. Nothing to stop."));
 		}
-
-		await translateComposeFailure(result, binary);
+		return;
 	}
 
 	// A reset that kept the database is not one: the next run reads stale data.
@@ -246,10 +223,8 @@ export async function stopContainers(
 			{ signal, timeoutMs: 30_000 },
 		);
 		if (!listed.ok) {
-			const reason =
-				listed.stderr.trim() || `docker volume ls exited ${listed.exitCode}`;
 			throw new Error(
-				`Removed ${projectName}'s containers but could not list its volumes: ${reason}`,
+				`Removed ${projectName}'s containers but could not list its volumes: ${cliFailure(listed, "docker volume ls")}`,
 			);
 		}
 

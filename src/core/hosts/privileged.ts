@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { writeFileAtomicSync } from "../registry-file";
+import { isMissingFile, writeFileAtomicSync } from "../registry-file";
 
 /**
  * Running the handful of root operations named hosts needs: writing a unit
@@ -12,18 +12,10 @@ import { writeFileAtomicSync } from "../registry-file";
  * against a recording runner instead of prompting for a real password.
  */
 
-interface PrivilegedRunOptions {
-	stdio?: "inherit" | "ignore";
-}
-
 export interface PrivilegedRunner {
 	/** Prime credentials up front so later calls do not re-prompt mid-install. */
 	authorize: () => void;
-	run: (
-		command: string,
-		args: string[],
-		options?: PrivilegedRunOptions,
-	) => void;
+	run: (command: string, args: string[]) => void;
 	writeFile: (path: string, contents: string) => void;
 	/** Remove a root-owned path; a missing file is not an error. */
 	removeFile: (path: string) => void;
@@ -61,13 +53,9 @@ export function createPrivilegedRunner(deps: {
 }): PrivilegedRunner {
 	const { isRoot, exec } = deps;
 
-	const run: PrivilegedRunner["run"] = (command, args, options = {}) => {
-		const stdio = options.stdio ?? "ignore";
-		if (isRoot()) {
-			exec(command, args, { stdio });
-			return;
-		}
-		exec("sudo", [command, ...args], { stdio });
+	const run: PrivilegedRunner["run"] = (command, args) => {
+		if (isRoot()) exec(command, args, { stdio: "ignore" });
+		else exec("sudo", [command, ...args], { stdio: "ignore" });
 	};
 
 	return {
@@ -118,10 +106,7 @@ export function createPrivilegedRunner(deps: {
 			try {
 				return readFileSync(path, "utf-8");
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-					return undefined;
-				}
-
+				if (isMissingFile(error)) return undefined;
 				throw error;
 			}
 		},

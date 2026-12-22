@@ -3,6 +3,8 @@ import { pick } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime";
 import {
 	assertServiceCapabilities,
+	containerPortOwners,
+	gcDeletedOffsetClaims,
 	resolveContainerRuntime,
 	resolveContainerRuntimeBinary,
 } from "../container-runtime";
@@ -31,12 +33,10 @@ import { PortBlockExhaustedError } from "../core/port-exhaustion";
 import {
 	computeLoopbackUrls,
 	computeUrls,
-	findMonorepoRoot,
 	type PortMap,
 	type UrlMap,
 } from "../core/ports";
 import {
-	createPortOwnerSnapshot,
 	createPortOwnerSnapshotAsync,
 	type PortOwner,
 	type PortOwnerSnapshot,
@@ -51,7 +51,6 @@ import {
 	profileUrlHost,
 } from "../core/runtime-flags";
 import { projectStateFilePath } from "../core/state-paths";
-import type { PublicTunnel } from "../core/tunnel";
 import { workspaceId } from "../core/workspace-identity";
 import {
 	type AssignedPortTarget,
@@ -70,6 +69,7 @@ import type {
 	LinkInspection,
 	NamedHostsActivation,
 	PortAllocationMode,
+	PortContainerOwner,
 	PortOffsetProvenance,
 	ProjectNode,
 	ResolvedApp,
@@ -108,8 +108,12 @@ export interface DevEnvContext {
 		onlyApps?: string[],
 		onlyServices?: readonly string[],
 	): StartPlan;
-	prepareStart(onlyApps?: string[], onlyServices?: readonly string[]): void;
-	/** The full selection's allocation as a run would make it, claiming and writing nothing. */
+	/**
+	 * Where the next full `start()` would put the port block, without
+	 * claiming or writing anything, asking `getOwner` who holds each port.
+	 * `status` passes the reading it already took and compares the answer
+	 * with `portOffset`, to warn before a run moves the ports.
+	 */
 	planPortOffset(getOwner: (port: number) => PortOwner | null): {
 		offset: number;
 		provenance: PortOffsetProvenance;
@@ -127,12 +131,11 @@ export interface DevEnvContext {
 	 * since it was read.
 	 */
 	captureThrowawayClaim(): () => Promise<void>;
-	readonly hasSelectedServices: boolean;
 	/** Service keys the current selection starts, for the run claim. */
 	readonly selectedServiceKeys: readonly string[];
 	/**
-	 * The expanded selection `prepareStart` last allocated for, which hooks
-	 * are told about; undefined before any preparation.
+	 * The expanded selection `prepareStartAsync` last allocated for, which
+	 * hooks are told about; undefined before any preparation.
 	 */
 	readonly selection: StartSelection | undefined;
 	/**
@@ -199,6 +202,7 @@ export interface DevEnvContext {
 	 * consistent offset implied by the live ports.
 	 */
 	adoptLivePorts(livePorts: Readonly<Record<string, number>>): void;
+	/** Write the generated compose file when it is missing; returns the path passed to `-f`. */
 	ensureComposeFile(): string;
 	/**
 	 * The same service model the compose file is rendered from.
@@ -207,14 +211,13 @@ export interface DevEnvContext {
 	 * so both views of a stack come from one build.
 	 */
 	composeModel(): ComposeDocument;
+	/** Switch `urls` between localhost:port and named HTTPS hostnames. */
 	setNamedHostsActive(active: boolean, extras?: NamedHostsActivation): void;
 	/** Absent entries are skipped: only exposed targets that came up have a URL. */
 	setPublicUrls(urls: Readonly<Record<string, string | undefined>>): void;
 	clearPublicUrls(): void;
 	onSecretsWait?: (ms: number) => void;
-	/** Active egress-guard proxy URL while servers are running, else undefined. */
-	readonly egressProxyUrl: string | undefined;
-	/** The active egress-guard proxy itself, for hosts learned per process (`allowHostsOf`). */
+	/** The active egress-guard proxy while servers are running, else undefined. */
 	readonly egressProxy: EgressGuardProxy | undefined;
 	/** Register (or replace) the active egress-guard proxy owned by this run. */
 	setEgressProxy(proxy: EgressGuardProxy | undefined): Promise<void>;
@@ -224,7 +227,7 @@ export interface DevEnvContext {
 	output: StatusOutput;
 	logInfo(
 		label?: string,
-		tunnels?: PublicTunnel[],
+		tunnels?: DevEnvironmentTunnelLog[],
 		selection?: EnvironmentLogSelection,
 	): void;
 }
@@ -252,6 +255,17 @@ function suffixedComposeFile(
 /** Sentinel thrown by the fast bind-probe snapshot when a port is busy and needs full inspection. */
 class NeedsFullPortSnapshotError extends Error {}
 
+/**
+ * The apps `active` allows and any others a run selected by name. Undefined
+ * when nothing limits the apps.
+ */
+export function withSelectedApps(
+	active: ReadonlySet<string> | undefined,
+	selected: readonly string[] = [],
+): ReadonlySet<string> | undefined {
+	return active && new Set([...active, ...selected]);
+}
+
 /** The key a selection is compared by: the same apps and services, in the same order. */
 function selectionKey(plan: StartPlan) {
 	return JSON.stringify([plan.appNames, plan.requiredServiceKeys]);
@@ -262,11 +276,10 @@ export function createDevEnvContext(
 	options: {
 		suffix?: string;
 		containerRuntime?: string;
-		root?: string;
-	} & SuffixedEnvironmentOptions = {},
+		root: string;
+	} & SuffixedEnvironmentOptions,
 ): DevEnvContext {
-	const root = options.root ?? findMonorepoRoot();
-	const suffix = options.suffix;
+	const { root, suffix } = options;
 	// The checkout view `getEnvVar` answers from, made this environment's own:
 	// its maps are new objects, which allocation updates in place.
 	const view = resolveCheckoutView(config, root, { suffix });
@@ -297,7 +310,6 @@ export function createDevEnvContext(
 		resolvedRuntime ??= resolveContainerRuntime(runtimeSelection);
 		return resolvedRuntime;
 	};
-	let hasSelectedServices = false;
 	let selectedServiceKeys: readonly string[] = [];
 	let startSelection: StartSelection | undefined;
 	let preparedSelection: string | undefined;
@@ -420,56 +432,6 @@ export function createDevEnvContext(
 		};
 	}
 
-	function prepareAllocation(
-		onlyApps?: string[],
-		onlyServices?: readonly string[],
-	) {
-		const plan = getStartPlan(onlyApps, onlyServices);
-		const selection = selectionKey(plan);
-
-		// The CLI prepares before touching hosts; lifecycle.start reaches this
-		// again. Reuse that allocation rather than probing the same run twice.
-		if (selection === preparedSelection) {
-			return;
-		}
-
-		const withServices = plan.requiredServiceKeys.length > 0;
-		const selectedRuntime = withServices ? runtime() : undefined;
-
-		if (selectedRuntime) {
-			const selectedServices = pick(services, plan.requiredServiceKeys);
-			assertServiceCapabilities(selectedRuntime, selectedServices);
-		}
-
-		function allocate(getOwner?: PortOwnerSnapshot["owner"]) {
-			// A second caller may have finished while the snapshot was loading.
-			if (preparedSelection === selection) return;
-			portPlan = allocatePortBlock({
-				...allocationInput(plan, selectedRuntime),
-				// Every environment claims its offset, so parallel suffixed runs
-				// (CI jobs on one machine) never share one.
-				claim: true,
-				throwaway: throwaway(),
-				getOwner,
-			});
-
-			// Keep object identity: env callbacks may already hold these maps.
-			Object.assign(portMap, portPlan.ports, assignedHostPorts);
-			refreshPorts();
-
-			// Published only with its block: an allocation that threw (the range
-			// is full) selected nothing that a caller could read as allocated.
-			hasSelectedServices = withServices;
-			selectedServiceKeys = plan.requiredServiceKeys;
-			startSelection = {
-				appNames: plan.appNames,
-				requiredServiceKeys: plan.requiredServiceKeys,
-			};
-			preparedSelection = selection;
-		}
-		return { plan, selectedRuntime, allocate };
-	}
-
 	return {
 		get projectNode() {
 			if (config.node !== "project") return undefined;
@@ -480,9 +442,6 @@ export function createDevEnvContext(
 		captured: {},
 		inputEnv,
 		envOverrides,
-		get hasSelectedServices() {
-			return hasSelectedServices;
-		},
 		get selectedServiceKeys() {
 			return selectedServiceKeys;
 		},
@@ -490,31 +449,9 @@ export function createDevEnvContext(
 			return startSelection;
 		},
 		get activeApps() {
-			if (config.activeApps === undefined) return undefined;
-			if (!startSelection || startSelection.appNames.length === 0) {
-				return config.activeApps;
-			}
-			const missing = startSelection.appNames.some(
-				(app) => !config.activeApps?.has(app),
-			);
-			if (!missing) return config.activeApps;
-			const next = new Set(config.activeApps);
-			for (const app of startSelection.appNames) next.add(app);
-			return next;
+			return withSelectedApps(config.activeApps, startSelection?.appNames);
 		},
 		getStartPlan,
-		prepareStart(onlyApps, onlyServices) {
-			const pending = prepareAllocation(onlyApps, onlyServices);
-			if (!pending) return;
-			// App-only starts never need a container runtime. An explicit offset
-			// skips owner lookups altogether.
-			if (pending.selectedRuntime || portOffsetOverride() !== undefined) {
-				pending.allocate();
-			} else {
-				const snapshot = createPortOwnerSnapshot({ skipContainers: true });
-				pending.allocate(withBindProbe(snapshot.owner));
-			}
-		},
 		planPortOffset(getOwner) {
 			const plan = getStartPlan();
 			const selectedRuntime =
@@ -562,17 +499,61 @@ export function createDevEnvContext(
 		},
 		async prepareStartAsync(onlyApps, onlyServices, signal) {
 			signal?.throwIfAborted();
-			const pending = prepareAllocation(onlyApps, onlyServices);
-			if (!pending) return;
-			const { plan, selectedRuntime, allocate } = pending;
-			if (portOffsetOverride() !== undefined) {
-				await allocateReclaiming(allocate, signal);
-				return;
+			const plan = getStartPlan(onlyApps, onlyServices);
+			const selection = selectionKey(plan);
+
+			// The CLI prepares before touching hosts; lifecycle.start reaches this
+			// again. Reuse that allocation rather than probing the same run twice.
+			if (selection === preparedSelection) return;
+
+			const { appNames, requiredServiceKeys } = plan;
+			// App-only starts never need a container runtime.
+			const selectedRuntime =
+				requiredServiceKeys.length > 0 ? runtime() : undefined;
+			if (selectedRuntime) {
+				assertServiceCapabilities(
+					selectedRuntime,
+					pick(services, requiredServiceKeys),
+				);
 			}
 
+			const allocate = (getOwner?: PortOwnerSnapshot["owner"]) => {
+				// A second caller may have finished while the snapshot was loading.
+				if (preparedSelection === selection) return;
+				portPlan = allocatePortBlock({
+					...allocationInput(plan, selectedRuntime),
+					// Every environment claims its offset, so parallel suffixed runs
+					// (CI jobs on one machine) never share one.
+					claim: true,
+					throwaway: throwaway(),
+					getOwner,
+				});
+
+				// Keep object identity: env callbacks may already hold these maps.
+				Object.assign(portMap, portPlan.ports, assignedHostPorts);
+				refreshPorts();
+
+				// Published only with its block: an allocation that threw (the range
+				// is full) selected nothing that a caller could read as allocated.
+				selectedServiceKeys = requiredServiceKeys;
+				startSelection = { appNames, requiredServiceKeys };
+				preparedSelection = selection;
+			};
+
+			const claimBlock = (getOwner?: PortOwnerSnapshot["owner"]) =>
+				allocateReclaiming(
+					() => allocate(getOwner),
+					gcDeletedOffsetClaims,
+					signal,
+				);
+
+			// An explicit offset skips owner lookups altogether.
+			if (portOffsetOverride() !== undefined) return claimBlock();
+
 			// Fast path: locally bind-probe this checkout's candidate block first
-			// (~1 ms). When every port binds cleanly and no other checkout holds
-			// the block in offsets.json, we avoid `docker ps` and `/proc`/`lsof`.
+			// (~1 ms). When every port binds cleanly, or this project's own
+			// containers hold the rest, and no other checkout holds the block in
+			// offsets.json, we avoid listing every container and `/proc`/`lsof`.
 			// Skip when a custom Docker binary or remote DOCKER_HOST is configured
 			// because container port publishers may not bind sockets on this host.
 			const dockerHost = process.env.DOCKER_HOST;
@@ -585,29 +566,31 @@ export function createDevEnvContext(
 				(selectedRuntime.capabilities.hostPortProbe &&
 					config.docker?.binary === undefined &&
 					!remoteDockerHost);
-			const scopedApps = selectedRuntime ? apps : pick(apps, plan.appNames);
-			const candidatePorts = canTrustLocalBindProbe
-				? [
-						...(selectedRuntime
-							? Object.values(portPlan.ports)
-							: plan.appNames.flatMap((name) => {
-									const port = portPlan.ports[name];
-									return port === undefined ? [] : [port];
-								})),
-						...allocatedExtraPorts(
-							scopedApps,
-							portPlan.ports,
-							portPlan.portMode,
-						),
-					]
+			const { ports: planned, portMode } = portPlan;
+			// The whole block with services, an app-only run's own apps without.
+			const [blockPorts, blockApps] = selectedRuntime
+				? [planned, apps]
+				: [pick(planned, appNames), pick(apps, appNames)];
+			const candidatePorts = [
+				...Object.values(blockPorts),
+				...allocatedExtraPorts(blockApps, planned, portMode),
+			];
+			const busy = canTrustLocalBindProbe
+				? candidatePorts.filter((port) => probePortBind(port) !== "free")
 				: [];
-			const allCandidatesFree =
+			const ownContainers =
+				busy.length > 0 && selectedRuntime
+					? await containerPortOwners(selectedRuntime, signal, projectName)
+					: new Map<number, PortContainerOwner>();
+			if (
 				canTrustLocalBindProbe &&
-				candidatePorts.every((port) => probePortBind(port) === "free");
-			if (allCandidatesFree) {
+				busy.every((port) => ownContainers.has(port))
+			) {
 				const probedFree = new Set(candidatePorts);
 				try {
 					allocate((port) => {
+						const container = ownContainers.get(port);
+						if (container) return { kind: "container", container };
 						if (probedFree.has(port)) return null;
 						if (probePortBind(port) !== "free")
 							throw new NeedsFullPortSnapshotError();
@@ -629,19 +612,13 @@ export function createDevEnvContext(
 			// still sees host listeners, pre-batching cwds for this block only.
 			const snapshot = await createPortOwnerSnapshotAsync({
 				runtime: selectedRuntime,
-				cwdPorts: Object.values(portPlan.ports),
+				cwdPorts: Object.values(planned),
 				skipContainers: !selectedRuntime,
 				signal,
 			});
 			signal?.throwIfAborted();
 
-			// The synchronous `prepareStart` does not reclaim: telling an idle
-			// checkout from a running one needs the registry's liveness and a
-			// container listing, so it throws the exhaustion with the holders.
-			await allocateReclaiming(
-				() => allocate(withBindProbe(snapshot.owner)),
-				signal,
-			);
+			await claimBlock(withBindProbe(snapshot.owner));
 		},
 		config,
 		root,
@@ -679,9 +656,6 @@ export function createDevEnvContext(
 			return resolveContainerRuntimeBinary(runtimeSelection);
 		},
 		hosts,
-		get egressProxyUrl() {
-			return activeEgressProxy?.url;
-		},
 		get egressProxy() {
 			return activeEgressProxy;
 		},
@@ -715,22 +689,16 @@ export function createDevEnvContext(
 
 			// Derive the live run's port offset (or slab base port) when every
 			// adopted port agrees on one non-negative shift.
+			const slots =
+				portPlan.portMode === "slab"
+					? slabSlotMap(services, apps).slots
+					: undefined;
 			const offsets = new Set<number>();
-			if (portPlan.portMode === "slab") {
-				const { slots } = slabSlotMap(services, apps);
-				for (const [key, port] of Object.entries(livePorts)) {
-					const slot = slots[key];
-					if (slot !== undefined && port >= slot) {
-						offsets.add(port - slot);
-					}
-				}
-			} else {
-				for (const [key, port] of Object.entries(livePorts)) {
-					const base = apps[key]?.port ?? services[key]?.port;
-					if (base !== undefined && port >= base) {
-						offsets.add(port - base);
-					}
-				}
+			for (const [key, port] of Object.entries(livePorts)) {
+				const base = slots
+					? slots[key]
+					: (apps[key]?.port ?? services[key]?.port);
+				if (base !== undefined && port >= base) offsets.add(port - base);
 			}
 			const derivedOffset = offsets.size === 1 ? [...offsets][0] : undefined;
 			if (
@@ -789,43 +757,26 @@ export function createDevEnvContext(
 
 		clearPublicUrls,
 
-		logInfo(
-			label = "Dev Environment",
-			tunnels?: PublicTunnel[],
-			selection?: EnvironmentLogSelection,
-		) {
-			const tunnelRows: DevEnvironmentTunnelLog[] | undefined = tunnels?.map(
-				({ kind, name, localUrl, publicUrl }) => ({
-					kind,
-					name,
-					localUrl,
-					publicUrl,
-				}),
-			);
+		logInfo(label = "Dev Environment", tunnels, selection) {
+			// Filtered, not picked: the banner keeps the config's order.
+			const shown = <T>(all: Record<string, T>, names?: readonly string[]) =>
+				names
+					? Object.fromEntries(
+							Object.entries(all).filter(([name]) => names.includes(name)),
+						)
+					: all;
 			logEnvironmentInfo({
 				label,
 				projectPrefix: config.projectPrefix,
 				projectName,
 				worktreeSuffix,
-				services: selection
-					? Object.fromEntries(
-							Object.entries(services).filter(([name]) =>
-								selection.requiredServiceKeys.includes(name),
-							),
-						)
-					: services,
-				apps: selection
-					? Object.fromEntries(
-							Object.entries(apps).filter(([name]) =>
-								selection.appNames.includes(name),
-							),
-						)
-					: apps,
+				services: shown(services, selection?.requiredServiceKeys),
+				apps: shown(apps, selection?.appNames),
 				ports: portMap,
 				urls,
 				localIp,
 				portOffset: portPlan.offset,
-				tunnels: tunnelRows,
+				tunnels,
 				links: resolveLiveLinksSync(root, config.links).inspections,
 				hintFor: (name) => {
 					const app = apps[name];

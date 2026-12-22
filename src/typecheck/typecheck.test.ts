@@ -262,6 +262,26 @@ describe("runWorkspaceTypecheck pool", () => {
 		},
 	);
 
+	it("passes a root with no config file, and takes no slot for it", async () => {
+		let slots = 0;
+		const result = await runWorkspaceTypecheck({
+			root: makeFixture(),
+			verbose: false,
+			slot: async (run) => {
+				slots++;
+				await run();
+			},
+		});
+
+		expect(result.success).toBe(true);
+		expect(result.rootConfig).toEqual({
+			configFile: null,
+			success: true,
+			duration: 0,
+		});
+		expect(slots).toBe(0);
+	});
+
 	it("includes root compiler execution in the concurrency budget", async () => {
 		const root = makeFixture();
 		writeSleepingWorkspace(root, "apps/one", 0);
@@ -620,6 +640,29 @@ describe("typecheck include and exclude", () => {
 		for (const call of recorded) {
 			expect(call.args).toEqual(["--noEmit", "-p", "tsconfig.json"]);
 		}
+	});
+
+	it("checks an included workspace discovery found without a typecheck script", async () => {
+		const root = makeFixture();
+		const compilerDir = join(root, "node_modules/typescript/bin");
+		mkdirSync(compilerDir, { recursive: true });
+		writeFileSync(join(compilerDir, "tsc"), "process.exit(1);");
+		const dir = join(root, "packages/plain");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "plain" }));
+		writeFileSync(join(dir, "tsconfig.json"), "{}");
+
+		const result = await runWorkspaceTypecheck({
+			root,
+			verbose: false,
+			includeRootConfig: false,
+			include: ["packages/plain"],
+		});
+
+		expect(result.results.map((entry) => entry.workspace)).toEqual([
+			"packages/plain",
+		]);
+		expect(result.success).toBe(false);
 	});
 
 	it("fails an include entry that matches nothing or has nothing to check", async () => {

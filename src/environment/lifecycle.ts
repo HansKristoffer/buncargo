@@ -1,32 +1,32 @@
 import { join, relative } from "node:path";
-import { anySignal, getErrorMessage, startTimer } from "hanzio";
+import { anySignal, getErrorMessage, once, pick, startTimer } from "hanzio";
 import {
 	ensureServicesRunning,
 	projectServiceStates,
 	replaceStaleStacksOn,
 	withProjectLifecycleLock,
 } from "../container-runtime";
-import { registerAbortCleanup, withDeadline } from "../core/deadline";
 import { CancelledError } from "../core/errors";
-import { withdrawHostRoutes } from "../core/hosts";
+// The leaf: the directory loads the hosts daemon, for every command.
+import { withdrawHostRoutes } from "../core/hosts/registry";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import { describeNodeInstall } from "../core/node-installs";
 import { toPortMap, toUrlMap } from "../core/ports";
 import { stopDevServers } from "../core/process/dev-servers";
 import { cliName, isCI } from "../core/runtime-flags";
-import { startBackgroundTask } from "../core/scope";
+import { type BackgroundTask, startBackgroundTask } from "../core/scope";
 import { formatDone, formatStep, formatWarn, plural } from "../core/style";
 import { resolveComposeServiceNames, startableApps } from "../planning";
 import { resolvePrismaConfig } from "../prisma/config";
 import {
 	appliedMigrationCount,
 	missingAppliedMigrations,
+	readMigrationRows,
 } from "../prisma/migrations-applied";
 import { generatePrismaClient, prismaClientStale } from "../prisma/schema-hash";
 import type {
 	DevServerPids,
 	MigrationConfig,
-	ResolvedApp,
 	ResolvedService,
 	SeedOutcome,
 	SeedRunOptions,
@@ -36,9 +36,14 @@ import type {
 	WithServicesOptions,
 } from "../types";
 import { recordTeardown } from "./container-loss";
-import type { DevEnvContext } from "./context";
+import type { DevEnvContext, StartSelection } from "./context";
 import { syncEnvFiles } from "./env-file";
-import type { DevEnvVarsApi } from "./env-vars";
+import {
+	type DevEnvVarsApi,
+	type HookCallback,
+	runHook,
+	STEP_TIMEOUT_MS,
+} from "./env-vars";
 import {
 	type GeneratedFilesContext,
 	renderGeneratedFiles,
@@ -66,11 +71,9 @@ import type { ServiceWatchApi } from "./service-watch";
 import {
 	composeServicesOf,
 	configuredStacks,
+	type ResolvedStack,
 	stacksForServices,
 } from "./stacks";
-
-/** How long one preparation step, hook or stack `up` may run before it is cut off. */
-const STEP_TIMEOUT_MS = 600_000;
 
 /** `start()`'s options, plus what only `buncargo dev` and the commands set. */
 export interface PrepareOptions extends StartOptions {
@@ -83,6 +86,36 @@ export interface PrepareOptions extends StartOptions {
 	 * skips required dev links.
 	 */
 	checkLinks?: boolean;
+}
+
+/** `options` with the defaults a start reads filled, decided once for all of it. */
+function withDefaults(
+	options: PrepareOptions,
+	config: LifecycleContext["config"],
+) {
+	const { startServers = true } = options;
+	return {
+		...options,
+		startServers,
+		prepare: options.prepare ?? "all",
+		seed: options.seed ?? "auto",
+		schema: options.schema ?? "migrate",
+		wait: options.wait ?? true,
+		verbose: options.verbose ?? config.options?.verbose ?? true,
+		// One decision for the whole start: containers, migrations, the seed
+		// and the apps all get the env of the commands that run. Without
+		// servers the caller runs its own processes (the CLI's dev servers,
+		// `startServers()`, `exec`), which are development unless asked.
+		productionBuild: options.productionBuild ?? (startServers && isCI()),
+	};
+}
+type StartSettings = ReturnType<typeof withDefaults>;
+
+/** One start's selection and what its preparation does with it. */
+interface PlannedStart {
+	readonly apps: Prepared["apps"];
+	readonly selection: StartSelection;
+	readonly plan: PreparationPlan;
 }
 
 export interface DevLifecycleApi {
@@ -149,9 +182,10 @@ export function createLifecycleApi(
 	appPipeline: AppPipeline,
 ): DevLifecycleApi {
 	const { config, services, ports } = ctx;
+	const hasCompose = Object.keys(composeServicesOf(services)).length > 0;
 
 	/** What the latest preparation planned, for `runSeed` and the hooks. */
-	let latest: { plan: PreparationPlan; prepared: Prepared } | undefined;
+	let latest: PlannedStart | undefined;
 	/**
 	 * What this environment's starts have brought up since its last teardown,
 	 * whatever the latest one selected. `unknown` until a start gets that far:
@@ -196,23 +230,18 @@ export function createLifecycleApi(
 		return broughtUp === "none" || Object.keys(services).length === 0;
 	}
 
-	function hookContext(signal?: AbortSignal) {
-		return envVars.getHookContext(signal, latest?.prepared.selection);
+	/** Run a hook, a check or a stack's `up`, told what the latest preparation selected. */
+	function callHook<T>(hook: HookCallback<T>, signal?: AbortSignal) {
+		return runHook(envVars, hook, signal, latest?.selection);
 	}
 
+	/** Migrations and generation. `background`: beside the apps, whose output owns the terminal. */
 	async function runPrepareSteps(
 		plan: PreparationPlan,
-		options: {
-			verbose: boolean;
-			production: boolean;
-			schema: "migrate" | "push";
-			generate: boolean;
-			signal?: AbortSignal;
-			onPhase?: (name: string, ms: number) => void;
-			background?: boolean;
-		},
+		settings: StartSettings,
+		background = false,
 	): Promise<void> {
-		const { verbose, signal, onPhase, background = false } = options;
+		const { verbose, signal, onPhase } = settings;
 		const execute: typeof envVars.exec = (cmd, execOptions) =>
 			envVars.exec(
 				cmd,
@@ -227,16 +256,12 @@ export function createLifecycleApi(
 					signal,
 					timeoutMs: execOptions?.timeoutMs ?? STEP_TIMEOUT_MS,
 				},
-				options.production,
+				settings.productionBuild,
 			);
 
 		const beforeMigrations = config.hooks?.beforeMigrations;
 		if (beforeMigrations && plan.beforeMigrations) {
-			await withDeadline(
-				(hookSignal) => beforeMigrations(hookContext(hookSignal)),
-				STEP_TIMEOUT_MS,
-				signal,
-			);
+			await callHook(beforeMigrations, signal);
 		}
 
 		const { migrations } = plan;
@@ -250,31 +275,20 @@ export function createLifecycleApi(
 				await runMigrationsSequentially(
 					migrations,
 					execute,
-					async (migration) => {
-						const check = migration.check;
-						if (check) {
-							const needed = await withDeadline(
-								async (hookSignal) => check(hookContext(hookSignal)),
-								STEP_TIMEOUT_MS,
-								signal,
-							);
-							if (!needed) {
-								if (verbose) {
-									ctx.output.log(
-										formatDone(`Migration "${migration.name}" up to date`),
-									);
-								}
-								return true;
-							}
-							return false;
+					async ({ name, check }) => {
+						if (!check) {
+							const isPrismaDeploy =
+								settings.schema === "migrate" && name === "prisma";
+							return isPrismaDeploy && (await prismaUpToDate(verbose, signal));
 						}
-						return (
-							options.schema === "migrate" &&
-							migration.name === "prisma" &&
-							(await prismaUpToDate(verbose, signal))
-						);
+						const needed = await callHook(check, signal);
+						if (!needed && verbose) {
+							ctx.output.log(formatDone(`Migration "${name}" up to date`));
+						}
+						return !needed;
 					},
-					background ? (line) => ctx.output.log(line) : undefined,
+					// Read per line: a TUI takes the output over while these run.
+					(line) => (background ? ctx.output.log(line) : console.error(line)),
 				);
 			} catch (error) {
 				await explainSquashedChain(migrations, signal);
@@ -288,54 +302,36 @@ export function createLifecycleApi(
 			}
 		}
 
-		const generateCheck = config.prisma?.generateCheck;
+		const generates = plan.prismaSelected && settings.prepare !== "migrate";
+		if (!config.prisma?.generate || !generates) return;
+		const { generate, generateCheck } = config.prisma;
+		const { cwd, schema } = resolvePrismaConfig(config.prisma);
+		const generateNeeded =
+			!generateCheck ||
+			(generateCheck === "schema-hash"
+				? prismaClientStale(ctx.root, cwd, schema)
+				: await callHook(generateCheck, signal));
+		if (!generateNeeded) return;
 
-		const generateNeeded = async (cwd: string, schema: string) => {
-			if (!generateCheck) return true;
-			if (generateCheck === "schema-hash") {
-				return prismaClientStale(ctx.root, cwd, schema);
-			}
+		if (verbose) {
+			ctx.output.log(formatStep("📦 Generating Prisma client..."));
+		}
 
-			return withDeadline(
-				async (hookSignal) => generateCheck(hookContext(hookSignal)),
-				STEP_TIMEOUT_MS,
-				signal,
+		const elapsed = startTimer();
+		try {
+			await generatePrismaClient(ctx.root, cwd, schema, () =>
+				execute(generate, {
+					cwd,
+					verbose,
+					onOutputLine: ctx.output.commandLine,
+				}),
 			);
-		};
+		} finally {
+			onPhase?.("generation", elapsed());
+		}
 
-		const resolvedPrisma = config.prisma?.generate
-			? resolvePrismaConfig(config.prisma)
-			: undefined;
-
-		if (
-			options.generate &&
-			plan.prismaSelected &&
-			config.prisma?.generate &&
-			resolvedPrisma &&
-			(await generateNeeded(resolvedPrisma.cwd, resolvedPrisma.schema))
-		) {
-			if (verbose) {
-				ctx.output.log(formatStep("📦 Generating Prisma client..."));
-			}
-
-			const elapsed = startTimer();
-			try {
-				const command = config.prisma.generate;
-				const { cwd, schema } = resolvedPrisma;
-				await generatePrismaClient(ctx.root, cwd, schema, () =>
-					execute(command, {
-						cwd,
-						verbose,
-						onOutputLine: ctx.output.commandLine,
-					}),
-				);
-			} finally {
-				onPhase?.("generation", elapsed());
-			}
-
-			if (verbose) {
-				ctx.output.log(formatDone("Prisma generate complete"));
-			}
+		if (verbose) {
+			ctx.output.log(formatDone("Prisma generate complete"));
 		}
 	}
 
@@ -358,13 +354,10 @@ export function createLifecycleApi(
 		const computed: Record<string, string> = envVars.buildEnvVars();
 		if (!service || computed[urlEnvVar] !== url) return false;
 
-		const count = await appliedMigrationCount({
-			root: ctx.root,
-			prisma: config.prisma,
-			service,
-			url,
-			signal,
-		});
+		const count = await appliedMigrationCount(
+			{ root: ctx.root, prisma: config.prisma, service, url, signal },
+			readMigrationRows,
+		);
 		if (count === undefined) return false;
 
 		if (verbose) ctx.output.log(formatDone(`Migrations up to date (${count})`));
@@ -390,6 +383,7 @@ export function createLifecycleApi(
 		const missing = await missingAppliedMigrations(
 			url,
 			join(ctx.root, prisma.cwd, prisma.migrations),
+			readMigrationRows,
 		);
 		if (!missing?.length) return;
 
@@ -411,7 +405,7 @@ export function createLifecycleApi(
 			return Promise.resolve({ status: "not-needed" });
 		}
 
-		return runSeedIfNeeded(ctx, envVars, options, latest?.prepared.selection);
+		return runSeedIfNeeded(ctx, envVars, options, latest?.selection);
 	}
 
 	async function syncConfiguredEnvFile(verbose: boolean): Promise<void> {
@@ -447,51 +441,39 @@ export function createLifecycleApi(
 		startOptions: StartOptions = {},
 	): Promise<DevServerPids | null> {
 		return coordinator.start(
-			async (signal) => {
-				const options = {
-					...startOptions,
-					signal: anySignal(signal, startOptions.signal),
-				};
-
+			async (startSignal) => {
+				const signal = anySignal(startSignal, startOptions.signal);
+				const options = withDefaults({ ...startOptions, signal }, config);
 				const prepared = await prepareEnvironment({
 					...options,
-					banner: options.verbose ?? config.options?.verbose ?? true,
+					banner: options.verbose,
 				});
+				const { servicesReady, verbose } = prepared;
 
 				const spawns =
-					(options.startServers ?? true) &&
-					(options.prepare ?? "all") === "all" &&
+					options.startServers &&
+					options.prepare === "all" &&
 					Object.keys(prepared.apps).length > 0;
 				if (!spawns) {
-					if (prepared.servicesReady) {
-						await prepared.servicesReady.promise;
-					}
 					await runClaim.flushPatches();
 					return null;
 				}
 
-				let handedToSpawn = false;
 				try {
-					const claimed = await appPipeline.claimApps(prepared, {
-						signal: options.signal,
-					});
-					handedToSpawn = true;
+					const claimed = await appPipeline.claimApps(prepared, { signal });
 					const pids = await appPipeline.spawn(claimed, {
-						signal: options.signal,
+						signal,
 						onSeedReady: () => {
-							if (prepared.verbose) {
-								ctx.output.log(formatDone("All servers ready"));
-							}
+							if (verbose) ctx.output.log(formatDone("All servers ready"));
 						},
 					});
 
 					containersStartedInCurrentBoot = false;
-					if (prepared.verbose) ctx.output.log(formatDone("Environment ready"));
+					if (verbose) ctx.output.log(formatDone("Environment ready"));
 					return pids;
 				} catch (error) {
-					if (!handedToSpawn && prepared.servicesReady) {
-						await prepared.servicesReady.interrupt(error);
-					}
+					// `spawn()` stops containers still coming up; `claimApps()` does not.
+					await servicesReady?.interrupt(error);
 					await teardownFailedBoot();
 					throw error;
 				}
@@ -501,6 +483,70 @@ export function createLifecycleApi(
 		);
 	}
 
+	/** The other live runs using this project's services. Read under the project's lock. */
+	function otherLiveRuns() {
+		return readRunsKeepingServices(ctx.root, {
+			projectName: ctx.projectName,
+			sessionId: runClaim.sessionId,
+		});
+	}
+
+	/**
+	 * Take the containers and `stacks` down, under the project's lock. Each
+	 * comes down whatever the one before did: a stack that fails must not leave
+	 * the rest up. Resolves with what failed.
+	 */
+	async function downServices(
+		stacks: readonly ResolvedStack[],
+		options: { verbose: boolean; removeVolumes: boolean; signal?: AbortSignal },
+	): Promise<unknown[]> {
+		const { verbose, removeVolumes, signal } = options;
+		const { root, projectName } = ctx;
+		const failures: unknown[] = [];
+		if (hasCompose) {
+			ctx.ensureComposeFile();
+			await ctx.runtime
+				.down({
+					root,
+					projectName,
+					model: ctx.composeModel(),
+					composeFile: ctx.composeFile,
+					verbose,
+					removeVolumes,
+					signal,
+				})
+				.catch((error: unknown) => failures.push(error));
+		}
+
+		for (const { name, stack } of stacks) {
+			try {
+				await envVars.execTeardown(
+					stack.down({ projectName, root, removeVolumes }),
+					{ secrets: false, signal, timeoutMs: 120_000 },
+				);
+				if (verbose) ctx.output.log(formatDone(`Stopped ${name}`));
+			} catch (error) {
+				failures.push(error);
+			}
+		}
+		return failures;
+	}
+
+	/** Record that the containers and `stacks` came down on purpose. */
+	function recordDown(
+		stacks: readonly ResolvedStack[],
+		removeVolumes: boolean,
+	) {
+		return recordTeardown(ctx, {
+			sessionId: runClaim.sessionId,
+			runtimes: [
+				...(hasCompose ? [ctx.runtime.name] : []),
+				...stacks.map(({ name }) => name),
+			],
+			removeVolumes,
+		});
+	}
+
 	/**
 	 * Tear down containers started during a boot that failed before becoming
 	 * ready, without touching volumes or another live run's containers.
@@ -508,7 +554,6 @@ export function createLifecycleApi(
 	async function teardownFailedBoot(): Promise<void> {
 		if (!containersStartedInCurrentBoot) return;
 		containersStartedInCurrentBoot = false;
-		const hasCompose = Object.keys(composeServicesOf(services)).length > 0;
 		const stacks = configuredStacks(config).filter(({ name }) =>
 			stacksUp.has(name),
 		);
@@ -516,50 +561,14 @@ export function createLifecycleApi(
 		serviceWatch.stop();
 		try {
 			await withProjectLifecycleLock(ctx.projectName, ctx.root, async () => {
-				const keepers = await readRunsKeepingServices(ctx.root, {
-					projectName: ctx.projectName,
-					sessionId: runClaim.sessionId,
-				});
-				if (keepers.length > 0) return;
+				if ((await otherLiveRuns()).length > 0) return;
 
-				if (hasCompose) {
-					ctx.ensureComposeFile();
-					await ctx.runtime
-						.down({
-							root: ctx.root,
-							projectName: ctx.projectName,
-							model: ctx.composeModel(),
-							composeFile: ctx.composeFile,
-							verbose: false,
-							removeVolumes: false,
-						})
-						.catch(() => {});
-				}
-				for (const { name, stack } of stacks) {
-					await envVars
-						.execTeardown(
-							stack.down({
-								projectName: ctx.projectName,
-								root: ctx.root,
-								removeVolumes: false,
-							}),
-							{ secrets: false, timeoutMs: 120_000 },
-						)
-						.catch(() => {});
-					stacksUp.delete(name);
-				}
-				await withdrawHostRoutes({
-					root: ctx.root,
-					pid: process.pid,
-				}).catch(() => {});
-				await recordTeardown(ctx, {
-					sessionId: runClaim.sessionId,
-					runtimes: [
-						...(hasCompose ? [ctx.runtime.name] : []),
-						...stacks.map(({ name }) => name),
-					],
-					removeVolumes: false,
-				}).catch(() => {});
+				await downServices(stacks, { verbose: false, removeVolumes: false });
+				for (const { name } of stacks) stacksUp.delete(name);
+				await withdrawHostRoutes({ root: ctx.root, pid: process.pid }).catch(
+					() => {},
+				);
+				await recordDown(stacks, false).catch(() => {});
 				await runClaim
 					.retireRun({ containersDown: hasCompose })
 					.catch(() => {});
@@ -570,41 +579,42 @@ export function createLifecycleApi(
 	}
 
 	/** The selection and preparation plan a start with these options makes. */
-	function planFor(options: PrepareOptions) {
-		const startPlan = ctx.getStartPlan(options.onlyApps, options.onlyServices);
-		const selection = {
-			appNames: startPlan.appNames,
-			requiredServiceKeys: startPlan.requiredServiceKeys,
-		};
+	function planFor(options: StartSettings): PlannedStart {
+		const { apps, appNames, requiredServiceKeys } = ctx.getStartPlan(
+			options.onlyApps,
+			options.onlyServices,
+		);
 		const plan = planPreparation(
 			config,
 			services,
+			{ requiredServiceKeys, apps, root: ctx.root },
 			{
-				requiredServiceKeys: selection.requiredServiceKeys,
-				apps: startPlan.apps,
-				root: ctx.root,
-			},
-			{
-				prepare: options.prepare ?? "all",
-				seed: options.seed ?? "auto",
-				schema: options.schema ?? "migrate",
-				spawn: options.startServers ?? true,
+				prepare: options.prepare,
+				seed: options.seed,
+				schema: options.schema,
+				spawn: options.startServers,
 			},
 		);
-		return { apps: startPlan.apps, selection, plan };
+		return { apps, selection: { appNames, requiredServiceKeys }, plan };
 	}
 
-	async function secretsSession(options: PrepareOptions): Promise<void> {
-		const { apps, plan } = planFor(options);
+	/** Check the Infisical session and the required secrets of a planned start. */
+	async function preflightSecrets(
+		{ apps, plan }: PlannedStart,
+		{ startServers, productionBuild, signal }: StartSettings,
+	): Promise<void> {
 		if (!plan.secrets) return;
-		const startServers = options.startServers ?? true;
-		const productionBuild = options.productionBuild ?? (startServers && isCI());
 		await preflightStartSecrets({
 			...plan.secrets,
-			signal: options.signal,
+			signal,
 			appEnv: (name) => envVars.buildPreflightAppEnv(name, productionBuild),
 			requiredApps: startServers ? startableApps(apps, productionBuild) : {},
 		});
+	}
+
+	async function secretsSession(options: PrepareOptions): Promise<void> {
+		const settings = withDefaults(options, config);
+		await preflightSecrets(planFor(settings), settings);
 	}
 
 	function prepare(options: PrepareOptions = {}): Promise<Prepared> {
@@ -620,14 +630,16 @@ export function createLifecycleApi(
 	}
 
 	async function prepareEnvironment(
-		options: PrepareOptions,
+		requested: PrepareOptions,
 	): Promise<Prepared> {
 		if (config.requireLocalHttps && !ctx.hosts?.active) {
 			throw new Error(
 				"This profile requires local HTTPS. Start it with buncargo dev --profile=<name> so the hosts daemon can serve its routes.",
 			);
 		}
-		const { signal, onPhase, prepare: mode = "all" } = options;
+		const options = withDefaults(requested, config);
+		const { signal, onPhase, verbose, wait, productionBuild } = options;
+		const mode = options.prepare;
 		signal?.throwIfAborted();
 
 		async function phase<T>(
@@ -644,35 +656,15 @@ export function createLifecycleApi(
 			}
 		}
 
-		const {
-			verbose = config.options?.verbose ?? true,
-			wait = true,
-			startServers = true,
-			// One decision for the whole start: containers, migrations, the seed
-			// and the apps all get the env of the commands that run. Without
-			// servers the caller runs its own processes (the CLI's dev servers,
-			// `startServers()`, `exec`), which are development unless asked.
-			productionBuild = startServers && isCI(),
-			seed: seedMode = "auto",
-			schema = "migrate",
-			onlyApps,
-			onlyServices,
-			autoStartDocker = config.docker?.autoStart,
-		} = options;
-
-		const { apps, selection, plan } = planFor(options);
-		if (startServers && mode === "all") {
+		const planned = planFor(options);
+		const { apps, selection, plan } = planned;
+		if (options.startServers && mode === "all") {
 			assertAppWorkingDirectories(apps, ctx.root, productionBuild);
 		}
 
 		// Cross-repo links: checked on full starts (`mode === "all"`), never
 		// blocking containers-only helpers like `prisma` or `sql`.
-		if (
-			options.checkLinks !== false &&
-			mode === "all" &&
-			config.links &&
-			Object.keys(config.links).length > 0
-		) {
+		if (options.checkLinks !== false && mode === "all") {
 			const { inspections } = await resolveLiveLinksAsync(
 				ctx.root,
 				config.links,
@@ -707,462 +699,296 @@ export function createLifecycleApi(
 			watchdog: options.watchdog !== false,
 			seed,
 			onPhase,
-			...(servicesReady ? { servicesReady } : {}),
+			servicesReady,
 		});
 
 		// From the plan, before anything runs: the hooks and `runSeed` are told
 		// the selection this preparation makes.
-		latest = { plan, prepared: prepared({ kind: "none" }) };
-
+		latest = planned;
 		ctx.onSecretsWait = (ms) => onPhase?.("secrets", ms);
 		containersStartedInCurrentBoot = false;
-		const secretsPlan = plan.secrets;
-		const preflightTask = secretsPlan
-			? startBackgroundTask(
-					(prefetchSignal) =>
-						preflightStartSecrets({
-							...secretsPlan,
-							signal: prefetchSignal,
-							appEnv: (name) =>
-								envVars.buildPreflightAppEnv(name, productionBuild),
-							requiredApps: startServers
-								? startableApps(apps, productionBuild)
-								: {},
-						}),
-					{ parent: signal },
-				)
-			: undefined;
-		if (preflightTask && signal) {
-			registerAbortCleanup(signal, preflightTask.settled());
+
+		// Before the port block, the claim and the first container: an
+		// expired Infisical session, HTTP 401, or missing required secret
+		// stops the start here instead of creating orphan containers.
+		await preflightSecrets(planned, options);
+
+		// After the session: an expired one changes nothing on the way out.
+		if (options.replaceStaleStacks) {
+			await replaceStaleStacksOn(
+				ctx.runtime,
+				{ root: ctx.root, projectPrefix: config.projectPrefix },
+				Object.values(ctx.ports),
+				{ signal, verbose },
+			);
 		}
 
-		try {
-			// Before the port block, the claim and the first container: an
-			// expired Infisical session, HTTP 401, or missing required secret
-			// stops the start here instead of creating orphan containers.
-			if (preflightTask) {
-				await preflightTask.promise;
-			}
+		await ctx.prepareStartAsync(options.onlyApps, options.onlyServices, signal);
 
-			// After the session: an expired one changes nothing on the way out.
-			if (options.replaceStaleStacks) {
-				await replaceStaleStacksOn(
-					ctx.runtime,
-					{ root: ctx.root, projectPrefix: config.projectPrefix },
-					Object.values(ctx.ports),
-					{ signal, verbose },
-				);
-			}
+		if (hasServices) broughtUp = "services";
+		else if (broughtUp === "unknown") broughtUp = "none";
 
-			await ctx.prepareStartAsync(onlyApps, onlyServices, signal);
+		const targetPorts = pick(
+			toPortMap(ports),
+			selection.requiredServiceKeys.flatMap((key) => [key, `${key}Secondary`]),
+		);
 
-			if (hasServices) broughtUp = "services";
-			else if (broughtUp === "unknown") broughtUp = "none";
-
-			const portMap = toPortMap(ports);
-			const targetPorts: Record<string, number> = {};
-			for (const serviceKey of selection.requiredServiceKeys) {
-				for (const name of [serviceKey, `${serviceKey}Secondary`]) {
-					const port = portMap[name];
-					if (port !== undefined) {
-						targetPorts[name] = port;
-					}
-				}
-			}
-
-			// Claimed before anything is created, so the sweep never sees a fresh
-			// container as unowned. The claim outlives this process: `stop()`
-			// retires it, `releaseRun()` releases it, and the sweep reads an
-			// owner that died without either as a crash.
-			if (hasServices) {
-				await runClaim.claimRun({
-					...options.claim,
-					production: productionBuild,
-					signal,
-				});
-				// A script that starts containers and then crashes needs someone to
-				// clean up after it, exactly as a `buncargo dev` does.
-				if (options.watchdog !== false) ensureWatchdog();
-			}
-
-			if (options.banner) {
-				ctx.logInfo(
-					productionBuild ? "Production Environment" : "Dev Environment",
-					undefined,
-					selection,
-				);
-			}
-
-			// Both subsets must fingerprint the same Compose artifact.
-			let artifactReady = false;
-
-			async function ensureSubset(
-				subset: Record<string, ResolvedService>,
-				noDeps = false,
-				subsetOptions: {
-					quiet?: boolean;
-					signal?: AbortSignal;
-					onServiceReady?: (name: string) => void;
-				} = {},
-			) {
-				const stepSignal = subsetOptions.signal ?? signal;
-				const stepVerbose = subsetOptions.quiet ? false : verbose;
-				// Stacks start themselves, beside Compose rather than after it.
-				const compose = composeServicesOf(subset);
-				const stacks = stacksForServices(config, Object.keys(subset));
-				if (Object.keys(compose).length === 0 && stacks.length === 0) {
-					return;
-				}
-
-				async function composeUp() {
-					if (!artifactReady) {
-						ctx.ensureComposeFile();
-						artifactReady = true;
-					}
-
-					const { started, assignedHostPorts } = await ensureServicesRunning({
-						signal: stepSignal,
-						runtime: ctx.runtime,
-						root: ctx.root,
-						projectName: ctx.projectName,
-						projectPrefix: config.projectPrefix,
-						envVars: envVars.buildEnvVars(productionBuild),
-						services: compose,
-						noDeps,
-						ports: targetPorts,
-						model: ctx.composeModel(),
-						composeFile: ctx.composeFile,
-						verbose: stepVerbose,
-						wait,
-						autoStartRuntime: autoStartDocker,
-						runtimeStartCommand: config.docker?.startCommand,
-						assignedPorts: ctx.assignedPortTargets(Object.keys(compose)),
-						onServiceReady: subsetOptions.onServiceReady,
-					});
-					if (started) containersStartedInCurrentBoot = true;
-					// Before the dotenv, migrations and anything else that reads a
-					// service's port.
-					ctx.adoptAssignedPorts(assignedHostPorts);
-				}
-
-				// One hold over Compose and the stacks: the sweep and `stop` take the
-				// same lock, so neither can tear a stack down while it comes up. The
-				// lock is not reentrant; nothing inside may take it again. Every
-				// step settles before it is released: one failing must not free the
-				// lock while `compose up` or another stack is still coming up.
-				await phase(
-					"containers",
-					() =>
-						withProjectLifecycleLock(
-							ctx.projectName,
-							ctx.root,
-							async () => {
-								const results = await Promise.allSettled([
-									Object.keys(compose).length > 0 ? composeUp() : undefined,
-									...stacks.map(async ({ name, stack }) => {
-										containersStartedInCurrentBoot = true;
-										await withDeadline(
-											(stackSignal) => stack.up(hookContext(stackSignal)),
-											STEP_TIMEOUT_MS,
-											stepSignal,
-										);
-										stacksUp.add(name);
-									}),
-								]);
-								for (const result of results) {
-									if (result.status === "rejected") throw result.reason;
-								}
-							},
-							{ signal: stepSignal },
-						),
-					stepSignal,
-				);
-			}
-
-			const seedRequiresServices = config.seed?.requiredServices?.length !== 0;
-			const hasLateServices = Object.keys(plan.lateServices).length > 0;
-			const canOverlapServices = canOverlapServicesWithApps({
-				hasServices,
-				mode,
-				startServers,
-				seedMode,
-				hasSeed: config.seed !== undefined,
-				seedSelected: plan.seedSelected,
-				seedBeforeApps: config.seed?.beforeApps,
-				seedAfterApps: plan.seedAfterApps,
-				seedRequiresServices,
-				hasBeforeServersHook: config.hooks?.beforeServers !== undefined,
-				hasAssignedPortTargets: () =>
-					Object.keys(
-						ctx.assignedPortTargets(
-							Object.keys(
-								composeServicesOf({
-									...plan.earlyServices,
-									...plan.lateServices,
-								}),
-							),
-						),
-					).length > 0,
-				apps,
+		// Claimed before anything is created, so the sweep never sees a fresh
+		// container as unowned. The claim outlives this process: `stop()`
+		// retires it, `releaseRun()` releases it, and the sweep reads an
+		// owner that died without either as a crash.
+		if (hasServices) {
+			await runClaim.claimRun({
+				...options.claim,
+				production: productionBuild,
+				signal,
 			});
+			// A script that starts containers and then crashes needs someone to
+			// clean up after it, exactly as a `buncargo dev` does.
+			if (options.watchdog !== false) ensureWatchdog();
+		}
 
-			if (canOverlapServices) {
-				await phase("dotenv", () => syncConfiguredEnvFile(verbose));
-				for (const path of renderGeneratedFiles(ctx, envVars)) {
-					if (verbose) ctx.output.log(formatDone(`Generated ${path}`));
-				}
+		if (options.banner) {
+			ctx.logInfo(
+				productionBuild ? "Production Environment" : "Dev Environment",
+				undefined,
+				selection,
+			);
+		}
 
-				if (seedMode !== "skip" && plan.seedMissingApps.length > 0 && verbose) {
-					ctx.output.log(
-						formatWarn(
-							seedSkippedLine(plan.seedMissingApps, Object.keys(apps)),
-						),
-					);
-				}
+		// Both subsets must fingerprint the same Compose artifact.
+		const writeArtifact = once(() => ctx.ensureComposeFile());
 
-				// When `afterPreparation` services require the pre-app seed to finish
-				// before they start, run that seed inside `bgPromise` right ahead of
-				// `lateServices` so service-free apps still start immediately.
-				const needsBackgroundSeed =
-					config.seed !== undefined &&
-					seedMode !== "skip" &&
-					!plan.seedAfterApps &&
-					!plan.seedOverlaps &&
-					plan.seedSelected;
-				const seed: PreparedSeed = needsBackgroundSeed
-					? { kind: "none" }
-					: await prepareSeed(plan, seedMode, (seedOptions) =>
-							phase("seed", () =>
-								runSeed({ verbose, productionBuild, signal, ...seedOptions }),
-							),
-						);
+		async function ensureSubset(
+			subset: Record<string, ResolvedService>,
+			step: {
+				signal?: AbortSignal;
+				quiet?: boolean;
+				noDeps?: boolean;
+				onServiceReady?: (name: string) => void;
+			},
+		) {
+			// Stacks start themselves, beside Compose rather than after it.
+			const compose = composeServicesOf(subset);
+			const stacks = stacksForServices(config, Object.keys(subset));
+			if (Object.keys(compose).length === 0 && stacks.length === 0) return;
 
-				const servicesReady = startBackgroundTask(
-					async (bgSignal) => {
-						try {
-							if (verbose) {
-								ctx.output.log(formatStep("🐳 Starting containers..."));
-							}
-
-							// When every migration explicitly declares its `requiredServices`
-							// and they form a proper subset of `earlyServices` (e.g. Postgres
-							// ready before Cube), overlap preparation as soon as those services
-							// pass readiness instead of waiting for unrelated slow containers.
-							const earlyNames = Object.keys(plan.earlyServices);
-							const composeEarlySet = new Set(
-								Object.keys(composeServicesOf(plan.earlyServices)),
-							);
-							const hasAssignedPorts =
-								Object.keys(ctx.assignedPortTargets(earlyNames)).length > 0;
-							const canOverlapPrepare =
-								wait &&
-								!hasAssignedPorts &&
-								!plan.beforeMigrations &&
-								earlyNames.length > 1 &&
-								plan.migrations.length > 0 &&
-								plan.migrations.every(
-									(m) =>
-										Array.isArray(m.requiredServices) &&
-										m.requiredServices.length > 0 &&
-										m.requiredServices.every((s) => composeEarlySet.has(s)),
-								);
-							const neededForPrepare = canOverlapPrepare
-								? new Set(
-										plan.migrations.flatMap((m) => m.requiredServices ?? []),
-									)
-								: undefined;
-							const overlapPrepare =
-								neededForPrepare !== undefined &&
-								neededForPrepare.size < earlyNames.length;
-
-							const readyEarly = new Set<string>();
-							let prepareTask:
-								ReturnType<typeof startBackgroundTask> | undefined;
-							const launchPrepare = (stepSignal: AbortSignal) =>
-								runPrepareSteps(plan, {
-									verbose,
-									production: productionBuild,
-									schema,
-									generate: true,
-									signal: stepSignal,
-									onPhase,
-									background: true,
-								});
-
-							const ensurePromise = ensureSubset(plan.earlyServices, false, {
-								quiet: true,
-								signal: bgSignal,
-								onServiceReady: overlapPrepare
-									? (name) => {
-											readyEarly.add(name);
-											if (
-												!prepareTask &&
-												[...neededForPrepare].every((s) => readyEarly.has(s))
-											) {
-												prepareTask = startBackgroundTask(launchPrepare, {
-													parent: bgSignal,
-												});
-											}
-										}
-									: undefined,
-							});
-
-							if (overlapPrepare) {
-								const ensureResult = await Promise.allSettled([ensurePromise]);
-								if (ensureResult[0].status === "rejected") {
-									await prepareTask?.interrupt(ensureResult[0].reason);
-									throw ensureResult[0].reason;
-								}
-								if (prepareTask) {
-									await prepareTask.promise;
-								}
-							} else {
-								await ensurePromise;
-							}
-
-							if (verbose) {
-								ctx.output.log(formatDone("Containers started"));
-							}
-							serviceWatch.watch(earlyNames);
-							if (wait) runClaim.servicesReady(earlyNames);
-
-							if (!prepareTask) {
-								await launchPrepare(bgSignal);
-							}
-
-							const afterContainersReady = config.hooks?.afterContainersReady;
-							if (afterContainersReady && plan.afterContainersReady) {
-								await phase(
-									"container hooks",
-									() =>
-										withDeadline(
-											(hookSignal) =>
-												afterContainersReady(hookContext(hookSignal)),
-											STEP_TIMEOUT_MS,
-											bgSignal,
-										),
-									bgSignal,
-								);
-							}
-
-							if (needsBackgroundSeed) {
-								const outcome = await phase(
-									"seed",
-									() => runSeed({ verbose, productionBuild, signal: bgSignal }),
-									bgSignal,
-								);
-								assertSeedSucceeded(outcome);
-							}
-
-							if (hasLateServices) {
-								await ensureSubset(plan.lateServices, true, {
-									quiet: true,
-									signal: bgSignal,
-								});
-								serviceWatch.watch(Object.keys(plan.lateServices));
-								if (wait)
-									runClaim.servicesReady(Object.keys(plan.lateServices));
-							}
-						} catch (error) {
-							await teardownFailedBoot();
-							throw error;
-						} finally {
-							if (pendingBackgroundServices === servicesReady) {
-								pendingBackgroundServices = undefined;
-							}
-						}
-					},
-					{ parent: signal },
-				);
-				pendingBackgroundServices = servicesReady;
-
-				const result = prepared(seed, servicesReady);
-				latest = { plan, prepared: result };
-				return result;
+			async function composeUp() {
+				writeArtifact();
+				const { started, assignedHostPorts } = await ensureServicesRunning({
+					signal: step.signal,
+					runtime: ctx.runtime,
+					root: ctx.root,
+					projectName: ctx.projectName,
+					projectPrefix: config.projectPrefix,
+					envVars: envVars.buildEnvVars(productionBuild),
+					services: compose,
+					noDeps: step.noDeps,
+					ports: targetPorts,
+					model: ctx.composeModel(),
+					composeFile: ctx.composeFile,
+					verbose: verbose && !step.quiet,
+					wait,
+					autoStartRuntime: options.autoStartDocker ?? config.docker?.autoStart,
+					runtimeStartCommand: config.docker?.startCommand,
+					assignedPorts: ctx.assignedPortTargets(Object.keys(compose)),
+					onServiceReady: step.onServiceReady,
+				});
+				if (started) containersStartedInCurrentBoot = true;
+				// Before the dotenv, migrations and anything else that reads a
+				// service's port.
+				ctx.adoptAssignedPorts(assignedHostPorts);
 			}
 
-			if (hasServices) {
-				await ensureSubset(plan.earlyServices);
-				serviceWatch.watch(Object.keys(plan.earlyServices));
-				if (wait) runClaim.servicesReady(Object.keys(plan.earlyServices));
-			}
+			// One hold over Compose and the stacks: the sweep and `stop` take the
+			// same lock, so neither can tear a stack down while it comes up. The
+			// lock is not reentrant; nothing inside may take it again. Every
+			// step settles before it is released: one failing must not free the
+			// lock while `compose up` or another stack is still coming up.
+			await phase(
+				"containers",
+				() =>
+					withProjectLifecycleLock(
+						ctx.projectName,
+						ctx.root,
+						async () => {
+							const results = await Promise.allSettled([
+								Object.keys(compose).length > 0 ? composeUp() : undefined,
+								...stacks.map(async ({ name, stack }) => {
+									containersStartedInCurrentBoot = true;
+									await callHook((context) => stack.up(context), step.signal);
+									stacksUp.add(name);
+								}),
+							]);
+							for (const result of results) {
+								if (result.status === "rejected") throw result.reason;
+							}
+						},
+						{ signal: step.signal },
+					),
+				step.signal,
+			);
+		}
 
-			// Before migrations, not just before servers: Prisma and friends read
-			// `.env` off disk themselves, so a stale port fails the migrate step.
+		/** `subset` came up: watch it, and once waited for, publish it `ready`. */
+		function markUp(subset: Record<string, ResolvedService>) {
+			const names = Object.keys(subset);
+			serviceWatch.watch(names);
+			if (wait) runClaim.servicesReady(names);
+		}
+
+		/**
+		 * The dotenvs and generated files. A value not known yet (a tunnel URL,
+		 * a capture) renders as the file's placeholder and re-renders later.
+		 */
+		async function writeFiles() {
 			await phase("dotenv", () => syncConfiguredEnvFile(verbose));
-
-			// Before anything reads them: values not known yet (a tunnel URL, a
-			// capture) render as the file's placeholder and re-render later.
 			for (const path of renderGeneratedFiles(ctx, envVars)) {
 				if (verbose) ctx.output.log(formatDone(`Generated ${path}`));
 			}
+		}
 
-			if (mode === "containers") return prepared({ kind: "none" });
+		async function runContainerHook(stepSignal = signal) {
+			const hook = config.hooks?.afterContainersReady;
+			if (!hook || !plan.afterContainersReady) return;
+			await phase(
+				"container hooks",
+				() => callHook(hook, stepSignal),
+				stepSignal,
+			);
+		}
 
-			try {
-				await runPrepareSteps(plan, {
-					verbose,
-					production: productionBuild,
-					schema,
-					generate: mode !== "migrate",
-					signal,
-					onPhase,
+		const seedNow = (force: boolean, stepSignal = signal) =>
+			phase(
+				"seed",
+				() => runSeed({ verbose, productionBuild, signal: stepSignal, force }),
+				stepSignal,
+			);
+
+		const usesAssignedPorts = () => {
+			const selected = { ...plan.earlyServices, ...plan.lateServices };
+			const names = Object.keys(composeServicesOf(selected));
+			return Object.keys(ctx.assignedPortTargets(names)).length > 0;
+		};
+		if (
+			canOverlapServicesWithApps(config, options, planned) &&
+			!usesAssignedPorts()
+		) {
+			await writeFiles();
+
+			// When `afterPreparation` services require the pre-app seed to finish
+			// before they start, run that seed in the background right ahead of
+			// them, so service-free apps still start immediately.
+			const seedsInBackground =
+				config.seed !== undefined &&
+				options.seed !== "skip" &&
+				!plan.seedAfterApps &&
+				!plan.seedOverlaps &&
+				plan.seedSelected;
+			const seed: PreparedSeed = seedsInBackground
+				? { kind: "none" }
+				: await prepareSeed(planned, options, seedNow);
+
+			async function prepareBesideApps(bgSignal: AbortSignal): Promise<void> {
+				if (verbose) {
+					ctx.output.log(formatStep("🐳 Starting containers..."));
+				}
+
+				const prepareSteps = (stepSignal: AbortSignal) =>
+					runPrepareSteps(plan, { ...options, signal: stepSignal }, true);
+				// Started early once the services the migrations need are up.
+				let earlySteps: BackgroundTask | undefined;
+				const needed = wait ? servicesAheadOfTheRest(plan) : undefined;
+				const waitingFor = new Set(needed);
+				try {
+					await ensureSubset(plan.earlyServices, {
+						quiet: true,
+						signal: bgSignal,
+						onServiceReady:
+							needed &&
+							((name) => {
+								waitingFor.delete(name);
+								if (waitingFor.size > 0) return;
+								earlySteps ??= startBackgroundTask(prepareSteps, {
+									parent: bgSignal,
+								});
+							}),
+					});
+				} catch (error) {
+					await earlySteps?.interrupt(error);
+					throw error;
+				}
+				await earlySteps?.promise;
+
+				if (verbose) ctx.output.log(formatDone("Containers started"));
+				markUp(plan.earlyServices);
+				if (!earlySteps) await prepareSteps(bgSignal);
+				await runContainerHook(bgSignal);
+				if (seedsInBackground) {
+					assertSeedSucceeded(await seedNow(false, bgSignal));
+				}
+
+				await ensureSubset(plan.lateServices, {
+					quiet: true,
+					signal: bgSignal,
+					noDeps: true,
 				});
-				if (mode === "migrate") return prepared({ kind: "none" });
+				markUp(plan.lateServices);
+			}
 
-				const afterContainersReady = config.hooks?.afterContainersReady;
-				if (afterContainersReady && plan.afterContainersReady) {
-					await phase("container hooks", () =>
-						withDeadline(
-							(hookSignal) => afterContainersReady(hookContext(hookSignal)),
-							STEP_TIMEOUT_MS,
-							signal,
-						),
-					);
-				}
+			const servicesReady = startBackgroundTask(
+				async (bgSignal) => {
+					try {
+						await prepareBesideApps(bgSignal);
+					} catch (error) {
+						await teardownFailedBoot();
+						throw error;
+					} finally {
+						if (pendingBackgroundServices === servicesReady) {
+							pendingBackgroundServices = undefined;
+						}
+					}
+				},
+				{ parent: signal },
+			);
+			pendingBackgroundServices = servicesReady;
+			return prepared(seed, servicesReady);
+		}
 
-				if (
-					config.seed?.beforeApps === false &&
-					!plan.seedAfterApps &&
-					Object.keys(plan.lateServices).length > 0 &&
-					verbose
-				) {
-					ctx.output.log(
-						formatStep(
-							"Seed will run before apps because selected services use afterPreparation.",
-						),
-					);
-				}
+		await ensureSubset(plan.earlyServices, { signal });
+		markUp(plan.earlyServices);
 
-				// `--seed` refuses this selection before it starts; an automatic seed says why it skips.
-				if (seedMode !== "skip" && plan.seedMissingApps.length > 0 && verbose) {
-					ctx.output.log(
-						formatWarn(
-							seedSkippedLine(plan.seedMissingApps, Object.keys(apps)),
-						),
-					);
-				}
+		// Before migrations, not just before servers: Prisma and friends read
+		// `.env` off disk themselves, so a stale port fails the migrate step.
+		await writeFiles();
+		if (mode === "containers") return prepared({ kind: "none" });
 
-				const seed = await prepareSeed(plan, seedMode, (seedOptions) =>
-					phase("seed", () =>
-						runSeed({ verbose, productionBuild, signal, ...seedOptions }),
+		try {
+			await runPrepareSteps(plan, options);
+			if (mode === "migrate") return prepared({ kind: "none" });
+
+			await runContainerHook();
+
+			if (
+				config.seed?.beforeApps === false &&
+				!plan.seedAfterApps &&
+				Object.keys(plan.lateServices).length > 0 &&
+				verbose
+			) {
+				ctx.output.log(
+					formatStep(
+						"Seed will run before apps because selected services use afterPreparation.",
 					),
 				);
-
-				// Early jobs already completed. --no-deps prevents Compose from rerunning them.
-				await ensureSubset(plan.lateServices, true);
-				serviceWatch.watch(Object.keys(plan.lateServices));
-				if (wait) runClaim.servicesReady(Object.keys(plan.lateServices));
-
-				const result = prepared(seed);
-				latest = { plan, prepared: result };
-				return result;
-			} catch (error) {
-				await teardownFailedBoot();
-				throw error;
 			}
+			const seed = await prepareSeed(planned, options, seedNow);
+
+			// Early jobs already completed. --no-deps prevents Compose from rerunning them.
+			await ensureSubset(plan.lateServices, { signal, noDeps: true });
+			markUp(plan.lateServices);
+			return prepared(seed);
 		} catch (error) {
-			await preflightTask?.interrupt(error);
+			await teardownFailedBoot();
 			throw error;
 		}
 	}
@@ -1173,11 +999,17 @@ export function createLifecycleApi(
 	 * fails fails the start.
 	 */
 	async function prepareSeed(
-		plan: PreparationPlan,
-		mode: "auto" | "force" | "skip",
-		run: (options: { force?: boolean }) => Promise<SeedOutcome>,
+		{ apps, plan }: PlannedStart,
+		{ seed: mode, verbose }: StartSettings,
+		run: (force: boolean) => Promise<SeedOutcome>,
 	): Promise<PreparedSeed> {
 		if (mode === "skip") return { kind: "none" };
+		// `--seed` refuses this selection before it starts; an automatic seed says why it skips.
+		if (plan.seedMissingApps.length > 0 && verbose) {
+			ctx.output.log(
+				formatWarn(seedSkippedLine(plan.seedMissingApps, Object.keys(apps))),
+			);
+		}
 		if (plan.seedAfterApps) {
 			return {
 				kind: "after-apps",
@@ -1191,13 +1023,13 @@ export function createLifecycleApi(
 			if (config.seed && !plan.seedSelected) {
 				return { kind: "ran", outcome: { status: "not-needed" } };
 			}
-			return { kind: "ran", outcome: await run({ force: true }) };
+			return { kind: "ran", outcome: await run(true) };
 		}
 
 		if (plan.seedOverlaps) return { kind: "overlap" };
 		if (!plan.seedSelected) return { kind: "none" };
 
-		const outcome = await run({});
+		const outcome = await run(false);
 		assertSeedSucceeded(outcome);
 		return { kind: "ran", outcome };
 	}
@@ -1273,13 +1105,13 @@ export function createLifecycleApi(
 		signal?.throwIfAborted();
 
 		const errors: unknown[] = [];
-		async function step(work: () => Promise<void>): Promise<boolean> {
+		/** What `work` resolved with; undefined when it failed. */
+		async function step<T>(work: () => Promise<T>): Promise<T | undefined> {
 			try {
-				await work();
-				return true;
+				return await work();
 			} catch (error) {
 				errors.push(error);
-				return false;
+				return undefined;
 			}
 		}
 
@@ -1290,38 +1122,19 @@ export function createLifecycleApi(
 
 		// Before anything comes down: cancel any overlapping preparation so it
 		// releases the project lock, and mute container-loss notices.
-		if (pendingBackgroundServices) {
-			await pendingBackgroundServices.interrupt(
-				new CancelledError("Environment stopped"),
-			);
-		}
+		await pendingBackgroundServices?.interrupt(
+			new CancelledError("Environment stopped"),
+		);
 		serviceWatch.stop();
 
-		const beforeStop = config.hooks?.beforeStop;
-		if (beforeStop) {
-			await step(() =>
-				withDeadline(
-					(hookSignal) => beforeStop(hookContext(hookSignal)),
-					STEP_TIMEOUT_MS,
-					signal,
-				),
-			);
-		}
+		const { beforeStop, afterServersStop } = config.hooks ?? {};
+		if (beforeStop) await step(() => callHook(beforeStop, signal));
 
 		await step(() => stopDevServers(ctx.ownedServerPids));
 		for (const name of Object.keys(ctx.ownedServerPids)) {
 			delete ctx.ownedServerPids[name];
 		}
-		const afterServersStop = config.hooks?.afterServersStop;
-		if (afterServersStop) {
-			await step(() =>
-				withDeadline(
-					(hookSignal) => afterServersStop(hookContext(hookSignal)),
-					STEP_TIMEOUT_MS,
-					signal,
-				),
-			);
-		}
+		if (afterServersStop) await step(() => callHook(afterServersStop, signal));
 		await step(() => ctx.closeEgressProxy());
 		await step(() => runClaim.releaseApps());
 
@@ -1331,95 +1144,42 @@ export function createLifecycleApi(
 			return settled(Object.keys(services).length === 0);
 		}
 
-		const hasCompose = Object.keys(composeServicesOf(services)).length > 0;
-
 		// Every stack, not just this run's selection: stop means the environment.
 		const stacks = configuredStacks(config);
-		let down = true;
-		let kept = false;
-		if (hasCompose || stacks.length > 0) {
-			down = await step(() =>
-				withProjectLifecycleLock(
-					ctx.projectName,
-					ctx.root,
-					async () => {
-						// Read under the lock every start takes before its
-						// containers: no run can claim them between this and the
-						// teardown.
-						const keepers = force
-							? []
-							: await readRunsKeepingServices(ctx.root, {
-									projectName: ctx.projectName,
-									sessionId: runClaim.sessionId,
-								});
-						if (keepers.length > 0) {
-							kept = true;
-							if (verbose) {
-								const pids = keepers.map((run) => run.pid).join(", ");
-								ctx.output.log(
-									formatStep(
-										`Kept ${ctx.projectName}'s services: another run uses them (pid ${pids}). stop({ force: true }) tears them down anyway.`,
-									),
-								);
-							}
-							return;
+		const downUnlessKept = () =>
+			withProjectLifecycleLock(
+				ctx.projectName,
+				ctx.root,
+				async () => {
+					// Read under the lock every start takes before its
+					// containers: no run can claim them between this and the
+					// teardown.
+					const keepers = force ? [] : await otherLiveRuns();
+					if (keepers.length > 0) {
+						if (verbose) {
+							const pids = keepers.map((run) => run.pid).join(", ");
+							ctx.output.log(
+								formatStep(
+									`Kept ${ctx.projectName}'s services: another run uses them (pid ${pids}). stop({ force: true }) tears them down anyway.`,
+								),
+							);
 						}
+						return "kept" as const;
+					}
 
-						// Each comes down whatever the one before did: a stack that
-						// fails must not leave the rest up. The first failure is
-						// thrown once all have been tried.
-						const failures: unknown[] = [];
-						if (hasCompose) {
-							ctx.ensureComposeFile();
-							await ctx.runtime
-								.down({
-									root: ctx.root,
-									projectName: ctx.projectName,
-									model: ctx.composeModel(),
-									composeFile: ctx.composeFile,
-									verbose,
-									removeVolumes,
-									signal,
-								})
-								.catch((error: unknown) => failures.push(error));
-						}
-
-						for (const { name, stack } of stacks) {
-							try {
-								await envVars.execTeardown(
-									stack.down({
-										projectName: ctx.projectName,
-										root: ctx.root,
-										removeVolumes,
-									}),
-									{ secrets: false, signal, timeoutMs: 120_000 },
-								);
-								if (verbose) ctx.output.log(formatDone(`Stopped ${name}`));
-							} catch (error) {
-								failures.push(error);
-							}
-						}
-
-						if (failures.length > 0) throw failures[0];
-					},
-					{ signal },
-				),
-			);
-			down &&= !kept;
-
-			if (down) {
-				await step(() =>
-					recordTeardown(ctx, {
-						sessionId: runClaim.sessionId,
-						runtimes: [
-							...(hasCompose ? [ctx.runtime.name] : []),
-							...stacks.map(({ name }) => name),
-						],
+					const failures = await downServices(stacks, {
+						verbose,
 						removeVolumes,
-					}),
-				);
-			}
-		}
+						signal,
+					});
+					if (failures.length > 0) throw failures[0];
+					return "down" as const;
+				},
+				{ signal },
+			);
+		const outcome = (await step(downUnlessKept)) ?? "failed";
+		const down = outcome === "down";
+		if (down) await step(() => recordDown(stacks, removeVolumes));
 
 		// Containers that did not come down, or that another run keeps, stay
 		// on record, released, for the next `stop` or the sweep to find.
@@ -1429,7 +1189,7 @@ export function createLifecycleApi(
 				: runClaim.releaseRun(),
 		);
 
-		if (down || kept) {
+		if (outcome !== "failed") {
 			broughtUp = "unknown";
 			stacksUp.clear();
 		}
@@ -1483,45 +1243,52 @@ export function createLifecycleApi(
 /**
  * Whether containers + migrations can overlap with service-free apps: no
  * synchronous pre-app seed is required before apps start (no seed configured,
- * `seed.beforeApps: false`, or a service-free `seed.afterApps`), no service
- * uses runtime-assigned ports, no user `beforeServers` hook expects containers
- * up first, and at least one startable app declares no `requiredServices`.
+ * `seed.beforeApps: false`, or a service-free `seed.afterApps`), no user
+ * `beforeServers` hook expects containers up first, and at least one startable
+ * app declares no `requiredServices`.
  */
-function canOverlapServicesWithApps(input: {
-	hasServices: boolean;
-	mode: NonNullable<PrepareOptions["prepare"]>;
-	startServers: boolean;
-	seedMode: NonNullable<PrepareOptions["seed"]>;
-	hasSeed: boolean;
-	seedSelected: boolean;
-	seedBeforeApps: boolean | undefined;
-	seedAfterApps: readonly string[] | undefined;
-	seedRequiresServices: boolean;
-	hasBeforeServersHook: boolean;
-	hasAssignedPortTargets: () => boolean;
-	apps: Readonly<Record<string, ResolvedApp>>;
-}): boolean {
-	if (!input.hasServices || input.mode !== "all" || !input.startServers) {
-		return false;
-	}
-	if (input.seedMode === "force" || input.hasBeforeServersHook) {
-		return false;
-	}
-	const serviceFreeAfterAppsSeed =
-		input.seedAfterApps !== undefined && !input.seedRequiresServices;
-	const blocksOnPreAppSeed =
-		input.hasSeed &&
-		input.seedMode !== "skip" &&
-		input.seedSelected &&
-		input.seedBeforeApps !== false &&
-		!serviceFreeAfterAppsSeed;
-	if (blocksOnPreAppSeed) {
-		return false;
-	}
-	const hasServiceFreeApp = Object.values(input.apps).some(
-		(app) =>
-			app.devCommand !== false && (app.requiredServices?.length ?? 0) === 0,
+function canOverlapServicesWithApps(
+	{ seed, hooks }: LifecycleContext["config"],
+	options: StartSettings,
+	{ apps, selection, plan }: PlannedStart,
+): boolean {
+	if (selection.requiredServiceKeys.length === 0) return false;
+	if (options.prepare !== "all" || !options.startServers) return false;
+	if (options.seed === "force" || hooks?.beforeServers) return false;
+
+	const seedNeedsOnlyApps =
+		plan.seedAfterApps !== undefined && seed?.requiredServices?.length === 0;
+	const seedHoldsApps =
+		seed !== undefined &&
+		options.seed !== "skip" &&
+		plan.seedSelected &&
+		seed.beforeApps !== false &&
+		!seedNeedsOnlyApps;
+	if (seedHoldsApps) return false;
+
+	return Object.values(apps).some(
+		(app) => app.devCommand !== false && !app.requiredServices?.length,
 	);
-	if (!hasServiceFreeApp) return false;
-	return !input.hasAssignedPortTargets();
+}
+
+/**
+ * The services every migration names, when they are ready before the other
+ * early ones could be (Postgres before Cube): the migrations need not wait for
+ * the rest. Undefined when one names none, or a stack's, or all are needed.
+ */
+function servicesAheadOfTheRest(
+	plan: PreparationPlan,
+): ReadonlySet<string> | undefined {
+	if (plan.beforeMigrations || plan.migrations.length === 0) return undefined;
+
+	const compose = composeServicesOf(plan.earlyServices);
+	const named = plan.migrations.map(
+		(migration) => migration.requiredServices ?? [],
+	);
+	const allNamed = named.every(
+		(names) => names.length > 0 && names.every((name) => name in compose),
+	);
+	const needed = new Set(named.flat());
+	const leavesOthers = needed.size < Object.keys(plan.earlyServices).length;
+	return allNamed && leavesOthers ? needed : undefined;
 }

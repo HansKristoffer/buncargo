@@ -11,13 +11,6 @@ interface ScannedStatement {
 	words: string[];
 }
 
-interface ScannedSql {
-	/** Statements with something besides whitespace and comments in them. */
-	statements: ScannedStatement[];
-	/** An unterminated string or comment, or a psql meta-command. */
-	unsure: boolean;
-}
-
 const WORD_START = /[A-Za-z_]/;
 const WORD_PART = /[A-Za-z0-9_$]/;
 const DOLLAR_TAG = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/;
@@ -59,13 +52,16 @@ function blockCommentEnd(text: string, start: number): number {
 	return -1;
 }
 
-/** Split SQL into top-level statements, skipping strings and comments. */
-function scanSql(text: string): ScannedSql {
+/**
+ * The top-level statements with something besides whitespace and comments in
+ * them. Undefined when the text cannot be read with certainty: an unterminated
+ * string or comment, or a psql meta-command.
+ */
+function scanSql(text: string): ScannedStatement[] | undefined {
 	const statements: ScannedStatement[] = [];
 	let start = 0;
 	let words: string[] = [];
 	let significant = false;
-	let unsure = false;
 
 	const endStatement = (end: number) => {
 		if (significant) statements.push({ text: text.slice(start, end), words });
@@ -75,10 +71,10 @@ function scanSql(text: string): ScannedSql {
 	};
 
 	let i = 0;
-	while (i < text.length && !unsure) {
-		const char = text[i] as string;
+	while (i < text.length) {
+		const char = text[i];
 		const previous = i > 0 ? text[i - 1] : "";
-		const afterIdentifier = previous !== "" && WORD_PART.test(previous);
+		const afterIdentifier = WORD_PART.test(previous);
 
 		if (char === ";") {
 			endStatement(i);
@@ -95,39 +91,34 @@ function scanSql(text: string): ScannedSql {
 			continue;
 		}
 		if (text.startsWith("/*", i)) {
-			const end = blockCommentEnd(text, i);
-			unsure = end < 0;
-			i = end;
+			i = blockCommentEnd(text, i);
+			if (i < 0) return undefined;
 			continue;
 		}
 
 		significant = true;
-		if (char === "\\") {
-			unsure = true;
-			continue;
-		}
+		if (char === "\\") return undefined;
 		if (char === "'" || char === '"') {
 			// E'...' takes backslash escapes; the E is already a word, harmlessly.
 			const escapes =
 				char === "'" &&
 				(previous === "E" || previous === "e") &&
-				!(i > 1 && WORD_PART.test(text[i - 2] as string));
-			const end = quoteEnd(text, i, char, escapes);
-			unsure = end < 0;
-			i = end;
+				!(i > 1 && WORD_PART.test(text[i - 2]));
+			i = quoteEnd(text, i, char, escapes);
+			if (i < 0) return undefined;
 			continue;
 		}
 		const tag =
 			char === "$" && !afterIdentifier && DOLLAR_TAG.exec(text.slice(i));
 		if (tag) {
 			const close = text.indexOf(tag[0], i + tag[0].length);
-			unsure = close < 0;
+			if (close < 0) return undefined;
 			i = close + tag[0].length;
 			continue;
 		}
 		if (WORD_START.test(char) && !afterIdentifier) {
 			let end = i + 1;
-			while (end < text.length && WORD_PART.test(text[end] as string)) end++;
+			while (end < text.length && WORD_PART.test(text[end])) end++;
 			words.push(text.slice(i, end).toLowerCase());
 			i = end;
 			continue;
@@ -135,8 +126,8 @@ function scanSql(text: string): ScannedSql {
 		i++;
 	}
 
-	if (!unsure) endStatement(text.length);
-	return { statements, unsure };
+	endStatement(text.length);
+	return statements;
 }
 
 /** Words that make a SELECT or WITH unfit for a subquery, or change data. */
@@ -163,15 +154,15 @@ const ROWS_ALIAS = "_buncargo_rows";
  * own line ({@link unwrapJsonErrors} corrects the number).
  */
 export function planJsonQuery(text: string): JsonQueryPlan {
-	const scanned = scanSql(text);
-	if (scanned.unsure) {
+	const statements = scanSql(text);
+	if (!statements) {
 		return {
 			wrap: false,
 			reason: "has a psql meta-command or an unclosed quote or comment",
 		};
 	}
 
-	const [statement, ...rest] = scanned.statements;
+	const [statement, ...rest] = statements;
 	if (!statement) return { wrap: false, reason: "has no statement" };
 	if (rest.length > 0) {
 		return { wrap: false, reason: "has more than one statement" };
@@ -211,13 +202,12 @@ function quotesInnerQuery(lines: readonly string[], index: number): boolean {
 export function unwrapJsonErrors(stderr: string): string {
 	const lines = stderr.split("\n");
 	for (let index = 0; index < lines.length; index++) {
-		const match = /^LINE (\d+):/.exec(lines[index] as string);
+		const match = /^LINE (\d+):/.exec(lines[index]);
 		if (!match || quotesInnerQuery(lines, index)) continue;
 		const wrapped = Number(match[1]);
 		const own = String(wrapped - 1);
 		const shrink = String(wrapped).length - own.length;
-		lines[index] =
-			`LINE ${own}:${(lines[index] as string).slice(match[0].length)}`;
+		lines[index] = `LINE ${own}:${lines[index].slice(match[0].length)}`;
 
 		const caret = lines[index + 1];
 		if (shrink > 0 && caret?.startsWith(" ".repeat(shrink))) {

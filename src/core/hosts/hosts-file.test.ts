@@ -12,7 +12,6 @@ import {
 	applyHostsBlock,
 	buildHostsBlock,
 	cleanHostsFileAsRoot,
-	extractManagedBlock,
 	HOSTS_BLOCK_END,
 	HOSTS_BLOCK_START,
 	syncHostsFile,
@@ -73,8 +72,10 @@ describe("hosts file block", () => {
 		expect(second).not.toContain("a.localhost");
 	});
 
-	it("extracts nothing when no block exists", () => {
-		expect(extractManagedBlock("127.0.0.1 localhost\n").block).toBeNull();
+	it("leaves a file with no block as it is", () => {
+		expect(applyHostsBlock("127.0.0.1 localhost\n", [])).toBe(
+			"127.0.0.1 localhost\n",
+		);
 	});
 });
 

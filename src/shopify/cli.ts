@@ -23,7 +23,7 @@ export const shopifyCli = cliTool({
 });
 
 /** How long `app info` may take when nobody is watching; with the terminal it has no limit. */
-const APP_INFO_TIMEOUT_MS = 15_000;
+export const APP_INFO_TIMEOUT_MS = 15_000;
 
 /** Where `@shopify/cli-kit` keeps its `conf` store, per platform. */
 export function shopifySessionFile(
@@ -76,9 +76,7 @@ function identities(value: unknown, depth = 0): StoredIdentity[] {
 export function readShopifySession(
 	file = shopifySessionFile(),
 ): ShopifySession | undefined {
-	const store = readJsonDocumentSync(file, (value) =>
-		isRecord(value) ? value : undefined,
-	);
+	const store = readJsonDocumentSync(file, isRecord);
 	const sessionStore = store?.sessionStore;
 	const currentSessionId = store?.currentSessionId;
 	if (
@@ -109,7 +107,7 @@ export function readShopifySession(
 /** A minute of slack: a token that expires mid-start is as good as expired. */
 export function isShopifySessionExpired(
 	session: ShopifySession,
-	now = Date.now(),
+	now: number,
 ): boolean {
 	return (
 		session.expiresAt !== undefined &&
@@ -122,12 +120,10 @@ export function isShopifySessionExpired(
  * expiry is known and still ahead. One with no readable expiry is not
  * expired, but nothing says it is current either.
  */
-export function isShopifySessionCurrent(
-	session: ShopifySession,
-	now = Date.now(),
-): boolean {
+export function isShopifySessionCurrent(session: ShopifySession): boolean {
 	return (
-		session.expiresAt !== undefined && !isShopifySessionExpired(session, now)
+		session.expiresAt !== undefined &&
+		!isShopifySessionExpired(session, Date.now())
 	);
 }
 
@@ -135,16 +131,17 @@ export function isShopifySessionCurrent(
 export function isShopifyAppLinked(root: string, clientId: string): boolean {
 	const project = readJsonDocumentSync(
 		join(root, ".shopify", "project.json"),
-		(value) => (isRecord(value) ? value : undefined),
+		isRecord,
 	);
 	const entry = project?.[clientId];
 	return typeof entry === "object" && entry !== null;
 }
 
 /**
- * `shopify app info --config <name> --json`: a cheap authenticated command.
- * It succeeds only when the session is valid (refreshing it if it can) and
- * the toml's `client_id` resolves to an app the account can see.
+ * Whether `shopify app info --config <name> --json` answers: a cheap
+ * authenticated command. It succeeds only when the session is valid
+ * (refreshing it if it can) and the toml's `client_id` resolves to an app the
+ * account can see.
  *
  * `terminal` hands it the real terminal, so an expired session can be
  * renewed right there; without it nothing can prompt and it just fails.
@@ -152,34 +149,25 @@ export function isShopifyAppLinked(root: string, clientId: string): boolean {
 export function shopifyAppInfo(
 	root: string,
 	config: string,
-	options: { terminal?: boolean; timeoutMs?: number } = {},
-): { ok: boolean; timedOut?: boolean; info?: Record<string, unknown> } {
+	options: { terminal: boolean; timeoutMs: number },
+): boolean {
+	const { terminal, timeoutMs } = options;
 	try {
 		const result = Bun.spawnSync(
 			[shopifyCli.resolve([root]), "app", "info", "--config", config, "--json"],
 			{
 				cwd: root,
-				stdin: options.terminal ? "inherit" : "ignore",
+				stdin: terminal ? "inherit" : "ignore",
 				stdout: "pipe",
-				stderr: options.terminal ? "inherit" : "pipe",
+				stderr: terminal ? "inherit" : "pipe",
 				env: shopifyCli.env(),
 				// A network call: it can hang, and nobody may be there to notice.
-				timeout: options.terminal
-					? undefined
-					: (options.timeoutMs ?? APP_INFO_TIMEOUT_MS),
+				timeout: terminal ? undefined : timeoutMs,
 			},
 		);
-
-		if (result.exitedDueToTimeout) return { ok: false, timedOut: true };
-		if (result.exitCode !== 0) return { ok: false };
-
-		try {
-			return { ok: true, info: JSON.parse(result.stdout.toString()) };
-		} catch {
-			return { ok: true };
-		}
+		return result.exitCode === 0;
 	} catch {
-		return { ok: false };
+		return false;
 	}
 }
 
@@ -187,34 +175,22 @@ export function shopifyAppInfo(
 export async function shopifyAppInfoAsync(
 	root: string,
 	config: string,
-	options: { timeoutMs?: number } = {},
-): Promise<{
-	ok: boolean;
-	timedOut?: boolean;
-	info?: Record<string, unknown>;
-}> {
+): Promise<{ ok: boolean; timedOut: boolean }> {
 	try {
 		const { execAsync } = await import("../core/process/exec");
-		const result = await execAsync(
+		const { exitCode, timedOut } = await execAsync(
 			[shopifyCli.resolve([root]), "app", "info", "--config", config, "--json"],
 			root,
 			{},
 			{
 				...execEnvOverrides(shopifyCli.env()),
-				timeoutMs: options.timeoutMs ?? APP_INFO_TIMEOUT_MS,
+				timeoutMs: APP_INFO_TIMEOUT_MS,
 				throwOnError: false,
 			},
 		);
-
-		if (result.timedOut) return { ok: false, timedOut: true };
-		if (result.exitCode !== 0) return { ok: false };
-
-		const parsed = safeJsonParse(result.stdout);
-		return parsed.ok && isRecord(parsed.data)
-			? { ok: true, info: parsed.data }
-			: { ok: true };
+		return { ok: exitCode === 0 && !timedOut, timedOut };
 	} catch {
-		return { ok: false };
+		return { ok: false, timedOut: false };
 	}
 }
 

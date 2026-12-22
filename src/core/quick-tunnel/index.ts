@@ -7,6 +7,7 @@ import { abortableSleep } from "../deadline";
 import {
 	quickTunnelMaxAttempts,
 	quickTunnelRetryBaseMs,
+	quickTunnelUrlTimeoutMs,
 } from "../runtime-flags";
 import { startCloudflaredTunnel } from "./cloudflared-process";
 import { ensureCloudflared } from "./install";
@@ -16,7 +17,6 @@ export function isRetryableQuickTunnelError(message: string): boolean {
 	return (
 		message.includes("429") ||
 		message.includes("Too Many Requests") ||
-		message.includes('status_code="429') ||
 		// Plain-text "error" or HTML error pages, see cloudflare/cloudflared#972
 		message.includes("failed to unmarshal quick Tunnel") ||
 		message.includes("failed to unmarshall quick Tunnel") ||
@@ -42,18 +42,18 @@ export async function startQuickTunnel(opts: {
 	const binary = await ensureCloudflared(signal);
 	const maxAttempts = quickTunnelMaxAttempts();
 	const baseMs = quickTunnelRetryBaseMs();
+	const timeoutMs = quickTunnelUrlTimeoutMs();
 
 	for (let attempt = 1; ; attempt++) {
-		signal?.throwIfAborted();
-		const tunnel = startCloudflaredTunnel(url, { binary, signal });
+		const tunnel = startCloudflaredTunnel(url, {
+			binary,
+			signal,
+			timeoutMs,
+			graceMs: 1000,
+		});
 		try {
 			return { url: await tunnel.url, close: tunnel.close };
 		} catch (e) {
-			try {
-				await tunnel.close();
-			} catch {
-				/* ignore */
-			}
 			signal?.throwIfAborted();
 			if (attempt >= maxAttempts || !isRetryableQuickTunnelError(String(e))) {
 				throw e;

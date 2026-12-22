@@ -66,7 +66,14 @@ const request = () =>
 const apiRow = async () => (await loadRuns())[0]?.apps[0];
 const restart = (names: string[], timeouts = DEV) =>
 	restartApps(
-		{ root, session: undefined, names, json: false, wait: undefined },
+		{
+			root,
+			session: undefined,
+			names,
+			json: false,
+			wait: undefined,
+			warmed: false,
+		},
 		timeouts,
 	);
 
@@ -134,6 +141,7 @@ it("exits 2 when no run of the checkout spawned apps", async () => {
 			names: ["mobile"],
 			json: false,
 			wait: undefined,
+			warmed: false,
 		},
 		NOBODY,
 	);
@@ -173,7 +181,7 @@ it("fans out multi-app restart in parallel and prints one JSON document with loo
 		mobile: { status: "started", apps: ["metro", "mobile"] },
 		search: {
 			status: "refused",
-			reason: "search needs redis.\nbuncargo dev --apps=api,search",
+			reason: "search is leased by another run.\nbuncargo stop --run=s2",
 		},
 	};
 	const active = new Set<string>();
@@ -195,6 +203,7 @@ it("fans out multi-app restart in parallel and prints one JSON document with loo
 						names: ["api", "mobile", "search"],
 						json: true,
 						wait: undefined,
+						warmed: false,
 					},
 					DEV,
 				);
@@ -229,8 +238,9 @@ it("fans out multi-app restart in parallel and prints one JSON document with loo
 			{
 				app: "search",
 				outcome: "refused",
-				message: "The run did not start search: search needs redis.",
-				hints: ["buncargo dev --apps=api,search"],
+				message:
+					"The run did not start search: search is leased by another run.",
+				hints: ["buncargo stop --run=s2"],
 			},
 		],
 	});
@@ -295,7 +305,7 @@ async function restartJson(
 	});
 	try {
 		await restartApps(
-			{ root, session: undefined, names, json: true, wait },
+			{ root, session: undefined, names, json: true, wait, warmed: false },
 			DEV,
 		);
 	} finally {
@@ -446,6 +456,7 @@ it("waits while the run queues a start behind its startup, and says so", async (
 						names: ["frontend"],
 						json: false,
 						wait: undefined,
+						warmed: false,
 					},
 					{ ...DEV, answerMs: 0 },
 				);
@@ -654,7 +665,14 @@ it("--wait reports each step of the restart as it sees it, timed from the reques
 			});
 			try {
 				const exit = await restartApps(
-					{ root, session: undefined, names: ["api"], json: false, wait: 0 },
+					{
+						root,
+						session: undefined,
+						names: ["api"],
+						json: false,
+						wait: 0,
+						warmed: false,
+					},
 					DEV,
 				);
 				expect(exit).toBe(RESTART_EXIT.ok);
@@ -750,6 +768,7 @@ it("prints and includes the app URL when starting or restarting a server app", a
 						names: ["frontend", "api"],
 						json: true,
 						wait: undefined,
+						warmed: false,
 					},
 					DEV,
 				);
@@ -833,6 +852,7 @@ it("prints URLs for each server app on a transitive start and skips portless wor
 							names: ["mobile", "jobs"],
 							json: true,
 							wait: undefined,
+							warmed: false,
 						},
 						DEV,
 					),
@@ -876,7 +896,14 @@ it("prints and records a URL that arrives while --wait waits for readiness", asy
 			});
 			try {
 				const exit = await restartApps(
-					{ root, session: undefined, names: ["api"], json: false, wait: 5 },
+					{
+						root,
+						session: undefined,
+						names: ["api"],
+						json: false,
+						wait: 5,
+						warmed: false,
+					},
 					DEV,
 				);
 				expect(exit).toBe(RESTART_EXIT.ok);

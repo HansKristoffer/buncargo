@@ -39,7 +39,10 @@ import {
 	nextMigrationTimestamp,
 	PRISMA_SQUASHED_CHAIN_EXIT,
 } from "./migration-chain";
-import { missingAppliedMigrations } from "./migrations-applied";
+import {
+	missingAppliedMigrations,
+	readMigrationRows,
+} from "./migrations-applied";
 import { generatePrismaClient } from "./schema-hash";
 
 /** The major version of the `prisma` package installed for `dir`, if any. */
@@ -90,6 +93,11 @@ export function destructivePrismaAction(
 	}
 
 	return undefined;
+}
+
+/** The user a database URL names, for the clients in the container. */
+function userOf(url: URL): string {
+	return decodeURIComponent(url.username) || "postgres";
 }
 
 /** The `dev.prisma` runner `createDevEnvironment` attaches. */
@@ -146,29 +154,23 @@ export function createPrismaRunner<
 		await allocate(service);
 		const composeFile = compose.ensureComposeFile();
 		const envVars = env.buildEnvVars();
-		const serviceConfig = env.services[service];
-		if (serviceConfig?.port === undefined) {
+		const configured = env.services[service];
+		if (configured.port === undefined) {
 			throw new Error(`Prisma service "${service}" is not configured`);
 		}
 
-		const port = toPortMap(env.ports)[service];
-		if (!port) {
-			throw new Error(`Service ${service} not found in dev environment ports`);
-		}
-
-		const healthCheckedServiceConfig: ResolvedService = {
-			...serviceConfig,
-			healthCheck: databaseHealthCheck(serviceConfig),
+		const database: ResolvedService = {
+			...configured,
+			healthCheck: databaseHealthCheck(configured),
 		};
-
 		await ensureServicesRunning({
 			runtime: containerRuntimeForEnv(env),
 			root: env.root,
 			projectName: env.projectName,
 			projectPrefix: env.projectPrefix,
 			envVars,
-			services: { [service]: healthCheckedServiceConfig },
-			ports: { [service]: port },
+			services: { [service]: database },
+			ports: { [service]: toPortMap(env.ports)[service] },
 			model: compose.composeModel(),
 			composeFile,
 			// Its progress would land in the stdout `buncargo prisma` keeps for Prisma.
@@ -181,31 +183,20 @@ export function createPrismaRunner<
 	async function prismaEnv(extraEnv: Readonly<Record<string, string>>) {
 		const envVars: Record<string, string> = env.buildEnvVars();
 		const target = extraEnv[urlEnvVar] ?? resolveDatabaseUrl(envVars);
-		const pointed = Object.fromEntries(
-			urlEnvVars.map((name) => [name, target]),
-		);
-		const inherited = { ...(await resolveSecrets(envVars)), ...process.env };
-
+		const setByBuncargo = {
+			...envVars,
+			...Object.fromEntries(urlEnvVars.map((name) => [name, target])),
+			...extraEnv,
+		};
 		// Only what buncargo did not set itself can point elsewhere.
-		const setByBuncargo = [
-			...Object.keys(envVars),
-			...Object.keys(pointed),
-			...Object.keys(extraEnv),
-		];
-		for (const name of setByBuncargo) {
-			delete inherited[name];
-		}
+		const inherited = { ...(await resolveSecrets(envVars)), ...process.env };
+		for (const name of Object.keys(setByBuncargo)) delete inherited[name];
 
 		return {
 			target,
 			foreign: foreignDatabaseUrls(inherited, target),
 			// Not `unsetEnv`: Prisma's agent guard reads those variables.
-			vars: agentAwareProcessEnv({
-				...inherited,
-				...envVars,
-				...pointed,
-				...extraEnv,
-			}),
+			vars: agentAwareProcessEnv({ ...inherited, ...setByBuncargo }),
 		};
 	}
 
@@ -276,14 +267,15 @@ export function createPrismaRunner<
 		args: readonly string[],
 		url: string,
 	): Promise<boolean> {
-		const migrate = args[0] === "migrate" ? args[1] : undefined;
-		if (migrate !== "deploy" && migrate !== "dev" && migrate !== "status") {
-			return false;
-		}
+		const [command, action] = args;
+		const readsChain =
+			command === "migrate" && ["deploy", "dev", "status"].includes(action);
+		if (!readsChain) return false;
 
 		const missing = await missingAppliedMigrations(
 			url,
 			join(env.root, cwd, resolved.migrations),
+			readMigrationRows,
 		);
 		if (!missing?.length) return false;
 
@@ -344,11 +336,10 @@ Examples:
 		purpose: string,
 	): Promise<string> {
 		const url = new URL(getDatabaseUrl());
-		const user = decodeURIComponent(url.username) || "postgres";
 		const created = await execInDatabaseService(
 			// Positional parameters rather than interpolation: nothing is re-parsed.
 			`psql -U "$1" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$2'" | grep -q 1 || createdb -U "$1" "$2"`,
-			user,
+			userOf(url),
 			database,
 		);
 		if (!created) {
@@ -382,39 +373,45 @@ Examples:
 	}
 
 	/**
-	 * `migrate diff` from `migrations` to `schema`, replaying the migrations
-	 * into `shadowUrl`. Prisma 7 renamed `--to-schema-datamodel` and dropped
-	 * `--shadow-database-url`: the shadow URL comes from prisma.config.ts,
-	 * which reads it from the environment set here.
+	 * `migrate diff` to `schema` from `migrations`, replayed into `shadowUrl`,
+	 * or from nothing without them. Prisma 7 renamed `--to-schema-datamodel` and
+	 * dropped `--shadow-database-url`: the shadow URL comes from
+	 * prisma.config.ts, which reads it from the environment set here.
 	 */
-	function diffArgs(
-		from: string[],
+	async function diffToSchema(
+		migrations: string | undefined,
 		schema: string,
 		shadowUrl: string,
-	): { args: string[]; modern: boolean } {
+		{
+			args,
+			captureStdout,
+		}: { args: readonly string[]; captureStdout: boolean },
+	) {
 		// Without an installed Prisma, assume the current major.
 		const modern = (installedPrismaMajor(join(env.root, cwd)) ?? 7) >= 7;
+		const from =
+			migrations === undefined
+				? ["--from-empty"]
+				: ["--from-migrations", migrations];
+		const to = modern
+			? ["--to-schema", schema]
+			: ["--to-schema-datamodel", schema];
 		const shadow =
-			!modern && from[0] === "--from-migrations"
-				? ["--shadow-database-url", shadowUrl]
-				: [];
-		return {
-			modern,
-			args: [
-				"migrate",
-				"diff",
-				...from,
-				...(modern
-					? ["--to-schema", schema]
-					: ["--to-schema-datamodel", schema]),
-				...shadow,
-				"--exit-code",
-			],
-		};
-	}
+			modern || migrations === undefined
+				? []
+				: ["--shadow-database-url", shadowUrl];
 
-	const PRISMA_7_SHADOW_HINT =
-		'   Prisma 7 reads the shadow database from prisma.config.ts: set datasource.shadowDatabaseUrl to env("SHADOW_DATABASE_URL").';
+		const result = await spawnPrisma(
+			["migrate", "diff", ...from, ...to, ...shadow, "--exit-code", ...args],
+			{ env: { SHADOW_DATABASE_URL: shadowUrl }, captureStdout },
+		);
+		if (result.exitCode === 1 && modern) {
+			console.error(
+				'   Prisma 7 reads the shadow database from prisma.config.ts: set datasource.shadowDatabaseUrl to env("SHADOW_DATABASE_URL").',
+			);
+		}
+		return result;
+	}
 
 	async function migrateCheck(
 		options: PrismaMigrateCheckOptions = {},
@@ -424,17 +421,12 @@ Examples:
 		const shadow = `${devDatabaseName()}_shadow`.replace(/[^A-Za-z0-9_]/g, "_");
 		const shadowUrl = await createServiceDatabase(shadow, "migrate-check");
 
-		const { args, modern } = diffArgs(
-			["--from-migrations", options.migrations ?? resolved.migrations],
+		const { exitCode: code } = await diffToSchema(
+			options.migrations ?? resolved.migrations,
 			options.schema ?? resolved.schema,
 			shadowUrl,
+			{ args: options.args ?? [], captureStdout: false },
 		);
-		const { exitCode: code } = await spawnPrisma(
-			[...args, ...(options.args ?? [])],
-			{ env: { SHADOW_DATABASE_URL: shadowUrl } },
-		);
-
-		if (code === 1 && modern) console.error(PRISMA_7_SHADOW_HINT);
 
 		if (code === 0) console.error("✅ Migrations match the schema.");
 		if (code === 2) {
@@ -464,31 +456,24 @@ Examples:
 		const scratch = `scratch_migration_new_${process.pid}`;
 		const shadowUrl = await createServiceDatabase(scratch, "migration new");
 
-		const { args, modern } = diffArgs(
-			existing.length > 0
-				? ["--from-migrations", resolved.migrations]
-				: ["--from-empty"],
-			resolved.schema,
-			shadowUrl,
-		);
-
 		let diff: { exitCode: number; stdout: string };
 		try {
-			diff = await spawnPrisma([...args, "--script"], {
-				env: { SHADOW_DATABASE_URL: shadowUrl },
-				captureStdout: true,
-			});
+			diff = await diffToSchema(
+				existing.length > 0 ? resolved.migrations : undefined,
+				resolved.schema,
+				shadowUrl,
+				{ args: ["--script"], captureStdout: true },
+			);
 		} finally {
 			// Best effort: Prisma resets a shadow database before replaying into
 			// it, so one left behind does no harm.
 			await execInDatabaseService(
 				'dropdb -U "$1" --if-exists "$2"',
-				decodeURIComponent(new URL(shadowUrl).username) || "postgres",
+				userOf(new URL(shadowUrl)),
 				scratch,
 			).catch(() => false);
 		}
 
-		if (diff.exitCode === 1 && modern) console.error(PRISMA_7_SHADOW_HINT);
 		if (diff.exitCode !== 0 && diff.exitCode !== 2) {
 			return { status: "failed", exitCode: diff.exitCode };
 		}

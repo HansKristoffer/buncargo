@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { useTempHome } from "../test-env.testing";
 import { getServiceManifestPath } from "./paths";
@@ -94,7 +94,6 @@ const manifest: HostsServiceManifest = {
 	buncargoVersion: "6.0.0",
 	program: "/opt/homebrew/bin/bun",
 	args: ["/usr/local/libexec/buncargo/hostsd-6.0.0.js"],
-	installedAt: new Date().toISOString(),
 };
 
 describe("service manifest", () => {
@@ -104,10 +103,10 @@ describe("service manifest", () => {
 			args: ["/usr/local/libexec/buncargo/hostsd-6.0.0.js"],
 			buncargoVersion: "6.0.0",
 		});
-		expect(readHostsServiceManifest()).toEqual({
-			...manifest,
-			installedAt: expect.any(String),
-		});
+		expect(readHostsServiceManifest()).toMatchObject(manifest);
+		// In the file for people to read; nothing reads it back.
+		const written = JSON.parse(readFileSync(getServiceManifestPath(), "utf8"));
+		expect(written.installedAt).toEqual(expect.any(String));
 	});
 
 	it("reads as absent when the file is missing", () => {

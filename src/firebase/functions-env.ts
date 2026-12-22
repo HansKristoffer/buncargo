@@ -7,6 +7,7 @@
 
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { mapValues } from "hanzio";
 import { writeFileAtomicSync } from "../core/registry-file";
 import { readInfisicalProjectId } from "../core/secrets/project-config";
 import {
@@ -117,13 +118,11 @@ export function renderFunctionsEnvFile(
 	const skippedKeys: string[] = [];
 	const lines: string[] = [BUNCARGO_FUNCTIONS_ENV_HEADER];
 
-	const keys = Object.keys(values).sort((a, b) => a.localeCompare(b));
-	const guardEnv = functionsEgressEnv(options.egressEnv ?? {});
-	const guardKeys = Object.keys(guardEnv).sort((a, b) => a.localeCompare(b));
-	const guarded = new Set(guardKeys);
-	for (const key of keys) {
-		const raw = values[key];
-		if (raw === undefined || guarded.has(key)) continue;
+	const byKey = ([a]: [string, unknown], [b]: [string, unknown]) =>
+		a.localeCompare(b);
+	const guard = functionsEgressEnv(options.egressEnv ?? {});
+	for (const [key, raw] of Object.entries(values).sort(byKey)) {
+		if (raw === undefined || Object.hasOwn(guard, key)) continue;
 		const excluded = exclude.some((pattern) =>
 			matchesSecretPattern(key, pattern),
 		);
@@ -139,13 +138,14 @@ export function renderFunctionsEnvFile(
 		writtenKeys.push(key);
 	}
 
-	if (guardKeys.length > 0) {
+	const guardEntries = Object.entries(guard).sort(byKey);
+	if (guardEntries.length > 0) {
 		lines.push(
 			"# The run's egress guard, for the process that lists the functions",
 		);
 	}
-	for (const key of guardKeys) {
-		lines.push(serializeFunctionsEnvEntry(key, guardEnv[key] ?? ""));
+	for (const [key, value] of guardEntries) {
+		lines.push(serializeFunctionsEnvEntry(key, value));
 		writtenKeys.push(key);
 	}
 
@@ -157,7 +157,7 @@ export function renderFunctionsEnvFile(
 }
 
 /** The egress variables a functions `.env` can hold: `HTTP_PROXY`, `NO_PROXY`, … */
-export function functionsEgressEnv(
+function functionsEgressEnv(
 	egressEnv: Readonly<Record<string, string>>,
 ): Record<string, string> {
 	return Object.fromEntries(
@@ -172,8 +172,7 @@ export function resolveFunctionsSourceDir(
 	return functionsSourceDirs(rawFirebaseConfig)[0];
 }
 
-export interface FunctionsEnvHandle {
-	readonly path: string;
+interface FunctionsEnvHandle {
 	/**
 	 * Write `content` again, keeping the backup: after a functions build
 	 * emptied the folder, or when the egress proxy moved.
@@ -198,7 +197,6 @@ function readDiskBackup(
 	targetPath: string,
 ): { content: Buffer; mode: number } | undefined {
 	const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
-	if (!existsSync(dataPath)) return undefined;
 	try {
 		const content = readFileSync(dataPath);
 		let mode = 0o600;
@@ -208,6 +206,7 @@ function readDiskBackup(
 		}
 		return { content, mode };
 	} catch {
+		// None, or not readable.
 		return undefined;
 	}
 }
@@ -222,23 +221,23 @@ export function writeFunctionsEnvFile(
 	content: string,
 	backupDir: string,
 ): FunctionsEnvHandle {
-	let backup: { content: Buffer; mode: number } | undefined;
+	const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
+	const existing = existsSync(targetPath)
+		? readFileSync(targetPath)
+		: undefined;
+	const isUsers =
+		existing !== undefined &&
+		!existing.toString("utf8").startsWith(BUNCARGO_FUNCTIONS_ENV_HEADER);
 
-	if (existsSync(targetPath)) {
-		const existing = readFileSync(targetPath);
-		const text = existing.toString("utf8");
-		if (!text.startsWith(BUNCARGO_FUNCTIONS_ENV_HEADER)) {
-			const mode = statSync(targetPath).mode & 0o777;
-			backup = { content: existing, mode };
-			const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
-			writeFileAtomicSync(dataPath, existing, { mode: 0o600 });
-			writeFileAtomicSync(metaPath, mode.toString(8), { mode: 0o600 });
-		} else {
-			// A prior crashed run left our generated file on disk; recover its
-			// persisted user backup so the next clean exit restores it.
-			backup = readDiskBackup(backupDir, targetPath);
-		}
+	let backup: ReturnType<typeof readDiskBackup>;
+	if (isUsers) {
+		const mode = statSync(targetPath).mode & 0o777;
+		backup = { content: existing, mode };
+		writeFileAtomicSync(dataPath, existing, { mode: 0o600 });
+		writeFileAtomicSync(metaPath, mode.toString(8), { mode: 0o600 });
 	} else {
+		// A prior crashed run may have left our generated file on disk; recover
+		// its persisted user backup so the next clean exit restores it.
 		backup = readDiskBackup(backupDir, targetPath);
 	}
 
@@ -246,7 +245,6 @@ export function writeFunctionsEnvFile(
 
 	let restored = false;
 	return {
-		path: targetPath,
 		rewrite: (next) => {
 			if (restored) return;
 			// After every watch rebuild: one that kept its output folder kept the
@@ -267,19 +265,16 @@ export function writeFunctionsEnvFile(
 					writeFileAtomicSync(targetPath, toRestore.content, {
 						mode: toRestore.mode,
 					});
-					const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
 					rmSync(dataPath, { force: true });
 					rmSync(metaPath, { force: true });
 					return;
 				}
-				if (existsSync(targetPath)) {
-					const current = readFileSync(targetPath, "utf8");
-					if (current.startsWith(BUNCARGO_FUNCTIONS_ENV_HEADER)) {
-						rmSync(targetPath, { force: true });
-					}
+				const current = readFileSync(targetPath, "utf8");
+				if (current.startsWith(BUNCARGO_FUNCTIONS_ENV_HEADER)) {
+					rmSync(targetPath, { force: true });
 				}
 			} catch {
-				// Best-effort cleanup on shutdown.
+				// Best-effort cleanup on shutdown; the file may be gone already.
 			}
 		},
 	};
@@ -312,13 +307,20 @@ export interface FirebaseFunctionsEnvOptions {
 	keepOnExit?: boolean;
 }
 
-/** A Functions `.env` this run wrote, and what it was rendered from. */
-export interface WrittenFunctionsEnv {
-	readonly handle: FunctionsEnvHandle;
-	readonly values: EnvValues;
-	readonly isolateCredentials: boolean;
-	/** The egress variables in the file now, compared when the app respawns. */
-	egressEnv: Readonly<Record<string, string>>;
+/** A Functions `.env` this run wrote, which it can write again until it ends. */
+export interface RunFunctionsEnv {
+	readonly path: string;
+	/** Write it again, after a build emptied the folder. */
+	rewrite(): void;
+	/** Point it at the run's egress proxy, when that moved. */
+	followEgress(egressEnv: Readonly<Record<string, string>>): void;
+	/**
+	 * Restore the user's file or remove ours. With `keep`, write it once more
+	 * without the egress guard's variables instead: a kept `.env` outlives the
+	 * proxy, and one pointing at its dead port would break the next manual
+	 * emulator start, and a deploy would upload it.
+	 */
+	end(keep: boolean): void;
 }
 
 /**
@@ -331,11 +333,10 @@ export function functionsSecretDefaults(
 	runDefaults: SecretsScopeInput | false | undefined,
 	configSecrets: SecretsScopeInput | false | undefined,
 ): SecretsScopeInput | false | undefined {
-	const base = runDefaults !== undefined ? runDefaults : configSecrets;
-	if (base === false) return false;
-	if (base !== undefined) return base;
-	const fromFile = readInfisicalProjectId(root);
-	return fromFile ? { projectId: fromFile } : undefined;
+	const declared = runDefaults ?? configSecrets;
+	if (declared !== undefined) return declared;
+	const projectId = readInfisicalProjectId(root);
+	return projectId ? { projectId } : undefined;
 }
 
 /**
@@ -349,138 +350,75 @@ export async function loadFunctionsEnvValues(
 	secretDefaults: SecretsScopeInput | false | undefined,
 ): Promise<EnvValues> {
 	const mergedValues: EnvValues = {};
-	const required =
-		fnEnv.secrets && secretDefaults !== false
-			? requiredSecretKeys(fnEnv.secrets)
-			: [];
-	if (fnEnv.secrets && secretDefaults !== false) {
+	const secrets = secretDefaults === false ? undefined : fnEnv.secrets;
+	const required = requiredSecretKeys(secrets);
+	if (secrets) {
 		const { describeSecretsError, fetchEachScope } =
 			await import("../core/secrets/index");
 		// Fetched, not `loadScopeSecrets`: a key overridden in the developer's
 		// shell is kept in `functions/.env` with the shell's value, not dropped.
 		const layers = await fetchEachScope(
-			resolveScopes(fnEnv.secrets, secretDefaults),
+			resolveScopes(secrets, secretDefaults),
 			{ signal: ctx.signal, warning: describeSecretsError },
 		);
-		const fetchedSecrets: Record<string, string> = {};
-		for (const layer of layers) Object.assign(fetchedSecrets, layer);
-		for (const key of Object.keys(fetchedSecrets)) {
-			const shellValue = process.env[key];
-			mergedValues[key] =
-				shellValue !== undefined ? shellValue : fetchedSecrets[key];
-		}
-		for (const key of required) {
-			const shellValue = process.env[key];
-			if (shellValue !== undefined) mergedValues[key] = shellValue;
+		const fetched: Record<string, string> = Object.assign({}, ...layers);
+		for (const key of [...Object.keys(fetched), ...required]) {
+			const value = process.env[key] ?? fetched[key];
+			if (value !== undefined) mergedValues[key] = value;
 		}
 	}
+	Object.assign(
+		mergedValues,
+		typeof fnEnv.values === "function" ? fnEnv.values(ctx) : fnEnv.values,
+	);
 
-	if (fnEnv.values) {
-		const extra =
-			typeof fnEnv.values === "function" ? fnEnv.values(ctx) : fnEnv.values;
-		Object.assign(mergedValues, extra);
-	}
-
-	if (required.length > 0) {
-		const missing = missingKeys(
-			required,
-			Object.fromEntries(
-				Object.entries(mergedValues)
-					.filter(([, value]) => value !== undefined)
-					.map(([key, value]) => [key, String(value)]),
-			),
+	const missing = missingKeys(
+		required,
+		mapValues(mergedValues, (value) =>
+			value === undefined ? undefined : String(value),
+		),
+	);
+	if (missing.length > 0) {
+		throw new Error(
+			`Required Firebase functionsEnv secrets are missing: ${missing.join(", ")}. Add them to Infisical or export them in your shell.`,
 		);
-		if (missing.length > 0) {
-			throw new Error(
-				`Required Firebase functionsEnv secrets are missing: ${missing.join(", ")}. Add them to Infisical or export them in your shell.`,
-			);
-		}
 	}
 	return mergedValues;
 }
 
-/** How a run renders its Functions `.env`. */
-interface RunFunctionsEnvRender {
-	readonly exclude: readonly string[] | undefined;
-	readonly isolateCredentials: boolean;
-}
-
 /**
  * Write a run's Functions `.env` at `targetPath`, the egress guard's
- * variables (`egressEnv`, already {@link functionsEgressEnv}) in it: the
- * process that lists the functions gets this file and not the emulator's
- * environment.
+ * variables in it: the process that lists the functions gets this file and
+ * not the emulator's environment.
  */
 export function writeRunFunctionsEnv(
 	targetPath: string,
 	values: EnvValues,
-	egressEnv: Readonly<Record<string, string>>,
-	render: RunFunctionsEnvRender & { readonly backupDir: string },
-): WrittenFunctionsEnv {
-	const content = renderFunctionsEnvFile(values, {
-		exclude: render.exclude,
-		isolateCredentials: render.isolateCredentials,
-		egressEnv,
-	}).content;
-	const handle = writeFunctionsEnvFile(targetPath, content, render.backupDir);
+	options: Pick<RenderFunctionsEnvOptions, "exclude" | "isolateCredentials"> & {
+		readonly egressEnv: Readonly<Record<string, string>>;
+		readonly backupDir: string;
+	},
+): RunFunctionsEnv {
+	const { exclude, isolateCredentials, backupDir } = options;
+	let egressEnv = functionsEgressEnv(options.egressEnv);
+	const render = () =>
+		renderFunctionsEnvFile(values, { exclude, isolateCredentials, egressEnv })
+			.content;
+	const handle = writeFunctionsEnvFile(targetPath, render(), backupDir);
+
 	return {
-		handle,
-		values,
-		isolateCredentials: render.isolateCredentials,
-		egressEnv,
+		path: targetPath,
+		rewrite: () => handle.rewrite(render()),
+		followEgress(next) {
+			const moved = functionsEgressEnv(next);
+			if (Bun.deepEquals(moved, egressEnv)) return;
+			egressEnv = moved;
+			handle.rewrite(render());
+		},
+		end(keep) {
+			if (!keep) return handle.restore();
+			egressEnv = {};
+			handle.rewrite(render());
+		},
 	};
-}
-
-/**
- * Write a run's Functions `.env` again from what it was rendered from: after
- * a build emptied the folder, or with the proxy's new address (`egressEnv`).
- */
-export function rewriteRunFunctionsEnv(
-	written: WrittenFunctionsEnv,
-	render: RunFunctionsEnvRender,
-	egressEnv?: Readonly<Record<string, string>>,
-): void {
-	if (egressEnv) written.egressEnv = functionsEgressEnv(egressEnv);
-	written.handle.rewrite(
-		renderFunctionsEnvFile(written.values, {
-			exclude: render.exclude,
-			isolateCredentials: render.isolateCredentials,
-			egressEnv: written.egressEnv,
-		}).content,
-	);
-}
-
-/**
- * End a run's Functions `.env`: restore the user's file or remove it, or with
- * `keepOnExit` write it again without the egress guard's variables. A kept
- * `.env` outlives the proxy: one pointing at its dead port would break the
- * next manual emulator start, and a deploy would upload it.
- */
-export function endRunFunctionsEnv(
-	written: WrittenFunctionsEnv,
-	fnEnv: FirebaseFunctionsEnvOptions | undefined,
-): void {
-	if (!fnEnv?.keepOnExit) {
-		written.handle.restore();
-		return;
-	}
-	written.handle.rewrite(
-		renderFunctionsEnvFile(written.values, {
-			exclude: fnEnv.exclude,
-			isolateCredentials: written.isolateCredentials,
-		}).content,
-	);
-}
-
-/** Whether the file's egress variables differ from `egressEnv`'s. */
-export function functionsEgressChanged(
-	written: WrittenFunctionsEnv,
-	egressEnv: Readonly<Record<string, string>>,
-): boolean {
-	const next = functionsEgressEnv(egressEnv);
-	const keys = Object.keys(written.egressEnv);
-	const same =
-		keys.length === Object.keys(next).length &&
-		keys.every((key) => written.egressEnv[key] === next[key]);
-	return !same;
 }

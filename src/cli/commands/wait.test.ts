@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { startTimer } from "hanzio";
 import {
 	buildRunEntry,
 	patchRun,
@@ -70,14 +71,18 @@ it("holds until the app stops", async () => {
 	await patchRun("wait-session", {
 		apps: [{ name: "platform", status: "ready" }],
 	});
+	// It says nothing once it holds. Without `--hold` it answers at that point:
+	// that many times over is enough, on however busy a machine.
+	const elapsed = startTimer();
+	expect(await wait("--app=platform").exited).toBe(0);
 	const child = wait("--app=platform", "--hold");
-	await Bun.sleep(1500);
+	await Bun.sleep(Math.max(1500, 4 * elapsed()));
 	expect(child.exitCode).toBeNull();
 	await patchRun("wait-session", {
 		apps: [{ name: "platform", status: "stopped" }],
 	});
 	expect(await child.exited).toBe(0);
-}, 10_000);
+}, 30_000);
 
 // A signal wins over what the poll read, even an app that came up in it:
 // the wait reports it interrupted (128 + the signal), never healthy.
@@ -167,6 +172,7 @@ describe("wait --step", () => {
 		const verdict = stepVerdict(app, {
 			pattern: /functions loaded/,
 			sinceMs: 2_000,
+			startedMs: 2_000,
 			seen,
 		});
 		expect(verdict.kind).toBe("reached");
@@ -179,7 +185,12 @@ describe("wait --step", () => {
 	it("stops at a failed step that comes before a match, and reports each step once", () => {
 		const seen = new Set<string>();
 		const pending = row([{ text: "functions rebuild started", at: at(2_000) }]);
-		const input = { pattern: /functions loaded/, sinceMs: 0, seen };
+		const input = {
+			pattern: /functions loaded/,
+			sinceMs: 0,
+			startedMs: 0,
+			seen,
+		};
 		expect(stepVerdict(pending, input)).toMatchObject({ kind: "pending" });
 		const failed = row([
 			{ text: "functions rebuild started", at: at(2_000) },
@@ -226,7 +237,12 @@ describe("wait --step", () => {
 			},
 		]);
 		expect(
-			stepVerdict(app, { pattern: /reload/, sinceMs: 0, seen: new Set() }).kind,
+			stepVerdict(app, {
+				pattern: /reload/,
+				sinceMs: 0,
+				startedMs: 0,
+				seen: new Set(),
+			}).kind,
 		).toBe("failed");
 	});
 
@@ -234,7 +250,7 @@ describe("wait --step", () => {
 		expect(
 			stepVerdict(
 				{ name: "firebase", status: "failed" },
-				{ pattern: /x/, sinceMs: 0, seen: new Set() },
+				{ pattern: /x/, sinceMs: 0, startedMs: 0, seen: new Set() },
 			).kind,
 		).toBe("down");
 	});

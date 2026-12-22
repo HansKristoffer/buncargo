@@ -128,10 +128,7 @@ export const NEXT_LOCAL_BIN =
  * Scales up to 16 threads on idle high-core hosts (where Turbopack throughput
  * peaks) while backing off gracefully when host CPU load is high.
  */
-export function defaultNextConcurrency(
-	cpus = availableParallelism(),
-	load1m = loadavg()[0] ?? 0,
-): number {
+export function defaultNextConcurrency(cpus: number, load1m: number): number {
 	if (cpus <= 4) return Math.max(1, cpus);
 	if (cpus < 16) return Math.max(4, Math.min(8, Math.floor(cpus / 2)));
 	const maxForHost = Math.min(16, Math.max(8, Math.floor(cpus / 2)));
@@ -148,24 +145,20 @@ export function nextConcurrencyEnv(concurrency: number): string {
 }
 
 /** Shell env default for Node's V8 bytecode cache, yielding to any explicit setting. */
-export function nextCompileCacheEnv(dir = defaultCompileCacheDir()): string {
+export function nextCompileCacheEnv(dir: string): string {
 	const escaped = shellDoubleQuote(dir);
 	return `NODE_COMPILE_CACHE="\${NODE_COMPILE_CACHE-${escaped}}"`;
 }
 
 /** Shell env default for buncargo's Next dev adapter, yielding to any explicit setting. */
-export function nextAdapterEnv(
-	adapterPath = nextAssetPath("dev-adapter.mjs"),
-): string {
+export function nextAdapterEnv(adapterPath: string): string {
 	const escaped = shellDoubleQuote(adapterPath);
 	return `NEXT_ADAPTER_PATH="\${NEXT_ADAPTER_PATH-${escaped}}"`;
 }
 
 /** Shell env default appending buncargo's Tailwind/PostCSS cache preload to `NODE_OPTIONS`. */
-export function nextTailwindCacheEnv(
-	preloadPath = nextAssetPath("tailwind-cache.cjs"),
-): string {
-	const escaped = shellDoubleQuote(preloadPath);
+export function nextTailwindCacheEnv(): string {
+	const escaped = shellDoubleQuote(nextAssetPath("tailwind-cache.cjs"));
 	return `NODE_OPTIONS="\${NODE_OPTIONS:+$NODE_OPTIONS }--require=\\"${escaped}\\""`;
 }
 
@@ -206,7 +199,7 @@ export function nextApp<const T extends NextAppOptions>(
 		next = NEXT_LOCAL_BIN,
 		args = [],
 		wrap,
-		concurrency = defaultNextConcurrency(),
+		concurrency = defaultNextConcurrency(availableParallelism(), loadavg()[0]),
 		compileCache = defaultCompileCacheDir(),
 		adapter = true,
 		tailwindCache = true,

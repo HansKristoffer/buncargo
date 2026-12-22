@@ -68,7 +68,7 @@ export function supabaseChecks(state: {
 				const bin = supabaseCli.resolve([root]);
 				const version = await sharedRead(
 					`supabase:version:${root}:${bin}`,
-					() => supabaseCli.versionAsync(bin, root),
+					() => supabaseCli.version(bin, root),
 				);
 				if (!version) {
 					return { ok: false, detail: "`supabase --version` failed" };

@@ -41,14 +41,13 @@ export interface UpstreamResolver {
 	forget: (port: number) => void;
 }
 
-export function createUpstreamResolver(
-	options: { probe?: (port: number, host: string) => Promise<boolean> } = {},
-): UpstreamResolver {
-	const probe =
-		options.probe ??
-		((port: number, host: string) =>
-			isTcpPortOpen(port, host, PROBE_TIMEOUT_MS));
+/** Whether a dev server accepts connections on `port` of a loopback `host`. */
+export const probeUpstream = (port: number, host: string): Promise<boolean> =>
+	isTcpPortOpen(port, host, PROBE_TIMEOUT_MS);
 
+export function createUpstreamResolver(
+	probe: typeof probeUpstream,
+): UpstreamResolver {
 	const known = new Map<number, UpstreamFamily>();
 	// Concurrent first requests for one port would otherwise each probe.
 	const inFlight = new Map<number, Promise<UpstreamFamily | undefined>>();

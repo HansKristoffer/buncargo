@@ -8,7 +8,7 @@ import {
 import { dockerRuntimeAdapter } from "../../docker/adapter";
 import { shellQuote } from "../shell-quote";
 import { fakeBinary, freePorts, until, useTempDirs } from "../test-env.testing";
-import { createPortOwnerSnapshotAsync } from "./port-owner";
+import { createPortOwnerSnapshotAsync, snapshotOf } from "./port-owner";
 import { emptyListenerSnapshot } from "./port-snapshot";
 
 const tempDir = useTempDirs();
@@ -29,7 +29,6 @@ it("prefers the selected backend and resolves independent backends concurrently"
 			},
 		});
 	const snapshot = await createPortOwnerSnapshotAsync({
-		listeners: emptyListenerSnapshot(),
 		runtime: adapter("apple", 3000),
 		fallbackRuntimes: [adapter("docker", 3000)],
 	});
@@ -39,14 +38,13 @@ it("prefers the selected backend and resolves independent backends concurrently"
 	});
 });
 
-it("resolves supplied cwd data for a process-held port", async () => {
+it("answers a process-held port from a reading, its cwd included", () => {
 	const listeners = emptyListenerSnapshot();
 	listeners.pidsByPort.set(3000, [42]);
 	listeners.commandByPid.set(42, "bun");
-	const snapshot = await createPortOwnerSnapshotAsync({
+	const snapshot = snapshotOf({
 		listeners,
-		runtime: fakeRuntime(),
-		ports: [3000],
+		containers: new Map(),
 		cwds: new Map([[42, "/checkout"]]),
 	});
 	expect(snapshot.owner(3000)).toMatchObject({
@@ -101,7 +99,6 @@ it("cancels an in-flight container listing without blocking the event loop", asy
 	const controller = new AbortController();
 	try {
 		const reading = createPortOwnerSnapshotAsync({
-			listeners: emptyListenerSnapshot(),
 			runtime: dockerRuntimeAdapter({ binary }),
 			signal: controller.signal,
 		});

@@ -37,14 +37,14 @@ export interface Bundle {
 export async function exportBundle(
 	dir: string,
 	repoKey: string,
-	options: { includeMachine?: boolean } = {},
+	{ includeMachine }: { includeMachine: boolean },
 ): Promise<Bundle> {
 	return withStoreLock(dir, () => {
 		const files: BundleFile[] = [];
 		const entries = Object.entries(readStoreManifest(dir)?.files ?? {}).sort();
 
 		for (const [path, entry] of entries) {
-			if (entry.machine && !options.includeMachine) continue;
+			if (entry.machine && !includeMachine) continue;
 
 			// An unreadable data file is skipped, so an export during a write
 			// lacks that file instead of carrying bytes the manifest disowns.

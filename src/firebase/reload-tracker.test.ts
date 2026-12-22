@@ -1,14 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import {
-	FunctionsReloadTracker,
-	type ReloadTrackerClock,
-} from "./reload-tracker";
+import type { Clock } from "../core/clock";
+import { FunctionsReloadTracker } from "./reload-tracker";
 
 /** A clock the test moves by hand; timers fire as it passes them. */
 function manualClock() {
 	let now = 0;
 	let timers: { at: number; callback: () => void }[] = [];
-	const clock: ReloadTrackerClock = {
+	const clock: Clock = {
 		now: () => now,
 		setTimer: (callback, ms) => {
 			const timer = { at: now + ms, callback };

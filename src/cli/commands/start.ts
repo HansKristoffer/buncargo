@@ -1,6 +1,7 @@
 import { findRunsByRoot } from "../../core/run-registry";
 import { cliName } from "../../core/runtime-flags";
-import { requireConfigLocation } from "../../loader";
+// The leaf: the loader itself builds environments, which this only asks a run for.
+import { requireConfigLocation } from "../../loader/find-config-file";
 import { defineCommand } from "../command-spec";
 import {
 	DETACH_TIMEOUT_SECONDS,
@@ -10,7 +11,7 @@ import {
 import { runsThatCanStart } from "../dev-late-start";
 import { argumentsError, CliError, toCliError } from "../errors";
 import type { StartJson } from "../json-documents";
-import { type LiveStart, startInLiveRun } from "../live-start";
+import { type LiveStart, plainFailure, startInLiveRun } from "../live-start";
 import * as log from "../log";
 import {
 	loadStartPlan,
@@ -29,20 +30,6 @@ export const START_EXIT = {
 	timedOut: 5,
 	seedFailed: 6,
 } as const;
-
-function buildFreshArgv(input: {
-	profile?: string;
-	apps?: readonly string[];
-}): string[] {
-	const [execPath = process.execPath, script = process.argv[1] ?? ""] =
-		process.argv;
-	const args = [execPath, script, "dev"];
-	if (input.profile !== undefined) args.push(`--profile=${input.profile}`);
-	if (input.apps !== undefined && input.apps.length > 0) {
-		args.push(...input.apps);
-	}
-	return args;
-}
 
 function emitStartJson(document: StartJson): number {
 	log.line(JSON.stringify(document, null, 2));
@@ -131,11 +118,11 @@ export const startCommand = defineCommand({
 				"start",
 			);
 		}
-		const json = values.json === true;
-		const waitEnabled = values.wait === true || values.warmed === true;
-		const waitSeconds = waitEnabled
-			? Number(values.timeout ?? DEFAULT_WAIT_SECONDS)
-			: undefined;
+		const { json, warmed } = values;
+		const waitSeconds =
+			values.wait || warmed
+				? Number(values.timeout ?? DEFAULT_WAIT_SECONDS)
+				: undefined;
 
 		const request = {
 			profile: values.profile,
@@ -155,14 +142,7 @@ export const startCommand = defineCommand({
 				pid: null,
 				...(values.profile ? { profile: values.profile } : {}),
 				apps: [],
-				failures: [
-					{
-						cause: cliError.message,
-						output: [],
-						hints: cliError.hints,
-						next: [],
-					},
-				],
+				failures: [plainFailure(cliError.message, cliError.hints)],
 			});
 		}
 
@@ -182,7 +162,7 @@ export const startCommand = defineCommand({
 					mode: "live",
 					pid: null,
 					apps: [],
-					failures: [{ cause: message, output: [], hints, next: [] }],
+					failures: [plainFailure(message, hints)],
 				});
 			}
 			throw new CliError(message, hints);
@@ -193,7 +173,7 @@ export const startCommand = defineCommand({
 			return startFreshRun({
 				root: plan.root,
 				...request,
-				warmed: values.warmed === true,
+				warmed,
 				json,
 				timeoutMs:
 					waitSeconds === 0
@@ -224,7 +204,7 @@ export const startCommand = defineCommand({
 			targetApps: plan.targetApps,
 			json,
 			wait: waitSeconds,
-			warm: values.warmed ? "requested" : undefined,
+			warm: warmed ? "requested" : undefined,
 		});
 	},
 });
@@ -282,8 +262,8 @@ async function addAppsToLiveRun(input: LiveStart): Promise<number> {
 
 async function startFreshRun(input: {
 	root: string;
-	profile?: string;
-	apps?: readonly string[];
+	profile: string | undefined;
+	apps: readonly string[] | undefined;
 	warmed: boolean;
 	json: boolean;
 	timeoutMs: number;
@@ -292,7 +272,13 @@ async function startFreshRun(input: {
 		root: input.root,
 		cwd: input.root,
 		keep: false,
-		argv: buildFreshArgv(input),
+		// This invocation, as the `dev` it stands for.
+		argv: [
+			...process.argv.slice(0, 2),
+			"dev",
+			...(input.profile !== undefined ? [`--profile=${input.profile}`] : []),
+			...(input.apps ?? []),
+		],
 		timeoutMs: input.timeoutMs,
 		waitWarmed: input.warmed,
 	};

@@ -25,12 +25,6 @@ export const DEFAULT_HTTP_SERVICE_NAMES = new Set(["mailpit", "typesense"]);
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const MAX_HOSTNAME = 253;
 
-interface ResolvedHostsOptions {
-	tld: string;
-	primaryApp?: string;
-	services: readonly string[] | true;
-}
-
 /**
  * Whether `hostname` is a DNS name: dot-separated DNS labels, 253 characters
  * at most. What the daemon checks before a route reaches `/etc/hosts`, where a
@@ -43,10 +37,8 @@ export function isDnsHostname(hostname: string): boolean {
 	);
 }
 
-export function isHostsPlatformSupported(
-	platform: NodeJS.Platform = process.platform,
-): boolean {
-	return platform === "darwin" || platform === "linux";
+export function isHostsPlatformSupported(): boolean {
+	return process.platform === "darwin" || process.platform === "linux";
 }
 
 export function sanitizeDnsLabel(value: string): string {
@@ -95,21 +87,6 @@ export function sanitizeTld(tld: string): string {
 	return normalized;
 }
 
-function resolveHostsOptions(
-	hosts: boolean | HostsOptionsLike | undefined,
-	/** `options.primaryApp`: its hostname is the bare one. */
-	primaryApp?: string,
-): ResolvedHostsOptions | null {
-	if (!hosts) return null;
-
-	const options = hosts === true ? {} : hosts;
-	return {
-		tld: sanitizeTld(options.tld ?? "localhost"),
-		primaryApp,
-		services: options.services ?? [...DEFAULT_HTTP_SERVICE_NAMES],
-	};
-}
-
 /** A page a browser can open, so it may get a named host. */
 export function isHttpService(service: ResolvedService): boolean {
 	return service.port !== undefined && service.browsable;
@@ -144,19 +121,6 @@ export function nonBrowsableHostServiceWarnings(
 	return warnings;
 }
 
-function selectNamedServiceKeys(
-	services: Readonly<Record<string, ResolvedService>>,
-	selection: readonly string[] | true,
-): string[] {
-	if (selection === true) {
-		return Object.entries(services)
-			.filter(([, service]) => isHttpService(service))
-			.map(([name]) => name);
-	}
-
-	return selection.filter((name) => services[name] !== undefined);
-}
-
 function joinHostname(labels: string[]): string {
 	const hostname = labels.join(".");
 	if (hostname.length > MAX_HOSTNAME) {
@@ -171,7 +135,7 @@ function joinHostname(labels: string[]): string {
 export function planNamedHosts(input: {
 	projectPrefix: string;
 	worktreeSuffix?: string | null;
-	root?: string;
+	root: string;
 	apps: Readonly<
 		Record<
 			string,
@@ -183,17 +147,20 @@ export function planNamedHosts(input: {
 	>;
 	services: Readonly<Record<string, ResolvedService>>;
 	ports: Record<string, number>;
-	hosts: boolean | HostsOptionsLike;
+	hosts: true | HostsOptionsLike;
+	/** `options.primaryApp`: its hostname is the bare one. */
 	primaryApp?: string;
 }): NamedHost[] {
-	const options = resolveHostsOptions(input.hosts, input.primaryApp);
-	if (!options) return [];
-
+	const options: HostsOptionsLike = input.hosts === true ? {} : input.hosts;
+	const tldLabels = sanitizeTld(options.tld ?? "localhost").split(".");
+	const serviceNames =
+		options.services === true
+			? Object.keys(input.services)
+			: (options.services ?? DEFAULT_HTTP_SERVICE_NAMES);
 	const projectLabel = sanitizeDnsLabel(input.projectPrefix);
 	const worktreeLabel = input.worktreeSuffix
 		? sanitizeDnsLabel(input.worktreeSuffix)
 		: null;
-	const tldLabels = options.tld.split(".");
 	const plan: NamedHost[] = [];
 
 	// The worktree's hostname is the base one with its label in front.
@@ -202,7 +169,7 @@ export function planNamedHosts(input: {
 		name: string,
 		baseLabels: string[],
 		targetPort: number,
-		overlay?: readonly AppOverlayConfig[],
+		overlay: readonly AppOverlayConfig[] = [],
 	): NamedHost => ({
 		kind,
 		name,
@@ -212,29 +179,23 @@ export function planNamedHosts(input: {
 		]),
 		baseHostname: joinHostname(baseLabels),
 		targetPort,
-		...(overlay?.length ? { overlay } : {}),
+		...(overlay.length > 0 ? { overlay } : {}),
 	});
 
 	for (const [name, app] of Object.entries(input.apps)) {
 		const port = input.ports[name];
 		if (port === undefined) continue;
 
-		const appLabel =
-			options.primaryApp === name ? undefined : sanitizeDnsLabel(name);
-		const baseLabels = [
-			...(appLabel ? [appLabel] : []),
-			projectLabel,
-			...tldLabels,
-		];
+		const appLabels = name === input.primaryApp ? [] : [sanitizeDnsLabel(name)];
+		const baseLabels = [...appLabels, projectLabel, ...tldLabels];
 		const overlay = normalizeAppOverlays(app.overlay, input.root);
 		plan.push(namedHost("app", name, baseLabels, port, overlay));
 	}
 
-	for (const name of selectNamedServiceKeys(input.services, options.services)) {
+	for (const name of serviceNames) {
 		const port = input.ports[name];
-		if (port === undefined) continue;
 		const service = input.services[name];
-		if (!service || !isHttpService(service)) continue;
+		if (port === undefined || !service || !isHttpService(service)) continue;
 
 		const baseLabels = [sanitizeDnsLabel(name), projectLabel, ...tldLabels];
 		plan.push(namedHost("service", name, baseLabels, port));
@@ -275,7 +236,7 @@ export function certificateHostnames(plan: NamedHost[], tld: string): string[] {
 		// From the *base* name, never the worktree's own hostname, so every
 		// checkout of a project asks for exactly the same set and none forces a
 		// remint. The worktree's hostname needs no entry: `*.<base>` covers it.
-		const base = entry.baseHostname || entry.hostname;
+		const base = entry.baseHostname;
 		names.add(base);
 
 		const labels = base.split(".");
@@ -294,10 +255,9 @@ export function certificateHostnames(plan: NamedHost[], tld: string): string[] {
  * browsers apply, so this cannot be a substring check.
  */
 export function certificateCovers(
-	covered: Iterable<string>,
+	names: ReadonlySet<string>,
 	hostname: string,
 ): boolean {
-	const names = covered instanceof Set ? covered : new Set(covered);
 	if (names.has(hostname)) return true;
 
 	const dot = hostname.indexOf(".");

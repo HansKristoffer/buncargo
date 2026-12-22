@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { availableParallelism, homedir, loadavg } from "node:os";
 import { join } from "node:path";
 import { defineDevConfig } from "../config/define-config";
 import { useTempDirs } from "../core/test-env.testing";
@@ -111,9 +112,13 @@ describe("withBuncargo", () => {
 });
 
 describe("nextApp", () => {
-	const defaultConcurrency = nextConcurrencyEnv(defaultNextConcurrency());
-	const defaultCompileCache = nextCompileCacheEnv();
-	const defaultAdapter = nextAdapterEnv();
+	const defaultConcurrency = nextConcurrencyEnv(
+		defaultNextConcurrency(availableParallelism(), loadavg()[0]),
+	);
+	const defaultCompileCache = nextCompileCacheEnv(
+		join(homedir(), ".buncargo", "cache", "node-compile"),
+	);
+	const defaultAdapter = nextAdapterEnv(nextAssetPath("dev-adapter.mjs"));
 	const defaultTailwindCache = nextTailwindCacheEnv();
 	const defaultEnvPrefix = `${NEXT_TELEMETRY_OFF} ${defaultConcurrency} ${defaultCompileCache} ${defaultAdapter} ${defaultTailwindCache}`;
 

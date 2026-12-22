@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { clamp, isOneOf, recordFromKeys } from "hanzio";
 
 const GIB = 1024 ** 3;
 const MIN_AUTO_HEAP_GIB = 1;
@@ -21,13 +22,16 @@ export const DEFAULT_JVM_FLAGS: readonly string[] = [
 	"-XX:TieredStopAtLevel=1",
 ];
 
-const JAVA_HEAP_KEYS = new Set<string>([
-	"default",
+/** The emulators that run on a JVM; the rest run on Node or a native binary. */
+export const JAVA_EMULATORS = [
 	"firestore",
 	"pubsub",
 	"storage",
 	"database",
-]);
+] as const;
+
+const JAVA_HEAP_KEYS = ["default", ...JAVA_EMULATORS] as const;
+type JavaHeapKey = (typeof JAVA_HEAP_KEYS)[number];
 
 /** Per-emulator heap configuration for `firebase({ javaHeap })`. */
 export interface JavaHeapByEmulator {
@@ -46,13 +50,15 @@ export interface JavaHeapByEmulator {
 /** Max heap option for `firebase({ javaHeap })`: `"auto"`, a single size, or per-emulator sizes. */
 export type JavaHeapOption = "auto" | (string & {}) | JavaHeapByEmulator;
 
-/** Resolved per-emulator JVM heap sizes (`"2g"`, `"512m"`). */
-export interface ResolvedJavaHeapPlan {
-	readonly default?: string;
-	readonly firestore?: string;
-	readonly pubsub?: string;
-	readonly storage?: string;
-	readonly database?: string;
+/** Resolved per-emulator JVM heap sizes (`"2g"`, `"512m"`), at least one of them. */
+export type ResolvedJavaHeapPlan = Readonly<
+	Partial<Record<JavaHeapKey, string>>
+>;
+
+/** What buncargo passes the emulators' JVMs. */
+export interface JvmOptions {
+	readonly heap: ResolvedJavaHeapPlan | undefined;
+	readonly flags: readonly string[];
 }
 
 /**
@@ -60,14 +66,11 @@ export interface ResolvedJavaHeapPlan {
  * The Pub/Sub and Firestore emulators fail if `JAVA_HOME` is stale even when a
  * working `java` is on `PATH`.
  */
-export function isBrokenJavaHome(
-	javaHome: string | undefined,
-	exists: (path: string) => boolean = existsSync,
-	platform: NodeJS.Platform = process.platform,
-): boolean {
-	if (!javaHome || !javaHome.trim()) return false;
-	const binary = platform === "win32" ? "java.exe" : "java";
-	return !exists(join(javaHome.trim(), "bin", binary));
+export function isBrokenJavaHome(javaHome: string | undefined): boolean {
+	const home = javaHome?.trim();
+	if (!home) return false;
+	const binary = process.platform === "win32" ? "java.exe" : "java";
+	return !existsSync(join(home, "bin", binary));
 }
 
 /** Empty `CLOUDSDK_CONFIG` directory inside this checkout's emulator temp dir. */
@@ -76,135 +79,77 @@ export function emulatorCloudSdkDir(emulatorTmpDirectory: string): string {
 }
 
 /**
- * Resolve a single `javaHeap` string to a JVM size string (`"2g"`, `"512m"`),
- * or `undefined` when unset. `"auto"` takes a quarter of `totalMemoryBytes` in
- * GiB, floored and clamped to `1g..2g` so multi-worktree hosts do not reserve
- * huge heaps per emulator. Rejects malformed values at config time.
+ * One `javaHeap` value as a JVM size (`"2g"`, `"512m"`), or `undefined` when
+ * blank. `"auto"` gives Firestore (and unknown JVMs) a quarter of
+ * `totalMemoryBytes` in GiB, floored and clamped to `1g..2g` so multi-worktree
+ * hosts do not reserve huge heaps per emulator, and the others `"512m"`.
+ * Rejects malformed values at config time.
  */
-function resolveJavaHeap(
-	javaHeap: string | undefined,
+function resolveHeapSize(
+	key: JavaHeapKey,
+	value: string | undefined,
 	totalMemoryBytes: number,
 ): string | undefined {
-	if (javaHeap === undefined) return undefined;
-	const trimmed = javaHeap.trim();
-	if (!trimmed) return undefined;
-	if (trimmed === "auto") {
+	const size = value?.trim();
+	if (!size) return undefined;
+	if (size === "auto") {
+		if (key !== "default" && key !== "firestore") {
+			return AUTO_LIGHT_EMULATOR_HEAP;
+		}
 		const quarterGib = Math.floor(totalMemoryBytes / GIB / 4);
-		const clamped = Math.min(
-			MAX_AUTO_HEAP_GIB,
-			Math.max(MIN_AUTO_HEAP_GIB, quarterGib),
-		);
-		return `${clamped}g`;
+		return `${clamp(quarterGib, MIN_AUTO_HEAP_GIB, MAX_AUTO_HEAP_GIB)}g`;
 	}
 
-	if (!EXPLICIT_HEAP_PATTERN.test(trimmed)) {
+	if (!EXPLICIT_HEAP_PATTERN.test(size)) {
 		throw new Error(
-			`Invalid firebase() javaHeap "${trimmed}". Expected "auto" or a JVM heap size such as "2g", "4096m", or "512m".`,
+			`Invalid firebase() javaHeap "${size}". Expected "auto" or a JVM heap size such as "2g", "4096m", or "512m".`,
 		);
 	}
-
-	return trimmed.replace(/^-Xmx/, "");
+	return size.replace(/^-Xmx/, "");
 }
 
 /**
- * Resolve `firebase({ javaHeap })` to per-emulator heap sizes, or `undefined`
- * when unset. `"auto"` gives Firestore (and unknown JVMs) `1g..2g` and caps
- * Pub/Sub, Storage and Realtime Database at `"512m"`.
+ * Resolve `firebase({ javaHeap })` to per-emulator heap sizes, one string
+ * standing for every emulator, or `undefined` when it sets none.
  */
 export function resolveJavaHeapPlan(
 	javaHeap: JavaHeapOption | undefined,
 	totalMemoryBytes: number,
 ): ResolvedJavaHeapPlan | undefined {
 	if (javaHeap === undefined) return undefined;
-	if (typeof javaHeap === "string") {
-		const trimmed = javaHeap.trim();
-		if (!trimmed) return undefined;
-		if (trimmed === "auto") {
-			const main = resolveJavaHeap("auto", totalMemoryBytes);
-			return {
-				default: main,
-				firestore: main,
-				pubsub: AUTO_LIGHT_EMULATOR_HEAP,
-				storage: AUTO_LIGHT_EMULATOR_HEAP,
-				database: AUTO_LIGHT_EMULATOR_HEAP,
-			};
-		}
-		const size = resolveJavaHeap(trimmed, totalMemoryBytes);
-		return size
-			? {
-					default: size,
-					firestore: size,
-					pubsub: size,
-					storage: size,
-					database: size,
-				}
-			: undefined;
+	const byEmulator: JavaHeapByEmulator =
+		typeof javaHeap === "string"
+			? recordFromKeys(JAVA_HEAP_KEYS, () => javaHeap)
+			: javaHeap;
+
+	const unknown = Object.keys(byEmulator).find(
+		(key) => !isOneOf(JAVA_HEAP_KEYS, key),
+	);
+	if (unknown !== undefined) {
+		throw new Error(
+			`Invalid firebase() javaHeap key "${unknown}". Expected one of: ${JAVA_HEAP_KEYS.join(", ")}.`,
+		);
 	}
 
-	for (const key of Object.keys(javaHeap)) {
-		if (!JAVA_HEAP_KEYS.has(key)) {
-			throw new Error(
-				`Invalid firebase() javaHeap key "${key}". Expected one of: default, firestore, pubsub, storage, database.`,
-			);
-		}
+	const plan: Partial<Record<JavaHeapKey, string>> = {};
+	for (const key of JAVA_HEAP_KEYS) {
+		const size = resolveHeapSize(key, byEmulator[key], totalMemoryBytes);
+		if (size) plan[key] = size;
 	}
-
-	const resolveEntry = (
-		value: string | undefined,
-		light: boolean,
-	): string | undefined => {
-		if (value === undefined) return undefined;
-		const trimmed = value.trim();
-		if (!trimmed) return undefined;
-		if (trimmed === "auto") {
-			return light
-				? AUTO_LIGHT_EMULATOR_HEAP
-				: resolveJavaHeap("auto", totalMemoryBytes);
-		}
-		return resolveJavaHeap(trimmed, totalMemoryBytes);
-	};
-
-	const plan: ResolvedJavaHeapPlan = {
-		...(javaHeap.default !== undefined
-			? { default: resolveEntry(javaHeap.default, false) }
-			: {}),
-		...(javaHeap.firestore !== undefined
-			? { firestore: resolveEntry(javaHeap.firestore, false) }
-			: {}),
-		...(javaHeap.pubsub !== undefined
-			? { pubsub: resolveEntry(javaHeap.pubsub, true) }
-			: {}),
-		...(javaHeap.storage !== undefined
-			? { storage: resolveEntry(javaHeap.storage, true) }
-			: {}),
-		...(javaHeap.database !== undefined
-			? { database: resolveEntry(javaHeap.database, true) }
-			: {}),
-	};
-
-	return Object.values(plan).some((value) => value !== undefined)
-		? plan
-		: undefined;
+	return Object.keys(plan).length > 0 ? plan : undefined;
 }
 
 /** Human-readable description of a resolved heap plan for OOM hints. */
 export function describeJavaHeap(plan: ResolvedJavaHeapPlan): string {
-	const allNamed =
-		plan.firestore !== undefined &&
-		plan.pubsub !== undefined &&
-		plan.storage !== undefined &&
-		plan.database !== undefined;
-	const entries = (
-		["firestore", "pubsub", "storage", "database", "default"] as const
-	).flatMap((key) => {
-		if (key === "default" && allNamed) return [];
-		const value = plan[key];
-		return value ? ([[key, value]] as const) : [];
-	});
-	const unique = new Set(entries.map(([, value]) => value));
-	const [only] = unique;
-	if (unique.size === 1 && only !== undefined) return only;
-	return entries.map(([key, value]) => `${key}=${value}`).join(", ");
+	const named: JavaHeapKey[] = JAVA_EMULATORS.filter((name) => plan[name]);
+	// `default` is what the emulators the plan does not name get.
+	if (plan.default && named.length < JAVA_EMULATORS.length) {
+		named.push("default");
+	}
+	const sizes = named.map((key) => plan[key]);
+	const [first] = sizes;
+	if (first && sizes.every((size) => size === first)) return first;
+	return named.map((key) => `${key}=${plan[key]}`).join(", ");
 }
 
 /**
@@ -242,16 +187,11 @@ const JVM_OPTION_VARIABLES = [
 	"_JAVA_OPTIONS",
 ] as const;
 
-/** Whether a JVM options string sets the max heap. */
-export function hasHeapFlag(options: string | undefined): boolean {
-	return XMX_PATTERN.test(options ?? "");
-}
-
 /** Whether one of the JVM's own option variables in `env` already sets `-Xmx`. */
 export function setsJavaHeap(
 	env: Readonly<Record<string, string | undefined>>,
 ): boolean {
-	return JVM_OPTION_VARIABLES.some((key) => hasHeapFlag(env[key]));
+	return JVM_OPTION_VARIABLES.some((key) => XMX_PATTERN.test(env[key] ?? ""));
 }
 
 /**
@@ -278,24 +218,9 @@ function optionsHaveFlag(options: string, flag: string): boolean {
 }
 
 /**
- * Append `-Xmx<heap>` to a JVM options string while preserving its flags;
- * `existing` unchanged when it already sets `-Xmx`.
- */
-export function mergeHeapFlag(
-	existing: string | undefined,
-	heap: string,
-): string {
-	const current = existing?.trim() ?? "";
-	if (XMX_PATTERN.test(current)) return current;
-	const flag = heap.startsWith("-Xmx") ? heap : `-Xmx${heap}`;
-	return current ? `${current} ${flag}` : flag;
-}
-
-/**
- * Append JVM `flags` to `existing`, skipping any flag whose option is already
- * configured in `existing` or `inherited` (such as `JAVA_OPTS` or
- * `JAVA_TOOL_OPTIONS`). Returns `undefined` when nothing is added and
- * `existing` was unset.
+ * `existing` with the JVM `flags` appended whose option neither it nor
+ * `inherited` (such as `JAVA_OPTS` or `JAVA_TOOL_OPTIONS`) already sets.
+ * `undefined` when that adds nothing.
  */
 export function mergeJvmFlags(
 	existing: string | undefined,
@@ -303,13 +228,46 @@ export function mergeJvmFlags(
 	inherited: readonly (string | undefined)[] = [],
 ): string | undefined {
 	const current = existing?.trim() ?? "";
-	const combined = [current, ...inherited].filter(Boolean).join(" ");
+	const taken = [current, ...inherited].filter(Boolean).join(" ");
 	const added: string[] = [];
 	for (const flag of flags) {
-		if (!optionsHaveFlag(`${combined} ${added.join(" ")}`, flag)) {
-			added.push(flag);
-		}
+		if (!optionsHaveFlag(`${taken} ${added.join(" ")}`, flag)) added.push(flag);
 	}
-	if (added.length === 0) return current || undefined;
-	return current ? `${current} ${added.join(" ")}` : added.join(" ");
+	if (added.length === 0) return undefined;
+	return [current, ...added].filter(Boolean).join(" ");
+}
+
+/**
+ * The variables that carry `jvm` where the `java` shim does not: the heap in
+ * `JAVA_TOOL_OPTIONS` without a shim (Windows, or no `java` on `PATH`), which
+ * the JVM echoes, and all of it for the Pub/Sub emulator when `JAVA_HOME` is
+ * set. Its launcher runs `$JAVA_HOME/bin/java` then, not the shim, and passes
+ * `CLOUD_PUBSUB_EMULATOR_OPTS` (after `$JAVA_OPTS`) as arguments.
+ */
+export function unshimmedJvmEnv(
+	jvm: JvmOptions,
+	shimmed: boolean,
+	env: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+	const { heap, flags } = jvm;
+	const fallbackHeap = heap?.default ?? heap?.firestore;
+	const toolOptions =
+		fallbackHeap && !shimmed
+			? mergeJvmFlags(env.JAVA_TOOL_OPTIONS, [`-Xmx${fallbackHeap}`])
+			: undefined;
+
+	const pubsubHeap = heap?.pubsub ?? heap?.default;
+	const pubsubOptions =
+		env.JAVA_HOME?.trim() && !isBrokenJavaHome(env.JAVA_HOME)
+			? mergeJvmFlags(
+					env.CLOUD_PUBSUB_EMULATOR_OPTS,
+					[...(pubsubHeap ? [`-Xmx${pubsubHeap}`] : []), ...flags],
+					[env.JAVA_OPTS, ...JVM_OPTION_VARIABLES.map((key) => env[key])],
+				)
+			: undefined;
+
+	return {
+		...(toolOptions ? { JAVA_TOOL_OPTIONS: toolOptions } : {}),
+		...(pubsubOptions ? { CLOUD_PUBSUB_EMULATOR_OPTS: pubsubOptions } : {}),
+	};
 }

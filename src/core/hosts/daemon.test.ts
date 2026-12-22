@@ -10,7 +10,6 @@ import {
 	HOSTS_RECHECK_MS,
 	type HostsReloaderDeps,
 	nextReloadDelayMs,
-	RELOAD_STALL_MS,
 	SERVICE_CHECKOUT_RECHECK_MS,
 	STALLED_EXIT_MS,
 	truncateOversizedLog,
@@ -22,15 +21,13 @@ import {
 	type HostsDaemonProbe,
 	waitForDaemonRoutes,
 } from "./daemon-client";
-import { HOSTS_PROTOCOL } from "./protocol";
+import { HEALTH_PATH, HOSTS_PROTOCOL, RELOAD_STALL_MS } from "./protocol";
 import {
 	createProxyFetch,
-	HEALTH_PATH,
 	type LocalProxy,
 	type ProxyRouteLookup,
-	startLocalProxy,
 } from "./proxy";
-import { TEST_TLS } from "./test-tls.testing";
+import { startTestProxy, TEST_PROXY_OWNER, TEST_TLS } from "./test-tls.testing";
 
 describe("nextReloadDelayMs", () => {
 	it("polls every second while reloads succeed", () => {
@@ -92,7 +89,6 @@ function reloaderHarness(overrides: Partial<HostsReloaderDeps> = {}) {
 		stops: 0,
 		logs: [] as string[],
 		syncedHostnames: [] as string[][],
-		cleaned: 0,
 		idleExits: 0,
 		clock: 0,
 		/** Listeners started and not yet stopped. */
@@ -116,9 +112,6 @@ function reloaderHarness(overrides: Partial<HostsReloaderDeps> = {}) {
 		},
 		syncHostsFile: (hostnames) => {
 			state.syncedHostnames.push(hostnames);
-		},
-		cleanHostsFile: () => {
-			state.cleaned += 1;
 		},
 		log: (message) => state.logs.push(message),
 		now: () => state.clock,
@@ -174,7 +167,7 @@ describe("createHostsReloader", () => {
 		await Promise.all([
 			reloader.reload("poll"),
 			reloader.reload("recovery"),
-			reloader.reload("manual"),
+			reloader.reload("startup"),
 		]);
 		expect(binds).toBe(1);
 		expect(maximum).toBe(1);
@@ -203,7 +196,7 @@ describe("createHostsReloader", () => {
 				};
 			},
 		});
-		const loading = reloader.reload();
+		const loading = reloader.reload("poll");
 		await started;
 		reloader.stop();
 		finish();
@@ -216,9 +209,9 @@ describe("createHostsReloader", () => {
 		const { state, reloader } = reloaderHarness();
 		state.routes = [route("web.demo.localhost", 5173)];
 
-		await reloader.reload();
-		await reloader.reload();
-		await reloader.reload();
+		await reloader.reload("poll");
+		await reloader.reload("poll");
+		await reloader.reload("poll");
 
 		expect(state.binds).toBe(1);
 		expect(state.stops).toBe(0);
@@ -228,16 +221,16 @@ describe("createHostsReloader", () => {
 	it("does not rebind when only the route set changes", async () => {
 		const { state, reloader } = reloaderHarness();
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		// An app registering or expiring must not drop proxied websockets.
 		state.routes = [
 			route("web.demo.localhost", 5173),
 			route("api.demo.localhost", 3000),
 		];
-		await reloader.reload();
+		await reloader.reload("poll");
 		state.routes = [route("api.demo.localhost", 3000)];
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		expect(state.binds).toBe(1);
 		expect(state.stops).toBe(0);
@@ -247,10 +240,10 @@ describe("createHostsReloader", () => {
 	it("rebinds when the CLI remints the certificate underneath it", async () => {
 		const { state, reloader } = reloaderHarness();
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		state.fingerprint = "cert-v2";
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		expect(state.binds).toBe(2);
 		expect(state.stops).toBe(1);
@@ -272,10 +265,10 @@ describe("createHostsReloader", () => {
 			},
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		state.fingerprint = "cert-v2";
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		expect(order).toEqual(["bind", "bind", "stop"]);
 	});
@@ -298,15 +291,15 @@ describe("createHostsReloader", () => {
 			},
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		state.fingerprint = "cert-v2";
-		await expect(reloader.reload()).rejects.toThrow("EADDRINUSE");
+		await expect(reloader.reload("poll")).rejects.toThrow("EADDRINUSE");
 		expect(state.live).toBe(1);
 		expect(state.stops).toBe(0);
 
 		// And the retry still rebinds: the failure left the fingerprint unadvanced.
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(state.binds).toBe(2);
 		expect(state.stops).toBe(1);
 	});
@@ -327,11 +320,13 @@ describe("createHostsReloader", () => {
 			},
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 		const fetchHandler = createProxyFetch({
+			...TEST_PROXY_OWNER,
 			lookup,
 			routes: reloader.routes,
 			upstream: { resolve: async () => undefined, forget: () => {} },
+			now: Date.now,
 		});
 
 		certificateChecks = 0;
@@ -373,18 +368,18 @@ describe("createHostsReloader", () => {
 			},
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(reloader.routes().hostnames).toEqual(["web.demo.localhost"]);
 
 		state.routes = [...state.routes, route("api.demo.localhost", 3000)];
 		state.fingerprint = "cert-v2";
 		failBind = true;
-		await expect(reloader.reload()).rejects.toThrow("EADDRINUSE");
+		await expect(reloader.reload("poll")).rejects.toThrow("EADDRINUSE");
 		expect(reloader.routes().hostnames).toEqual(["web.demo.localhost"]);
 		expect(reloader.routes().bindError).toBe("EADDRINUSE");
 
 		failBind = false;
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(reloader.routes().hostnames.sort()).toEqual([
 			"api.demo.localhost",
 			"web.demo.localhost",
@@ -407,20 +402,20 @@ describe("createHostsReloader", () => {
 			},
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		state.fingerprint = "cert-v2";
 		failBind = true;
-		await expect(reloader.reload()).rejects.toThrow("EADDRINUSE");
+		await expect(reloader.reload("poll")).rejects.toThrow("EADDRINUSE");
 
 		minting = true;
 		state.fingerprint = "cert-v3";
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(reloader.routes().bindError).toBe("EADDRINUSE");
 
 		minting = false;
 		failBind = false;
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(reloader.routes().bindError).toBeUndefined();
 	});
 
@@ -431,11 +426,11 @@ describe("createHostsReloader", () => {
 			certificateServes: () => undefined,
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(reloader.routes().hostnames).toEqual(["web.demo.localhost"]);
 
 		state.routes = [...state.routes, route("api.demo.localhost", 3000)];
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(reloader.routes().hostnames.sort()).toEqual([
 			"api.demo.localhost",
 			"web.demo.localhost",
@@ -450,7 +445,7 @@ describe("createHostsReloader", () => {
 			certificateServes: () => (_hostname, now) => now < expiresAt,
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(reloader.routes().hostnames).toEqual(["web.demo.localhost"]);
 
 		state.clock = expiresAt;
@@ -462,14 +457,14 @@ describe("createHostsReloader", () => {
 	it("checks the certificate again while nothing changes", async () => {
 		const { state, reloader } = reloaderHarness();
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		state.gap = "Named-hosts certificate expires on 2026-12-01.";
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(state.logs.join("\n")).not.toContain("expires on");
 
 		state.clock += CERTIFICATE_RECHECK_MS;
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(state.logs.join("\n")).toContain("expires on 2026-12-01");
 		expect(state.binds).toBe(1);
 	});
@@ -484,7 +479,7 @@ describe("createHostsReloader", () => {
 
 		// Refusing the whole reload here used to back the daemon off for up to
 		// 30s, delaying every other project's routes over one uncovered worktree.
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(state.binds).toBe(1);
 		expect(state.live).toBe(1);
 		expect(state.logs.join("\n")).toContain("does not cover");
@@ -492,21 +487,20 @@ describe("createHostsReloader", () => {
 		// Reported once, not on every route change while it persists.
 		state.logs.length = 0;
 		state.routes = [...state.routes, route("admin.demo.localhost", 4000)];
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(state.logs).toEqual([]);
 
 		// Clearing a gap means the CLI reminted, which the fingerprint reflects.
 		state.gap = undefined;
 		state.fingerprint = "cert-v2";
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(state.logs.join("\n")).toContain("covers every registered hostname");
 	});
 
 	it("counts a proxied request against its route's checkout, and nothing for an unknown host", async () => {
 		// What a detached run's idle limit reads: a request through the proxy
 		// is the run being used.
-		let lookup:
-			((hostname: string) => number | { port: number } | undefined) | undefined;
+		let lookup: ProxyRouteLookup | undefined;
 		const { state, reloader } = reloaderHarness({
 			startProxy: async (input) => {
 				lookup = input.lookup;
@@ -514,9 +508,9 @@ describe("createHostsReloader", () => {
 			},
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 
-		expect(lookup?.("web.demo.localhost")).toBe(5173);
+		expect(lookup?.("web.demo.localhost")).toMatchObject({ port: 5173 });
 		expect(lookup?.("nope.demo.localhost")).toBeUndefined();
 		expect(state.requests).toEqual(["/checkouts/web.demo.localhost"]);
 	});
@@ -530,12 +524,12 @@ describe("createHostsReloader", () => {
 			},
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		// An unreadable registry is not an empty one: clearing here would 404
 		// every named URL on the machine until the file came back.
 		unreadable = true;
-		await expect(reloader.reload()).rejects.toThrow("EACCES");
+		await expect(reloader.reload("poll")).rejects.toThrow("EACCES");
 		expect(reloader.routes().hostnames).toEqual(["web.demo.localhost"]);
 		expect(state.stops).toBe(0);
 	});
@@ -547,8 +541,8 @@ describe("createHostsReloader", () => {
 		const { state, reloader } = reloaderHarness();
 		state.routes = [route("web.demo.localhost", 5173), route(injected, 4000)];
 
-		await reloader.reload();
-		await reloader.reload();
+		await reloader.reload("poll");
+		await reloader.reload("poll");
 
 		expect(state.syncedHostnames.at(-1)).toEqual(["web.demo.localhost"]);
 		expect(reloader.routes().hostnames).toEqual(["web.demo.localhost"]);
@@ -568,12 +562,12 @@ describe("createHostsReloader", () => {
 		});
 		state.clock = 1_000;
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(reloader.routes().lastReloadAt).toBe(1_000);
 
 		unreadable = true;
 		state.clock = 2_000;
-		await expect(reloader.reload()).rejects.toThrow("not valid JSON");
+		await expect(reloader.reload("poll")).rejects.toThrow("not valid JSON");
 		expect(reloader.routes().lastReloadAt).toBe(2_000);
 	});
 
@@ -628,9 +622,9 @@ describe("createHostsReloader", () => {
 				}) satisfies LocalProxy,
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 		state.fingerprint = "cert-v2";
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		expect(state.live).toBe(1);
 		const said = state.logs.filter((line) => line.includes(":80"));
@@ -649,12 +643,12 @@ describe("createHostsReloader", () => {
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
 
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(state.live).toBe(0);
 		expect(reloader.routes().bindError).toBeUndefined();
 
 		minting = false;
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(state.live).toBe(1);
 	});
 
@@ -669,10 +663,10 @@ describe("createHostsReloader", () => {
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
 
-		await expect(reloader.reload()).rejects.toThrow("EADDRINUSE");
+		await expect(reloader.reload("poll")).rejects.toThrow("EADDRINUSE");
 		expect(state.live).toBe(0);
 
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(attempts).toBe(2);
 		expect(state.live).toBe(1);
 	});
@@ -685,9 +679,9 @@ describe("createHostsReloader", () => {
 		});
 		state.routes = [route("web.demo.localhost", 5173)];
 
-		await reloader.reload();
-		await reloader.reload();
-		await reloader.reload();
+		await reloader.reload("poll");
+		await reloader.reload("poll");
+		await reloader.reload("poll");
 
 		const complaints = state.logs.filter((line) => line.includes("/etc/hosts"));
 		expect(complaints).toHaveLength(1);
@@ -697,38 +691,35 @@ describe("createHostsReloader", () => {
 	it("exits a user-level daemon once it has been idle long enough", async () => {
 		const { state, reloader } = reloaderHarness();
 		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		state.routes = [];
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(state.idleExits).toBe(0);
 
+		state.syncedHostnames.length = 0;
 		state.clock += 30_001;
-		await reloader.reload();
+		await reloader.reload("poll");
 		expect(state.idleExits).toBe(1);
-		expect(state.cleaned).toBe(1);
+		expect(state.syncedHostnames).toEqual([[]]);
 	});
 
 	it("never idle-exits the system service", async () => {
 		const { state, reloader } = reloaderHarness({ service: true });
 		state.routes = [];
 
-		await reloader.reload();
+		await reloader.reload("poll");
 		state.clock += 600_000;
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		expect(state.idleExits).toBe(0);
-		expect(state.cleaned).toBe(0);
 	});
 
 	it("leaves /etc/hosts alone when syncing is turned off", async () => {
-		const { state, reloader } = reloaderHarness({
-			syncHostsFile: undefined,
-			cleanHostsFile: undefined,
-		});
+		const { state, reloader } = reloaderHarness({ syncHostsFile: undefined });
 		state.routes = [route("web.demo.localhost", 5173)];
 
-		await reloader.reload();
+		await reloader.reload("poll");
 
 		expect(state.syncedHostnames).toEqual([]);
 		expect(state.binds).toBe(1);
@@ -858,12 +849,8 @@ describe("waitForDaemonRoutes", () => {
 		hostnames: string[],
 		options: { bindError?: string } = {},
 	): Promise<number> {
-		const proxy = await startLocalProxy({
-			lookup: () => undefined,
+		const proxy = await startTestProxy({
 			routes: () => ({ hostnames, lastReloadAt: Date.now(), ...options }),
-			tls: TEST_TLS,
-			httpsPort: 0,
-			hostname: "127.0.0.1",
 		});
 		servers.push(proxy);
 		return proxy.httpsPort;
@@ -881,15 +868,11 @@ describe("waitForDaemonRoutes", () => {
 	// daemon reload before it answers.
 	it("settles in one round trip by asking the daemon to reload first", async () => {
 		let hostnames: string[] = [];
-		const proxy = await startLocalProxy({
-			lookup: () => undefined,
+		const proxy = await startTestProxy({
 			routes: () => ({ hostnames, lastReloadAt: Date.now() }),
 			refresh: async () => {
 				hostnames = ["web.demo.localhost"];
 			},
-			tls: TEST_TLS,
-			httpsPort: 0,
-			hostname: "127.0.0.1",
 		});
 		servers.push(proxy);
 
@@ -944,15 +927,12 @@ describe("waitForDaemonRoutes", () => {
 			tls: TEST_TLS,
 			reusePort: true,
 			fetch: async (_request, server) => {
-				replacement ??= startLocalProxy({
-					lookup: () => undefined,
+				replacement ??= startTestProxy({
 					routes: () => ({
 						hostnames: ["web.demo.localhost"],
 						lastReloadAt: Date.now(),
 					}),
-					tls: TEST_TLS,
 					httpsPort: server.port ?? 0,
-					hostname: "127.0.0.1",
 				});
 				servers.push(await replacement);
 				server.stop(true);
@@ -1043,18 +1023,23 @@ describe("waitForDaemonRoutes", () => {
 describe("ensureHostsDaemonRunning", () => {
 	/** An installed, current unit whose daemon first answers at `answersAt`. */
 	function restartingDaemon(answersAt: number) {
-		const clock = { now: 0 };
+		const time = { now: 0 };
 		const probe: HostsDaemonProbe = {
-			healthy: async () => clock.now >= answersAt,
+			healthy: async () => time.now >= answersAt,
 			serviceInstalled: () => true,
 			staleService: () => undefined,
 			squatter: () => undefined,
-			now: () => clock.now,
-			sleep: async (ms) => {
-				clock.now += ms;
+			// Every wait passes at once.
+			clock: {
+				now: () => time.now,
+				setTimer: (fire, ms) => {
+					time.now += ms;
+					fire();
+					return () => {};
+				},
 			},
 		};
-		return { clock, probe };
+		return { time, probe };
 	}
 
 	// Down after its own stall exit, another project's reinstall, or login:
@@ -1065,13 +1050,13 @@ describe("ensureHostsDaemonRunning", () => {
 	});
 
 	it("reports the service once the restart grace has passed", async () => {
-		const { clock, probe } = restartingDaemon(Number.POSITIVE_INFINITY);
+		const { time, probe } = restartingDaemon(Number.POSITIVE_INFINITY);
 		const result = await ensureHostsDaemonRunning(probe);
 		expect(result).toMatchObject({
 			ok: false,
 			message: expect.stringContaining("did not answer"),
 		});
-		expect(clock.now).toBe(DAEMON_RESTART_GRACE_MS);
+		expect(time.now).toBe(DAEMON_RESTART_GRACE_MS);
 	});
 });
 

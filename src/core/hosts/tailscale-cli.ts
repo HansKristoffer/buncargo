@@ -51,9 +51,14 @@ export const tailscaleCli: TailscaleCli = async (args) => {
 	);
 };
 
+/** Everything `tailscale` printed, errors first. */
+export function commandOutput(result: TailscaleCommandResult): string {
+	return `${result.stderr}\n${result.stdout}`;
+}
+
 /** The first line `tailscale` printed about a failure. */
 export function failureLine(result: TailscaleCommandResult): string {
-	const line = `${result.stderr}\n${result.stdout}`
+	const line = commandOutput(result)
 		.split("\n")
 		.map((text) => text.trim())
 		.find((text) => text.length > 0);
@@ -174,7 +179,7 @@ export async function readTailscaleSelf(
  * or `"other"` for anything else (more paths, a different backend type, TCP
  * forwarding), which buncargo never adds and so never touches.
  */
-export type ServedPort = { hostname: string; target: string } | "other";
+type ServedPort = { hostname: string; target: string } | "other";
 
 /** `tailscale serve status --json`, by port. */
 export type ServeConfig = ReadonlyMap<number, ServedPort>;
@@ -184,14 +189,6 @@ interface ServeConfigJson {
 	Web?: Record<string, { Handlers?: Record<string, { Proxy?: unknown }> }>;
 	/** Sessions of a foreground `tailscale serve`, each a config of its own. */
 	Foreground?: Record<string, ServeConfigJson>;
-}
-
-/** Every port `config` holds, of either kind. */
-function portsOf(config: ServeConfigJson): number[] {
-	const webPorts = Object.keys(config.Web ?? {}).map((hostPort) =>
-		Number(hostPort.slice(hostPort.lastIndexOf(":") + 1)),
-	);
-	return [...Object.keys(config.TCP ?? {}).map(Number), ...webPorts];
 }
 
 /** The one proxied root a Web entry has, or undefined for anything else. */
@@ -208,20 +205,14 @@ function proxiedRoot(web: {
 	return typeof proxy === "string" ? proxy : undefined;
 }
 
-export function parseServeConfig(stdout: string): ServeConfig | undefined {
-	let json: ServeConfigJson;
-	try {
-		json = (stdout.trim() ? JSON.parse(stdout) : {}) as ServeConfigJson;
-	} catch {
-		return undefined;
-	}
-
+/** Every port `config` itself holds, its foreground sessions aside. */
+function servedPorts(config: ServeConfigJson): Map<number, ServedPort> {
 	const ports = new Map<number, ServedPort>();
-	for (const port of Object.keys(json.TCP ?? {})) {
+	for (const port of Object.keys(config.TCP ?? {})) {
 		ports.set(Number(port), "other");
 	}
 
-	for (const [hostPort, web] of Object.entries(json.Web ?? {})) {
+	for (const [hostPort, web] of Object.entries(config.Web ?? {})) {
 		const colon = hostPort.lastIndexOf(":");
 		const target = proxiedRoot(web);
 		const served: ServedPort =
@@ -231,9 +222,21 @@ export function parseServeConfig(stdout: string): ServeConfig | undefined {
 		ports.set(Number(hostPort.slice(colon + 1)), served);
 	}
 
+	return ports;
+}
+
+export function parseServeConfig(stdout: string): ServeConfig | undefined {
+	let json: ServeConfigJson;
+	try {
+		json = (stdout.trim() ? JSON.parse(stdout) : {}) as ServeConfigJson;
+	} catch {
+		return undefined;
+	}
+
+	const ports = servedPorts(json);
 	// A foreground session is someone's terminal: never buncargo's.
 	for (const session of Object.values(json.Foreground ?? {})) {
-		for (const port of portsOf(session)) ports.set(port, "other");
+		for (const port of servedPorts(session).keys()) ports.set(port, "other");
 	}
 
 	return ports;
@@ -260,7 +263,7 @@ export async function readServeConfig(
 /** Another writer changed the serve config between our read and write. */
 function isEtagConflict(result: TailscaleCommandResult): boolean {
 	return /etag mismatch|another client is changing the serve config/i.test(
-		`${result.stderr}\n${result.stdout}`,
+		commandOutput(result),
 	);
 }
 
@@ -290,23 +293,18 @@ export async function runServeChange(
 
 /** Tailscale refused the change for lack of root or the operator permission. */
 export function isPermissionDenied(result: TailscaleCommandResult): boolean {
-	return /access denied|permission|operator/i.test(
-		`${result.stderr}\n${result.stdout}`,
-	);
+	return /access denied|permission|operator/i.test(commandOutput(result));
 }
 
 /**
- * Whether this user may change Tailscale Serve, from `tailscale debug prefs`:
- * on Linux that takes root or the operator permission. Macs ask the app,
- * which allows the signed-in user, so there is nothing to check. Prefs that
- * cannot be read are a warning: Serve may still work.
+ * Whether this Linux user may change Tailscale Serve, from `tailscale debug
+ * prefs`: that takes root or the operator permission. Prefs that cannot be
+ * read are a warning: Serve may still work.
  */
 export function describeServePermission(
-	result: TailscaleCommandResult | undefined,
+	result: TailscaleCommandResult,
 	user: { name: string; uid: number },
-): { level: "ok" | "warning" | "issue"; message: string } | undefined {
-	if (!result) return undefined;
-
+): { level: "ok" | "warning" | "issue"; message: string } {
 	if (user.uid === 0) {
 		return {
 			level: "ok",

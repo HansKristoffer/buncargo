@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { validateConfig } from "../config";
+import { applyIntegrations } from "../config/integrations";
 import {
 	fakeBinary,
 	useEnv,
@@ -8,6 +10,7 @@ import {
 	useTempHome,
 	withEnv,
 } from "../core/test-env.testing";
+import { service } from "../docker-compose/services";
 import { createDevEnvironment } from "../environment";
 import type { AnyDevEnvironment, CheckContext, DevConfig } from "../types";
 import { supabaseChecks } from "./checks";
@@ -134,6 +137,23 @@ describe("supabase()", () => {
 		]);
 	});
 
+	// It named `mailpit` and `typesense` too, services this config has not got,
+	// and every config with named hosts failed to validate.
+	it("names its web UIs on `hosts`, and only the default services the config runs", () => {
+		const namedOn = (services: DevConfig["services"]) => {
+			const applied: DevConfig = applyIntegrations(
+				{ ...config, services, options: { hosts: true } },
+				{ root },
+			);
+			expect(validateConfig(applied)).toEqual([]);
+			return applied.options?.hosts;
+		};
+		expect(namedOn({})).toEqual({ services: ["supabase", "supabaseMail"] });
+		expect(namedOn({ mailpit: service.mailpit() })).toEqual({
+			services: ["mailpit", "supabase", "supabaseMail"],
+		});
+	});
+
 	it("lets the config's own env win over the integration's", () => {
 		const env = createDevEnvironment(
 			{ ...config, env: () => ({ SUPABASE_URL: "https://staging.example" }) },
@@ -244,15 +264,15 @@ describe("generated types", () => {
 });
 
 describe("supabase CLI runs", () => {
-	it("never hands `supabase` the connect tokens", () => {
+	it("never hands `supabase` the connect tokens", async () => {
 		// Answers only when it cannot see the tokens.
 		const bin = fakeBinary(
 			root,
 			"fake-supabase",
 			`[ -z "\${BUNCARGO_CONNECT_TOKENS+x}" ] && echo 2.1.0\n`,
 		);
-		withEnv({ BUNCARGO_CONNECT_TOKENS: "secret" }, () => {
-			expect(supabaseCli.version(bin, root)).toBe("2.1.0");
+		await withEnv({ BUNCARGO_CONNECT_TOKENS: "secret" }, async () => {
+			expect(await supabaseCli.version(bin, root)).toBe("2.1.0");
 		});
 	});
 });

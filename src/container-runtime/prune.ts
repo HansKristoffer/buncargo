@@ -22,7 +22,8 @@ import { type OffsetClaim, offsetClaimRoot } from "../core/offset-claims";
 import { type RemovalActor, recordEvents } from "../core/removal-log";
 import { type RunEntry, readAllRuns } from "../core/run-registry";
 import type { BuncargoContainer, BuncargoVolume } from "../types";
-import { buncargoContainersOn, listVolumesOf } from "./containers";
+import { listVolumesOf, readRuntimes } from "./containers";
+import type { StackId } from "./foreign-stack";
 import { withProjectLifecycleLock } from "./project-lock";
 import type { ContainerRuntimeAdapter } from "./types";
 import {
@@ -111,17 +112,24 @@ export function orphanedVolumes(
 		.map((report) => report.volume);
 }
 
+/** The stack a port claim names: its project, at its checkout. */
+export function claimedStack(key: string, claim: OffsetClaim): StackId {
+	return {
+		projectName: claim.projectName,
+		root: offsetClaimRoot(key, claim),
+	};
+}
+
 /** The checkout each claim names, and whether it is confirmed deleted. */
 export function claimedCheckouts(
 	claims: Record<string, OffsetClaim>,
 	isDeleted: (root: string) => boolean = checkoutDeleted,
 ): ClaimedCheckout[] {
 	return Object.entries(claims).map(([key, claim]) => {
-		const root = offsetClaimRoot(key, claim);
+		const stack = claimedStack(key, claim);
 		return {
-			projectName: claim.projectName,
-			root,
-			deleted: isDeleted(root),
+			...stack,
+			deleted: isDeleted(stack.root),
 			deletedSeenAt: claim.deletedSeenAt,
 		};
 	});
@@ -144,23 +152,17 @@ export async function readVolumeReports(
 		deletedFor?: VolumeState["deletedFor"];
 	},
 ): Promise<VolumeReport[] | undefined> {
-	const unanswered = new Set<string>();
-	const [volumes, containers, runs] = await Promise.all([
+	const [volumes, { containers, failed }, runs] = await Promise.all([
 		listVolumesOf(runtimes),
-		evidence.containers ??
-			Promise.all(
-				runtimes.map((runtime) =>
-					buncargoContainersOn(runtime).catch(() => {
-						unanswered.add(runtime.name);
-						return [];
-					}),
-				),
-			).then((listings) => listings.flat()),
+		evidence.containers
+			? { containers: evidence.containers, failed: [] }
+			: readRuntimes(runtimes),
 		evidence.runs ?? readAllRuns(),
 	]);
 	const claims = evidence.claims();
 	if (!claims) return undefined;
 
+	const unanswered = new Set(failed.map(({ runtime }) => runtime.name));
 	return planVolumePrune({
 		volumes: volumes.filter((volume) => !unanswered.has(volume.runtime)),
 		containers,

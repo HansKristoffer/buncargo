@@ -8,7 +8,6 @@ import {
 import { optedIn, until } from "../core/test-env.testing";
 import { buildComposeModel } from "../docker-compose";
 import { appleContainerRuntimeAdapter } from "./adapter";
-import { createAppleContainerCli } from "./cli";
 import { isAppleContainerSupported } from "./preflight";
 
 /**
@@ -32,9 +31,7 @@ const MODEL = buildComposeModel(
 
 describe.skipIf(!ENABLED)("apple container runtime", () => {
 	it("starts, reports and tears down a service", async () => {
-		const adapter = appleContainerRuntimeAdapter({
-			cli: createAppleContainerCli(),
-		});
+		const adapter = appleContainerRuntimeAdapter();
 		await adapter.ensureRunning({ verbose: false });
 
 		const request = {

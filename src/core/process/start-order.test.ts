@@ -1,20 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import type { AppConfig } from "../../types";
-import {
-	planPhaseDag,
-	planSpawnOrder,
-	transitiveDependents,
-} from "./start-order";
+import { planSpawnOrder } from "./start-order";
 
 const worker = (extra: Partial<AppConfig> = {}): AppConfig =>
 	({ kind: "worker", devCommand: "x", ...extra }) as AppConfig;
-const names = (layers: Record<string, AppConfig>[]) =>
-	layers.map((layer) => Object.keys(layer));
 
 describe("planSpawnOrder", () => {
 	it("is one layer without startAfter, as the old wave was", () => {
 		const order = planSpawnOrder({ a: worker(), b: worker() }, true);
-		expect(names(order.beforeTunnels)).toEqual([["a", "b"]]);
+		expect(order.beforeTunnels).toEqual([["a", "b"]]);
 		expect(order.afterTunnels).toEqual([]);
 	});
 
@@ -28,7 +22,7 @@ describe("planSpawnOrder", () => {
 			},
 			false,
 		);
-		expect(names(order.beforeTunnels)).toEqual([
+		expect(order.beforeTunnels).toEqual([
 			["api", "ext"],
 			["platform"],
 			["shopify"],
@@ -41,7 +35,7 @@ describe("planSpawnOrder", () => {
 			{ web: worker({ startAfter: ["api"] }) },
 			false,
 		);
-		expect(names(order.beforeTunnels)).toEqual([["web"]]);
+		expect(order.beforeTunnels).toEqual([["web"]]);
 	});
 
 	it("puts apps that start after a public-URL app behind the tunnels", () => {
@@ -53,8 +47,8 @@ describe("planSpawnOrder", () => {
 			},
 			true,
 		);
-		expect(names(order.beforeTunnels)).toEqual([["api"]]);
-		expect(names(order.afterTunnels)).toEqual([["hooks"], ["after"]]);
+		expect(order.beforeTunnels).toEqual([["api"]]);
+		expect(order.afterTunnels).toEqual([["hooks"], ["after"]]);
 	});
 
 	it("ignores needsPublicUrls when nothing is deferred", () => {
@@ -62,7 +56,7 @@ describe("planSpawnOrder", () => {
 			{ hooks: worker({ needsPublicUrls: true }) },
 			false,
 		);
-		expect(names(order.beforeTunnels)).toEqual([["hooks"]]);
+		expect(order.beforeTunnels).toEqual([["hooks"]]);
 	});
 
 	it("fails loudly on a cycle validation should have caught", () => {
@@ -85,9 +79,9 @@ describe("planSpawnOrder", () => {
 			true,
 			["firebase"],
 		);
-		expect(names(order.beforeBarrier)).toEqual([["proxy"], ["firebase"]]);
-		expect(names(order.beforeTunnels)).toEqual([["api"]]);
-		expect(names(order.afterTunnels)).toEqual([["web"]]);
+		expect(order.beforeBarrier).toEqual([["proxy"], ["firebase"]]);
+		expect(order.beforeTunnels).toEqual([["api"]]);
+		expect(order.afterTunnels).toEqual([["web"]]);
 	});
 
 	it("leaves beforeBarrier empty when barrierApps are outside the start set (reused)", () => {
@@ -97,7 +91,7 @@ describe("planSpawnOrder", () => {
 			["firebase"],
 		);
 		expect(order.beforeBarrier).toEqual([]);
-		expect(names(order.beforeTunnels)).toEqual([["api", "web"]]);
+		expect(order.beforeTunnels).toEqual([["api", "web"]]);
 	});
 
 	it("fails loudly when a barrier app waits for public URLs under defer", () => {
@@ -112,25 +106,5 @@ describe("planSpawnOrder", () => {
 				["firebase"],
 			),
 		).toThrow("needsPublicUrls");
-	});
-});
-
-describe("planPhaseDag", () => {
-	it("maps in-phase dependencies, reverse dependents, and transitive failure closure", () => {
-		const dag = planPhaseDag({
-			slow: worker(),
-			fast: worker(),
-			child: worker({ startAfter: ["fast", "outside"] }),
-			grandchild: worker({ startAfter: ["child"] }),
-		});
-		expect(dag.deps.get("slow")).toEqual([]);
-		expect(dag.deps.get("child")).toEqual(["fast"]);
-		expect(dag.dependents.get("fast")).toEqual(["child"]);
-		expect(dag.dependents.get("slow")).toEqual([]);
-		expect([...transitiveDependents(dag, "fast")]).toEqual([
-			"child",
-			"grandchild",
-		]);
-		expect([...transitiveDependents(dag, "slow")]).toEqual([]);
 	});
 });

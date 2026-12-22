@@ -179,15 +179,10 @@ export function normalizeHost(raw: string): string {
 }
 
 /** Parse a strict dotted-quad IPv4 literal into its four octets. */
-function parseIpv4(host: string): [number, number, number, number] | undefined {
-	const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-	if (!match) return undefined;
-	const a = Number.parseInt(match[1] ?? "", 10);
-	const b = Number.parseInt(match[2] ?? "", 10);
-	const c = Number.parseInt(match[3] ?? "", 10);
-	const d = Number.parseInt(match[4] ?? "", 10);
-	if (a > 255 || b > 255 || c > 255 || d > 255) return undefined;
-	return [a, b, c, d];
+function parseIpv4(host: string): number[] | undefined {
+	if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return undefined;
+	const octets = host.split(".").map(Number);
+	return octets.every((octet) => octet <= 255) ? octets : undefined;
 }
 
 /** Whether `host` is an IPv4 loopback (`127.0.0.0/8`), RFC1918, or non-IMDS link-local address. */
@@ -211,7 +206,6 @@ export function isLoopbackHost(rawHost: string): boolean {
 	const host = normalizeHost(rawHost);
 	return (
 		host === "localhost" ||
-		host === "127.0.0.1" ||
 		host === "::1" ||
 		host === "0.0.0.0" ||
 		host.endsWith(".localhost") ||
@@ -237,8 +231,8 @@ interface CompiledAllowRule {
 
 /**
  * Pre-parse `allow` entries once into the check the egress proxy runs per
- * request: whether an outbound target (`host`, optional `port`) is permitted.
- * Private and loopback hosts always are.
+ * request: whether an outbound target is permitted. Private and loopback
+ * hosts always are.
  *
  * Entries in `allow` support:
  * - exact hostnames (`"app.unleash-hosted.com"`)
@@ -247,7 +241,7 @@ interface CompiledAllowRule {
  */
 export function compileAllowRules(
 	allow: readonly string[],
-): (rawHost: string, port: number | undefined) => boolean {
+): (rawHost: string, port: number) => boolean {
 	const rules: CompiledAllowRule[] = [];
 	for (const rawRule of allow) {
 		const trimmed = rawRule.trim().toLowerCase();
@@ -304,7 +298,7 @@ const DEFAULT_NO_PROXY = ["localhost", "127.0.0.1", "::1", ".localhost"];
  * hosts, and any extra hostnames or TLDs (such as custom `options.hosts.tld`
  * and this machine's `localIp`).
  */
-export function buildNoProxyList(extra: readonly string[] = []): string {
+export function buildNoProxyList(extra: readonly string[]): string {
 	const entries = new Set<string>(DEFAULT_NO_PROXY);
 	for (const item of extra) {
 		const trimmed = item.trim().toLowerCase();
@@ -376,19 +370,28 @@ export function guardsTask(
 }
 
 /**
+ * Whether Node.js `version` has a feature every major from `since` on has, and
+ * earlier ones only from the minor `backports` gives for them.
+ */
+function nodeHas(
+	version: string,
+	since: number,
+	backports: Readonly<Partial<Record<number, number>>>,
+): boolean {
+	const match = /^v?(\d+)\.(\d+)/.exec(version.trim());
+	if (!match) return false;
+
+	const major = Number(match[1]);
+	const firstMinor = backports[major] ?? Number.POSITIVE_INFINITY;
+	return major >= since || Number(match[2]) >= firstMinor;
+}
+
+/**
  * Whether a Node.js version natively honors `NODE_USE_ENV_PROXY=1` in both
- * `http`/`https` and `fetch` (`>= 22.21.0` on Node 22, `>= 24.5.0` on Node 24,
- * or Node `>= 25`).
+ * `http`/`https` and `fetch` (22.21+, 24.5+, 25+).
  */
 export function supportsNodeEnvProxy(version: string): boolean {
-	const match = /^v?(\d+)\.(\d+)/.exec(version.trim());
-	if (!match?.[1] || !match[2]) return false;
-	const major = Number.parseInt(match[1], 10);
-	const minor = Number.parseInt(match[2], 10);
-	if (major >= 25) return true;
-	if (major === 24) return minor >= 5;
-	if (major === 22) return minor >= 21;
-	return false;
+	return nodeHas(version, 25, { 22: 21, 24: 5 });
 }
 
 /** Turns off the `UNDICI-EHPA` warning `NODE_USE_ENV_PROXY` makes Node print in each process. */
@@ -396,17 +399,10 @@ export const ENV_PROXY_WARNING_OFF = "--disable-warning=UNDICI-EHPA";
 
 /**
  * Whether a Node.js version takes `--disable-warning` in `NODE_OPTIONS`
- * (20.11+, 21.3+): an older one refuses to start on a flag it does not know.
+ * (20.11+, 21.3+, 22+): an older one refuses to start on a flag it does not know.
  */
 export function supportsDisableWarning(version: string): boolean {
-	const match = /^v?(\d+)\.(\d+)/.exec(version.trim());
-	if (!match?.[1] || !match[2]) return false;
-	const major = Number.parseInt(match[1], 10);
-	const minor = Number.parseInt(match[2], 10);
-	if (major >= 22) return true;
-	if (major === 21) return minor >= 3;
-	if (major === 20) return minor >= 11;
-	return false;
+	return nodeHas(version, 22, { 20: 11, 21: 3 });
 }
 
 /**

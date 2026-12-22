@@ -6,7 +6,6 @@ import type {
 } from "../types";
 import { abortableSleep } from "./deadline";
 import { appDialAuthority, toPortMap } from "./ports";
-import { startQuickTunnel } from "./quick-tunnel";
 import { exposeTunnelStaggerMs } from "./runtime-flags";
 
 export interface PublicExposeTarget {
@@ -19,15 +18,7 @@ export interface PublicExposeTarget {
 
 export type PublicTunnel = PublicTunnelHandle;
 
-function parseExposeNames(exposeValue?: string): Set<string> | null {
-	if (exposeValue === undefined) return null;
-	const names = exposeValue
-		.split(",")
-		.map((name) => name.trim())
-		.filter(Boolean);
-	return new Set(names);
-}
-
+/** The targets `--expose` names, or every one marked `expose: true` without names. */
 export function resolveExposeTargets<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -39,60 +30,48 @@ export function resolveExposeTargets<
 	unknownNames: string[];
 	notEnabledNames: string[];
 } {
-	const requestedNames = parseExposeNames(exposeValue);
 	const ports = toPortMap(env.ports);
-	const knownTargets = new Map<string, PublicExposeTarget>();
-	const enabledTargets = new Map<string, PublicExposeTarget>();
-
-	for (const [name, config] of Object.entries(env.services)) {
+	const known = new Map<
+		string,
+		{ target: PublicExposeTarget; exposed: boolean }
+	>();
+	for (const [name, service] of Object.entries(env.services)) {
 		const port = ports[name];
 		if (port === undefined) continue;
-		const target: PublicExposeTarget = { kind: "service", name, port };
-		knownTargets.set(name, target);
-		if (config.expose === true) {
-			enabledTargets.set(name, target);
-		}
+		const target = { kind: "service" as const, name, port };
+		known.set(name, { target, exposed: service.expose === true });
 	}
-
-	for (const [name, config] of Object.entries(env.apps)) {
+	for (const [name, app] of Object.entries(env.apps)) {
 		const port = ports[name];
 		if (port === undefined) continue;
-		const authority = appDialAuthority(config.host);
-		const target: PublicExposeTarget = {
-			kind: "app",
+		const authority = appDialAuthority(app.host);
+		const target = {
+			kind: "app" as const,
 			name,
 			port,
 			...(authority ? { authority } : {}),
 		};
-		knownTargets.set(name, target);
-		if (config.expose === true) {
-			enabledTargets.set(name, target);
-		}
+		known.set(name, { target, exposed: app.expose === true });
 	}
 
-	if (requestedNames === null) {
+	if (exposeValue === undefined) {
+		const exposed = [...known.values()].filter((entry) => entry.exposed);
 		return {
-			targets: Array.from(enabledTargets.values()),
+			targets: exposed.map((entry) => entry.target),
 			unknownNames: [],
 			notEnabledNames: [],
 		};
 	}
 
+	const targets: PublicExposeTarget[] = [];
 	const unknownNames: string[] = [];
 	const notEnabledNames: string[] = [];
-	const targets: PublicExposeTarget[] = [];
-
-	for (const name of requestedNames) {
-		if (!knownTargets.has(name)) {
-			unknownNames.push(name);
-			continue;
-		}
-		const enabledTarget = enabledTargets.get(name);
-		if (!enabledTarget) {
-			notEnabledNames.push(name);
-			continue;
-		}
-		targets.push(enabledTarget);
+	const names = exposeValue.split(",").map((name) => name.trim());
+	for (const name of new Set(names.filter(Boolean))) {
+		const entry = known.get(name);
+		if (!entry) unknownNames.push(name);
+		else if (!entry.exposed) notEnabledNames.push(name);
+		else targets.push(entry.target);
 	}
 
 	return { targets, unknownNames, notEnabledNames };
@@ -110,6 +89,8 @@ export async function startPublicTunnels(
 	const { signal } = options;
 	const staggerMs = exposeTunnelStaggerMs();
 	const tunnels: PublicTunnel[] = [];
+	// Loaded on use: only a run that exposes something needs cloudflared.
+	const { startQuickTunnel } = await import("./quick-tunnel");
 
 	try {
 		for (const [index, target] of targets.entries()) {

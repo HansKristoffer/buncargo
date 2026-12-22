@@ -9,10 +9,15 @@ export class LifecycleCoordinator {
 	private tail: Promise<unknown> = Promise.resolve();
 	private sessions = new Set<{ controller: AbortController; detach(): void }>();
 
+	/**
+	 * Run `work` as the startup. Its session, and the caller's cancellation
+	 * wired to it, stay attached after `work` resolves while
+	 * `retainCancellation` says its result still needs them, until a stop.
+	 */
 	start<T>(
 		work: (signal: AbortSignal) => Promise<T>,
-		signal?: AbortSignal,
-		retainCancellation: (result: T) => boolean = () => true,
+		signal: AbortSignal | undefined,
+		retainCancellation: (result: T) => boolean,
 	): Promise<T> {
 		if (this.startup || this.transitions) {
 			const phase = this.startup ? "starting" : "changing its lifecycle";
@@ -23,19 +28,6 @@ export class LifecycleCoordinator {
 			);
 		}
 
-		return this.runStart(work, signal, retainCancellation);
-	}
-
-	/**
-	 * Run `work` as the startup. Its session, and the caller's cancellation
-	 * wired to it, stay attached after `work` resolves while
-	 * `retainCancellation` says its result still needs them, until a stop.
-	 */
-	private runStart<T>(
-		work: (signal: AbortSignal) => Promise<T>,
-		signal: AbortSignal | undefined,
-		retainCancellation: (result: T) => boolean,
-	): Promise<T> {
 		const controller = new AbortController();
 		const cancel = () => controller.abort(abortError(signal));
 		const session = {

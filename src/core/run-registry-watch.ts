@@ -1,12 +1,12 @@
 import { mkdirSync, watch } from "node:fs";
+import { sameCheckoutPath } from "./canonical-path";
 import { type Clock, WALL_CLOCK } from "./clock";
 import {
-	findRunsByRoot,
-	type LivenessMemo,
-	newLivenessMemo,
+	RUNS_FILENAME,
 	type RunEntry,
+	readAllRuns,
+	runLivenessAsync,
 } from "./run-registry";
-import { RUNS_FILENAME } from "./run-registry-read";
 import { getStateDir } from "./state-paths";
 
 /**
@@ -155,17 +155,20 @@ export function watchRegistryFiles(
  * This checkout's live runs, re-read each time `runs.json` changes: what
  * `wait` and `restart --wait` wait on.
  */
-export interface CheckoutRunsWatch {
+export interface CheckoutRunsWatch extends RegistryWaker {
 	/**
-	 * The checkout's live runs, as {@link findRunsByRoot} reads them. Asks
-	 * `ps` only on the first read, after a fallback tick, or when an entry's
-	 * process changed: a rewrite that only moved an app's status cannot have
-	 * killed the run, and a run killed without a rewrite is the fallback's.
+	 * The checkout's live runs, as `findRunsByRoot` reads them. Asks `ps` only
+	 * on the first read, after a fallback tick, or when an entry's process
+	 * changed: a rewrite that only moved an app's status cannot have killed the
+	 * run, and a run killed without a rewrite is the fallback's.
 	 */
 	read(): Promise<RunEntry[]>;
-	next(until?: number): Promise<RegistryWake>;
-	wake(): void;
-	close(): void;
+}
+
+/** What an entry's liveness was read for: its process and lifecycle. */
+function livenessKey(run: RunEntry): string {
+	const { sessionId, pid, processIdentity = "", lifecycle } = run;
+	return [sessionId, pid, processIdentity, lifecycle.state].join("\0");
 }
 
 export function watchCheckoutRuns(
@@ -174,15 +177,23 @@ export function watchCheckoutRuns(
 	deps: RegistryWatchDeps = SYSTEM_REGISTRY_WATCH_DEPS,
 ): CheckoutRunsWatch {
 	const waker = watchRegistryFiles([runsFile()], options, deps);
-	const memo: LivenessMemo = newLivenessMemo();
+	let alive = new Map<string, boolean>();
 	return {
-		read: () => findRunsByRoot(root, memo),
+		...waker,
+		async read() {
+			const runs = (await readAllRuns()).filter((run) =>
+				sameCheckoutPath(run.root, root),
+			);
+			if (!runs.every((run) => alive.has(livenessKey(run)))) {
+				const isAlive = await runLivenessAsync(runs);
+				alive = new Map(runs.map((run) => [livenessKey(run), isAlive(run)]));
+			}
+			return runs.filter((run) => alive.get(livenessKey(run)));
+		},
 		async next(until) {
 			const wake = await waker.next(until);
-			if (wake === "fallback") memo.forget();
+			if (wake === "fallback") alive.clear();
 			return wake;
 		},
-		wake: waker.wake,
-		close: waker.close,
 	};
 }

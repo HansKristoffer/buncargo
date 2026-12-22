@@ -8,26 +8,26 @@ import { createAppleContainerCli } from "./cli";
  */
 const sleep = Bun.which("sleep");
 if (!sleep) throw new Error("these tests need `sleep` on PATH");
-const cli = createAppleContainerCli({ binary: sleep });
+const cli = createAppleContainerCli(sleep);
 
 describe("the Apple container runner", () => {
 	it("says a command it killed at the timeout timed out", async () => {
 		const sync = cli.run(["5"], { timeoutMs: 100 });
 		const async = await cli.runAsync(["5"], { timeoutMs: 100 });
 
-		expect(sync).toMatchObject({ ok: false, timedOut: true });
-		expect(async).toMatchObject({ ok: false, timedOut: true });
+		expect(sync).toMatchObject({ ok: false, status: "timedOut" });
+		expect(async).toMatchObject({ ok: false, status: "timedOut" });
 	});
 
 	it("reads a command killed by a signal as cut off, not as an answer", () => {
 		const shell = Bun.which("sh");
 		if (!shell) throw new Error("this test needs `sh` on PATH");
-		const killedItself = createAppleContainerCli({ binary: shell }).run([
+		const killedItself = createAppleContainerCli(shell).run([
 			"-c",
 			"kill -TERM $$",
 		]);
 
-		expect(killedItself).toMatchObject({ ok: false, timedOut: true });
+		expect(killedItself).toMatchObject({ ok: false, status: "timedOut" });
 	});
 
 	it("does not say a command that answered in time timed out", async () => {
@@ -35,8 +35,8 @@ describe("the Apple container runner", () => {
 		const async = await cli.runAsync(["not-a-duration"], { timeoutMs: 5000 });
 
 		expect(sync.ok).toBe(false);
-		expect(sync.timedOut).toBeFalsy();
+		expect(sync.status).toBe("exit");
 		expect(async.ok).toBe(false);
-		expect(async.timedOut).toBeFalsy();
+		expect(async.status).toBe("exit");
 	});
 });

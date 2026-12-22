@@ -439,12 +439,8 @@ export class RunOutput {
 		app: string,
 		stream: NodeJS.ReadableStream | null,
 		onText?: (text: string) => void,
-		options: { echoed?: boolean } = {},
 	): void {
-		forEachLine(stream, {
-			onText,
-			onLine: (line) => this.line(app, line, options),
-		});
+		forEachLine(stream, { onText, onLine: (line) => this.line(app, line) });
 	}
 
 	/**

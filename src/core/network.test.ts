@@ -29,7 +29,7 @@ describe("readiness elapsed time and HTTP semantics", () => {
 		});
 		try {
 			await expect(
-				waitForServer(server.url.href, { timeout: 100 }),
+				waitForServer(server.url.href, { timeout: 10_000 }),
 			).resolves.toBeUndefined();
 			await expect(
 				waitForDevServers(

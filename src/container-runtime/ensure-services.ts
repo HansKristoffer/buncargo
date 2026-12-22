@@ -3,35 +3,33 @@ import { recordStartupMetric } from "../core/startup-metrics";
 import type { AssignedPortTarget, ComposeDocument } from "../docker-compose";
 import {
 	canProveServiceInputs,
+	interpolationEnv,
 	serviceFingerprint,
 	serviceHashEnv,
 } from "../docker-compose/interpolate";
-import type { PortContainerOwner, ResolvedService } from "../types";
+import type { ResolvedService } from "../types";
 import { assertServiceCapabilities } from "./capabilities";
 import {
 	portOwnersOf,
 	serviceContainerOf,
 	serviceStatesOf,
 } from "./containers";
-import { initializeReadyServices } from "./minio-buckets";
+import { initializeReadyService } from "./minio-buckets";
 import { waitForAllServices } from "./readiness";
 import { assertServicePortsClaimable } from "./service-ports";
-import type {
-	ContainerRuntimeAdapter,
-	RuntimeContainer,
-	ServiceRuntimeState,
-} from "./types";
+import type { ContainerRuntimeAdapter, RuntimeContainer } from "./types";
 
-/** Never throws: a runtime that cannot answer lists nothing, which reads as "reconcile". */
-async function listContainers(
-	runtime: ContainerRuntimeAdapter,
-	signal?: AbortSignal,
-): Promise<RuntimeContainer[]> {
+/** The project's containers, or undefined when the runtime could not list them. */
+async function listContainers({
+	runtime,
+	projectName,
+	signal,
+}: EnsureServicesRunningRequest): Promise<RuntimeContainer[] | undefined> {
 	try {
-		return await runtime.containers(signal);
+		return await runtime.containers(signal, projectName);
 	} catch {
 		signal?.throwIfAborted();
-		return [];
+		return undefined;
 	}
 }
 
@@ -62,96 +60,6 @@ function assignedHostPortsOf(
 	}
 
 	return hostPorts;
-}
-
-/** What one listing of the runtime says about this start. */
-interface RuntimeReading {
-	containers: RuntimeContainer[];
-	states: ServiceRuntimeState[];
-	/** Undefined when the runtime could not list: the port check asks it again. */
-	portOwners?: Map<number, PortContainerOwner>;
-}
-
-/**
- * The project's service states and the ports' container owners, from one
- * listing.
- *
- * A listing that answers proves the runtime is up, so only one that fails
- * asks the runtime to start, or to throw why it cannot. That keeps a warm
- * start at one runtime call inside the project lock.
- */
-async function readRuntime(
-	runtime: ContainerRuntimeAdapter,
-	projectName: string,
-	ensureRunning: () => Promise<void>,
-	signal?: AbortSignal,
-): Promise<RuntimeReading> {
-	const list = async (): Promise<RuntimeReading> => {
-		const containers = await runtime.containers(signal);
-
-		return {
-			containers,
-			states: serviceStatesOf(containers, projectName),
-			portOwners: portOwnersOf(containers, runtime.name),
-		};
-	};
-
-	try {
-		return await list();
-	} catch {
-		signal?.throwIfAborted();
-	}
-
-	await ensureRunning();
-
-	try {
-		return await list();
-	} catch {
-		signal?.throwIfAborted();
-		return { containers: [], states: [] };
-	}
-}
-
-function servicesAllRunning(
-	states: ServiceRuntimeState[],
-	serviceNames: string[],
-): boolean {
-	if (serviceNames.length === 0) {
-		return false;
-	}
-
-	const running = new Set(
-		states.filter((state) => state.serving).map((state) => state.service),
-	);
-	return serviceNames.every((name) => running.has(name));
-}
-
-/**
- * Whether every selected service is running from exactly this stack.
- *
- * A container with no hash is not a match: "cannot compare" has to mean
- * reconcile, or an upgrade would leave a project running yesterday's config
- * forever.
- */
-function stackMatches(
-	states: ServiceRuntimeState[],
-	serviceNames: string[],
-	hashes: Record<string, string>,
-	provable: Set<string>,
-): boolean {
-	if (serviceNames.length === 0) {
-		return false;
-	}
-
-	const byService = new Map(states.map((state) => [state.service, state]));
-	return serviceNames.every((name) => {
-		const state = byService.get(name);
-		return (
-			state?.serving === true &&
-			provable.has(name) &&
-			state.serviceHash === hashes[name]
-		);
-	});
 }
 
 export interface EnsureServicesRunningRequest {
@@ -209,39 +117,35 @@ export async function ensureServicesRunning(
 		runtime,
 		root,
 		projectName,
-		projectPrefix,
-		envVars,
 		services,
 		ports,
 		model,
-		composeFile,
 		verbose = true,
 		wait = true,
-		autoStartRuntime,
-		runtimeStartCommand,
+		signal,
+		assignedPorts = {},
 	} = request;
 
-	request.signal?.throwIfAborted();
+	signal?.throwIfAborted();
 	if (Object.keys(services).length === 0) {
 		return { started: false, composeServiceNames: [], assignedHostPorts: {} };
 	}
 
 	assertServiceCapabilities(runtime, services);
 
-	const assignedPorts = request.assignedPorts ?? {};
-	const reading = await readRuntime(
-		runtime,
-		projectName,
-		() =>
-			runtime.ensureRunning({
-				autoStart: autoStartRuntime,
-				startCommand: runtimeStartCommand,
-				verbose,
-				signal: request.signal,
-			}),
-		request.signal,
-	);
-	const { states, portOwners } = reading;
+	// A listing that answers proves the runtime is up, so only one that fails
+	// asks the runtime to start, or to throw why it cannot. That keeps a warm
+	// start at one runtime call inside the project lock.
+	let before = await listContainers(request);
+	if (!before) {
+		await runtime.ensureRunning({
+			autoStart: request.autoStartRuntime,
+			startCommand: request.runtimeStartCommand,
+			verbose,
+			signal,
+		});
+		before = await listContainers(request);
+	}
 
 	// An assigned port is free by construction: the runtime picks it at `up`.
 	const claimedPorts = Object.fromEntries(
@@ -251,32 +155,25 @@ export async function ensureServicesRunning(
 		runtime,
 		services,
 		claimedPorts,
-		{ root, projectName, projectPrefix, containerOwners: portOwners },
-		request.signal,
+		{
+			root,
+			projectName,
+			projectPrefix: request.projectPrefix,
+			// Unlisted, the port check asks the runtime again.
+			containerOwners: before && portOwnersOf(before, runtime.name),
+		},
+		signal,
 	);
 
-	const composeServiceNames = Object.entries(services).map(
-		([serviceKey, config]) => config.serviceName ?? serviceKey,
+	const composeServiceNames = Object.values(services).map(
+		(service) => service.serviceName,
 	);
 
 	// Per-service fingerprints use the same effective environment passed to
 	// the backend, and remain stable when a later run selects another subset.
-	const effectiveEnv: Record<string, string> = {
-		...Object.fromEntries(
-			Object.entries(process.env).filter(
-				(entry): entry is [string, string] => entry[1] !== undefined,
-			),
-		),
-		...envVars,
-		COMPOSE_PROJECT_NAME: projectName,
-	};
+	const effectiveEnv = interpolationEnv(projectName, request.envVars);
 	const hashes = recordFromKeys(Object.keys(model.services), (name) =>
 		serviceFingerprint(model, name, effectiveEnv),
-	);
-	const provable = new Set(
-		composeServiceNames.filter((name) =>
-			canProveServiceInputs(model, name, effectiveEnv),
-		),
 	);
 
 	const runtimeEnv = {
@@ -289,8 +186,23 @@ export async function ensureServicesRunning(
 		),
 	};
 
-	const alreadyRunning = servicesAllRunning(states, composeServiceNames);
-	const upToDate = stackMatches(states, composeServiceNames, hashes, provable);
+	const states = serviceStatesOf(before ?? [], projectName);
+	const alreadyRunning = composeServiceNames.every((name) =>
+		states.some((state) => state.service === name && state.serving),
+	);
+
+	// A container with no hash is not a match: "cannot compare" has to mean
+	// reconcile, or an upgrade would leave a project running yesterday's
+	// config forever.
+	const stateOf = new Map(states.map((state) => [state.service, state]));
+	const upToDate = composeServiceNames.every((name) => {
+		const state = stateOf.get(name);
+		return (
+			state?.serving === true &&
+			state.serviceHash === hashes[name] &&
+			canProveServiceInputs(model, name, effectiveEnv)
+		);
+	});
 
 	// `up` is the only place either backend compares a running container
 	// against its config, so it cannot be skipped unconditionally: an edited
@@ -300,18 +212,17 @@ export async function ensureServicesRunning(
 	// costs most of a second.
 	recordStartupMetric(upToDate ? "container reuse" : "container reconcile");
 	if (!upToDate) {
-		const upRequest = {
+		await runtime.up({
 			noDeps: request.noDeps,
-			signal: request.signal,
+			signal,
 			root,
 			projectName,
 			envVars: runtimeEnv,
 			model,
 			serviceNames: composeServiceNames,
-			composeFile,
+			composeFile: request.composeFile,
 			verbose: verbose && !alreadyRunning,
-		};
-		await runtime.up(upRequest);
+		});
 	}
 
 	const jobsOnly = Object.fromEntries(
@@ -321,14 +232,13 @@ export async function ensureServicesRunning(
 	const assigning = Object.keys(assignedPorts).length > 0;
 	const waiting = Object.keys(waitFor).length > 0;
 
-	// Re-read only when the reconcile ran: `up` is what changes state, and
-	// the listing from before it describes the previous containers.
-	const listing =
-		upToDate || !(waiting || assigning)
-			? reading.containers
-			: await listContainers(runtime, request.signal);
+	// The listing from before an `up` describes the previous containers. A new
+	// one is only for the ports the runtime picked: a container that just
+	// started reports no health yet, so each service is probed either way.
+	let listing = upToDate ? before : undefined;
+	if (!upToDate && assigning) listing = await listContainers(request);
 	const assignedHostPorts = assignedHostPortsOf(
-		listing,
+		listing ?? [],
 		projectName,
 		assignedPorts,
 	);
@@ -336,23 +246,22 @@ export async function ensureServicesRunning(
 	if (waiting) {
 		const effectivePorts = { ...ports, ...assignedHostPorts };
 		await waitForAllServices(waitFor, effectivePorts, {
-			signal: request.signal,
+			signal,
 			runtime,
 			projectName,
 			verbose,
 			root,
 			healthyServices: new Set(
-				serviceStatesOf(listing, projectName)
-					.filter((state) => state.serving && state.healthy === true)
+				serviceStatesOf(listing ?? [], projectName)
+					.filter((state) => state.serving && state.healthy)
 					.map((state) => state.service),
 			),
 			onServiceReady: async (name) => {
-				const svc = waitFor[name];
-				if (svc) {
-					await initializeReadyServices({ [name]: svc }, effectivePorts, {
-						signal: request.signal,
-					});
-				}
+				await initializeReadyService(
+					waitFor[name],
+					effectivePorts[name],
+					signal,
+				);
 				request.onServiceReady?.(name);
 			},
 		});

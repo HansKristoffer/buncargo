@@ -11,10 +11,15 @@ function source(
 	return {
 		root: import.meta.dir,
 		ports: {},
+		portMode: "offset",
 		appEnv: () => ({}),
 		runHook: async () => false,
+		beforeApp: async () => {},
+		onAppReady: async () => {},
 		waitForHealth: async () => {},
 		recordCapture: async () => [],
+		afterWave: () => {},
+		prepare: async () => {},
 		...overrides,
 	};
 }
@@ -132,8 +137,8 @@ it("refuses a missing required secret before preparing or running beforeServers"
 				prepare: async () => {
 					events.push("prepare");
 				},
-				runHook: async (phase) => {
-					events.push(phase);
+				runHook: async (hook) => {
+					events.push(hook);
 					return true;
 				},
 			}),
@@ -171,7 +176,6 @@ it("marks each app ready as its health check passes, not with its wave", async (
 		{
 			verbose: false,
 			output,
-			portDrift: false,
 			onAppPhase: (name, life) => {
 				if (life.phase !== "ready") return;
 				ready.push(name);

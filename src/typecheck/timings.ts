@@ -1,44 +1,29 @@
-import { isRecord } from "hanzio";
+import { isOneOf } from "hanzio";
 import {
-	type JsonValidator,
-	readJsonDocument,
-	writeJsonDocument,
-} from "../core/registry-file";
+	type Guarded,
+	isFiniteNumber,
+	object,
+	recordOf,
+	refine,
+} from "../core/json-shape";
+import { readJsonDocument, writeJsonDocument } from "../core/registry-file";
 import { projectStateFilePath } from "../core/state-paths";
 
 const TYPECHECK_TIMINGS_VERSION = 1;
 const TYPECHECK_TIMINGS_FILE = "typecheck-timings.json";
 
-interface TypecheckTimingsFile {
-	version: typeof TYPECHECK_TIMINGS_VERSION;
-	timings: Record<string, number>;
-}
-
-const validateTimings: JsonValidator<TypecheckTimingsFile> = (value) => {
-	if (!isRecord(value) || value.version !== TYPECHECK_TIMINGS_VERSION) {
-		return undefined;
-	}
-	const raw = value.timings;
-	if (!isRecord(raw)) return undefined;
-	const timings: Record<string, number> = {};
-	for (const [path, duration] of Object.entries(raw)) {
-		if (
-			typeof duration === "number" &&
-			Number.isFinite(duration) &&
-			duration >= 0
-		) {
-			timings[path] = duration;
-		}
-	}
-	return { version: TYPECHECK_TIMINGS_VERSION, timings };
-};
+const isTimingsFile = object({
+	version: isOneOf([TYPECHECK_TIMINGS_VERSION] as const),
+	/** Seconds by job. */
+	timings: recordOf(refine(isFiniteNumber, (duration) => duration >= 0)),
+});
 
 export async function readTypecheckTimings(
 	root: string,
 ): Promise<Record<string, number>> {
 	const parsed = await readJsonDocument(
 		projectStateFilePath(root, TYPECHECK_TIMINGS_FILE),
-		validateTimings,
+		isTimingsFile,
 	);
 	return parsed?.timings ?? {};
 }
@@ -52,6 +37,7 @@ export async function writeTypecheckTimings(
 	previous: Readonly<Record<string, number>>,
 	results: ReadonlyArray<{ workspace: string; duration: number }>,
 ): Promise<void> {
+	if (results.length === 0) return;
 	const timings = { ...previous };
 	for (const result of results) {
 		timings[result.workspace] = result.duration;
@@ -59,5 +45,5 @@ export async function writeTypecheckTimings(
 	await writeJsonDocument(projectStateFilePath(root, TYPECHECK_TIMINGS_FILE), {
 		version: TYPECHECK_TIMINGS_VERSION,
 		timings,
-	} satisfies TypecheckTimingsFile);
+	} satisfies Guarded<typeof isTimingsFile>);
 }

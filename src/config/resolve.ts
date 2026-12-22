@@ -400,6 +400,7 @@ export function resolveConfig<
 	const resolvedApps = applySecretDefaults(
 		resolveApps(config.apps),
 		effectiveSecrets,
+		process.env,
 	);
 	// Explicit app selection (`buncargo dev firebase`) activates the named apps
 	// and their prerequisites even when `profiles.default.apps` omits them.

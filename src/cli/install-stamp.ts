@@ -62,22 +62,12 @@ export function stampMatchesLockfile(
 	lockPath: string,
 	lockStat: { mtimeMs: number; size: number },
 ): boolean {
-	const firstColon = stamp.indexOf(":");
-	const secondColon =
-		firstColon === -1 ? -1 : stamp.indexOf(":", firstColon + 1);
-	if (firstColon !== -1 && secondColon !== -1) {
-		const stampedMtime = stamp.slice(0, firstColon);
-		const stampedSize = stamp.slice(firstColon + 1, secondColon);
-		if (
-			Date.now() - lockStat.mtimeMs > RACY_STAT_WINDOW_MS &&
-			stampedMtime === String(lockStat.mtimeMs) &&
-			stampedSize === String(lockStat.size)
-		) {
-			return true;
-		}
-		return stamp.slice(secondColon + 1) === hashFile(lockPath);
-	}
-	return stamp === hashFile(lockPath);
+	// An older buncargo recorded the hash alone.
+	const [mtimeMs, size, hash = stamp] = stamp.split(":");
+	const sameStat =
+		mtimeMs === String(lockStat.mtimeMs) && size === String(lockStat.size);
+	const settled = Date.now() - lockStat.mtimeMs > RACY_STAT_WINDOW_MS;
+	return (sameStat && settled) || hash === hashFile(lockPath);
 }
 
 export function readInstallStamp(dir: string): string | undefined {

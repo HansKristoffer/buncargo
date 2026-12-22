@@ -1,16 +1,22 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { HOSTS_PROTOCOL } from "./protocol";
+import { freePorts } from "../test-env.testing";
+import { HOSTS_PROTOCOL, readProxyHealth } from "./protocol";
 import {
 	closestHostname,
 	createProxyFetch,
 	createWebsocketHandlers,
 	HOPS_HEADER,
 	hostnameFromHostHeader,
+	LOOPBACK_HOSTNAMES,
 	MAX_PROXY_HOPS,
-	readProxyHealth,
-	startLocalProxy,
 } from "./proxy";
-import { ACCEPT_TEST_TLS, TEST_TLS } from "./test-tls.testing";
+import {
+	ACCEPT_TEST_TLS,
+	startTestProxy,
+	TEST_PROXY_OWNER,
+	TEST_TLS,
+} from "./test-tls.testing";
+import { createUpstreamResolver, probeUpstream } from "./upstream";
 
 /** Containers and CI images without IPv6 cannot exercise the ::1 fallback. */
 const ipv6LoopbackAvailable = (() => {
@@ -43,17 +49,26 @@ async function findClosedPort(): Promise<number> {
 }
 
 /** Starts a proxy on an ephemeral port that routes one hostname to `port`. */
-function startProxyTo(hostname: string, port: number | undefined) {
-	const routes = new Map([[hostname, port]]);
-	return startLocalProxy({
-		lookup: (requested) => routes.get(requested),
+function startProxyTo(hostname: string, port = 0) {
+	return startTestProxy({
+		lookup: (requested) => (requested === hostname ? { port } : undefined),
+		routes: () => ({ hostnames: [hostname], lastReloadAt: Date.now() }),
+	});
+}
+
+/** The proxy's request handler over one registered hostname. */
+function proxyFetch(
+	overrides: Partial<Parameters<typeof createProxyFetch>[0]> = {},
+) {
+	return createProxyFetch({
+		...TEST_PROXY_OWNER,
 		routes: () => ({
-			hostnames: [...routes.keys()],
+			hostnames: ["api.serpier.localhost"],
 			lastReloadAt: Date.now(),
 		}),
-		tls: TEST_TLS,
-		httpsPort: 0,
-		hostname: "127.0.0.1",
+		upstream: createUpstreamResolver(probeUpstream),
+		now: Date.now,
+		...overrides,
 	});
 }
 
@@ -144,16 +159,14 @@ describe("proxy fetch", () => {
 	// Browsers resolve `*.localhost` to ::1 as well and dial it first, so a
 	// proxy that only holds 127.0.0.1 leaves them to whatever else is there.
 	it.skipIf(!ipv6LoopbackAvailable)(
-		"answers on both loopback families by default",
+		"answers on both loopback families, as the daemon binds it",
 		async () => {
-			const proxy = await startLocalProxy({
-				lookup: () => undefined,
+			const proxy = await startTestProxy({
 				routes: () => ({
 					hostnames: ["api.serpier.localhost"],
 					lastReloadAt: Date.now(),
 				}),
-				tls: TEST_TLS,
-				httpsPort: 0,
+				hostnames: LOOPBACK_HOSTNAMES,
 			});
 			servers.push(proxy);
 			for (const hostname of ["127.0.0.1", "::1"]) {
@@ -177,13 +190,10 @@ describe("proxy fetch", () => {
 		const httpsPort = await findClosedPort();
 
 		for (let attempt = 0; attempt < 3; attempt += 1) {
-			const proxy = await startLocalProxy({
-				lookup: () => undefined,
+			const proxy = await startTestProxy({
 				routes: () => ({ hostnames: ["web.demo.localhost"], lastReloadAt: 1 }),
-				tls: TEST_TLS,
 				httpsPort,
 				httpPort: redirectHolder.port,
-				hostname: "127.0.0.1",
 			});
 			expect(proxy.redirectError).toContain(`:${redirectHolder.port}`);
 			expect(await readProxyHealth(httpsPort, "127.0.0.1")).toMatchObject({
@@ -205,24 +215,12 @@ describe("proxy fetch", () => {
 	// and reported the daemon down.
 	it("refuses to serve TLS from an empty certificate", async () => {
 		await expect(
-			startLocalProxy({
-				lookup: () => undefined,
-				routes: () => ({ hostnames: [], lastReloadAt: Date.now() }),
-				tls: { cert: "", key: "" },
-				httpsPort: 0,
-				hostname: "127.0.0.1",
-			}),
+			startTestProxy({ tls: { cert: "", key: "" } }),
 		).rejects.toThrow("is empty");
 	});
 
 	it("returns 508 when hop limit is exceeded", async () => {
-		const fetchHandler = createProxyFetch({
-			lookup: () => 9,
-			routes: () => ({
-				hostnames: ["api.serpier.localhost"],
-				lastReloadAt: Date.now(),
-			}),
-		});
+		const fetchHandler = proxyFetch({ lookup: () => ({ port: 9 }) });
 		const request = new Request("https://api.serpier.localhost/", {
 			headers: {
 				host: "api.serpier.localhost",
@@ -235,13 +233,7 @@ describe("proxy fetch", () => {
 	});
 
 	it("returns 404 with the closest hostname", async () => {
-		const fetchHandler = createProxyFetch({
-			lookup: () => undefined,
-			routes: () => ({
-				hostnames: ["api.serpier.localhost"],
-				lastReloadAt: Date.now(),
-			}),
-		});
+		const fetchHandler = proxyFetch();
 		const request = new Request("https://tenant.api.serpier.localhost/", {
 			headers: { host: "tenant.api.serpier.localhost" },
 		});
@@ -252,8 +244,7 @@ describe("proxy fetch", () => {
 
 	it("notices a frozen route map from the request path", async () => {
 		const stalls: number[] = [];
-		const fetchHandler = createProxyFetch({
-			lookup: () => undefined,
+		const fetchHandler = proxyFetch({
 			routes: () => ({ hostnames: [], lastReloadAt: 0 }),
 			staleAfterMs: 45_000,
 			onStale: (ageMs) => stalls.push(ageMs),
@@ -273,8 +264,7 @@ describe("proxy fetch", () => {
 
 	it("stays quiet while the route map is fresh", async () => {
 		const stalls: number[] = [];
-		const fetchHandler = createProxyFetch({
-			lookup: () => undefined,
+		const fetchHandler = proxyFetch({
 			routes: () => ({ hostnames: [], lastReloadAt: 59_000 }),
 			staleAfterMs: 45_000,
 			onStale: (ageMs) => stalls.push(ageMs),
@@ -367,13 +357,7 @@ describe("proxy fetch", () => {
 	});
 
 	it("rejects an upgrade it cannot bridge instead of forwarding it", async () => {
-		const fetchHandler = createProxyFetch({
-			lookup: () => 9,
-			routes: () => ({
-				hostnames: ["api.serpier.localhost"],
-				lastReloadAt: Date.now(),
-			}),
-		});
+		const fetchHandler = proxyFetch({ lookup: () => ({ port: 9 }) });
 		const request = new Request("https://api.serpier.localhost/", {
 			headers: { host: "api.serpier.localhost", upgrade: "websocket" },
 		});
@@ -457,12 +441,15 @@ describe("proxy fetch", () => {
 
 	// Vite's default `localhost` bind listens on IPv6 loopback only, so a proxy
 	// that dials 127.0.0.1 unconditionally 502s every named URL for a Vite app.
+	// The port is one free on 127.0.0.1: the OS picks one free on `::1` alone, and
+	// another process's server there would answer first.
 	it.skipIf(!ipv6LoopbackAvailable)(
 		"reaches an upstream bound to IPv6 loopback only",
 		async () => {
+			const [port] = freePorts(1);
 			const upstream = Bun.serve({
 				hostname: "::1",
-				port: 0,
+				port,
 				fetch() {
 					return new Response("from ipv6");
 				},
@@ -484,9 +471,10 @@ describe("proxy fetch", () => {
 	it.skipIf(!ipv6LoopbackAvailable)(
 		"bridges a WebSocket to an upstream bound to IPv6 loopback only",
 		async () => {
+			const [port] = freePorts(1);
 			const upstream = Bun.serve({
 				hostname: "::1",
-				port: 0,
+				port,
 				fetch(request, server) {
 					if (server.upgrade(request)) {
 						return undefined as unknown as Response;
@@ -517,13 +505,7 @@ describe("proxy fetch", () => {
 
 	it("names both loopback families when neither answers", async () => {
 		const deadPort = await findClosedPort();
-		const fetchHandler = createProxyFetch({
-			lookup: () => deadPort,
-			routes: () => ({
-				hostnames: ["web.serpier.localhost"],
-				lastReloadAt: Date.now(),
-			}),
-		});
+		const fetchHandler = proxyFetch({ lookup: () => ({ port: deadPort }) });
 		const request = new Request("https://web.serpier.localhost/", {
 			headers: { host: "web.serpier.localhost" },
 		});
@@ -615,15 +597,11 @@ describe("readProxyHealth", () => {
 	});
 
 	it("reads back what the proxy is serving", async () => {
-		const proxy = await startLocalProxy({
-			lookup: () => undefined,
+		const proxy = await startTestProxy({
 			routes: () => ({
 				hostnames: ["api.serpier.localhost"],
 				lastReloadAt: 1234,
 			}),
-			tls: TEST_TLS,
-			httpsPort: 0,
-			hostname: "127.0.0.1",
 		});
 		servers.push(proxy);
 		expect(await readProxyHealth(proxy.httpsPort, "127.0.0.1")).toEqual({
@@ -638,16 +616,12 @@ describe("readProxyHealth", () => {
 	it("reloads before answering a refresh probe, and only then", async () => {
 		let hostnames: string[] = [];
 		let refreshes = 0;
-		const proxy = await startLocalProxy({
-			lookup: () => undefined,
+		const proxy = await startTestProxy({
 			routes: () => ({ hostnames, lastReloadAt: Date.now() }),
 			refresh: async () => {
 				refreshes += 1;
 				hostnames = ["web.demo.localhost"];
 			},
-			tls: TEST_TLS,
-			httpsPort: 0,
-			hostname: "127.0.0.1",
 		});
 		servers.push(proxy);
 

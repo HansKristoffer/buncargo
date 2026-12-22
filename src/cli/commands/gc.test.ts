@@ -40,12 +40,17 @@ beforeAll(() => {
 case "$1 $2" in
   "info "*) exit 0 ;;
   "ps --all"|"ps -a")
+    if [ "$(grep -c "^ps " "${base}/calls")" = "$(cat "${base}/state/fail-ps" 2>/dev/null)" ]; then
+      echo "daemon hung" >&2
+      exit 1
+    fi
     if [ -f "${base}/state/downed" ]; then
       grep -v -F -f "${base}/state/downed" "${base}/state/containers" 2>/dev/null || true
     else
       cat "${base}/state/containers"
     fi ;;
   "compose "*)
+    [ -f "${base}/state/refuse-down" ] && { echo "down refused" >&2; exit 1; }
     for arg in "$@"; do
       if [ "$prev" = "-p" ]; then
         echo "$arg" >> "${base}/state/downed"
@@ -295,6 +300,73 @@ describe("buncargo gc", () => {
 		// The deleted checkout with no volumes is pruned; the one with a kept
 		// volume keeps its claim so a later `gc --yes` or `prune` can still find it.
 		expect(doc.claims.map((c) => c.key)).toEqual([goneNoVolumes]);
+	});
+
+	// A listing that failed is not an empty one: what it could not show still
+	// stands as far as `gc` knows.
+	describe("when one docker listing fails half way", () => {
+		const container = (project: string, root: string) =>
+			dockerListLine({
+				id: `c-${project}`,
+				project,
+				service: "db",
+				state: "running",
+				status: "Up 4h",
+				root,
+			});
+		const failListing = (nth: number) =>
+			writeFileSync(join(base, "state", "fail-ps"), String(nth));
+
+		it("keeps the claim of a deleted checkout whose container it could not take down", () => {
+			const home = setupState({
+				containers: [container("gc-gone", goneWorktree)],
+				claims: { [goneWorktree]: claim("gc-gone", 300, oldIso) },
+			});
+			writeFileSync(join(base, "state", "refuse-down"), "");
+			// The sweep's, the volume decision's, then the one before claims go.
+			failListing(3);
+
+			const result = runGc(home, ["--yes"]);
+
+			expect(result.exitCode).toBe(1);
+			expect(result.stderr).toContain("daemon hung");
+			const { claims } = JSON.parse(
+				readFileSync(join(home, ".buncargo", "offsets.json"), "utf8"),
+			) as { claims: Record<string, unknown> };
+			expect(Object.keys(claims)).toEqual([goneWorktree]);
+		});
+
+		it("keeps the entry of a crashed run whose container still stands", () => {
+			const home = setupState({
+				containers: [
+					container("gc-gone", goneWorktree),
+					container("gc-existing", existing),
+				],
+				claims: {
+					[goneWorktree]: claim("gc-gone", 300, oldIso),
+					[existing]: claim("gc-existing", 100, recentIso),
+				},
+				runs: [
+					runEntry({
+						sessionId: "crashed",
+						projectName: "gc-existing",
+						root: existing,
+						services: [{ name: "db", status: "ready" }],
+					}),
+				],
+			});
+			// The sweep's, then the one that follows a stack it stopped.
+			failListing(2);
+
+			const result = runGc(home, ["--yes"]);
+
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toContain("Stopped 1 orphaned stack");
+			const { runs } = JSON.parse(
+				readFileSync(join(home, ".buncargo", "runs.json"), "utf8"),
+			) as { runs: RunEntry[] };
+			expect(runs.map((run) => run.sessionId)).toEqual(["crashed"]);
+		});
 	});
 
 	it("fails with exit 1 and touches nothing when offsets.json is unreadable", () => {

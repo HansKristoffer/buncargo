@@ -15,61 +15,30 @@ import { lookupOnPath } from "../core/tool-binary";
  * quote a volume path or an image argument, matching the Docker backend.
  */
 
-export interface AppleCliResult {
-	ok: boolean;
-	exitCode: number;
-	stdout: string;
-	stderr: string;
-	/** Killed at its timeout rather than answering. */
-	timedOut?: boolean;
-}
-
 export interface AppleContainerCli {
-	/** Absolute path or bare command name being executed. */
-	readonly binary: string;
 	/** Whether the binary could be found at all. */
 	readonly found: boolean;
-	run(args: string[], options?: RuntimeCliOptions): AppleCliResult;
+	run(
+		args: string[],
+		options?: Pick<RuntimeCliOptions, "timeoutMs">,
+	): RuntimeCliResult;
 	runAsync(
 		args: string[],
 		options?: RuntimeCliOptions,
-	): Promise<AppleCliResult>;
+	): Promise<RuntimeCliResult>;
 }
 
 export const APPLE_CONTAINER_COMMAND = "container";
 
-function appleResult({
-	status,
-	ok,
-	exitCode,
-	stdout,
-	stderr,
-}: RuntimeCliResult): AppleCliResult {
-	const timedOut = status === "timedOut";
-	return { ok, exitCode, stdout, stderr, ...(timedOut ? { timedOut } : {}) };
-}
-
-export function createAppleContainerCli(
-	options: { binary?: string } = {},
-): AppleContainerCli {
-	const override = options.binary;
-	const resolved =
-		override ??
-		lookupOnPath(APPLE_CONTAINER_COMMAND) ??
-		APPLE_CONTAINER_COMMAND;
-	const found = override
-		? existsSync(override)
-		: resolved !== APPLE_CONTAINER_COMMAND;
+/** @param binary Path to the `container` binary; falls back to a PATH lookup. */
+export function createAppleContainerCli(binary?: string): AppleContainerCli {
+	const path = binary ?? lookupOnPath(APPLE_CONTAINER_COMMAND);
+	const command = path ?? APPLE_CONTAINER_COMMAND;
 
 	return {
-		binary: resolved,
-		found,
-		async runAsync(args, runOptions) {
-			return appleResult(await runRuntimeCliAsync(resolved, args, runOptions));
-		},
-		run(args, runOptions) {
-			return appleResult(runRuntimeCli(resolved, args, runOptions));
-		},
+		found: path !== undefined && existsSync(path),
+		run: (args, options) => runRuntimeCli(command, args, options),
+		runAsync: (args, options) => runRuntimeCliAsync(command, args, options),
 	};
 }
 

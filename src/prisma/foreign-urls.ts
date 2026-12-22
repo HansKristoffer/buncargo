@@ -1,15 +1,22 @@
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** This machine, as `URL.hostname` spells it. */
+export const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set([
+	"localhost",
+	"127.0.0.1",
+	"[::1]",
+]);
 
-/** `localhost`, `127.0.0.1` or `[::1]`, as `URL.hostname` spells them. */
-export function isLoopbackHostname(hostname: string): boolean {
-	return LOOPBACK.has(hostname);
+/** `value` parsed, when it is a Postgres URL. */
+export function postgresUrl(value: string): URL | undefined {
+	const isPostgres = /^postgres(ql)?:\/\//.test(value) && URL.canParse(value);
+	return isPostgres ? new URL(value) : undefined;
 }
 
 /** `host:port` of a Postgres URL, loopback names as one; never its credentials. */
 function serverOf(value: string): string | undefined {
-	if (!/^postgres(ql)?:\/\//.test(value) || !URL.canParse(value)) return;
-	const url = new URL(value);
-	const host = isLoopbackHostname(url.hostname) ? "localhost" : url.hostname;
+	const url = postgresUrl(value);
+	if (!url) return undefined;
+	const isLoopback = LOOPBACK_HOSTNAMES.has(url.hostname);
+	const host = isLoopback ? "localhost" : url.hostname;
 	return `${host}:${url.port || "5432"}`;
 }
 

@@ -1,9 +1,9 @@
-import { beforeAll, expect, it } from "bun:test";
+import { beforeAll, expect, it, spyOn } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { RunOutput } from "../../core/process/run-output";
 import { buildRunEntry, publishRun } from "../../core/run-registry";
-import { useTempDirs, useTempHome } from "../../core/test-env.testing";
+import { useTempDirs, useTempHome, withEnv } from "../../core/test-env.testing";
 import { runCommand } from "../command-spec";
 import { sendRefusal } from "../dev-output";
 import { watchSendRequests } from "../restart-requests";
@@ -60,4 +60,20 @@ it("exits by what became of the keys", async () => {
 	} finally {
 		stop();
 	}
+});
+
+// A wrapper's users have no `buncargo` on PATH to run the hint with.
+it("names the wrapper CLI in its hints", async () => {
+	const printed: string[] = [];
+	const error = spyOn(console, "error").mockImplementation((line) => {
+		printed.push(Bun.stripANSI(String(line)));
+	});
+	try {
+		await withEnv({ BUNCARGO_CLI_NAME: "acme-dev" }, () =>
+			runCommand(sendCommand, ["nope", "i", `--root=${dir}`]),
+		);
+	} finally {
+		error.mockRestore();
+	}
+	expect(printed).toContain("   `acme-dev runs` shows what is active.");
 });

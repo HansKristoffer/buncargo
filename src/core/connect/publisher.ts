@@ -21,9 +21,8 @@ import { runTargets } from "./targets";
 export function createPublisher(intent: SharingIntent) {
 	let lease: PublicationLease | undefined;
 	let deadline = 0;
-	let frpc: Frpc | undefined;
-	let frpcUser = "";
-	let signature = "";
+	/** The running frpc, the publication it logged in as and what it proxies. */
+	let tunnel: { frpc: Frpc; user: string; proxies: string } | undefined;
 	let current: RunEntry | undefined;
 	const gates = new Map<
 		string,
@@ -45,6 +44,11 @@ export function createPublisher(intent: SharingIntent) {
 		gates.clear();
 	};
 
+	const closeTunnel = async () => {
+		await tunnel?.frpc.close();
+		tunnel = undefined;
+	};
+
 	const active = () =>
 		performance.now() < deadline &&
 		!!current &&
@@ -60,6 +64,9 @@ export function createPublisher(intent: SharingIntent) {
 				}
 			}),
 		);
+		const hasPrimaryApp = targets.some(
+			(target) => target.kind === "app" && target.name === run.primaryApp,
+		);
 		const input: RunInput = {
 			sessionId: intent.sessionId,
 			name: intent.name,
@@ -67,23 +74,15 @@ export function createPublisher(intent: SharingIntent) {
 			project: run.projectPrefix,
 			branch: run.branch,
 			worktree: run.worktree,
-			primaryApp: run.primaryApp,
+			primaryApp: hasPrimaryApp ? run.primaryApp : undefined,
 			targets: targets.map(
 				({ pid: _pid, processIdentity: _identity, ...target }) => target,
 			),
 		};
-		if (
-			input.primaryApp &&
-			!targets.some(
-				(target) => target.name === input.primaryApp && target.kind === "app",
-			)
-		) {
-			delete input.primaryApp;
-		}
 
 		// Register once, then renew the same publication and report only routes confirmed by frpc.
-		const confirmed = frpc
-			? runningProxies(await frpc.status().catch(() => ({})))
+		const confirmed = tunnel
+			? runningProxies(await tunnel.frpc.status().catch(() => ({})))
 			: [];
 		const started = performance.now();
 		const register = () =>
@@ -118,11 +117,7 @@ export function createPublisher(intent: SharingIntent) {
 		deadline = started + clamp(lease.remainingMs, 0, LEASE_MS);
 
 		// frpc logs in as the publication: a new one needs a new login, not a reload.
-		if (frpc && frpcUser !== lease.user) {
-			await frpc.close();
-			frpc = undefined;
-			signature = "";
-		}
+		if (tunnel && tunnel.user !== lease.user) await closeTunnel();
 
 		// Retire revoked routes and gates whose port or process identity changed before adding routes.
 		for (const [id, entry] of gates) {
@@ -188,31 +183,26 @@ export function createPublisher(intent: SharingIntent) {
 			});
 		}
 
-		// Unchanged proxy definitions must leave open database and streaming connections intact.
-		const next = JSON.stringify(proxies);
-		if (next !== signature || !frpc?.alive()) {
-			if (frpc?.alive()) {
-				await frpc.reload(proxies);
-			} else {
-				await frpc?.close();
-				frpc = undefined;
-				signature = "";
-				if (proxies.length) {
-					frpcUser = lease.user;
-					frpc = await startFrpc({
-						relay: lease.relay,
-						user: lease.user,
-						credential: intent.credential,
-						proxies,
-					});
-				}
+		const definitions = JSON.stringify(proxies);
+		if (tunnel?.frpc.alive()) {
+			// Unchanged proxy definitions must leave open database and streaming connections intact.
+			if (tunnel.proxies !== definitions) {
+				await tunnel.frpc.reload(proxies);
+				tunnel.proxies = definitions;
 			}
-			signature = next;
+		} else {
+			await closeTunnel();
+			if (proxies.length > 0) {
+				const frpc = await startFrpc({
+					relay: lease.relay,
+					user: lease.user,
+					credential: intent.credential,
+					proxies,
+				});
+				tunnel = { frpc, user: lease.user, proxies: definitions };
+			}
 		}
-		return {
-			targets: proxies.length,
-			rejectedRecipients: lease.rejectedRecipients,
-		};
+		return { rejectedRecipients: lease.rejectedRecipients };
 	};
 
 	let failures = 0;
@@ -243,7 +233,7 @@ export function createPublisher(intent: SharingIntent) {
 		async close() {
 			deadline = 0;
 			await closeGates();
-			await frpc?.close();
+			await closeTunnel();
 			if (lease) {
 				await request(
 					intent.origin,

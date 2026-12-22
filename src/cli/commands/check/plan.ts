@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { chunkArray } from "hanzio";
 import { BUILT_IN_CHECK_STEPS } from "../../../config/validation/config-shapes";
 import { isRootWideFile } from "../../../typecheck/changed";
-import { globPaths } from "../../../typecheck/glob";
+import { globMatcher, globPaths } from "../../../typecheck/glob";
 import type {
 	CheckConfig,
 	CheckGateConfig,
@@ -126,24 +126,11 @@ export function formatCommands(
 	const label = write ? "bun fmt" : "bun fmt --check";
 	if (mode === "all") return [{ label, command: [...flags, ...globs] }];
 
-	const matchers = globs.map((glob) => new Bun.Glob(glob));
-	const selected = files.filter(
-		(file) =>
-			matchers.length === 0 || matchers.some((glob) => glob.match(file)),
-	);
-
+	const selected = globs.length > 0 ? files.filter(globMatcher(globs)) : files;
 	return chunkArray(selected, FILE_CHUNK).map((chunk) => ({
 		label: `${label} (${chunk.length} files)`,
 		command: [...flags, ...chunk],
 	}));
-}
-
-function matchesAny(
-	files: readonly string[],
-	patterns: readonly string[],
-): boolean {
-	const globs = patterns.map((pattern) => new Bun.Glob(pattern));
-	return files.some((file) => globs.some((glob) => glob.match(file)));
 }
 
 /**
@@ -159,7 +146,8 @@ export function touches(
 ): boolean {
 	if (mode === "all") return true;
 	return (
-		(rootWide && files.some(isRootWideFile)) || matchesAny(files, patterns)
+		(rootWide && files.some(isRootWideFile)) ||
+		files.some(globMatcher(patterns))
 	);
 }
 
@@ -195,7 +183,7 @@ function biomeSteps(
 		];
 	}
 
-	return chunkArray([...existing], FILE_CHUNK).map((chunk) => ({
+	return chunkArray(existing, FILE_CHUNK).map((chunk) => ({
 		kind: "command",
 		name: "biome",
 		label: `${label} (${chunk.length} files)`,
@@ -222,11 +210,7 @@ function testPlan(
 ): Pick<CheckPlan, "deferred"> & { step?: Step } {
 	const testCommand = config.testCommand ?? "bun test";
 	const deferredConfig = config.testDeferred;
-	const deferredGlobs = (deferredConfig?.files ?? []).map(
-		(pattern) => new Bun.Glob(pattern),
-	);
-	const isDeferred = (test: string) =>
-		deferredGlobs.some((glob) => glob.match(test));
+	const isDeferred = globMatcher(deferredConfig?.files ?? []);
 	const run = tests.filter((test) => !isDeferred(test));
 	const deferredFiles = tests.filter(isDeferred);
 
@@ -337,7 +321,7 @@ export function planCheck(
 			command: ["sh", "-c", gate.command],
 			cwd: gate.cwd,
 			fix: gate.fix && run.write ? ["sh", "-c", gate.fix] : undefined,
-			...(gate.reuse === false ? { reuse: false as const } : {}),
+			reuse: gate.reuse === false ? false : undefined,
 		});
 	}
 
@@ -378,9 +362,7 @@ export function includesStep(filter: StepFilter, name: string): boolean {
 export function filterPlan(plan: CheckPlan, filter: StepFilter): CheckPlan {
 	return {
 		steps: plan.steps.filter((step) => includesStep(filter, step.name)),
-		...(plan.deferred && includesStep(filter, "tests")
-			? { deferred: plan.deferred }
-			: {}),
+		deferred: includesStep(filter, "tests") ? plan.deferred : undefined,
 	};
 }
 
@@ -500,19 +482,13 @@ export async function testsFor(
 	}
 
 	for (const entry of settings.also ?? []) {
-		if (!matchesAny(files, entry.when)) continue;
+		if (!files.some(globMatcher(entry.when))) continue;
 
 		for (const test of globPaths(entry.tests, root)) tests.add(test);
 	}
 
-	const excluded = (settings.exclude ?? []).map(
-		(pattern) => new Bun.Glob(pattern),
-	);
+	const isExcluded = globMatcher(settings.exclude ?? []);
 	return [...tests]
-		.filter(
-			(test) =>
-				existsSync(join(root, test)) &&
-				!excluded.some((glob) => glob.match(test)),
-		)
+		.filter((test) => existsSync(join(root, test)) && !isExcluded(test))
 		.sort();
 }

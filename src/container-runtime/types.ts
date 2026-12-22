@@ -280,8 +280,14 @@ export interface ContainerRuntimeAdapter {
 	 * Throws when the runtime cannot answer, so an empty list means it holds
 	 * none: the service watch reports that as removed, and must never report
 	 * it over a daemon that did not answer.
+	 *
+	 * With `project` only that project's have to be among them: Docker's answer
+	 * takes longer with every container it lists.
 	 */
-	containers(signal?: AbortSignal): Promise<RuntimeContainer[]>;
+	containers(
+		signal?: AbortSignal,
+		project?: string,
+	): Promise<RuntimeContainer[]>;
 	/**
 	 * A container's last output, stdout and stderr together, or empty when the
 	 * runtime won't say. Never throws: it only enriches a failure message.

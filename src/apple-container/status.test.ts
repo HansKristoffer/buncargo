@@ -5,7 +5,8 @@ import {
 	probeContainerPort,
 	projectServiceStates,
 } from "../container-runtime/containers";
-import type { AppleCliResult, AppleContainerCli } from "./cli";
+import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
+import type { AppleContainerCli } from "./cli";
 import {
 	appleContainers,
 	formatPublishedPorts,
@@ -52,14 +53,14 @@ const LS_JSON = JSON.stringify([
 ]);
 
 function stubCli(stdout: string, ok = true): AppleContainerCli {
-	const result: AppleCliResult = {
+	const result: RuntimeCliResult = {
+		status: ok ? "ok" : "exit",
 		ok,
 		exitCode: ok ? 0 : 1,
 		stdout,
 		stderr: "",
 	};
 	return {
-		binary: "container",
 		found: true,
 		run: () => result,
 		runAsync: async () => result,

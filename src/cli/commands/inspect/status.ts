@@ -1,15 +1,13 @@
-import { closeSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { getErrorMessage, typedSwitch, typedSwitchGroup } from "hanzio";
-import {
-	containerRuntimeForEnv,
-	isRuntimeUp,
-} from "../../../container-runtime";
+import { getErrorMessage, mapValues, typedSwitch } from "hanzio";
 import {
 	buncargoContainersOf,
+	type ContainerRuntimeAdapter,
+	containerRuntimeForEnv,
+	isRuntimeUp,
 	portOwnersOf,
-} from "../../../container-runtime/containers";
-import type { ContainerRuntimeAdapter } from "../../../container-runtime/types";
+} from "../../../container-runtime";
 import { isInsecureRemoteUrl } from "../../../core/app-url";
 import { sameCheckoutPath } from "../../../core/canonical-path";
 import {
@@ -28,14 +26,16 @@ import {
 import {
 	isSessionLogDir,
 	listRunLogDirs,
+	readLogLines,
 } from "../../../core/process/app-logs";
 import { createErrorFilter } from "../../../core/process/run-output";
+import { shareReads } from "../../../core/read-scope";
 import { describeRemoval, readRemovals } from "../../../core/removal-log";
 import {
 	type RunAppEntry,
 	type RunEntry,
 	type RunSeedEntry,
-	readLiveRuns,
+	readRunsAndLiveness,
 } from "../../../core/run-registry";
 import { cliName } from "../../../core/runtime-flags";
 import { plural } from "../../../core/style";
@@ -48,7 +48,6 @@ import type {
 } from "../../../types";
 import { BASE_EXITS, defineCommand } from "../../command-spec";
 import {
-	devCommandWith,
 	leftOutApps,
 	planLateStart,
 	runsThatCanStart,
@@ -81,10 +80,8 @@ export const statusCommand = defineCommand({
 	exits: BASE_EXITS,
 	json: "StatusJson (--json)",
 	run: async ({ values }) => {
-		const status = await readStatus({
-			json: values.json === true,
-			fast: values.fast === true,
-		});
+		// Loading the environment and the status itself both read runs.json.
+		const status = await shareReads(() => readStatus(values));
 
 		if (values.json) log.line(JSON.stringify(status, null, 2));
 		else printStatus(status);
@@ -96,31 +93,27 @@ export const statusCommand = defineCommand({
 const RECENT_ERROR_TAIL_BYTES = 64 * 1024;
 const MAX_RECENT_ERRORS = 10;
 
-function computeWarmStatus(
-	app: RunAppEntry,
-): "warmed" | "warming" | "failed" | "none" {
-	if (!app.warm || app.warm.length === 0) return "none";
-	const verdict = warmVerdict(app, new Set());
-	if (verdict.kind === "warmed") return "warmed";
-	if (verdict.kind === "failed") return "failed";
-	if (verdict.kind === "no-warm" || verdict.kind === "down") return "none";
-	return "warming";
-}
+const WARM_STATUS = {
+	warmed: "warmed",
+	pending: "warming",
+	failed: "failed",
+	"no-warm": "none",
+	down: "none",
+} as const;
 
+/** The last error lines of the newest live run's app logs, else the last run's. */
 function readRecentErrors(
 	root: string,
 	runs: readonly RunEntry[],
 ): { app: string; time: string; text: string }[] {
 	const dirs = listRunLogDirs(root);
-	if (dirs.length === 0) return [];
-	const newestLive = runs
-		.slice()
-		.sort((a, b) => a.startedAt.localeCompare(b.startedAt))
-		.at(-1);
+	const [newest] = runs.toSorted((a, b) =>
+		b.startedAt.localeCompare(a.startedAt),
+	);
 	const dir =
-		(newestLive
-			? dirs.findLast((entry) => isSessionLogDir(entry, newestLive.sessionId))
-			: undefined) ?? dirs.at(-1);
+		dirs.findLast(
+			(entry) => newest && isSessionLogDir(entry, newest.sessionId),
+		) ?? dirs.at(-1);
 	if (!dir) return [];
 
 	let files: string[];
@@ -129,49 +122,109 @@ function readRecentErrors(
 	} catch {
 		return [];
 	}
-
 	const errors: { app: string; time: string; text: string }[] = [];
-	for (const fileName of files) {
-		const app = basename(fileName, ".log");
-		let content = "";
+	for (const file of files) {
 		try {
-			const fd = openSync(join(dir, fileName), "r");
-			try {
-				const size = fstatSync(fd).size;
-				if (size <= 0) continue;
-				const start = Math.max(0, size - RECENT_ERROR_TAIL_BYTES);
-				const length = size - start;
-				const buf = Buffer.allocUnsafe(length);
-				let offset = 0;
-				while (offset < length) {
-					const n = readSync(fd, buf, offset, length - offset, start + offset);
-					if (n === 0) break;
-					offset += n;
-				}
-				content = buf.subarray(0, offset).toString("utf8");
-				if (start > 0) {
-					const nl = content.indexOf("\n");
-					if (nl !== -1) content = content.slice(nl + 1);
-				}
-			} finally {
-				closeSync(fd);
+			const { lines } = readLogLines(join(dir, file), undefined, {
+				tailBytes: RECENT_ERROR_TAIL_BYTES,
+			});
+			const app = basename(file, ".log");
+			const isError = createErrorFilter();
+			for (const line of lines) {
+				if (isError(line.text)) errors.push({ app, ...line });
 			}
 		} catch {
-			continue;
-		}
-		const isError = createErrorFilter();
-		for (const raw of content.split("\n")) {
-			if (!raw) continue;
-			const space = raw.indexOf(" ");
-			if (space === -1) continue;
-			const time = raw.slice(0, space);
-			const text = raw.slice(space + 1);
-			if (isError(text)) errors.push({ app, time, text });
+			// It rotated since the listing.
 		}
 	}
 	return errors
 		.sort((a, b) => a.time.localeCompare(b.time))
 		.slice(-MAX_RECENT_ERRORS);
+}
+
+/** Up as far as the run knows: starting counts, reused from another run too. */
+function isAppUp(app: Pick<RunAppEntry, "status">): boolean {
+	return (
+		app.status === "ready" ||
+		app.status === "starting" ||
+		app.status === "reused"
+	);
+}
+
+/** `--fast`: the ports this checkout's live runs record, probing none. */
+function recordedPorts(
+	env: AnyDevEnvironment,
+	runs: readonly RunEntry[],
+): StatusJson["ports"] {
+	const holders = new Map<number, string>();
+	for (const run of runs) {
+		const ready = run.services.filter((service) => service.status === "ready");
+		for (const { port } of [...run.apps.filter(isAppUp), ...ready]) {
+			if (port !== undefined) holders.set(port, `run pid ${run.pid}`);
+		}
+	}
+	return mapValues(env.ports, (port): StatusJson["ports"][string] => {
+		const owner = holders.get(port) ?? null;
+		return { port, state: owner ? "ours" : "free", owner };
+	});
+}
+
+const PORT_STATE = {
+	free: "free",
+	fail: "foreign",
+	reuse: "ours",
+	kill: "ours",
+} as const;
+
+/** Who holds each port, and where the next run moves an unclaimed block. */
+async function probePorts(
+	env: AnyDevEnvironment,
+	runtime: ContainerRuntimeAdapter,
+	containers: Map<number, PortContainerOwner>,
+	runs: readonly RunEntry[],
+): Promise<Pick<StatusJson, "ports" | "plannedOffset">> {
+	const isUnclaimed = env.portOffsetProvenance === "hash";
+	const envPorts = Object.values(env.ports);
+	const snapshot = await createPortOwnerSnapshotAsync({
+		runtime,
+		// `planPortOffset` probes shifted blocks beyond `env.ports` while the
+		// offset is an unprobed hash, so these ports are not all of them then.
+		ports: isUnclaimed ? undefined : envPorts,
+		cwdPorts: envPorts,
+		containers,
+		likelyPids: runs.flatMap((run) => run.apps.flatMap((app) => app.pid ?? [])),
+	});
+	const ownerOf = withBindProbe((port) => snapshot.owner(port));
+	const ports = mapValues(env.ports, (port) => {
+		const owner = ownerOf(port);
+		const action = classifyPortOccupant(owner, {
+			root: env.root,
+			projectName: env.projectName,
+			runtime: runtime.name,
+		});
+		return {
+			port,
+			state: PORT_STATE[action],
+			owner: owner ? formatPortOwner(port, owner) : null,
+		};
+	});
+	if (!isUnclaimed) return { ports };
+
+	// Before a run has persisted its block, the offset shown is the unprobed
+	// hash: say so when the next run would move it, or an agent tests ports
+	// nothing will listen on.
+	try {
+		const planned = internalsOf(env).planPortOffset(ownerOf).offset;
+		const plannedOffset = describePlannedOffset({
+			offset: env.portOffset,
+			planned,
+			ports,
+		});
+		return { ports, plannedOffset };
+	} catch {
+		// No free block at all: `dev` takes back an idle one, or names the holders.
+		return { ports };
+	}
 }
 
 async function readStatus(options: {
@@ -186,137 +239,50 @@ async function readStatus(options: {
 	const usesContainers = Object.keys(env.services).length > 0;
 
 	// One listing of the runtime answers both who holds each port and which
-	// containers this checkout has, overlapped with the run registry read.
-	const [listing, allLiveRuns] = await Promise.all([
+	// containers this checkout has.
+	const [listing, { live: allLiveRuns }] = await Promise.all([
 		usesContainers && !options.fast
 			? readContainerListing(runtime)
 			: { inventory: [], portOwners: new Map<number, PortContainerOwner>() },
-		readLiveRuns().catch(() => []),
+		readRunsAndLiveness().catch(() => ({ live: [] })),
 	]);
-	// `planPortOffset` probes shifted blocks beyond `env.ports` when the offset
-	// is still an unprobed hash, so only pass `ports` as exhaustive otherwise.
-	// When `readContainerListing` already failed, pass an empty container map so
-	// the port snapshot does not spawn the same failing container listing again.
-	const envPorts = Object.values(env.ports as Record<string, number>);
-	const snapshot = options.fast
-		? undefined
-		: await createPortOwnerSnapshotAsync({
-				runtime,
-				ports: env.portOffsetProvenance === "hash" ? undefined : envPorts,
-				cwdPorts: envPorts,
-				containers: "inventory" in listing ? listing.portOwners : new Map(),
-			});
-	const ownerOf = snapshot
-		? withBindProbe((port) => snapshot.owner(port))
-		: () => null;
-
 	const runs = allLiveRuns.filter((run) =>
 		sameCheckoutPath(run.root, env.root),
 	);
-	const fastRunPortOwners = new Map<number, string>();
-	if (options.fast) {
-		for (const run of runs) {
-			for (const app of run.apps) {
-				if (
-					app.port !== undefined &&
-					(app.status === "ready" ||
-						app.status === "starting" ||
-						app.status === "reused")
-				) {
-					fastRunPortOwners.set(app.port, `run pid ${run.pid}`);
-				}
-			}
-			for (const service of run.services) {
-				if (service.port !== undefined && service.status === "ready") {
-					fastRunPortOwners.set(service.port, `run pid ${run.pid}`);
-				}
-			}
-		}
-	}
+	const { ports, plannedOffset } = options.fast
+		? { ports: recordedPorts(env, runs), plannedOffset: undefined }
+		: await probePorts(
+				env,
+				runtime,
+				// Empty after a failed listing, so the snapshot does not ask for the
+				// same listing again.
+				"inventory" in listing ? listing.portOwners : new Map(),
+				runs,
+			);
 
-	const ports = Object.fromEntries(
-		Object.entries(env.ports as Record<string, number>).map(([name, port]) => {
-			if (options.fast) {
-				const fastOwner = fastRunPortOwners.get(port);
-				return [
-					name,
-					fastOwner
-						? { port, state: "ours" as const, owner: fastOwner }
-						: { port, state: "free" as const, owner: null },
-				];
-			}
-			const owner = ownerOf(port);
-			const action = classifyPortOccupant(owner, {
-				root: env.root,
-				projectName: env.projectName,
-				runtime: runtime.name,
-			});
-			return [
-				name,
-				{
-					port,
-					state: typedSwitch(action, {
-						free: () => "free" as const,
-						fail: () => "foreign" as const,
-						...typedSwitchGroup(
-							action,
-							["reuse", "kill"],
-							() => "ours" as const,
-						),
-					}),
-					owner: owner ? formatPortOwner(port, owner) : null,
-				},
-			];
-		}),
-	);
-
-	const containers:
-		{ service: string; name: string; status: string }[] | { error: string } =
-		"inventory" in listing
-			? listing.inventory
-					.filter((item) => item.project === env.projectName)
-					.map((item) => ({
-						service: item.service || item.name,
-						name: item.name,
-						status: item.status,
-					}))
-			: { error: listing.error };
+	const isRunning = () => {
+		// Without services only `--json` asks, for scripts that read it; the
+		// printed status leaves the runtime out.
+		if (!usesContainers)
+			return options.json && !options.fast && isRuntimeUp(runtime);
+		if (options.fast) return runs.some((run) => run.services.length > 0);
+		// A runtime that listed its containers is running; an unreachable daemon
+		// error already proves it is down without spawning a second probe.
+		if ("inventory" in listing) return true;
+		return !isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime);
+	};
 
 	const canStart = new Set(runsThatCanStart(runs));
 
-	// The public URLs the live runs publish: each run's tunnels, which close
-	// with it, and the URLs its apps printed.
+	// The public URLs the live runs publish, one per name: each run's tunnels,
+	// which close with it, and the URLs its apps printed.
 	const publicUrls = new Map(
 		runs
 			.flatMap((run) => [...run.apps, ...run.services])
-			.flatMap((row) =>
-				row.publicUrl === undefined ? [] : [[row.name, row.publicUrl] as const],
+			.flatMap(({ name, publicUrl }) =>
+				publicUrl === undefined ? [] : [[name, publicUrl] as const],
 			),
 	);
-	const tunnels = [...publicUrls].map(([name, publicUrl]) => ({
-		name,
-		publicUrl,
-	}));
-
-	// Before a run has persisted its block, the offset shown is the unprobed
-	// hash: say so when the next run would move it, or an agent tests ports
-	// nothing will listen on.
-	let plannedOffset: ReturnType<typeof describePlannedOffset>;
-	if (!options.fast) {
-		try {
-			plannedOffset =
-				env.portOffsetProvenance === "hash"
-					? describePlannedOffset({
-							offset: env.portOffset,
-							planned: internalsOf(env).planPortOffset(ownerOf).offset,
-							ports,
-						})
-					: undefined;
-		} catch {
-			// No free block at all: `dev` takes back an idle one, or names the holders.
-			plannedOffset = undefined;
-		}
-	}
 
 	const { inspections: linkInspections, links: resolvedLinks } =
 		resolveLinksFromRuns(env.root, internalsOf(env).config.links, allLiveRuns);
@@ -334,7 +300,7 @@ async function readStatus(options: {
 				...(app.status === "stopped"
 					? { pid: undefined, processIdentity: undefined }
 					: {}),
-				warmStatus: computeWarmStatus(app),
+				warmStatus: WARM_STATUS[warmVerdict(app, new Set()).kind],
 			})),
 			health: runHealth(run),
 			startable: canStart.has(run)
@@ -358,24 +324,21 @@ async function readStatus(options: {
 		plannedOffset,
 		usesContainers,
 		composeFile: env.composeFile,
-		// A runtime that listed its containers is running; an unreachable daemon
-		// error already proves it is down without spawning a second probe.
-		// Without services only `--json` asks, for scripts that read it; the
-		// printed status leaves the runtime out.
-		runtime: {
-			name: runtime.name,
-			running: options.fast
-				? usesContainers && runs.some((run) => run.services.length > 0)
-				: usesContainers
-					? "inventory" in listing ||
-						(!isUnreachableRuntimeError(listing.error) && isRuntimeUp(runtime))
-					: options.json && isRuntimeUp(runtime),
-		},
+		runtime: { name: runtime.name, running: isRunning() },
 		checkSlots: checkSlotStatus(process.env),
 		ports,
 		urls: env.urls,
 		loopbackUrls: env.loopbackUrls,
-		containers,
+		containers:
+			"inventory" in listing
+				? listing.inventory
+						.filter((item) => item.project === env.projectName)
+						.map((item) => ({
+							service: item.service || item.name,
+							name: item.name,
+							status: item.status,
+						}))
+				: { error: listing.error },
 		hosts: env.hosts
 			? {
 					mode: env.hosts.mode,
@@ -389,7 +352,7 @@ async function readStatus(options: {
 					tailscaleUrls: env.hosts.tailscaleUrls,
 				}
 			: null,
-		tunnels,
+		tunnels: [...publicUrls].map(([name, publicUrl]) => ({ name, publicUrl })),
 		// Who stopped or removed this checkout's containers lately: the trace
 		// for a service that went away with no error.
 		recentStops: readRemovals()
@@ -401,11 +364,11 @@ async function readStatus(options: {
 		// only: one may hide a secret; `env --get KEY` reads a value.
 		envOverrides: Object.keys(readEnvOverrides(env.root)),
 		links: [...linkInspections],
-		strayLoopbackUrls: strayLoopbackUrls(
-			env as AnyDevEnvironment,
-			resolvedLinks,
-		).map((stray) => ({ ...stray, message: describeStrayLoopbackUrl(stray) })),
-	} satisfies StatusJson;
+		strayLoopbackUrls: strayLoopbackUrls(env, resolvedLinks).map((stray) => ({
+			...stray,
+			message: describeStrayLoopbackUrl(stray),
+		})),
+	};
 }
 
 function isUnreachableRuntimeError(error: string): boolean {
@@ -438,8 +401,8 @@ async function readContainerListing(runtime: ContainerRuntimeAdapter): Promise<
 
 /**
  * The apps `run` (one of {@link runsThatCanStart}) left out and can start,
- * leaving out those `elsewhere` runs: each with what it brings, the services
- * it lacks, and the command that starts it.
+ * leaving out those `elsewhere` runs: each with what it brings and the
+ * command that starts it.
  */
 export function startableIn(
 	config: Pick<AnyDevEnvironment, "apps" | "services">,
@@ -458,10 +421,7 @@ export function startableIn(
 			name,
 			apps: Object.keys(plan.apps),
 			missingServices: plan.missingServices,
-			command:
-				plan.missingServices.length === 0
-					? `${cliName()} restart ${name}${runFlag}`
-					: devCommandWith(running, name),
+			command: `${cliName()} restart ${name}${runFlag}`,
 		};
 	});
 }
@@ -545,31 +505,25 @@ export function appStatusLines(
 		...listed.map((app) => {
 			const intentionallyStopped =
 				app.status === "stopped" && app.exit === undefined;
-			const openUrl = intentionallyStopped
-				? undefined
-				: app.openUrl &&
-					  app.loopbackUrl &&
-					  app.openUrl !== app.loopbackUrl &&
-					  isInsecureRemoteUrl(app.openUrl)
-					? `${app.openUrl} (local: ${app.loopbackUrl})`
-					: app.openUrl;
 			return {
-				...app,
+				name: app.name,
 				status: appStatusText(app),
-				openUrl,
+				detail: openUrlText(app),
 				stoppedHint: intentionallyStopped
 					? `stopped · ${bin} restart ${app.name}`
 					: undefined,
+				lastStep: app.milestones?.at(-1),
 			};
 		}),
 		...[...off.values()].map((app) => ({
 			name: app.name,
 			status: "off",
-			openUrl:
+			detail:
 				app.missingServices.length === 0
 					? app.command
-					: `needs ${app.missingServices.join(", ")}: ${app.command}`,
+					: `${app.command} (starts ${app.missingServices.join(", ")} too)`,
 			stoppedHint: undefined,
+			lastStep: undefined,
 		})),
 	];
 
@@ -584,8 +538,8 @@ export function appStatusLines(
 			const name = app.name.padEnd(nameWidth);
 			const row = app.stoppedHint
 				? `  ${name}  ${app.stoppedHint}`
-				: `  ${name}  ${app.status.padEnd(statusWidth)}  ${app.openUrl ?? ""}`.trimEnd();
-			const last = "milestones" in app ? app.milestones?.at(-1) : undefined;
+				: `  ${name}  ${app.status.padEnd(statusWidth)}  ${app.detail ?? ""}`.trimEnd();
+			const last = app.lastStep;
 			if (!last) return [row];
 			const atMs = Date.parse(last.at);
 			const when = Number.isNaN(atMs)
@@ -620,6 +574,17 @@ export function runDetailLines(
 	return lines.length > 0
 		? ["details:", ...lines.map((line) => `  ${line}`)]
 		: [];
+}
+
+/** An app's "open" URL, with its loopback one when a browser here needs that. */
+function openUrlText(
+	app: Pick<RunAppEntry, "openUrl" | "loopbackUrl">,
+): string | undefined {
+	const { openUrl, loopbackUrl } = app;
+	const isRemote = openUrl !== undefined && isInsecureRemoteUrl(openUrl);
+	return isRemote && loopbackUrl && openUrl !== loopbackUrl
+		? `${openUrl} (local: ${loopbackUrl})`
+		: openUrl;
 }
 
 /**
@@ -661,6 +626,13 @@ function formatStatusLink(item: LinkInspection): string {
 	});
 }
 
+/** A blank line, the title and its rows, indented. */
+function printSection(title: string, rows: readonly string[]): void {
+	log.line();
+	log.line(title);
+	for (const row of rows) log.line(`  ${row}`);
+}
+
 function printStatus(status: StatusJson): void {
 	for (const line of appStatusLines(status.runs, Date.now())) log.line(line);
 	for (const line of runDetailLines(status.runs)) log.line(line);
@@ -680,49 +652,46 @@ function printStatus(status: StatusJson): void {
 			`runtime: ${status.runtime.name} (${status.runtime.running ? "running" : "not running"})`,
 		);
 	}
-	log.line();
-	log.line("ports:");
-	for (const [name, { port, owner }] of Object.entries(status.ports)) {
-		log.line(`  ${name}: ${port}  ${owner ?? "free"}`);
-	}
+	printSection(
+		"ports:",
+		Object.entries(status.ports).map(
+			([name, { port, owner }]) => `${name}: ${port}  ${owner ?? "free"}`,
+		),
+	);
 
 	if (status.usesContainers) {
-		log.line();
-		log.line("containers:");
-		if ("error" in status.containers) {
-			log.line(`  (${status.containers.error})`);
-		} else if (status.containers.length === 0) {
-			log.line("  (none)");
+		const { containers } = status;
+		if ("error" in containers) {
+			printSection("containers:", [`(${containers.error})`]);
 		} else {
-			for (const item of status.containers) {
-				log.line(`  ${item.service}: ${item.status}`);
-			}
+			const rows = containers.map((item) => `${item.service}: ${item.status}`);
+			printSection("containers:", rows.length > 0 ? rows : ["(none)"]);
 		}
 	}
 
 	if (status.hosts) {
-		log.line();
-		log.line("hosts:");
-		log.line(`  mode: ${status.hosts.mode}`);
-		log.line(`  active: ${status.hosts.active ? "yes" : "no"}`);
-		if (status.hosts.mode === "tailscale") {
-			for (const [app, url] of Object.entries(status.hosts.tailscaleUrls)) {
-				log.line(`  ${app}: ${url} → :${status.ports[app].port}`);
-			}
-		} else {
-			log.line(`  tld: ${status.hosts.tld}`);
-			for (const entry of status.hosts.plan) {
-				log.line(`  ${entry.hostname} → :${entry.targetPort}`);
-			}
-		}
+		const { mode, active, tld, plan, tailscaleUrls } = status.hosts;
+		const served =
+			mode === "tailscale"
+				? Object.entries(tailscaleUrls).map(
+						([app, url]) => `${app}: ${url} → :${status.ports[app].port}`,
+					)
+				: [
+						`tld: ${tld}`,
+						...plan.map((entry) => `${entry.hostname} → :${entry.targetPort}`),
+					];
+		printSection("hosts:", [
+			`mode: ${mode}`,
+			`active: ${active ? "yes" : "no"}`,
+			...served,
+		]);
 	}
 
 	if (status.tunnels.length > 0) {
-		log.line();
-		log.line("tunnels:");
-		for (const entry of status.tunnels) {
-			log.line(`  ${entry.name}: ${entry.publicUrl}`);
-		}
+		printSection(
+			"tunnels:",
+			status.tunnels.map((entry) => `${entry.name}: ${entry.publicUrl}`),
+		);
 	}
 
 	if (status.envOverrides.length > 0) {
@@ -733,22 +702,18 @@ function printStatus(status: StatusJson): void {
 	}
 
 	if (status.links.length > 0) {
-		log.line();
-		log.line("links:");
-		for (const item of status.links) {
-			log.line(`  ${item.name}: ${formatStatusLink(item)}`);
-		}
+		printSection(
+			"links:",
+			status.links.map((item) => `${item.name}: ${formatStatusLink(item)}`),
+		);
 	}
 
 	const slots = status.checkSlots;
 	if (slots.enabled && (slots.holders.length > 0 || slots.waiting > 0)) {
-		log.line();
-		log.line(
+		printSection(
 			`check slots: ${slots.holders.length} of ${slots.capacity} taken, ${slots.waiting} waiting (this user's, in ${slots.dir})`,
+			slots.holders.map(formatCheckSlotHolder),
 		);
-		for (const holder of slots.holders) {
-			log.line(`  ${formatCheckSlotHolder(holder)}`);
-		}
 	}
 
 	for (const stray of status.strayLoopbackUrls) log.warn(stray.message);
@@ -758,12 +723,7 @@ function printStatus(status: StatusJson): void {
 
 		const health = run.health === "degraded" ? " (degraded)" : "";
 		const profile = run.profile ? ` [profile: ${run.profile}]` : "";
-		const liveCount = run.apps.filter(
-			(app) =>
-				app.status === "ready" ||
-				app.status === "starting" ||
-				app.status === "reused",
-		).length;
+		const liveCount = run.apps.filter(isAppUp).length;
 		// Only the count: its apps are listed at the top.
 		log.line(
 			`run ${run.sessionId}${profile}${health}: ${plural(liveCount, "app")}`,
@@ -776,10 +736,9 @@ function printStatus(status: StatusJson): void {
 	}
 
 	if (status.recentStops.length > 0) {
-		log.line();
-		log.line("recent stops and removals:");
-		for (const record of status.recentStops) {
-			log.line(`  ${record.description}`);
-		}
+		printSection(
+			"recent stops and removals:",
+			status.recentStops.map((record) => record.description),
+		);
 	}
 }

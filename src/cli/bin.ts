@@ -2,7 +2,6 @@
 
 import { existsSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { noteCheckoutCommand } from "../core/run-activity";
 import {
 	CONFIG_PATH_ENV,
@@ -81,8 +80,7 @@ async function main(): Promise<void> {
 	// Detached child processes were spawned by a parent that already ran the
 	// version guard on the same checkout and binary.
 	if (detachedRunMode() === undefined) {
-		const cliDir = dirname(fileURLToPath(import.meta.url));
-		await guardVersion(basename(dirname(cliDir)) === "src");
+		await guardVersion(basename(dirname(import.meta.dirname)) === "src");
 	}
 
 	const extracted = extractConfigFlag(process.argv.slice(2), {

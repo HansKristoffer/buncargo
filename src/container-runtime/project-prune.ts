@@ -121,58 +121,34 @@ export function planProjectPrune(input: ProjectPruneInput): ProjectPrunePlan {
 		}
 	}
 
-	const plan: ProjectPrunePlan = { remove: [], kept: [] };
-	const stacks = new Map<string, ProjectPruneStack>();
-	const stackOf = (project: string) => {
-		const owners = disposable.get(project);
-		if (!owners || kept.has(project) || why.has(project)) return undefined;
-
-		// Its containers' checkout when it has any (they all agree by now).
-		const root =
-			input.resources.containers.find((c) => c.project === project)?.root ??
-			[...owners][0] ??
-			"";
-
-		let stack = stacks.get(project);
-		if (!stack) {
-			stack = {
-				projectName: project,
-				root,
-				containers: [],
-				volumes: [],
-				networks: [],
-			};
-			stacks.set(project, stack);
-			plan.remove.push(stack);
-		}
-		return stack;
-	};
-
-	for (const container of input.resources.containers) {
-		stackOf(container.project)?.containers.push(container.id);
-	}
-	for (const volume of input.resources.volumes) {
-		stackOf(volume.project)?.volumes.push(volume.name);
-	}
-	for (const network of input.resources.networks) {
-		stackOf(network.project)?.networks.push(network.name);
-	}
-
+	const { containers, volumes, networks } = input.resources;
 	const present = new Set(
-		[
-			...input.resources.containers,
-			...input.resources.volumes,
-			...input.resources.networks,
-		].map((resource) => resource.project),
+		[...containers, ...volumes, ...networks].map(({ project }) => project),
 	);
-	for (const [project, reason] of why) {
-		const isReported =
-			disposable.has(project) && !kept.has(project) && present.has(project);
-		if (isReported) plan.kept.push({ projectName: project, reason });
-	}
+	const plan: ProjectPrunePlan = { remove: [], kept: [] };
+	for (const projectName of [...present].sort((a, b) => a.localeCompare(b))) {
+		const owners = disposable.get(projectName);
+		if (!owners || kept.has(projectName)) continue;
 
-	plan.remove.sort((a, b) => a.projectName.localeCompare(b.projectName));
-	plan.kept.sort((a, b) => a.projectName.localeCompare(b.projectName));
+		const reason = why.get(projectName);
+		if (reason !== undefined) {
+			plan.kept.push({ projectName, reason });
+			continue;
+		}
+
+		const ofProject = (resource: { project: string }) =>
+			resource.project === projectName;
+		const own = containers.filter(ofProject);
+		const [anyOwner] = owners;
+		plan.remove.push({
+			projectName,
+			// Its containers' checkout when it has any (they all agree by now).
+			root: own[0]?.root ?? anyOwner,
+			containers: own.map(({ id }) => id),
+			volumes: volumes.filter(ofProject).map(({ name }) => name),
+			networks: networks.filter(ofProject).map(({ name }) => name),
+		});
+	}
 
 	return plan;
 }

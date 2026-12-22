@@ -1,10 +1,8 @@
 export {
 	machineMkcert,
-	readCertStat,
 	type SyncCertificateResult,
 	syncCertificateForRoutes,
 } from "./certificates";
-export { runHostsDaemon } from "./daemon";
 export {
 	describeLoopbackHijack,
 	OUTDATED_DAEMON_MESSAGE,
@@ -22,8 +20,7 @@ export {
 	runHostsUninstall,
 } from "./onboarding";
 export { getRoutesPath } from "./paths";
-export { OVERLAY_HOSTS_PROTOCOL } from "./protocol";
-export type { ProxyHealth } from "./proxy";
+export { OVERLAY_HOSTS_PROTOCOL, type ProxyHealth } from "./protocol";
 export {
 	isRouteLive,
 	loadHostRoutes,

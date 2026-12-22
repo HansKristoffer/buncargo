@@ -102,9 +102,7 @@ ${envEntries}
  * Pointing every Linux user at a file that may not exist wastes the one hint
  * they get when named hosts are down.
  */
-export function hostsServiceLogHint(
-	platform: NodeJS.Platform = process.platform,
-): string {
+export function hostsServiceLogHint(platform: NodeJS.Platform): string {
 	return platform === "linux"
 		? `${HOSTS_SERVICE_LOG} (or \`journalctl -u ${SYSTEMD_UNIT}\`)`
 		: HOSTS_SERVICE_LOG;

@@ -1,53 +1,36 @@
 import type { PortAllocationMode, SecretsScopeInput } from "../types";
 import type { FirebaseEmulator } from "./emulators";
-import type { FunctionsBuildExec } from "./functions-build";
-import type { WrittenFunctionsEnv } from "./functions-env";
+import type { FunctionsBuildPlan } from "./functions-build";
+import type { RunFunctionsEnv } from "./functions-env";
 import type { FirebaseProject } from "./project";
 import { FunctionsReloadTracker } from "./reload-tracker";
 import type { FunctionsWatchPlan } from "./watch-path";
 
 /** What `config()` settled for a checkout. */
-interface FirebaseCheckoutConfig {
+export interface FirebaseCheckoutConfig {
 	readonly project: FirebaseProject;
-	readonly selected: FirebaseEmulator[];
+	readonly selected: readonly FirebaseEmulator[];
 	readonly resolvedProjectId: string;
 	readonly configSecrets: SecretsScopeInput | false | undefined;
-	readonly portMode?: PortAllocationMode;
-	readonly tmpDir: string;
+	readonly portMode: PortAllocationMode | undefined;
 	/** True when running from an external config (artifacts stay out of the checkout). */
 	readonly external: boolean;
 	/** Symlink beside the external `firebase.buncargo.json` pointing at the repo's `firebase.json` dir. */
-	readonly externalProjectLink?: {
-		readonly link: string;
-		readonly target: string;
-	};
+	readonly externalProjectLink:
+		{ readonly link: string; readonly target: string } | undefined;
 	/**
 	 * `inspectFunctions`' base port, set when the integration's own
 	 * `firebase` app was started with the flag and claims the port.
 	 */
-	readonly inspectorBase?: number;
+	readonly inspectorBase: number | undefined;
 	/** How the Functions emulator's watcher sees the source; with `functions` only. */
 	readonly watchPlan: FunctionsWatchPlan | undefined;
 }
 
-/**
- * One checkout's state in a `firebase()` instance: what `config()` settled,
- * and what its current run holds, which {@link FirebaseCheckouts.endRun}
- * clears.
- */
-interface FirebaseCheckout {
-	config: FirebaseCheckoutConfig | undefined;
-	/**
-	 * What runs a functions build after startup (`functionsBuild.watch`):
-	 * the `exec` of the run's `beforeServers` context.
-	 */
-	buildExec: FunctionsBuildExec | undefined;
-	/**
-	 * The reload after a watch rebuild, told apart from those of the bundle
-	 * the build was still writing (see `reload-tracker.ts`). Kept across
-	 * runs: the `firebase` app's milestones feed it.
-	 */
-	readonly reloadTracker: FunctionsReloadTracker;
+/** What a checkout's current run holds; {@link FirebaseCheckouts.endRun} clears it. */
+interface FirebaseRun {
+	/** `functionsBuild` with the run's `exec`, for `functionsBuild.watch`. */
+	functionsBuild: FunctionsBuildPlan | undefined;
 	/**
 	 * A rebuild that restarted the suite (`reloadProblem`): its new process
 	 * reports the reload, from its first load.
@@ -58,11 +41,32 @@ interface FirebaseCheckout {
 	/** Warned that no link helps; once per run, not per restart. */
 	warnedUnfixable: boolean;
 	/** The Functions `.env` the run wrote. */
-	functionsEnv: WrittenFunctionsEnv | undefined;
+	functionsEnv: RunFunctionsEnv | undefined;
 	/** Failure line captured if initial Functions discovery failed before `All emulators ready`. */
 	functionsLoadFailure: string | undefined;
 	/** In-flight early Pub/Sub topic provisioning triggered as soon as Pub/Sub reports ready. */
 	earlyPubsub: { abort(): void; promise: Promise<void> } | undefined;
+}
+
+const newRun = (): FirebaseRun => ({
+	functionsBuild: undefined,
+	restartedAfterRebuild: undefined,
+	linkProblem: undefined,
+	warnedUnfixable: false,
+	functionsEnv: undefined,
+	functionsLoadFailure: undefined,
+	earlyPubsub: undefined,
+});
+
+/** One checkout's state in a `firebase()` instance: what `config()` settled, and its run. */
+interface FirebaseCheckout extends FirebaseRun {
+	config: FirebaseCheckoutConfig | undefined;
+	/**
+	 * The reload after a watch rebuild, told apart from those of the bundle
+	 * the build was still writing (see `reload-tracker.ts`). Kept across
+	 * runs: the `firebase` app's milestones feed it.
+	 */
+	readonly reloadTracker: FunctionsReloadTracker;
 }
 
 /**
@@ -84,23 +88,12 @@ export class FirebaseCheckouts {
 		if (!checkout) {
 			checkout = {
 				config: undefined,
-				buildExec: undefined,
 				reloadTracker: new FunctionsReloadTracker(),
-				restartedAfterRebuild: undefined,
-				linkProblem: undefined,
-				warnedUnfixable: false,
-				functionsEnv: undefined,
-				functionsLoadFailure: undefined,
-				earlyPubsub: undefined,
+				...newRun(),
 			};
 			this.#byRoot.set(root, checkout);
 		}
 		return checkout;
-	}
-
-	/** The checkout's state, when it has any. */
-	get(root: string): FirebaseCheckout | undefined {
-		return this.#byRoot.get(root);
 	}
 
 	/**
@@ -116,26 +109,14 @@ export class FirebaseCheckouts {
 	}
 
 	/**
-	 * End the run of the checkout at `root`: `endFunctionsEnv` gets the
-	 * `.env` it wrote, its reload tracker is cancelled, and its next run
-	 * warns again and reports none of this run's reloads. What `config()`
-	 * settled stays.
+	 * End the run of the checkout at `root`, its Functions `.env` restored (or
+	 * kept, with `keepFunctionsEnv`). What `config()` settled stays.
 	 */
-	endRun(
-		root: string,
-		endFunctionsEnv: (written: WrittenFunctionsEnv) => void,
-	): void {
-		const checkout = this.#byRoot.get(root);
-		if (!checkout) return;
-		checkout.buildExec = undefined;
-		if (checkout.functionsEnv) endFunctionsEnv(checkout.functionsEnv);
-		checkout.functionsEnv = undefined;
+	endRun(root: string, keepFunctionsEnv: boolean): void {
+		const checkout = this.of(root);
+		checkout.functionsEnv?.end(keepFunctionsEnv);
 		checkout.reloadTracker.cancel();
-		checkout.restartedAfterRebuild = undefined;
-		checkout.linkProblem = undefined;
-		checkout.warnedUnfixable = false;
-		checkout.functionsLoadFailure = undefined;
 		checkout.earlyPubsub?.abort();
-		checkout.earlyPubsub = undefined;
+		Object.assign(checkout, newRun());
 	}
 }

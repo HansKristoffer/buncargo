@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import {
 	existsSync,
 	mkdirSync,
@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { defineDevConfig } from "../config/define-config";
 import {
 	fakeBinary,
+	freePorts,
 	removeTempDir,
 	useEnv,
 	useTempDirs,
@@ -44,7 +45,6 @@ import { DEFAULT_JVM_FLAGS, emulatorTmpDir, firebase } from "./index";
 import {
 	describeJavaHeap,
 	emulatorCloudSdkDir,
-	mergeHeapFlag,
 	mergeJvmFlags,
 	resolveJavaFlags,
 	resolveJavaHeapPlan,
@@ -110,6 +110,7 @@ describe("generatedFirebaseConfig", () => {
 			selected,
 			emulatorPorts(raw, selected, 100),
 			"demo-myapp",
+			"127.0.0.1",
 		) as { emulators: Record<string, Record<string, unknown>> } & Record<
 			string,
 			unknown
@@ -170,7 +171,10 @@ describe("generatedFirebaseConfig", () => {
 		expect(anchorListenHost({}, "0.0.0.0")).toBe("0.0.0.0");
 		expect(anchorListenHost({}, "127.0.0.1")).toBe("127.0.0.1");
 		expect(
-			anchorListenHost({ emulators: { ui: { host: "192.168.1.5" } } }),
+			anchorListenHost(
+				{ emulators: { ui: { host: "192.168.1.5" } } },
+				"127.0.0.1",
+			),
 		).toBeUndefined();
 	});
 
@@ -196,6 +200,7 @@ describe("generatedFirebaseConfig", () => {
 			selected,
 			ports,
 			"demo-kanpla",
+			"127.0.0.1",
 		);
 		expect(demoDefault.storage).toEqual({ rules: "storage.rules" });
 
@@ -213,6 +218,7 @@ describe("generatedFirebaseConfig", () => {
 			selected,
 			ports,
 			"demo-kanpla",
+			"127.0.0.1",
 		);
 		expect(demoFallback.storage).toEqual({ rules: "uploads.storage.rules" });
 
@@ -222,6 +228,7 @@ describe("generatedFirebaseConfig", () => {
 			selected,
 			ports,
 			"kanpla-dev",
+			"127.0.0.1",
 		);
 		expect(realProject.storage).toEqual(rawWithTargets.storage);
 
@@ -231,8 +238,13 @@ describe("generatedFirebaseConfig", () => {
 			emulators: { storage: { port: 9199 } },
 		};
 		expect(
-			generatedFirebaseConfig(rawSingle, selected, ports, "demo-kanpla")
-				.storage,
+			generatedFirebaseConfig(
+				rawSingle,
+				selected,
+				ports,
+				"demo-kanpla",
+				"127.0.0.1",
+			).storage,
 		).toEqual({ rules: "storage.rules" });
 	});
 });
@@ -859,6 +871,71 @@ describe("firebase()", () => {
 			expect(provisioned).toHaveLength(2);
 		} finally {
 			await server.stop(true);
+		}
+	});
+
+	// The early pass ended without an error, so nothing created the topics.
+	it("creates the topics once ready when the early pass gave up on Pub/Sub's port", async () => {
+		const checkout = tempDir("buncargo-fb-late-pubsub-");
+		const [port] = freePorts(1);
+		writeFileSync(
+			join(checkout, "firebase.json"),
+			JSON.stringify({ emulators: { pubsub: { port } } }),
+		);
+		const integration = firebase({
+			projectId: "demo-late",
+			pubsubTopics: ["orders"],
+		});
+		const env = createDevEnvironment(
+			{ projectPrefix: "fblate", services: {}, integrations: [integration] },
+			{ root: checkout },
+		);
+		const fbApp = env.apps.firebase;
+		if (!fbApp) throw new Error("expected firebase app");
+		// The base anchor port: offset 0, so Pub/Sub is on `port`.
+		const ports = { firebase: 4000 };
+
+		// A minute passes once the early pass has started on the closed port.
+		const now = performance.now.bind(performance);
+		const gaveUp = Promise.withResolvers<void>();
+		let passed = 0;
+		const clock = spyOn(performance, "now").mockImplementation(() => {
+			if (passed > 0) gaveUp.resolve();
+			return now() + passed;
+		});
+		const created: string[] = [];
+		let server: ReturnType<typeof Bun.serve> | undefined;
+		try {
+			await integration.hooks?.onCapture?.(
+				{ app: "firebase", name: "firebasePubsubReady", value: "" },
+				{ root: checkout, ports } as never,
+			);
+			passed = 60_000;
+			await gaveUp.promise;
+			server = Bun.serve({
+				hostname: "127.0.0.1",
+				port,
+				fetch(req) {
+					created.push(new URL(req.url).pathname.split("/").at(-1) ?? "");
+					return new Response("{}");
+				},
+			});
+			await integration.onAppReady?.({
+				name: "firebase",
+				config: fbApp,
+				port: 4000,
+				ports,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				root: checkout,
+				workspaceId: env.workspaceId,
+				step: () => {},
+				restart: async () => false,
+			});
+			expect(created).toEqual(["orders"]);
+		} finally {
+			clock.mockRestore();
+			await server?.stop(true);
 		}
 	});
 
@@ -1659,12 +1736,12 @@ describe("javaHeap helpers", () => {
 	});
 
 	it("appends -Xmx and JVM flags without clobbering the user's", () => {
-		expect(mergeHeapFlag(undefined, "6g")).toBe("-Xmx6g");
-		expect(mergeHeapFlag("-Dfile.encoding=UTF-8", "6g")).toBe(
+		expect(mergeJvmFlags(undefined, ["-Xmx6g"])).toBe("-Xmx6g");
+		expect(mergeJvmFlags("-Dfile.encoding=UTF-8", ["-Xmx6g"])).toBe(
 			"-Dfile.encoding=UTF-8 -Xmx6g",
 		);
-		expect(mergeHeapFlag("-XX:+UseG1GC", "-Xmx4g")).toBe("-XX:+UseG1GC -Xmx4g");
-		expect(mergeHeapFlag("-Xms1g -Xmx4096m", "6g")).toBe("-Xms1g -Xmx4096m");
+		// Nothing to add: the variable is left as the user set it.
+		expect(mergeJvmFlags("-Xms1g -Xmx4096m", ["-Xmx6g"])).toBeUndefined();
 
 		expect(mergeJvmFlags(undefined, DEFAULT_JVM_FLAGS)).toBe(
 			"-XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1",

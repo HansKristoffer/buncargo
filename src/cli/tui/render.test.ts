@@ -106,6 +106,7 @@ describe("layoutSidebar", () => {
 			3,
 			22,
 			10,
+			0,
 		);
 		const plain = layout.rows.map((r) => Bun.stripANSI(r));
 		expect(plain[0]).toContain("Overview");
@@ -170,6 +171,7 @@ describe("layoutSidebar", () => {
 			0,
 			20,
 			6,
+			0,
 		);
 		const row1 = Bun.stripANSI(layout.rows[2] ?? "");
 		expect(Bun.stringWidth(row1)).toBe(20);
@@ -271,7 +273,14 @@ describe("highlightMatches, layoutOverview wrap & renderInfo", () => {
 					event: false,
 				},
 			],
-			{ width: 36, height: 6, scroll: 0, nameWidth: 8, wrap: true },
+			{
+				width: 36,
+				height: 6,
+				scroll: 0,
+				nameWidth: 8,
+				wrap: true,
+				query: "",
+			},
 		);
 		const nonBlank = rows.map((r) => Bun.stripANSI(r).trim()).filter(Boolean);
 		expect(nonBlank.length).toBeGreaterThan(1);
@@ -317,6 +326,7 @@ describe("highlightMatches, layoutOverview wrap & renderInfo", () => {
 				scroll: 0,
 				nameWidth: 8,
 				wrap: true,
+				query: "",
 			});
 			expect(Bun.stripANSI(rows[0])).toBe(`  ${text}`);
 			expect(rowMap).toEqual([

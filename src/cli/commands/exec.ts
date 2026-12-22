@@ -49,48 +49,37 @@ export const execCommand = defineCommand({
 		...BASE_EXITS,
 		1: "bad arguments; otherwise the command's own code",
 	},
-	run: ({ values, passthrough }) => {
+	run: async ({ values, passthrough }) => {
 		if (passthrough.length === 0) {
 			throw argumentsError(["Provide a command after --"], "exec");
 		}
 
-		return exec({ ...values, command: [...passthrough] });
+		const env = await loadCommandEnv(values.profile);
+		const databaseEnv =
+			values.db === undefined
+				? undefined
+				: await databaseOverrides(env, values.app, values.db);
+		if (databaseEnv) {
+			const names = Object.keys(databaseEnv).join(", ");
+			console.error(`${names} → database ${values.db}`);
+		}
+
+		const run = () =>
+			runForwardingSignals((signal) =>
+				env.exec([...passthrough], {
+					app: values.app,
+					cwd: values.cwd,
+					verbose: true,
+					throwOnError: false,
+					signal,
+					env: databaseEnv,
+				}),
+			);
+		if (!values.slot) return run();
+
+		return withCheckSlot(passthrough.join(" ").slice(0, 60), run, {
+			...processCheckSlot,
+			onWait: (wait) => console.error(formatCheckSlotWait(wait)),
+		});
 	},
 });
-
-async function exec(parsed: {
-	app: string | undefined;
-	cwd: string | undefined;
-	db: string | undefined;
-	profile: string | undefined;
-	slot: boolean;
-	command: string[];
-}): Promise<number> {
-	const env = await loadCommandEnv({ profile: parsed.profile });
-	const databaseEnv =
-		parsed.db === undefined
-			? undefined
-			: await databaseOverrides(env, parsed.app, parsed.db);
-	if (databaseEnv) {
-		const names = Object.keys(databaseEnv).join(", ");
-		console.error(`${names} → database ${parsed.db}`);
-	}
-
-	const run = () =>
-		runForwardingSignals((signal) =>
-			env.exec(parsed.command, {
-				app: parsed.app,
-				cwd: parsed.cwd,
-				verbose: true,
-				throwOnError: false,
-				signal,
-				env: databaseEnv,
-			}),
-		);
-	if (!parsed.slot) return run();
-
-	return withCheckSlot(parsed.command.join(" ").slice(0, 60), run, {
-		...processCheckSlot,
-		onWait: (wait) => console.error(formatCheckSlotWait(wait)),
-	});
-}

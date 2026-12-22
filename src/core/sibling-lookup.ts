@@ -2,7 +2,9 @@ import { canonicalCheckoutPath } from "./canonical-path";
 import { readGitBranch } from "./git-branch";
 import {
 	groupRunsByCheckout,
+	type RunAppEntry,
 	type RunEntry,
+	type RunServiceEntry,
 	readLiveRunsSync,
 } from "./run-registry-read";
 import { siblingRunOverride } from "./runtime-flags";
@@ -60,146 +62,76 @@ export interface LookupRunningOptions {
 	readyOnly?: boolean;
 }
 
-interface CandidateCheckout {
-	readonly root: string;
-	readonly projectPrefix: string;
-	readonly projectName: string;
-	readonly worktree: string | null;
-	readonly branch?: string;
-	readonly profile?: string;
+/** One checkout's endpoint, and when its runs last started and wrote. */
+interface Candidate {
 	readonly startedAt: string;
 	readonly updatedAt: string;
 	readonly endpoint: RunningEndpoint;
 }
 
-interface CheckoutMeta {
-	readonly root: string;
-	readonly projectPrefix: string;
-	readonly projectName: string;
-	readonly worktree: string | null;
-	readonly branch?: string;
-	readonly profile?: string;
-}
-
 function matchesSelector(
-	candidate: CandidateCheckout,
+	{ branch, worktree, projectName, root }: RunningEndpoint,
 	selector: string,
 	cwd: string,
 ): boolean {
-	if (
-		candidate.branch === selector ||
-		candidate.worktree === selector ||
-		candidate.projectName === selector
-	) {
-		return true;
-	}
-	return candidate.root === canonicalCheckoutPath(selector, cwd);
+	return (
+		[branch, worktree, projectName].includes(selector) ||
+		root === canonicalCheckoutPath(selector, cwd)
+	);
 }
 
-/**
- * Extract one matching app or service endpoint from `run`. Returns `"unusable"`
- * when the run names `endpointName` in a non-usable state (e.g. stopped,
- * degraded) so a newer session overrides an earlier healthy one, or `"absent"`
- * when this session does not list it at all.
- */
-function readEndpointFromRun(
-	kind: "app" | "service",
-	run: RunEntry,
-	endpointName: string,
-	meta: CheckoutMeta,
+function isUsable(
+	row: RunAppEntry | RunServiceEntry,
 	readyOnly: boolean,
-): RunningEndpoint | "absent" | "unusable" {
-	const entry =
-		kind === "app"
-			? run.apps.find((item) => item.name === endpointName)
-			: run.services.find((item) => item.name === endpointName);
-	if (!entry) return "absent";
-
-	if (
-		entry.port === undefined ||
-		entry.url === undefined ||
-		entry.loopbackUrl === undefined
-	) {
-		return "absent";
-	}
-
-	const usable =
-		kind === "app"
-			? entry.status === "ready" ||
-				entry.status === "reused" ||
-				(!readyOnly && entry.status === "starting")
-			: !("problem" in entry && entry.problem !== undefined) &&
-				(entry.status === "ready" ||
-					(!readyOnly && entry.status === "starting"));
-	if (!usable) return "unusable";
-
-	return {
-		name: entry.name,
-		kind,
-		projectPrefix: meta.projectPrefix,
-		projectName: meta.projectName,
-		root: meta.root,
-		worktree: meta.worktree,
-		...(meta.branch !== undefined ? { branch: meta.branch } : {}),
-		...(meta.profile !== undefined ? { profile: meta.profile } : {}),
-		port: entry.port,
-		url: entry.url,
-		loopbackUrl: entry.loopbackUrl,
-		...(entry.publicUrl !== undefined ? { publicUrl: entry.publicUrl } : {}),
-		status: entry.status,
-	};
+): boolean {
+	if ("problem" in row && row.problem !== undefined) return false;
+	if (row.status === "starting") return !readyOnly;
+	return row.status === "ready" || row.status === "reused";
 }
 
 /** `ordered`: one checkout's runs, oldest first ({@link groupRunsByCheckout}). */
-function buildCheckoutCandidate(
-	kind: "app" | "service",
+function checkoutCandidate(
+	kind: RunningEndpoint["kind"],
 	root: string,
 	ordered: readonly RunEntry[],
-	endpointName: string,
-	worktreeFilter: string | null | undefined,
+	name: string,
 	readyOnly: boolean,
-): CandidateCheckout | undefined {
+): Candidate | undefined {
 	const newest = ordered[ordered.length - 1];
-
-	if (worktreeFilter !== undefined && newest.worktree !== worktreeFilter) {
-		return undefined;
-	}
-
-	const meta: CheckoutMeta = {
-		root,
+	const checkout = {
 		projectPrefix: newest.projectPrefix,
 		projectName: newest.projectName,
+		root,
 		worktree: newest.worktree,
 		branch: ordered.findLast((run) => run.branch !== undefined)?.branch,
 		profile: ordered.findLast((run) => run.profile !== undefined)?.profile,
 	};
 
-	let latestUpdatedAt = newest.updatedAt;
-	let matched: RunningEndpoint | undefined;
-
-	// Merge oldest-to-newest so multi-session checkouts (e.g. one run owning
-	// services and another owning apps) expose every live endpoint.
+	// Over every session of the checkout (one may own the services and another
+	// the apps), the newest that lists the endpoint speaking for it: stopped
+	// there, it hides an earlier healthy one.
+	let endpoint: RunningEndpoint | undefined;
 	for (const run of ordered) {
-		if (run.updatedAt > latestUpdatedAt) latestUpdatedAt = run.updatedAt;
+		const rows = kind === "app" ? run.apps : run.services;
+		const row = rows.find((entry) => entry.name === name);
+		if (!row) continue;
+		const { port, url, loopbackUrl, publicUrl, status } = row;
+		if (port === undefined || url === undefined || loopbackUrl === undefined) {
+			continue;
+		}
 
-		const result = readEndpointFromRun(
-			kind,
-			run,
-			endpointName,
-			meta,
-			readyOnly,
-		);
-		if (result === "absent") continue;
-		matched = result === "unusable" ? undefined : result;
+		const address = { port, url, loopbackUrl, publicUrl, status };
+		endpoint = isUsable(row, readyOnly)
+			? { name, kind, ...checkout, ...address }
+			: undefined;
 	}
+	if (!endpoint) return undefined;
 
-	if (!matched) return undefined;
-
+	const updated = ordered.map((run) => run.updatedAt).sort();
 	return {
-		...meta,
 		startedAt: newest.startedAt,
-		updatedAt: latestUpdatedAt,
-		endpoint: matched,
+		updatedAt: updated[updated.length - 1],
+		endpoint,
 	};
 }
 
@@ -219,38 +151,36 @@ export function resolveRunningEndpoint(
 ): RunningEndpoint | undefined {
 	if (!projectPrefix || !endpointName) return undefined;
 
-	const cwd = input.cwd ?? process.cwd();
-	const readyOnly = input.readyOnly ?? true;
+	const { cwd = process.cwd(), readyOnly = true } = input;
+	const canonicalize = (path: string) => canonicalCheckoutPath(path, cwd);
 	const excludedRoot =
-		input.excludeRoot !== undefined
-			? canonicalCheckoutPath(input.excludeRoot, cwd)
-			: undefined;
+		input.excludeRoot === undefined
+			? undefined
+			: canonicalize(input.excludeRoot);
 	const requiredRoot =
-		input.root !== undefined
-			? canonicalCheckoutPath(input.root, cwd)
-			: undefined;
+		input.root === undefined ? undefined : canonicalize(input.root);
 
 	const byRoot = groupRunsByCheckout(
 		input.runs.filter((run) => run.projectPrefix === projectPrefix),
-		(path) => canonicalCheckoutPath(path, cwd),
+		canonicalize,
 	);
 
-	const candidates: CandidateCheckout[] = [];
-	for (const [root, checkoutRuns] of byRoot) {
-		if (excludedRoot !== undefined && root === excludedRoot) continue;
+	const candidates: Candidate[] = [];
+	for (const [root, runs] of byRoot) {
+		if (root === excludedRoot) continue;
 		if (requiredRoot !== undefined && root !== requiredRoot) continue;
-		const candidate = buildCheckoutCandidate(
+		const candidate = checkoutCandidate(
 			kind,
 			root,
-			checkoutRuns,
+			runs,
 			endpointName,
-			input.worktree,
 			readyOnly,
 		);
-		if (candidate) candidates.push(candidate);
+		if (!candidate) continue;
+		const { worktree } = candidate.endpoint;
+		if (input.worktree !== undefined && worktree !== input.worktree) continue;
+		candidates.push(candidate);
 	}
-
-	if (candidates.length === 0) return undefined;
 
 	const overrideValue = input.overrideEnvVar
 		? input.env[input.overrideEnvVar]?.trim() || undefined
@@ -259,33 +189,25 @@ export function resolveRunningEndpoint(
 		overrideValue ?? siblingRunOverride(projectPrefix, input.env);
 
 	const filtered = explicitOverride
-		? candidates.filter((candidate) =>
-				matchesSelector(candidate, explicitOverride, cwd),
+		? candidates.filter(({ endpoint }) =>
+				matchesSelector(endpoint, explicitOverride, cwd),
 			)
 		: candidates;
-
-	if (filtered.length === 0) return undefined;
-	if (filtered.length === 1) return filtered[0]?.endpoint;
+	if (filtered.length <= 1) return filtered[0]?.endpoint;
 
 	const preferredBranch =
 		input.branch === false ? undefined : (input.branch ?? readGitBranch(cwd));
+	const onOtherBranch = ({ endpoint }: Candidate) =>
+		preferredBranch !== undefined && endpoint.branch !== preferredBranch;
 
-	const ranked = [...filtered].sort((a, b) => {
-		if (preferredBranch !== undefined) {
-			const aMatch = a.branch === preferredBranch ? 0 : 1;
-			const bMatch = b.branch === preferredBranch ? 0 : 1;
-			if (aMatch !== bMatch) return aMatch - bMatch;
-		}
-		const byStarted = b.startedAt.localeCompare(a.startedAt);
-		if (byStarted !== 0) return byStarted;
-
-		const byUpdated = b.updatedAt.localeCompare(a.updatedAt);
-		if (byUpdated !== 0) return byUpdated;
-
-		return a.root.localeCompare(b.root);
-	});
-
-	return ranked[0]?.endpoint;
+	const [best] = filtered.sort(
+		(a, b) =>
+			Number(onOtherBranch(a)) - Number(onOtherBranch(b)) ||
+			b.startedAt.localeCompare(a.startedAt) ||
+			b.updatedAt.localeCompare(a.updatedAt) ||
+			a.endpoint.root.localeCompare(b.endpoint.root),
+	);
+	return best.endpoint;
 }
 
 /**

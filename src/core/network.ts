@@ -1,5 +1,5 @@
 import { networkInterfaces } from "node:os";
-import { exponentialBackoff } from "hanzio";
+import { anySignal, exponentialBackoff } from "hanzio";
 import type { ResolvedApp } from "../types";
 import { abortableSleep, remainingTime, withDeadline } from "./deadline";
 import { appDialAuthority } from "./ports";
@@ -129,12 +129,9 @@ export async function waitForDevServers(
 	} = {},
 ): Promise<void> {
 	const { verbose = true } = options;
-	const controller = new AbortController();
-	const cancel = () => controller.abort(options.signal?.reason);
-
-	if (options.signal?.aborted) cancel();
-	else options.signal?.addEventListener("abort", cancel, { once: true });
-
+	// The first app that fails ends the wait for the others.
+	const settled = new AbortController();
+	const signal = anySignal(options.signal, settled.signal);
 	let showedWait = false;
 
 	const cancelWait = verbose
@@ -163,7 +160,7 @@ export async function waitForDevServers(
 			waitForServer(url, {
 				timeout: app.healthTimeout,
 				verbose,
-				signal: controller.signal,
+				signal,
 				strict: readiness.declared,
 			}).then(() => {
 				options.onAppReady?.(name);
@@ -174,8 +171,7 @@ export async function waitForDevServers(
 	try {
 		await Promise.all(promises);
 	} finally {
-		controller.abort();
-		options.signal?.removeEventListener("abort", cancel);
+		settled.abort();
 		cancelWait();
 	}
 

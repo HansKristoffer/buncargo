@@ -1,4 +1,5 @@
-import { abortableSleep } from "../deadline";
+import { type Clock, MONOTONIC_CLOCK } from "../clock";
+import { pollWith } from "../deadline";
 import { readProcessIdentitiesAsync } from "../process-identity";
 import { isProcessAlive } from "./lifecycle";
 import { collectProcessTree } from "./signal-tree";
@@ -8,8 +9,7 @@ export interface DescendantDeps {
 	identities(pids: readonly number[]): Promise<Map<number, string>>;
 	alive(pid: number): boolean;
 	kill(pid: number, signal: NodeJS.Signals): void;
-	sleep(ms: number): Promise<void>;
-	now(): number;
+	clock: Clock;
 }
 
 const systemDeps: DescendantDeps = {
@@ -17,8 +17,7 @@ const systemDeps: DescendantDeps = {
 	identities: (pids) => readProcessIdentitiesAsync(pids),
 	alive: isProcessAlive,
 	kill: (pid, signal) => process.kill(pid, signal),
-	sleep: (ms) => abortableSleep(ms),
-	now: () => performance.now(),
+	clock: MONOTONIC_CLOCK,
 };
 
 /** How long survivors get between SIGTERM and SIGKILL. */
@@ -77,17 +76,17 @@ export class Descendants {
 		return survivors;
 	}
 
-	/** Whether every one of `pids` was gone within `ms`. */
+	/** Whether every one of `pids` was gone within `timeoutMs`. */
 	private async waitGone(
 		pids: readonly number[],
-		ms: number,
+		timeoutMs: number,
 	): Promise<boolean> {
-		const deadline = this.deps.now() + ms;
-		for (;;) {
-			if (!pids.some((pid) => this.deps.alive(pid))) return true;
-			if (this.deps.now() >= deadline) return false;
-			await this.deps.sleep(SURVIVOR_POLL_MS);
-		}
+		const areGone = () => !pids.some((pid) => this.deps.alive(pid));
+		const gone = await pollWith(this.deps.clock, areGone, {
+			timeoutMs,
+			intervalMs: SURVIVOR_POLL_MS,
+		});
+		return gone === true;
 	}
 
 	private async survivors(): Promise<number[]> {

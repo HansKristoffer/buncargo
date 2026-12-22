@@ -49,9 +49,9 @@ export function acceptTakeover(
 	names: readonly string[],
 ): TakeoverDecision {
 	return typedSwitch(decision, "kind", {
-		none: (): TakeoverDecision => ({ kind: "apps", names: new Set(names) }),
-		all: (): TakeoverDecision => decision,
-		apps: ({ names: accepted }): TakeoverDecision => ({
+		none: () => ({ kind: "apps", names: new Set(names) }),
+		all: () => decision,
+		apps: ({ names: accepted }) => ({
 			kind: "apps",
 			names: new Set([...accepted, ...names]),
 		}),

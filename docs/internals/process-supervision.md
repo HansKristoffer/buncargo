@@ -40,11 +40,10 @@ checks probe a port without loading `port-owner.ts` and the container runtimes b
 
 ## Ordering
 
-`start-order.ts` splits apps into tunnel phases (`beforeBarrier`, `beforeTunnels`, `afterTunnels`)
-and builds a per-phase `startAfter` DAG (`planPhaseDag`). Within each phase, `dev-servers.ts`
-(`startPhase`) spawns every ready root together and triggers each downstream dependent the moment
-its own `startAfter` prerequisites become ready rather than waiting for unrelated peers in an
-earlier layer. When `servicesReady` overlaps startup, apps declaring `requiredServices` wait on it
+`start-order.ts` splits apps into tunnel phases (`beforeBarrier`, `beforeTunnels`, `afterTunnels`),
+each in `startAfter` layers. Within each phase, `dev-servers.ts` (`startPhase`) spawns every ready
+root together and each downstream app the moment its own `startAfter` prerequisites become ready,
+rather than waiting for unrelated peers in an earlier layer. When `servicesReady` overlaps startup, apps declaring `requiredServices` wait on it
 while service-free apps start immediately. A blocking `AfterAppsTask` (`seed.afterApps` with
 `beforeApps !== false`) splits the barrier apps and their transitive `startAfter` dependencies into
 `beforeBarrier`, which `dev-servers.ts` awaits before running the task and spawning the rest. With
@@ -112,9 +111,12 @@ must read the same value, or one exit can be `failed` in the registry and `stopp
   on its own, then stops and parks the ones that never came up. Until ready, each essential app of
   the wave is on probation, so its exit leaves the decision to the wave. The attached app is never
   on probation: quitting it ends the run.
-- Each process has one readiness wait (`appReady`: `readyWhen`, then its health check), shared by
-  the wave, the sparing pass and side checks, and the app is marked ready the moment it resolves.
-  Otherwise `buncargo wait --app=api` waits out the slowest app of the wave.
+- Each process has one readiness wait (`processReady`: `readyWhen`, then its health check), shared
+  by the wave and side checks, and the app is marked ready the moment it resolves. Otherwise
+  `buncargo wait --app=api` waits out the slowest app of the wave.
+- What a wave waits for is the app (`appReady`): one restarted while it boots (a `restartOn` value
+  that arrives early, `buncargo restart`) is waited for through its replacement, not failed for
+  the process that restart stopped.
 - Probation ends when the wave's waits settle, not at a deadline: a worker with no check is spared
   only while its wave comes up, and its crash after that ends the run. A boot window is out on
   purpose: either every wave with a worker waits it out, or a crash inside it needs a verdict after
@@ -176,9 +178,9 @@ refused.
   and `ls` read them as starting for good.
 - `cli/dev-late-start.ts` handles one request at a time (`bindLateStarts`), so a second `r` during a
   first start's claim answers that the app is already starting. All late apps are `essential: false`
-  (a held lease skips rather than throws). It refuses an app that needs a service the run did not
-  start (adding containers is a new start) and one whose `preflight` fails without a terminal (a
-  login cannot be asked for over the TUI).
+  (a held lease skips rather than throws). A service the app needs and the run did not start comes
+  up first (`prepareServices`). It refuses an app whose service will not start, and one whose
+  `preflight` fails without a terminal (a login cannot be asked for over the TUI).
 - Late apps' ports are classified first, like startup's (`servedElsewhere`): `prepareAppPort` kills
   a holder under the checkout, so without it a late start kills the same app running in another run
   of the checkout. The app itself answering elsewhere is refused; a required app answering

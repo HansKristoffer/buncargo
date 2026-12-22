@@ -364,7 +364,7 @@ it("lists the apps a run left out, with what each brings and the command that st
 			name: "search",
 			apps: ["search"],
 			missingServices: ["redis"],
-			command: "buncargo dev --apps=api,search",
+			command: "buncargo restart search",
 		},
 	]);
 	expect(
@@ -382,7 +382,7 @@ it("lists the apps a run left out, with what each brings and the command that st
 		"  api     ready",
 		"  mobile  off    buncargo restart mobile",
 		"  metro   off    buncargo restart metro",
-		"  search  off    needs redis: buncargo dev --apps=api,search",
+		"  search  off    buncargo restart search (starts redis too)",
 	]);
 
 	// Two runs where only the first has redis: prefer the run that can start
@@ -408,7 +408,7 @@ it("lists the apps a run left out, with what each brings and the command that st
 							name: "search",
 							apps: ["search"],
 							missingServices: ["redis"],
-							command: "buncargo dev --apps=api,search",
+							command: "buncargo restart search --run=s2",
 						},
 					],
 				},

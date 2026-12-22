@@ -27,7 +27,7 @@ config: `run`, `exec` and `env` (the active run's profile and ports), sibling lo
   entry that might be live.
 - Waiters (`dev --detach`, `start --wait`, `restart --wait`, `wait`) watch the state directory
   through `core/run-registry-watch.ts`. A fallback tick every `REGISTRY_FALLBACK_MS` takes
-  precedence over queued writes. Its read covers those writes and clears `LivenessMemo`, so even
+  precedence over queued writes. Its read covers those writes and asks liveness again, so even
   a busy registry exposes a run killed without writing. Between ticks only an identity or
   lifecycle change calls for a new liveness check.
 - An app row's `milestones` belong to its current pid (a new pid starts the list over). `exit`
@@ -87,7 +87,7 @@ because reading a live run as dead lets the sweep tear its containers down. To
 The claim (`publishRun`, in `run-claim.ts`) and the describe (`describeRun`, `core/run-publish.ts`)
 both build entries with `buildRunEntry`, so identity, worktree and the recorded CLI cannot drift
 between `dev` and a library `start()`. They are two kinds of write onto the same session
-(`mergePublishedRun`):
+(`claimedOver` and `describedOver` in `core/run-registry.ts`):
 
 - The claim owns the lifecycle: selected services, their stacks (merged by name, so a re-claim
   selecting none keeps a held one), exactly one hold, and reopening a released entry, which takes the
@@ -104,7 +104,7 @@ between `dev` and a library `start()`. They are two kinds of write onto the same
   working dev environment.
 - `runDevFlow` publishes *after* the takeover is decided; before that, `env.urls` may still hold
   the localhost fallback.
-- `recordRunSeed` is queued with the app rows so a seed's end never lands before its start; a claim
+- The seed's state is queued with the app rows, so a seed's end never lands before its start; a claim
   reopening a finished entry drops `seed` and `seedPlanned` with the old run.
 - `recordAppSpawn` stores the process identity with the pid, because `stop` refuses to signal an
   app without one.

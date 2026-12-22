@@ -8,11 +8,10 @@
  * deleted checkout build up until someone runs `prune` by hand.
  */
 
-import { type OffsetClaim, readAllOffsetClaims } from "../core/offset-claims";
+import type { OffsetClaim } from "../core/offset-claims";
 import type { RunEntry } from "../core/run-registry";
 import type { BuncargoContainer, ContainerRuntimeName } from "../types";
 import { orphanedVolumes, readVolumeReports } from "./prune";
-import { containerRuntimeCandidates } from "./resolve";
 import type { ContainerRuntimeAdapter } from "./types";
 
 /**
@@ -24,12 +23,12 @@ export const ORPHAN_VOLUME_REPORT_INTERVAL_MS = 60 * 60_000;
 /** How soon a pass that could not read a runtime or the registry is made again. */
 export const ORPHAN_VOLUME_REPORT_RETRY_MS = 5 * 60_000;
 
-export interface OrphanVolumeReportDeps {
+interface OrphanVolumeReportDeps {
 	log: (message: string) => void;
-	/** The runtimes to ask. Defaults to every backend. */
-	runtimes?: () => ContainerRuntimeAdapter[];
-	claims?: () => Record<string, OffsetClaim>;
-	now?: () => number;
+	/** The runtimes that could be asked. */
+	runtimes: () => ContainerRuntimeAdapter[];
+	claims: () => Record<string, OffsetClaim>;
+	now: () => number;
 }
 
 /**
@@ -43,9 +42,6 @@ export interface OrphanVolumeReportDeps {
  * `snapshot` is what the sweep left standing and the runs it read.
  */
 export function orphanVolumeReporter(deps: OrphanVolumeReportDeps) {
-	const runtimes = deps.runtimes ?? containerRuntimeCandidates;
-	const claims = deps.claims ?? readAllOffsetClaims;
-	const now = deps.now ?? Date.now;
 	let nextAt = 0;
 	let reported: string | undefined;
 
@@ -56,12 +52,12 @@ export function orphanVolumeReporter(deps: OrphanVolumeReportDeps) {
 			runs: readonly RunEntry[];
 		},
 	): Promise<void> {
-		const startedAt = now();
+		const startedAt = deps.now();
 		if (startedAt < nextAt) return;
 
-		const active = runtimes().filter((runtime) =>
-			answered.includes(runtime.name),
-		);
+		const active = deps
+			.runtimes()
+			.filter((runtime) => answered.includes(runtime.name));
 
 		// Nothing listed is no pass: the hour starts when one is made.
 		if (active.length === 0) return;
@@ -70,7 +66,10 @@ export function orphanVolumeReporter(deps: OrphanVolumeReportDeps) {
 		nextAt = startedAt + ORPHAN_VOLUME_REPORT_RETRY_MS;
 
 		try {
-			const reports = await readVolumeReports(active, { ...snapshot, claims });
+			const reports = await readVolumeReports(active, {
+				...snapshot,
+				claims: deps.claims,
+			});
 			const names = orphanedVolumes(reports ?? []).map((volume) => volume.name);
 			nextAt = startedAt + ORPHAN_VOLUME_REPORT_INTERVAL_MS;
 

@@ -3,31 +3,29 @@ import { createUpstreamResolver } from "./upstream";
 
 describe("createUpstreamResolver", () => {
 	it("returns IPv4 when it accepts", async () => {
-		const resolver = createUpstreamResolver({
-			probe: async (_port, host) => host === "127.0.0.1",
-		});
+		const resolver = createUpstreamResolver(
+			async (_port, host) => host === "127.0.0.1",
+		);
 		expect((await resolver.resolve(4901))?.authority).toBe("127.0.0.1");
 	});
 
 	it("falls back to IPv6 when IPv4 refuses", async () => {
-		const resolver = createUpstreamResolver({
-			probe: async (_port, host) => host === "::1",
-		});
+		const resolver = createUpstreamResolver(
+			async (_port, host) => host === "::1",
+		);
 		expect((await resolver.resolve(4901))?.authority).toBe("[::1]");
 	});
 
 	it("resolves to undefined when neither family accepts", async () => {
-		const resolver = createUpstreamResolver({ probe: async () => false });
+		const resolver = createUpstreamResolver(async () => false);
 		expect(await resolver.resolve(4901)).toBeUndefined();
 	});
 
 	it("probes once per port and reuses the answer", async () => {
 		const probed: string[] = [];
-		const resolver = createUpstreamResolver({
-			probe: async (_port, host) => {
-				probed.push(host);
-				return host === "::1";
-			},
+		const resolver = createUpstreamResolver(async (_port, host) => {
+			probed.push(host);
+			return host === "::1";
 		});
 
 		await resolver.resolve(4901);
@@ -39,13 +37,11 @@ describe("createUpstreamResolver", () => {
 	it("collapses concurrent first requests into one probe", async () => {
 		let probes = 0;
 		const gate = Promise.withResolvers<void>();
-		const resolver = createUpstreamResolver({
-			probe: async (_port, host) => {
-				probes += 1;
-				// Held open until both requests are in flight.
-				await gate.promise;
-				return host === "127.0.0.1";
-			},
+		const resolver = createUpstreamResolver(async (_port, host) => {
+			probes += 1;
+			// Held open until both requests are in flight.
+			await gate.promise;
+			return host === "127.0.0.1";
 		});
 
 		const both = Promise.all([resolver.resolve(4901), resolver.resolve(4901)]);
@@ -59,9 +55,9 @@ describe("createUpstreamResolver", () => {
 
 	it("re-probes after forget, so a restart can switch family", async () => {
 		let family = "127.0.0.1";
-		const resolver = createUpstreamResolver({
-			probe: async (_port, host) => host === family,
-		});
+		const resolver = createUpstreamResolver(
+			async (_port, host) => host === family,
+		);
 
 		expect((await resolver.resolve(4901))?.authority).toBe("127.0.0.1");
 
@@ -73,10 +69,9 @@ describe("createUpstreamResolver", () => {
 	});
 
 	it("keeps ports independent", async () => {
-		const resolver = createUpstreamResolver({
-			probe: async (port, host) =>
-				port === 4900 ? host === "127.0.0.1" : host === "::1",
-		});
+		const resolver = createUpstreamResolver(async (port, host) =>
+			port === 4900 ? host === "127.0.0.1" : host === "::1",
+		);
 
 		expect((await resolver.resolve(4900))?.authority).toBe("127.0.0.1");
 		expect((await resolver.resolve(4901))?.authority).toBe("[::1]");

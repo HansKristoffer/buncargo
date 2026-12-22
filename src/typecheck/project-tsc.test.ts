@@ -20,7 +20,7 @@ function writeCompiler(dir: string): string {
 }
 
 describe("resolveProjectTsc", () => {
-	it("finds a workspace's TypeScript linked in by the isolated linker", async () => {
+	it("finds a workspace's TypeScript linked in by the isolated linker", () => {
 		const root = makeCheckout(["apps/*"]);
 		const store = join(root, "node_modules/.bun/typescript@5/node_modules");
 		writeCompiler(join(store, "typescript"));
@@ -30,17 +30,17 @@ describe("resolveProjectTsc", () => {
 			join(root, "apps/web/node_modules/typescript"),
 		);
 
-		expect(await resolveProjectTsc(root)).toBe(
+		expect(resolveProjectTsc(root)).toBe(
 			join(root, "apps/web/node_modules/typescript/bin/tsc"),
 		);
 	});
 
-	it("skips a workspace the patterns exclude", async () => {
+	it("skips a workspace the patterns exclude", () => {
 		const root = makeCheckout(["apps/*", "!apps/legacy"]);
 		mkdirSync(join(root, "apps/web"), { recursive: true });
 		writeCompiler(join(root, "apps/legacy/node_modules/typescript"));
 
-		await expect(resolveProjectTsc(root)).rejects.toThrow(
+		expect(() => resolveProjectTsc(root)).toThrow(
 			"No project TypeScript compiler found",
 		);
 	});

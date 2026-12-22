@@ -21,7 +21,7 @@ export function validateServices(
 		),
 	);
 	const resolved = new Map<string, ResolvedService>();
-	for (const [name, service] of Object.entries(config.services ?? {})) {
+	for (const [name, service] of Object.entries(config.services)) {
 		// An unknown preset is reported below, and resolves to nothing.
 		const docker = service.docker;
 		if (docker?.kind === "preset" && !isDockerPresetName(docker.preset))
@@ -32,7 +32,7 @@ export function validateServices(
 			errors.push(getErrorMessage(error));
 		}
 	}
-	for (const [name, service] of Object.entries(config.services ?? {})) {
+	for (const [name, service] of Object.entries(config.services)) {
 		claimName(name, `services.${name}`);
 		if (service.port !== undefined) {
 			claimPort(service.port, `services.${name}.port`);
@@ -117,17 +117,15 @@ export function validateServices(
 					`Service "${name}" sets ${field}, which only a preset reads. Use docker: service.<preset>({ ${field} }), or put it in the image's environment and urlTemplate.`,
 				);
 
-		if (service.urlParams !== undefined) {
-			const resolvedService = resolved.get(name);
-			const isPostgres =
-				!service.external &&
-				resolvedService?.kind === "container" &&
-				resolvedService.preset === "postgres";
-			if (!isPostgres) {
-				errors.push(
-					`Service "${name}" sets urlParams, which only service.postgres() supports.`,
-				);
-			}
+		const resolvedService = resolved.get(name);
+		const containerPreset =
+			resolvedService?.kind === "container"
+				? resolvedService.preset
+				: undefined;
+		if (service.urlParams !== undefined && containerPreset !== "postgres") {
+			errors.push(
+				`Service "${name}" sets urlParams, which only service.postgres() supports.`,
+			);
 		}
 
 		if (
@@ -139,20 +137,13 @@ export function validateServices(
 			);
 		}
 
-		if (service.buckets !== undefined) {
-			const resolvedService = resolved.get(name);
-			const isMinio =
-				!service.external &&
-				resolvedService?.kind === "container" &&
-				resolvedService.preset === "minio";
-			if (!isMinio) {
-				errors.push(
-					`Service "${name}" sets buckets, which only service.minio() supports.`,
-				);
-			}
+		if (service.buckets !== undefined && containerPreset !== "minio") {
+			errors.push(
+				`Service "${name}" sets buckets, which only service.minio() supports.`,
+			);
 		}
 
-		const serviceEnvSources = resolved.get(name)?.env ?? {};
+		const serviceEnvSources = resolvedService?.env ?? {};
 		for (const [envName, source] of Object.entries(serviceEnvSources)) {
 			if (service.port === undefined && source !== "secondaryPort") {
 				errors.push(

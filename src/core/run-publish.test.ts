@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../cli/command-spec";
-import { stopCommand, stopService } from "../cli/commands/stop";
+import { stopCommand, stopTarget } from "../cli/commands/stop";
 
 const handleStop = (args: string[]) => runCommand(stopCommand, args);
 
@@ -12,7 +12,6 @@ import * as identities from "./process-identity";
 import { readProcessIdentity } from "./process-identity";
 import {
 	flushRunPatches,
-	markApps,
 	patchCurrentRun,
 	publishCurrentRun,
 	type RunSource,
@@ -38,6 +37,9 @@ function source(sessionId = "session-a"): RunSource {
 		projectName: "fixture",
 		root,
 		isWorktree: false,
+		portMode: "offset",
+		workspaceId: "",
+		details: () => ({}),
 		ports: { db: 5432, other: 6379, web: 3000 },
 		urls: {},
 		loopbackUrls: {},
@@ -122,8 +124,13 @@ describe("published run ownership", () => {
 			recordAppSpawn(env, "web", process.pid, false),
 			recordAppSpawn(env, "worker", process.ppid, false),
 			patchCurrentRun(env, { captures: { first: "a" } }),
-			markApps(env, ["web"], "failed"),
-			markApps(env, ["web", "worker"], "ready"),
+			patchCurrentRun(env, { apps: [{ name: "web", status: "failed" }] }),
+			patchCurrentRun(env, {
+				apps: [
+					{ name: "web", status: "ready" },
+					{ name: "worker", status: "ready" },
+				],
+			}),
 			patchCurrentRun(env, { captures: { second: "b" } }),
 		];
 		await flushRunPatches(env);
@@ -349,9 +356,8 @@ describe("published run ownership", () => {
 			apps: resolveApps({}),
 			serviceNames: ["db"],
 		});
-		const service = run?.services[0];
-		if (!run || !service) throw new Error("service not published");
-		expect(await stopService(run, service)).toBe(0);
+		if (!run) throw new Error("run not published");
+		expect(await stopTarget(run, "db", false)).toBe(0);
 		const args = readFileSync(calls, "utf8")
 			.trim()
 			.split("\n")

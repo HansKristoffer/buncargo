@@ -329,11 +329,10 @@ it(
 import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
 const root = ${JSON.stringify(root)};
 for (let line = 0; line < 200; line++) console.log(JSON.stringify({ line, from: "run" }));
-recordDetachedReport(root, (report) => ({
-	...report,
+recordDetachedReport(root, {
 	expectApps: true,
 	hostsWarnings: ["Named URLs unavailable: the daemon is down."],
-}));
+});
 await publishRun({
 	...buildRunEntry({ sessionId: "json", projectPrefix: "stub", projectName: "stub-json", root, isWorktree: false }),
 	apps: [{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }],
@@ -398,7 +397,7 @@ it(
 import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
 const root = ${JSON.stringify(root)};
 for (let line = 0; line < 200; line++) console.log(JSON.stringify({ line, from: "run" }));
-recordDetachedReport(root, (report) => ({ ...report, expectApps: true }));
+recordDetachedReport(root, { expectApps: true });
 await publishRun({
 	...buildRunEntry({ sessionId: "one", projectPrefix: "stub", projectName: "stub-one", root, isWorktree: false }),
 	apps: [{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }],
@@ -438,13 +437,13 @@ describe("dev --detach --timing", () => {
 			return `import { recordDetachedReport } from ${JSON.stringify(detach)};
 import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
 const root = ${JSON.stringify(root)};
-recordDetachedReport(root, (report) => ({ ...report, expectApps: ${options.apps} }));
+recordDetachedReport(root, { expectApps: ${options.apps} });
 await publishRun({
 	...buildRunEntry({ sessionId: "timing", projectPrefix: "stub", projectName: "stub-timing", root, isWorktree: false }),
 	apps: ${apps},
 });
 if (${options.reports}) setTimeout(() => {
-	recordDetachedReport(root, (report) => ({ ...report, startup: ${JSON.stringify(startup)} }));
+	recordDetachedReport(root, { startup: ${JSON.stringify(startup)} });
 }, 300);
 setTimeout(() => {}, 30_000);
 `;
@@ -535,7 +534,7 @@ describe("dev --detach and the seed after the apps", () => {
 		`import { recordDetachedReport } from ${JSON.stringify(detach)};
 import { buildRunEntry, patchRun, publishRun } from ${JSON.stringify(registry)};
 const root = ${JSON.stringify(root)};
-recordDetachedReport(root, (report) => ({ ...report, expectApps: true }));
+recordDetachedReport(root, { expectApps: true });
 const startedAt = new Date().toISOString();
 await publishRun({
 	...buildRunEntry({ sessionId: "seeded", projectPrefix: "stub", projectName: "stub-seeded", root, isWorktree: false }),
@@ -545,7 +544,7 @@ await publishRun({
 });
 setTimeout(async () => {
 	await patchRun("seeded", { seed: { status: ${JSON.stringify(ends)}, command: "pnpm seed", startedAt, durationMs: 600 } });
-	if (${JSON.stringify(ends)} === "succeeded") recordDetachedReport(root, (report) => ({ ...report, startup: ${JSON.stringify(startup)} }));
+	if (${JSON.stringify(ends)} === "succeeded") recordDetachedReport(root, { startup: ${JSON.stringify(startup)} });
 }, 600);
 setTimeout(() => {}, 30_000);
 `;
@@ -628,8 +627,7 @@ it(
 		const { code, stdout, stderr } = await detachInProcess(
 			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
 console.log("⚠ Loopback URLs point at this checkout: noise");
-recordDetachedReport(${JSON.stringify(root)}, (report) => ({
-	...report,
+recordDetachedReport(${JSON.stringify(root)}, {
 	failures: [{
 		cause: "The seed failed with exit code 1: \`bun run seed.ts\`",
 		step: "seed",
@@ -637,7 +635,7 @@ recordDetachedReport(${JSON.stringify(root)}, (report) => ({
 		hints: [],
 		next: ["fix it, then \`buncargo dev --seed\` runs only the seed again"],
 	}],
-}));
+});
 process.exit(1);
 `,
 		);
@@ -672,14 +670,13 @@ const entry = buildRunEntry({
 	root: ${JSON.stringify(root)},
 	isWorktree: false,
 });
-recordDetachedReport(${JSON.stringify(root)}, (report) => ({ ...report, expectApps: true }));
+recordDetachedReport(${JSON.stringify(root)}, { expectApps: true });
 await publishRun({
 	...entry,
 	apps: [{ name: "api", port: 3000, url: "", loopbackUrl: "", status: "stopped" }],
 });
 await Bun.sleep(400);
-recordDetachedReport(${JSON.stringify(root)}, (report) => ({
-	...report,
+recordDetachedReport(${JSON.stringify(root)}, {
 	failures: [{
 		cause: 'App "api" did not become ready',
 		step: "api",
@@ -687,7 +684,7 @@ recordDetachedReport(${JSON.stringify(root)}, (report) => ({
 		hints: [],
 		next: [],
 	}],
-}));
+});
 await patchRun("parked", { apps: [{ name: "api", status: "failed" }] });
 setTimeout(() => {}, 30_000);
 `,
@@ -814,11 +811,10 @@ const entry = buildRunEntry({
 	root: ${JSON.stringify(root)},
 	isWorktree: false,
 });
-recordDetachedReport(${JSON.stringify(root)}, (report) => ({
-	...report,
+recordDetachedReport(${JSON.stringify(root)}, {
 	expectApps: true,
 	portOffset: 250,
-}));
+});
 await publishRun({
 	...entry,
 	apps: [{
@@ -958,7 +954,7 @@ it(
 			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
 import { buildRunEntry, patchRun, publishRun } from ${JSON.stringify(registry)};
 const root = ${JSON.stringify(root)};
-recordDetachedReport(root, (report) => ({ ...report, expectApps: true, notStarted: ["mobile"] }));
+recordDetachedReport(root, { expectApps: true, notStarted: ["mobile"] });
 await publishRun({
 	...buildRunEntry({ sessionId: "warm-fail", projectPrefix: "stub", projectName: "stub-warm", root, isWorktree: false }),
 	apps: [{

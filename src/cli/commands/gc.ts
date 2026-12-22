@@ -1,9 +1,6 @@
 import {
 	availableContainerRuntimes,
 	type ContainerRuntimeAdapter,
-	type GcClaimItem,
-	type GcStackItem,
-	listVolumesOf,
 	planGc,
 	readRuntimes,
 	readVolumeReports,
@@ -23,14 +20,12 @@ import { readProxyActivity } from "../../core/hosts/proxy-activity";
 import {
 	dropDeletedOffsetClaims,
 	type OffsetClaim,
-	offsetClaimRoot,
 } from "../../core/offset-claims";
 import { isProcessAlive } from "../../core/process/lifecycle";
 import { isInteractive } from "../../core/prompt";
 import { StateFileUnreadableError } from "../../core/registry-file";
 import { removalActor } from "../../core/removal-log";
 import { lastCheckoutCommandAt } from "../../core/run-activity";
-import type { RunEntry } from "../../core/run-registry";
 import {
 	readAllRuns,
 	retireRuns,
@@ -39,12 +34,13 @@ import {
 import { getExternalStateRoot } from "../../core/state-paths";
 import { plural } from "../../core/style";
 import { DETACHED_IDLE_LIMIT_MS } from "../../core/watchdog-constants";
+import type { BuncargoVolume } from "../../types";
 import { defineCommand } from "../command-spec";
 import { parseIdleDuration } from "../duration";
 import type { GcJson } from "../json-documents";
 import * as log from "../log";
 import {
-	confirmVolumeRemoval,
+	confirmRemoval,
 	listProposedVolumes,
 	readClaimsOrSay,
 } from "../volume-removal";
@@ -98,13 +94,12 @@ export const gcCommand = defineCommand({
 	},
 	json: "GcJson (--json)",
 	run: ({ values }) => {
-		const parsedIdle =
-			values.idle !== undefined ? parseIdleDuration(values.idle) : undefined;
-		const idleMs = parsedIdle ? parsedIdle.ms : DETACHED_IDLE_LIMIT_MS;
+		const idle =
+			values.idle === undefined ? undefined : parseIdleDuration(values.idle);
 		return runGc({
 			dryRun: values["dry-run"],
 			yes: values.yes,
-			idleMs,
+			idleMs: idle?.ms ?? DETACHED_IDLE_LIMIT_MS,
 			json: values.json,
 		});
 	},
@@ -117,11 +112,8 @@ interface GcRequest {
 	json: boolean;
 }
 
-/** A `GcJson` with nothing in it but `found`, its keys in the document's order. */
-function gcDocument(
-	dryRun: boolean,
-	found: Partial<Omit<GcJson, "dryRun">> = {},
-): GcJson {
+/** Nothing found yet, its keys in the document's order. */
+function emptyDocument(dryRun: boolean): GcJson {
 	return {
 		dryRun,
 		stacks: [],
@@ -130,7 +122,6 @@ function gcDocument(
 		skippedVolumes: 0,
 		tempDirs: [],
 		failed: [],
-		...found,
 	};
 }
 
@@ -140,9 +131,11 @@ async function runGc(request: GcRequest): Promise<number> {
 
 	const runtimes = availableContainerRuntimes();
 	if (runtimes.length === 0) {
-		return finishGc(request, gcDocument(request.dryRun), {
-			noRuntime: "No container runtime is running.",
-		});
+		return finishGc(
+			request,
+			emptyDocument(request.dryRun),
+			"No container runtime is running.",
+		);
 	}
 
 	if (request.dryRun) return runDryGc(request, runtimes, claims);
@@ -159,19 +152,20 @@ async function runDryGc(
 		volumes: true,
 	});
 	if (answered.length === 0) {
-		return finishGc(request, gcDocument(true), {
-			noRuntime: "No container runtime answered.",
-		});
+		return finishGc(
+			request,
+			emptyDocument(true),
+			"No container runtime answered.",
+		);
 	}
 
 	const runs = await readAllRuns();
-	const alive = await runLivenessAsync(runs);
 	const proxy = readProxyActivity(now);
 	const plan = planGc({
 		containers,
 		volumes,
 		runs,
-		alive,
+		alive: await runLivenessAsync(runs),
 		claims,
 		checkoutPresence,
 		lastActivityAt: (group) =>
@@ -185,12 +179,12 @@ async function runDryGc(
 		idleLimitMs: request.idleMs,
 	});
 
-	const document = gcDocument(true, {
+	return finishGc(request, {
+		...emptyDocument(true),
 		stacks: plan.stacks,
 		volumes: plan.volumes.map((volume) => ({ ...volume, removed: false })),
 		claims: plan.claims,
 	});
-	return finishGc(request, document, { seen: { runs, alive } });
 }
 
 async function runLiveGc(
@@ -198,111 +192,97 @@ async function runLiveGc(
 	runtimes: ContainerRuntimeAdapter[],
 	claimsBefore: Record<string, OffsetClaim>,
 ): Promise<number> {
-	const now = Date.now();
+	const document = emptyDocument(false);
 	const actor = removalActor("buncargo gc");
 	const swept = await sweepOrphanedContainers({
 		runtimes,
-		now,
+		now: Date.now(),
 		actor,
 		unownedIdleLimitMs: request.idleMs,
 	});
+	for (const { projectName, root, error } of swept.failed) {
+		document.failed.push({ target: `${projectName} (${root})`, error });
+	}
+	for (const { projectName, root, runtime, reason, volumes } of swept.swept) {
+		if (!volumes) {
+			document.stacks.push({ projectName, root, runtime, reason });
+			continue;
+		}
+		for (const name of volumes) {
+			document.volumes.push({
+				name,
+				project: projectName,
+				runtime,
+				root,
+				reason,
+				removed: true,
+			});
+		}
+	}
+
 	const answered = runtimes.filter((runtime) =>
 		swept.answered.includes(runtime.name),
 	);
-	const failed: GcJson["failed"] = swept.failed.map((item) => ({
-		target: `${item.projectName} (${item.root})`,
-		error: item.error,
-	}));
-	const stacks: GcStackItem[] = [];
-	const volumeResults: GcJson["volumes"] = [];
-	for (const item of swept.swept) {
-		if (item.volumes) {
-			for (const name of item.volumes) {
-				volumeResults.push({
-					name,
-					project: item.projectName,
-					runtime: item.runtime,
-					root: item.root,
-					reason: item.reason,
-					removed: true,
-				});
-			}
-			continue;
-		}
-		stacks.push({
-			projectName: item.projectName,
-			root: item.root,
-			runtime: item.runtime,
-			reason: item.reason,
-		});
-	}
-
-	if (answered.length === 0) {
-		const document = gcDocument(false, {
-			stacks,
-			volumes: volumeResults,
-			failed,
-		});
-		return finishGc(request, document);
-	}
+	if (answered.length === 0) return finishGc(request, document);
 
 	// `sweepOrphanedContainers` retires entries on the pass *after* their
 	// containers disappear. Confirm from a fresh listing here so dead entries
 	// whose stacks `gc` just downed do not block volume pruning until a second
 	// `gc` run.
-	let seen: RunsSeen | undefined;
-	if (stacks.length > 0) {
-		const postSweepContainers = (await readRuntimes(answered)).containers;
-		const postSweepRuns = await readAllRuns();
-		const postSweepAlive = await runLivenessAsync(postSweepRuns);
-		seen = { runs: postSweepRuns, alive: postSweepAlive };
-		const retired = postSweepRuns.filter(
+	if (document.stacks.length > 0) {
+		const { containers, failed } = await readRuntimes(answered);
+		const runs = await readAllRuns();
+		const alive = await runLivenessAsync(runs);
+		const retired = runs.filter(
 			(run) =>
-				!postSweepAlive(run) &&
+				!alive(run) &&
 				(run.stacks?.length ?? 0) === 0 &&
-				!postSweepContainers.some(
+				!containers.some(
 					(container) =>
 						container.project === run.projectName &&
 						container.root === run.root,
 				),
 		);
-		await retireRuns(retired).catch(() => {});
+		// A runtime that did not answer may still hold any of their containers.
+		if (failed.length === 0) await retireRuns(retired).catch(() => {});
 	}
 
-	const volumeInventory = () =>
+	const inventory = () =>
 		readVolumeReports(answered, { claims: readClaimsOrSay });
-
-	const reports = await volumeInventory();
+	const reports = await inventory();
 	if (!reports) return 1;
 
 	const proposed = reports.filter(
 		(report) => report.verdict.kind === "orphaned",
 	);
-	let skippedVolumes = 0;
+	const addVolume = (
+		volume: BuncargoVolume,
+		{ root, reason }: { root: string; reason: string },
+		removed: boolean,
+	) =>
+		document.volumes.push({
+			name: volume.name,
+			project: volume.project ?? "",
+			runtime: volume.runtime,
+			root,
+			reason,
+			removed,
+		});
 
 	if (proposed.length > 0) {
 		// Immediate volume deletion (without the 10-minute settle window) always
 		// requires explicit confirmation or `--yes`, even when
 		// `BUNCARGO_PRUNE_DELETED_CHECKOUTS=1` is set on the machine.
 		let shouldRemove = request.yes;
-		const canPrompt = !shouldRemove && !request.json && isInteractive();
-		if (canPrompt) {
+		if (!shouldRemove && !request.json && isInteractive()) {
 			listProposedVolumes(proposed);
-			shouldRemove = await confirmVolumeRemoval(proposed);
+			shouldRemove = await confirmRemoval(plural(proposed.length, "volume"));
 		}
 
 		if (!shouldRemove) {
-			skippedVolumes = proposed.length;
+			document.skippedVolumes = proposed.length;
 			for (const { volume, verdict } of proposed) {
-				if (verdict.kind !== "orphaned") continue;
-				volumeResults.push({
-					name: volume.name,
-					project: volume.project ?? "",
-					runtime: volume.runtime,
-					root: verdict.root,
-					reason: verdict.reason,
-					removed: false,
-				});
+				if (verdict.kind === "orphaned") addVolume(volume, verdict, false);
 			}
 		} else {
 			// A busy lock means a run is starting or stopping the project:
@@ -310,93 +290,71 @@ async function runLiveGc(
 			await removeListedVolumes({
 				runtimes: answered,
 				listed: proposed,
-				inventory: volumeInventory,
+				inventory,
 				actor: () => actor,
 				onOutcome: (outcome) => {
 					if (outcome.kind !== "removed" && outcome.kind !== "refused") return;
-					const { volume, root, reason } = outcome;
+					const { volume } = outcome;
+					addVolume(volume, outcome, outcome.kind === "removed");
 					if (outcome.kind === "refused") {
-						failed.push({
+						document.failed.push({
 							target: `volume ${volume.name}`,
 							error: outcome.error,
 						});
 					}
-					volumeResults.push({
-						name: volume.name,
-						project: volume.project ?? "",
-						runtime: volume.runtime,
-						root,
-						reason,
-						removed: outcome.kind === "removed",
-					});
 				},
 			});
 		}
 	}
 
-	const freshClaims = readClaimsOrSay();
-	if (!freshClaims) return 1;
-	const freshRuns = await readAllRuns();
-	const freshContainers = (await readRuntimes(answered)).containers;
-	const freshVolumes = await listVolumesOf(answered);
-	const staleClaims: GcClaimItem[] = staleDeletedClaims({
-		claims: freshClaims,
+	const claims = readClaimsOrSay();
+	if (!claims) return 1;
+	const remainingRuns = await readAllRuns();
+	const standing = await readRuntimes(answered, { volumes: true });
+	// Nor is a claim dropped on what a runtime could not list.
+	if (standing.failed.length > 0) throw standing.failed[0].error;
+	const staleClaims = staleDeletedClaims({
+		claims,
 		checkoutPresence,
-		remainingRuns: freshRuns,
-		remainingContainers: freshContainers,
-		remainingVolumes: freshVolumes,
+		remainingRuns,
+		remainingContainers: standing.containers,
+		remainingVolumes: standing.volumes,
 	});
 	await dropDeletedOffsetClaims(staleClaims.map((claim) => claim.key));
 
-	// Include deleted claims settled during the sweep pass as well as those
-	// dropped after volume removal.
+	// Every deleted checkout's claim that is gone: the ones the sweep settled
+	// as well as those dropped after volume removal.
 	const claimsAfter = readClaimsOrSay();
 	if (!claimsAfter) return 1;
-	const prunedClaims: GcClaimItem[] = Object.entries(claimsBefore)
-		.filter(([key, claim]) => {
-			if (key in claimsAfter) return false;
-			return checkoutPresence(offsetClaimRoot(key, claim)) === "deleted";
-		})
-		.map(([key, claim]) => ({
-			key,
-			root: offsetClaimRoot(key, claim),
-			projectName: claim.projectName,
-			offset: claim.offset,
-			reason: "checkout deleted",
-		}))
-		.sort((a, b) => a.offset - b.offset || a.key.localeCompare(b.key));
-
-	const document = gcDocument(false, {
-		stacks,
-		volumes: volumeResults,
-		claims: prunedClaims,
-		skippedVolumes,
-		failed,
+	const goneClaims = Object.entries(claimsBefore).filter(
+		([key]) => !(key in claimsAfter),
+	);
+	document.claims = staleDeletedClaims({
+		claims: Object.fromEntries(goneClaims),
+		checkoutPresence,
+		remainingRuns: [],
+		remainingContainers: [],
+		remainingVolumes: [],
 	});
-	return finishGc(request, document, { seen: seen ?? { runs: freshRuns } });
-}
 
-/** The runs `gc` read, and which of them are live when it asked. */
-interface RunsSeen {
-	runs: readonly RunEntry[];
-	alive?: (run: RunEntry) => boolean;
+	return finishGc(request, document);
 }
 
 /**
  * Clean deleted checkouts' marked temp folders (`checkout-temp-dirs.ts`),
  * then report. Here rather than in each path, because they need no container
- * runtime: a machine with Docker stopped still sheds them. `seen` is what
- * the path already read of the runs; without it they are read only once a
- * folder's checkouts are all deleted.
+ * runtime: a machine with Docker stopped still sheds them. `noRuntime` says
+ * why containers and volumes were not looked at.
  */
 async function finishGc(
 	request: GcRequest,
 	document: GcJson,
-	context: { noRuntime?: string; seen?: RunsSeen } = {},
+	noRuntime?: string,
 ): Promise<number> {
+	// Asked only once a folder's checkouts are all deleted.
 	const liveRoot = async () => {
-		const runs = context.seen?.runs ?? (await readAllRuns());
-		const alive = context.seen?.alive ?? (await runLivenessAsync(runs));
+		const runs = await readAllRuns();
+		const alive = await runLivenessAsync(runs);
 		// Through symlinks (macOS `/var` is `/private/var`), as runs are matched.
 		const liveRoots = new Set(
 			runs.filter(alive).map((run) => canonicalCheckoutPath(run.root)),
@@ -411,20 +369,11 @@ async function finishGc(
 			liveRoot,
 			probes: { isAlive: isProcessAlive, listening: socketListening },
 		});
-		for (const item of items) {
-			if (item.error !== undefined) {
-				document.failed.push({
-					target: `temp folder ${item.path}`,
-					error: item.error,
-				});
+		for (const { error, ...item } of items) {
+			document.tempDirs.push(item);
+			if (error !== undefined) {
+				document.failed.push({ target: `temp folder ${item.path}`, error });
 			}
-			document.tempDirs.push({
-				path: item.path,
-				owner: item.owner,
-				root: item.root,
-				reason: item.reason,
-				removed: item.removed,
-			});
 		}
 	} catch (error) {
 		// An unreadable `runs.json` cannot say which runs are live: every
@@ -434,7 +383,6 @@ async function finishGc(
 		if (!request.json) log.error(message);
 		document.failed.push({ target: "temp folders", error: message });
 	}
-	const { noRuntime } = context;
 	if (noRuntime !== undefined && !request.json) {
 		if (document.tempDirs.length === 0 && document.failed.length === 0) {
 			log.info(`${noRuntime} Nothing to clean.`);
@@ -446,6 +394,17 @@ async function finishGc(
 	return document.failed.length > 0 ? 1 : 0;
 }
 
+/** A heading and one line per item; nothing when there are none. */
+function reportItems<T>(
+	heading: string,
+	items: readonly T[],
+	line: (item: T) => string,
+): void {
+	if (items.length === 0) return;
+	log.info(`${heading}:`);
+	for (const item of items) log.line(`  ${line(item)}`);
+}
+
 function reportGc(document: GcJson, json: boolean): void {
 	if (json) {
 		log.line(JSON.stringify(document, null, 2));
@@ -454,8 +413,7 @@ function reportGc(document: GcJson, json: boolean): void {
 
 	const { dryRun, stacks, volumes, claims, skippedVolumes, tempDirs, failed } =
 		document;
-	const removedVolumes = volumes.filter((volume) => volume.removed);
-	const listedVolumes = dryRun ? volumes : removedVolumes;
+	const listedVolumes = volumes.filter((volume) => dryRun || volume.removed);
 	const nothingToReport =
 		stacks.length === 0 &&
 		listedVolumes.length === 0 &&
@@ -469,47 +427,32 @@ function reportGc(document: GcJson, json: boolean): void {
 		return;
 	}
 
-	const verb = dryRun ? "Would stop" : "Stopped";
-	if (stacks.length > 0) {
-		log.info(`${verb} ${plural(stacks.length, "orphaned stack")}:`);
-		for (const stack of stacks) {
-			log.line(
-				`  ${stack.projectName}  (${stack.root}, ${stack.runtime}: ${stack.reason})`,
-			);
-		}
-	}
-
-	const volumeVerb = dryRun ? "Would remove" : "Removed";
-	if (listedVolumes.length > 0) {
-		log.info(
-			`${volumeVerb} ${plural(listedVolumes.length, "volume")} of deleted checkouts:`,
-		);
-		for (const volume of listedVolumes) {
-			log.line(`  ${volume.name}  (${volume.project}: ${volume.reason})`);
-		}
-	}
-
-	const claimVerb = dryRun ? "Would prune" : "Pruned";
-	if (claims.length > 0) {
-		log.info(`${claimVerb} ${plural(claims.length, "stale port claim")}:`);
-		for (const claim of claims) {
-			log.line(
-				`  offset ${claim.offset}  ${claim.root} (${claim.projectName}: ${claim.reason})`,
-			);
-		}
-	}
-
-	const listedTempDirs = dryRun
-		? tempDirs
-		: tempDirs.filter((dir) => dir.removed);
-	if (listedTempDirs.length > 0) {
-		log.info(
-			`${volumeVerb} ${plural(listedTempDirs.length, "temp folder")} of deleted checkouts:`,
-		);
-		for (const dir of listedTempDirs) {
-			log.line(`  ${dir.path}  (${dir.owner}: ${dir.root})`);
-		}
-	}
+	const stopped = dryRun ? "Would stop" : "Stopped";
+	const removed = dryRun ? "Would remove" : "Removed";
+	const pruned = dryRun ? "Would prune" : "Pruned";
+	reportItems(
+		`${stopped} ${plural(stacks.length, "orphaned stack")}`,
+		stacks,
+		(stack) =>
+			`${stack.projectName}  (${stack.root}, ${stack.runtime}: ${stack.reason})`,
+	);
+	reportItems(
+		`${removed} ${plural(listedVolumes.length, "volume")} of deleted checkouts`,
+		listedVolumes,
+		(volume) => `${volume.name}  (${volume.project}: ${volume.reason})`,
+	);
+	reportItems(
+		`${pruned} ${plural(claims.length, "stale port claim")}`,
+		claims,
+		(claim) =>
+			`offset ${claim.offset}  ${claim.root} (${claim.projectName}: ${claim.reason})`,
+	);
+	const listedTempDirs = tempDirs.filter((dir) => dryRun || dir.removed);
+	reportItems(
+		`${removed} ${plural(listedTempDirs.length, "temp folder")} of deleted checkouts`,
+		listedTempDirs,
+		(dir) => `${dir.path}  (${dir.owner}: ${dir.root})`,
+	);
 
 	if (skippedVolumes > 0) {
 		log.hint(

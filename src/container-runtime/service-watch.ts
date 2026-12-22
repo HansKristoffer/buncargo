@@ -29,21 +29,15 @@ export interface ServiceChange {
 }
 
 function conditionOf(state: ServiceRuntimeState): ServiceCondition | undefined {
-	const exit = state.exitCode === undefined ? {} : { exitCode: state.exitCode };
+	const { exitCode } = state;
 	return typedSwitch(state.state, {
-		running: (): ServiceCondition => ({
-			state: state.healthy === false ? "unhealthy" : "up",
-		}),
-		restarting: (): ServiceCondition => ({
-			state: "stopped",
-			...exit,
-			why: "restarting",
-		}),
-		paused: (): ServiceCondition => ({ state: "stopped", why: "paused" }),
+		running: () => ({ state: state.healthy === false ? "unhealthy" : "up" }),
+		restarting: () => ({ state: "stopped", exitCode, why: "restarting" }),
+		paused: () => ({ state: "stopped", why: "paused" }),
 		...typedSwitchGroup(
 			state.state,
 			["created", "stopping", "stopped"],
-			(): ServiceCondition => ({ state: "stopped", ...exit }),
+			(): ServiceCondition => ({ state: "stopped", exitCode }),
 		),
 		// Nothing to say about a state we cannot read; the last word stands.
 		unknown: () => undefined,
@@ -155,10 +149,11 @@ export function watchServiceContainers(input: {
 	/** Compose service names, read on every poll so services can join later. */
 	services: () => readonly string[];
 	onChange: (changes: ServiceChange[]) => void;
-	intervalMs?: number;
+	/** In production {@link SERVICE_WATCH_INTERVAL_MS}. */
+	intervalMs: number;
 }): () => void {
+	const { intervalMs } = input;
 	const controller = new AbortController();
-	const intervalMs = input.intervalMs ?? SERVICE_WATCH_INTERVAL_MS;
 	let known = new Map<string, ServiceCondition>();
 	let lastObserved = new Map<string, ServiceCondition>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -200,7 +195,7 @@ export function watchServiceContainers(input: {
 	const schedule = () => {
 		if (controller.signal.aborted) return;
 		timer = setTimeout(() => void poll(), intervalMs);
-		timer.unref?.();
+		timer.unref();
 	};
 
 	schedule();

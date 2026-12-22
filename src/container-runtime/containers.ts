@@ -31,24 +31,12 @@ export function serviceStatesOf(
 	containers: readonly RuntimeContainer[],
 	projectName: string,
 ): ServiceRuntimeState[] {
-	return containers.flatMap((container) => {
-		const { project, service, serviceHash } = container.labels;
+	return containers.flatMap(({ state, healthy, exitCode, labels }) => {
+		const { project, service, serviceHash } = labels;
 		if (project !== projectName || !service) return [];
 
-		return [
-			{
-				service,
-				state: container.state,
-				serving: isContainerServing(container.state),
-				...(serviceHash ? { serviceHash } : {}),
-				...(container.healthy === undefined
-					? {}
-					: { healthy: container.healthy }),
-				...(container.exitCode === undefined
-					? {}
-					: { exitCode: container.exitCode }),
-			},
-		];
+		const serving = isContainerServing(state);
+		return [{ service, state, serving, serviceHash, healthy, exitCode }];
 	});
 }
 
@@ -139,7 +127,10 @@ export async function projectServiceStates(
 	projectName: string,
 	signal?: AbortSignal,
 ): Promise<ServiceRuntimeState[]> {
-	return serviceStatesOf(await runtime.containers(signal), projectName);
+	return serviceStatesOf(
+		await runtime.containers(signal, projectName),
+		projectName,
+	);
 }
 
 /**
@@ -224,9 +215,11 @@ export async function listVolumesOf(
 export async function containerPortOwners(
 	runtime: Pick<ContainerRuntimeAdapter, "containers" | "name">,
 	signal?: AbortSignal,
+	project?: string,
 ): Promise<Map<number, PortContainerOwner>> {
 	try {
-		return portOwnersOf(await runtime.containers(signal), runtime.name);
+		const containers = await runtime.containers(signal, project);
+		return portOwnersOf(containers, runtime.name);
 	} catch {
 		signal?.throwIfAborted();
 		return new Map();
@@ -243,7 +236,7 @@ export async function readServiceContainer(
 	deadline: number,
 ): Promise<RuntimeContainer | undefined> {
 	const containers = await withDeadline(
-		(signal) => runtime.containers(signal),
+		(signal) => runtime.containers(signal, request.projectName),
 		remainingTime(deadline),
 		request.signal,
 	);
@@ -272,13 +265,8 @@ export async function diagnoseService(
 		const container = await readServiceContainer(runtime, request, deadline);
 		if (!container) return undefined;
 
-		const state = {
-			state: container.runtimeState,
-			...(container.exitCode === undefined
-				? {}
-				: { exitCode: container.exitCode }),
-		};
-		if (remainingTime(deadline) === 0) return { ...state, logTail: "" };
+		const { runtimeState: state, exitCode } = container;
+		if (remainingTime(deadline) === 0) return { state, exitCode, logTail: "" };
 
 		const logTail = await runtime.logs({
 			id: container.id,
@@ -287,7 +275,7 @@ export async function diagnoseService(
 			signal: request.signal,
 			timeoutMs: remainingTime(deadline),
 		});
-		return { ...state, logTail };
+		return { state, exitCode, logTail };
 	} catch {
 		return undefined;
 	}

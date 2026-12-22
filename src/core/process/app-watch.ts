@@ -45,14 +45,6 @@ export function compileIgnoreMatcher(
 	};
 }
 
-// Lazy so importing `buncargo/api` under Node (where `Bun` is absent) does not
-// touch `Bun.Glob` at module evaluation time.
-let cachedDefaultIgnoreMatcher: ((path: string) => boolean) | undefined;
-function getDefaultIgnoreMatcher(): (path: string) => boolean {
-	cachedDefaultIgnoreMatcher ??= compileIgnoreMatcher();
-	return cachedDefaultIgnoreMatcher;
-}
-
 function fileSignature(absPath: string): string | undefined {
 	try {
 		const stat = statSync(absPath, { bigint: true });
@@ -132,11 +124,8 @@ export function watchApp(input: {
 }): void {
 	const { dir, config, signal } = input;
 	const watchers: FSWatcher[] = [];
-	const ignored = config.ignore?.length
-		? compileIgnoreMatcher(config.ignore)
-		: getDefaultIgnoreMatcher();
 	const coalescer = createChangeCoalescer({
-		ignored,
+		ignored: compileIgnoreMatcher(config.ignore),
 		signature: fileSignature,
 		debounceMs: config.debounceMs ?? DEFAULT_DEBOUNCE_MS,
 		onChange: (reason) => {

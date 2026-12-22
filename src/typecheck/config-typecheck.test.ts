@@ -24,15 +24,8 @@ afterEach(() => {
 });
 
 describe("typecheckRootConfig", () => {
-	it("passes with no config file, so callers can run it unconditionally", async () => {
-		const result = await typecheckRootConfig({
-			root: makeFixture(),
-			verbose: false,
-		});
-
-		expect(result.configFile).toBeNull();
-		expect(result.success).toBe(true);
-	});
+	const check = (root: string) =>
+		typecheckRootConfig(root, "dev.config.ts", new AbortController().signal);
 
 	it("accepts a config that typechecks", async () => {
 		const root = makeFixture();
@@ -41,10 +34,7 @@ describe("typecheckRootConfig", () => {
 			"export default { projectPrefix: 'ok' }\n",
 		);
 
-		const result = await typecheckRootConfig({ root, verbose: false });
-
-		expect(result.configFile).toBe("dev.config.ts");
-		expect(result.success).toBe(true);
+		expect((await check(root)).success).toBe(true);
 	});
 
 	it("accepts a config that reads process.env", async () => {
@@ -54,7 +44,7 @@ describe("typecheckRootConfig", () => {
 			"export default { projectPrefix: process.env.BUNCARGO_PROJECT_PREFIX ?? 'ok' }\n",
 		);
 
-		const result = await typecheckRootConfig({ root, verbose: false });
+		const result = await check(root);
 
 		expect(result.success).toBe(true);
 	});
@@ -66,7 +56,7 @@ describe("typecheckRootConfig", () => {
 			"const port: number = 'not a number'\nexport default { port }\n",
 		);
 
-		const result = await typecheckRootConfig({ root, verbose: false });
+		const result = await check(root);
 
 		expect(result.success).toBe(false);
 		expect(result.errorOutput).toContain("dev.config.ts");
@@ -87,11 +77,9 @@ describe("typecheckRootConfig", () => {
 			join(root, "dev.config.ts"),
 			'import { port } from "./helper"; export default { port };',
 		);
-		expect((await typecheckRootConfig({ root, verbose: false })).success).toBe(
-			true,
-		);
+		expect((await check(root)).success).toBe(true);
 		writeFileSync(join(root, "helper.ts"), 'export const port: number = "no";');
-		const result = await typecheckRootConfig({ root, verbose: false });
+		const result = await check(root);
 		expect(result.success).toBe(false);
 		expect(result.errorOutput).toContain("helper.ts");
 		expect(result.errorOutput).not.toContain("unrelated.ts");

@@ -22,10 +22,6 @@ export function composeLiteral(value: string): string {
 	return value.replaceAll("$", () => "$$");
 }
 
-function getPortEnvName(portKey: string): string {
-	return `${envName(portKey)}_PORT`;
-}
-
 /**
  * The ports a preset's container listens on, which are also its default host
  * ports. A service without a preset listens on the host ports it publishes.
@@ -67,7 +63,7 @@ export function portBindings(
 	): PortBinding => ({
 		portKey,
 		containerPort,
-		claimed: `${host}:\${${getPortEnvName(portKey)}:-${hostPort}}:${containerPort}`,
+		claimed: `${host}:\${${envName(portKey)}_PORT:-${hostPort}}:${containerPort}`,
 		assigned: `${host}::${containerPort}`,
 	});
 

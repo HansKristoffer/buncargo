@@ -27,16 +27,22 @@ function modelFor(services: Record<string, ServiceConfig>): ComposeDocument {
 	return buildComposeModel(resolveServices(services), undefined, IDENTITY);
 }
 
+/** The plan for every service of `model`. */
+function planOf(model: ComposeDocument, env: Record<string, string> = {}) {
+	return buildAppleRunPlan({
+		projectName: IDENTITY.projectName,
+		model,
+		root: IDENTITY.root,
+		env,
+		serviceNames: Object.keys(model.services),
+	});
+}
+
 function planFor(
 	services: Record<string, ServiceConfig>,
 	env: Record<string, string> = {},
 ) {
-	return buildAppleRunPlan({
-		projectName: IDENTITY.projectName,
-		model: modelFor(services),
-		root: IDENTITY.root,
-		env,
-	});
+	return planOf(modelFor(services), env);
 }
 
 /** Read the value that follows each occurrence of a flag. */
@@ -193,17 +199,10 @@ describe("buildAppleRunPlan", () => {
 		const model = modelFor({ postgres: { port: 5432 } });
 		const env = { POSTGRES_PORT: "5433" };
 		const fingerprint = serviceFingerprint(model, "postgres", env);
-		const direct = buildAppleRunPlan({
-			projectName: "gey-main",
-			model,
-			root: "/repo",
-			env,
-		});
-		const viaEnsure = buildAppleRunPlan({
-			projectName: "gey-main",
-			model,
-			root: "/repo",
-			env: { ...env, [serviceHashEnv("postgres")]: fingerprint },
+		const direct = planOf(model, env);
+		const viaEnsure = planOf(model, {
+			...env,
+			[serviceHashEnv("postgres")]: fingerprint,
 		});
 
 		for (const plan of [direct, viaEnsure]) {
@@ -322,7 +321,13 @@ describe("buildAppleRunPlan", () => {
 					command: ["sleep", "1"],
 					working_dir: "/srv",
 					user: "1000:1000",
-					ulimits: { nofile: { soft: 1024, hard: 2048 }, nproc: 512 },
+					ulimits: {
+						nofile: { soft: 1024, hard: 2048 },
+						nproc: 512,
+						// As a config that is plain JavaScript may write them.
+						core: { soft: 1 } as { soft: number; hard: number },
+						stack: "8192" as unknown as number,
+					},
 				},
 			},
 		});
@@ -412,6 +417,7 @@ describe("buildAppleRunPlan", () => {
 			projectName: IDENTITY.projectName,
 			model: modelFor({ postgres: { port: 5432 }, redis: { port: 6379 } }),
 			root: IDENTITY.root,
+			env: {},
 			serviceNames: ["redis"],
 		});
 		expect(plan.services.map((service) => service.serviceName)).toEqual([
@@ -420,25 +426,19 @@ describe("buildAppleRunPlan", () => {
 	});
 
 	it("rejects a service with no image", () => {
-		expect(() =>
-			buildAppleRunPlan({
-				projectName: IDENTITY.projectName,
-				root: IDENTITY.root,
-				model: { services: { web: { build: "." } } },
-			}),
-		).toThrow(/no image/);
+		expect(() => planOf({ services: { web: { build: "." } } })).toThrow(
+			/no image/,
+		);
 	});
 
 	it("refuses interpolation it cannot translate rather than passing it on as text", () => {
 		const planWith = (value: string) =>
-			buildAppleRunPlan({
-				projectName: IDENTITY.projectName,
-				root: IDENTITY.root,
-				env: { MODE: "debug" },
-				model: {
+			planOf(
+				{
 					services: { web: { image: "nginx:1", environment: { FLAG: value } } },
 				},
-			});
+				{ MODE: "debug" },
+			);
 		// biome-ignore-start lint/suspicious/noTemplateCurlyInString: the literal `${...}` is the input under test.
 		expect(() => planWith("${MODE:+--verbose}")).toThrow(
 			/"web" uses "\$\{MODE:\+--verbose\}", which Apple container cannot interpolate/,

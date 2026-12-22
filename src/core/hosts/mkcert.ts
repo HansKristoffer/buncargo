@@ -16,25 +16,22 @@ import {
 	resolveToolBinary,
 	toolCachePath,
 } from "../tool-binary";
-import { certNeedsRenewal } from "./certificate-inspect";
 import { getCertPath, getKeyPath } from "./paths";
 
 const MKCERT_RELEASE_BASE = "https://github.com/FiloSottile/mkcert/releases/";
 
-function cachedMkcertBinPath(version = mkcertVersion()): string {
-	return toolCachePath(`mkcert.${version}.${process.platform}-${process.arch}`);
+function cachedMkcertBinPath(): string {
+	return toolCachePath(
+		`mkcert.${mkcertVersion()}.${process.platform}-${process.arch}`,
+	);
 }
 
-function mkcertResolution() {
-	return resolveToolBinary({
+export function resolvedMkcertPath(): string | undefined {
+	const resolution = resolveToolBinary({
 		override: mkcertPathOverride(),
 		cachePath: cachedMkcertBinPath(),
 		pathCommand: "mkcert",
 	});
-}
-
-export function resolvedMkcertPath(): string | undefined {
-	const resolution = mkcertResolution();
 	return resolution.exists &&
 		(resolution.source !== "cache" || isInstalledTool(resolution.path))
 		? resolution.path
@@ -79,11 +76,6 @@ export async function ensureMkcert(): Promise<string> {
 	if (existing) return existing;
 
 	const version = mkcertVersion();
-	const candidate = mkcertResolution();
-	const dest =
-		candidate.source === "cache" && candidate.exists
-			? candidate.path
-			: cachedMkcertBinPath(version);
 	const asset = mkcertAssetName(version);
 
 	// Loaded on demand: most runs find mkcert installed and never download.
@@ -91,7 +83,7 @@ export async function ensureMkcert(): Promise<string> {
 	const escaped = escapeRegExp(version);
 
 	return installTool({
-		to: dest,
+		to: cachedMkcertBinPath(),
 		url: `${MKCERT_RELEASE_BASE}download/${version}/${asset}`,
 		versionArgs: ["-version"],
 		expectedVersion: new RegExp(`^${escaped}\\s*$`, "m"),
@@ -116,48 +108,38 @@ const CA_FILENAME = "rootCA.pem";
  * with named hosts on needs this path, and answering from the environment
  * saves forking `mkcert -CAROOT` on every machine that has not moved it.
  */
-function caRootCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
-	const explicit = env.CAROOT?.trim();
+function caRootCandidates(): string[] {
+	const explicit = process.env.CAROOT?.trim();
 	if (explicit) return [explicit];
 
-	const home = resolveUserHome(env);
+	const home = resolveUserHome();
+	if (process.platform === "darwin") {
+		return [join(home, "Library", "Application Support", "mkcert")];
+	}
 
-	return typedSwitch(
-		process.platform,
-		{
-			darwin: () => [join(home, "Library", "Application Support", "mkcert")],
-		},
-		() => {
-			const xdg = env.XDG_DATA_HOME?.trim();
-			return [
-				...(xdg ? [join(xdg, "mkcert")] : []),
-				join(home, ".local", "share", "mkcert"),
-			];
-		},
-	);
+	const xdg = process.env.XDG_DATA_HOME?.trim();
+	return [
+		...(xdg ? [join(xdg, "mkcert")] : []),
+		join(home, ".local", "share", "mkcert"),
+	];
 }
 
-/** Ask mkcert itself. Only reached when the CA is not where it should be. */
-function caRootFromBinary(mkcertPath?: string): string | undefined {
-	const bin = mkcertPath ?? resolvedMkcertPath();
+function getCaRoot(): string | undefined {
+	for (const candidate of caRootCandidates()) {
+		if (existsSync(join(candidate, CA_FILENAME))) return candidate;
+	}
+
+	// Nothing where it should be: either the CA has never been installed, or
+	// this machine moved it. Only now is asking mkcert itself worth the fork.
+	const bin = resolvedMkcertPath();
 	if (!bin) return undefined;
 
 	const result = runSync([bin, "-CAROOT"]);
 	return result.exitCode === 0 ? result.stdout.trim() : undefined;
 }
 
-function getCaRoot(mkcertPath?: string): string | undefined {
-	for (const candidate of caRootCandidates()) {
-		if (existsSync(join(candidate, CA_FILENAME))) return candidate;
-	}
-
-	// Nothing where it should be: either the CA has never been installed, or
-	// this machine moved it. Only now is the fork worth it.
-	return caRootFromBinary(mkcertPath);
-}
-
-export function getCaPath(mkcertPath?: string): string | undefined {
-	const root = getCaRoot(mkcertPath);
+export function getCaPath(): string | undefined {
+	const root = getCaRoot();
 	if (!root) return undefined;
 
 	const pem = join(root, CA_FILENAME);
@@ -248,32 +230,22 @@ function readCaTrust(caPath: string): CaTrust {
 }
 
 /** The CA exists and nothing says the system has stopped trusting it. */
-export function isCaTrusted(mkcertPath?: string): boolean {
-	const caPath = getCaPath(mkcertPath);
+export function isCaTrusted(): boolean {
+	const caPath = getCaPath();
 	return caPath !== undefined && readCaTrust(caPath) !== "untrusted";
 }
 
 /**
- * Mint the proxy's pair for `hostnames`, unless the certificate already
- * covers them. A mint that runs past `timeoutMs` is killed. Returns whether
- * a new certificate was minted.
+ * Mint the proxy's pair for `hostnames`. A mint that runs past `timeoutMs` is
+ * killed.
  */
 export function mintCert(
 	hostnames: string[],
-	options: { mkcertPath: string | undefined; timeoutMs: number },
-): boolean {
-	const unique = [...new Set(hostnames)].sort();
+	options: { mkcertPath: string; timeoutMs: number },
+): void {
 	const certPath = getCertPath();
 	const keyPath = getKeyPath();
-	if (!certNeedsRenewal(certPath, unique)) return false;
-
-	const { mkcertPath } = options;
-	if (!mkcertPath) {
-		throw new Error("mkcert is not available. Run buncargo hosts install.");
-	}
-
 	mkdirSync(dirname(certPath), { recursive: true });
-	mkdirSync(dirname(keyPath), { recursive: true });
 
 	// Mint beside the live files and rename in: the daemon polls these paths
 	// every second, and mkcert writing them in place lets it read a PEM that is
@@ -284,8 +256,8 @@ export function mintCert(
 
 	try {
 		execFileSync(
-			mkcertPath,
-			["-cert-file", pendingCert, "-key-file", pendingKey, ...unique],
+			options.mkcertPath,
+			["-cert-file", pendingCert, "-key-file", pendingKey, ...hostnames],
 			{
 				stdio: ["pipe", "pipe", "pipe"],
 				timeout: options.timeoutMs,
@@ -304,19 +276,14 @@ export function mintCert(
 
 	chownToInvokingUser(certPath);
 	chownToInvokingUser(keyPath);
-	return true;
 }
 
-export function installTrust(mkcertPath?: string): void {
-	const bin = mkcertPath ?? resolvedMkcertPath();
-	if (!bin) {
-		throw new Error("mkcert is not available");
-	}
-	execFileSync(bin, ["-install"], { stdio: "inherit" });
+export function installTrust(mkcertPath: string): void {
+	execFileSync(mkcertPath, ["-install"], { stdio: "inherit" });
 }
 
-export function uninstallTrust(mkcertPath?: string): void {
-	const bin = mkcertPath ?? resolvedMkcertPath();
+export function uninstallTrust(): void {
+	const bin = resolvedMkcertPath();
 	if (!bin) return;
 	try {
 		execFileSync(bin, ["-uninstall"], { stdio: "inherit" });

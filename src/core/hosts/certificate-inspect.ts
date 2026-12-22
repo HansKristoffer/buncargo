@@ -74,7 +74,7 @@ type CertificateShortfall =
 export function certificateShortfall(
 	leaf: CertificateLeaf,
 	hostnames: string[],
-	now = Date.now(),
+	now: number,
 ): CertificateShortfall | undefined {
 	// Wildcard-aware: a leaf carrying `*.myapp.localhost` already serves a
 	// new worktree's hostname, and treating that as a gap would remint on
@@ -94,12 +94,11 @@ export function certificateShortfall(
 export function certNeedsRenewal(
 	certPath: string,
 	hostnames: string[],
-	now = Date.now(),
 ): boolean {
-	if (hostnames.length === 0) return true;
-
 	const leaf = readCertificateLeaf(certPath);
-	return !leaf || certificateShortfall(leaf, hostnames, now) !== undefined;
+	return (
+		!leaf || certificateShortfall(leaf, hostnames, Date.now()) !== undefined
+	);
 }
 
 /**
@@ -151,8 +150,8 @@ export function certificateServes(
  */
 export function describeCertificateGap(
 	hostnames: string[],
-	certPath = getCertPath(),
 ): string | undefined {
+	const certPath = getCertPath();
 	if (!existsSync(certPath)) {
 		return `Named-hosts certificate is missing at ${certPath}. Run \`buncargo hosts install\`.`;
 	}
@@ -162,11 +161,10 @@ export function describeCertificateGap(
 		return `Named-hosts certificate at ${certPath} could not be read. Run \`buncargo hosts install\`.`;
 	}
 
-	const shortfall = certificateShortfall(
-		leaf,
-		hostnamesForCertificate(hostnames),
-	);
-	return shortfall && describeCertificateShortfall(shortfall);
+	const now = Date.now();
+	const wanted = hostnamesForCertificate(hostnames);
+	const shortfall = certificateShortfall(leaf, wanted, now);
+	return shortfall && describeCertificateShortfall(shortfall, now);
 }
 
 /**
@@ -176,7 +174,7 @@ export function describeCertificateGap(
  */
 export function describeCertificateShortfall(
 	shortfall: CertificateShortfall,
-	now = Date.now(),
+	now: number,
 ): string {
 	return typedSwitch(shortfall, "kind", {
 		uncovered: ({ hostnames }) =>
@@ -199,13 +197,11 @@ export function describeCertificateShortfall(
  * A cheap identity for the certificate on disk.
  *
  * The daemon polls this to notice a certificate the CLI reminted underneath it
- * and rebind with the new leaf, without parsing the file every second.
+ * and rebind with the new leaf, without parsing the file every second. A run
+ * compares two to see whether another one reminted in between.
  */
-export function certificateFingerprint(
-	certPath = getCertPath(),
-	keyPath = getKeyPath(),
-): string {
-	return [certPath, keyPath]
+export function certificateFingerprint(): string {
+	return [getCertPath(), getKeyPath()]
 		.map((path) => {
 			try {
 				const stat = statSync(path);

@@ -1,5 +1,4 @@
 import { getErrorMessage, pMap } from "hanzio";
-import type { ContainerRuntimeAdapter } from "../../container-runtime";
 import {
 	readAllOffsetClaims,
 	releaseSuffixedClaimsOf,
@@ -130,85 +129,84 @@ export const stopCommand = defineCommand({
 	run: (parsed) => stop(parsed),
 });
 
-interface StopSink {
-	readonly interactive: boolean;
-	info(message: string): void;
-	stopped(target: string, message: string): void;
-	alreadyStopped(target: string, message: string): void;
-	warn(message: string, hints?: readonly string[]): void;
-	refused(target: string, reason: string, hints?: readonly string[]): void;
-	notFound(target: string, message: string, hints?: readonly string[]): void;
-	failed(target: string, error: string, hints?: readonly string[]): void;
-	recordStopped(target: string): void;
-	document(root: string, exitCode: number): StopJson;
-}
-
-export function createStopSink(json: boolean): StopSink {
+/**
+ * What `stop` did to each target: said as it happens, or collected for one
+ * {@link StopJson}. Each outcome returns its exit code.
+ */
+export function createStopSink(json: boolean) {
 	const stopped: string[] = [];
 	const alreadyStopped: string[] = [];
-	const refused: { target: string; reason: string }[] = [];
+	const refused: StopJson["refused"] = [];
 	const notFound: string[] = [];
-	const failed: { target: string; error: string }[] = [];
+	const failed: StopJson["failed"] = [];
 	const warnings: string[] = [];
+
+	const say = (
+		print: (message: string) => void,
+		message: string,
+		hints: readonly string[] = [],
+	) => {
+		if (json) return;
+		print(message);
+		for (const hint of hints) log.hint(hint);
+	};
 
 	return {
 		interactive: !json && isInteractive(),
-		info(message) {
-			if (!json) log.info(message);
-		},
-		stopped(target, message) {
+		info: (message: string) => say(log.info, message),
+		stopped(target: string, message: string) {
 			stopped.push(target);
-			if (!json) log.done(message);
+			say(log.done, message);
+			return STOP_EXIT.ok;
 		},
-		recordStopped(target) {
+		stoppedWithWarning(target: string, warning: string, hint: string) {
 			stopped.push(target);
+			warnings.push(warning);
+			say(log.warn, warning, [hint]);
+			return STOP_EXIT.ok;
 		},
-		alreadyStopped(target, message) {
+		alreadyStopped(target: string, message: string) {
 			alreadyStopped.push(target);
-			if (!json) log.info(message);
+			say(log.info, message);
+			return STOP_EXIT.ok;
 		},
-		warn(message, hints = []) {
-			warnings.push(message);
-			if (!json) {
-				log.warn(message);
-				for (const hint of hints) log.hint(hint);
-			}
-		},
-		refused(target, reason, hints = []) {
+		refused(target: string, reason: string, hints?: readonly string[]) {
 			refused.push({ target, reason });
-			if (!json) {
-				log.error(reason);
-				for (const hint of hints) log.hint(hint);
-			}
+			say(log.error, reason, hints);
+			return STOP_EXIT.refused;
 		},
-		notFound(target, message, hints = []) {
+		notFound(target: string, message: string, hints?: readonly string[]) {
 			notFound.push(target);
-			if (!json) {
-				log.error(message);
-				for (const hint of hints) log.hint(hint);
-			}
+			say(log.error, message, hints);
+			return STOP_EXIT.notFound;
 		},
-		failed(target, error, hints = []) {
+		failed(target: string, error: string, hints?: readonly string[]) {
 			failed.push({ target, error });
-			if (!json) {
-				log.error(error);
-				for (const hint of hints) log.hint(hint);
-			}
+			say(log.error, error, hints);
+			return STOP_EXIT.failed;
 		},
-		document(root, exitCode) {
-			return {
-				version: 1,
-				exitCode,
-				root,
-				stopped,
-				alreadyStopped,
-				refused,
-				notFound,
-				failed,
-				warnings,
-			};
-		},
+		document: (root: string, exitCode: number): StopJson => ({
+			version: 1,
+			exitCode,
+			root,
+			stopped,
+			alreadyStopped,
+			refused,
+			notFound,
+			failed,
+			warnings,
+		}),
 	};
+}
+
+type StopSink = ReturnType<typeof createStopSink>;
+
+/** How many projects, or named targets, stop at once. */
+const STOP_CONCURRENCY = 6;
+
+/** The exit code of several stops: the last one that did not succeed. */
+function lastFailure(codes: readonly number[]): number {
+	return codes.findLast((code) => code !== STOP_EXIT.ok) ?? STOP_EXIT.ok;
 }
 
 async function stop({
@@ -222,25 +220,13 @@ async function stop({
 		);
 	}
 
-	// Agents and project docs say `buncargo stop` meaning "stop my run":
-	// that is what a bare stop does. A run in another terminal still asks
-	// (or, without a terminal, refuses and names --force), as --all does.
-	const parsed = {
-		all: values.all || names.length === 0,
-		force: values.force,
-		json: values.json,
-		names,
-	};
-
+	const { force, json } = values;
 	const root = values.root ?? findMonorepoRoot();
-	const sink = createStopSink(parsed.json);
+	const sink = createStopSink(json);
 	const finish = (exitCode: number): number => {
-		if (parsed.json) {
-			log.line(JSON.stringify(sink.document(root, exitCode), null, 2));
-		}
+		if (json) log.line(JSON.stringify(sink.document(root, exitCode), null, 2));
 		return exitCode;
 	};
-	const bin = cliName();
 	const selected = (run: RunEntry) =>
 		!values.run || run.sessionId === values.run;
 	const checkout = await findCheckoutRuns(root);
@@ -258,60 +244,51 @@ async function stop({
 				)
 			: undefined;
 
+	// Agents and project docs say `buncargo stop` meaning "stop my run":
+	// that is what a bare stop does. A run in another terminal still asks
+	// (or, without a terminal, refuses and names --force), as --all does.
+	const all = names.length === 0;
+
 	if (runs.length === 0 && held.length === 0) {
 		// Stopping a run that is not there leaves nothing to do; a named target
 		// that matches nothing is a mistake worth an exit code.
-		if (parsed.all) {
+		if (all) {
 			sink.info(`Nothing running for this checkout (${root}).`);
 			if (stoppedByWatchdog) sink.info(describeRunStop(stoppedByWatchdog));
 			return finish(STOP_EXIT.ok);
 		}
-		if (parsed.json) {
-			for (const name of parsed.names) {
-				sink.notFound(name, `No active buncargo run for ${root}.`);
-			}
-		} else {
-			log.error(`No active buncargo run for ${root}.`);
-			if (stoppedByWatchdog) {
-				log.hint(describeRunStop(stoppedByWatchdog));
-				log.hint(`Start it again with \`${bin} dev --detach\`.`);
-			} else log.hint(`Run \`${bin} runs\` to see what is active.`);
+		const message = `No active buncargo run for ${root}.`;
+		if (json) {
+			for (const name of names) sink.notFound(name, message);
+			return finish(STOP_EXIT.notFound);
 		}
-		return finish(STOP_EXIT.notFound);
+		const bin = cliName();
+		log.error(message);
+		if (stoppedByWatchdog) {
+			log.hint(describeRunStop(stoppedByWatchdog));
+			log.hint(`Start it again with \`${bin} dev --detach\`.`);
+		} else log.hint(`Run \`${bin} runs\` to see what is active.`);
+		return STOP_EXIT.notFound;
 	}
 
 	if (stoppedByWatchdog) sink.info(describeRunStop(stoppedByWatchdog));
 
-	if (parsed.all) {
-		let result: number = STOP_EXIT.ok;
-		// Group sessions by project so two live runs sharing a projectName never
-		// race through `tearDown`, while distinct projects stop concurrently.
-		const runsByProject = [
-			...Map.groupBy(runs, (run) => run.projectName).values(),
-		];
-		const canOverlapProjects =
-			runsByProject.length > 1 && (parsed.force || !sink.interactive);
-		const stopProjectRuns = async (projectRuns: readonly RunEntry[]) => {
-			let projectResult: number = STOP_EXIT.ok;
-			for (const run of projectRuns) {
-				const code = await stopWholeRun(run, parsed.force, sink);
-				if (code !== STOP_EXIT.ok) projectResult = code;
-			}
-			return projectResult;
-		};
-		if (canOverlapProjects) {
-			const codes = await pMap(runsByProject, stopProjectRuns, {
-				concurrency: 6,
-			});
-			for (const code of codes) {
-				if (code !== STOP_EXIT.ok) result = code;
-			}
-		} else {
-			for (const projectRuns of runsByProject) {
-				const code = await stopProjectRuns(projectRuns);
-				if (code !== STOP_EXIT.ok) result = code;
-			}
-		}
+	if (all) {
+		// Sessions of one project stop one by one, or they would race through
+		// `tearDown`. Distinct projects stop at once, unless one may ask first.
+		const stopSessions = async (sessions: readonly RunEntry[]) =>
+			lastFailure(
+				await pMap(sessions, (run) => stopWholeRun(run, force, sink), {
+					concurrency: 1,
+				}),
+			);
+		const result = lastFailure(
+			await pMap(
+				Map.groupBy(runs, (run) => run.projectName).values(),
+				stopSessions,
+				{ concurrency: force || !sink.interactive ? STOP_CONCURRENCY : 1 },
+			),
+		);
 		// A run left standing was declined or could not be stopped: its
 		// checkout's other leftovers are not this command's to judge then.
 		if (result !== STOP_EXIT.ok) return finish(result);
@@ -321,20 +298,16 @@ async function stop({
 			runs.length === 0
 				? held
 				: (await findCheckoutRuns(root)).held.filter(selected);
-		const byProject = Map.groupBy(finished, (run) => run.projectName);
 		const heldCodes = await pMap(
-			[...byProject.entries()],
+			Map.groupBy(finished, (run) => run.projectName),
 			([projectName, entries]) =>
 				stopHeldProject(root, projectName, entries, sink),
-			{ concurrency: 6 },
+			{ concurrency: STOP_CONCURRENCY },
 		);
-		for (const code of heldCodes) {
-			if (code !== STOP_EXIT.ok) result = code;
-		}
-		return finish(result);
+		return finish(lastFailure(heldCodes));
 	}
 
-	const plannedTargets = parsed.names.flatMap((name) => {
+	const targets = names.map((name) => {
 		// The run whose app of that name is up, else any run that knows the name;
 		// failing both, the first run, so `stopTarget` reports the unknown name.
 		const run =
@@ -351,45 +324,27 @@ async function stop({
 					(target) => target.name === name,
 				),
 			) ??
-			runs[0] ??
-			held[0];
-		return run ? [{ name, run }] : [];
+			[...runs, ...held][0];
+		return { name, run };
 	});
 
-	// Attached apps and reused apps (`pid === undefined`) prompt interactively
-	// unless `--force` is passed; keep those sequential so stdin prompts never collide.
-	const hasInteractivePrompt =
-		!parsed.force &&
+	// One at a time when a target may ask (an attached app, or one another run
+	// started), so prompts never share stdin, or when a name is given twice.
+	const mayAsk =
+		!force &&
 		sink.interactive &&
-		plannedTargets.some(({ name, run }) =>
+		targets.some(({ name, run }) =>
 			run.apps.some(
 				(app) => app.name === name && (app.attached || app.pid === undefined),
 			),
 		);
-	const uniqueNames = new Set(plannedTargets.map((entry) => entry.name));
-	const canOverlapTargets =
-		plannedTargets.length > 1 &&
-		uniqueNames.size === plannedTargets.length &&
-		!hasInteractivePrompt;
-
-	let exitCode: number = STOP_EXIT.ok;
-	if (canOverlapTargets) {
-		const codes = await pMap(
-			plannedTargets,
-			({ run, name }) => stopTarget(run, name, parsed.force, sink),
-			{ concurrency: 6 },
-		);
-		for (const code of codes) {
-			if (code !== STOP_EXIT.ok) exitCode = code;
-		}
-	} else {
-		for (const { run, name } of plannedTargets) {
-			const code = await stopTarget(run, name, parsed.force, sink);
-			if (code !== STOP_EXIT.ok) exitCode = code;
-		}
-	}
-
-	return finish(exitCode);
+	const repeated = new Set(names).size < names.length;
+	const codes = await pMap(
+		targets,
+		({ run, name }) => stopTarget(run, name, force, sink),
+		{ concurrency: mayAsk || repeated ? 1 : STOP_CONCURRENCY },
+	);
+	return finish(lastFailure(codes));
 }
 
 export async function stopTarget(
@@ -415,10 +370,11 @@ export async function stopTarget(
 	if (service) return stopService(run, service, sink);
 
 	const known = [...run.apps, ...run.services].map((entry) => entry.name);
-	sink.notFound(name, `"${name}" is not an app or service of this run.`, [
-		`Known: ${known.join(", ") || "(none)"}`,
-	]);
-	return STOP_EXIT.notFound;
+	return sink.notFound(
+		name,
+		`"${name}" is not an app or service of this run.`,
+		[`Known: ${known.join(", ") || "(none)"}`],
+	);
 }
 
 async function stopApp(
@@ -427,8 +383,7 @@ async function stopApp(
 	sink: StopSink,
 ): Promise<number> {
 	if (app.status === "stopped") {
-		sink.alreadyStopped(app.name, `${app.name} is already stopped.`);
-		return STOP_EXIT.ok;
+		return sink.alreadyStopped(app.name, `${app.name} is already stopped.`);
 	}
 
 	// Closing the attached app is by design what tears the rest of the run
@@ -442,18 +397,15 @@ async function stopApp(
 				no: "leave it running",
 			}));
 		if (!accepted) {
-			sink.refused(
+			return sink.refused(
 				app.name,
 				`${app.name} is the attached app; stopping it stops the whole run.`,
 				["Pass --force to do it anyway."],
 			);
-			return STOP_EXIT.refused;
 		}
 	}
 
-	if (app.pid === undefined) {
-		return stopReusedApp(app, force, sink);
-	}
+	if (app.pid === undefined) return stopReusedApp(app, force, sink);
 
 	const stopped =
 		app.processIdentity &&
@@ -468,12 +420,11 @@ async function stopApp(
 		));
 	if (stopped === "refused") return STOP_EXIT.refused;
 	if (!stopped) {
-		sink.refused(
+		return sink.refused(
 			app.name,
 			`${app.name}'s process (pid ${app.pid}) has exited or was replaced; nothing was signalled.`,
 			[`Run \`${cliName()} runs\` to see the current run.`],
 		);
-		return STOP_EXIT.refused;
 	}
 	// Its group is gone, yet a server it started in a group of its own may
 	// still be exiting on its ports: a start straight after would find it.
@@ -483,17 +434,13 @@ async function stopApp(
 	});
 	if (held.length > 0) {
 		const bin = cliName();
-		sink.recordStopped(app.name);
-		sink.warn(
+		return sink.stoppedWithWarning(
+			app.name,
 			`Stopped ${app.name}, but port${held.length === 1 ? "" : "s"} ${held.join(", ")} ${held.length === 1 ? "is" : "are"} still held.`,
-			[
-				`\`${bin} doctor\` names the holder; the next \`${bin} dev\` stops one of this checkout's.`,
-			],
+			`\`${bin} doctor\` names the holder; the next \`${bin} dev\` stops one of this checkout's.`,
 		);
-		return STOP_EXIT.ok;
 	}
-	sink.stopped(app.name, `Stopped ${app.name}`);
-	return STOP_EXIT.ok;
+	return sink.stopped(app.name, `Stopped ${app.name}`);
 }
 
 /**
@@ -506,8 +453,8 @@ async function terminateUnlessUnreadable(
 	pid: number,
 	identity: string,
 	graceMs: number,
-	descendants = false,
-	sink: StopSink = createStopSink(false),
+	descendants: boolean,
+	sink: StopSink,
 ): Promise<boolean | "refused"> {
 	try {
 		return await terminateProcessGroup(pid, identity, graceMs, {
@@ -542,33 +489,28 @@ async function stopReusedApp(
 				no: "leave it running",
 			}));
 		if (!accepted) {
-			sink.refused(
+			return sink.refused(
 				app.name,
 				`${app.name} is served by a process this run did not start.`,
 				["Pass --force to stop whatever is holding the port."],
 			);
-			return STOP_EXIT.refused;
 		}
 	}
 
 	if (app.port === undefined) {
-		sink.refused(
+		return sink.refused(
 			app.name,
 			`Stop ${app.name} from its owning run or use dev --takeover.`,
 		);
-		return STOP_EXIT.refused;
 	}
 	const { killPortOwner } = await import("../../core/process/port-owner");
 	const released = await killPortOwner(app.port, {
 		verbose: false,
 		timeout: app.stopGraceMs,
 	});
-	if (!released) {
-		sink.failed(app.name, `Could not free port ${app.port} for ${app.name}.`);
-		return STOP_EXIT.failed;
-	}
-	sink.stopped(app.name, `Stopped ${app.name}`);
-	return STOP_EXIT.ok;
+	return released
+		? sink.stopped(app.name, `Stopped ${app.name}`)
+		: sink.failed(app.name, `Could not free port ${app.port} for ${app.name}.`);
 }
 
 /**
@@ -578,97 +520,85 @@ async function stopReusedApp(
  * second. Nothing in buncargo brings a stopped container back (the watchdog
  * only ever tears down), so the service stays down until the next `dev`.
  */
-export async function stopService(
-	run: RunEntry,
-	service: RunServiceEntry,
-	sink: StopSink = createStopSink(false),
-): Promise<number> {
-	// Its stack's CLI runs it as part of a whole; one piece cannot be stopped.
-	if (service.stack) {
-		sink.refused(
-			service.name,
-			`${service.name} is part of the ${service.stack} stack; stop the run to stop it.`,
-		);
-		return STOP_EXIT.refused;
-	}
-	const { withProjectLifecycleLock } = await import("../../container-runtime");
-	return withProjectLifecycleLock(run.projectName, run.root, () =>
-		stopServiceUnlocked(run, service, sink),
-	);
-}
-
-async function stopServiceUnlocked(
+async function stopService(
 	run: RunEntry,
 	service: RunServiceEntry,
 	sink: StopSink,
 ): Promise<number> {
+	// Its stack's CLI runs it as part of a whole; one piece cannot be stopped.
+	if (service.stack) {
+		return sink.refused(
+			service.name,
+			`${service.name} is part of the ${service.stack} stack; stop the run to stop it.`,
+		);
+	}
 	// The entry records which backend started this service and the binary it
 	// was started through. Only that: probing every runtime for the project
 	// reaches containers this entry never recorded.
-	if (!service.container) {
-		sink.refused(
+	const { container: recorded } = service;
+	if (!recorded) {
+		return sink.refused(
 			service.name,
 			`${run.projectName}'s entry records no container for ${service.name}; nothing was stopped.`,
 			[`Stop the whole run with \`${cliName()} stop --all\`.`],
 		);
-		return STOP_EXIT.refused;
 	}
 
 	const {
 		buncargoContainersOn,
 		getContainerRuntimeAdapter,
 		stopBuncargoContainers,
+		withProjectLifecycleLock,
 	} = await import("../../container-runtime");
-	const runtime = getContainerRuntimeAdapter(service.container.runtime, {
-		binary: service.container.binary,
+	const runtime = getContainerRuntimeAdapter(recorded.runtime, {
+		binary: recorded.binary,
 	});
-	const serviceName = service.container.service;
-	try {
-		const containers = (await buncargoContainersOn(runtime)).filter(
-			(container) =>
-				container.project === run.projectName &&
-				container.service === serviceName,
-		);
-		if (containers.length > 0) {
-			await stopBuncargoContainers(containers, [runtime]);
-			// So the run that notices its service stopped can say who did it.
-			await recordEvents([
-				{
-					kind: "services",
-					at: new Date().toISOString(),
-					projectName: run.projectName,
-					root: run.root,
-					runtime: service.container.runtime,
-					reason: "stopped",
-					services: [serviceName ?? service.name],
-					owner: removalOwner(run),
-					by: removalActor(),
-				},
-			]);
+	return withProjectLifecycleLock(run.projectName, run.root, async () => {
+		try {
+			const containers = (await buncargoContainersOn(runtime)).filter(
+				(container) =>
+					container.project === run.projectName &&
+					container.service === recorded.service,
+			);
+			if (containers.length > 0) {
+				await stopBuncargoContainers(containers, [runtime]);
+				// So the run that notices its service stopped can say who did it.
+				await recordEvents([
+					{
+						kind: "services",
+						at: new Date().toISOString(),
+						projectName: run.projectName,
+						root: run.root,
+						runtime: recorded.runtime,
+						reason: "stopped",
+						services: [recorded.service ?? service.name],
+						owner: removalOwner(run),
+						by: removalActor(),
+					},
+				]);
+			}
+			// One service, one container, however many sessions are looking at it:
+			// mark it stopped in each of theirs.
+			const sharing = (await findRunsByRoot(run.root)).filter(
+				(owner) =>
+					owner.projectName === run.projectName &&
+					owner.services.some((entry) => entry.name === service.name),
+			);
+			await Promise.all(
+				sharing.map((owner) =>
+					patchRun(owner.sessionId, {
+						services: [{ name: service.name, status: "stopped" }],
+					}),
+				),
+			);
+			return sink.stopped(service.name, `Stopped ${service.name}`);
+		} catch (error) {
+			return sink.failed(
+				service.name,
+				`Could not stop ${service.name}: ${getErrorMessage(error)}`,
+			);
 		}
-		// One service, one container, however many sessions are looking at it:
-		// mark it stopped in each of theirs.
-		const sharing = (await findRunsByRoot(run.root)).filter(
-			(owner) =>
-				owner.projectName === run.projectName &&
-				owner.services.some((entry) => entry.name === service.name),
-		);
-		await Promise.all(
-			sharing.map((owner) =>
-				patchRun(owner.sessionId, {
-					services: [{ name: service.name, status: "stopped" }],
-				}),
-			),
-		);
-		sink.stopped(service.name, `Stopped ${service.name}`);
-		return STOP_EXIT.ok;
-	} catch (error) {
-		sink.failed(
-			service.name,
-			`Could not stop ${service.name}: ${getErrorMessage(error)}`,
-		);
-		return STOP_EXIT.failed;
-	}
+	});
 }
 
 /**
@@ -697,7 +627,7 @@ async function stopWholeRun(
 				no: "leave it running",
 			}));
 		if (!accepted) {
-			sink.refused(
+			return sink.refused(
 				run.projectName,
 				`Refusing to stop ${run.projectName} without confirmation.`,
 				[
@@ -706,10 +636,11 @@ async function stopWholeRun(
 						: "It runs in someone's terminal: leave it running. Pass --force only when the user asked to stop it.",
 				],
 			);
-			return STOP_EXIT.refused;
 		}
 	}
 
+	// Loaded while the run shuts down: the teardown below needs it.
+	const containerRuntime = import("../../container-runtime");
 	const stopped =
 		run.processIdentity &&
 		(await terminateUnlessUnreadable(
@@ -727,32 +658,28 @@ async function stopWholeRun(
 		// Ended between the read and the signal: what it left in the hold is
 		// the caller's next step, as for any finished run.
 		if (await runEnded(run)) {
-			sink.alreadyStopped(
+			return sink.alreadyStopped(
 				run.projectName,
 				`${run.projectName}'s run had already ended.`,
 			);
-			return STOP_EXIT.ok;
 		}
-		sink.refused(
+		return sink.refused(
 			run.projectName,
 			`${run.projectName}'s run process (pid ${run.pid}) has exited or was replaced; nothing was signalled.`,
 			[`Run \`${cliName()} runs\` to see what is active.`],
 		);
-		return STOP_EXIT.refused;
 	}
 
-	const { withProjectLifecycleLock } = await import("../../container-runtime");
+	const { withProjectLifecycleLock } = await containerRuntime;
 	return withProjectLifecycleLock(run.projectName, run.root, async () => {
 		// A second session in this checkout keeps the containers, as it does
 		// for a library `stop()`.
 		const { live, held } = await findCheckoutRuns(run.root);
-		const others = runsKeepingServices(live, run);
-		if (others.length > 0) {
-			sink.stopped(
+		if (runsKeepingServices(live, run).length > 0) {
+			return sink.stopped(
 				run.projectName,
 				`Stopped ${run.projectName}; services retained for another active run`,
 			);
-			return STOP_EXIT.ok;
 		}
 		// Only what the entry records: probing every runtime for the project
 		// would `down` a stack another run left in its idle hold. The project's
@@ -775,10 +702,9 @@ async function stopWholeRun(
 			[ended, ...sharing],
 			sink,
 		);
-		if (!tornDown) return STOP_EXIT.failed;
-
-		sink.stopped(run.projectName, `Stopped ${run.projectName}`);
-		return STOP_EXIT.ok;
+		return tornDown
+			? sink.stopped(run.projectName, `Stopped ${run.projectName}`)
+			: STOP_EXIT.failed;
 	});
 }
 
@@ -821,11 +747,10 @@ async function stopHeldProject(
 		if (entries.length === 0) return STOP_EXIT.ok;
 		if (!(await tearDown(root, projectName, entries, sink)))
 			return STOP_EXIT.failed;
-		sink.stopped(
+		return sink.stopped(
 			projectName,
 			`Stopped ${projectName}'s containers, left by a finished run`,
 		);
-		return STOP_EXIT.ok;
 	});
 }
 
@@ -851,9 +776,11 @@ async function tearDown(
 		import("../../container-runtime/sweep"),
 	]);
 	try {
-		for (const runtime of recordedRuntimes(runs, getContainerRuntimeAdapter)) {
-			await runtime.down({ root, projectName, verbose: false });
-			removed.push(runtime.name);
+		const services = runs.flatMap((run) => run.services);
+		for (const { runtime, binary } of recordedContainerRuntimes({ services })) {
+			const adapter = getContainerRuntimeAdapter(runtime, { binary });
+			await adapter.down({ root, projectName, verbose: false });
+			removed.push(adapter.name);
 		}
 		for (const run of runs) {
 			await runStackDowns(run, (stack) => void removed.push(stack.name));
@@ -895,7 +822,7 @@ async function tearDown(
 	);
 	if (standing) return true;
 
-	await withdrawStoppedRoutes(root, runs[0]?.pid);
+	await withdrawStoppedRoutes(root, runs[0].pid);
 	// The run on record whose claims these are: the one that started last.
 	const owner = runs.reduce((newest, run) =>
 		run.startedAt > newest.startedAt ? run : newest,
@@ -907,17 +834,4 @@ async function tearDown(
 		Date.now(),
 	);
 	return true;
-}
-
-/** One adapter per runtime and binary the entries' containers were started through. */
-function recordedRuntimes(
-	runs: readonly RunEntry[],
-	getAdapter: (typeof import("../../container-runtime"))["getContainerRuntimeAdapter"],
-): ContainerRuntimeAdapter[] {
-	const services = runs.flatMap((run) => run.services);
-	return recordedContainerRuntimes({ services }).map((container) =>
-		getAdapter(container.runtime, {
-			binary: container.binary,
-		}),
-	);
 }

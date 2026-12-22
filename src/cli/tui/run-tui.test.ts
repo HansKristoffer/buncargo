@@ -127,6 +127,15 @@ describe("RunTui pager", () => {
 	});
 });
 
+/** What a run has none of; each test adds what it is about. */
+const bare = {
+	taskNames: new Set<string>(),
+	leftOut: new Set<string>(),
+	info: () => [],
+	actions: [],
+	logPath: () => undefined,
+};
+
 /** Keys and mouse reports as the TUI reads them from stdin, without the stream's delay. */
 function type(tui: RunTui, data: string) {
 	(tui as unknown as { input(data: string): void }).input(data);
@@ -167,6 +176,7 @@ describe("RunTui", () => {
 		const terminal = fakeTerminal();
 		const output = new RunOutput({ terminals: "pipe" });
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api"],
 			urlFor: () => undefined,
@@ -194,6 +204,7 @@ describe("RunTui", () => {
 		const pager = fakeBinary(dir, "pager.sh", "exec sleep 5\n");
 		process.env.PAGER = pager;
 		const tui = new RunTui({
+			...bare,
 			output: new RunOutput({ terminals: "pipe" }),
 			apps: ["api"],
 			urlFor: () => undefined,
@@ -240,6 +251,7 @@ describe("RunTui mouse", () => {
 		const terminal = fakeTerminal();
 		const output = new RunOutput({ terminals: "pipe" });
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api"],
 			urlFor: () => undefined,
@@ -273,6 +285,7 @@ describe("RunTui mouse", () => {
 	it("selects an app clicked in the sidebar", async () => {
 		const terminal = fakeTerminal();
 		const tui = new RunTui({
+			...bare,
 			output: new RunOutput({ terminals: "pipe" }),
 			apps: ["api", "web"],
 			urlFor: (app) => `http://${app}.test`,
@@ -299,6 +312,7 @@ describe("RunTui mouse", () => {
 		screen.input = (data: string) => void forwarded.push(data);
 		const terminal = fakeTerminal();
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api"],
 			urlFor: () => undefined,
@@ -324,6 +338,7 @@ describe("RunTui pipe panes", () => {
 		const terminal = fakeTerminal();
 		const output = new RunOutput({ terminals: "pipe", tailLines: 40 });
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api"],
 			urlFor: () => undefined,
@@ -353,6 +368,7 @@ describe("RunTui interact mode", () => {
 		output.screen("api").input = (data: string) => void forwarded.push(data);
 		const terminal = fakeTerminal();
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api"],
 			urlFor: () => undefined,
@@ -429,6 +445,7 @@ describe("RunTui selection", () => {
 		const terminal = fakeTerminal();
 		const output = new RunOutput({ terminals: "pipe" });
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api"],
 			urlFor: () => undefined,
@@ -681,6 +698,7 @@ describe("RunTui state", () => {
 		const terminal = fakeTerminal();
 		const output = new RunOutput({ terminals: "pipe" });
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps,
 			urlFor: () => undefined,
@@ -781,6 +799,7 @@ describe("RunTui state", () => {
 		const terminal = fakeTerminal();
 		const copied: string[] = [];
 		const tui = new RunTui({
+			...bare,
 			output: new RunOutput({ terminals: "pipe" }),
 			apps: ["api"],
 			urlFor: () => "http://api.test:5173",
@@ -856,6 +875,7 @@ describe("RunTui state", () => {
 		process.env.PAGER = pager;
 		const terminal = fakeTerminal();
 		const tui = new RunTui({
+			...bare,
 			output: new RunOutput({ terminals: "pipe" }),
 			apps: ["api"],
 			urlFor: () => undefined,
@@ -903,6 +923,7 @@ describe("RunTui state", () => {
 		process.env.PAGER = pager;
 		const terminal = fakeTerminal();
 		const tui = new RunTui({
+			...bare,
 			output: new RunOutput({ terminals: "pipe" }),
 			apps: ["api"],
 			urlFor: () => undefined,
@@ -954,6 +975,7 @@ describe("RunTui state", () => {
 			rerunCommand: "buncargo run gen:client",
 		});
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api", "gen:client"],
 			taskNames: new Set(["gen:client"]),
@@ -1004,6 +1026,7 @@ describe("RunTui state", () => {
 			{ status: "started", apps: ["metro", "mobile"] },
 		];
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api", "mobile"],
 			leftOut: new Set(["mobile"]),
@@ -1054,6 +1077,31 @@ describe("RunTui state", () => {
 			since = terminal.writes.length;
 			type(tui, "\u000c");
 			await footerAfter(since, "r restart");
+		} finally {
+			tui.stop();
+		}
+	});
+
+	it("keeps running when the URL list it shows becomes empty", async () => {
+		const terminal = fakeTerminal();
+		const output = new RunOutput({ terminals: "pipe" });
+		output.state("shop", { state: "ready" });
+		let url: string | undefined = "https://shop.trycloudflare.com";
+		const tui = new RunTui({
+			...bare,
+			output,
+			apps: ["shop"],
+			urlFor: () => url,
+			quit: () => {},
+			stdin: terminal.stdin,
+			stdout: terminal.stdout,
+		});
+		try {
+			tui.start();
+			type(tui, "o");
+			await until(() => drawn(terminal).includes("shop.trycloudflare.com"));
+			url = undefined;
+			expect(() => type(tui, "j")).not.toThrow();
 		} finally {
 			tui.stop();
 		}
@@ -1314,6 +1362,28 @@ describe("RunTui state", () => {
 		}
 	});
 
+	// The overlay kept a scroll past its new end, so the first keys and wheel
+	// notches up only used that up and moved nothing.
+	it("scrolls the info overlay from what it shows once the window has grown", async () => {
+		const { tui, terminal } = setup();
+		const topRow = () =>
+			Bun.stripANSI((tui as unknown as { frame: string[] }).frame[2] ?? "");
+		try {
+			tui.start();
+			terminal.stdout.rows = 8;
+			type(tui, "iG");
+			await until(() => topRow().includes("Open log in $PAGER"));
+
+			terminal.stdout.rows = 14;
+			terminal.stdout.emit("resize");
+			await until(() => topRow().includes("toggle errors"));
+			type(tui, wheelUp);
+			await until(() => topRow().includes("0..9"));
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("toggles stop/start with `s` and reports reused or failed restart/stop outcomes", async () => {
 		const { tui, output, terminal, frame } = setup(["api", "reused"]);
 		const events: string[] = [];
@@ -1366,6 +1436,7 @@ describe("RunTui state", () => {
 		const terminal = fakeTerminal();
 		const output = new RunOutput({ terminals: "pipe" });
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api", "web"],
 			profile: "local",
@@ -1492,6 +1563,7 @@ describe("RunTui state", () => {
 		process.env.PAGER = pager;
 		const terminal = fakeTerminal();
 		const tui = new RunTui({
+			...bare,
 			output: new RunOutput({ terminals: "pipe" }),
 			apps: ["api", "web"],
 			urlFor: () => undefined,
@@ -1529,6 +1601,7 @@ describe("RunTui state", () => {
 		terminal.stdout.rows = 4;
 		const output = new RunOutput({ terminals: "pipe" });
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api", "web"],
 			info: () => {
@@ -1577,25 +1650,28 @@ describe("RunTui state", () => {
 		let connected = true;
 		let actionCount = 0;
 		const tui = new RunTui({
+			...bare,
 			output,
 			apps: ["api"],
 			urlFor: () => "https://api.myapp.localhost",
-			sidebarNotice: () =>
-				connected
-					? {
-							tone: "connected",
-							title: "Connected",
-							lines: ["Already running", "other term · pid 99"],
-							action: { key: "t", label: "Restart here" },
-						}
-					: {
-							tone: "disconnected",
-							title: "Disconnected",
-							lines: ["Instance ended"],
-							action: { key: "t", label: "Start here" },
-						},
-			onNoticeAction: () => {
-				actionCount++;
+			notice: {
+				box: () =>
+					connected
+						? {
+								tone: "connected",
+								title: "Connected",
+								lines: ["Already running", "other term · pid 99"],
+								action: { key: "t", label: "Restart here" },
+							}
+						: {
+								tone: "disconnected",
+								title: "Disconnected",
+								lines: ["Instance ended"],
+								action: { key: "t", label: "Start here" },
+							},
+				onAction: () => {
+					actionCount++;
+				},
 			},
 			quit: () => {},
 			stdin: terminal.stdin,

@@ -143,12 +143,9 @@ export interface StartableAppJson {
 	name: string;
 	/** What starting it starts, in order: it and the `requiredApps` the run has not. */
 	apps: string[];
-	/** Services it needs that the run did not start; empty when it can start in the run. */
+	/** Services it needs that the run has not started: they come up first. */
 	missingServices: string[];
-	/**
-	 * `buncargo restart <app>` when it can start in the run; otherwise the
-	 * `buncargo dev --apps=` that starts a new run with it, once this one ends.
-	 */
+	/** `buncargo restart <app>`, with `--run` when several runs can start it. */
 	command: string;
 }
 
@@ -215,7 +212,7 @@ export interface StatusJson {
 export interface RestartJson {
 	version: 1;
 	exitCode: number;
-	/** One per app asked for, in order, up to the first that did not restart. */
+	/** One per app asked for, in order. */
 	results: RestartResultJson[];
 }
 

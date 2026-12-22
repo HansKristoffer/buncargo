@@ -139,7 +139,8 @@ describe("changedFilesSince", () => {
 		writeFileSync(join(root, file), content);
 	}
 
-	it("lists committed, uncommitted, untracked and deleted files since the merge base", () => {
+	/** A repository with one commit on main. */
+	function repository() {
 		const root = tempDir("buncargo-changed-");
 		git(root, "init", "-q", "-b", "main");
 		git(root, "config", "user.email", "test@example.com");
@@ -149,7 +150,11 @@ describe("changedFilesSince", () => {
 		write(root, "apps/b/edited.ts");
 		git(root, "add", ".");
 		git(root, "commit", "-q", "-m", "base");
+		return root;
+	}
 
+	it("lists committed, uncommitted, untracked and deleted files since the merge base", () => {
+		const root = repository();
 		git(root, "checkout", "-q", "-b", "feature");
 		write(root, "packages/c/committed.ts");
 		git(root, "add", ".");
@@ -166,6 +171,28 @@ describe("changedFilesSince", () => {
 		]);
 		expect(() => changedFilesSince(root, "no-such-ref")).toThrow(
 			'no merge base between HEAD and "no-such-ref"',
+		);
+	});
+
+	it("lists a file whose name git quotes as it is on disk", () => {
+		const root = repository();
+		write(root, "apps/a/blåbær.ts");
+		git(root, "add", ".");
+		write(root, "apps/b/å pne.ts");
+
+		expect(changedFilesSince(root)).toEqual([
+			"apps/a/blåbær.ts",
+			"apps/b/å pne.ts",
+		]);
+	});
+
+	it("fails, rather than list nothing, when git cannot read the changes", () => {
+		const root = repository();
+		write(root, "apps/b/edited.ts", "y");
+		writeFileSync(join(root, ".git/index"), "corrupt");
+
+		expect(() => changedFilesSince(root)).toThrow(
+			"--changed: git could not list the changed files",
 		);
 	});
 });

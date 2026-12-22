@@ -48,57 +48,38 @@ interface UnhealthyApp {
 /** `stopped`: a leftover was killed. An object: a sibling run's server. */
 export type UnhealthyHolder = "stopped" | { detached: boolean } | undefined;
 
-interface AppDecision {
-	name: string;
-	config: ResolvedApp;
-	reuse: boolean;
-	inferred: boolean;
-	unhealthy?: UnhealthyApp;
-}
+type AppDecision =
+	/** `freed`: a leftover on its port was just stopped, which outdates the snapshot. */
+	| { kind: "start"; freed?: boolean }
+	/** `inferred`: its port is held, and nothing it declares can say by whom. */
+	| { kind: "reuse"; inferred?: boolean }
+	| { kind: "unhealthy"; app: UnhealthyApp };
 
 interface ClassifyCliAppsOptions {
-	signal?: AbortSignal;
-	skipContainers?: boolean;
-	runtime?: ContainerRuntimeAdapter;
-	portMode?: PortAllocationMode;
-	isPortBusy?: (port: number) => boolean;
-	waitForServer?: (url: string, timeout?: number) => Promise<void>;
-	/** Enables the foreign-container check. */
-	context?: { root: string; projectName: string };
-	/** Returns a message when the port owner is not ours. Injectable for tests. */
-	describePortConflict?: (port: number) => string | undefined;
-	/** See {@link inspectUnhealthyHolder}. Injectable for tests. */
-	inspectUnhealthyHolder?: (
-		name: string,
-		port: number,
-	) => Promise<UnhealthyHolder>;
+	signal: AbortSignal;
+	context: { root: string; projectName: string };
+	runtime: ContainerRuntimeAdapter | undefined;
+	skipContainers: boolean;
+	portMode: PortAllocationMode;
+	waitForServer: (url: string, timeout: number) => Promise<void>;
+	/** Test seams; default to this machine's ports and processes. */
+	readPortOwners?: typeof createPortOwnerSnapshotAsync;
+	inspectHolder?: typeof inspectUnhealthyHolder;
 }
 
-function conflictDescriber(
-	options: ClassifyCliAppsOptions,
-	snapshot: PortOwnerSnapshot | undefined,
-): (port: number) => string | undefined {
-	if (options.describePortConflict) {
-		return options.describePortConflict;
-	}
+/** The container of another project (or backend) on `port`, described; undefined for anything else. */
+function foreignContainer(
+	port: number,
+	snapshot: PortOwnerSnapshot,
+	{ context, runtime }: ClassifyCliAppsOptions,
+): string | undefined {
+	const owner = snapshot.owner(port, "containers");
+	if (owner?.kind !== "container") return undefined;
 
-	const context = options.context;
-	if (!context || !snapshot) {
-		return () => undefined;
-	}
-
-	return (port) => {
-		const owner = snapshot.owner(port, "containers");
-		if (owner?.kind !== "container") return undefined;
-
-		const action = classifyPortOccupant(owner, {
-			...context,
-			runtime: options.runtime?.name,
-		});
-		if (action !== "fail") return undefined;
-
-		return formatPortOwner(port, owner, { runtime: options.runtime?.name });
-	};
+	const ours = { ...context, runtime: runtime?.name };
+	return classifyPortOccupant(owner, ours) === "fail"
+		? formatPortOwner(port, owner, { runtime: runtime?.name })
+		: undefined;
 }
 
 export function unhealthyAppMessage(app: UnhealthyApp): string {
@@ -123,8 +104,6 @@ async function inspectUnhealthyHolder(
 	options: ClassifyCliAppsOptions,
 ): Promise<UnhealthyHolder> {
 	const { context, runtime, skipContainers } = options;
-	if (!context) return undefined;
-
 	// Read fresh: the classification's snapshot is older than the wait for health.
 	const owner = (
 		await createPortOwnerSnapshotAsync({
@@ -184,124 +163,97 @@ async function inspectUnhealthyHolder(
 export async function classifyCliApps(
 	apps: Record<string, ResolvedApp>,
 	ports: Record<string, number>,
-	options: ClassifyCliAppsOptions = {},
+	options: ClassifyCliAppsOptions,
 ): Promise<ClassifiedCliApps> {
-	options.signal?.throwIfAborted();
-	const needsSnapshot =
-		!options.isPortBusy ||
-		(options.context !== undefined && !options.describePortConflict);
-	// One reading answers both questions for every app port (busy, and held by
-	// a foreign container) instead of an `lsof` and a container listing per
-	// app. Skipped when injected predicates answer both.
-	const snapshot = needsSnapshot
-		? await createPortOwnerSnapshotAsync({
-				signal: options.signal,
-				includeCwd: false,
-				runtime: options.runtime,
-				skipContainers: options.skipContainers,
-				ports: [
-					...Object.keys(apps).flatMap((name) =>
-						ports[name] === undefined ? [] : [ports[name]],
-					),
-					...allocatedExtraPorts(apps, ports, options.portMode),
-				],
-			})
-		: undefined;
 	const {
-		isPortBusy = (port: number) => snapshot?.isBusy(port) ?? false,
-		waitForServer,
+		signal,
+		readPortOwners = createPortOwnerSnapshotAsync,
+		inspectHolder = inspectUnhealthyHolder,
 	} = options;
-	const describeConflict = conflictDescriber(options, snapshot);
-	const inspectHolder =
-		options.inspectUnhealthyHolder ??
-		((name: string, port: number) =>
-			inspectUnhealthyHolder(name, port, apps[name]?.stopGraceMs, options));
+	signal.throwIfAborted();
+	// One reading answers both questions for every app port (busy, and held by
+	// a foreign container) instead of an `lsof` and a container listing per app.
+	const snapshot = await readPortOwners({
+		signal,
+		includeCwd: false,
+		runtime: options.runtime,
+		skipContainers: options.skipContainers,
+		ports: [
+			...Object.keys(apps).flatMap((name) => ports[name] ?? []),
+			...allocatedExtraPorts(apps, ports, options.portMode),
+		],
+	});
 
-	const startApps: Record<string, ResolvedApp> = {};
-	const reusedApps: Record<string, ResolvedApp> = {};
-	const inferredReuseNames: string[] = [];
-	const unhealthy: UnhealthyApp[] = [];
-	let stoppedLeftover = false;
+	const decide = async (
+		name: string,
+		config: ResolvedApp,
+	): Promise<AppDecision> => {
+		if (config.port === undefined) {
+			const live = await findWorker(options.context.root, name, signal);
+			return { kind: live ? "reuse" : "start" };
+		}
+		const port = ports[name];
+		if (port === undefined || !snapshot.isBusy(port)) return { kind: "start" };
 
+		const conflict = foreignContainer(port, snapshot, options);
+		if (conflict) {
+			throw new Error(
+				`App "${name}" cannot use port ${port}: ${conflict}. Stop it or change the port before running this app.`,
+			);
+		}
+
+		const { readiness } = config;
+		// Only a declared endpoint is asked: the default `/` would take any
+		// answer, so the port being held is all a probe could learn.
+		if (readiness.kind !== "http" || !readiness.declared) {
+			return { kind: "reuse", inferred: true };
+		}
+
+		const authority = appDialAuthority(config.host) ?? "localhost";
+		const url = `http://${authority}:${port}${readiness.path}`;
+		try {
+			await options.waitForServer(url, REUSE_PROBE_MS);
+			return { kind: "reuse" };
+		} catch {
+			const holder = await inspectHolder(
+				name,
+				port,
+				config.stopGraceMs,
+				options,
+			);
+			if (holder === "stopped") return { kind: "start", freed: true };
+
+			const app = { name, port, url, detached: holder?.detached === true };
+			if (holder) return { kind: "unhealthy", app };
+			throw new Error(
+				`${unhealthyAppMessage(app)} Stop the existing process or free the port before reusing it.`,
+			);
+		}
+	};
 	const decisions = await Promise.all(
-		Object.entries(apps).map(async ([name, config]): Promise<AppDecision> => {
-			if (config.port === undefined && options.context) {
-				const live = await findWorker(
-					options.context.root,
-					name,
-					options.signal,
-				);
-				return { name, config, reuse: !!live, inferred: false };
-			}
-			const port = ports[name];
-			if (port === undefined || !isPortBusy(port)) {
-				return { name, config, reuse: false, inferred: false };
-			}
-
-			const conflict = describeConflict(port);
-			if (conflict) {
-				throw new Error(
-					`App "${name}" cannot use port ${port}: ${conflict}. Stop it or change the port before running this app.`,
-				);
-			}
-
-			const { readiness } = config;
-			// Only a declared endpoint is asked: the default `/` would take any
-			// answer, so the port being held is all a probe could learn.
-			if (readiness.kind === "http" && readiness.declared) {
-				if (!waitForServer) {
-					throw new Error(
-						`Cannot verify health for "${name}" without a waitForServer implementation.`,
-					);
-				}
-				const authority = appDialAuthority(config.host) ?? "localhost";
-				const url = `http://${authority}:${port}${readiness.path}`;
-
-				try {
-					await waitForServer(url, REUSE_PROBE_MS);
-				} catch {
-					const holder = await inspectHolder(name, port);
-					if (holder === "stopped") {
-						stoppedLeftover = true;
-						return { name, config, reuse: false, inferred: false };
-					}
-
-					const app = { name, port, url, detached: !!holder?.detached };
-					if (holder) {
-						return {
-							name,
-							config,
-							reuse: true,
-							inferred: false,
-							unhealthy: app,
-						};
-					}
-					throw new Error(
-						`${unhealthyAppMessage(app)} Stop the existing process or free the port before reusing it.`,
-					);
-				}
-			}
-
-			const probed = readiness.kind === "http" && readiness.declared;
-			return { name, config, reuse: true, inferred: !probed };
-		}),
+		Object.entries(apps).map(async ([name, config]) => ({
+			name,
+			config,
+			decision: await decide(name, config),
+		})),
 	);
 
-	for (const { name, config, reuse, inferred, unhealthy: sick } of decisions) {
-		if (sick) unhealthy.push(sick);
-		if (reuse) {
-			reusedApps[name] = config;
-			if (inferred) inferredReuseNames.push(name);
-		} else {
-			startApps[name] = config;
-		}
-	}
-
-	return {
-		startApps,
-		reusedApps,
-		inferredReuseNames,
-		unhealthy,
-		portOwners: !options.isPortBusy && !stoppedLeftover ? snapshot : undefined,
+	const classified: ClassifiedCliApps = {
+		startApps: {},
+		reusedApps: {},
+		inferredReuseNames: [],
+		unhealthy: [],
+		portOwners: snapshot,
 	};
+	for (const { name, config, decision } of decisions) {
+		if (decision.kind === "start") {
+			classified.startApps[name] = config;
+			if (decision.freed) classified.portOwners = undefined;
+			continue;
+		}
+		classified.reusedApps[name] = config;
+		if (decision.kind === "unhealthy") classified.unhealthy.push(decision.app);
+		else if (decision.inferred) classified.inferredReuseNames.push(name);
+	}
+	return classified;
 }

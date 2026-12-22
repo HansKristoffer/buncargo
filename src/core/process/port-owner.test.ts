@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
+import type { Clock } from "../clock";
 import { describePortConflict } from "../port-allocation";
 import { externalStackProjectName } from "../ports";
 import { until } from "../test-env.testing";
 import { isProcessAlive } from "./lifecycle";
 import {
-	busySubset,
 	classifyPortOccupant,
 	createPortOwnerSnapshot,
 	createPortOwnerSnapshotAsync,
@@ -15,6 +15,7 @@ import {
 	killPortOwner,
 	killPortOwnerFoundBy,
 	type PortOwner,
+	portsToRead,
 	signalProcessTree,
 	staleStackProject,
 	withBindProbe,
@@ -369,10 +370,10 @@ describe("killPortOwner", () => {
 	});
 });
 
-describe("killPortOwner with onlyPids", () => {
+describe("killPortOwner told which pids", () => {
 	// doctor --fix and the leftover clearing judged one holder, then killed
 	// whatever held the port by the time they got there.
-	it("leaves a holder alone once the port changed hands", async () => {
+	it("leaves alone a holder other than onlyPids, or one in ignorePids", async () => {
 		const listener = Bun.spawn(
 			[
 				process.execPath,
@@ -392,6 +393,10 @@ describe("killPortOwner with onlyPids", () => {
 				onlyPids: [listener.pid + 1_000_000],
 			});
 			expect(stopped).toBe(false);
+			expect(isProcessAlive(listener.pid)).toBe(true);
+
+			const ignored = { skipContainers: true, ignorePids: [listener.pid] };
+			await killPortOwner(port, ignored);
 			expect(isProcessAlive(listener.pid)).toBe(true);
 
 			expect(
@@ -453,8 +458,8 @@ describe("bind probe", () => {
 
 	it("still inspects host listeners when bind probe is unprobeable (e.g. EACCES on < 1024)", () => {
 		const probe = (port: number) => (port === 443 ? "unprobeable" : "free");
-		expect(busySubset([443, 3000], probe)).toEqual([443]);
-		expect(busySubset(undefined, probe)).toBeUndefined();
+		expect(portsToRead([443, 3000], undefined, probe)).toEqual([443]);
+		expect(portsToRead(undefined, undefined, probe)).toBeUndefined();
 	});
 
 	it("names the process listening on a port, and none on a free one", () => {
@@ -492,13 +497,15 @@ describe("bind probe", () => {
 	});
 });
 
-/** A clock that moves only when the code under test sleeps. */
-function steppedClock() {
+/** A clock that jumps ahead instead of waiting. */
+function steppedClock(): Clock {
 	let at = 0;
 	return {
 		now: () => at,
-		sleep: async (ms: number) => {
+		setTimer(fire, ms) {
 			at += ms;
+			queueMicrotask(fire);
+			return () => {};
 		},
 	};
 }
@@ -509,7 +516,7 @@ describe("waitForPortsReleased", () => {
 		const held = await waitForPortsReleased([1, 2], {
 			timeoutMs: 2000,
 			canBind: () => true,
-			...clock,
+			clock,
 		});
 		expect(held).toEqual([]);
 		expect(clock.now()).toBe(0);
@@ -520,7 +527,7 @@ describe("waitForPortsReleased", () => {
 		const held = await waitForPortsReleased([1, 2], {
 			timeoutMs: 2000,
 			canBind: (port) => port === 1 || clock.now() >= 300,
-			...clock,
+			clock,
 		});
 		expect(held).toEqual([]);
 		expect(clock.now()).toBeGreaterThanOrEqual(300);
@@ -532,7 +539,7 @@ describe("waitForPortsReleased", () => {
 		const held = await waitForPortsReleased([1, 2], {
 			timeoutMs: 2000,
 			canBind: (port) => port === 1,
-			...clock,
+			clock,
 		});
 		expect(held).toEqual([2]);
 		expect(clock.now()).toBe(2000);
@@ -546,17 +553,15 @@ describe("currentPortOwner", () => {
 		const clock = steppedClock();
 		const owner = await currentPortOwner(
 			async () => (clock.now() < 200 ? holder : null),
-			{ timeoutMs: 1000, ...clock },
+			1000,
+			clock,
 		);
 		expect(owner).toBeNull();
 	});
 
 	it("names a holder that stays", async () => {
 		const clock = steppedClock();
-		const owner = await currentPortOwner(async () => holder, {
-			timeoutMs: 1000,
-			...clock,
-		});
+		const owner = await currentPortOwner(async () => holder, 1000, clock);
 		expect(owner).toEqual(holder);
 		expect(clock.now()).toBe(1000);
 	});

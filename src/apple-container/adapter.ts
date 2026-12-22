@@ -2,11 +2,7 @@ import { containerNameFor } from "../container-runtime/container-name";
 import { isContainerServing } from "../container-runtime/container-state";
 import { serviceContainerOf } from "../container-runtime/containers";
 import { containerRuntimeDisplayName } from "../container-runtime/names";
-import type {
-	ContainerRuntimeAdapter,
-	EnsureRuntimeOptions,
-} from "../container-runtime/types";
-import type { AppleContainerCli } from "./cli";
+import type { ContainerRuntimeAdapter } from "../container-runtime/types";
 import { APPLE_CONTAINER_COMMAND, createAppleContainerCli } from "./cli";
 import { appleDown, appleStopByIds, appleUp } from "./lifecycle";
 import {
@@ -20,8 +16,6 @@ import { listAppleVolumes, removeAppleVolumes } from "./volumes";
 export interface AppleContainerAdapterOptions {
 	/** Path to the `container` binary; falls back to a PATH lookup. */
 	binary?: string;
-	/** Replaces the real `container` CLI; tests inject a fake. */
-	cli?: AppleContainerCli;
 }
 
 const NO_COMPOSE_PROJECTS =
@@ -30,8 +24,7 @@ const NO_COMPOSE_PROJECTS =
 export function appleContainerRuntimeAdapter(
 	options: AppleContainerAdapterOptions = {},
 ): ContainerRuntimeAdapter {
-	const cli =
-		options.cli ?? createAppleContainerCli({ binary: options.binary });
+	const cli = createAppleContainerCli(options.binary);
 
 	return {
 		name: "apple",
@@ -52,7 +45,7 @@ export function appleContainerRuntimeAdapter(
 			return appleContainerAvailability(cli);
 		},
 
-		ensureRunning(ensureOptions: EnsureRuntimeOptions = {}) {
+		ensureRunning(ensureOptions) {
 			return ensureAppleContainerRunning(cli, ensureOptions);
 		},
 

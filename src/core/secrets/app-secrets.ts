@@ -37,18 +37,11 @@ export async function loadAppSecrets(
 ): Promise<Record<string, Record<string, string>>> {
 	const env = options.env ?? process.env;
 	// An app that declared nothing is not opted in, whatever the defaults say.
-	const appScopes = Object.entries(apps).flatMap(([name, app]) => {
-		if (!app.secrets) return [];
-		const resolved = resolveScopes(app.secrets, undefined, env);
-		return resolved.length > 0 ? [[name, resolved] as const] : [];
-	});
-	if (appScopes.length === 0) return {};
-
-	const scopes = collectScopes(
-		appScopes.map(([name]) => [name, apps[name]?.secrets] as const),
-		undefined,
-		env,
+	const readers = Object.entries(apps).flatMap(([name, app]) =>
+		app.secrets ? [[name, app.secrets] as const] : [],
 	);
+	const scopes = collectScopes(readers, undefined, env);
+	if (scopes.length === 0) return {};
 
 	const elapsed = startTimer();
 	let layers: Record<string, string>[];
@@ -75,12 +68,11 @@ export async function loadAppSecrets(
 	);
 
 	const values: Record<string, Record<string, string>> = {};
-	for (const [name, resolved] of appScopes) {
-		const merged: Record<string, string> = {};
-		for (const scope of resolved) {
-			Object.assign(merged, fetchedByScope.get(scopeKey(scope)));
-		}
-		values[name] = merged;
+	for (const [name, secrets] of readers) {
+		const own = resolveScopes(secrets, undefined, env);
+		if (own.length === 0) continue;
+		const inOrder = own.map((scope) => fetchedByScope.get(scopeKey(scope)));
+		values[name] = Object.assign({}, ...inOrder);
 	}
 	return values;
 }

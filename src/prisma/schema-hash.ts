@@ -1,12 +1,13 @@
 import {
 	type Dirent,
-	existsSync,
 	readdirSync,
 	readFileSync,
+	type Stats,
 	statSync,
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { isRecord } from "hanzio";
+import { isString } from "hanzio";
+import { object } from "../core/json-shape";
 import {
 	readJsonDocumentSync,
 	writeJsonDocumentSync,
@@ -22,6 +23,7 @@ import { projectStateFilePath } from "../core/state-paths";
  */
 
 const FILENAME = "prisma-generate.json";
+const isGenerateRecord = object({ schemaHash: isString });
 
 const EXPLICIT_SCHEMA_SKIP_DIRS = new Set(["node_modules", ".git"]);
 const FALLBACK_SKIP_DIRS = new Set([
@@ -44,62 +46,50 @@ function normalizeRelative(path: string): string {
 	return path.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
 }
 
-function collectPrismaFiles(
-	root: string,
+/** The `.prisma` files under `dir`, relative to it. */
+function prismaFilesUnder(
+	dir: string,
 	skipDirs: ReadonlySet<string>,
-	prefix = "",
-	out: string[] = [],
 ): string[] {
-	const dir = prefix ? join(root, prefix) : root;
 	let entries: Dirent[];
 	try {
 		entries = readdirSync(dir, { withFileTypes: true });
 	} catch {
-		return out;
+		return [];
 	}
-	for (const entry of entries) {
+	return entries.flatMap((entry) => {
+		const { name } = entry;
 		if (entry.isDirectory()) {
-			if (skipDirs.has(entry.name)) continue;
-			collectPrismaFiles(
-				root,
-				skipDirs,
-				prefix ? `${prefix}/${entry.name}` : entry.name,
-				out,
-			);
-		} else if (entry.isFile() && entry.name.endsWith(".prisma")) {
-			out.push(prefix ? `${prefix}/${entry.name}` : entry.name);
+			if (skipDirs.has(name)) return [];
+			const nested = prismaFilesUnder(join(dir, name), skipDirs);
+			return nested.map((file) => `${name}/${file}`);
 		}
-	}
-	return out;
+		return entry.isFile() && name.endsWith(".prisma") ? [name] : [];
+	});
 }
 
-function resolveSchemaFiles(
+/** The schema's files, and the key each has in the hash: its path from `dir`. */
+function schemaFiles(
 	dir: string,
 	schema: string,
 ): Array<{ key: string; path: string }> {
-	if (schema) {
-		const configuredPath = resolve(dir, schema);
-		const keyPrefix = normalizeRelative(relative(dir, configuredPath));
-		try {
-			const stat = statSync(configuredPath);
-			if (stat.isFile()) {
-				return [{ key: keyPrefix, path: configuredPath }];
-			}
-			if (stat.isDirectory()) {
-				return collectPrismaFiles(configuredPath, EXPLICIT_SCHEMA_SKIP_DIRS)
-					.sort()
-					.map((file) => ({
-						key: keyPrefix ? `${keyPrefix}/${file}` : file,
-						path: join(configuredPath, file),
-					}));
-			}
-		} catch {
-			// Fall back to walking `dir` when the configured schema path is absent.
-		}
+	const configured = resolve(dir, schema);
+	let stat: Stats | undefined;
+	try {
+		stat = statSync(configured);
+	} catch {
+		// Absent: every `.prisma` file under `dir` stands in for it.
 	}
-	return collectPrismaFiles(dir, FALLBACK_SKIP_DIRS)
-		.sort()
-		.map((file) => ({ key: file, path: join(dir, file) }));
+
+	const keyOf = (path: string) => normalizeRelative(relative(dir, path));
+	if (stat?.isFile()) return [{ key: keyOf(configured), path: configured }];
+
+	const files = stat?.isDirectory()
+		? prismaFilesUnder(configured, EXPLICIT_SCHEMA_SKIP_DIRS).map((file) =>
+				join(configured, file),
+			)
+		: prismaFilesUnder(dir, FALLBACK_SKIP_DIRS).map((file) => join(dir, file));
+	return files.sort().map((path) => ({ key: keyOf(path), path }));
 }
 
 /**
@@ -111,8 +101,7 @@ export function prismaSchemaHash(
 	dir: string,
 	schema: string,
 ): string | undefined {
-	if (!existsSync(dir)) return undefined;
-	const files = resolveSchemaFiles(dir, schema);
+	const files = schemaFiles(dir, schema);
 	if (files.length === 0) return undefined;
 
 	const hash = new Bun.CryptoHasher("sha256");
@@ -123,11 +112,8 @@ export function prismaSchemaHash(
 }
 
 export function readGeneratedPrismaHash(root: string): string | undefined {
-	return readJsonDocumentSync(projectStateFilePath(root, FILENAME), (value) =>
-		isRecord(value) && typeof value.schemaHash === "string"
-			? { schemaHash: value.schemaHash }
-			: undefined,
-	)?.schemaHash;
+	const path = projectStateFilePath(root, FILENAME);
+	return readJsonDocumentSync(path, isGenerateRecord)?.schemaHash;
 }
 
 /** Best-effort: a checkout that cannot write its state dir just re-checks. */

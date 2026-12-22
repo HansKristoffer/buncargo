@@ -3,26 +3,23 @@ import type { CaptureConfig } from "../types";
 /** What captures read off an app: a resolved one or one as written. */
 type CapturingApp = { captures?: Readonly<Record<string, CaptureConfig>> };
 
-/** Every capture config that asked for `key`, with the value it captured. */
-function capturedWith(
+/** Captured values under the name their capture gives as `key`. */
+function capturedAs(
 	apps: Readonly<Record<string, CapturingApp>>,
 	captured: Readonly<Record<string, string>>,
 	key: "label" | "env",
-	options: { excludeSecret?: boolean } = {},
-): [string, string][] {
-	const skipSecret = key === "label" || options.excludeSecret === true;
-	return Object.values(apps).flatMap((app) =>
-		Object.entries(app.captures ?? {}).flatMap<[string, string]>(
-			([name, capture]) => {
-				const target = capture[key];
-				const value = captured[name];
-
-				if (skipSecret && capture.secret) return [];
-
-				return target && value ? [[target, value]] : [];
-			},
-		),
-	);
+	secrets: "with-secrets" | "without-secrets",
+): Record<string, string> {
+	const values: Record<string, string> = {};
+	for (const app of Object.values(apps)) {
+		for (const [name, capture] of Object.entries(app.captures ?? {})) {
+			const target = capture[key];
+			const value = captured[name];
+			const hidden = capture.secret && secrets === "without-secrets";
+			if (target && value && !hidden) values[target] = value;
+		}
+	}
+	return values;
 }
 
 /**
@@ -50,7 +47,7 @@ export function labelledCaptures(
 	apps: Readonly<Record<string, CapturingApp>>,
 	captured: Readonly<Record<string, string>>,
 ): Record<string, string> {
-	return Object.fromEntries(capturedWith(apps, captured, "label"));
+	return capturedAs(apps, captured, "label", "without-secrets");
 }
 
 /** Captured values under their `env` name. */
@@ -58,7 +55,7 @@ export function capturedEnv(
 	apps: Readonly<Record<string, CapturingApp>>,
 	captured: Readonly<Record<string, string>>,
 ): Record<string, string> {
-	return Object.fromEntries(capturedWith(apps, captured, "env"));
+	return capturedAs(apps, captured, "env", "with-secrets");
 }
 
 /** Non-secret captured values under their `env` name, safe for `runs.json` exports. */
@@ -66,9 +63,7 @@ export function publicCapturedEnv(
 	apps: Readonly<Record<string, CapturingApp>>,
 	captured: Readonly<Record<string, string>>,
 ): Record<string, string> {
-	return Object.fromEntries(
-		capturedWith(apps, captured, "env", { excludeSecret: true }),
-	);
+	return capturedAs(apps, captured, "env", "without-secrets");
 }
 
 /** Env var names populated by `secret: true` captures across all configured apps. */

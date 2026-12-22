@@ -4,7 +4,7 @@ import { freePorts } from "../core/test-env.testing";
 import { service } from "../docker-compose/services";
 import {
 	ensureMinioBuckets,
-	initializeReadyServices,
+	initializeReadyService,
 	minioBucketPolicyJson,
 	signS3Request,
 } from "./minio-buckets";
@@ -41,7 +41,7 @@ describe("minioBucketPolicyJson", () => {
 	});
 });
 
-describe("ensureMinioBuckets & initializeReadyServices", () => {
+describe("ensureMinioBuckets & initializeReadyService", () => {
 	it("creates buckets idempotently and applies or clears anonymous policies", async () => {
 		const [port] = freePorts(1);
 		if (!port) throw new Error("expected free port");
@@ -100,7 +100,7 @@ describe("ensureMinioBuckets & initializeReadyServices", () => {
 				}),
 			});
 
-			await initializeReadyServices(resolved, { minio: port });
+			await initializeReadyService(resolved.minio, port);
 
 			expect([...buckets].sort()).toEqual(["existing", "private", "uploads"]);
 			expect(policies.has("private")).toBe(false);
@@ -146,6 +146,33 @@ describe("ensureMinioBuckets & initializeReadyServices", () => {
 		}
 	});
 
+	it("says what MinIO answered when it never gets ready, not that it could not be reached", async () => {
+		// The retry at the deadline had a millisecond to be answered in, so its
+		// own timeout replaced every 503 before it.
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			async fetch() {
+				await Bun.sleep(20);
+				return new Response("XMinioServerNotInitialized", { status: 503 });
+			},
+		});
+
+		try {
+			await expect(
+				ensureMinioBuckets({
+					endpoint: `http://127.0.0.1:${server.port}`,
+					accessKey: "minioadmin",
+					secretKey: "minioadmin",
+					buckets: [{ name: "brain" }],
+					readyTimeoutMs: 150,
+				}),
+			).rejects.toThrow(/HTTP 503 \(XMinioServerNotInitialized\)/);
+		} finally {
+			server.stop(true);
+		}
+	});
+
 	it("surfaces an HTTP failure with the bucket name and remediation", async () => {
 		const [port] = freePorts(1);
 		if (!port) throw new Error("expected free port");
@@ -163,6 +190,7 @@ describe("ensureMinioBuckets & initializeReadyServices", () => {
 					accessKey: "bad",
 					secretKey: "creds",
 					buckets: [{ name: "brain" }],
+					readyTimeoutMs: 5_000,
 				}),
 			).rejects.toThrow(
 				/Failed to create bucket on MinIO bucket "brain".*HTTP 403.*AccessDenied.*service\.minio\(\)/,

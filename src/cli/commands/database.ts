@@ -4,11 +4,8 @@ import {
 	type Credentials,
 	postgresCredentials,
 } from "../../core/service-identity";
-import type {
-	AnyDevEnvironment,
-	ResolvedService,
-	WithServicesOptions,
-} from "../../types";
+import { LOOPBACK_HOSTNAMES, postgresUrl } from "../../prisma/foreign-urls";
+import type { AnyDevEnvironment, WithServicesOptions } from "../../types";
 import { CliError } from "../errors";
 
 /**
@@ -26,10 +23,10 @@ export const SCRATCH_PREFIX = "scratch_";
  */
 const DATABASE_NAME = /^[A-Za-z_][A-Za-z0-9_$-]{0,62}$/;
 
-export function assertDatabaseName(name: string, flag: string): void {
+export function assertDatabaseName(name: string): void {
 	if (DATABASE_NAME.test(name)) return;
 	throw new CliError(
-		`${flag} takes a database name (letters, digits, _, $ and -, starting with a letter or _): got "${name}".`,
+		`--db takes a database name (letters, digits, _, $ and -, starting with a letter or _): got "${name}".`,
 	);
 }
 
@@ -48,22 +45,11 @@ export function databaseUrl(
 
 /** The host port of service `name`, which a database URL needs. */
 export function servicePort(env: AnyDevEnvironment, name: string): number {
-	const port = (env.ports as Record<string, number | undefined>)[name];
+	const port = env.ports[name];
 	if (port !== undefined) return port;
 	throw new CliError(`${name} has no port in ${env.projectName}.`, [
 		"Give the service a port in dev.config.ts, as service.postgres() does.",
 	]);
-}
-
-/** The first service built on the Postgres preset, for `--db`. */
-function findPostgresService(
-	services: Record<string, ResolvedService>,
-): { name: string; service: ResolvedService } | undefined {
-	for (const [name, service] of Object.entries(services)) {
-		if (service.preset === "postgres") return { name, service };
-	}
-
-	return undefined;
 }
 
 interface DatabaseTarget {
@@ -73,29 +59,23 @@ interface DatabaseTarget {
 	database: string;
 }
 
-const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
-
 export function databaseTarget(
 	port: number,
 	database: string,
-	serviceUrl: string | undefined,
+	serviceUrl: string,
 ): DatabaseTarget {
-	const hosts = new Set(LOOPBACK_HOSTS);
-	if (serviceUrl !== undefined && URL.canParse(serviceUrl)) {
-		hosts.add(new URL(serviceUrl).hostname);
-	}
+	const hosts = new Set(LOOPBACK_HOSTNAMES);
+	if (URL.canParse(serviceUrl)) hosts.add(new URL(serviceUrl).hostname);
 
 	return { hosts, port, database };
 }
 
 function pointsAt(value: string, target: DatabaseTarget): URL | undefined {
-	if (!/^postgres(ql)?:\/\//.test(value) || !URL.canParse(value)) {
-		return undefined;
-	}
-
-	const url = new URL(value);
+	const url = postgresUrl(value);
 	const samePlace =
-		target.hosts.has(url.hostname) && url.port === String(target.port);
+		url !== undefined &&
+		target.hosts.has(url.hostname) &&
+		url.port === String(target.port);
 	if (!samePlace) return undefined;
 
 	try {
@@ -194,7 +174,7 @@ async function databaseExists(
 const SYSTEM_DATABASE_DEPS = {
 	exists: databaseExists,
 	/** The variables the command would see before the rewrite. */
-	inherited: process.env as Readonly<Record<string, string | undefined>>,
+	inherited: process.env,
 };
 
 /**
@@ -209,16 +189,19 @@ export async function databaseOverrides(
 	name: string,
 	deps: typeof SYSTEM_DATABASE_DEPS = SYSTEM_DATABASE_DEPS,
 ): Promise<Record<string, string>> {
-	assertDatabaseName(name, "--db");
-	const postgres = findPostgresService(env.services);
+	assertDatabaseName(name);
+	const postgres = Object.entries(env.services).find(
+		([, service]) => service.preset === "postgres",
+	);
 	if (!postgres) {
 		throw new CliError(
 			"--db needs a Postgres service, and this config has none.",
 		);
 	}
 
-	const port = servicePort(env, postgres.name);
-	const credentials = postgresCredentials(postgres.service);
+	const [serviceName, service] = postgres;
+	const port = servicePort(env, serviceName);
+	const credentials = postgresCredentials(service);
 	const ownDatabase = credentials.database;
 
 	const exists = await deps.exists(
@@ -227,7 +210,7 @@ export async function databaseOverrides(
 	);
 	if (exists === undefined) {
 		throw new CliError(
-			`Could not reach ${postgres.name} for ${env.projectName} on port ${port} to find database "${name}".`,
+			`Could not reach ${serviceName} for ${env.projectName} on port ${port} to find database "${name}".`,
 			[
 				"Start it: buncargo sql --create-scratch=<name>, or buncargo dev --up-only",
 			],
@@ -235,15 +218,11 @@ export async function databaseOverrides(
 	}
 
 	if (!exists) {
-		const scratch = name.startsWith(SCRATCH_PREFIX)
-			? name.slice(SCRATCH_PREFIX.length)
-			: undefined;
-		const create =
-			scratch === undefined
-				? `Create one: buncargo sql --create-scratch=<name>, then pass --db=${SCRATCH_PREFIX}<name>`
-				: `Create it: buncargo sql --create-scratch=${scratch}`;
+		const create = name.startsWith(SCRATCH_PREFIX)
+			? `Create it: buncargo sql --create-scratch=${name.slice(SCRATCH_PREFIX.length)}`
+			: `Create one: buncargo sql --create-scratch=<name>, then pass --db=${SCRATCH_PREFIX}<name>`;
 		throw new CliError(
-			`Database "${name}" does not exist in ${postgres.name} (port ${port}).`,
+			`Database "${name}" does not exist in ${serviceName} (port ${port}).`,
 			[create, `List them: buncargo sql -c '\\l'`],
 		);
 	}
@@ -252,17 +231,14 @@ export async function databaseOverrides(
 	const computed: Record<string, string> = isKnownApp
 		? env.buildAppEnvVars(app)
 		: env.buildEnvVars();
-	const serviceUrl = (env.urls as Record<string, string | undefined>)[
-		postgres.name
-	];
 	const overrides = pointEnvAtDatabase(
 		{ ...deps.inherited, ...computed },
-		databaseTarget(port, ownDatabase, serviceUrl),
+		databaseTarget(port, ownDatabase, env.urls[serviceName]),
 		name,
 	);
 	if (Object.keys(overrides).length === 0) {
 		throw new CliError(
-			`No variable points at ${postgres.name}'s database "${ownDatabase}" on port ${port}, so --db=${name} would change nothing.`,
+			`No variable points at ${serviceName}'s database "${ownDatabase}" on port ${port}, so --db=${name} would change nothing.`,
 			["See the variables: buncargo env"],
 		);
 	}

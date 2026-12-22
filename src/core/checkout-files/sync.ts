@@ -9,11 +9,14 @@ import { dirname, join, resolve, sep } from "node:path";
 import { parseEnv } from "node:util";
 import {
 	getErrorMessage,
+	isOneOf,
 	isRecord,
+	isString,
 	typedSwitch,
 	typedSwitchGroup,
 } from "hanzio";
 import { git, gitIgnoreBatch } from "../git";
+import { type Guarded, object } from "../json-shape";
 import {
 	readJsonDocumentSync,
 	writeFileAtomicSync,
@@ -29,11 +32,7 @@ import {
 import { formatStep, formatWarn } from "../style";
 import { DotenvMergeError, type MergeSide, mergeDotenv } from "./dotenv-merge";
 import { resolveRepoKey } from "./repo-key";
-import {
-	type CheckoutFileSpec,
-	checkoutFileErrors,
-	checkoutFileSpecs,
-} from "./spec";
+import { type CheckoutFileSpec, declaredCheckoutFiles } from "./spec";
 import {
 	MAX_FILE_BYTES,
 	type Manifest,
@@ -130,33 +129,24 @@ export interface CheckoutFilesReport {
 	files: CheckoutFileStatus[];
 }
 
-type Log = (line: string) => void;
-
-export interface CheckoutFilesOptions {
-	/** Status lines; never values. Defaults to stderr. */
-	log?: Log;
-}
-
 const STATE_FILE = "files.json";
 
-type CheckoutState = Record<string, { base: string }>;
+const isSyncedFile = object({ base: isString });
+const isCheckoutState = object({
+	version: isOneOf([1] as const),
+	files: isRecord,
+});
+type CheckoutState = Record<string, Guarded<typeof isSyncedFile>>;
 
-/** Never synced, or damaged: every file starts without a base. */
+/** A file never synced, or whose entry is damaged, starts without a base. */
 function readCheckoutState(root: string): CheckoutState {
-	const files = readJsonDocumentSync(
-		projectStateFilePath(root, STATE_FILE),
-		(value) =>
-			isRecord(value) && value.version === 1 && isRecord(value.files)
-				? value.files
-				: undefined,
+	const path = projectStateFilePath(root, STATE_FILE);
+	const files = readJsonDocumentSync(path, isCheckoutState)?.files ?? {};
+	return Object.fromEntries(
+		Object.entries(files).flatMap(([name, entry]) =>
+			isSyncedFile(entry) ? [[name, entry]] : [],
+		),
 	);
-
-	const state: CheckoutState = {};
-	for (const [path, entry] of Object.entries(files ?? {})) {
-		const base = isRecord(entry) ? entry.base : undefined;
-		if (typeof base === "string") state[path] = { base };
-	}
-	return state;
 }
 
 function writeCheckoutState(root: string, files: CheckoutState): void {
@@ -202,6 +192,12 @@ function baseCopyRepair(root: string, view: View): Buffer | undefined {
 	return undefined;
 }
 
+/** Owner-only, like the store's files: a base copy holds the same secrets. */
+function writeBaseCopy(root: string, path: string, data: Uint8Array): void {
+	const modes = { mode: 0o600, dirMode: 0o700 };
+	writeFileAtomicSync(baseCopyPath(root, path), data, modes);
+}
+
 /** Record `data` as the base of `path`: its hash in the state, its content beside it. */
 function recordBase(
 	root: string,
@@ -210,12 +206,9 @@ function recordBase(
 	data: Uint8Array,
 	hash: string,
 ): void {
-	writeFileAtomicSync(baseCopyPath(root, path), data, BASE_COPY_MODES);
+	writeBaseCopy(root, path, data);
 	state[path] = { base: hash };
 }
-
-/** Like the store's files: a base copy holds the same secrets. */
-const BASE_COPY_MODES = { mode: 0o600, dirMode: 0o700 };
 
 /**
  * The checkout's copy: its bytes and their hash, or why it cannot be used
@@ -230,11 +223,7 @@ function checkoutPath(root: string, path: string): string {
 }
 
 /** A checkout file as it is on disk, refusing what buncargo must not touch. */
-function readLocal(
-	root: string,
-	path: string,
-	realRoot = realpathSync(root),
-): Local {
+function readLocal(root: string, path: string, realRoot: string): Local {
 	const full = checkoutPath(root, path);
 	// A symlinked parent directory would put the file outside the checkout.
 	let ancestor = dirname(full);
@@ -309,18 +298,19 @@ export function gitignoreRefusals(
 }
 
 /**
- * The store's copy: its entry's hash and flag, and its bytes unless they are
+ * The store's copy: its entry's hash, and its bytes unless they are
  * `unreadable`. The hash alone decides the file's state, so a torn data file
  * is a copy not readable yet, never a missing one to adopt a checkout's over.
  */
-type StoreCopy = { hash: string; machine: boolean } & StoreData;
+type StoreCopy = { hash: string } & StoreData;
 
 interface View {
 	spec: CheckoutFileSpec;
 	local: Local;
 	base?: string;
 	store?: StoreCopy;
-	templateHash?: string;
+	/** Not read for a file in sync, whose state it cannot change. */
+	template?: Local;
 }
 
 interface Opened {
@@ -342,67 +332,74 @@ export function openCheckoutFiles(
 		throw new Error(
 			`${root} is not in a git repository, and checkout files need one.`,
 		);
-	return readOpened(root, specs, repoKey, storeDir(repoKey));
+	return readOpened(root, specs, repoKey);
 }
 
 function readOpened(
 	root: string,
 	specs: readonly CheckoutFileSpec[],
 	repoKey: string,
-	dir: string,
 ): Opened {
+	const dir = storeDir(repoKey);
 	const manifest = readStoreManifest(dir);
 	const state = readCheckoutState(root);
 	const realRoot = realpathSync(root);
 	const views = specs.map((spec): View => {
-		const local = readLocal(root, spec.path, realRoot);
-		const entry = manifest?.files[spec.path];
+		const { path, template } = spec;
+		const local = readLocal(root, path, realRoot);
+		const base = state[path]?.base;
+		const entry = manifest?.files[path];
+
 		// Already in sync: skip reading the store blob and the template.
-		const inSyncData =
-			local.data !== undefined && entry?.sha256 === local.hash
-				? local.data
-				: undefined;
-		const store: StoreCopy | undefined = entry && {
-			hash: entry.sha256,
-			machine: entry.machine,
-			...(inSyncData
-				? { kind: "ok" as const, data: inSyncData }
-				: readStoreData(dir, spec.path, entry)),
-		};
-		const template = inSyncData
-			? undefined
-			: readTemplate(root, spec, realRoot);
+		if (local.data && entry?.sha256 === local.hash) {
+			const store = { kind: "ok", data: local.data, hash: local.hash } as const;
+			return { spec, local, base, store };
+		}
 		return {
 			spec,
 			local,
-			base: state[spec.path]?.base,
-			store,
-			templateHash: template ? sha256Hex(template) : undefined,
+			base,
+			store: entry && {
+				hash: entry.sha256,
+				...readStoreData(dir, path, entry),
+			},
+			template: template ? readLocal(root, template, realRoot) : undefined,
 		};
 	});
 	return { repoKey, dir, manifest, state, views };
 }
 
-function stateOf(view: View): FileState {
-	return fileState(
-		view.local.hash,
-		view.base,
-		view.store?.hash,
-		view.templateHash,
+/** What {@link fileState} and {@link syncAction} decide from, in their order. */
+function hashesOf(view: View) {
+	const { local, base, store, template } = view;
+	return [local.hash, base, store?.hash, template?.hash] as const;
+}
+
+/**
+ * {@link mergeDotenv} on the copies' bytes. Bytes that are not UTF-8 throw a
+ * TypeError.
+ */
+function mergeCopies(
+	base: Uint8Array | undefined,
+	local: Uint8Array,
+	store: Uint8Array,
+	take?: ReadonlyMap<string, MergeSide>,
+) {
+	const decoder = new TextDecoder("utf-8", { fatal: true });
+	return mergeDotenv(
+		decoder.decode(base),
+		decoder.decode(local),
+		decoder.decode(store),
+		take,
 	);
 }
 
 /** Whether `files merge` would read the checkout's copy, the store's and the base as dotenv. */
 function isMergeable(root: string, view: View): boolean {
 	if (!view.local.data || view.store?.kind !== "ok") return false;
-	const decoder = new TextDecoder("utf-8", { fatal: true });
 	const base = readBaseCopy(root, view.spec.path, view.base);
 	try {
-		mergeDotenv(
-			decoder.decode(base ?? new Uint8Array()),
-			decoder.decode(view.local.data),
-			decoder.decode(view.store.data),
-		);
+		mergeCopies(base, view.local.data, view.store.data);
 		return true;
 	} catch {
 		return false;
@@ -418,7 +415,7 @@ function reportOf(
 		repoKey: opened.repoKey,
 		files: opened.views.map((view) => {
 			const refusal = view.local.refusal ?? refusals.get(view.spec.path);
-			const state = stateOf(view);
+			const state = fileState(...hashesOf(view));
 			return {
 				path: view.spec.path,
 				state,
@@ -435,9 +432,9 @@ function reportOf(
 /** The configured files named in `paths`, all of them when none are named. */
 export function selectSpecs(
 	specs: readonly CheckoutFileSpec[],
-	paths: readonly string[] | undefined,
+	paths: readonly string[],
 ): CheckoutFileSpec[] {
-	if (!paths || paths.length === 0) return [...specs];
+	if (paths.length === 0) return [...specs];
 	return paths.map((path) => {
 		const spec = specs.find((entry) => entry.path === path);
 		if (!spec)
@@ -464,16 +461,6 @@ export function inspectCheckoutFiles(
 	);
 }
 
-function readTemplate(
-	root: string,
-	spec: CheckoutFileSpec,
-	realRoot?: string,
-): Buffer | undefined {
-	return spec.template
-		? readLocal(root, spec.template, realRoot).data
-		: undefined;
-}
-
 const lastReports = new Map<string, CheckoutFilesReport>();
 
 /**
@@ -484,16 +471,14 @@ export function lastSyncReport(root: string): CheckoutFilesReport | undefined {
 	return lastReports.get(root);
 }
 
-const defaultLog: Log = (line) => console.error(line);
-
-function warnRefusal(log: Log, path: string, refusal: string): void {
+function warnRefusal(path: string, refusal: string): void {
 	let fix = "";
 	if (refusal === "is not gitignored")
 		fix = " `buncargo setup` adds it to .gitignore.";
 	else if (refusal === "is tracked by git")
 		fix = ` Untrack it with \`git rm --cached ${path}\` and gitignore it.`;
 
-	log(formatWarn(`Skipped ${path}: it ${refusal}.${fix}`));
+	console.error(formatWarn(`Skipped ${path}: it ${refusal}.${fix}`));
 }
 
 /**
@@ -506,7 +491,8 @@ function warnRefusal(log: Log, path: string, refusal: string): void {
 export async function syncCheckoutFiles(
 	root: string,
 	specs: readonly CheckoutFileSpec[],
-	options: CheckoutFilesOptions & {
+	options: {
+		/** Only these files. */
 		paths?: readonly string[];
 		/** Back up local edits and take the store's copy. */
 		force?: boolean;
@@ -514,8 +500,7 @@ export async function syncCheckoutFiles(
 		ci?: boolean;
 	} = {},
 ): Promise<CheckoutFilesReport> {
-	const log = options.log ?? defaultLog;
-	const selected = selectSpecs(specs, options.paths);
+	const selected = selectSpecs(specs, options.paths ?? []);
 	let opened = openCheckoutFiles(root, selected);
 
 	if (options.ci && !opened.manifest) {
@@ -526,40 +511,32 @@ export async function syncCheckoutFiles(
 	}
 
 	const plan = (view: View): Planned => {
-		const action = syncAction(
-			view.local.hash,
-			view.base,
-			view.store?.hash,
-			view.templateHash,
-		);
+		const action = syncAction(...hashesOf(view));
 		const planned =
 			action === "leave" && options.force && view.store ? "force" : action;
 		const takesStoreData = planned === "copy" || planned === "force";
 		if (takesStoreData && view.store?.kind === "unreadable") return "wait";
-		if (planned === "template" && !view.templateHash) return "none";
+		if (planned === "template" && !view.template?.data) return "none";
 		return planned;
 	};
-	const needsWrite = (view: View) =>
-		!["none", "leave", "wait"].includes(plan(view));
+	const needsWrite = (view: View) => {
+		const action = plan(view);
+		return action === "record-base" || WRITES_A_FILE.has(action);
+	};
 	const needsBaseCopy = (view: View) =>
 		baseCopyRepair(root, view) !== undefined;
 
 	let refusals = new Map<string, string>();
 	if (opened.views.some(needsWrite) || opened.views.some(needsBaseCopy))
 		await withStoreLock(opened.dir, () => {
-			opened = readOpened(root, selected, opened.repoKey, opened.dir);
+			opened = readOpened(root, selected, opened.repoKey);
 			if (opened.views.some(needsWrite)) {
-				refusals = apply(root, opened, plan, log);
-				opened = readOpened(root, selected, opened.repoKey, opened.dir);
+				refusals = apply(root, opened, plan);
+				opened = readOpened(root, selected, opened.repoKey);
 			}
 			for (const view of opened.views) {
 				const data = baseCopyRepair(root, view);
-				if (data)
-					writeFileAtomicSync(
-						baseCopyPath(root, view.spec.path),
-						data,
-						BASE_COPY_MODES,
-					);
+				if (data) writeBaseCopy(root, view.spec.path, data);
 			}
 		});
 
@@ -568,7 +545,7 @@ export async function syncCheckoutFiles(
 	for (const view of opened.views) {
 		if (plan(view) !== "wait") continue;
 		const path = view.spec.path;
-		log(
+		console.error(
 			formatWarn(
 				`Left ${path} alone: ${unreadableStoreCopy(path, "the command")}`,
 			),
@@ -580,7 +557,7 @@ export async function syncCheckoutFiles(
 		const keep = mergeable
 			? `Merge them key by key with \`buncargo files merge ${path}\`, keep`
 			: "Keep";
-		log(
+		console.error(
 			formatWarn(
 				`${path} has local edits and the file store changed too. ${keep} yours with \`buncargo files save ${path}\`, or take the store's with \`buncargo files pull --force ${path}\` (yours is backed up).`,
 			),
@@ -599,37 +576,36 @@ function unreadableStoreCopy(path: string, retry: string): string {
 /** `wait`: a copy from the store whose bytes are unreadable for now. */
 type Planned = SyncAction | "force" | "wait";
 
+/** What writes the file itself, here or in the store, so git must ignore it. */
+const WRITES_A_FILE: ReadonlySet<Planned> = new Set([
+	"copy",
+	"force",
+	"adopt",
+	"template",
+]);
+
 /** Carry out a plan under the lock; returns the gitignore refusals it met. */
 function apply(
 	root: string,
 	opened: Opened,
 	plan: (view: View) => Planned,
-	log: Log,
 ): Map<string, string> {
 	const now = new Date();
-	const actions = new Map(opened.views.map((view) => [view, plan(view)]));
-	const writing = opened.views.filter((view) => {
-		const action = actions.get(view);
-		const writesNothing =
-			action === "none" ||
-			action === "leave" ||
-			action === "wait" ||
-			action === "record-base";
-		return !writesNothing;
-	});
+	const planned = opened.views.map((view) => ({ view, action: plan(view) }));
 	const refusals = gitignoreRefusals(
 		root,
-		writing.map((view) => view.spec.path),
+		planned
+			.filter(({ action }) => WRITES_A_FILE.has(action))
+			.map(({ view }) => view.spec.path),
 	);
 
 	const storeWrites: StoreWrite[] = [];
 	const state = { ...opened.state };
-	for (const view of opened.views) {
+	for (const { view, action } of planned) {
 		const { path, machine } = view.spec;
-		const action = actions.get(view) ?? "none";
 		const refusal = view.local.refusal ?? refusals.get(path);
-		if (refusal && writing.includes(view)) {
-			warnRefusal(log, path, refusal);
+		if (refusal && WRITES_A_FILE.has(action)) {
+			warnRefusal(path, refusal);
 			continue;
 		}
 		typedSwitch(action, {
@@ -641,7 +617,7 @@ function apply(
 				if (view.store?.kind !== "ok") return;
 				if (copying === "force" && view.local.data) {
 					const backup = backUp(root, path, view.local.data, now);
-					log(
+					console.error(
 						formatStep(
 							`Replaced ${path} with the file store's copy; yours is in ${backup}`,
 						),
@@ -650,7 +626,7 @@ function apply(
 					const message = view.local.data
 						? `Updated ${path} from the file store`
 						: `Copied ${path} from the file store`;
-					log(formatStep(message));
+					console.error(formatStep(message));
 				}
 
 				writeLocal(root, path, view.store.data);
@@ -660,14 +636,13 @@ function apply(
 				if (!view.local.data) return;
 				storeWrites.push({ path, data: view.local.data, machine });
 				recordBase(root, state, path, view.local.data, view.local.hash);
-				log(formatStep(`Saved ${path} to the file store`));
+				console.error(formatStep(`Saved ${path} to the file store`));
 			},
 			template: () => {
-				const data = readTemplate(root, view.spec);
-				if (!data) return;
+				if (!view.template?.data) return;
 				// Not stored: a load adopts the copy once it is filled in.
-				writeLocal(root, path, data);
-				log(
+				writeLocal(root, path, view.template.data);
+				console.error(
 					formatStep(`Created ${path} from ${view.spec.template}; fill it in`),
 				);
 			},
@@ -688,14 +663,13 @@ function apply(
 export async function saveCheckoutFiles(
 	root: string,
 	specs: readonly CheckoutFileSpec[],
-	options: CheckoutFilesOptions & { paths?: readonly string[] } = {},
+	paths: readonly string[],
 ): Promise<{ failed: string[] }> {
-	const log = options.log ?? defaultLog;
-	const selected = selectSpecs(specs, options.paths);
+	const selected = selectSpecs(specs, paths);
 	const first = openCheckoutFiles(root, selected);
 	const failed: string[] = [];
 	await withStoreLock(first.dir, () => {
-		const opened = readOpened(root, selected, first.repoKey, first.dir);
+		const opened = readOpened(root, selected, first.repoKey);
 		const refusals = gitignoreRefusals(
 			root,
 			opened.views
@@ -709,15 +683,17 @@ export async function saveCheckoutFiles(
 			const refusal = view.local.refusal ?? refusals.get(path);
 			if (refusal || !view.local.data) {
 				failed.push(path);
-				if (refusal) warnRefusal(log, path, refusal);
+				if (refusal) warnRefusal(path, refusal);
 				else
-					log(formatWarn(`${path} is not in this checkout; nothing to save.`));
+					console.error(
+						formatWarn(`${path} is not in this checkout; nothing to save.`),
+					);
 				continue;
 			}
 			writes.push({ path, data: view.local.data, machine });
 			recordBase(root, state, path, view.local.data, view.local.hash);
 			if (view.store?.hash !== view.local.hash)
-				log(formatStep(`Saved ${path} to the file store`));
+				console.error(formatStep(`Saved ${path} to the file store`));
 		}
 		if (writes.length > 0)
 			writeStoreEntries(opened.dir, opened.manifest, writes);
@@ -736,8 +712,6 @@ export interface MergeResult {
 	 * addition or a conflict, so a key removed on one side comes back.
 	 */
 	base: boolean;
-	/** Where the checkout's copy was backed up before it was replaced. */
-	backup?: string;
 	/** The checkout's copy, the store's and the base this merge read, as one hash. */
 	inputs: string;
 }
@@ -759,29 +733,24 @@ export async function mergeCheckoutFile(
 	root: string,
 	specs: readonly CheckoutFileSpec[],
 	path: string,
-	options: CheckoutFilesOptions & {
-		take?: ReadonlyMap<string, MergeSide>;
-		answered?: MergeAnswers;
-	} = {},
+	{
+		take,
+		answered,
+	}: { take: ReadonlyMap<string, MergeSide>; answered?: MergeAnswers },
 ): Promise<MergeResult> {
-	const log = options.log ?? defaultLog;
 	const selected = selectSpecs(specs, [path]);
 	const first = openCheckoutFiles(root, selected);
 	return withStoreLock(first.dir, () => {
-		const opened = readOpened(root, selected, first.repoKey, first.dir);
-		const view = opened.views[0];
-		const local = view?.local.data;
-		const localHash = view?.local.hash;
-		const store = view?.store;
+		const opened = readOpened(root, selected, first.repoKey);
+		const [view] = opened.views;
+		const { local, store } = view;
 
-		if (!view || !local || !localHash) {
-			const refusal = view?.local.refusal;
+		if (!local.data)
 			throw new Error(
-				refusal
-					? `Cannot merge ${path}: it ${refusal}.`
+				local.refusal
+					? `Cannot merge ${path}: it ${local.refusal}.`
 					: `${path} is not in this checkout. \`buncargo files pull ${path}\` copies the store's.`,
 			);
-		}
 		if (!store)
 			throw new Error(
 				`The file store has no ${path}. \`buncargo files save ${path}\` stores this checkout's.`,
@@ -797,26 +766,23 @@ export async function mergeCheckoutFile(
 		// apply only while the copies are still the ones they were asked about.
 		const baseData = readBaseCopy(root, path, view.base);
 		const base = baseData !== undefined;
-		const read = `${localHash}:${store.hash}:${base ? view.base : ""}`;
-		const inputs = sha256Hex(Buffer.from(read));
-		if (localHash === store.hash)
+		const inputs = sha256Hex(
+			`${local.hash}:${store.hash}:${base ? view.base : ""}`,
+		);
+		if (local.hash === store.hash)
 			return { conflicts: [], merged: false, base, inputs };
 
-		const answered =
-			options.answered?.inputs === inputs ? options.answered.take : [];
-		const take = new Map([...(options.take ?? []), ...answered]);
+		const answers = answered?.inputs === inputs ? answered.take : [];
 
 		let result: ReturnType<typeof mergeDotenv>;
 		try {
-			const decoder = new TextDecoder("utf-8", { fatal: true });
-			result = mergeDotenv(
-				decoder.decode(baseData ?? new Uint8Array()),
-				decoder.decode(local),
-				decoder.decode(store.data),
-				take,
+			result = mergeCopies(
+				baseData,
+				local.data,
+				store.data,
+				new Map([...take, ...answers]),
 			);
 		} catch (error) {
-			// A fatal TextDecoder throws a TypeError for bytes that are not UTF-8.
 			let reason: string | undefined;
 			if (error instanceof DotenvMergeError) reason = error.message;
 			else if (error instanceof TypeError) reason = "It is not UTF-8 text.";
@@ -833,8 +799,8 @@ export async function mergeCheckoutFile(
 		const hash = sha256Hex(data);
 
 		let backup: string | undefined;
-		if (hash !== localHash) {
-			backup = backUp(root, path, local);
+		if (hash !== local.hash) {
+			backup = backUp(root, path, local.data);
 			writeLocal(root, path, data);
 		}
 		if (hash !== store.hash)
@@ -846,20 +812,14 @@ export async function mergeCheckoutFile(
 		recordBase(root, state, path, data, hash);
 		writeCheckoutState(root, state);
 
-		log(
+		console.error(
 			formatStep(
 				backup
 					? `Merged ${path} into this checkout and the file store; your copy before the merge is in ${backup}`
 					: `Merged ${path} into the file store`,
 			),
 		);
-		return {
-			conflicts: [],
-			merged: true,
-			base,
-			inputs,
-			...(backup ? { backup } : {}),
-		};
+		return { conflicts: [], merged: true, base, inputs };
 	});
 }
 
@@ -888,14 +848,11 @@ export function dotenvKeyDiff(
  */
 export async function syncConfiguredCheckoutFiles(
 	root: string,
-	config: unknown,
+	config: Readonly<Record<string, unknown>>,
 ): Promise<void> {
-	const options = (config as { options?: Record<string, unknown> } | undefined)
-		?.options;
-	const raw = options?.checkoutFiles;
+	const options = isRecord(config.options) ? config.options : {};
 	// An invalid value is reported by config validation, with the others.
-	if (!raw || checkoutFileErrors(raw).length > 0) return;
-	const specs = checkoutFileSpecs(raw);
+	const specs = declaredCheckoutFiles(options.checkoutFiles);
 	if (specs.length === 0) return;
 	try {
 		await syncCheckoutFiles(root, specs, { ci: isCI() });
@@ -904,7 +861,7 @@ export async function syncConfiguredCheckoutFiles(
 		console.error(formatWarn(`Checkout files were not synced: ${reason}`));
 	}
 
-	const envFiles = Array.isArray(options?.envFiles) ? options.envFiles : [];
+	const envFiles = Array.isArray(options.envFiles) ? options.envFiles : [];
 	for (const entry of envFiles) {
 		const file = typeof entry === "string" ? { path: entry } : entry;
 		if (file?.optional || typeof file?.path !== "string") continue;

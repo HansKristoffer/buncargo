@@ -1,5 +1,6 @@
 import { existsSync, rmSync } from "node:fs";
-import { getErrorMessage, isRecord, typedSwitch } from "hanzio";
+import { getErrorMessage, isNumber, isString, typedSwitch } from "hanzio";
+import { arrayOf, type Guarded, object, refine } from "../json-shape";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "../registry-file";
 import {
 	chownToInvokingUser,
@@ -40,18 +41,22 @@ import {
  */
 const HOSTS_SERVICE_MANIFEST_VERSION = 2;
 
-export interface HostsServiceManifest {
-	version: number;
-	/** What the installed daemon speaks (`protocol.ts`). */
-	protocol: number;
-	/** The buncargo the installed bundle was built from. */
-	buncargoVersion: string;
-	/** Interpreter the service runs, normally the Bun binary. */
-	program: string;
-	/** Arguments, the first of which is the installed daemon bundle. */
-	args: string[];
-	installedAt: string;
-}
+const isManifest = refine(
+	object({
+		version: isNumber,
+		/** What the installed daemon speaks (`protocol.ts`). */
+		protocol: isNumber,
+		/** The buncargo the installed bundle was built from. */
+		buncargoVersion: isString,
+		/** Interpreter the service runs, normally the Bun binary. */
+		program: isString,
+		/** Arguments, the first of which is the installed daemon bundle. */
+		args: arrayOf(isString),
+	}),
+	({ version }) => version >= HOSTS_SERVICE_MANIFEST_VERSION,
+);
+
+export type HostsServiceManifest = Guarded<typeof isManifest>;
 
 function privilegeError(action: string): Error {
 	return new Error(
@@ -93,34 +98,8 @@ export function isHostsServiceInstalled(): boolean {
 	return path !== undefined && existsSync(path);
 }
 
-function validateManifest(value: unknown): HostsServiceManifest | undefined {
-	if (!isRecord(value)) return undefined;
-
-	const manifest = value;
-	if (
-		typeof manifest.version !== "number" ||
-		manifest.version < HOSTS_SERVICE_MANIFEST_VERSION
-	)
-		return undefined;
-	if (typeof manifest.protocol !== "number") return undefined;
-	if (typeof manifest.buncargoVersion !== "string") return undefined;
-	if (typeof manifest.program !== "string") return undefined;
-	if (!Array.isArray(manifest.args)) return undefined;
-	if (!manifest.args.every((arg) => typeof arg === "string")) return undefined;
-
-	return {
-		version: manifest.version,
-		protocol: manifest.protocol,
-		buncargoVersion: manifest.buncargoVersion,
-		program: manifest.program,
-		args: manifest.args,
-		installedAt:
-			typeof manifest.installedAt === "string" ? manifest.installedAt : "",
-	};
-}
-
 export function readHostsServiceManifest(): HostsServiceManifest | undefined {
-	return readJsonDocumentSync(getServiceManifestPath(), validateManifest);
+	return readJsonDocumentSync(getServiceManifestPath(), isManifest);
 }
 
 export function writeHostsServiceManifest(input: {
@@ -128,7 +107,7 @@ export function writeHostsServiceManifest(input: {
 	args: string[];
 	buncargoVersion: string;
 }): void {
-	const manifest: HostsServiceManifest = {
+	const manifest = {
 		version: HOSTS_SERVICE_MANIFEST_VERSION,
 		protocol: HOSTS_PROTOCOL,
 		buncargoVersion: input.buncargoVersion,
@@ -149,13 +128,11 @@ export function writeHostsServiceManifest(input: {
  */
 export function missingServiceTargets(
 	manifest: HostsServiceManifest,
-	fileExists: (path: string) => boolean = existsSync,
+	fileExists: (path: string) => boolean,
 ): string[] {
-	const targets = [manifest.program, manifest.args[0]];
-
-	return targets.filter(
-		(target): target is string =>
-			typeof target === "string" && target.length > 0 && !fileExists(target),
+	// An empty or absent one is a manifest edited by hand, not a path that went.
+	return [manifest.program, manifest.args[0]].filter(
+		(target) => target && !fileExists(target),
 	);
 }
 
@@ -237,9 +214,7 @@ const UNLOAD_POLL_MS = 100;
 
 function isLaunchdJobLoaded(runner: PrivilegedRunner): boolean {
 	try {
-		runner.run("launchctl", ["print", `system/${LAUNCHD_LABEL}`], {
-			stdio: "ignore",
-		});
+		runner.run("launchctl", ["print", `system/${LAUNCHD_LABEL}`]);
 		return true;
 	} catch {
 		return false;
@@ -263,25 +238,21 @@ function waitForLaunchdUnload(runner: PrivilegedRunner): void {
 function activateService(runner: PrivilegedRunner): void {
 	if (process.platform === "darwin") {
 		try {
-			runner.run("launchctl", ["bootout", `system/${LAUNCHD_LABEL}`], {
-				stdio: "ignore",
-			});
+			runner.run("launchctl", ["bootout", `system/${LAUNCHD_LABEL}`]);
 		} catch {
 			// not loaded
 		}
 
 		waitForLaunchdUnload(runner);
-		runner.run("launchctl", ["bootstrap", "system", LAUNCHD_PLIST], {
-			stdio: "ignore",
-		});
+		runner.run("launchctl", ["bootstrap", "system", LAUNCHD_PLIST]);
 		return;
 	}
 
-	runner.run("systemctl", ["daemon-reload"], { stdio: "ignore" });
-	runner.run("systemctl", ["enable", SYSTEMD_UNIT], { stdio: "ignore" });
+	runner.run("systemctl", ["daemon-reload"]);
+	runner.run("systemctl", ["enable", SYSTEMD_UNIT]);
 	// Restart, not `start` or `enable --now`: both are no-ops on an active
 	// unit, which would leave the old code running under the new manifest.
-	runner.run("systemctl", ["restart", SYSTEMD_UNIT], { stdio: "ignore" });
+	runner.run("systemctl", ["restart", SYSTEMD_UNIT]);
 }
 
 /** A root-owned file an install writes, and what was there before it. */
@@ -450,13 +421,9 @@ export function uninstallHostsService(runner: PrivilegedRunner): void {
 	// plist that was deleted by hand.
 	try {
 		if (process.platform === "darwin") {
-			runner.run("launchctl", ["bootout", `system/${LAUNCHD_LABEL}`], {
-				stdio: "ignore",
-			});
+			runner.run("launchctl", ["bootout", `system/${LAUNCHD_LABEL}`]);
 		} else {
-			runner.run("systemctl", ["disable", "--now", SYSTEMD_UNIT], {
-				stdio: "ignore",
-			});
+			runner.run("systemctl", ["disable", "--now", SYSTEMD_UNIT]);
 		}
 	} catch {
 		// not loaded
@@ -466,7 +433,7 @@ export function uninstallHostsService(runner: PrivilegedRunner): void {
 		try {
 			runner.removeFile(path);
 			if (process.platform === "linux") {
-				runner.run("systemctl", ["daemon-reload"], { stdio: "ignore" });
+				runner.run("systemctl", ["daemon-reload"]);
 			}
 		} catch {
 			throw privilegeError("remove the :443 proxy service");

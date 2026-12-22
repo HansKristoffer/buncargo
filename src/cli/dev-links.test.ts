@@ -76,7 +76,6 @@ describe("planLinkedStarts", () => {
 		expect(planLinkedStarts(inspections, linksConfig, "before")).toEqual([
 			{
 				name: "kanpla",
-				project: "kanpla",
 				targetRoot: "/code/kanpla",
 				required: true,
 				profile: "local",
@@ -86,7 +85,6 @@ describe("planLinkedStarts", () => {
 		expect(planLinkedStarts(inspections, linksConfig, "after")).toEqual([
 			{
 				name: "backend",
-				project: "kanpla-backend",
 				targetRoot: "/code/backend",
 				required: false,
 				profile: "minimal",
@@ -140,6 +138,13 @@ describe("buildLinkedStartArgv and linkedStartEnv", () => {
 });
 
 describe("startLinkedCheckouts", () => {
+	const quiet = {
+		signal: new AbortController().signal,
+		onStart: () => {},
+		onDone: () => {},
+		onWarning: () => {},
+	};
+
 	it("throws CliError on required failure and warns without throwing on optional failure", async () => {
 		const spawned: { argv: readonly string[]; cwd: string }[] = [];
 		await expect(
@@ -147,13 +152,13 @@ describe("startLinkedCheckouts", () => {
 				[
 					{
 						name: "kanpla",
-						project: "kanpla",
 						targetRoot: "/code/kanpla",
 						required: true,
 						profile: "local",
 					},
 				],
 				{
+					...quiet,
 					cli: { program: "bun", script: "bin.ts" },
 					runSpawn: async (argv, opts) => {
 						spawned.push({ argv, cwd: opts.cwd });
@@ -175,18 +180,17 @@ describe("startLinkedCheckouts", () => {
 			[
 				{
 					name: "backend",
-					project: "kanpla-backend",
 					targetRoot: "/code/backend",
 					required: false,
 				},
 				{
 					name: "analytics",
-					project: "kanpla-analytics",
 					targetRoot: "/code/analytics",
 					required: false,
 				},
 			],
 			{
+				...quiet,
 				cli: { program: "bun", script: "bin.ts" },
 				onWarning: (msg) => warnings.push(msg),
 				onDone: (target) => done.push(target.name),
@@ -199,5 +203,24 @@ describe("startLinkedCheckouts", () => {
 		expect(warnings).toHaveLength(1);
 		expect(warnings[0]).toContain('optional linked repo "backend"');
 		expect(done).toEqual(["analytics"]);
+	});
+
+	it("blames no linked repo for the stop that killed its start", async () => {
+		const stop = new AbortController();
+		const warnings: string[] = [];
+		const started = startLinkedCheckouts(
+			[{ name: "backend", targetRoot: "/code/backend", required: false }],
+			{
+				...quiet,
+				signal: stop.signal,
+				onWarning: (msg) => warnings.push(msg),
+				runSpawn: async () => {
+					stop.abort();
+					return { exitCode: 143, output: "" };
+				},
+			},
+		);
+		await expect(started).rejects.toThrow("aborted");
+		expect(warnings).toEqual([]);
 	});
 });

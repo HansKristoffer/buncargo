@@ -20,9 +20,7 @@ export interface CliTool {
 	/** Whether {@link resolve} finds a binary rather than falling back to the bare name. */
 	installed(dirs: readonly string[]): boolean;
 	/** The version `bin` reports, or undefined when it cannot run. */
-	version(bin: string, cwd: string): string | undefined;
-	/** Async counterpart so concurrent setup checks do not block the event loop. */
-	versionAsync(bin: string, cwd: string): Promise<string | undefined>;
+	version(bin: string, cwd: string): Promise<string | undefined>;
 	/** Whether `version` is in the tested range. */
 	isTested(version: string): boolean;
 	/** The environment every run of this CLI gets. */
@@ -81,23 +79,7 @@ export function cliTool(options: {
 	return {
 		resolve: (dirs) => find(dirs) ?? name,
 		installed: (dirs) => find(dirs) !== undefined,
-		version(bin, cwd) {
-			try {
-				const result = Bun.spawnSync([bin, ...versionArgs], {
-					cwd,
-					stdout: "pipe",
-					stderr: "ignore",
-					env: env(),
-					timeout: VERSION_TIMEOUT_MS,
-				});
-
-				if (result.exitCode !== 0) return undefined;
-				return parseVersion(result.stdout.toString());
-			} catch {
-				return undefined;
-			}
-		},
-		async versionAsync(bin, cwd) {
+		async version(bin, cwd) {
 			try {
 				// Lazy-loaded so integration config evaluation never pulls process
 				// supervision modules into the startup import graph.

@@ -8,11 +8,12 @@ import {
 	symlinkSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-import { isBoolean, isOneOf, isRecord, isString } from "hanzio";
+import { isBoolean, isOneOf, isString } from "hanzio";
 import { canonicalCheckoutPath } from "../core/canonical-path";
 import { RUN_FAILURE_CODES } from "../core/errors";
 import {
 	arrayOf,
+	type Guard,
 	isFiniteNumber,
 	object,
 	optional,
@@ -74,18 +75,13 @@ import {
  * app has settled.
  */
 
-/** A link to the newest run's log, the one path docs and agents can name. */
-function newestDetachedLogPath(root: string): string {
-	return join(logsRoot(root), "detached.log");
-}
-
 /**
- * Point `detached.log` at `logPath`, replacing the link (or an earlier
- * version's file) in one rename. Only a convenience: the parent reads the
- * run's own log.
+ * Point `detached.log`, the one path docs and agents can name, at `logPath`,
+ * replacing the link (or an earlier version's file) in one rename. Only a
+ * convenience: the parent reads the run's own log.
  */
 function linkNewestDetachedLog(root: string, logPath: string): void {
-	const link = newestDetachedLogPath(root);
+	const link = join(logsRoot(root), "detached.log");
 	const staging = `${link}.${process.pid}.tmp`;
 
 	try {
@@ -144,35 +140,30 @@ const isRunFailure = object({
 	next: arrayOf(isString),
 });
 
+const isList: Guard<unknown[]> = Array.isArray;
+
+const isReport = object({
+	setupHints: isList,
+	failures: isList,
+	hostsWarnings: isList,
+	linkWarnings: optional(isList),
+	expectApps: optional(isBoolean),
+	portOffset: optional(isFiniteNumber),
+	notStarted: optional(isList),
+	startup: optional(isStartupTiming),
+});
+
 function validateReport(value: unknown): DetachedReport | undefined {
-	if (
-		!isRecord(value) ||
-		!Array.isArray(value.setupHints) ||
-		!Array.isArray(value.failures) ||
-		!Array.isArray(value.hostsWarnings) ||
-		!(value.linkWarnings === undefined || Array.isArray(value.linkWarnings)) ||
-		!(value.expectApps === undefined || isBoolean(value.expectApps)) ||
-		!(value.portOffset === undefined || isFiniteNumber(value.portOffset)) ||
-		!(value.notStarted === undefined || Array.isArray(value.notStarted)) ||
-		!(value.startup === undefined || isStartupTiming(value.startup))
-	) {
-		return undefined;
-	}
+	if (!isReport(value)) return undefined;
 
 	// A malformed entry is left out of its list rather than rejecting the report.
 	return {
+		...value,
 		setupHints: value.setupHints.filter(isString),
 		failures: value.failures.filter(isRunFailure),
 		hostsWarnings: value.hostsWarnings.filter(isString),
-		...(value.linkWarnings !== undefined
-			? { linkWarnings: value.linkWarnings.filter(isString) }
-			: {}),
-		...(value.expectApps !== undefined && { expectApps: value.expectApps }),
-		...(value.portOffset !== undefined && { portOffset: value.portOffset }),
-		...(value.notStarted !== undefined
-			? { notStarted: value.notStarted.filter(isString) }
-			: {}),
-		...(value.startup !== undefined && { startup: value.startup }),
+		linkWarnings: value.linkWarnings?.filter(isString),
+		notStarted: value.notStarted?.filter(isString),
 	};
 }
 
@@ -184,26 +175,24 @@ export function readDetachedReport(
 }
 
 /**
- * Update this process's report as the detached run in `root`. Synchronous,
- * so it is on disk before the registry says the app failed, which is what
- * the parent waits for. No lock: the run itself is the one writer, on one
- * thread. A report that cannot be written loses only the explanation.
+ * Set `fields` in this process's report as the detached run in `root`.
+ * Synchronous, so it is on disk before the registry says the app failed,
+ * which is what the parent waits for. No lock: the run itself is the one
+ * writer, on one thread. A report that cannot be written loses only the
+ * explanation.
  */
 export function recordDetachedReport(
 	root: string,
-	update: (report: DetachedReport) => DetachedReport,
+	fields: Partial<DetachedReport>,
 ): void {
-	const current = readDetachedReport(root, process.pid) ?? {
-		setupHints: [],
-		failures: [],
-		hostsWarnings: [],
-	};
+	const empty = { setupHints: [], failures: [], hostsWarnings: [] };
+	const report = readDetachedReport(root, process.pid) ?? empty;
 
 	try {
-		writeJsonDocumentSync(
-			detachedReportPath(root, process.pid),
-			update(current),
-		);
+		writeJsonDocumentSync(detachedReportPath(root, process.pid), {
+			...report,
+			...fields,
+		});
 	} catch {
 		// The parent falls back to the log.
 	}
@@ -215,13 +204,11 @@ type ReportList = "failures" | "hostsWarnings" | "linkWarnings";
 export function appendDetachedReport<K extends ReportList>(
 	root: string,
 	key: K,
-	items: NonNullable<DetachedReport[K]>,
+	items: Readonly<NonNullable<DetachedReport[K]>>,
 ): void {
 	if (items.length === 0) return;
-	recordDetachedReport(root, (report) => ({
-		...report,
-		[key]: [...(report[key] ?? []), ...items],
-	}));
+	const earlier = readDetachedReport(root, process.pid)?.[key] ?? [];
+	recordDetachedReport(root, { [key]: [...earlier, ...items] });
 }
 
 /**
@@ -232,7 +219,7 @@ export function appendDetachedReport<K extends ReportList>(
  */
 export function detachedArgv(
 	argv: readonly string[],
-	execPath = process.execPath,
+	execPath: string,
 ): string[] {
 	const args = argv.slice(1);
 	const separator = args.indexOf("--");
@@ -283,26 +270,17 @@ export function unreportedApps(
 		.map((app) => app.name);
 }
 
-/**
- * `dev --detach`'s exit codes: 0 every app up, 1 the run failed or an app did
- * not come up, 2 still starting at the timeout (the run keeps going), as
- * `buncargo wait` exits.
- */
-const DETACH_EXIT = { ok: 0, failed: 1, timeout: 2 } as const;
-
 /** How long `dev --detach` waits for apps to settle before exiting 2. */
 export const DETACH_TIMEOUT_SECONDS = 10 * 60;
 
-function readLog(path: string): string {
+/** The log's last lines; "" when it cannot be read. */
+function tail(path: string): string {
 	try {
-		return readFileSync(path, "utf8");
+		const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+		return lines.slice(-30).join("\n");
 	} catch {
 		return "";
 	}
-}
-
-function tail(path: string, lines = 30): string {
-	return readLog(path).trimEnd().split("\n").slice(-lines).join("\n");
 }
 
 /** What the wait for a background run ended on. */
@@ -315,11 +293,16 @@ type DetachedOutcome = Omit<DetachedResultJson, "version" | "exitCode"> & {
 	seedPending?: boolean;
 };
 
+/**
+ * `dev --detach`'s exit codes: 0 every app up, 1 the run failed or an app did
+ * not come up, 2 still starting at the timeout (the run keeps going), as
+ * `buncargo wait` exits.
+ */
 const OUTCOME_EXIT = {
-	up: DETACH_EXIT.ok,
-	finished: DETACH_EXIT.ok,
-	failed: DETACH_EXIT.failed,
-	timeout: DETACH_EXIT.timeout,
+	up: 0,
+	finished: 0,
+	failed: 1,
+	timeout: 2,
 } as const satisfies Record<DetachedResultJson["outcome"], number>;
 
 interface DetachedOptions {
@@ -424,8 +407,7 @@ export function reportingDetachedTiming(
 		report() {
 			timer.report();
 			const startup = timer.reported();
-			if (startup)
-				recordDetachedReport(root, (report) => ({ ...report, startup }));
+			if (startup) recordDetachedReport(root, { startup });
 		},
 	};
 }
@@ -434,16 +416,7 @@ export function reportingDetachedTiming(
 export function detachedFieldsFromRun(
 	run: RunEntry,
 	notStarted: readonly string[] = [],
-): Pick<
-	DetachedResultJson,
-	| "pid"
-	| "apps"
-	| "services"
-	| "profile"
-	| "seed"
-	| "idleLimitMs"
-	| "notStarted"
-> {
+) {
 	return {
 		pid: run.pid,
 		apps: run.apps.map((app) => ({
@@ -458,11 +431,11 @@ export function detachedFieldsFromRun(
 			url: service.url || null,
 			loopbackUrl: service.loopbackUrl || null,
 		})),
-		...(run.profile !== undefined ? { profile: run.profile } : {}),
-		...(run.seed ? { seed: run.seed } : {}),
+		profile: run.profile,
+		seed: run.seed,
 		idleLimitMs: run.idleLimitMs ?? null,
 		notStarted: [...notStarted],
-	};
+	} satisfies Partial<DetachedResultJson>;
 }
 
 /**
@@ -507,7 +480,7 @@ export function seedFailure(command: string): RunFailure {
 
 async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 	const { root, timeoutMs } = input;
-	const argv = detachedArgv(input.argv);
+	const argv = detachedArgv(input.argv, process.execPath);
 
 	mkdirSync(logsRoot(root), { recursive: true });
 	pruneDetachedFiles(root, Date.now());
@@ -566,14 +539,9 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 	});
 
 	const canonicalRoot = canonicalCheckoutPath(root);
-	const base = {
-		pid: child.pid,
-		log: logPath,
-		apps: [] as DetachedResultJson["apps"],
-		services: [] as DetachedResultJson["services"],
-		notStarted: [] as string[],
-		idleLimitMs: null,
-	};
+	const isLiveHere = (entry: RunEntry) =>
+		entry.lifecycle.state === "live" &&
+		canonicalCheckoutPath(entry.root) === canonicalRoot;
 
 	/** The outcome, with the warnings the run reported. */
 	const outcome = (
@@ -581,10 +549,14 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 		report: DetachedReport | undefined,
 		rest: Pick<DetachedOutcome, "failures"> & Partial<DetachedOutcome>,
 	): DetachedOutcome => ({
-		...base,
+		pid: child.pid,
+		log: logPath,
+		apps: [],
+		services: [],
+		notStarted: report?.notStarted ?? [],
+		idleLimitMs: null,
 		outcome: kind,
 		portOffset: report?.portOffset ?? null,
-		notStarted: report?.notStarted ?? [],
 		hostsWarnings: report?.hostsWarnings ?? [],
 		linkWarnings: report?.linkWarnings ?? [],
 		...rest,
@@ -596,47 +568,38 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 			// First: an entry can outlive its run, released for the idle hold.
 			if (exited !== undefined) {
 				const report = readDetachedReport(root, child.pid);
-				// The cause last, where `| tail` reads it.
-				const failure = report?.failures.at(-1);
-				if (exited === 0) {
-					// If the child exited 0 because every selected app was already
-					// running in another live supervisor of this checkout, report
-					// that live run's pid, apps, services, profile and seed.
-					const liveRuns = (await readAllRuns().catch(() => [])).filter(
-						(entry) =>
-							entry.lifecycle.state === "live" &&
-							canonicalCheckoutPath(entry.root) === canonicalRoot &&
-							isProcessAlive(entry.pid),
-					);
-					const liveRun =
-						liveRuns.findLast((entry) =>
-							entry.apps.some((app) => app.pid !== undefined),
-						) ?? liveRuns.at(-1);
-					if (liveRun) {
-						return outcome("finished", report, {
-							...detachedFieldsFromRun(liveRun, report?.notStarted ?? []),
-							failures: [],
-							...startupOf(report),
-							exited,
-							output: tail(logPath),
-						});
-					}
-				}
-				return outcome(exited === 0 ? "finished" : "failed", report, {
-					failures: exited === 0 || !failure ? [] : [failure],
-					...startupOf(report),
+				const ending = {
+					startup: report?.startup,
 					exited,
 					output: tail(logPath),
+				};
+				if (exited !== 0) {
+					// The cause last, where `| tail` reads it.
+					const failures = report?.failures.slice(-1) ?? [];
+					return outcome("failed", report, { failures, ...ending });
+				}
+
+				// If the child exited 0 because every selected app was already
+				// running in another live supervisor of this checkout, report
+				// that live run's pid, apps, services, profile and seed.
+				const liveRuns = (await readAllRuns().catch(() => [])).filter(
+					(entry) => isLiveHere(entry) && isProcessAlive(entry.pid),
+				);
+				const liveRun =
+					liveRuns.findLast((entry) =>
+						entry.apps.some((app) => app.pid !== undefined),
+					) ?? liveRuns.at(-1);
+				return outcome("finished", report, {
+					...(liveRun && detachedFieldsFromRun(liveRun, report?.notStarted)),
+					failures: [],
+					...ending,
 				});
 			}
 
 			// The child is our own direct process and still running (`exited === undefined`),
 			// so matching its pid + live lifecycle avoids forking `ps` on every tick.
 			const run = (await readAllRuns().catch(() => [])).find(
-				(entry) =>
-					entry.pid === child.pid &&
-					entry.lifecycle.state === "live" &&
-					canonicalCheckoutPath(entry.root) === canonicalRoot,
+				(entry) => entry.pid === child.pid && isLiveHere(entry),
 			);
 			const report = readDetachedReport(root, child.pid);
 			const expectApps = report?.expectApps;
@@ -647,6 +610,7 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 			const down = (run?.apps ?? []).filter(
 				(app) => app.status === "failed" || app.status === "stopped",
 			);
+			const noneDown = down.length === 0;
 
 			if (settled) settledAt ??= Date.now();
 			else settledAt = undefined;
@@ -657,39 +621,28 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 				Date.now() - settledAt < REPORT_GRACE_MS;
 			// The run's `seed.afterApps` seed: `--wait-seed` waits for it, and
 			// nothing else does.
-			const seed = run ? seedWaitVerdict(run) : undefined;
-			const awaitingSeed =
-				input.waitSeed === true && down.length === 0 && seed === "pending";
-			const seedFailed = input.waitSeed === true && seed === "failed";
-			const warmState =
-				input.waitWarmed === true &&
-				run &&
-				settled &&
-				down.length === 0 &&
-				!awaitingSeed &&
-				!seedFailed
+			const seed = run && seedWaitVerdict(run);
+			const seedPending = seed === "pending";
+			const awaitingSeed = input.waitSeed && noneDown && seedPending;
+			const failedSeed =
+				input.waitSeed && seed === "failed" ? run?.seed : undefined;
+			const warm =
+				input.waitWarmed && run && noneDown && !failedSeed
 					? warmWaitState(run.apps)
 					: { pending: false, failures: [] };
-			const awaitingWarm = warmState.pending;
 			// The breakdown comes once the run is ready, seed included. Wait for
 			// it only with no seed pending, no app down and time left, so asking
 			// for timing never changes when this returns or turns `up` into a
 			// timeout.
 			const remaining = deadline - Date.now();
 			const awaitingTiming =
-				input.timing !== undefined &&
-				down.length === 0 &&
-				seed !== "pending" &&
-				report?.startup === undefined &&
-				remaining > 0;
-			if (
-				run &&
-				settled &&
-				!awaitingReport &&
-				!awaitingSeed &&
-				!awaitingWarm &&
-				!awaitingTiming
-			) {
+				input.timing && noneDown && !seedPending && !report?.startup;
+			const waiting =
+				awaitingReport ||
+				awaitingSeed ||
+				warm.pending ||
+				(awaitingTiming && remaining > 0);
+			if (run && settled && !waiting) {
 				const failures = down.map(
 					(app) =>
 						report?.failures.find((failure) => failure.step === app.name) ??
@@ -700,14 +653,13 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 							setupHints: report?.setupHints ?? [],
 						}),
 				);
-				if (seedFailed && run.seed)
-					failures.push(seedFailure(run.seed.command));
-				failures.push(...warmState.failures);
+				if (failedSeed) failures.push(seedFailure(failedSeed.command));
+				failures.push(...warm.failures);
 				return outcome(failures.length ? "failed" : "up", report, {
 					...detachedFieldsFromRun(run, report?.notStarted),
 					failures,
-					seedPending: seed === "pending",
-					...startupOf(report),
+					seedPending,
+					startup: report?.startup,
 				});
 			}
 
@@ -716,7 +668,7 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 					...(run && detachedFieldsFromRun(run, report?.notStarted)),
 					idleLimitMs: null,
 					failures: [],
-					seedPending: seed === "pending",
+					seedPending,
 				});
 			}
 
@@ -730,12 +682,6 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 	} finally {
 		changes.close();
 	}
-}
-
-function startupOf(
-	report: DetachedReport | undefined,
-): Pick<DetachedResultJson, "startup"> {
-	return report?.startup ? { startup: report.startup } : {};
 }
 
 /** Print a failure block, past Bun's buffer: the parent exits right after. */

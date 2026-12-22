@@ -1,5 +1,19 @@
 import { isAbsolute, normalize } from "node:path";
 
+/** Throw when a dev config has `errors`, listing every one. */
+export function assertNoConfigErrors(errors: readonly string[]): void {
+	if (errors.length === 0) return;
+	throw new Error(`Invalid dev config:\n  - ${errors.join("\n  - ")}`);
+}
+
+/** The `names` that `known` has no entry for, a hole in the list included. */
+export function unknownNames(
+	names: readonly string[] | undefined,
+	known: Readonly<Record<string, unknown>> | undefined,
+): string[] {
+	return [...(names ?? [])].filter((name) => !known?.[name]);
+}
+
 /**
  * Cross-entry namespace and port checks share one ownership map per
  * validation; the path check is here so every field words it the same way.

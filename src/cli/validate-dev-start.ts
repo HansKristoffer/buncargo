@@ -1,12 +1,7 @@
 import { resolveExposeTargets } from "../core/tunnel";
 import type { EnvironmentInternals } from "../environment";
 import { assertAppWorkingDirectories } from "../environment/servers";
-import type {
-	AppConfig,
-	DevEnvironment,
-	ResolvedApp,
-	ServiceConfig,
-} from "../types";
+import type { AnyDevEnvironment, ResolvedApp } from "../types";
 import {
 	type DevArgs,
 	exposeRequested,
@@ -16,11 +11,8 @@ import {
 import { CliError } from "./errors";
 
 /** Fail argv/config combinations before publishing routes or starting containers. */
-export function validateDevStart<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(
-	env: DevEnvironment<TServices, TApps>,
+export function validateDevStart(
+	env: AnyDevEnvironment,
 	args: DevArgs,
 	apps: Record<string, ResolvedApp>,
 	serviceNames: string[],
@@ -131,20 +123,18 @@ export function seedSelectionError(
 ): CliError | undefined {
 	if (!seed) return undefined;
 
-	const afterApps =
-		seed.afterApps && seed.afterApps.length > 0 ? seed.afterApps : undefined;
-	if (afterApps) {
-		const missingApps = afterApps.filter((name) => !(name in selectedApps));
-		if (missingApps.length > 0) {
-			const plural = missingApps.length === 1 ? "" : "s";
-			return new CliError(
-				`--seed needs app${plural} ${missingApps.join(", ")}, which this selection does not start.`,
-				[
-					"Run it without --apps or --profile to include all apps.",
-					`Or include ${missingApps.length === 1 ? "it" : "them"}: --apps=${missingApps.join(",")}`,
-				],
-			);
-		}
+	const { afterApps = [] } = seed;
+	const missingApps = afterApps.filter((name) => !(name in selectedApps));
+	if (missingApps.length > 0) {
+		const [plural, them] =
+			missingApps.length === 1 ? ["", "it"] : ["s", "them"];
+		return new CliError(
+			`--seed needs app${plural} ${missingApps.join(", ")}, which this selection does not start.`,
+			[
+				"Run it without --apps or --profile to include all apps.",
+				`Or include ${them}: --apps=${missingApps.join(",")}`,
+			],
+		);
 	}
 
 	const required = seed.requiredServices;
@@ -152,7 +142,7 @@ export function seedSelectionError(
 	// No `requiredServices` means the seed runs against whichever services are
 	// selected, or against `afterApps` alone when `afterApps` is set.
 	if (!required) {
-		if (afterApps || selectedServices.length > 0) return undefined;
+		if (afterApps.length > 0 || selectedServices.length > 0) return undefined;
 
 		return new CliError(
 			"--seed runs the seed against the selected services, and this selection starts none.",

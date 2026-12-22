@@ -10,6 +10,7 @@ import {
 } from "../../core/check-slots";
 import { CI_PROJECT_SUFFIX } from "../../core/ports";
 import { printStream, RunOutput } from "../../core/process/run-output";
+import { prefixWidth } from "../../core/style";
 import { WATCHDOG_IDLE_TIMEOUT_MS } from "../../core/watchdog-constants";
 import {
 	internalsOf,
@@ -22,46 +23,17 @@ import { resolveSelectedApps } from "../../planning";
 import type { AnyDevEnvironment, ExecResult, SeedOutcome } from "../../types";
 import {
 	BASE_EXITS,
+	type CommandSpec,
 	commaList,
 	defineCommand,
 	enumValidator,
+	type Parsed,
 } from "../command-spec";
 import { CliError } from "../errors";
 import * as log from "../log";
 import { runForwardingSignals } from "../signal-forward";
 
 const SCHEMA_MODES = ["migrate", "push"] as const;
-
-interface CiRequest {
-	migrate: boolean;
-	seed: boolean;
-	schemaPush: boolean;
-	migrateCheck: boolean;
-	slot: boolean;
-	services: string[] | undefined;
-	apps: string[] | undefined;
-	profile: string | undefined;
-	build: boolean;
-	runtime: string | undefined;
-	command: readonly string[];
-}
-
-/** Route supervised app and seed output to stderr so stdout belongs solely to the wrapped command. */
-function createStderrRunOutput(appNames: readonly string[]) {
-	const output = new RunOutput({ terminals: "pipe" });
-	const width = Math.max(4, ...appNames.map((name) => name.length));
-	const unsubscribe = printStream(output, {
-		width,
-		write: (text) => process.stderr.write(text),
-	});
-	return {
-		output,
-		dispose: () => {
-			unsubscribe();
-			output.dispose();
-		},
-	};
-}
 
 /**
  * Say who removed the stack when a step failed because it was gone.
@@ -93,6 +65,92 @@ function ciSuffix(): string {
 	return [CI_PROJECT_SUFFIX, id, runner].filter(Boolean).join("-");
 }
 
+const CI_SPEC = {
+	name: "ci",
+	summary: "Start services in CI, prepare them, run a command, tear down",
+	flags: {
+		migrate: {
+			kind: "boolean",
+			description: "Run migrations (and Prisma generate) after services start",
+		},
+		seed: {
+			kind: "boolean",
+			description: "Run migrations, then the seed command",
+		},
+		schema: {
+			kind: "string",
+			value: "<migrate|push>",
+			description:
+				"How the Prisma schema is applied: its migrations, or `prisma db push` (implies --migrate)",
+			validate: enumValidator("--schema", SCHEMA_MODES),
+		},
+		"migrate-check": {
+			kind: "boolean",
+			description:
+				"Fail (exit 2) when the Prisma schema has changes no migration contains, checked against a shadow database in this stack",
+		},
+		slot: {
+			kind: "boolean",
+			description:
+				"Hold one of the machine's check slots from before the services start until teardown",
+		},
+		services: {
+			kind: "string",
+			value: "<names>",
+			description: "Start only these services (default: every configured one)",
+		},
+		apps: {
+			kind: "string",
+			value: "<names>",
+			description:
+				"Start these apps (and their requiredApps) after preparation and wait until they are healthy",
+		},
+		profile: {
+			kind: "string",
+			value: "<name>",
+			description:
+				"Apply a profile's env and secrets overrides (default: the profile named default)",
+		},
+		build: {
+			kind: "boolean",
+			description:
+				"With --apps: run their buildCommand, then their prodCommand instead of devCommand",
+		},
+		runtime: {
+			kind: "string",
+			value: "<docker|apple|auto>",
+			description: "Container runtime backend (default: docker)",
+			validate: enumValidator("--runtime", CONTAINER_RUNTIME_SELECTIONS),
+		},
+	},
+	passthrough: "Command to run with the checkout environment",
+	examples: [
+		{
+			command: "buncargo ci --migrate -- bun test",
+			description: "Services up, migrations applied, tests, teardown",
+		},
+		{
+			command: "buncargo ci --seed",
+			description: "Check that migrations and the seed apply cleanly",
+		},
+		{
+			command: "buncargo ci --schema=push --slot -- bun test",
+			description:
+				"A unit shard: the schema pushed, not migrated, inside a check slot",
+		},
+		{
+			command: "buncargo ci --migrate-check",
+			description: "Fail when the schema has changes no migration contains",
+		},
+		{
+			command:
+				"buncargo ci --seed --apps=api,web --build -- bunx playwright test",
+			description:
+				"E2E: services seeded, apps built, started and healthy, tests, teardown",
+		},
+	],
+} as const satisfies CommandSpec;
+
 /**
  * Local services in CI: start them, apply migrations and the seed with the
  * same config as local, check the migrations against the schema and start
@@ -104,116 +162,13 @@ function ciSuffix(): string {
  * the migration check's when it fails, or 0 when no command was given.
  */
 export const ciCommand = defineCommand({
-	spec: {
-		name: "ci",
-		summary: "Start services in CI, prepare them, run a command, tear down",
-		flags: {
-			migrate: {
-				kind: "boolean",
-				description:
-					"Run migrations (and Prisma generate) after services start",
-			},
-			seed: {
-				kind: "boolean",
-				description: "Run migrations, then the seed command",
-			},
-			schema: {
-				kind: "string",
-				value: "<migrate|push>",
-				description:
-					"How the Prisma schema is applied: its migrations, or `prisma db push` (implies --migrate)",
-				validate: enumValidator("--schema", SCHEMA_MODES),
-			},
-			"migrate-check": {
-				kind: "boolean",
-				description:
-					"Fail (exit 2) when the Prisma schema has changes no migration contains, checked against a shadow database in this stack",
-			},
-			slot: {
-				kind: "boolean",
-				description:
-					"Hold one of the machine's check slots from before the services start until teardown",
-			},
-			services: {
-				kind: "string",
-				value: "<names>",
-				description:
-					"Start only these services (default: every configured one)",
-			},
-			apps: {
-				kind: "string",
-				value: "<names>",
-				description:
-					"Start these apps (and their requiredApps) after preparation and wait until they are healthy",
-			},
-			profile: {
-				kind: "string",
-				value: "<name>",
-				description:
-					"Apply a profile's env and secrets overrides (default: the profile named default)",
-			},
-			build: {
-				kind: "boolean",
-				description:
-					"With --apps: run their buildCommand, then their prodCommand instead of devCommand",
-			},
-			runtime: {
-				kind: "string",
-				value: "<docker|apple|auto>",
-				description: "Container runtime backend (default: docker)",
-				validate: enumValidator("--runtime", CONTAINER_RUNTIME_SELECTIONS),
-			},
-		},
-		passthrough: "Command to run with the checkout environment",
-		examples: [
-			{
-				command: "buncargo ci --migrate -- bun test",
-				description: "Services up, migrations applied, tests, teardown",
-			},
-			{
-				command: "buncargo ci --seed",
-				description: "Check that migrations and the seed apply cleanly",
-			},
-			{
-				command: "buncargo ci --schema=push --slot -- bun test",
-				description:
-					"A unit shard: the schema pushed, not migrated, inside a check slot",
-			},
-			{
-				command: "buncargo ci --migrate-check",
-				description: "Fail when the schema has changes no migration contains",
-			},
-			{
-				command:
-					"buncargo ci --seed --apps=api,web --build -- bunx playwright test",
-				description:
-					"E2E: services seeded, apps built, started and healthy, tests, teardown",
-			},
-		],
-	},
+	spec: CI_SPEC,
 	exits: {
 		...BASE_EXITS,
 		1: "preparation failed, an app failed to build or become healthy, or bad arguments; otherwise the command's own code",
 		2: "--migrate-check: the schema has changes no migration contains (before any command runs)",
 	},
-	run: ({ values, passthrough }) => {
-		const request: CiRequest = {
-			migrate: values.migrate,
-			seed: values.seed,
-			schemaPush: values.schema === "push",
-			migrateCheck: values["migrate-check"],
-			slot: values.slot,
-			services:
-				values.services === undefined ? undefined : commaList(values.services),
-			apps: values.apps === undefined ? undefined : commaList(values.apps),
-			profile: values.profile,
-			build: values.build,
-			runtime: values.runtime,
-			command: passthrough,
-		};
-
-		return withStatusOnStderr(() => runCi(request));
-	},
+	run: (parsed) => withStatusOnStderr(() => runCi(parsed)),
 });
 
 /**
@@ -233,13 +188,34 @@ async function withStatusOnStderr<T>(work: () => Promise<T>): Promise<T> {
 	}
 }
 
-async function runCi(parsed: CiRequest): Promise<number> {
+/** Refuse names the config lacks, listing the ones it has. */
+function assertConfigured(
+	kind: "app" | "service",
+	names: readonly string[],
+	configured: Readonly<Record<string, unknown>>,
+): void {
+	const unknown = names.filter((name) => !configured[name]);
+	if (unknown.length === 0) return;
+
+	throw new CliError(`Unknown ${kind}(s): ${unknown.join(", ")}`, [
+		`Configured ${kind}s: ${Object.keys(configured).join(", ") || "none"}`,
+	]);
+}
+
+async function runCi({
+	values,
+	passthrough: command,
+}: Parsed<typeof CI_SPEC>): Promise<number> {
+	const { migrate, seed, build } = values;
+	const schemaPush = values.schema === "push";
+	const migrateCheck = values["migrate-check"];
+
 	// A stack of its own, under a name no other run has, with its data in
 	// memory: tearing it down never reaches the checkout's dev database or
 	// another `ci` run's services, and a run killed outright leaves no volume.
 	const checkout = await loadDevEnv({
-		containerRuntime: parsed.runtime,
-		...(parsed.profile !== undefined ? { profile: parsed.profile } : {}),
+		containerRuntime: values.runtime,
+		profile: values.profile,
 	});
 	const env = checkout.withSuffix(ciSuffix(), {
 		data: "tmpfs",
@@ -252,17 +228,15 @@ async function runCi(parsed: CiRequest): Promise<number> {
 	pipeline.reportTo(STDERR_OUTPUT);
 
 	const prisma = env.prisma;
-	const services = parsed.services ?? Object.keys(env.services);
-	const unknown = services.filter((name) => !env.services[name]);
-	if (unknown.length > 0) {
-		throw new CliError(`Unknown service(s): ${unknown.join(", ")}`, [
-			`Configured services: ${Object.keys(env.services).join(", ") || "none"}`,
-		]);
-	}
+	const services =
+		values.services === undefined
+			? Object.keys(env.services)
+			: commaList(values.services);
+	assertConfigured("service", services, env.services);
 
 	let prismaFlag: string | undefined;
-	if (parsed.schemaPush) prismaFlag = "--schema=push";
-	else if (parsed.migrateCheck) prismaFlag = "--migrate-check";
+	if (schemaPush) prismaFlag = "--schema=push";
+	else if (migrateCheck) prismaFlag = "--migrate-check";
 
 	if (prismaFlag && !prisma) {
 		throw new CliError(
@@ -274,19 +248,14 @@ async function runCi(parsed: CiRequest): Promise<number> {
 			`${prismaFlag} needs the ${prisma.service} service, which --services leaves out.`,
 		);
 	}
-	if (parsed.build && !parsed.apps) {
+	if (build && values.apps === undefined) {
 		throw new CliError("--build needs --apps: it builds the apps it starts.");
 	}
 
-	const apps = parsed.apps ?? [];
-	const unknownApps = apps.filter((name) => !env.apps[name]);
-	if (unknownApps.length > 0) {
-		throw new CliError(`Unknown app(s): ${unknownApps.join(", ")}`, [
-			`Configured apps: ${Object.keys(env.apps).join(", ") || "none"}`,
-		]);
-	}
+	const apps = values.apps === undefined ? [] : commaList(values.apps);
+	assertConfigured("app", apps, env.apps);
 
-	const afterApps = parsed.seed ? (pipeline.config.seed?.afterApps ?? []) : [];
+	const afterApps = seed ? (pipeline.config.seed?.afterApps ?? []) : [];
 	if (afterApps.length > 0) {
 		const missingSeedServices = (
 			pipeline.config.seed?.requiredServices ?? []
@@ -306,11 +275,11 @@ async function runCi(parsed: CiRequest): Promise<number> {
 			: undefined;
 
 	const runCommand = async (signal: AbortSignal): Promise<ExecResult> => {
-		if (parsed.command.length === 0) return exited(0);
+		if (command.length === 0) return exited(0);
 
 		// The command gets no shared scope: a CI job should not need Infisical
 		// access for its tests. Migrations and the seed still get their own scopes.
-		const result = await env.exec(parsed.command, {
+		const result = await env.exec(command, {
 			secrets: false,
 			verbose: true,
 			throwOnError: false,
@@ -330,19 +299,20 @@ async function runCi(parsed: CiRequest): Promise<number> {
 	 */
 	const runWithApps = async (
 		prepared: Prepared,
-		outputNames: readonly string[],
+		appNames: readonly string[],
 		signal: AbortSignal,
 		reactiveTasks?: false,
 	): Promise<ExecResult> => {
-		const stderrOut = createStderrRunOutput([
-			...outputNames,
-			...(afterApps.length > 0 ? ["seed"] : []),
-		]);
+		const output = new RunOutput({ terminals: "pipe" });
+		const unsubscribe = printStream(output, {
+			width: prefixWidth([...appNames, "seed"]),
+			write: (text) => process.stderr.write(text),
+		});
 		try {
 			try {
 				await pipeline.seedWithPrerequisites(prepared, {
 					signal,
-					open: () => stderrOut.output,
+					open: () => output,
 					reactiveTasks,
 				});
 			} catch (error) {
@@ -353,17 +323,31 @@ async function runCi(parsed: CiRequest): Promise<number> {
 
 			return await runCommand(signal);
 		} finally {
-			stderrOut.dispose();
+			unsubscribe();
+			output.dispose();
 		}
 	};
+
+	/** How the stack is prepared and held, with containers or without. */
+	const stack = {
+		prepare: migrate || seed || schemaPush ? "all" : "containers",
+		schema: schemaPush ? "push" : "migrate",
+		// A hold, unlike a library run's keep-forever default: a run killed
+		// outright (`SIGKILL`) cannot tear down, and with no hold the sweep keeps
+		// its stack for as long as the checkout exists. Explicit, so a config's
+		// `autoShutdown: false`, which is about dev containers, does not keep a
+		// ci stack.
+		claim: { idleTimeoutMs: WATCHDOG_IDLE_TIMEOUT_MS },
+		// This process tears the containers down itself, and a CI runner is
+		// thrown away after the job anyway.
+		watchdog: false,
+	} as const;
 
 	// The teardown runs inside the signal scope: a second Ctrl-C, or the
 	// runner's SIGTERM after its SIGINT, arriving while the stack comes down
 	// would otherwise kill this process half way and leave the stack. The
 	// containers' own commands run in their own process group, so the
 	// terminal's signal does not reach them.
-	const prepare =
-		parsed.migrate || parsed.seed || parsed.schemaPush ? "all" : "containers";
 	const run = () =>
 		runForwardingSignals(async (signal) => {
 			try {
@@ -372,14 +356,11 @@ async function runCi(parsed: CiRequest): Promise<number> {
 				if (services.length === 0 && ciApps.length > 0) {
 					try {
 						const prepared = await pipeline.prepare({
+							...stack,
 							onlyApps: ciApps,
 							startServers: true,
-							prepare,
-							schema: parsed.schemaPush ? "push" : "migrate",
-							seed: parsed.seed ? "force" : "skip",
-							productionBuild: parsed.build,
-							watchdog: false,
-							claim: { idleTimeoutMs: WATCHDOG_IDLE_TIMEOUT_MS },
+							seed: seed ? "force" : "skip",
+							productionBuild: build,
 							signal,
 						});
 						return await runWithApps(prepared, ciApps, signal, false);
@@ -391,26 +372,16 @@ async function runCi(parsed: CiRequest): Promise<number> {
 				return await env.withServices(
 					services,
 					{
-						// A hold, unlike a library run's keep-forever default: a run
-						// killed outright (`SIGKILL`) cannot tear down, and with no
-						// hold the sweep keeps its stack for as long as the checkout
-						// exists. Explicit, so a config's `autoShutdown: false`, which
-						// is about dev containers, does not keep a ci stack.
-						claim: { idleTimeoutMs: WATCHDOG_IDLE_TIMEOUT_MS },
-						prepare,
-						schema: parsed.schemaPush ? "push" : "migrate",
+						...stack,
 						// Forced: `seed.check` is for skipping a seed on a warm local
 						// database, and a CI database is never warm. When `seed.afterApps`
 						// is set, seeding runs inside the app session below instead.
-						seed: parsed.seed && afterApps.length === 0 ? "force" : "skip",
-						// This process tears the containers down itself, and a CI
-						// runner is thrown away after the job anyway.
-						watchdog: false,
+						seed: seed && afterApps.length === 0 ? "force" : "skip",
 						after: { stop: { removeVolumes: true } },
 						signal,
 					},
-					async ({ seed }) => {
-						const failedSeed = seed && seedFailure(seed);
+					async ({ seed: seeded }) => {
+						const failedSeed = seeded && seedFailure(seeded);
 						if (failedSeed) {
 							await reportContainerLoss(env);
 							return exited(failedSeed.exitCode || 1);
@@ -418,7 +389,7 @@ async function runCi(parsed: CiRequest): Promise<number> {
 
 						// Inside this stack, so the shadow database is thrown away with
 						// it and the checkout's dev stack is never started.
-						if (prisma && parsed.migrateCheck) {
+						if (prisma && migrateCheck) {
 							const drift = await prisma.migrateCheck();
 							if (drift !== 0) return exited(drift);
 						}
@@ -431,7 +402,7 @@ async function runCi(parsed: CiRequest): Promise<number> {
 							selection: { appNames, requiredServiceKeys: services },
 							apps: selected.apps,
 							hasServices: services.length > 0,
-							productionBuild: parsed.build,
+							productionBuild: build,
 							verbose: true,
 							watchdog: false,
 							seed:
@@ -456,9 +427,9 @@ async function runCi(parsed: CiRequest): Promise<number> {
 			}
 		});
 
-	if (!parsed.slot) return run();
+	if (!values.slot) return run();
 
-	return withCheckSlot(["ci", ...parsed.command].join(" ").slice(0, 60), run, {
+	return withCheckSlot(["ci", ...command].join(" ").slice(0, 60), run, {
 		...processCheckSlot,
 		onWait: (wait) => console.error(formatCheckSlotWait(wait)),
 	});

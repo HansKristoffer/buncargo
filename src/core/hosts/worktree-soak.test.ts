@@ -13,13 +13,14 @@ import { createHostsReloader } from "./daemon";
 import { waitForDaemonRoutes } from "./daemon-client";
 import { resolvedMkcertPath } from "./mkcert";
 import { certificateHostnames } from "./plan";
-import { type LocalProxy, startLocalProxy } from "./proxy";
+import type { LocalProxy } from "./proxy";
 import {
 	pidRouteOwners,
 	pruneHostRoutes,
 	routesFromPlan,
 	upsertHostRoutes,
 } from "./registry";
+import { startTestProxy } from "./test-tls.testing";
 
 /**
  * The failure the user reported: a hostname that "sometimes" does not attach in
@@ -88,13 +89,11 @@ describe.skipIf(!optedIn("BUNCARGO_TEST_HOSTS_SOAK"))(
 				describeCertificateGap: () => undefined,
 				readCertificatePair,
 				certificateServes,
-				startProxy: async ({ cert, key, ...input }) => {
-					const started = await startLocalProxy({
+				startProxy: async (input) => {
+					const started = await startTestProxy({
 						...input,
-						tls: { cert, key },
 						refresh: () => reloader.refresh().catch(() => {}),
 						httpsPort: proxy?.httpsPort ?? 0,
-						hostname: "127.0.0.1",
 					});
 					proxy = started;
 					return started;
@@ -106,9 +105,11 @@ describe.skipIf(!optedIn("BUNCARGO_TEST_HOSTS_SOAK"))(
 				service: true,
 			});
 
-			await reloader.reload();
+			// As `hosts install` does: the daemon cannot bind without a leaf.
+			await syncCertificateForRoutes(machineMkcert);
+			await reloader.reload("startup");
 			const timer = setInterval(() => {
-				void reloader.reload().catch(() => {});
+				void reloader.reload("poll").catch(() => {});
 			}, 50);
 			stopReloading = () => {
 				clearInterval(timer);

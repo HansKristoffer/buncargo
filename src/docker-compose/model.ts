@@ -19,18 +19,12 @@ import {
 import { presetDefinition } from "./services";
 import { getDefaultPortBindings, portBindings } from "./services/shared";
 
-export type { ComposeDocument, ComposeIdentity };
-
 function deepMergeNode(
 	base: DockerComposeNode,
 	override: DockerComposeNode,
 ): DockerComposeNode {
-	if (Array.isArray(base) || Array.isArray(override)) {
-		return override;
-	}
-	if (!isRecord(base) || !isRecord(override)) {
-		return override;
-	}
+	// Lists are replaced whole, like scalars: only maps merge.
+	if (!isRecord(base) || !isRecord(override)) return override;
 
 	const merged: Record<string, DockerComposeNode | undefined> = { ...base };
 	for (const key of Object.keys(override)) {
@@ -69,10 +63,7 @@ function resolveServiceDefinition(
 		runtime,
 	});
 	const merged = docker.override
-		? (deepMergeNode(
-				service as DockerComposeNode,
-				docker.override as DockerComposeNode,
-			) as DockerComposeServiceRaw)
+		? (deepMergeNode(service, docker.override) as DockerComposeServiceRaw)
 		: service;
 
 	return { service: merged, volume };
@@ -96,10 +87,14 @@ export interface AssignedPortTarget {
 	containerPort: number;
 }
 
-function containerPortsOf(config: ResolvedComposeService) {
-	return config.docker.kind === "preset"
-		? presetDefinition(config.docker.preset).containerPorts
-		: undefined;
+/** The ports buncargo publishes for a service, to its preset's own if it has one. */
+function bindingsOf(name: string, config: ResolvedComposeService) {
+	const { docker } = config;
+	const containerPorts =
+		docker.kind === "preset"
+			? presetDefinition(docker.preset).containerPorts
+			: undefined;
+	return portBindings(name, config, containerPorts);
 }
 
 /** The service with each generated port binding on a runtime-assigned host port. */
@@ -108,7 +103,7 @@ function withAssignedPorts(
 	name: string,
 	config: ResolvedComposeService,
 ): DockerComposeServiceRaw {
-	const bindings = portBindings(name, config, containerPortsOf(config));
+	const bindings = bindingsOf(name, config);
 	if (!service.ports || bindings.length === 0) return service;
 
 	const assigned = new Map(bindings.map((b) => [b.claimed, b.assigned]));
@@ -132,11 +127,7 @@ export function assignedPortTargets(
 		if (config.kind === "external") continue;
 
 		const published = model.services[config.serviceName]?.ports ?? [];
-		for (const binding of portBindings(
-			name,
-			config,
-			containerPortsOf(config),
-		)) {
+		for (const binding of bindingsOf(name, config)) {
 			if (!published.includes(binding.assigned)) continue;
 
 			targets[binding.portKey] = {

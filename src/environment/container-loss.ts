@@ -4,7 +4,6 @@ import {
 } from "../container-runtime";
 import {
 	explainContainerLoss,
-	type RemovalRecord,
 	readRemovals,
 	recordEvents,
 	removalActor,
@@ -36,7 +35,6 @@ interface LossTarget extends TeardownTarget {
 export async function explainMissingContainers(
 	target: LossTarget,
 	since: number,
-	deps: { now?: number; records?: () => RemovalRecord[] } = {},
 ): Promise<string | undefined> {
 	const selected = Object.fromEntries(
 		target.selectedServiceKeys.flatMap((key) => {
@@ -69,8 +67,8 @@ export async function explainMissingContainers(
 		root: target.root,
 		runtime: target.runtime.name,
 		since,
-		now: deps.now ?? Date.now(),
-		records: (deps.records ?? readRemovals)(),
+		now: Date.now(),
+		records: readRemovals(),
 	});
 }
 

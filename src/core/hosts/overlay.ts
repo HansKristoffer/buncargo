@@ -19,7 +19,7 @@ const MAX_OVERLAY_SCRIPT_BYTES = 5 * 1024 * 1024;
 
 /** Route-level overlay metadata persisted in `~/.buncargo/routes.json`. */
 export interface HostsRouteOverlay {
-	paths: string[];
+	paths: readonly string[];
 	/** Absolute path to the local JavaScript file to serve. */
 	script: string;
 }
@@ -29,17 +29,14 @@ function overlayScriptPath(index: number): string {
 	return index === 0 ? OVERLAY_SCRIPT_PATH : `/__buncargo/overlay-${index}.js`;
 }
 
-/** Normalize a single overlay or array of overlays, optionally resolving `script` against `root`. */
+/** An app's `overlay` as a list, each `script` resolved against `root`. */
 export function normalizeAppOverlays(
 	overlay: AppOverlayConfig | readonly AppOverlayConfig[] | undefined,
-	root?: string,
-): HostsRouteOverlay[] | undefined {
-	if (overlay === undefined) return undefined;
-	const list = Array.isArray(overlay) ? overlay : [overlay];
-	if (list.length === 0) return undefined;
-	return list.map((entry) => ({
-		paths: [...entry.paths],
-		script: root ? resolve(root, entry.script) : entry.script,
+	root: string,
+): HostsRouteOverlay[] {
+	return routeOverlaysList(overlay).map(({ paths, script }) => ({
+		paths,
+		script: resolve(root, script),
 	}));
 }
 
@@ -65,13 +62,11 @@ export function isHostsRouteOverlayField(
 	return isHostsRouteOverlay(value);
 }
 
-/** Coerce `route.overlay` (object or array) into a normalized array. */
+/** An `overlay` field (absent, one entry or several) as a list. */
 export function routeOverlaysList(
 	overlay: HostsRouteOverlay | readonly HostsRouteOverlay[] | undefined,
-): readonly HostsRouteOverlay[] | undefined {
-	if (overlay === undefined) return undefined;
-	const list = Array.isArray(overlay) ? overlay : [overlay];
-	return list.length > 0 ? list : undefined;
+): HostsRouteOverlay[] {
+	return overlay === undefined ? [] : [overlay].flat();
 }
 
 function stripTrailingSlash(path: string): string {
@@ -113,14 +108,9 @@ export function matchingOverlayScripts(
 	pathname: string,
 	overlays: readonly HostsRouteOverlay[],
 ): string[] {
-	const scripts: string[] = [];
-	for (let index = 0; index < overlays.length; index++) {
-		const entry = overlays[index];
-		if (entry && matchesOverlayPath(pathname, entry.paths)) {
-			scripts.push(overlayScriptPath(index));
-		}
-	}
-	return scripts;
+	return overlays.flatMap((entry, index) =>
+		matchesOverlayPath(pathname, entry.paths) ? [overlayScriptPath(index)] : [],
+	);
 }
 
 /**
@@ -132,12 +122,8 @@ export function resolveOverlayScriptFile(
 	pathname: string,
 	overlays: readonly HostsRouteOverlay[],
 ): string | undefined {
-	for (let index = 0; index < overlays.length; index++) {
-		if (pathname === overlayScriptPath(index)) {
-			return overlays[index]?.script;
-		}
-	}
-	return undefined;
+	return overlays.find((_, index) => pathname === overlayScriptPath(index))
+		?.script;
 }
 
 /** True when the client's `Accept` header asks for `text/html`. */
@@ -152,8 +138,6 @@ export function isHtmlContentType(contentType: string | null): boolean {
 	return mime === "text/html";
 }
 
-const CLOSING_BODY_TAG = /<\/body\s*>/gi;
-
 /**
  * Inject `<script src="..." defer></script>` tags before the last `</body>`
  * tag in `html`, or append them if `html` has no closing body tag.
@@ -167,18 +151,10 @@ export function injectOverlayScripts(
 		.map((src) => `<script src="${src}" defer></script>`)
 		.join("");
 
-	let lastIndex = -1;
-	CLOSING_BODY_TAG.lastIndex = 0;
-	for (
-		let match = CLOSING_BODY_TAG.exec(html);
-		match !== null;
-		match = CLOSING_BODY_TAG.exec(html)
-	) {
-		lastIndex = match.index;
-	}
-
-	if (lastIndex === -1) return `${html}${tags}`;
-	return `${html.slice(0, lastIndex)}${tags}${html.slice(lastIndex)}`;
+	const lastBodyEnd = [...html.matchAll(/<\/body\s*>/gi)].at(-1);
+	if (!lastBodyEnd) return `${html}${tags}`;
+	const { index } = lastBodyEnd;
+	return `${html.slice(0, index)}${tags}${html.slice(index)}`;
 }
 
 function overlayErrorResponse(status: number, message: string): Response {
@@ -191,13 +167,20 @@ function overlayErrorResponse(status: number, message: string): Response {
 	});
 }
 
-interface ServeOverlayScriptOptions {
-	/** Effective UID of the daemon process (defaults to `process.getuid?.()`). */
-	processUid?: number;
-	/** UID of the invoking user who owns `routes.json` (checked when running as root). */
-	invokingUid?: number;
-	/** Maximum allowed byte length (defaults to {@link MAX_OVERLAY_SCRIPT_BYTES}). */
-	maxBytes?: number;
+/** Which files {@link serveOverlayScript} serves. */
+interface OverlayScriptPolicy {
+	maxBytes: number;
+	/** Who must own the file; `undefined` for a daemon that is not root. */
+	ownerUid: number | undefined;
+}
+
+/** The running daemon's policy: as root, only the invoking user's files. */
+export function daemonOverlayPolicy(): OverlayScriptPolicy {
+	const isRoot = process.getuid?.() === 0;
+	return {
+		maxBytes: MAX_OVERLAY_SCRIPT_BYTES,
+		ownerUid: isRoot ? invokingUserIdentity().uid : undefined,
+	};
 }
 
 /**
@@ -206,24 +189,17 @@ interface ServeOverlayScriptOptions {
  *
  * `routes.json` is user-writable while `hostsd` runs as root under
  * launchd/systemd, so this refuses non-absolute paths, non-regular files
- * (FIFOs, devices), oversized files, and — when running as uid 0 — any file
- * not owned by the invoking user.
+ * (FIFOs, devices), oversized files, and any file `ownerUid` does not own.
  */
 export async function serveOverlayScript(
 	scriptFilePath: string,
 	method: string,
-	options: ServeOverlayScriptOptions = {},
+	{ maxBytes, ownerUid }: OverlayScriptPolicy,
 ): Promise<Response> {
 	if (!isAbsolute(scriptFilePath)) {
 		return overlayErrorResponse(403, "Overlay script path must be absolute");
 	}
-	const maxBytes = options.maxBytes ?? MAX_OVERLAY_SCRIPT_BYTES;
-	const processUid = options.processUid ?? process.getuid?.();
-	const requiredUid =
-		processUid === 0
-			? (options.invokingUid ?? invokingUserIdentity().uid)
-			: undefined;
-	if (processUid === 0 && (requiredUid === undefined || requiredUid <= 0)) {
+	if (ownerUid !== undefined && ownerUid <= 0) {
 		return overlayErrorResponse(
 			403,
 			"Overlay script refused without a non-root invoking user",
@@ -241,7 +217,7 @@ export async function serveOverlayScript(
 		if (!stats.isFile()) {
 			return overlayErrorResponse(403, "Overlay script must be a regular file");
 		}
-		if (requiredUid !== undefined && stats.uid !== requiredUid) {
+		if (ownerUid !== undefined && stats.uid !== ownerUid) {
 			return overlayErrorResponse(
 				403,
 				"Overlay script must be owned by the invoking user",

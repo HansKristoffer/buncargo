@@ -44,14 +44,11 @@ export function appLeaseRequest(
 	};
 }
 
-function formatSince(acquiredAt: string, now: Date): string | undefined {
+function formatSince(acquiredAt: string): string | undefined {
 	const at = new Date(acquiredAt);
 	if (Number.isNaN(at.getTime())) return undefined;
 
-	const minutes = Math.max(
-		0,
-		Math.round((now.getTime() - at.getTime()) / 60_000),
-	);
+	const minutes = Math.max(0, Math.round((Date.now() - at.getTime()) / 60_000));
 
 	let ago = `${Math.round(minutes / 60)} h ago`;
 	if (minutes < 1) ago = "just now";
@@ -66,12 +63,8 @@ function formatSince(acquiredAt: string, now: Date): string | undefined {
  * takeover prompt: the checkout path is what lets someone find the other
  * terminal, which the project name alone does not when every worktree has it.
  */
-export function describeLeaseRefusal(
-	skip: SkippedLeaseApp,
-	options: { now?: Date } = {},
-): string[] {
-	const { holder } = skip;
-	const since = formatSince(holder.acquiredAt, options.now ?? new Date());
+export function describeLeaseRefusal({ holder }: SkippedLeaseApp): string[] {
+	const since = formatSince(holder.acquiredAt);
 
 	return [
 		`Held by:  ${describeLeaseHolder(holder)}`,

@@ -1,19 +1,23 @@
 import { describe, expect, it } from "bun:test";
+import { join } from "node:path";
 import {
 	buncargoContainersOf,
 	portOwnersOf,
 	serviceStatesOf,
 } from "../container-runtime/containers";
 import { isContainerUp } from "../container-runtime/inventory";
+import { useTempDirs, withEnv } from "../core/test-env.testing";
+import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
 import {
 	listDockerContainersAsync,
 	parseDockerExitCode,
 	parseDockerHealth,
-	parseDockerPublishedPorts,
+	parseDockerPorts,
 } from "./containers";
 import { dockerListLine, useFakeDocker } from "./fake-docker.testing";
 
 const fakeDocker = useFakeDocker();
+const tempDir = useTempDirs();
 
 function listing(...lines: string[]) {
 	const fake = fakeDocker({ ps: { stdout: `${lines.join("\n")}\n` } });
@@ -73,6 +77,104 @@ describe("listDockerContainersAsync", () => {
 			}),
 		);
 		expect(serviceStatesOf(containers, "demo")).toEqual([]);
+	});
+});
+
+describe("the Engine's own listing", () => {
+	/** A listing by a daemon that gives `answer`, beside a `docker` that lists one container. */
+	async function fromEngine(answer: () => Response) {
+		const socket = join(tempDir("buncargo-engine-"), "docker.sock");
+		const asked: string[] = [];
+		const server = Bun.serve({
+			unix: socket,
+			fetch(request) {
+				const { pathname, search } = new URL(request.url);
+				asked.push(pathname + decodeURIComponent(search));
+				return answer();
+			},
+		});
+		const cli = fakeDocker({
+			ps: { stdout: dockerListLine({ id: "from-cli", project: "demo" }) },
+		});
+		const env = {
+			DOCKER_HOST: `unix://${socket}`,
+			PATH: `${cli.root}:${process.env.PATH}`,
+		};
+		try {
+			const containers = await withEnv(env, () =>
+				listDockerContainersAsync(undefined, { project: "demo" }),
+			);
+			return { containers, asked };
+		} finally {
+			server.stop(true);
+		}
+	}
+
+	it("reads like the line `docker ps` prints for the same container", async () => {
+		const labels = {
+			[BUNCARGO_LABELS.project]: "demo",
+			[BUNCARGO_LABELS.service]: "postgres",
+			"com.docker.compose.project": "demo",
+			"com.docker.compose.oneoff": "False",
+		};
+		const tcp = { PrivatePort: 5432, PublicPort: 5532, Type: "tcp" };
+		const { containers, asked } = await fromEngine(() =>
+			Response.json([
+				{
+					Id: "a1b2c3d4e5f6a7b8c9",
+					Names: ["/demo-postgres-1"],
+					State: "running",
+					Status: "Up 3 minutes (healthy)",
+					Ports: [
+						{ IP: "0.0.0.0", ...tcp },
+						{ PrivatePort: 9000, Type: "tcp" },
+					],
+					Labels: labels,
+				},
+				// Podman's answer for a container with neither.
+				{
+					Id: "b2",
+					Names: ["/bare"],
+					State: "exited",
+					Status: "Exited (137) 1 hour ago",
+					Ports: null,
+					Labels: null,
+				},
+			]),
+		);
+
+		expect(containers).toEqual(
+			await listing(
+				dockerListLine({
+					id: "a1b2c3d4e5f6",
+					name: "demo-postgres-1",
+					status: "Up 3 minutes (healthy)",
+					ports: "0.0.0.0:5532->5432/tcp, 9000/tcp",
+					project: "demo",
+					service: "postgres",
+				}),
+				dockerListLine({
+					id: "b2",
+					name: "bare",
+					state: "exited",
+					status: "Exited (137) 1 hour ago",
+				}),
+			),
+		);
+		expect(asked).toEqual([
+			`/containers/json?all=1&filters={"label":["${BUNCARGO_LABELS.project}=demo"]}`,
+		]);
+	});
+
+	it("leaves it to `docker ps` when the socket gives no listing", async () => {
+		for (const answer of [
+			() => new Response("[]", { status: 500 }),
+			() => Response.json({ message: "client version is too old" }),
+			() => new Response("<html>"),
+		]) {
+			const { containers } = await fromEngine(answer);
+			expect(containers.map(({ id }) => id)).toEqual(["from-cli"]);
+		}
 	});
 });
 
@@ -152,20 +254,20 @@ describe("portOwnersOf a Docker listing", () => {
 	});
 });
 
-describe("parseDockerPublishedPorts", () => {
+describe("parseDockerPorts", () => {
 	it("collects every published host port once, ranges expanded", () => {
 		expect(
-			parseDockerPublishedPorts(
+			parseDockerPorts(
 				"0.0.0.0:5532->5432/tcp, [::]:5532->5432/tcp, 0.0.0.0:8000-8002->8000-8002/tcp",
-			),
+			).ports,
 		).toEqual([5532, 8000, 8001, 8002]);
 	});
 
 	// A container port with no host mapping is not reachable from the host, so
 	// it cannot be the one holding a port we want.
 	it("ignores unpublished container ports", () => {
-		expect(parseDockerPublishedPorts("5432/tcp")).toEqual([]);
-		expect(parseDockerPublishedPorts("")).toEqual([]);
+		expect(parseDockerPorts("5432/tcp").ports).toEqual([]);
+		expect(parseDockerPorts("").ports).toEqual([]);
 	});
 });
 

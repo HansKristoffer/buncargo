@@ -11,17 +11,19 @@
 import { appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { getErrorMessage, isRecord, promiseTimeout } from "hanzio";
 import { orphanVolumeReporter } from "../container-runtime/orphan-report";
+import { containerRuntimeCandidates } from "../container-runtime/resolve";
 import { sweepOrphanedContainers } from "../container-runtime/sweep";
 import { checkoutDeleted, checkoutPresence } from "./checkout-presence";
 import { FileLockTimeoutError, withFileLock } from "./file-lock";
 import { getTailscaleServePath } from "./hosts/paths";
 import { readProxyActivity } from "./hosts/proxy-activity";
+import { readAllOffsetClaims } from "./offset-claims";
 import {
 	matchesProcessIdentity,
 	readCurrentProcessIdentityAsync,
 } from "./process-identity";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
-import { type RemovalActor, recordEvents, removalActor } from "./removal-log";
+import { recordEvents, removalActor } from "./removal-log";
 import { lastCheckoutCommandAt } from "./run-activity";
 import {
 	createRunLimiter,
@@ -36,13 +38,13 @@ import {
 	getWatchdogLockFile,
 	getWatchdogLogFile,
 	getWatchdogPidFile,
+	getWatchdogSpawnLockFile,
 	WATCHDOG_POLL_INTERVAL_MS,
 } from "./watchdog-constants";
 import {
 	claimedSincePass,
 	exitUnlessClaimed,
 	formatWatchdogLine,
-	getWatchdogSpawnLockFile,
 	runWatchdogLoop,
 } from "./watchdog-loop";
 
@@ -50,12 +52,12 @@ const pidFile = getWatchdogPidFile();
 const logFile = getWatchdogLogFile();
 const ownerId = crypto.randomUUID();
 const version = buncargoVersion();
-let cachedActor: RemovalActor | undefined;
-function getActor(): RemovalActor {
-	cachedActor ??= removalActor("buncargo watchdog");
-	return cachedActor;
-}
-const reportOrphanVolumes = orphanVolumeReporter({ log });
+const reportOrphanVolumes = orphanVolumeReporter({
+	log,
+	runtimes: containerRuntimeCandidates,
+	claims: readAllOffsetClaims,
+	now: Date.now,
+});
 const stopRuns = createRunLimiter({
 	readRuns: readAllRuns,
 	liveness: (runs) => runLivenessAsync(runs),
@@ -93,15 +95,12 @@ function cleanup(): void {
 	}
 }
 
-process.on("SIGTERM", () => {
-	cleanup();
-	process.exit(0);
-});
-
-process.on("SIGINT", () => {
-	cleanup();
-	process.exit(0);
-});
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+	process.on(signal, () => {
+		cleanup();
+		process.exit(0);
+	});
+}
 
 const parent = watchdogParent();
 
@@ -115,10 +114,12 @@ function outlived(): string | undefined {
 }
 
 function watch(owner: object): Promise<void> {
+	// Here, not at startup: it forks `ps`, and a run is waiting for the pid file.
+	const actor = removalActor("buncargo watchdog");
 	return runWatchdogLoop({
 		stopRuns,
 		sweep: async () => {
-			const result = await sweepOrphanedContainers({ actor: getActor() });
+			const result = await sweepOrphanedContainers({ actor });
 			await reportOrphanVolumes(result.answered, {
 				containers: result.remaining.flatMap((group) => group.containers),
 				runs: result.runs,

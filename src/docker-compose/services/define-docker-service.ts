@@ -4,7 +4,6 @@ import type {
 	DockerComposeHealthcheckRaw,
 	DockerComposeServiceRaw,
 	DockerPresetName,
-	DockerPresetServiceDefinition,
 	ResolvedComposeService,
 	ServiceConfig,
 	ServiceCredentials,
@@ -33,10 +32,6 @@ interface DockerServiceFactoryOutput {
 	service: DockerComposeServiceRaw;
 	volume?: string;
 }
-
-type DockerServiceFactory = (
-	input: DockerServiceFactoryInput,
-) => DockerServiceFactoryOutput;
 
 /** What a preset's `build` gets on top of the factory input, from its defaults. */
 interface PresetBuildInput extends DockerServiceFactoryInput {
@@ -103,7 +98,7 @@ export interface DockerServicePreset<
 	TOptions extends PresetServiceSharedOptions = PresetServiceSharedOptions,
 	TServiceConfig extends ServiceConfig = ServiceConfig,
 > {
-	build: DockerServiceFactory;
+	build(input: DockerServiceFactoryInput): DockerServiceFactoryOutput;
 	toServiceConfig(options?: TOptions): TServiceConfig;
 	url(context: PresetUrlContext): string;
 	credentials?: ServiceCredentials;
@@ -124,7 +119,7 @@ interface DefineDockerServiceInput<
 	 * the service sets its own. Only for presets whose URL carries them.
 	 */
 	credentials?: ServiceCredentials;
-	build: (input: PresetBuildInput) => DockerServiceFactoryOutput;
+	build(input: PresetBuildInput): DockerServiceFactoryOutput;
 	/** Add the fields only this preset understands (credentials, secondary port, ...). */
 	enhanceServiceConfig?: (
 		base: PresetServiceConfigBase<TServiceConfig>,
@@ -143,16 +138,6 @@ export function defineDockerService<
 >(
 	input: DefineDockerServiceInput<TOptions, TServiceConfig>,
 ): DockerServicePreset<TOptions, TServiceConfig> {
-	function createPresetDefinition(
-		service?: DockerComposeServiceRaw,
-	): DockerPresetServiceDefinition {
-		return {
-			kind: "preset",
-			preset: input.preset,
-			service,
-		};
-	}
-
 	function toServiceConfig(options?: TOptions): TServiceConfig {
 		const base: PresetServiceConfigBase<TServiceConfig> = {
 			port: options?.port ?? input.defaults.port,
@@ -162,7 +147,11 @@ export function defineDockerService<
 			healthCheck: options?.healthCheck ?? input.defaults.healthCheck,
 			serviceName: options?.serviceName,
 			env: input.env,
-			docker: createPresetDefinition(options?.docker),
+			docker: {
+				kind: "preset",
+				preset: input.preset,
+				service: options?.docker,
+			},
 		};
 
 		if (input.enhanceServiceConfig) {

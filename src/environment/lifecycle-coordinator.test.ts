@@ -3,6 +3,9 @@ import { getEventListeners } from "node:events";
 import { withSignal } from "../core/deadline";
 import { LifecycleCoordinator } from "./lifecycle-coordinator";
 
+/** A session that lasts until a stop, as one with running apps does. */
+const keep = () => true;
+
 function gate() {
 	let resolve!: () => void;
 	const promise = new Promise<void>((done) => {
@@ -17,23 +20,27 @@ it("stop cancels startup and waits for its cleanup before teardown", async () =>
 	const cleanup = gate();
 	const events: string[] = [];
 	const starting = coordinator
-		.start(async (signal) => {
-			entered.resolve();
-			try {
-				await withSignal(new Promise(() => {}), signal);
-			} finally {
-				await cleanup.promise;
-				events.push("startup cleanup");
-			}
-		})
+		.start(
+			async (signal) => {
+				entered.resolve();
+				try {
+					await withSignal(new Promise(() => {}), signal);
+				} finally {
+					await cleanup.promise;
+					events.push("startup cleanup");
+				}
+			},
+			undefined,
+			keep,
+		)
 		.catch((error) => error);
 	await entered.promise;
 	const stopped = coordinator.stop(async () => {
 		events.push("stop");
 	});
-	await expect(coordinator.start(async () => {})).rejects.toThrow(
-		"already starting",
-	);
+	await expect(
+		coordinator.start(async () => {}, undefined, keep),
+	).rejects.toThrow("already starting");
 	await Promise.resolve();
 	expect(events).toEqual([]);
 	cleanup.resolve();
@@ -58,7 +65,9 @@ it("serializes stop requests, preserving a later stronger teardown", async () =>
 	const second = coordinator.stop(async () => {
 		events.push("volumes");
 	});
-	await expect(coordinator.start(async () => {})).rejects.toThrow("lifecycle");
+	await expect(
+		coordinator.start(async () => {}, undefined, keep),
+	).rejects.toThrow("lifecycle");
 	release.resolve();
 	await Promise.all([first, second]);
 	expect(events).toEqual(["containers", "volumes"]);
@@ -68,9 +77,13 @@ it("recovers from teardown failure and detaches caller cancellation after stop",
 	const coordinator = new LifecycleCoordinator();
 	const caller = new AbortController();
 	let sessionSignal!: AbortSignal;
-	await coordinator.start(async (signal) => {
-		sessionSignal = signal;
-	}, caller.signal);
+	await coordinator.start(
+		async (signal) => {
+			sessionSignal = signal;
+		},
+		caller.signal,
+		keep,
+	);
 	expect(getEventListeners(caller.signal, "abort")).toHaveLength(1);
 	await expect(
 		coordinator.stop(async () => {
@@ -81,6 +94,6 @@ it("recovers from teardown failure and detaches caller cancellation after stop",
 	expect(sessionSignal.reason.message).toBe("caller cancelled");
 	await coordinator.stop(async () => {});
 	expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
-	await coordinator.start(async () => {});
+	await coordinator.start(async () => {}, undefined, keep);
 	await coordinator.stop(async () => {});
 });

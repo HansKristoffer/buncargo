@@ -24,14 +24,9 @@ const BUILT_IN: Record<string, () => Promise<BuncargoIntegration>> = {
 export async function readAppliedConfig(): Promise<
 	IntegrationConfig | undefined
 > {
-	let location: ReturnType<typeof resolveConfigLocation>;
 	try {
-		location = resolveConfigLocation(process.cwd());
-	} catch {
-		return undefined;
-	}
-	if (!location) return undefined;
-	try {
+		const location = resolveConfigLocation(process.cwd());
+		if (!location) return undefined;
 		const mod = (await import(location.configPath)) as { default?: unknown };
 		if (mod.default === undefined) return undefined;
 		const config = evaluateConfigExport(

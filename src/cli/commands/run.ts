@@ -53,11 +53,12 @@ async function runNamedTask(
 	passthrough: readonly string[],
 	profile: string | undefined,
 ): Promise<number> {
-	const env = await loadCommandEnv({ profile });
+	const env = await loadCommandEnv(profile);
 	const tasks = internalsOf(env).config.tasks ?? {};
 
 	if (!name) {
-		if (Object.keys(tasks).length === 0) {
+		const rows = formatTaskRows(tasks);
+		if (rows.length === 0) {
 			log.info("No tasks configured.");
 			log.hint(
 				"Add one to your dev config: tasks: { 'db:seed': { command: 'bun scripts/seed.ts' } }",
@@ -65,7 +66,7 @@ async function runNamedTask(
 			return 0;
 		}
 		log.line("Tasks:");
-		for (const row of formatTaskRows(tasks)) log.line(row);
+		for (const row of rows) log.line(row);
 		return 0;
 	}
 
@@ -110,9 +111,7 @@ async function runTask(
 		// once they are up. The task's own fetch reuses this token.
 		await ensureSecretsSession(
 			commandSecretScopes(env, task.app, task.secrets),
-			{
-				signal,
-			},
+			{ signal },
 		);
 		// The CLI's idle hold, not the library's keep-forever default, so a
 		// task that started a database leaves it on the same timer as a `dev`

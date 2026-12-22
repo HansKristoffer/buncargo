@@ -42,7 +42,7 @@ describe("cliTool", () => {
 		expect(tool.installed([workdir, root])).toBe(true);
 	});
 
-	it("reads the version with its own arguments and environment", () => {
+	it("reads the version with its own arguments and environment", async () => {
 		const dir = tempDir("buncargo-integration-cli-");
 		const tool = cliTool({
 			name: "tool",
@@ -54,14 +54,13 @@ describe("cliTool", () => {
 			join(dir, "tool"),
 			'[ "$1" = version ] && echo "tool/$ANSWER darwin-arm64"',
 		);
-		const version = tool.version(bin, dir);
-		expect(version).toBe("1.4.2");
-		expect(tool.isTested(version as string)).toBe(true);
+		expect(await tool.version(bin, dir)).toBe("1.4.2");
+		expect(tool.isTested("1.4.2")).toBe(true);
 		expect(tool.isTested("2.0.0")).toBe(false);
 
 		const broken = executable(join(dir, "broken"), "echo 1.4.2; exit 1");
-		expect(tool.version(broken, dir)).toBeUndefined();
-		expect(tool.version(join(dir, "missing"), dir)).toBeUndefined();
+		expect(await tool.version(broken, dir)).toBeUndefined();
+		expect(await tool.version(join(dir, "missing"), dir)).toBeUndefined();
 	});
 
 	it("finds Shopify's, Supabase's and Firebase's CLIs on PATH", () => {

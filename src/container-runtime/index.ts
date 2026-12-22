@@ -3,20 +3,15 @@ export { gcDeletedOffsetClaims, readClaimStates } from "./claim-states";
 export {
 	buncargoContainersOf,
 	buncargoContainersOn,
+	containerPortOwners,
 	isRuntimeUp,
-	listVolumesOf,
 	portOwnersOf,
 	projectServiceStates,
 	readRuntimes,
 } from "./containers";
 export { ensureServicesRunning } from "./ensure-services";
 export { foreignStackOf } from "./foreign-stack";
-export {
-	type GcClaimItem,
-	type GcStackItem,
-	planGc,
-	staleDeletedClaims,
-} from "./gc";
+export { planGc, staleDeletedClaims } from "./gc";
 export {
 	groupBuncargoContainers,
 	isContainerUp,

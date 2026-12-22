@@ -1,13 +1,14 @@
+import { once } from "hanzio";
 import { assertValidConfig } from "../config";
 import {
 	applyIntegrations,
 	applyProfileIntegrations,
 } from "../config/integrations";
 import { activeProfileName, resolveConfig } from "../config/resolve";
+import { assertNoConfigErrors } from "../config/validation/context";
 import { validateProfileAppRefs } from "../config/validation/references";
 import { SERVICE_WATCH_INTERVAL_MS } from "../container-runtime";
 import { labelledCaptures } from "../core/captured-values";
-import { withDeadline } from "../core/deadline";
 import { waitForDevServers, waitForServer } from "../core/network";
 import { findMonorepoRoot } from "../core/ports";
 import { resolvePrimaryApp } from "../core/primary-app";
@@ -32,7 +33,7 @@ import type {
 import { createCaptureRecorder } from "./captures";
 import { explainMissingContainers, withLossNotice } from "./container-loss";
 import { type AnyApps, type AnyServices, createDevEnvContext } from "./context";
-import { createEnvVarsApi } from "./env-vars";
+import { createEnvVarsApi, runHook } from "./env-vars";
 import { renderGeneratedFiles } from "./generated-files";
 import { registerInternals } from "./internals";
 import { createLifecycleApi } from "./lifecycle";
@@ -85,36 +86,40 @@ export function createDevEnvironment<
 ): DevEnvironment<TServices, TApps, TEnv, TLinks> {
 	// The typed view, applied once: everything below reads the config with
 	// its keys unknown, and builds the same object either way.
-	return createEnvironment(
+	const prepared = prepareBaseConfig(
 		config as DevConfig<AnyServices, AnyApps>,
-		options,
-	) as unknown as DevEnvironment<TServices, TApps, TEnv, TLinks>;
+		options.root ?? findMonorepoRoot(),
+		options.externalConfig,
+	);
+	return createEnvironment(prepared, options) as unknown as DevEnvironment<
+		TServices,
+		TApps,
+		TEnv,
+		TLinks
+	>;
 }
 
+/** A config validated once, for every environment made from it (`withSuffix`, another profile). */
 interface PreparedConfig {
 	root: string;
 	external: boolean | undefined;
 	/** `.infisical.json`'s project id, read at most once per checkout. */
 	projectId: () => string | undefined;
+	/** Before any integration: what a profile's own integrations apply to. */
 	withProjectSecrets: DevConfig<AnyServices, AnyApps>;
+	/** With the config's own integrations applied. */
 	baseApplied: DevConfig<AnyServices, AnyApps>;
 }
 
 function prepareBaseConfig(
 	config: DevConfig<AnyServices, AnyApps>,
 	root: string,
-	external?: boolean,
+	external: boolean | undefined,
 ): PreparedConfig {
 	// Read only when the config or its integrations declare secrets.
-	let projectId: string | null | undefined;
-	const getProjectId = (): string | undefined => {
-		if (projectId === undefined) {
-			projectId = readInfisicalProjectId(root) ?? null;
-		}
-		return projectId ?? undefined;
-	};
+	const projectId = once(() => readInfisicalProjectId(root));
 	const applyProjectSecrets = (target: DevConfig<AnyServices, AnyApps>) =>
-		applyInfisicalProjectConfig(target, getProjectId);
+		applyInfisicalProjectConfig(target, projectId);
 	const withProjectSecrets = applyProjectSecrets(config);
 	const integrated = applyIntegrations(withProjectSecrets, { root, external });
 	const baseApplied =
@@ -125,64 +130,61 @@ function prepareBaseConfig(
 	return {
 		root,
 		external,
-		projectId: getProjectId,
+		projectId,
 		withProjectSecrets,
 		baseApplied,
 	};
 }
 
+/** `prepared` with the active profile's `integrations` override applied, if it has one. */
+function applyActiveProfile(
+	prepared: PreparedConfig,
+	profileName: string | undefined,
+): DevConfig<AnyServices, AnyApps> {
+	const { root, external, withProjectSecrets, projectId } = prepared;
+	const profile = profileName && withProjectSecrets.profiles?.[profileName];
+	if (!profile || profile.integrations === undefined) {
+		return prepared.baseApplied;
+	}
+
+	const applied = applyInfisicalProjectConfig(
+		applyProfileIntegrations(withProjectSecrets, {
+			root,
+			profile: profileName,
+			external,
+		}),
+		projectId,
+	);
+	// Every profile was validated against the base config's integrations in
+	// `prepareBaseConfig`. Held to this profile's instead (none, under
+	// `integrations: false`), the other profiles' apps, tasks and integration
+	// options would name what it dropped; this profile's own are checked
+	// against them just below.
+	const { profiles: _validatedAgainstBase, ...withoutProfiles } = applied;
+	assertValidConfig(withoutProfiles);
+	const errors: string[] = [];
+	validateProfileAppRefs(profileName, profile, applied, errors);
+	assertNoConfigErrors(errors);
+	return applied;
+}
+
 function createEnvironment(
-	config: DevConfig<AnyServices, AnyApps>,
+	prepared: PreparedConfig,
 	options: EnvironmentOptions,
-	preparedBase?: PreparedConfig,
-	preResolved?: { profile?: string; resolved: ResolvedDevConfig },
+	/** The same profile and apps resolved already: what `withSuffix` keeps. */
+	alreadyResolved?: ResolvedDevConfig,
 ): DevEnvironment<AnyServices, AnyApps> {
-	const root = preparedBase?.root ?? options.root ?? findMonorepoRoot();
-	const external = preparedBase?.external ?? options.externalConfig;
-	const prepared = preparedBase ?? prepareBaseConfig(config, root, external);
-	const profileName = activeProfileName(config.profiles, options.profile);
-
-	let resolved: ResolvedDevConfig;
-	if (preResolved && preResolved.profile === profileName) {
-		resolved = preResolved.resolved;
-	} else {
-		const profileOverride = profileName
-			? config.profiles?.[profileName]
-			: undefined;
-		let applied = prepared.baseApplied;
-		if (profileName && profileOverride?.integrations !== undefined) {
-			const integrated = applyProfileIntegrations(prepared.withProjectSecrets, {
-				root,
-				profile: profileName,
-				external,
-			});
-			applied = applyInfisicalProjectConfig(integrated, prepared.projectId);
-			// Every profile was validated against the base config's
-			// integrations in `prepareBaseConfig`. Held to this profile's
-			// instead (none, under `integrations: false`), the other profiles'
-			// apps, tasks and integration options would name what it dropped;
-			// this profile's own are checked against them just below.
-			const { profiles: _validatedAgainstBase, ...withoutProfiles } = applied;
-			assertValidConfig(withoutProfiles);
-			const profileErrors: string[] = [];
-			validateProfileAppRefs(
-				profileName,
-				profileOverride,
-				applied,
-				profileErrors,
-			);
-			if (profileErrors.length > 0) {
-				throw new Error(
-					`Invalid dev config:\n${profileErrors.map((e) => `  - ${e}`).join("\n")}`,
-				);
-			}
-		}
-
-		resolved = resolveConfig(applied, {
+	const { root } = prepared;
+	const profileName = activeProfileName(
+		prepared.withProjectSecrets.profiles,
+		options.profile,
+	);
+	const resolved: ResolvedDevConfig =
+		alreadyResolved ??
+		resolveConfig(applyActiveProfile(prepared, profileName), {
 			profile: options.profile,
 			onlyApps: options.onlyApps,
 		});
-	}
 
 	const ctx = createDevEnvContext(resolved, { ...options, root });
 	const envVars = createEnvVarsApi(ctx);
@@ -193,12 +195,13 @@ function createEnvironment(
 	} satisfies RunEntryExtras;
 	const runClaim = createRunClaimApi(ctx, extras, () => ({
 		sessionId: env.sessionId,
-		containerRuntime: ctx.hasSelectedServices
-			? env.containerRuntime
-			: undefined,
-		containerRuntimeBinary: ctx.hasSelectedServices
-			? env.containerRuntimeBinary
-			: undefined,
+		// Read only for a run with services: an app-only one resolves no runtime.
+		...(ctx.selectedServiceKeys.length > 0
+			? {
+					containerRuntime: env.containerRuntime,
+					containerRuntimeBinary: env.containerRuntimeBinary,
+				}
+			: {}),
 		projectPrefix: env.projectPrefix,
 		projectName: env.projectName,
 		...extras,
@@ -230,14 +233,8 @@ function createEnvironment(
 		ports: ctx.ports,
 		portMode: () => ctx.portMode,
 		projectName: ctx.projectName,
-		unsetEnv: resolved.unsetEnv,
-		egressGuard: resolved.egressGuard,
-		linksConfig: resolved.links,
-		allApps: ctx.apps,
-		seedCommand: resolved.seed?.command,
-		tasks: resolved.tasks,
-		hasGeneratedFiles: (resolved.generatedFiles?.length ?? 0) > 0,
-		hasActiveEgressProxy: () => ctx.egressProxyUrl !== undefined,
+		apps: ctx.apps,
+		config: resolved,
 		egressProxy: () => ctx.egressProxy,
 		setEgressProxy: ctx.setEgressProxy,
 		primeGuardedNodeVersion: envVars.primeGuardedNodeVersion,
@@ -247,13 +244,11 @@ function createEnvironment(
 		runHook: createServerHookRunner(ctx, envVars),
 		beforeApp: async (name, signal, hookOptions) => {
 			for (const integration of resolved.integrations ?? []) {
-				const hook = integration.beforeApp;
-				if (!hook) continue;
-				await withDeadline(
-					async (hookSignal) => {
-						await hook(name, envVars.getHookContext(hookSignal), hookOptions);
-					},
-					600_000,
+				const { beforeApp } = integration;
+				if (!beforeApp) continue;
+				await runHook(
+					envVars,
+					(context) => beforeApp(name, context, hookOptions),
 					signal,
 				);
 			}
@@ -436,15 +431,14 @@ function createEnvironment(
 		// Advanced
 		withSuffix: (newSuffix, suffixed) =>
 			createEnvironment(
-				config,
+				prepared,
 				{
 					...options,
 					suffix: newSuffix,
 					data: suffixed?.data,
 					ports: suffixed?.ports,
 				},
-				prepared,
-				{ profile: profileName, resolved },
+				resolved,
 			),
 	};
 
@@ -464,13 +458,9 @@ function createEnvironment(
 		config: resolved,
 		activeProfile: profileName,
 		withProfile: (profile) =>
-			createEnvironment(
-				config,
-				{ ...options, profile, onlyApps: undefined },
-				prepared,
-			),
+			createEnvironment(prepared, { ...options, profile, onlyApps: undefined }),
 		withOnlyApps: (onlyApps) =>
-			createEnvironment(config, { ...options, onlyApps }, prepared),
+			createEnvironment(prepared, { ...options, onlyApps }),
 		startTaskEgressGuard: envVars.startTaskEgressGuard,
 		get activeApps() {
 			return ctx.activeApps;

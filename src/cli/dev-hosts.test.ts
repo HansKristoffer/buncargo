@@ -5,10 +5,10 @@ import { dirname } from "node:path";
 import {
 	getRoutesPath,
 	loadHostRoutes,
-	readCertStat,
 	removeHostRoutes,
 	upsertHostRoutes,
 } from "../core/hosts";
+import { certificateFingerprint } from "../core/hosts/certificate-inspect";
 import { getCertPath } from "../core/hosts/paths";
 import { pidRouteOwners } from "../core/hosts/registry";
 import { useTempDirs, useTempHome } from "../core/test-env.testing";
@@ -124,7 +124,7 @@ const readyMachine = (
 	overrides: Partial<NamedHostsDeps> = {},
 ): NamedHostsDeps => ({
 	ensureHostsReady: async () => ({ ok: true, caPath: "/ca.pem" }),
-	syncCertificateForRoutes: async () => ({ minted: false }),
+	syncCertificateForRoutes: async () => ({ minted: false, fingerprint: "" }),
 	waitForDaemonRoutes: async () => ({ ok: true }),
 	owners: pidRouteOwners,
 	...overrides,
@@ -322,12 +322,12 @@ describe("activateNamedHosts", () => {
 		).toEqual(expected);
 	});
 
-	it("skips the second syncCertificateForRoutes when the first pass did not mint and cert stat is unchanged", async () => {
+	it("skips the second syncCertificateForRoutes when the first pass did not mint and the pair is unchanged", async () => {
 		const { env } = loopbackEnv();
 		const certPath = getCertPath();
 		mkdirSync(dirname(certPath), { recursive: true });
 		writeFileSync(certPath, "existing-cert");
-		const stat = readCertStat(certPath);
+		const fingerprint = certificateFingerprint();
 
 		let calls = 0;
 		await activateNamedHosts(
@@ -336,7 +336,7 @@ describe("activateNamedHosts", () => {
 			readyMachine({
 				syncCertificateForRoutes: async () => {
 					calls++;
-					return { minted: false, certStat: stat };
+					return { minted: false, fingerprint };
 				},
 			}),
 		);
@@ -350,7 +350,7 @@ describe("activateNamedHosts", () => {
 			readyMachine({
 				syncCertificateForRoutes: async () => {
 					calls++;
-					return { minted: true, certStat: stat };
+					return { minted: true, fingerprint };
 				},
 			}),
 		);

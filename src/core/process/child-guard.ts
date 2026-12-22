@@ -87,7 +87,7 @@ export function spawnGuarded(
 export function startGuardedChild(
 	binary: string,
 	args: string[],
-	directory = "",
+	directory: string,
 ) {
 	const child = spawnGuarded(binary, args, { directory });
 	let alive = true;

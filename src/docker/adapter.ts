@@ -1,8 +1,6 @@
 import { containerRuntimeDisplayName } from "../container-runtime/names";
-import type {
-	ContainerRuntimeAdapter,
-	EnsureRuntimeOptions,
-} from "../container-runtime/types";
+import type { ContainerRuntimeAdapter } from "../container-runtime/types";
+import { isCI } from "../core/runtime-flags";
 import { runDockerAsync } from "./binary";
 import { listDockerContainersAsync } from "./containers";
 import { dockerInteractiveExecArgv, execInDockerService } from "./exec";
@@ -53,12 +51,12 @@ export function dockerRuntimeAdapter(
 			return dockerAvailability(dockerDaemonState(binary));
 		},
 
-		ensureRunning(ensureOptions: EnsureRuntimeOptions = {}) {
-			return ensureDockerRunning({ ...ensureOptions, binary });
+		ensureRunning(ensureOptions) {
+			return ensureDockerRunning({ ...ensureOptions, binary, ci: isCI() });
 		},
 
-		containers(signal) {
-			return listDockerContainersAsync(binary, { signal });
+		containers(signal, project) {
+			return listDockerContainersAsync(binary, { signal, project });
 		},
 
 		logs(request) {
@@ -66,19 +64,11 @@ export function dockerRuntimeAdapter(
 		},
 
 		up(request) {
-			return startContainers(
-				request.root,
-				request.projectName,
-				request.envVars,
-				{ ...request, services: request.serviceNames, binary },
-			);
+			return startContainers(request, binary);
 		},
 
 		down(request) {
-			return stopContainers(request.root, request.projectName, {
-				...request,
-				binary,
-			});
+			return stopContainers(request, binary);
 		},
 
 		async stop(ids) {
@@ -113,7 +103,7 @@ export function dockerRuntimeAdapter(
 			return removeDockerVolumes(names, binary);
 		},
 
-		async listComposeProjectResources() {
+		listComposeProjectResources() {
 			return listDockerComposeProjectResources(binary);
 		},
 

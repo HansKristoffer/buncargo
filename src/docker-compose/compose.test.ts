@@ -278,6 +278,8 @@ describe("buildComposeModel with data on tmpfs", () => {
 			projectName: "demo-ci-1a2b3c",
 			model,
 			root: "/repo",
+			env: {},
+			serviceNames: ["postgres"],
 		}).services;
 
 		const args = postgres?.runArgs ?? [];

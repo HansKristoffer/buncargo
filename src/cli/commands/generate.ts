@@ -11,7 +11,7 @@ import { loadCommandEnv } from "./load-env";
  * hands it: `BASE_URL=https://… bunx buncargo generate`.
  */
 async function generate(profile: string | undefined): Promise<number> {
-	const env = await loadCommandEnv({ profile });
+	const env = await loadCommandEnv(profile);
 	const files = env.generatedFiles ?? [];
 	if (files.length === 0) {
 		log.info("No generatedFiles configured.");

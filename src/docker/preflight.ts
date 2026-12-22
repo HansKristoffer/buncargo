@@ -1,22 +1,26 @@
 import { existsSync } from "node:fs";
 import { isDefined, startTimer, typedSwitch, typedSwitchGroup } from "hanzio";
+import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
 import {
 	ContainerRuntimeUnavailableError,
+	type EnsureRuntimeOptions,
 	type RuntimeAvailability,
 } from "../container-runtime/types";
 import { abortableSleep, remainingTime } from "../core/deadline";
 import { execAsync, runSync } from "../core/process/exec";
 import { isProcessAlive } from "../core/process/lifecycle";
 import { confirm, isInteractive } from "../core/prompt";
-import { isCI } from "../core/runtime-flags";
 import { formatDone, formatStep, formatWait } from "../core/style";
 import { lookupOnPath } from "../core/tool-binary";
-import {
-	DEFAULT_DOCKER_BINARY,
-	type DockerRunResult,
-	runDocker,
-	runDockerAsync,
-} from "./binary";
+import { DEFAULT_DOCKER_BINARY, runDocker, runDockerAsync } from "./binary";
+
+/**
+ * Asks the server. `info` does too, but also inspects CLI plugins, whose
+ * metadata can stall a healthy daemon's probe.
+ */
+const VERSION_ARGS = ["version", "--format", "{{.Server.Version}}"];
+/** Names the daemon the CLI talks to; only failure paths ask. */
+const CONTEXT_ARGS = ["context", "show"];
 
 export type DockerRuntime =
 	| "orbstack"
@@ -106,9 +110,11 @@ export function runtimeFromContext(
 	return INSTALLABLE_RUNTIMES.find(installed) ?? "unknown";
 }
 
-/** The flavour behind this `docker`, from its context: only failure paths ask. */
-function detectDockerRuntime(binary?: string): DockerRuntime {
-	const context = runDocker(binary, ["context", "show"], { timeoutMs: 5000 });
+/** The flavour behind this `docker`, from what {@link CONTEXT_ARGS} printed. */
+function dockerRuntimeOf(
+	context: RuntimeCliResult,
+	binary?: string,
+): DockerRuntime {
 	return runtimeFromContext(
 		context.ok ? context.stdout.trim().toLowerCase() : "",
 		process.platform,
@@ -146,7 +152,7 @@ export type DockerDaemonState =
  * the other failures may be a daemon running every container we have.
  */
 export function dockerDaemonStateFrom(
-	result: DockerRunResult,
+	result: RuntimeCliResult,
 ): DockerDaemonState {
 	if (result.ok) return { state: "up" };
 	if (result.status === "notFound") return { state: "down" };
@@ -160,11 +166,7 @@ export function dockerDaemonStateFrom(
 
 /** One synchronous `docker version`: what the teardown and `availability()` read. */
 export function dockerDaemonState(binary?: string): DockerDaemonState {
-	// `info` also inspects CLI plugins, whose metadata can stall a healthy
-	// daemon's probe. `version` asks the server without that extra discovery.
-	return dockerDaemonStateFrom(
-		runDocker(binary, ["version", "--format", "{{.Server.Version}}"]),
-	);
+	return dockerDaemonStateFrom(runDocker(binary, VERSION_ARGS));
 }
 
 export function dockerAvailability(
@@ -222,9 +224,10 @@ export function dockerUnavailableError(
 	daemon: Exclude<DockerDaemonState, { state: "up" }>,
 	binary?: string,
 ): DockerUnavailableError {
-	const runtime = detectDockerRuntime(binary);
+	const context = runDocker(binary, CONTEXT_ARGS, { timeoutMs: 5000 });
+	const runtime = dockerRuntimeOf(context, binary);
 	return typedSwitch(daemon, "state", {
-		down: () => new DockerUnavailableError(runtime, remediationFor(runtime)),
+		down: () => notRunningError(runtime),
 		denied: () => socketPermissionError(runtime),
 		silent: () =>
 			new DockerUnavailableError(
@@ -241,8 +244,8 @@ export function dockerUnavailableError(
 	});
 }
 
-function remediationFor(runtime: DockerRuntime): string {
-	return typedSwitch(runtime, {
+function notRunningError(runtime: DockerRuntime): DockerUnavailableError {
+	const remediation = typedSwitch(runtime, {
 		orbstack: () => "Start OrbStack (open -a OrbStack) and try again.",
 		"docker-desktop": () =>
 			"Start Docker Desktop (open -a Docker) and try again.",
@@ -255,6 +258,7 @@ function remediationFor(runtime: DockerRuntime): string {
 			"Start the Podman machine (`podman machine start`) and try again.",
 		unknown: () => "Start Docker and try again.",
 	});
+	return new DockerUnavailableError(runtime, remediation);
 }
 
 function runtimeStartCommand(runtime: DockerRuntime): string[] | undefined {
@@ -408,46 +412,35 @@ async function forceRestartDockerDesktop(
 /** How long a restarted Docker Desktop gets to answer. */
 const RESTART_TIMEOUT_MS = 150_000;
 
-export interface EnsureDockerRunningOptions {
-	signal?: AbortSignal;
-	autoStart?: boolean;
-	/** Starts a daemon `runtimeStartCommand` has no command for (`docker.startCommand`). */
-	startCommand?: string;
-	timeoutMs?: number;
-	verbose?: boolean;
-	binary?: string;
-	/** Whether this is CI, where a down daemon is waited for rather than started. */
-	ci?: boolean;
-	/** Kill and restart a Docker Desktop that runs but does not answer (`doctor --fix`). */
-	forceRestartUnresponsive?: boolean;
-}
-
 /**
  * Wait for Docker's daemon, starting its runtime first when that is allowed.
  * Returns once `docker version` answers; throws a `DockerUnavailableError`
  * that says what to do otherwise.
  */
 export async function ensureDockerRunning(
-	options: EnsureDockerRunningOptions = {},
+	options: EnsureRuntimeOptions & {
+		binary?: string;
+		/** Whether this is CI, where a down daemon is waited for rather than started. */
+		ci: boolean;
+	},
 ): Promise<void> {
 	const {
-		ci = isCI(),
+		ci,
 		autoStart = !ci,
 		timeoutMs = 90_000,
 		verbose = true,
 		binary,
+		signal,
 	} = options;
 
-	const { signal } = options;
 	const deadline = performance.now() + timeoutMs;
-	const probe = () =>
-		runDockerAsync(binary, ["version", "--format", "{{.Server.Version}}"], {
+	const probe = (until: number) =>
+		runDockerAsync(binary, VERSION_ARGS, {
 			signal,
-			timeoutMs: Math.min(5000, remainingTime(deadline)),
+			timeoutMs: Math.min(5000, remainingTime(until)),
 		});
-	const daemonRunning = async () => (await probe()).ok;
 
-	const first = await probe();
+	const first = await probe(deadline);
 	if (first.ok) return;
 
 	// No binary to run: starting a runtime or polling cannot change that, and
@@ -455,15 +448,11 @@ export async function ensureDockerRunning(
 	// open OrbStack and wait out the whole deadline.
 	if (first.status === "notFound") throw dockerBinaryMissingError(binary);
 
-	const context = await runDockerAsync(binary, ["context", "show"], {
+	const context = await runDockerAsync(binary, CONTEXT_ARGS, {
 		signal,
 		timeoutMs: Math.min(5000, remainingTime(deadline)),
 	});
-	const runtime = runtimeFromContext(
-		context.ok ? context.stdout.trim().toLowerCase() : "",
-		process.platform,
-		installedDockerRuntime(binary),
-	);
+	const runtime = dockerRuntimeOf(context, binary);
 
 	// A daemon that is up but refuses this user would otherwise read as "not
 	// running", and the wait below could never end differently.
@@ -471,44 +460,40 @@ export async function ensureDockerRunning(
 		throw socketPermissionError(runtime);
 	}
 
+	// Docker Desktop's processes alive with no daemon answering: still
+	// starting, or hung. `open -a Docker` cannot help a hung one.
+	const desktopPids = () =>
+		runtime === "docker-desktop" && !ci ? runningDockerDesktopPids() : [];
+	const pidsBefore = desktopPids();
+
+	const startCommand =
+		runtimeStartCommand(runtime) ??
+		(options.startCommand ? ["sh", "-c", options.startCommand] : undefined);
+	const starts = autoStart && startCommand !== undefined;
+
 	// In CI, `autoStart` defaults to false so a run waits for a runner's daemon
 	// that is still coming up or transiently busy. When a config sets
 	// `docker.autoStart: true` for local macOS developers, a Linux `docker-engine`
 	// CI runner has no start command, so it also waits rather than failing at
 	// once. Locally, `--no-docker-autostart` wants the answer now, not in 90
 	// seconds, and so does a runtime nothing here can start (the Linux engine).
-	const waitOnly =
-		ci &&
-		(!autoStart ||
-			(runtimeStartCommand(runtime) === undefined && !options.startCommand));
-
-	// Docker Desktop's processes alive with no daemon answering: still
-	// starting, or hung. `open -a Docker` cannot help a hung one.
-	const desktopPids =
-		runtime === "docker-desktop" && !ci ? runningDockerDesktopPids() : [];
-	if (desktopPids.length > 0 && !autoStart) {
-		throw unresponsiveDockerError(desktopPids);
+	if (!starts && !ci) {
+		throw pidsBefore.length > 0
+			? unresponsiveDockerError(pidsBefore)
+			: notRunningError(runtime);
 	}
 
-	const command = waitOnly
-		? undefined
-		: (runtimeStartCommand(runtime) ??
-			(options.startCommand ? ["sh", "-c", options.startCommand] : undefined));
-	if (!waitOnly && (!autoStart || command === undefined)) {
-		throw new DockerUnavailableError(runtime, remediationFor(runtime));
-	}
-
-	if (verbose && !waitOnly) {
+	if (starts && verbose) {
 		const startMessage =
-			desktopPids.length > 0
+			pidsBefore.length > 0
 				? "🐳 Docker Desktop is running but not answering yet. Waiting..."
 				: `🐳 Docker is not running. Starting ${runtime}...`;
 		console.log(formatStep(startMessage));
 	}
 
-	if (command && desktopPids.length === 0 && remainingTime(deadline) > 0) {
+	if (starts && pidsBefore.length === 0 && remainingTime(deadline) > 0) {
 		await execAsync(
-			command,
+			startCommand,
 			process.cwd(),
 			{},
 			{
@@ -524,7 +509,7 @@ export async function ensureDockerRunning(
 		const elapsed = startTimer();
 		while (remainingTime(until) > 0) {
 			signal?.throwIfAborted();
-			if (await daemonRunning()) {
+			if ((await probe(until)).ok) {
 				if (verbose) console.log(formatDone("Docker is ready"));
 				return true;
 			}
@@ -542,11 +527,8 @@ export async function ensureDockerRunning(
 	if (await waitUntil(deadline)) return;
 	signal?.throwIfAborted();
 
-	const stillRunning =
-		runtime === "docker-desktop" && !ci ? runningDockerDesktopPids() : [];
-	if (stillRunning.length === 0) {
-		throw new DockerUnavailableError(runtime, remediationFor(runtime));
-	}
+	const stillRunning = desktopPids();
+	if (stillRunning.length === 0) throw notRunningError(runtime);
 	if (!options.forceRestartUnresponsive) {
 		throw unresponsiveDockerError(stillRunning);
 	}
@@ -578,5 +560,5 @@ export async function ensureDockerRunning(
 
 	if (await waitUntil(performance.now() + RESTART_TIMEOUT_MS)) return;
 	signal?.throwIfAborted();
-	throw new DockerUnavailableError(runtime, remediationFor(runtime));
+	throw notRunningError(runtime);
 }

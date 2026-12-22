@@ -1,4 +1,5 @@
 import { isRecord } from "hanzio";
+import type { Guard } from "../../core/json-shape";
 import { keysChecked, SECRETS_KEYS, unknownKeyErrors } from "./key-tables";
 
 export function createShapeChecks(errors: string[]) {
@@ -45,6 +46,31 @@ export function createShapeChecks(errors: string[]) {
 				`a ${type}`,
 			);
 	};
+	/** An error per key of `input` that is no nonempty string, a missing one included. */
+	const nonemptyStrings = (
+		input: Record<string, unknown>,
+		path: string,
+		keys: readonly string[],
+	) => {
+		for (const key of keys)
+			if (typeof input[key] !== "string" || !input[key])
+				errors.push(`${path}.${key} must be a nonempty string`);
+	};
+	/**
+	 * Each object of the list `input`, with its own path: an error when
+	 * `input` is no list, and for each entry that is no object.
+	 */
+	function* entries(input: unknown, path: string) {
+		if (input === undefined) return;
+		if (!Array.isArray(input)) {
+			errors.push(`${path} must be an array`);
+			return;
+		}
+		for (const [index, entry] of input.entries()) {
+			const entryPath = `${path}.${index}`;
+			if (record(entry, entryPath)) yield [entryPath, entry] as const;
+		}
+	}
 	const duration = (input: unknown, path: string) =>
 		check(
 			input,
@@ -91,14 +117,18 @@ export function createShapeChecks(errors: string[]) {
 		}
 		secretsScopeEntry(input, path);
 	};
+	// By our own type: `buncargo/api` publishes this one, without hanzio's types.
+	const object: Guard<Record<string, unknown>> = isRecord;
 	return {
 		errors,
-		object: isRecord,
+		object,
 		record,
 		check,
 		unknownKeys,
 		strings,
 		fields,
+		nonemptyStrings,
+		entries,
 		duration,
 		envValues,
 		secretsScope,

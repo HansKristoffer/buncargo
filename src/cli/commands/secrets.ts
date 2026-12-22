@@ -9,6 +9,8 @@ import {
 	requiredSecretKeys,
 	resolveScopes,
 } from "../../core/secrets/index";
+import { primaryScope } from "../../core/secrets/scope";
+import { plural } from "../../core/style";
 import { internalsOf } from "../../environment/internals";
 import { loadDevEnv } from "../../loader";
 import type { SecretsScopeInput } from "../../types";
@@ -35,7 +37,7 @@ async function listSecrets(
 	environment: string | undefined,
 	profile: string | undefined,
 ): Promise<number> {
-	const env = await loadDevEnv(profile !== undefined ? { profile } : undefined);
+	const env = await loadDevEnv({ profile });
 
 	if (app !== undefined && !env.apps[app]) {
 		const names = Object.keys(env.apps);
@@ -78,8 +80,7 @@ async function listSecrets(
 	const layers = await Promise.all(
 		scopes.map((scope) => fetchScopeSecrets(scope)),
 	);
-	const values: Record<string, string> = {};
-	for (const layer of layers) Object.assign(values, layer);
+	const values: Record<string, string> = Object.assign({}, ...layers);
 
 	// What the app is given, in `dev`'s precedence: the secrets, then the
 	// developer's exported environment, then the computed env.
@@ -202,26 +203,23 @@ function noAppScopeFix(
 		return "dev.config.ts sets secrets: false, which turns secrets off for every app.";
 	if (own === false)
 		return `dev.config.ts sets apps.${app}.secrets: false; give it a scope instead, such as { projectId: "…" }.`;
-	const hasConfigProject = Boolean(
-		config && (isScopeList(config) ? config[0]?.projectId : config.projectId),
-	);
-	if (own === undefined && hasConfigProject)
+	if (own === undefined && primaryScope(config)?.projectId)
 		return `Add apps.${app}.secrets: {} to dev.config.ts to use the config-level scope, or { projectId: "…" } for its own.`;
 	return `Set apps.${app}.secrets.projectId, or secrets.projectId for every app, in dev.config.ts.`;
 }
 
-interface ScopeCheck extends CollectedScope {
-	/** Keys the scope holds; never their values. */
-	keys?: number;
-	error?: string;
+interface ScopeFailure {
+	error: string;
 	fix?: string;
+	/** The fix is a login, which may fix the other scopes too. */
 	login: boolean;
 }
 
+/** One scope: how many keys it holds, never their values, or why it cannot be read. */
+type ScopeCheck = CollectedScope & ({ keys: number } | ScopeFailure);
+
 /** Why a scope could not be read, and its fix. Never a value or the CLI's output. */
-function describeFailure(
-	error: unknown,
-): Pick<ScopeCheck, "error" | "fix" | "login"> {
+function describeFailure(error: unknown): ScopeFailure {
 	if (error instanceof InfisicalLoginError)
 		return { error: error.reason, fix: error.login, login: true };
 	const fix = error instanceof SecretsError ? error.fix : undefined;
@@ -233,7 +231,7 @@ function describeFailure(
 }
 
 async function checkSecrets(json: boolean, profile?: string): Promise<number> {
-	const env = await loadDevEnv(profile !== undefined ? { profile } : undefined);
+	const env = await loadDevEnv({ profile });
 	const scopes = configSecretScopes({
 		root: env.root,
 		secrets: env.secrets,
@@ -245,30 +243,36 @@ async function checkSecrets(json: boolean, profile?: string): Promise<number> {
 		scopes.map(async (entry): Promise<ScopeCheck> => {
 			try {
 				const keys = Object.keys(await fetchScopeSecrets(entry.scope)).length;
-				return { ...entry, keys, login: false };
+				return { ...entry, keys };
 			} catch (error) {
 				return { ...entry, ...describeFailure(error) };
 			}
 		}),
 	);
 
-	const loginChecks = checks.filter((check) => check.login);
-	const logins = [...new Set(loginChecks.flatMap((check) => check.fix ?? []))];
-	const unreadable = checks.some((check) => check.error !== undefined);
+	const failures = checks.filter((check) => "error" in check);
+	const logins = [
+		...new Set(
+			failures.flatMap((check) => (check.login ? (check.fix ?? []) : [])),
+		),
+	];
 
 	let code: number = SECRETS_CHECK_EXIT.ok;
-	if (unreadable) code = SECRETS_CHECK_EXIT.unreadable;
+	if (failures.length > 0) code = SECRETS_CHECK_EXIT.unreadable;
 	// A login may fix the rest, so it is the one thing to do first.
 	if (logins.length > 0) code = SECRETS_CHECK_EXIT.login;
 
 	if (json) {
-		const scopes = checks.map(({ scope, usedBy, keys, error, fix }) => ({
-			...scope,
-			usedBy,
-			ok: error === undefined,
-			...(keys === undefined ? {} : { keys }),
-			...(error === undefined ? {} : { error }),
-			...(fix === undefined ? {} : { fix }),
+		const scopes = checks.map((check) => ({
+			...check.scope,
+			usedBy: check.usedBy,
+			...("error" in check
+				? {
+						ok: false,
+						error: check.error,
+						...(check.fix ? { fix: check.fix } : {}),
+					}
+				: { ok: true, keys: check.keys }),
 		}));
 		const document = {
 			ok: code === SECRETS_CHECK_EXIT.ok,
@@ -287,12 +291,12 @@ async function checkSecrets(json: boolean, profile?: string): Promise<number> {
 
 	for (const check of checks) {
 		const who = check.usedBy.join(", ");
-		if (check.error === undefined) {
-			const keyCount = `${check.keys} key${check.keys === 1 ? "" : "s"}`;
-			log.success(`${who}: ${describeScope(check.scope)} (${keyCount})`);
+		const what = `${who}: ${describeScope(check.scope)}`;
+		if (!("error" in check)) {
+			log.success(`${what} (${plural(check.keys, "key")})`);
 			continue;
 		}
-		log.error(`${who}: ${describeScope(check.scope)}: ${check.error}`);
+		log.error(`${what}: ${check.error}`);
 		if (check.fix && !check.login) log.hint(`Fix: ${check.fix}`);
 	}
 

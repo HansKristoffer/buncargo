@@ -19,31 +19,20 @@ import {
 	listGitCheckouts,
 	resolveGitCheckoutRepo,
 } from "../../core/git-checkouts";
-import { confirm, isInteractive } from "../../core/prompt";
+import { isInteractive } from "../../core/prompt";
 import { removalActor } from "../../core/removal-log";
 import { readLiveRuns } from "../../core/run-registry";
 import { plural } from "../../core/style";
 import { describeSwept } from "../../core/watchdog-loop";
 import { loadDevEnv } from "../../loader";
 import { defineCommand } from "../command-spec";
+import { parseAge } from "../duration";
 import * as log from "../log";
 import {
-	confirmVolumeRemoval,
+	confirmRemoval,
 	listProposedVolumes,
 	readClaimsOrSay,
 } from "../volume-removal";
-
-/** `7d`, `12h`, `30m` in milliseconds, or undefined when it is none of them. */
-export function parseAge(value: string): number | undefined {
-	const match = /^(\d+)(m|h|d)$/.exec(value.trim());
-	if (!match) return undefined;
-
-	const unit = { m: 60_000, h: 3_600_000, d: 86_400_000 }[
-		match[2] as "m" | "h" | "d"
-	];
-	const ms = Number(match[1]) * unit;
-	return ms > 0 ? ms : undefined;
-}
 
 interface PruneRequest {
 	dryRun: boolean;
@@ -134,6 +123,25 @@ export const pruneCommand = defineCommand({
 });
 
 /**
+ * Whether to remove what was just listed: never with `--dry-run`, unasked with
+ * `--yes`, else only once the person at the terminal confirms.
+ */
+async function shouldRemove(
+	{ dryRun, yes }: PruneRequest,
+	listed: string,
+): Promise<boolean> {
+	if (dryRun) {
+		log.hint("Run without --dry-run to remove them.");
+		return false;
+	}
+	if (yes) return true;
+
+	const accepted = isInteractive() && (await confirmRemoval(listed));
+	if (!accepted) log.info("Kept. Nothing was removed.");
+	return accepted;
+}
+
+/**
  * `buncargo prune`: reclaim the volumes of checkouts that were deleted.
  *
  * The sweep removes containers automatically because recreating one is free.
@@ -187,19 +195,8 @@ async function prune(parsed: PruneRequest): Promise<number> {
 	}
 
 	listProposedVolumes(proposed);
-
-	if (parsed.dryRun) {
-		log.hint("Run without --dry-run to remove them.");
-		return 0;
-	}
-
-	if (!parsed.yes) {
-		const accepted = isInteractive() && (await confirmVolumeRemoval(proposed));
-		if (!accepted) {
-			log.info("Kept. Nothing was removed.");
-			return 0;
-		}
-	}
+	const volumes = plural(proposed.length, "volume");
+	if (!(await shouldRemove(parsed, volumes))) return 0;
 
 	let removed = 0;
 	await removeListedVolumes({
@@ -255,10 +252,7 @@ function reportUnattributed(reports: readonly VolumeReport[]): void {
  * projects' stacks. Every inventory (Git, the runtime, the run registry) must
  * answer, or nothing is removed: an empty answer makes everything disposable.
  */
-async function pruneProject(parsed: {
-	dryRun: boolean;
-	yes: boolean;
-}): Promise<number> {
+async function pruneProject(parsed: PruneRequest): Promise<number> {
 	const env = await loadDevEnv();
 	const runtime = containerRuntimeForEnv(env);
 
@@ -303,10 +297,9 @@ async function pruneProject(parsed: {
 		return 0;
 	}
 
+	const stacks = plural(plan.remove.length, "stack");
 	log.line();
-	log.info(
-		`${plural(plan.remove.length, "stack")} of this project's ci runs and deleted worktrees:`,
-	);
+	log.info(`${stacks} of this project's ci runs and deleted worktrees:`);
 	for (const stack of plan.remove) {
 		const parts = [
 			count(stack.containers.length, "stopped container"),
@@ -319,25 +312,7 @@ async function pruneProject(parsed: {
 	}
 	log.line();
 	log.warn("Removing these destroys their data, databases included.");
-
-	if (parsed.dryRun) {
-		log.hint("Run without --dry-run to remove them.");
-		return 0;
-	}
-
-	if (!parsed.yes) {
-		const accepted =
-			isInteractive() &&
-			(await confirm({
-				question: `Remove ${plural(plan.remove.length, "stack")}? This cannot be undone.`,
-				yes: "remove",
-				no: "keep them",
-			}));
-		if (!accepted) {
-			log.info("Kept. Nothing was removed.");
-			return 0;
-		}
-	}
+	if (!(await shouldRemove(parsed, stacks))) return 0;
 
 	const outcomes = await pMap(
 		plan.remove,
@@ -345,7 +320,7 @@ async function pruneProject(parsed: {
 		{ concurrency: 6 },
 	);
 	const removed = outcomes.filter(Boolean).length;
-	log.done(`Removed ${removed} of ${plural(plan.remove.length, "stack")}`);
+	log.done(`Removed ${removed} of ${stacks}`);
 
 	return 0;
 }
@@ -367,7 +342,6 @@ async function removeStack(
 	listed: ProjectPruneStack,
 	inventory: () => Promise<{ plan: ProjectPrunePlan }>,
 ): Promise<boolean> {
-	const remove = runtime.removeComposeProjectResource.bind(runtime);
 	try {
 		return await withProjectLifecycleLock(
 			listed.projectName,
@@ -385,14 +359,14 @@ async function removeStack(
 					return false;
 				}
 
-				for (const [kind, names] of [
-					["container", stack.containers],
-					["volume", stack.volumes],
-					["network", stack.networks],
-				] as const) {
+				for (const kind of ["container", "volume", "network"] as const) {
 					const confirmed = new Set(listed[`${kind}s`]);
-					for (const name of names.filter((name) => confirmed.has(name))) {
-						const error = await remove(kind, name);
+					for (const name of stack[`${kind}s`]) {
+						if (!confirmed.has(name)) continue;
+						const error = await runtime.removeComposeProjectResource(
+							kind,
+							name,
+						);
 						if (error === undefined) continue;
 
 						log.warn(

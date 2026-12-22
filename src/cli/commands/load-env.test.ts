@@ -15,11 +15,8 @@ import {
 } from "../../core/test-env.testing";
 import { createDevEnvironment, internalsOf } from "../../environment";
 import { runCli as runCliIn } from "../cli.testing";
-import {
-	collectActiveRunPorts,
-	loadCommandEnv,
-	selectActiveRunProfile,
-} from "./load-env";
+import type { EnvJson } from "../json-documents";
+import { collectActiveRunPorts, selectActiveRunProfile } from "./load-env";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -282,12 +279,13 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 			],
 		});
 
-		const env = await loadCommandEnv({ cwd: root });
-		const vars = env.buildEnvVars() as Record<string, string>;
+		const shown = runCli(root, "env");
+		expect(shown.exitCode).toBe(0);
+		const { vars, portOffset } = JSON.parse(shown.stdout) as EnvJson;
 		expect(vars.PROFILE_NAME).toBe("default");
 		expect(vars.CORE_PORT).toBe(String(livePort));
 		if (livePort >= 8080) {
-			expect(env.portOffset).toBe(livePort - 8080);
+			expect(portOffset).toBe(livePort - 8080);
 		}
 	});
 });

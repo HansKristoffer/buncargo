@@ -120,7 +120,7 @@ describe("functions workers", () => {
 	it("passes without reading anything when the suite runs one worker", async () => {
 		const check = functionsWorkersCheck({
 			appName: "firebase",
-			inspecting: () => true,
+			inspecting: true,
 		});
 		expect(check.fast).toBe(false);
 		expect(await check.check({ root: "/work/app" } as CheckContext)).toBe(true);
@@ -163,7 +163,7 @@ describe("functions workers", () => {
 		);
 		const check = functionsWorkersCheck({
 			appName: "firebase",
-			inspecting: () => false,
+			inspecting: false,
 		});
 		expect(await check.check({ root: "/work/none" } as CheckContext)).toBe(
 			true,

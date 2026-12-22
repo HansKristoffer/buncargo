@@ -1,13 +1,14 @@
 import { isRecord } from "hanzio";
-import type { DockerComposeNode } from "../types";
-import type { ComposeDocument } from "./model";
+import type { ComposeDocument, DockerComposeNode } from "../types";
 
-function formatScalar(value: string | number | boolean | null): string {
-	if (value === null) return "null";
-	if (typeof value === "string") {
-		return JSON.stringify(value);
-	}
-	return String(value);
+type Scalar = string | number | boolean | null;
+
+function isScalar(node: DockerComposeNode): node is Scalar {
+	return typeof node !== "object" || node === null;
+}
+
+function formatScalar(value: Scalar): string {
+	return typeof value === "string" ? JSON.stringify(value) : String(value);
 }
 
 function formatKey(key: string): string {
@@ -34,50 +35,29 @@ function sortNode(node: DockerComposeNode): DockerComposeNode {
 function stringifyNode(node: DockerComposeNode, indent = 0): string {
 	const prefix = " ".repeat(indent);
 
-	if (
-		typeof node === "string" ||
-		typeof node === "number" ||
-		typeof node === "boolean" ||
-		node === null
-	) {
-		return `${prefix}${formatScalar(node)}`;
-	}
+	if (isScalar(node)) return `${prefix}${formatScalar(node)}`;
 
 	if (Array.isArray(node)) {
 		if (node.length === 0) return `${prefix}[]`;
 		return node
-			.map((item) => {
-				const isNested = typeof item === "object" && item !== null;
-				if (!isNested) {
-					return `${prefix}- ${formatScalar(
-						item as string | number | boolean | null,
-					)}`;
-				}
-				return `${prefix}-\n${stringifyNode(item, indent + 2)}`;
-			})
+			.map((item) =>
+				isScalar(item)
+					? `${prefix}- ${formatScalar(item)}`
+					: `${prefix}-\n${stringifyNode(item, indent + 2)}`,
+			)
 			.join("\n");
 	}
 
-	const entries = Object.entries(node).filter(
-		([, value]) => value !== undefined,
-	) as Array<[string, DockerComposeNode]>;
-	if (entries.length === 0) return `${prefix}{}`;
-
-	return entries
-		.map(([key, value]) => {
-			const formattedKey = formatKey(key);
-			const isNested = typeof value === "object" && value !== null;
-			if (!isNested) {
-				return `${prefix}${formattedKey}: ${formatScalar(
-					value as string | number | boolean | null,
-				)}`;
-			}
-			return `${prefix}${formattedKey}:\n${stringifyNode(value, indent + 2)}`;
-		})
-		.join("\n");
+	const lines = Object.entries(node).flatMap(([key, value]) => {
+		if (value === undefined) return [];
+		const label = `${prefix}${formatKey(key)}:`;
+		return isScalar(value)
+			? [`${label} ${formatScalar(value)}`]
+			: [`${label}\n${stringifyNode(value, indent + 2)}`];
+	});
+	return lines.length === 0 ? `${prefix}{}` : lines.join("\n");
 }
 
 export function composeToYaml(document: ComposeDocument): string {
-	const sorted = sortNode(document as DockerComposeNode);
-	return `${stringifyNode(sorted)}\n`;
+	return `${stringifyNode(sortNode(document))}\n`;
 }

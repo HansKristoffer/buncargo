@@ -1,5 +1,4 @@
 import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import { once } from "hanzio";
 import { readPackageJson } from "./package-manager";
 
@@ -74,7 +73,7 @@ export function findBuncargoPackage(
 
 /** This buncargo's own package, found once. */
 export const buncargoPackage: () => BuncargoPackage | undefined = once(() =>
-	findBuncargoPackage(dirname(fileURLToPath(import.meta.url))),
+	findBuncargoPackage(import.meta.dirname),
 );
 
 /** This buncargo's own package, for code that cannot run without its files. */

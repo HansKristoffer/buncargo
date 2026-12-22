@@ -1,6 +1,7 @@
 import { typedSwitch } from "hanzio";
 import type { RunFailureCode, TaggedError } from "./errors";
 import {
+	filterClaims,
 	type OffsetClaim,
 	offsetClaimHolder,
 	offsetClaimHoldsBlock,
@@ -35,7 +36,8 @@ export interface BlockedOffset {
 	unusable: boolean;
 }
 
-interface PortBlockExhaustedInput {
+/** A search that found every block taken. */
+interface ExhaustedScan {
 	readonly root: string;
 	readonly range: { min: number; max: number; hashed: number };
 	readonly blocked: BlockedOffset[];
@@ -49,29 +51,16 @@ interface PortBlockExhaustedInput {
 export class PortBlockExhaustedError extends Error implements TaggedError {
 	readonly _tag = "PortBlockExhausted";
 	readonly failureCode: RunFailureCode = "PORT_EXHAUSTED";
-	readonly root: string;
-	readonly range: { min: number; max: number; hashed: number };
-	readonly blocked: BlockedOffset[];
-	/** The claims the scan read, by key. */
-	readonly claims: Record<string, OffsetClaim>;
-	/** The first claim-free offset above the range whose ports stay valid, for `ports pin`. */
-	readonly pinnable: number | undefined;
 
 	constructor(
-		input: PortBlockExhaustedInput,
+		readonly scan: ExhaustedScan,
 		outcome: {
 			reclaim: ReclaimOutcome;
 			states?: Record<string, ClaimState>;
 		} = { reclaim: "not-tried" },
-		now = Date.now(),
 	) {
-		super(describePortExhaustion(input, outcome, now));
+		super(describePortExhaustion(scan, outcome, Date.now()));
 		this.name = "PortBlockExhaustedError";
-		this.root = input.root;
-		this.range = input.range;
-		this.blocked = input.blocked;
-		this.claims = input.claims;
-		this.pinnable = input.pinnable;
 	}
 }
 
@@ -180,13 +169,12 @@ export function idleClaims(
 	idleMs: number,
 	now: number,
 ): Record<string, OffsetClaim> {
-	return Object.fromEntries(
-		Object.entries(claims).filter(
-			([key, claim]) =>
-				offsetClaimHoldsBlock(claim) &&
-				reclaimable(key, claim, states[key], now) &&
-				now - lastUsedMs(key, claim) > idleMs,
-		),
+	return filterClaims(
+		claims,
+		(key, claim) =>
+			offsetClaimHoldsBlock(claim) &&
+			reclaimable(key, claim, states[key], now) &&
+			now - lastUsedMs(key, claim) > idleMs,
 	);
 }
 
@@ -232,14 +220,14 @@ export const CLAIM_STATE_LABELS: Record<ClaimState, string> = {
  * reader has found them, its state, then the commands that free a block.
  */
 export function describePortExhaustion(
-	input: PortBlockExhaustedInput,
+	scan: ExhaustedScan,
 	outcome: {
 		reclaim: ReclaimOutcome;
 		states?: Record<string, ClaimState>;
 	},
 	now: number,
 ): string {
-	const { root, range, blocked, claims } = input;
+	const { root, range, blocked, claims, pinnable } = scan;
 	const { states } = outcome;
 
 	// Reading the last command touches disk. Sort and display the same reading.
@@ -282,10 +270,10 @@ export function describePortExhaustion(
 			? " `buncargo dev` and `prepareStartAsync()` reclaim an idle checkout's block by themselves."
 			: "";
 	const pin =
-		input.pinnable === undefined
+		pinnable === undefined
 			? []
 			: [
-					`Or move this checkout above the range: \`buncargo ports pin ${input.pinnable}\`.`,
+					`Or move this checkout above the range: \`buncargo ports pin ${pinnable}\`.`,
 				];
 
 	return [

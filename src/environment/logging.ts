@@ -10,19 +10,17 @@ import {
 	formatSection,
 	prefixWidth,
 } from "../core/style";
-import type { LinkInspection, ResolvedService } from "../types";
-
-interface BannerTunnel {
-	kind: "service" | "app";
-	name: string;
-	publicUrl: string;
-	localUrl: string;
-}
+import type {
+	DevEnvironmentTunnelLog,
+	LinkInspection,
+	ResolvedApp,
+	ResolvedService,
+} from "../types";
 
 function tunnelFor(
-	tunnels: BannerTunnel[] | undefined,
+	tunnels: DevEnvironmentTunnelLog[] | undefined,
 	name: string,
-	kind: BannerTunnel["kind"],
+	kind: DevEnvironmentTunnelLog["kind"],
 ) {
 	return tunnels?.find((t) => t.name === name && t.kind === kind);
 }
@@ -32,13 +30,13 @@ export interface EnvironmentBannerInput {
 	projectPrefix: string;
 	projectName: string;
 	worktreeSuffix?: string | null;
-	services: Record<string, unknown>;
-	apps: Record<string, unknown>;
+	services: Record<string, ResolvedService>;
+	apps: Record<string, Pick<ResolvedApp, "host" | "port">>;
 	ports: Record<string, number>;
 	urls?: Record<string, string>;
 	localIp: string;
 	portOffset: number;
-	tunnels?: BannerTunnel[];
+	tunnels?: DevEnvironmentTunnelLog[];
 	/** Cross-repo links declared in config, shown when non-empty. */
 	links?: readonly LinkInspection[];
 	/** A dim hint after an app's row, from its integrations (`bunx buncargo expo sim`). */
@@ -137,7 +135,7 @@ export function formatEnvironmentBanner(
 			// is as much a database as one keyed `postgres`.
 			const identity = describeService({
 				name,
-				service: services[name] as ResolvedService | undefined,
+				service: services[name],
 				port,
 				projectName,
 			});
@@ -169,10 +167,7 @@ export function formatEnvironmentBanner(
 			}
 
 			// Only where the app listens: a loopback bind refuses the LAN address.
-			const network = appNetworkAuthority(
-				(apps[name] as { host?: string } | undefined)?.host,
-				localIp,
-			);
+			const network = appNetworkAuthority(apps[name].host, localIp);
 			if (port !== undefined && network && network !== "127.0.0.1") {
 				extras.push(pc.dim(formatClickableUrl(`http://${network}:${port}`)));
 			}

@@ -95,9 +95,14 @@ describe("startDevServers watch", () => {
 					},
 				}),
 				root,
+				() => ({}),
 				{},
-				{},
-				{ verbose: false, waitForExit: false, output },
+				{
+					verbose: false,
+					waitForExit: false,
+					waitForHealth: async () => {},
+					output,
+				},
 			);
 			const first = pids.api;
 

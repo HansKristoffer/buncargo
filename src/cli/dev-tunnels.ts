@@ -6,43 +6,32 @@ import { acquireChecked } from "../core/scope";
 import {
 	type PublicExposeTarget,
 	type PublicTunnel,
-	type resolveExposeTargets,
+	resolveExposeTargets,
 	type startPublicTunnels,
-	type stopPublicTunnels,
+	stopPublicTunnels,
 	withoutPublicUrls,
 } from "../core/tunnel";
 import type {
-	AppConfig,
-	ComputedPublicUrls,
-	DevEnvironment,
+	AnyDevEnvironment,
 	DevEnvironmentTunnelLog,
 	EnvironmentLogSelection,
-	ServiceConfig,
 } from "../types";
-import { CliError } from "./errors";
 import * as log from "./log";
-
-/** Injectable so tests can drive the expose flow without cloudflared. */
-interface TunnelApi {
-	resolveExposeTargets: typeof resolveExposeTargets;
-	startPublicTunnels: typeof startPublicTunnels;
-	stopPublicTunnels: typeof stopPublicTunnels;
-}
 
 interface PlanExposeInput {
 	/** Raw `--expose[=a,b]` value; undefined means "everything exposable". */
 	exposeValue: string | undefined;
-	appsRequested: boolean;
-	selectedAppNames: Set<string>;
-	selectedServiceNames?: Set<string>;
-	startAppNames: Set<string>;
-	reusedAppNames: Set<string>;
+	/** The run's selection: `validateDevStart` refused targets that cannot be shared from it. */
+	appNames: ReadonlySet<string>;
+	serviceNames: ReadonlySet<string>;
+	/** Those of `appNames` another run serves. */
+	reusedAppNames: ReadonlySet<string>;
 }
 
 export interface DevTunnelCoordinator {
 	/**
 	 * Resolve `--expose` into the tunnels this run must open, inheriting public
-	 * URLs from reused apps. Throws `CliError` on an unusable selection.
+	 * URLs from reused apps.
 	 */
 	planExpose(input: PlanExposeInput): Promise<void>;
 	/** Open the planned tunnels, register them, and log the environment. */
@@ -54,13 +43,11 @@ export interface DevTunnelCoordinator {
 	stop(): Promise<void>;
 }
 
-export function createTunnelCoordinator<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(
-	env: DevEnvironment<TServices, TApps>,
-	tunnelApi: TunnelApi,
-	options: { exposeRequested: boolean; signal?: AbortSignal },
+/** `startTunnels` is given so tests can drive the expose flow without cloudflared. */
+export function createTunnelCoordinator(
+	env: AnyDevEnvironment,
+	startTunnels: typeof startPublicTunnels,
+	runSignal: AbortSignal,
 ): DevTunnelCoordinator {
 	const combinedTunnelLogs: DevEnvironmentTunnelLog[] = [];
 	const inheritedPublicUrls: Record<string, string> = {};
@@ -71,18 +58,8 @@ export function createTunnelCoordinator<
 	let openedPublicUrls: Record<string, string> = {};
 	const openingController = new AbortController();
 	let opening: Promise<void> | undefined;
+	/** What the banner lists once the tunnels are open; undefined without `--expose`. */
 	let selection: EnvironmentLogSelection | undefined;
-
-	/**
-	 * Public URLs here come from `--expose` names and the run registry, so
-	 * this module only ever knows them as strings. Converting once keeps
-	 * `setPublicUrls` typo-checked for programmatic callers.
-	 */
-	function asPublicUrls(
-		urls: Record<string, string>,
-	): ComputedPublicUrls<TServices, TApps> {
-		return urls as ComputedPublicUrls<TServices, TApps>;
-	}
 
 	/**
 	 * Mark the apps' public URLs that are tunnels on this run's entry: a run
@@ -102,8 +79,7 @@ export function createTunnelCoordinator<
 
 	/** `env.setPublicUrls` replaces the map: keep what apps printed. */
 	function addPublicUrls(urls: Record<string, string>): void {
-		const current = env.publicUrls as Record<string, string>;
-		env.setPublicUrls(asPublicUrls({ ...current, ...urls }));
+		env.setPublicUrls({ ...env.publicUrls, ...urls });
 	}
 
 	async function inheritReusedPublicUrls(appNames: string[]): Promise<void> {
@@ -112,7 +88,7 @@ export function createTunnelCoordinator<
 		const reused = reusablePublicUrls(
 			await findRunsByRoot(env.root),
 			appNames,
-			env.ports as Record<string, number>,
+			env.ports,
 		);
 		const names = reused.map((tunnel) => tunnel.name);
 		for (const tunnel of reused) {
@@ -133,97 +109,26 @@ export function createTunnelCoordinator<
 	}
 
 	async function planExpose(input: PlanExposeInput): Promise<void> {
-		const {
-			exposeValue,
-			appsRequested,
-			selectedAppNames,
-			selectedServiceNames,
-			startAppNames,
-			reusedAppNames,
-		} = input;
-
-		const { targets, unknownNames, notEnabledNames } =
-			tunnelApi.resolveExposeTargets(env, exposeValue);
-
-		if (unknownNames.length > 0) {
-			const plural = unknownNames.length > 1 ? "s" : "";
-			throw new CliError(
-				`Unknown expose target${plural}: ${unknownNames.join(", ")}`,
-			);
-		}
-		if (notEnabledNames.length > 0) {
-			const plural = notEnabledNames.length > 1 ? "s" : "";
-			throw new CliError(
-				`Target${plural} missing expose: true: ${notEnabledNames.join(", ")}`,
-				[
-					"Mark these in dev.config.ts with expose: true or remove them from --expose.",
-				],
-			);
-		}
-
-		// With explicit names and no unknown or disabled one, the targets are exactly those names.
-		if (appsRequested && exposeValue !== undefined) {
-			const excluded = targets
-				.filter(
-					(target) =>
-						target.kind === "app" && !selectedAppNames.has(target.name),
-				)
-				.map((target) => target.name);
-			if (excluded.length > 0) {
-				const plural = excluded.length > 1 ? "s" : "";
-				throw new CliError(
-					`Expose target${plural} not included in --apps: ${excluded.join(", ")}`,
-					["Add these apps to --apps or remove them from --expose."],
-				);
-			}
-		}
-
-		const selectedTargets = selectedServiceNames
-			? targets.filter(
-					(target) =>
-						target.kind !== "service" || selectedServiceNames.has(target.name),
-				)
-			: targets;
-		const scopedTargets = appsRequested
-			? selectedTargets.filter(
-					(target) =>
-						target.kind === "service" || selectedAppNames.has(target.name),
-				)
-			: selectedTargets;
+		const { exposeValue, appNames, serviceNames, reusedAppNames } = input;
+		const { targets } = resolveExposeTargets(env, exposeValue);
+		const selected = targets.filter(({ kind, name }) =>
+			(kind === "app" ? appNames : serviceNames).has(name),
+		);
 
 		await inheritReusedPublicUrls(
-			scopedTargets
-				.filter(
-					(target) => target.kind === "app" && reusedAppNames.has(target.name),
-				)
+			selected
+				.filter(({ kind, name }) => kind === "app" && reusedAppNames.has(name))
 				.map((target) => target.name),
 		);
 
-		const liveTargets = scopedTargets.filter(
-			(target) =>
-				target.kind === "service" ||
-				startAppNames.has(target.name) ||
-				reusedAppNames.has(target.name),
-		);
-		if (liveTargets.length === 0 && combinedTunnelLogs.length === 0) {
-			throw new CliError(
-				"No expose targets selected. Add expose: true to services/apps or pass names with --expose=<name>.",
-			);
-		}
-
 		selection = {
-			appNames: [...selectedAppNames],
-			requiredServiceKeys: [
-				...(selectedServiceNames ?? Object.keys(env.services)),
-			],
+			appNames: [...appNames],
+			requiredServiceKeys: [...serviceNames],
 		};
 		addPublicUrls(inheritedPublicUrls);
-		pendingTargets = liveTargets.filter(
-			(target) =>
-				!(
-					target.kind === "app" &&
-					typeof inheritedPublicUrls[target.name] === "string"
-				),
+		pendingTargets = selected.filter(
+			({ kind, name }) =>
+				kind === "service" || inheritedPublicUrls[name] === undefined,
 		);
 	}
 
@@ -231,7 +136,7 @@ export function createTunnelCoordinator<
 		// Shared while it is under way; a failed or cancelled open is
 		// forgotten, its targets still pending, so the next call tries again.
 		opening ??= performOpen(
-			anySignal(openingController.signal, signal, options.signal),
+			anySignal(openingController.signal, signal, runSignal),
 		).catch((error: unknown) => {
 			opening = undefined;
 			throw error;
@@ -242,7 +147,7 @@ export function createTunnelCoordinator<
 	async function performOpen(signal: AbortSignal): Promise<void> {
 		signal.throwIfAborted();
 		if (pendingTargets.length === 0) {
-			if (options.exposeRequested) {
+			if (selection) {
 				env.logInfo("Dev Environment", combinedTunnelLogs, selection);
 			}
 			return;
@@ -250,8 +155,8 @@ export function createTunnelCoordinator<
 
 		const started = await acquireChecked(
 			signal,
-			() => tunnelApi.startPublicTunnels(pendingTargets, { signal }),
-			(opened) => tunnelApi.stopPublicTunnels(opened),
+			() => startTunnels(pendingTargets, { signal }),
+			stopPublicTunnels,
 		);
 		tunnels = started;
 		openedPublicUrls = Object.fromEntries(
@@ -269,21 +174,18 @@ export function createTunnelCoordinator<
 		openingController.abort(new CancelledError("Tunnel startup stopped"));
 		await opening?.catch(() => {});
 
-		const current = env.publicUrls as Record<string, string>;
 		env.setPublicUrls(
-			asPublicUrls(
-				withoutPublicUrls(current, {
-					...inheritedPublicUrls,
-					...openedPublicUrls,
-				}),
-			),
+			withoutPublicUrls(env.publicUrls as Record<string, string>, {
+				...inheritedPublicUrls,
+				...openedPublicUrls,
+			}),
 		);
 		openedPublicUrls = {};
 
 		const tunnelsToStop = tunnels;
 		tunnels = [];
 		if (tunnelsToStop.length > 0) {
-			await tunnelApi.stopPublicTunnels(tunnelsToStop);
+			await stopPublicTunnels(tunnelsToStop);
 		}
 	}
 

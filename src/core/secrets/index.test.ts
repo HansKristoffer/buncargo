@@ -1097,6 +1097,52 @@ describe("a session token Infisical stopped accepting", () => {
 		expect(infisical.cliCalls()).toHaveLength(2);
 	});
 
+	it("is exchanged again whenever only an organization's token expired", async () => {
+		const infisical = start({ cliOrganization: "org-a" });
+		const load = (project: string, organizationId: string) => {
+			infisical.projects[project] = { secrets: { KEY: project } };
+			const scope = scopeOf(project, { organizationId });
+			return loadScopeSecrets(scope, { env: noIdentity() });
+		};
+		await Promise.all([load("p1", "org-b"), load("p2", "org-c")]);
+
+		infisical.expireExchanges();
+		expect(
+			await Promise.all([load("p3", "org-b"), load("p4", "org-c")]),
+		).toEqual([{ KEY: "p3" }, { KEY: "p4" }]);
+
+		infisical.expireExchanges();
+		expect(await load("p5", "org-b")).toEqual({ KEY: "p5" });
+
+		// The session too this time, after a new login. The retry before it
+		// had ended in another error.
+		infisical.expireExchanges();
+		const missing = scopeOf("gone", { organizationId: "org-b" });
+		await expect(
+			loadScopeSecrets(missing, { env: noIdentity() }),
+		).rejects.toThrow("HTTP 404");
+		infisical.expireExchanges();
+		infisical.rotateSession();
+		expect(await load("p6", "org-b")).toEqual({ KEY: "p6" });
+	});
+
+	it("is exchanged again for an organization the login search found", async () => {
+		const infisical = start({
+			cliOrganization: "org-a",
+			organizations: ["org-a", "org-b"],
+			projectOrganizations: { p1: "org-b", p2: "org-b", p3: "org-b" },
+		});
+		const load = (project: string) => {
+			infisical.projects[project] = { secrets: { KEY: project } };
+			return loadScopeSecrets(scopeOf(project), { env: noIdentity() });
+		};
+		// Each finds the owner by itself: both still hold the exchanged token.
+		await Promise.all([load("p1"), load("p2")]);
+
+		infisical.expireExchanges();
+		expect(await load("p3")).toEqual({ KEY: "p3" });
+	});
+
 	it("asks once, skips a redundant HTTP 401 retry when the CLI hands back the same token, and negative-caches the rejected token", async () => {
 		const infisical = start();
 		infisical.projects.p2 = { secrets: { B: "2" } };

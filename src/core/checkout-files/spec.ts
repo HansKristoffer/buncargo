@@ -1,4 +1,5 @@
-import { isRecord } from "hanzio";
+import { isBoolean, isString } from "hanzio";
+import { type Guarded, object, oneOf, optional } from "../json-shape";
 
 /**
  * `options.checkoutFiles`, normalized. Pure, so config validation can use it
@@ -13,6 +14,15 @@ export interface CheckoutFileSpec {
 	/** Kept in this machine's store only: never exported or synced. */
 	machine: boolean;
 }
+
+const isDeclaredFile = oneOf(
+	isString,
+	object({
+		path: isString,
+		template: optional(isString),
+		machine: optional(isBoolean),
+	}),
+);
 
 /**
  * Why a path cannot name a checkout file, or undefined when it can.
@@ -33,6 +43,12 @@ export function checkoutPathError(path: string): string | undefined {
 	return undefined;
 }
 
+function toSpec(entry: Guarded<typeof isDeclaredFile>): CheckoutFileSpec {
+	if (typeof entry === "string") return { path: entry, machine: false };
+	const { path, template, machine = false } = entry;
+	return { path, template, machine };
+}
+
 /** Every problem with an `options.checkoutFiles` value, as config errors. */
 export function checkoutFileErrors(value: unknown): string[] {
 	if (value === undefined) return [];
@@ -41,45 +57,28 @@ export function checkoutFileErrors(value: unknown): string[] {
 	const seen = new Set<string>();
 	for (const [index, entry] of value.entries()) {
 		const at = `options.checkoutFiles.${index}`;
-		const object = isRecord(entry) ? entry : undefined;
-		const path = typeof entry === "string" ? entry : object?.path;
-		const badTemplate =
-			object?.template !== undefined && typeof object.template !== "string";
-		const badMachine =
-			object?.machine !== undefined && typeof object.machine !== "boolean";
-		if (typeof path !== "string" || badTemplate || badMachine) {
+		if (!isDeclaredFile(entry)) {
 			errors.push(`${at} must be a path or {path, template?, machine?}`);
 			continue;
 		}
+		const { path, template } = toSpec(entry);
 		const pathError = checkoutPathError(path);
 		if (pathError) errors.push(`${at} "${path}" ${pathError}`);
-		const template = object?.template;
 		const templateError =
-			typeof template === "string" ? checkoutPathError(template) : undefined;
+			template === undefined ? undefined : checkoutPathError(template);
 		if (templateError)
-			errors.push(`${at}.template "${String(template)}" ${templateError}`);
+			errors.push(`${at}.template "${template}" ${templateError}`);
 		if (seen.has(path)) errors.push(`${at} "${path}" is listed twice`);
 		seen.add(path);
 	}
 	return errors;
 }
 
-/** Normalize a value {@link checkoutFileErrors} accepted. */
-export function checkoutFileSpecs(value: unknown): CheckoutFileSpec[] {
-	const errors = checkoutFileErrors(value);
-	if (errors.length > 0) throw new Error(errors.join("; "));
-	return ((value ?? []) as unknown[]).map((entry) => {
-		if (typeof entry === "string") return { path: entry, machine: false };
-		const { path, template, machine } = entry as {
-			path: string;
-			template?: string;
-			machine?: boolean;
-		};
-		return { path, template, machine: machine ?? false };
-	});
-}
-
-/** The declared checkout files, or none when the declaration is invalid (`doctor` reports that). */
+/**
+ * The declared checkout files, or none when {@link checkoutFileErrors} finds a
+ * problem with the declaration (`doctor` reports it).
+ */
 export function declaredCheckoutFiles(value: unknown): CheckoutFileSpec[] {
-	return checkoutFileErrors(value).length > 0 ? [] : checkoutFileSpecs(value);
+	if (!Array.isArray(value) || checkoutFileErrors(value).length > 0) return [];
+	return value.filter(isDeclaredFile).map(toSpec);
 }

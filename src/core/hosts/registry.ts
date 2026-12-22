@@ -11,11 +11,7 @@ import {
 	StateFileVersionError,
 } from "../registry-file";
 import { chownToInvokingUser } from "../state-paths";
-import {
-	type HostsRouteOverlay,
-	isHostsRouteOverlayField,
-	normalizeAppOverlays,
-} from "./overlay";
+import { type HostsRouteOverlay, isHostsRouteOverlayField } from "./overlay";
 import { getRoutesPath } from "./paths";
 
 const REGISTRY_VERSION = 1;
@@ -38,7 +34,7 @@ export interface AppHostsRoute extends HostsRouteTarget {
 	 */
 	processIdentity?: string;
 	/** Optional HTML route script overlay(s) served by `hostsd`. */
-	overlay?: HostsRouteOverlay | HostsRouteOverlay[];
+	overlay?: HostsRouteOverlay | readonly HostsRouteOverlay[];
 }
 
 /**
@@ -82,7 +78,6 @@ export class HostsRouteConflictError extends Error implements TaggedError {
 	readonly _tag = "HostsRouteConflict";
 	readonly hostname: string;
 	readonly ownerRoot: string;
-	readonly ownerPid?: number;
 
 	constructor(hostname: string, owner: HostsRoute) {
 		const pid = routeOwnerPid(owner);
@@ -93,7 +88,6 @@ export class HostsRouteConflictError extends Error implements TaggedError {
 		this.name = "HostsRouteConflictError";
 		this.hostname = hostname;
 		this.ownerRoot = owner.root;
-		this.ownerPid = pid;
 	}
 }
 
@@ -207,18 +201,13 @@ async function readForRewrite(path: string): Promise<HostsRoute[]> {
 /** The routes still attached to something real ({@link isRouteLive}). */
 async function liveRoutes(
 	routes: HostsRoute[],
-	options: PruneOptions = {},
+	owners: RouteOwners,
 ): Promise<HostsRoute[]> {
-	const ownerAlive = await (options.owners ?? pidRouteOwners)(
+	const ownerAlive = await owners(
 		routes.filter((route) => route.kind === "app"),
 	);
 
 	return routes.filter((route) => isRouteLive(route, ownerAlive));
-}
-
-interface PruneOptions extends ListRegistryReadOptions {
-	/** Defaults to {@link pidRouteOwners}. */
-	owners?: RouteOwners;
 }
 
 /**
@@ -228,14 +217,17 @@ interface PruneOptions extends ListRegistryReadOptions {
  * first one's routes, leaving that project's named URL 404ing with no error.
  */
 export async function pruneHostRoutes(
-	options: PruneOptions = {},
+	options: ListRegistryReadOptions & {
+		/** Defaults to {@link pidRouteOwners}. */
+		owners?: RouteOwners;
+	} = {},
 ): Promise<HostsRoute[]> {
 	const path = getRoutesPath();
 	return withFileLock(path, async () => {
 		const routes = options.strict
 			? await readForRewrite(path)
 			: await registry.read(path);
-		const next = await liveRoutes(routes, options);
+		const next = await liveRoutes(routes, options.owners ?? pidRouteOwners);
 
 		if (next.length !== routes.length) await registry.write(path, next);
 		return next;
@@ -310,7 +302,7 @@ export async function upsertHostRoutes(
 	const path = getRoutesPath();
 	return withFileLock(path, async () => {
 		const stored = await readForRewrite(path);
-		const routes = await liveRoutes(stored);
+		const routes = await liveRoutes(stored, pidRouteOwners);
 		const byHost = new Map(routes.map((route) => [route.hostname, route]));
 
 		// Only the app routes in the way are judged by identity.
@@ -441,19 +433,13 @@ export function routesFromPlan(
 			root: owner.root,
 		};
 		if (entry.kind === "service") return { ...target, kind: "service" };
-		const overlays = normalizeAppOverlays(entry.overlay, owner.root);
-		const overlayField =
-			overlays === undefined
-				? {}
-				: { overlay: overlays.length === 1 ? overlays[0] : overlays };
+		const { overlay } = entry;
 		return {
 			...target,
 			kind: "app",
 			pid: owner.pid,
-			...(owner.processIdentity === undefined
-				? {}
-				: { processIdentity: owner.processIdentity }),
-			...overlayField,
+			processIdentity: owner.processIdentity,
+			overlay: overlay?.length === 1 ? overlay[0] : overlay,
 		};
 	});
 }

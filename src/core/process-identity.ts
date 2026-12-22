@@ -6,6 +6,7 @@ import {
 	encodeBirths,
 	isLivePid,
 	parsePsBirths,
+	type RecordedOwner,
 	readProcessIdentities,
 	wantedPids,
 } from "./process-identity-sync";
@@ -123,9 +124,8 @@ export function matchesProcessIdentity(
 export async function matchesProcessIdentityAsync(
 	pid: number,
 	identity?: string,
-	signal?: AbortSignal,
 ): Promise<boolean> {
-	return (await checkProcessIdentityAsync(pid, identity, signal)) === "match";
+	return (await checkProcessIdentityAsync(pid, identity)) === "match";
 }
 
 /**
@@ -187,24 +187,6 @@ export async function checkProcessIdentitiesAsync(
 	});
 }
 
-type IdentityEntry = { pid: number; processIdentity?: string };
-
-function livePids(entries: readonly IdentityEntry[]): Set<number> {
-	return new Set(entries.map((entry) => entry.pid).filter(isLivePid));
-}
-
-function identityMatcher(
-	alive: Set<number>,
-	identities: Map<number, string>,
-): (pid: number, identity?: string) => boolean {
-	return (pid, identity) => {
-		if (!alive.has(pid)) return false;
-		if (identity === undefined) return true;
-		const actual = identities.get(pid);
-		return actual === undefined || actual === identity;
-	};
-}
-
 /**
  * Whether each process is still the one that was recorded, for a whole list
  * with one `ps` between them.
@@ -218,14 +200,15 @@ function identityMatcher(
  * shape their entries have.
  */
 export async function processIdentityMatcherAsync(
-	entries: readonly IdentityEntry[],
-	signal?: AbortSignal,
+	entries: readonly RecordedOwner[],
 ): Promise<(pid: number, identity?: string) => boolean> {
-	const alive = livePids(entries);
-	return identityMatcher(
-		alive,
-		alive.size > 0
-			? await readProcessIdentitiesAsync([...alive], signal)
-			: new Map(),
-	);
+	const alive = new Set(entries.map((entry) => entry.pid).filter(isLivePid));
+	const identities = await readProcessIdentitiesAsync([...alive]);
+	return (pid, identity) => {
+		if (!alive.has(pid)) return false;
+		const actual = identities.get(pid);
+		return (
+			identity === undefined || actual === undefined || actual === identity
+		);
+	};
 }

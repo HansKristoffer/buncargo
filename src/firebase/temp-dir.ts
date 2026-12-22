@@ -61,6 +61,14 @@ export function projectLinkDirs(root: string): string[] {
 	return preferred === fallback ? [preferred] : [preferred, fallback];
 }
 
+/** The pid a hub locator names; firebase-tools 13 and 14 write none. */
+function hubPid(content: string): number | undefined {
+	const parsed = safeJsonParse(content);
+	const pid = parsed.ok && isRecord(parsed.data) ? parsed.data.pid : undefined;
+	const usable = typeof pid === "number" && Number.isInteger(pid) && pid > 0;
+	return usable ? pid : undefined;
+}
+
 /**
  * A hub locator whose suite is gone. A suite removes its own on a clean
  * stop; one killed after the stop grace leaves it naming a pid that no
@@ -71,25 +79,8 @@ export function isStaleHubLocator(
 	content: string,
 	isAlive: (pid: number) => boolean,
 ): boolean {
-	const parsed = safeJsonParse(content);
-	const pid = parsed.ok && isRecord(parsed.data) ? parsed.data.pid : undefined;
-	const known = typeof pid === "number" && Number.isInteger(pid) && pid > 0;
-	return known && !isAlive(pid);
-}
-
-/**
- * Whether `content` is a hub locator with no usable `pid` field (firebase-tools
- * 13 and 14 write no pid into `hub-<project>.json`).
- */
-function hasLiveHubPid(
-	content: string,
-	isAlive: (pid: number) => boolean,
-): boolean {
-	const parsed = safeJsonParse(content);
-	const pid = parsed.ok && isRecord(parsed.data) ? parsed.data.pid : undefined;
-	return (
-		typeof pid === "number" && Number.isInteger(pid) && pid > 0 && isAlive(pid)
-	);
+	const pid = hubPid(content);
+	return pid !== undefined && !isAlive(pid);
 }
 
 /**
@@ -97,13 +88,12 @@ function hasLiveHubPid(
  * (`fire_emu_*.sock`) from this checkout's temp dir before a spawn (`beforeApp`,
  * including respawns).
  *
- * When `options.projectId` is provided, `hub-<projectId>.json` is also removed
- * if it carries no live pid (firebase-tools 13 and 14 omit `pid`), because the
- * suite for this checkout and project is about to start on its own ports.
+ * `hub-<projectId>.json` also goes when it names no pid, because the suite for
+ * this checkout and project is about to start on its own ports.
  */
 export function removeStaleHubLocators(
 	dir: string,
-	options: { readonly projectId?: string } = {},
+	projectId: string | undefined,
 ): void {
 	let names: string[];
 	try {
@@ -111,31 +101,18 @@ export function removeStaleHubLocators(
 	} catch {
 		return;
 	}
-	const ownHub =
-		options.projectId !== undefined
-			? `hub-${options.projectId}.json`
-			: undefined;
+	const ownHub = projectId && `hub-${projectId}.json`;
+	const isStale = (name: string): boolean => {
+		if (/^fire_emu_.*\.sock$/.test(name)) return true;
+		if (!/^hub-.+\.json$/.test(name)) return false;
+		const pid = hubPid(readFileSync(join(dir, name), "utf8"));
+		return pid === undefined ? name === ownHub : !isProcessAlive(pid);
+	};
 	for (const name of names) {
-		if (/^fire_emu_.*\.sock$/.test(name)) {
-			try {
-				rmSync(join(dir, name), { force: true });
-			} catch {
-				// Already gone or busy: the emulator will create a fresh socket.
-			}
-			continue;
-		}
-		if (!/^hub-.+\.json$/.test(name)) continue;
-		const path = join(dir, name);
 		try {
-			const content = readFileSync(path, "utf8");
-			const stale =
-				isStaleHubLocator(content, isProcessAlive) ||
-				(name === ownHub && !hasLiveHubPid(content, isProcessAlive));
-			if (stale) {
-				rmSync(path, { force: true });
-			}
+			if (isStale(name)) rmSync(join(dir, name), { force: true });
 		} catch {
-			// Gone already, or unreadable: the CLI reports what it makes of it.
+			// Gone already, busy or unreadable: the CLI reports what it makes of it.
 		}
 	}
 }

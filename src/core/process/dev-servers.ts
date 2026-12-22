@@ -1,7 +1,6 @@
 import { resolve } from "node:path";
 import { anySignal, mapValues, pick, toError, typedSwitch } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
-import type { NextEnvGuard } from "../../next/next-env-guard";
 import type { NextRouteHints } from "../../next/warm";
 import { startableApps } from "../../planning";
 import type {
@@ -9,17 +8,12 @@ import type {
 	PortAllocationMode,
 	ResolvedApp,
 } from "../../types";
-import {
-	formatCheckSlotWait,
-	processCheckSlot,
-	withCheckSlot,
-} from "../check-slots";
-import { abortableSleep, abortError } from "../deadline";
+import { abortError, withDeadline, withSignal } from "../deadline";
 import { readEnvOverrides, warnShadowedSecrets } from "../env-overrides";
-import { isCancellation } from "../errors";
-import { waitForDevServers } from "../network";
+import { isCancellation, isTimeoutError } from "../errors";
 import { allocatedExtraPorts } from "../port-allocation";
-import { ResourceScope, scopeFailure } from "../scope";
+import { appPorts } from "../ports";
+import { ResourceScope } from "../scope";
 import {
 	formatMissingRequiredSecrets,
 	loadAppSecrets,
@@ -50,11 +44,7 @@ import {
 	type CapturedValue,
 	createOutputCaptureScanner,
 } from "./output-capture";
-import {
-	type DriftProbe,
-	systemDriftProbe,
-	watchPortDrift,
-} from "./port-drift";
+import { systemDriftProbe, watchPortDrift } from "./port-drift";
 import {
 	classifyPortOccupant,
 	createPortOwnerSnapshotAsync,
@@ -72,12 +62,7 @@ import {
 	type ReactiveTasksInput,
 } from "./reactive-tasks";
 import { printStream, RunOutput } from "./run-output";
-import {
-	mergePhaseLayers,
-	planPhaseDag,
-	planSpawnOrder,
-	transitiveDependents,
-} from "./start-order";
+import { planSpawnOrder } from "./start-order";
 import { watchForStopAgain } from "./stop-again";
 import {
 	loopbackFor,
@@ -106,13 +91,10 @@ export interface AfterAppsTask {
 
 export interface StartDevServersOptions {
 	onPhase?: (name: string, ms: number) => void;
-	/** Reports a supervised failure after a library start returned its pids. */
-	onFailure?: (error: unknown) => void;
 	/** The config's `unsetEnv`, kept from every app and prebuild. */
 	unsetEnv?: readonly string[];
 	skipContainers?: boolean;
 	signal?: AbortSignal;
-	shutdownGraceMs?: number;
 	runtime?: ContainerRuntimeAdapter;
 	/** All selected app waves have completed readiness. */
 	onReady?: (signal?: AbortSignal) => void | Promise<void>;
@@ -148,7 +130,7 @@ export interface StartDevServersOptions {
 	/** Called after wave-1 apps are healthy (CLI opens tunnels here). */
 	onAfterWave1?: (signal?: AbortSignal) => Promise<void>;
 	/**
-	 * Hold `needsPublicUrls` apps back for wave 2. Default: true.
+	 * Hold `needsPublicUrls` apps back for wave 2. Default: false.
 	 *
 	 * Wave 2 spawns after `onAfterWave1` has published tunnel URLs; with no
 	 * tunnel opening, deferring only delays those apps' health checks. Pass the
@@ -160,12 +142,12 @@ export interface StartDevServersOptions {
 	/** Called once when the run is interrupted: SIGINT/SIGTERM/SIGHUP, or the attached app quit (waitForExit only). */
 	onSignal?: () => void | Promise<void>;
 	/**
-	 * Override the health check, which is asked for one app at a time: the
-	 * app is ready when it resolves. Quiet: the run reports readiness itself.
+	 * The health check, asked for one app at a time: the app is ready when it
+	 * resolves. Quiet: the run reports readiness itself.
 	 */
-	waitForHealth?: (
+	waitForHealth: (
 		apps: Record<string, ResolvedApp>,
-		signal?: AbortSignal,
+		signal: AbortSignal,
 	) => Promise<void>;
 	/**
 	 * Every step of an app's life (`app-lifecycle.ts`): spawned (a new
@@ -207,11 +189,6 @@ export interface StartDevServersOptions {
 	keepOthersOnFailure?: boolean;
 	/** Start the apps' `watch` watchers. Default: true; `dev --no-watch` passes false. */
 	watch?: boolean;
-	/**
-	 * How to notice an app listening on another port than its own while it
-	 * starts (see `port-drift.ts`). `false` turns it off. Default: the system.
-	 */
-	portDrift?: DriftProbe | false;
 	/**
 	 * A port-owner snapshot taken immediately before spawning wave 1 (by
 	 * `classifyCliApps`, when nothing was stopped or prompted since). Consumed
@@ -266,17 +243,6 @@ export interface SessionControls {
 	): Promise<readonly string[]>;
 }
 
-function resolveAppEnv(
-	envVarsByApp:
-		| Record<string, Record<string, string>>
-		| ((name: string) => Record<string, string>),
-	name: string,
-): Record<string, string> {
-	return typeof envVarsByApp === "function"
-		? envVarsByApp(name)
-		: (envVarsByApp[name] ?? {});
-}
-
 /**
  * How long a start reads a port again before refusing it for a holder that is
  * not this checkout's: the one the wave's snapshot named may be exiting.
@@ -292,14 +258,6 @@ interface PortScope {
 	skipContainers: boolean | undefined;
 }
 
-/** One app's ports, and how long its holder gets to stop. */
-interface AppPorts {
-	name: string;
-	port: number | undefined;
-	extraPorts: readonly number[];
-	graceMs: number | undefined;
-}
-
 function classify(
 	scope: Pick<PortScope, "root" | "projectName" | "runtime">,
 	owner: PortOwner | null,
@@ -313,15 +271,16 @@ function classify(
 
 async function prepareAppPort(
 	scope: PortScope,
-	app: AppPorts,
+	name: string,
+	app: SupervisedApp,
 	owners: PortOwnerSnapshot,
 ): Promise<"reuse" | "start"> {
 	if (app.port === undefined) return "start";
 
-	const decision = await preparePort(scope, app, app.port, owners);
+	const decision = await preparePort(scope, name, app, app.port, owners);
 	if (decision === "reuse") return "reuse";
 
-	await clearExtraPorts(scope, app, owners);
+	await clearExtraPorts(scope, name, app, owners);
 	return "start";
 }
 
@@ -336,13 +295,13 @@ async function prepareAppPort(
  */
 async function clearExtraPorts(
 	scope: PortScope,
-	app: AppPorts,
+	name: string,
+	app: SupervisedApp,
 	preloadedOwners?: PortOwnerSnapshot,
 ): Promise<void> {
-	if (app.extraPorts.length === 0) return;
-	const busyExtras = preloadedOwners
-		? app.extraPorts.filter((extra) => preloadedOwners.isBusy(extra))
-		: [...app.extraPorts];
+	const busyExtras = app.extraPorts.filter(
+		(extra) => !preloadedOwners || preloadedOwners.isBusy(extra),
+	);
 	if (busyExtras.length === 0) return;
 	const canReusePreloaded =
 		preloadedOwners !== undefined &&
@@ -358,7 +317,7 @@ async function clearExtraPorts(
 				ports: busyExtras,
 			});
 	for (const extra of busyExtras) {
-		await preparePort(scope, app, extra, owners);
+		await preparePort(scope, name, app, extra, owners);
 	}
 }
 
@@ -406,11 +365,11 @@ export async function clearLeftovers(
 
 async function preparePort(
 	scope: PortScope,
-	app: AppPorts,
+	name: string,
+	app: SupervisedApp,
 	port: number,
-	owners: PortOwnerSnapshot,
+	owners: Pick<PortOwnerSnapshot, "owner">,
 ): Promise<"reuse" | "start"> {
-	const { name, graceMs } = app;
 	const { runtime, skipContainers } = scope;
 	const owner = owners.owner(port);
 	const describe = (holder: PortOwner) =>
@@ -427,21 +386,20 @@ async function preparePort(
 			}
 			const current = await currentPortOwner(
 				() => getPortOwnerAsync(port, { runtime, skipContainers }),
-				{ timeoutMs: HOLDER_RECHECK_MS },
+				HOLDER_RECHECK_MS,
 			);
 			if (current && classify(scope, current) === "fail") {
 				throw new AppFailure(name, "start", describe(current));
 			}
 			// Gone, or since taken by something this run may reuse or stop.
-			const fresh = { owner: () => current, isBusy: () => current !== null };
-			return preparePort(scope, app, port, fresh);
+			return preparePort(scope, name, app, port, { owner: () => current });
 		},
 		kill: async (): Promise<"start"> => {
 			const released = await killPortOwner(port, {
 				verbose: scope.verbose,
 				runtime,
 				skipContainers,
-				timeout: graceMs,
+				timeout: app.graceMs,
 			});
 			// `false` is also "it was gone before it could be stopped".
 			const holder = released
@@ -473,7 +431,7 @@ async function preparePort(
 export async function loadStartSecrets(
 	apps: Record<string, ResolvedApp>,
 	appEnv: (name: string) => Record<string, string>,
-	options: { signal?: AbortSignal; onWait?: (ms: number) => void } = {},
+	options: { signal: AbortSignal | undefined; onWait?: (ms: number) => void },
 ): Promise<Record<string, Record<string, string>>> {
 	const secrets = await loadAppSecrets(apps, options);
 
@@ -490,13 +448,13 @@ export async function loadStartSecrets(
 	return secrets;
 }
 
-/** How an app shows it is ready: alive is no check at all. */
-function readinessCheck(config: ResolvedApp): "output" | "health" | "none" {
+/** Whether an app has something to pass before it is ready: being alive is no check. */
+function hasReadinessCheck(config: ResolvedApp): boolean {
 	return typedSwitch(config.readiness.kind, {
-		output: () => "output" as const,
-		http: () => "health" as const,
-		alive: () => "none" as const,
-		none: () => "none" as const,
+		http: () => true,
+		output: () => true,
+		alive: () => false,
+		none: () => false,
 	});
 }
 
@@ -525,61 +483,41 @@ function toAppFailure(name: string, error: unknown): AppFailure {
 }
 
 /**
- * Overlap task triggered as soon as every prerequisite app in `waitingOn`
- * reports ready, while remaining apps keep starting in parallel.
+ * `run`, started the moment every app in `waitingOn` is ready, beside whatever
+ * is still starting. Its failure ends the run; closing `scope` cancels it and
+ * waits for it to drain.
  */
-function createDeferredTask(
+function forkOnceReady(
+	scope: ResourceScope,
+	supervisor: AppSupervision,
 	waitingOn: readonly string[],
 	run: (signal: AbortSignal) => Promise<void>,
-	supervisor: AppSupervision,
 ) {
 	const pending = new Set(waitingOn);
-	const controller = new AbortController();
-	const taskSignal = anySignal(supervisor.signal, controller.signal);
-	let settled = false;
-	let started = false;
-	const completion = Promise.withResolvers<void>();
-	void completion.promise.catch(() => {});
+	const allReady = Promise.withResolvers<void>();
+	if (pending.size === 0) allReady.resolve();
 
-	const start = () => {
-		if (started) return;
-		started = true;
-		Promise.resolve()
-			.then(() => run(taskSignal))
-			.then(
-				() => completion.resolve(),
-				(error) => {
-					supervisor.controller.abort(error);
-					completion.reject(error);
-				},
-			)
-			.finally(() => {
-				settled = true;
-			});
-	};
+	const task = scope.fork(
+		async (signal) => {
+			await withSignal(allReady.promise, signal);
+			await run(signal);
+		},
+		{ parent: supervisor.signal },
+	);
+	void task.promise.catch((error) => supervisor.controller.abort(error));
 
 	return {
-		done: completion.promise,
-		startIfReady() {
-			if (pending.size === 0) start();
-		},
+		done: task.promise,
 		onAppReady(name: string) {
-			if (pending.delete(name) && pending.size === 0) start();
+			if (pending.delete(name) && pending.size === 0) allReady.resolve();
 		},
 		async wait() {
-			if (!started && pending.size > 0) {
+			if (pending.size > 0) {
 				throw new Error(
 					`Prerequisite app(s) did not become ready: ${[...pending].join(", ")}`,
 				);
 			}
-			if (!started) start();
-			await supervisor.race(completion.promise);
-		},
-		cancel(error?: unknown) {
-			if (!settled) controller.abort(error);
-		},
-		async settled() {
-			if (started) await Promise.allSettled([completion.promise]);
+			await supervisor.race(task.promise);
 		},
 	};
 }
@@ -591,11 +529,9 @@ function createDeferredTask(
 export async function startDevServers(
 	apps: Record<string, ResolvedApp>,
 	root: string,
-	envVarsByApp:
-		| Record<string, Record<string, string>>
-		| ((name: string) => Record<string, string>),
+	computedEnv: (name: string) => Record<string, string>,
 	ports: Record<string, number>,
-	options: StartDevServersOptions = {},
+	options: StartDevServersOptions,
 ): Promise<Record<string, number>> {
 	const {
 		verbose = true,
@@ -606,8 +542,7 @@ export async function startDevServers(
 		onAfterWave1,
 		waitForExit = false,
 		onSignal,
-		waitForHealth,
-		deferPublicUrlApps = true,
+		deferPublicUrlApps = false,
 		onCapture,
 		afterAppsTask,
 	} = options;
@@ -617,14 +552,10 @@ export async function startDevServers(
 	// Here rather than in the environment layer: every spawner (the
 	// environment's `spawn()`, used by `start()` and the CLI) goes through this
 	// function, so no caller can miss it.
-	const secrets = await loadStartSecrets(
-		startable,
-		(name) => resolveAppEnv(envVarsByApp, name),
-		{
-			signal: options.signal,
-			onWait: (ms) => options.onPhase?.("secrets", ms),
-		},
-	);
+	const secrets = await loadStartSecrets(startable, computedEnv, {
+		signal: options.signal,
+		onWait: (ms) => options.onPhase?.("secrets", ms),
+	});
 
 	warnShadowedSecrets(
 		root,
@@ -633,7 +564,7 @@ export async function startDevServers(
 	);
 
 	const appEnv = (name: string) => {
-		const env = { ...secrets[name], ...resolveAppEnv(envVarsByApp, name) };
+		const env = { ...secrets[name], ...computedEnv(name) };
 		options.onAppEnv?.(name, env);
 		return env;
 	};
@@ -643,11 +574,10 @@ export async function startDevServers(
 		deferPublicUrlApps,
 		afterAppsTask?.beforeOtherApps ? afterAppsTask.apps : undefined,
 	);
-	const reactiveTasksInput = options.reactiveTasks || undefined;
-	const nameWidth = prefixWidth([
-		...Object.keys(startable),
-		...Object.keys(reactiveTasksInput?.tasks ?? {}),
-	]);
+	const taskNames = options.reactiveTasks
+		? Object.keys(options.reactiveTasks.tasks)
+		: [];
+	const nameWidth = prefixWidth([...Object.keys(startable), ...taskNames]);
 	const output = options.output ?? new RunOutput({ terminals: "pipe" });
 	const stopPrinting = options.output
 		? undefined
@@ -671,13 +601,13 @@ export async function startDevServers(
 	}
 
 	const interrupts = interruptOnSignals();
-	let overlapTask: ReturnType<typeof createDeferredTask> | undefined;
+	let afterApps: ReturnType<typeof forkOnceReady> | undefined;
 	let reactiveTasks: ReactiveTaskRunner | undefined;
 
 	const supervised = (config: ResolvedApp, name: string): SupervisedApp => ({
 		optional: !config.essential,
 		worker: config.port === undefined,
-		checked: readinessCheck(config) !== "none",
+		checked: hasReadinessCheck(config),
 		attached: name === attachedName,
 		port: config.port === undefined ? undefined : ports[name],
 		extraPorts: allocatedExtraPorts(
@@ -692,23 +622,21 @@ export async function startDevServers(
 
 	const supervisor = new AppSupervision(mapValues(startable, supervised), {
 		signal: anySignal(options.signal, interrupts.signal),
-		shutdownGraceMs: options.shutdownGraceMs,
 		keepOthersOnFailure: options.keepOthersOnFailure,
 		requiredBy: afterAppsTask
 			? [{ label: afterAppsTask.label, apps: afterAppsTask.apps }]
 			: undefined,
-		clearLeftovers: (_name, appPorts) =>
+		clearLeftovers: (appPorts, graceMs) =>
 			clearLeftovers(appPorts, {
-				// Nothing left to save: the process that saved data is gone.
-				graceMs: 2000,
+				graceMs,
 				root,
 				projectName,
 				runtime: options.runtime,
 			}),
 		onPhase: (name, life, previous, event) => {
 			if (life.phase === "ready" && previous.phase !== "ready") {
-				overlapTask?.onAppReady(name);
-				warm(name, life);
+				afterApps?.onAppReady(name);
+				void warm(name, life);
 			}
 			reactiveTasks?.onAppPhase(name, life.phase, previous.phase);
 			showPhase(name, life, previous, event);
@@ -718,56 +646,57 @@ export async function startDevServers(
 			output.announce(name, text, { raw: formatWarn(text), level: "warn" }),
 	});
 
-	reactiveTasks = createReactiveTasks(reactiveTasksInput, {
+	reactiveTasks = createReactiveTasks(options.reactiveTasks, {
 		root,
-		apps,
 		output,
 		signal: supervisor.signal,
 		watch: options.watch,
 		unsetEnv: options.unsetEnv,
-		shutdownGraceMs: options.shutdownGraceMs,
 	});
 
-	if (afterAppsTask && !afterAppsTask.beforeOtherApps) {
-		overlapTask = createDeferredTask(
+	/** Closes the guard on each Next app's `next-env.d.ts`. */
+	const nextEnvGuards = new Map<string, () => void>();
+	const closeNextEnvGuards = () => {
+		for (const close of nextEnvGuards.values()) close();
+		nextEnvGuards.clear();
+	};
+	supervisor.signal.addEventListener("abort", closeNextEnvGuards, {
+		once: true,
+	});
+
+	// Every resource owned by this server session, closed LIFO on exit, error,
+	// or (for a handed-off library `start()`) once the background session ends.
+	const sessionScope = new ResourceScope();
+	sessionScope.defer(() => closeOwnOutput());
+	sessionScope.defer(() => interrupts.dispose());
+	sessionScope.defer(() => supervisor.dispose());
+	sessionScope.defer(() => reactiveTasks?.stop());
+	sessionScope.defer(() => closeNextEnvGuards());
+	sessionScope.defer(() => supervisor.stop());
+
+	if (afterAppsTask) {
+		afterApps = forkOnceReady(
+			sessionScope,
+			supervisor,
 			afterAppsTask.apps.filter((name) => name in startable),
 			afterAppsTask.run,
-			supervisor,
 		);
 	}
 
-	const barrierSeed = afterAppsTask?.beforeOtherApps
-		? Promise.withResolvers<void>()
-		: undefined;
-	void barrierSeed?.promise.catch(() => {});
-
-	const seedPromise: Promise<void> | undefined =
-		overlapTask?.done ?? barrierSeed?.promise ?? options.seedSettled;
-	let startupSeedDone = seedPromise === undefined;
-	if (seedPromise) {
-		void seedPromise.then(
-			() => {
-				startupSeedDone = true;
-			},
-			() => {
-				startupSeedDone = true;
-			},
-		);
-	}
+	/** The startup seed until it settles: an app's first warm-up waits for it. */
+	let runningSeed = afterApps?.done ?? options.seedSettled;
+	const seedSettled = () => {
+		runningSeed = undefined;
+	};
+	void runningSeed?.then(seedSettled, seedSettled);
 
 	let servicesAreReady = options.servicesReady === undefined;
-	const serviceReadyListeners: (() => void)[] = [];
-	if (options.servicesReady) {
-		void options.servicesReady.then(
-			() => {
-				servicesAreReady = true;
-				for (const notify of serviceReadyListeners.splice(0)) notify();
-			},
-			(error) => {
-				supervisor.controller.abort(error);
-			},
-		);
-	}
+	void options.servicesReady?.then(
+		() => {
+			servicesAreReady = true;
+		},
+		(error) => supervisor.controller.abort(error),
+	);
 
 	const pids = supervisor.pids;
 
@@ -823,17 +752,6 @@ export async function startDevServers(
 		runtime: options.runtime,
 		skipContainers: options.skipContainers,
 	};
-	/** `name`'s ports as this run holds them. */
-	const portsOf = (name: string, config: ResolvedApp): AppPorts => ({
-		name,
-		port: ports[name],
-		extraPorts: allocatedExtraPorts(
-			{ [name]: config },
-			ports,
-			options.portMode,
-		),
-		graceMs: config.stopGraceMs,
-	});
 
 	const firstSpawns = new Map<string, Promise<boolean>>();
 	// A replaced app is ready again the way it was the first time: checked
@@ -845,9 +763,8 @@ export async function startDevServers(
 		if (spawning) return spawning;
 
 		const life = supervisor.has(name) ? supervisor.life(name) : undefined;
-		const config = startable[name];
-		if (life?.generation === 0 && life.phase === "down" && config) {
-			const first = spawnLate({ [name]: config })
+		if (life?.generation === 0 && life.phase === "down") {
+			const first = spawnLate([name])
 				.then(() => supervisor.life(name).generation > 0)
 				.finally(() => firstSpawns.delete(name));
 			firstSpawns.set(name, first);
@@ -899,158 +816,76 @@ export async function startDevServers(
 		},
 	});
 
-	/** Spared if it goes down now: `essential: false`, on probation, or parked. */
-	const spared = (name: string) =>
-		supervisor.life(name).standing !== "essential";
-	let pendingWave1Owners = options.initialPortOwners;
-	const nextEnvGuards = new Map<string, NextEnvGuard | null>();
-	const nextCachePublishers = new Map<
-		string,
-		(route: string, requestedAt?: number) => boolean
-	>();
-	const nextRouteHintsMap = new Map<string, NextRouteHints>();
-	let closeEnvGuardFn: ((guard: NextEnvGuard | null) => void) | undefined;
-	let compileNextRoutesFn:
-		| ((
-				routes: readonly string[],
-				origin: string,
-				signal?: AbortSignal,
-		  ) => Promise<void>)
-		| undefined;
-	const closeNextEnvGuards = () => {
-		if (closeEnvGuardFn) {
-			for (const guard of nextEnvGuards.values()) closeEnvGuardFn(guard);
-		}
-		nextEnvGuards.clear();
-	};
-	supervisor.signal.addEventListener("abort", closeNextEnvGuards, {
-		once: true,
-	});
-
+	/**
+	 * Free the ports of the apps about to spawn, all from one reading of who
+	 * holds them. Taken now unless `freshOwners` was just read: a later batch
+	 * spawns after tunnels have opened and earlier servers have bound their
+	 * ports. Returns the apps that are up already, which this run reuses.
+	 */
 	async function prepareBatchPorts(
-		wave: Record<string, ResolvedApp>,
-		probation: (name: string) => boolean,
-		preloadedOwners?: PortOwnerSnapshot,
-	): Promise<{ toStart: [string, ResolvedApp][]; reused: string[] }> {
-		// Per wave, not per run: a later wave spawns after tunnels have opened
-		// and earlier servers have bound their ports.
+		names: readonly string[],
+		freshOwners: PortOwnerSnapshot | undefined,
+	): Promise<ReadonlySet<string>> {
 		supervisor.signal.throwIfAborted();
 
-		const suppliedOwners = preloadedOwners ?? pendingWave1Owners;
-		if (!preloadedOwners) pendingWave1Owners = undefined;
-		const wavePorts = [
-			...Object.keys(wave).flatMap((name) => {
-				const port = ports[name];
-				return port === undefined ? [] : [port];
-			}),
-			...allocatedExtraPorts(wave, ports, options.portMode),
-		];
-		const portOwners =
-			suppliedOwners ??
+		const owners =
+			freshOwners ??
 			(await createPortOwnerSnapshotAsync({
 				signal: supervisor.signal,
 				runtime: options.runtime,
 				skipContainers: options.skipContainers,
-				ports: wavePorts,
+				ports: names.flatMap((name) => appPorts(supervisor.spec(name))),
 			}));
 
-		const toStart: [string, ResolvedApp][] = [];
-		const reused: string[] = [];
-		for (const [name, config] of Object.entries(wave)) {
-			const prepared = await prepareAppPort(
-				portScope,
-				portsOf(name, config),
-				portOwners,
-			);
+		const reused = new Set<string>();
+		for (const name of names) {
+			const app = supervisor.spec(name);
+			const prepared = await prepareAppPort(portScope, name, app, owners);
 			supervisor.signal.throwIfAborted();
-
-			if (prepared === "start") {
-				toStart.push([name, config]);
-				continue;
-			}
+			if (prepared === "start") continue;
 
 			if (verbose) {
 				const text = `♻️  Reusing existing process on port ${ports[name]} (${name})`;
 				output.announce(name, text, { raw: formatStep(text) });
 			}
 
-			supervisor.reuse(name, probation(name));
-			reused.push(name);
+			supervisor.reuse(name);
+			reused.add(name);
 		}
-		return { toStart, reused };
+		return reused;
 	}
 
 	/** Prepare (integration `beforeApp` + `prebuild`), spawn and register one app. */
-	async function spawnPreparedApp(
-		name: string,
-		config: ResolvedApp,
-		onProbation: boolean,
-	): Promise<void> {
+	async function spawnPreparedApp(name: string): Promise<void> {
+		const config = startable[name];
+
 		supervisor.signal.throwIfAborted();
-		if (options.beforeApp) {
-			await options.beforeApp(name, supervisor.signal);
-			supervisor.signal.throwIfAborted();
-		}
+		await options.beforeApp?.(name, supervisor.signal);
+		supervisor.signal.throwIfAborted();
 		if (config.prebuild) {
 			await runPrebuild(name, config, root, appEnv(name), {
 				signal: supervisor.signal,
 				output,
-				graceMs: options.shutdownGraceMs,
 				unsetEnv: options.unsetEnv,
 			});
 			supervisor.signal.throwIfAborted();
 		}
+		await prepareNextDev(name, config);
 
-		const attached = name === attachedName;
 		const onText = scannerFor(name, config);
-
-		const nextDev = config.nextDev;
-		if (nextDev) {
-			const appDir = config.cwd ? resolve(root, config.cwd) : root;
-			if (nextDev.preserveNextEnv !== false) {
-				const mod = await import("../../next/next-env-guard");
-				closeEnvGuardFn = mod.closeNextEnvGuard;
-				mod.closeNextEnvGuard(nextEnvGuards.get(name) ?? null);
-				nextEnvGuards.set(name, mod.createNextEnvGuard(appDir));
-			}
-			if (nextDev.turbopackCache !== false) {
-				const { prepareTurbopackCache } =
-					await import("../../next/turbopack-cache");
-				const publish = prepareTurbopackCache(appDir, {
-					adapterPath: nextDev.adapterPath,
-					warmPaths: config.warm?.map(warmPathOf),
-					onLog: (msg) =>
-						output.announce(name, msg, { raw: formatStep(`${name}: ${msg}`) }),
-				});
-				if (publish) nextCachePublishers.set(name, publish);
-				else nextCachePublishers.delete(name);
-			}
-			if (nextDev.routeHints !== false && !nextRouteHintsMap.has(name)) {
-				const { compileNextRoutes, createNextRouteHints } =
-					await import("../../next/warm");
-				compileNextRoutesFn = compileNextRoutes;
-				nextRouteHintsMap.set(name, createNextRouteHints(appDir));
-			}
-		}
-
-		const spawnOnce = () => {
+		const spawnOnce = (): AppChild => {
 			// The supervisor's pid once it knows this process (a server
 			// its launcher detached included); the child's before that, as
 			// it can print before it is registered.
-			const replaced = supervisor.has(name)
-				? supervisor.life(name).pid
-				: undefined;
-			let pid: number | undefined;
+			const replaced = supervisor.life(name).pid;
+			let child: AppChild | undefined;
 			const pidOf = () => {
-				const known = supervisor.has(name)
-					? supervisor.life(name).pid
-					: undefined;
-				return known !== undefined && known !== replaced ? known : pid;
+				const { pid } = supervisor.life(name);
+				return pid === replaced ? child?.pid : pid;
 			};
-			let spawned: AppChild | undefined;
 			const stopAgain = watchForStopAgain(
 				config.stopAgain,
-				() => spawned,
+				() => child,
 				(afterMs) => {
 					const text = `still running ${afterMs / 1000}s after it began shutting down: sent SIGTERM again (stopAgain)`;
 					output.announce(name, text, {
@@ -1065,9 +900,9 @@ export async function startDevServers(
 				watchForMilestones(name, config, pidOf),
 				stopAgain,
 			].filter((listener) => listener !== undefined);
-			const child = spawnManagedApp(name, config, root, appEnv(name), {
-				attached,
-				extraArgs: attached ? extraArgs : [],
+			child = spawnManagedApp(name, config, root, appEnv(name), {
+				attached: name === attachedName,
+				extraArgs,
 				productionBuild,
 				waitForExit,
 				output,
@@ -1079,51 +914,65 @@ export async function startDevServers(
 							},
 				unsetEnv: options.unsetEnv,
 			});
-			spawned = child;
-			pid = child.pid;
 			return child;
 		};
 
-		const spawnApp = (probationFlag = false) =>
+		const spawnApp = async (): Promise<AppChild> =>
 			config.port === undefined
 				? spawnOwnedWorker(root, name, spawnOnce, supervisor.signal, {
-						allowEarlyExit: probationFlag || spared(name),
+						allowEarlyExit: supervisor.spares(name),
 					})
-				: Promise.resolve(spawnOnce());
+				: spawnOnce();
 		// A respawn first clears what the last process may have left on
 		// the app's other ports, and runs lightweight integration respawn prep.
 		supervisor.setSpawner(name, async () => {
-			await clearExtraPorts(portScope, portsOf(name, config));
-			if (options.beforeApp) {
-				await options.beforeApp(name, supervisor.signal, { respawn: true });
-				supervisor.signal.throwIfAborted();
-			}
+			await clearExtraPorts(portScope, name, supervisor.spec(name));
+			await options.beforeApp?.(name, supervisor.signal, { respawn: true });
+			supervisor.signal.throwIfAborted();
 			return spawnApp();
 		});
 
-		const child = await spawnApp(onProbation);
-		await supervisor.register(name, child, {
-			probation: onProbation,
-		});
+		await supervisor.register(name, await spawnApp());
 	}
 
-	async function spawnWave(
-		wave: Record<string, ResolvedApp>,
-		probation: (name: string) => boolean,
-		preloadedOwners?: PortOwnerSnapshot,
+	/** Publishes a Next app's Turbopack cache, until it has. */
+	const nextCachePublishers = new Map<
+		string,
+		(route: string, requestedAt?: number) => boolean
+	>();
+	const nextRouteHints = new Map<string, NextRouteHints>();
+
+	/** What `nextDev` asks for beside a Next app, before it spawns. */
+	async function prepareNextDev(
+		name: string,
+		{ nextDev, cwd, warm: warmPaths }: ResolvedApp,
 	): Promise<void> {
-		const { toStart } = await prepareBatchPorts(
-			wave,
-			probation,
-			preloadedOwners,
-		);
-		await supervisor.race(
-			Promise.all(
-				toStart.map(([name, config]) =>
-					spawnPreparedApp(name, config, probation(name)),
-				),
-			),
-		);
+		if (!nextDev) return;
+
+		const appDir = resolve(root, cwd ?? ".");
+		if (nextDev.preserveNextEnv !== false) {
+			const { closeNextEnvGuard, createNextEnvGuard } =
+				await import("../../next/next-env-guard");
+			nextEnvGuards.get(name)?.();
+			const guard = createNextEnvGuard(appDir);
+			nextEnvGuards.set(name, () => closeNextEnvGuard(guard));
+		}
+		if (nextDev.turbopackCache !== false) {
+			const { prepareTurbopackCache } =
+				await import("../../next/turbopack-cache");
+			const publish = prepareTurbopackCache(appDir, {
+				adapterPath: nextDev.adapterPath,
+				warmPaths: warmPaths?.map(warmPathOf),
+				onLog: (msg) =>
+					output.announce(name, msg, { raw: formatStep(`${name}: ${msg}`) }),
+			});
+			if (publish) nextCachePublishers.set(name, publish);
+			else nextCachePublishers.delete(name);
+		}
+		if (nextDev.routeHints !== false && !nextRouteHints.has(name)) {
+			const { createNextRouteHints } = await import("../../next/warm");
+			nextRouteHints.set(name, createNextRouteHints(appDir));
+		}
 	}
 
 	// `readyWhen`: one promise per process, resolved when its output matches.
@@ -1177,99 +1026,66 @@ export async function startDevServers(
 
 	/**
 	 * `warm`: in the background, each time a process of this run's is ready,
-	 * its first start and every restart. Defers initial warm-up until startup
-	 * seeding settles when a seed is active alongside apps, unless the app opts
-	 * into `warmTiming: "immediate"`.
+	 * its first start and every restart. The first start's waits until startup
+	 * seeding settles when a seed is active alongside apps, unless the app or
+	 * the path opts into `"immediate"`.
 	 */
-	function warm(name: string, life: AppLife): void {
+	async function warm(name: string, life: AppLife): Promise<void> {
 		const config = startable[name];
 		const port = ports[name];
-		const pid = life.pid;
-		if (!config?.warm?.length || port === undefined || pid === undefined) {
-			return;
-		}
-		const processSignal = supervisor.processSignal(name);
-		const warmSignal = anySignal(supervisor.signal, processSignal);
-		const gate = config.warmSlot
-			? <T>(work: () => Promise<T>) =>
-					withCheckSlot(`warm ${name}`, work, {
-						...processCheckSlot,
-						env: { ...process.env },
-						pool: "warm-slots",
-						signal: warmSignal,
-						onWait: (wait) => {
-							if (warmSignal.aborted) return;
-							const text = formatCheckSlotWait(wait, "warm-slots");
-							output.announce(name, text, { raw: formatWait(text) });
-						},
-					})
-			: undefined;
+		const { pid } = life;
+		if (!config.warm?.length || port === undefined || pid === undefined) return;
+
+		const signal = anySignal(supervisor.signal, supervisor.processSignal(name));
+		const slots = config.warmSlot ? await import("../check-slots") : undefined;
+		const gate =
+			slots &&
+			(<T>(work: () => Promise<T>) =>
+				slots.withCheckSlot(`warm ${name}`, work, {
+					...slots.processCheckSlot,
+					env: { ...process.env },
+					pool: "warm-slots",
+					signal,
+					onWait: (wait) => {
+						if (signal.aborted) return;
+						const text = slots.formatCheckSlotWait(wait, "warm-slots");
+						output.announce(name, text, { raw: formatWait(text) });
+					},
+				}));
 		const origin = `http://${loopbackFor(config.host)}:${port}`;
 		const current = () => supervisor.life(name).generation === life.generation;
-		const report = (text: string, failed: boolean) =>
-			reportStep(name, pid, text, failed);
-		const hints = nextRouteHintsMap.get(name);
-		const onWarmed = (path: string, requestedAt: number) => {
-			const publisher = nextCachePublishers.get(name);
-			if (publisher?.(path, requestedAt)) nextCachePublishers.delete(name);
-			hints?.observe();
-		};
-		const compileHints = () => {
-			if (!hints || !compileNextRoutesFn || warmSignal.aborted || !current())
-				return;
-			const routes = hints.read();
-			if (routes.length > 0)
-				void compileNextRoutesFn(routes, origin, warmSignal);
-		};
-
-		const canDefer =
-			life.generation === 1 && !startupSeedDone && seedPromise !== undefined;
-		if (!canDefer) {
-			void warmUp({
+		const hints = nextRouteHints.get(name);
+		const request = (paths: readonly string[], after?: Promise<unknown>) =>
+			warmUp({
 				origin,
-				paths: config.warm.map(warmPathOf),
-				signal: warmSignal,
-				current,
-				report,
-				gate,
-				onWarmed,
-			}).then(compileHints);
-			return;
-		}
-
-		const { immediate, afterSeed } = normalizeWarmEntries(
-			config.warm,
-			config.warmTiming ?? "after-seed",
-		);
-		const immediateDone =
-			immediate.length > 0
-				? warmUp({
-						origin,
-						paths: immediate,
-						signal: warmSignal,
-						current,
-						report,
-						gate,
-						onWarmed,
-					})
-				: undefined;
-		if (afterSeed.length > 0) {
-			const after = immediateDone
-				? Promise.all([seedPromise, immediateDone])
-				: seedPromise;
-			void warmUp({
-				origin,
-				paths: afterSeed,
-				signal: warmSignal,
-				current,
-				report,
+				paths,
 				after,
+				signal,
+				current,
+				report: (text, failed) => reportStep(name, pid, text, failed),
 				gate,
-				onWarmed,
-			}).then(compileHints);
-		} else if (immediateDone) {
-			void immediateDone.then(compileHints);
+				onWarmed: (path, requestedAt) => {
+					const published = nextCachePublishers.get(name)?.(path, requestedAt);
+					if (published) nextCachePublishers.delete(name);
+					hints?.observe();
+				},
+			});
+
+		const seed = life.generation === 1 ? runningSeed : undefined;
+		if (seed) {
+			const { immediate, afterSeed } = normalizeWarmEntries(
+				config.warm,
+				config.warmTiming ?? "after-seed",
+			);
+			if (immediate.length > 0) await request(immediate);
+			if (afterSeed.length > 0) await request(afterSeed, seed);
+		} else {
+			await request(config.warm.map(warmPathOf));
 		}
+
+		if (!hints || signal.aborted || !current()) return;
+		const { compileNextRoutes } = await import("../../next/warm");
+		await compileNextRoutes(hints.read(), origin, signal);
 	}
 
 	/**
@@ -1287,7 +1103,7 @@ export async function startDevServers(
 		const level = failed ? "error" : undefined;
 		output.announce(name, text, {
 			raw: failed ? formatWarn(line) : formatStep(line),
-			...(level ? { level } : {}),
+			level,
 		});
 		output.event("buncargo", line, level);
 		if (pid === undefined) return;
@@ -1296,61 +1112,50 @@ export async function startDevServers(
 
 	async function waitForPrinted(
 		name: string,
-		config: ResolvedApp,
+		pattern: RegExp,
 		signal: AbortSignal,
 	): Promise<void> {
 		const printed = printedReady.get(name);
 		if (!printed) return;
 
-		const timeoutMs = config.healthTimeout;
-		const done = new AbortController();
-		const seconds = Math.round(timeoutMs / 1000);
-		const pattern =
-			config.readiness.kind === "output" ? config.readiness.pattern : "";
-		const timedOut = `${name} did not print ${pattern} within ${seconds}s`;
-
+		const timeoutMs = startable[name].healthTimeout;
 		try {
-			await Promise.race([
-				printed,
-				abortableSleep(timeoutMs, anySignal(signal, done.signal)).then(() => {
-					throw new Error(timedOut);
-				}),
-			]);
-		} finally {
-			done.abort();
+			await withDeadline(() => printed, timeoutMs, signal);
+		} catch (error) {
+			if (!isTimeoutError(error)) throw error;
+			const seconds = Math.round(timeoutMs / 1000);
+			throw new Error(`${name} did not print ${pattern} within ${seconds}s`);
 		}
 	}
 
 	/**
-	 * One readiness wait per process, shared by its wave, the sparing of the
-	 * others and the side checks. The app is marked ready the moment it
-	 * resolves; it rejects with an `AppFailure` once it cannot be, its process
-	 * exiting included.
+	 * One readiness wait per process, shared by its wave and the side checks.
+	 * The app is marked ready the moment it resolves; it rejects with an
+	 * `AppFailure` once it cannot be, its process exiting included.
 	 */
 	const readiness = new Map<
 		string,
 		{ generation: number; ready: Promise<void>; fail(error: Error): void }
 	>();
 
-	function appReady(name: string): Promise<void> {
-		const life = supervisor.life(name);
+	function processReady(name: string): Promise<void> {
+		const { generation, phase } = supervisor.life(name);
 		const known = readiness.get(name);
-		if (known?.generation === life.generation) return known.ready;
+		if (known?.generation === generation) return known.ready;
 
 		const config = startable[name];
 		const processSignal = supervisor.processSignal(name);
 		const signal = anySignal(supervisor.signal, processSignal);
 		const failed = Promise.withResolvers<never>();
-		const reused = life.phase === "reused";
 
 		const check = (async () => {
 			signal.throwIfAborted();
 
-			const kind = readinessCheck(config);
 			// Reused from another run: nothing of ours to read.
-			if (kind === "output" && !reused)
-				await waitForPrinted(name, config, signal);
-			if (kind === "health") await health({ [name]: config }, signal);
+			if (config.readiness.kind === "output" && phase !== "reused")
+				await waitForPrinted(name, config.readiness.pattern, signal);
+			if (config.readiness.kind === "http")
+				await options.waitForHealth({ [name]: config }, signal);
 
 			signal.throwIfAborted();
 			// Bound to this process: once it is replaced or stopped, a late
@@ -1371,7 +1176,7 @@ export async function startDevServers(
 
 		const ready = Promise.race([check, failed.promise]).then(
 			() => {
-				supervisor.ready(name, life.generation);
+				supervisor.ready(name, generation);
 			},
 			(error) => {
 				if (supervisor.signal.aborted) throw abortError(supervisor.signal);
@@ -1389,38 +1194,38 @@ export async function startDevServers(
 		);
 		void ready.catch(() => {});
 
-		readiness.set(name, {
-			generation: life.generation,
-			ready,
-			fail: failed.reject,
-		});
+		readiness.set(name, { generation, ready, fail: failed.reject });
 
 		return ready;
 	}
 
-	function health(
-		app: Record<string, ResolvedApp>,
-		signal: AbortSignal,
-	): Promise<void> {
-		if (waitForHealth) return waitForHealth(app, signal);
-		return waitForDevServers(app, ports, {
-			verbose: false,
-			logReady: false,
-			productionBuild,
-			signal,
-		});
+	/**
+	 * {@link processReady}, whichever process that is: one restarted while it
+	 * came up (`restartOn`, `buncargo restart`) leaves the answer to its
+	 * replacement.
+	 */
+	async function appReady(name: string): Promise<void> {
+		for (;;) {
+			try {
+				return await processReady(name);
+			} catch (error) {
+				const isRestarting = supervisor.life(name).phase === "restarting";
+				// A run that ends mid-restart leaves the app in that phase for good.
+				if (!isRestarting || supervisor.signal.aborted) throw error;
+
+				await supervisor.settled(name);
+				const failure = supervisor.life(name).end?.failure;
+				if (failure) throw failure;
+			}
+		}
 	}
 
 	// An app that drifted to another port fails now rather than when its
 	// health check times out. One watcher per wave (or side check), over
 	// whichever of its apps are still coming up.
-	const driftProbe =
-		options.portDrift === false
-			? undefined
-			: (options.portDrift ?? systemDriftProbe({ root, projectName }));
+	const driftProbe = systemDriftProbe({ root, projectName });
 	function watchDrift(names: readonly string[]): AbortController {
 		const done = new AbortController();
-		if (!driftProbe) return done;
 
 		// Spawned by this run, listening on a port, and still coming up.
 		const targets = () =>
@@ -1429,7 +1234,7 @@ export async function startDevServers(
 				const config = startable[name];
 				const port = ports[name];
 				const listens =
-					config?.port !== undefined && config.readiness.kind !== "none";
+					config.port !== undefined && config.readiness.kind !== "none";
 				const checking = readiness.get(name)?.generation === generation;
 
 				if (!listens || !checking || phase !== "starting") return [];
@@ -1462,7 +1267,7 @@ export async function startDevServers(
 		const processSignal = supervisor.processSignal(name);
 		const drift = ownDriftWatch ? watchDrift([name]) : undefined;
 
-		void appReady(name)
+		void processReady(name)
 			.catch((error) => {
 				if (supervisor.signal.aborted || processSignal.aborted) return;
 				return supervisor.fail([toAppFailure(name, error)]);
@@ -1477,12 +1282,12 @@ export async function startDevServers(
 	 */
 	function watchFiles(name: string): void {
 		const config = startable[name];
-		if (options.watch === false || !config?.watch) return;
+		if (options.watch === false || !config.watch) return;
 		if (pids[name] === undefined) return;
 
 		watchApp({
 			name,
-			dir: config.cwd ? resolve(root, config.cwd) : root,
+			dir: resolve(root, config.cwd ?? "."),
 			config: config.watch,
 			signal: supervisor.signal,
 			onChange: (reason) => {
@@ -1514,27 +1319,26 @@ export async function startDevServers(
 		);
 		if (Object.keys(fresh).length === 0) return [];
 
-		const loaded = await loadStartSecrets(
-			fresh,
-			(name) => resolveAppEnv(envVarsByApp, name),
-			{ signal: supervisor.signal },
-		);
+		const loaded = await loadStartSecrets(fresh, computedEnv, {
+			signal: supervisor.signal,
+		});
 		supervisor.signal.throwIfAborted();
 
 		// Another start may have taken one on while the secrets loaded.
-		const names: string[] = [];
-		for (const [name, config] of Object.entries(fresh)) {
-			if (supervisor.has(name)) continue;
-			names.push(name);
+		const names = Object.keys(fresh).filter((name) => !supervisor.has(name));
+		for (const name of names) {
 			secrets[name] = loaded[name] ?? {};
-			startable[name] = config;
-			supervisor.add(name, { ...supervised(config, name), optional: true });
+			startable[name] = fresh[name];
+			supervisor.add(name, {
+				...supervised(fresh[name], name),
+				optional: true,
+			});
 			// Its row says so before it spawns, which may wait on a layer.
 			output.state(name, { state: "starting" });
 		}
 
 		// The run went on without them: whatever goes wrong fails them, not it.
-		void spawnLate(pick(fresh, names), lateOptions?.initialPortOwners).catch(
+		void spawnLate(names, lateOptions?.initialPortOwners).catch(
 			async (error) => {
 				if (supervisor.signal.aborted) return;
 				const pending = names.filter(
@@ -1546,110 +1350,84 @@ export async function startDevServers(
 		return names;
 	}
 
+	/** What each of `names` failed at `work` with, in their order. */
+	async function failuresOf(
+		names: readonly string[],
+		work: (name: string) => Promise<void>,
+	): Promise<AppFailure[]> {
+		const results = await supervisor.race(Promise.allSettled(names.map(work)));
+		return results.flatMap((result, index) =>
+			result.status === "rejected"
+				? [toAppFailure(names[index], result.reason)]
+				: [],
+		);
+	}
+
 	/**
 	 * Spawn apps taken on after startup, a `startAfter` layer at a time. One
 	 * that does not come up is parked like any spared app, and what was still
 	 * to spawn after it is failed, naming it.
 	 */
 	async function spawnLate(
-		apps: Record<string, ResolvedApp>,
+		names: readonly string[],
 		initialPortOwners?: PortOwnerSnapshot,
 	): Promise<void> {
-		const order = planSpawnOrder(apps, false);
-		const layers = [
-			...order.beforeBarrier,
-			...order.beforeTunnels,
-			...order.afterTunnels,
-		]
-			.map((layer) => Object.keys(layer))
-			.filter((names): names is [string, ...string[]] => names.length > 0);
+		const layers = planSpawnOrder(pick(startable, names), false).beforeTunnels;
 
-		const notStarted = (names: readonly string[], cause: string) =>
-			names.map(
-				(name) =>
-					new AppFailure(
-						name,
-						"start",
-						`${name} did not start: ${cause} did not come up`,
-					),
-			);
-		const later = (index: number) => layers.slice(index + 1).flat();
-
-		for (const [index, names] of layers.entries()) {
+		for (const [index, layer] of layers.entries()) {
+			const later = layers.slice(index + 1).flat();
+			let failures: AppFailure[];
 			try {
-				await spawnWave(
-					pick(apps, names),
-					() => false,
-					index === 0 ? initialPortOwners : undefined,
-				);
+				const freshOwners = index === 0 ? initialPortOwners : undefined;
+				const reused = await prepareBatchPorts(layer, freshOwners);
+				const toSpawn = layer.filter((name) => !reused.has(name));
+				failures = await failuresOf(toSpawn, spawnPreparedApp);
 			} catch (error) {
 				if (supervisor.signal.aborted) return;
-
-				const failure = toAppFailure(names[0], error);
-				const unspawned = names.filter(
-					(name) =>
-						name !== failure.app && supervisor.life(name).generation === 0,
-				);
-				await supervisor.fail([
-					failure,
-					...notStarted([...unspawned, ...later(index)], failure.app),
-				]);
-				return;
+				failures = [toAppFailure(layer[0], error)];
 			}
 
-			for (const name of names) watchLateFiles(name);
+			const running = layer.filter(
+				(name) => supervisor.life(name).generation > 0,
+			);
+			for (const name of running) watchLateFiles(name);
 
-			if (index === layers.length - 1) {
-				for (const name of names) checkOnTheSide(name, true);
-				return;
-			}
-
-			const drift = watchDrift(names);
-			try {
-				const results = await supervisor.race(
-					Promise.allSettled(names.map(appReady)),
+			if (failures.length === 0 && later.length > 0) {
+				const drift = watchDrift(layer);
+				failures = await failuresOf(layer, appReady).finally(() =>
+					drift.abort(),
 				);
-				const failures = names.flatMap((name, at) => {
-					const result = results[at];
-					return result?.status === "rejected"
-						? [toAppFailure(name, result.reason)]
-						: [];
+			} else {
+				for (const name of running) checkOnTheSide(name, true);
+			}
+			if (failures.length === 0) continue;
+
+			const failed = failures.map(({ app }) => app);
+			const cause = failed.join(", ");
+			const notStarted = [...layer, ...later]
+				.filter((name) => !running.includes(name) && !failed.includes(name))
+				.map((name) => {
+					const message = `${name} did not start: ${cause} did not come up`;
+					return new AppFailure(name, "start", message);
 				});
-				if (failures.length > 0) {
-					const cause = failures.map((failure) => failure.app).join(", ");
-					await supervisor.fail([
-						...failures,
-						...notStarted(later(index), cause),
-					]);
-					return;
-				}
-			} finally {
-				drift.abort();
-			}
+			await supervisor.fail([...failures, ...notStarted]);
+			return;
 		}
 	}
 
-	async function startPhase(
-		phaseApps: Record<string, ResolvedApp>,
-	): Promise<void> {
-		const dag = planPhaseDag(phaseApps);
-		const { names } = dag;
+	/** The CLI's reading from just before the first spawn: the first batch's, and no later one's. */
+	let initialPortOwners = options.initialPortOwners;
+
+	/**
+	 * Bring up one phase. Each app spawns as soon as its own `startAfter`
+	 * prerequisites are up (and `servicesReady`, if it declares
+	 * `requiredServices`), never waiting for an unrelated peer.
+	 */
+	async function startPhase(layers: readonly string[][]): Promise<void> {
+		const names = layers.flat();
 		if (names.length === 0) return;
 
 		supervisor.signal.throwIfAborted();
-
-		const spareOthers = options.keepOthersOnFailure === true;
-		const essentialSet = new Set(
-			names.filter((name) => supervisor.life(name).standing !== "optional"),
-		);
-
-		// Until it is up, an essential app's crash parks it rather than ending
-		// the run. Not the attached app: quitting it ends the run, booted or not.
-		const probation = (name: string) =>
-			spareOthers && essentialSet.has(name) && name !== attachedName;
-		const needsServices = (name: string) =>
-			options.servicesReady !== undefined &&
-			(phaseApps[name]?.requiredServices?.length ?? 0) > 0;
 
 		const drift = watchDrift(names);
 		const slowWait = verbose
@@ -1659,178 +1437,96 @@ export async function startDevServers(
 				}, SLOW_STEP_MS)
 			: undefined;
 
-		const spawned = new Set<string>();
-		const ready = new Set<string>();
-		const blocked = new Set<string>();
+		const launched = new Set<string>();
+		/** Apps whose dependents may start. */
+		const up = new Set<string>();
+		/** Nothing to check and nothing waiting on them: on probation until the others settled. */
+		const unchecked: string[] = [];
 		const failures: AppFailure[] = [];
-		const uncheckedLeaf: string[] = [];
-		const inFlight = new Set<Promise<void>>();
-		let phaseFailed = false;
-		const settled = Promise.withResolvers<void>();
-		void settled.promise.catch(() => {});
 
-		const hasPendingServiceWaiters = () =>
-			!servicesAreReady &&
-			names.some(
-				(name) =>
-					!spawned.has(name) && !blocked.has(name) && needsServices(name),
-			);
-
-		const checkSettled = () => {
-			if (!phaseFailed && inFlight.size === 0 && !hasPendingServiceWaiters()) {
-				settled.resolve();
+		/**
+		 * Whether `work` brought `name` up. Its failure ends the phase, unless
+		 * this run spares the others: then it is decided once they settled.
+		 */
+		const comesUp = async (name: string, work: () => Promise<void>) => {
+			try {
+				await work();
+				return true;
+			} catch (error) {
+				if (!options.keepOthersOnFailure) throw error;
+				failures.push(toAppFailure(name, error));
+				return false;
 			}
 		};
 
-		const failPhase = (error: unknown) => {
-			if (phaseFailed) return;
-			phaseFailed = true;
-			settled.reject(error);
-		};
+		/** One app, from its spawn (a reused one needs none) to its dependents. */
+		const bringUp = async (name: string, isReused: boolean): Promise<void> => {
+			const isUp = await comesUp(name, async () => {
+				if (!isReused) await spawnPreparedApp(name);
 
-		const track = (promise: Promise<void>) => {
-			inFlight.add(promise);
-			void promise.finally(() => {
-				inFlight.delete(promise);
-				checkSettled();
-			});
-		};
-
-		const canSpawn = (name: string) =>
-			!spawned.has(name) &&
-			!blocked.has(name) &&
-			(!needsServices(name) || servicesAreReady) &&
-			(dag.deps.get(name) ?? []).every((dep) => ready.has(dep));
-
-		const recordAppFailure = (name: string, error: unknown) => {
-			if (supervisor.signal.aborted) return;
-			const failure = toAppFailure(name, error);
-			failures.push(failure);
-			for (const dep of transitiveDependents(dag, name)) {
-				blocked.add(dep);
-			}
-			if (!spareOthers) {
-				failPhase(failure);
-			}
-		};
-
-		const trackAppReadiness = (name: string) => {
-			const isEssential = essentialSet.has(name);
-			const hasDependents = (dag.dependents.get(name)?.length ?? 0) > 0;
-			const isChecked = readinessCheck(startable[name]) !== "none";
-
-			if (!isEssential && !hasDependents) {
+				const isWaitedOn = names.some((other) =>
+					startable[other].startAfter?.includes(name),
+				);
 				// A non-essential app never holds the run up.
-				checkOnTheSide(name, false);
-				return;
-			}
-			if (!isEssential && hasDependents) {
-				checkOnTheSide(name, false);
-				ready.add(name);
-				launchReadyBatch();
-				return;
-			}
-			if (!isChecked && !hasDependents) {
-				// A worker or `healthEndpoint: false` app without `readyWhen` or
-				// in-phase dependents stays on probation until checked apps settle.
-				uncheckedLeaf.push(name);
-				return;
-			}
-
-			const readyTask = appReady(name).then(
-				() => {
-					ready.add(name);
-					launchReadyBatch();
-				},
-				(error) => recordAppFailure(name, error),
-			);
-			track(readyTask);
-		};
-
-		const launchReadyBatch = () => {
-			if (phaseFailed || supervisor.signal.aborted) {
-				checkSettled();
-				return;
-			}
-
-			const eligible = names.filter(canSpawn);
-			if (eligible.length === 0) {
-				checkSettled();
-				return;
-			}
-
-			for (const name of eligible) spawned.add(name);
-			const batch = pick(phaseApps, eligible);
-
-			const spawnTask = (async () => {
-				const { toStart, reused } = await prepareBatchPorts(batch, probation);
-				if (phaseFailed || supervisor.signal.aborted) return;
-
-				for (const name of reused) {
-					trackAppReadiness(name);
-				}
-
-				// Each app runs its own `beforeApp`, `prebuild`, spawn and readiness
-				// independently so a slow prebuild never holds back unrelated siblings.
-				for (const [name, config] of toStart) {
-					const nodeTask = (async () => {
-						try {
-							await spawnPreparedApp(name, config, probation(name));
-						} catch (error) {
-							if (supervisor.signal.aborted) return;
-							if (!spareOthers) {
-								failPhase(error);
-								return;
-							}
-							recordAppFailure(name, error);
-							return;
-						}
-						if (phaseFailed || supervisor.signal.aborted) return;
-						trackAppReadiness(name);
-					})();
-					track(nodeTask);
-				}
-			})().catch((error) => {
-				if (!supervisor.signal.aborted) failPhase(error);
+				if (!startable[name].essential) checkOnTheSide(name, false);
+				else if (supervisor.spec(name).checked || isWaitedOn)
+					await appReady(name);
+				else unchecked.push(name);
 			});
+			if (!isUp) return;
 
-			track(spawnTask);
+			up.add(name);
+			await launch();
 		};
 
-		const onServicesReady = () => launchReadyBatch();
-		if (!servicesAreReady) {
-			serviceReadyListeners.push(onServicesReady);
-		}
+		const launchBatch = async (batch: readonly string[]): Promise<void> => {
+			if (batch.length === 0) return;
+			for (const name of batch) launched.add(name);
+
+			const freshOwners = initialPortOwners;
+			initialPortOwners = undefined;
+			const reused = await prepareBatchPorts(batch, freshOwners);
+			await Promise.all(batch.map((name) => bringUp(name, reused.has(name))));
+		};
+
+		/** Start every app nothing holds back any more and, in turn, what waits on it. */
+		const launch = async (): Promise<void> => {
+			const isHeldBack = (dependency: string) =>
+				names.includes(dependency) && !up.has(dependency);
+			const unblocked = names.filter(
+				(name) =>
+					!launched.has(name) && !startable[name].startAfter?.some(isHeldBack),
+			);
+			const batch = unblocked.filter(
+				(name) => servicesAreReady || !startable[name].requiredServices?.length,
+			);
+
+			await Promise.all([
+				launchBatch(batch),
+				batch.length < unblocked.length && options.servicesReady?.then(launch),
+			]);
+		};
 
 		try {
-			launchReadyBatch();
-			await supervisor.race(settled.promise);
-
-			if (uncheckedLeaf.length > 0 && !supervisor.signal.aborted) {
-				const results = spareOthers
-					? await supervisor.race(
-							Promise.allSettled(uncheckedLeaf.map(appReady)),
-						)
-					: await supervisor
-							.race(Promise.all(uncheckedLeaf.map(appReady)))
-							.then(() => []);
-				for (const [index, result] of results.entries()) {
-					if (result.status === "rejected") {
-						failures.push(toAppFailure(uncheckedLeaf[index], result.reason));
-					}
-				}
-			}
-
+			await supervisor.race(launch());
+			// Ready only now: a crash until here parks one like the checked apps.
+			await supervisor.race(
+				Promise.all(
+					unchecked.map((name) => comesUp(name, () => appReady(name))),
+				),
+			);
 			await supervisor.fail(failures);
 		} catch (error) {
 			// The run's end, or the first app that did not come up.
-			if (!supervisor.signal.aborted && error instanceof AppFailure)
-				await supervisor.fail([error]);
+			if (error instanceof AppFailure) await supervisor.fail([error]);
 
-			throw supervisor.signal.aborted ? abortError(supervisor.signal) : error;
+			// Aborted here, so nothing more of the phase starts meanwhile.
+			const ending = supervisor.signal.aborted
+				? abortError(supervisor.signal)
+				: error;
+			supervisor.controller.abort(ending);
+			throw ending;
 		} finally {
-			const idx = serviceReadyListeners.indexOf(onServicesReady);
-			if (idx !== -1) serviceReadyListeners.splice(idx, 1);
 			clearTimeout(slowWait);
 			drift.abort();
 		}
@@ -1838,40 +1534,16 @@ export async function startDevServers(
 		supervisor.signal.throwIfAborted();
 	}
 
-	// Every resource owned by this server session, closed LIFO on exit, error,
-	// or (for a handed-off library `start()`) once the background session ends.
-	const sessionScope = new ResourceScope();
-	sessionScope.defer(() => closeOwnOutput());
-	sessionScope.defer(() => interrupts.dispose());
-	sessionScope.defer(() => supervisor.dispose());
-	sessionScope.defer(() => reactiveTasks?.stop());
-	sessionScope.defer(() => closeNextEnvGuards());
-	sessionScope.defer(() => supervisor.stop());
-
-	let closeOnExit = false;
 	try {
-		overlapTask?.startIfReady();
-
-		await startPhase(mergePhaseLayers(order.beforeBarrier));
-		if (afterAppsTask?.beforeOtherApps) {
-			try {
-				await supervisor.race(afterAppsTask.run(supervisor.signal));
-				barrierSeed?.resolve();
-			} catch (error) {
-				barrierSeed?.reject(error);
-				throw error;
-			}
-		}
-
-		// Within each phase, each app spawns as soon as its own `startAfter`
-		// prerequisites are ready (and `servicesReady` if it declares `requiredServices`).
-		await startPhase(mergePhaseLayers(order.beforeTunnels));
+		await startPhase(order.beforeBarrier);
+		if (afterAppsTask?.beforeOtherApps) await afterApps?.wait();
+		await startPhase(order.beforeTunnels);
 
 		if (onAfterWave1) {
 			await supervisor.race(onAfterWave1(supervisor.signal));
 		}
 
-		await startPhase(mergePhaseLayers(order.afterTunnels));
+		await startPhase(order.afterTunnels);
 
 		supervisor.signal.throwIfAborted();
 
@@ -1879,9 +1551,7 @@ export async function startDevServers(
 			await supervisor.race(options.servicesReady);
 		}
 
-		if (overlapTask) {
-			await overlapTask.wait();
-		}
+		await afterApps?.wait();
 
 		// After startup, so a save mid-start cannot race the first health check.
 		for (const name of Object.keys(startable)) watchFiles(name);
@@ -1912,7 +1582,6 @@ export async function startDevServers(
 
 		if (waitForExit) {
 			await supervisor.wait();
-			closeOnExit = true;
 		} else {
 			// Transfer ownership of the session resources into the background
 			// closer so `stopDevServers()` awaits full teardown later.
@@ -1921,13 +1590,7 @@ export async function startDevServers(
 				try {
 					await supervisor.wait();
 				} catch (error) {
-					if (!isCancellation(error, options.signal)) {
-						if (options.onFailure) {
-							options.onFailure(error);
-						} else {
-							console.error(error);
-						}
-					}
+					if (!isCancellation(error, options.signal)) console.error(error);
 				} finally {
 					await handoff.close({ ok: true });
 				}
@@ -1935,10 +1598,8 @@ export async function startDevServers(
 			supervisor.closeWith(closing);
 		}
 	} catch (error) {
-		overlapTask?.cancel(error);
-		await overlapTask?.settled();
 		try {
-			await sessionScope.close(scopeFailure(error, supervisor.signal));
+			await sessionScope.close({ ok: false, error });
 		} catch (cleanupError) {
 			throw new AggregateError(
 				[error, cleanupError],
@@ -1954,8 +1615,7 @@ export async function startDevServers(
 		throw error;
 	}
 
-	if (closeOnExit) {
-		await sessionScope.close({ ok: true });
-	}
+	// Nothing left to close once the session was handed off.
+	await sessionScope.close();
 	return pids;
 }

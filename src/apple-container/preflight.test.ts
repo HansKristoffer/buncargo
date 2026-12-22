@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import type { AppleCliResult, AppleContainerCli } from "./cli";
+import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
+import type { AppleContainerCli } from "./cli";
 import {
 	appleStartAction,
 	appleStartFailureRemediation,
@@ -7,10 +8,17 @@ import {
 	isAppleContainerSupported,
 } from "./preflight";
 
+const failed = (stderr: string, stdout = ""): RuntimeCliResult => ({
+	status: "exit",
+	ok: false,
+	exitCode: 1,
+	stdout,
+	stderr,
+});
+
 function failingCli(stderr: string): AppleContainerCli {
-	const result: AppleCliResult = { ok: false, exitCode: 1, stdout: "", stderr };
+	const result = failed(stderr);
 	return {
-		binary: "container",
 		found: true,
 		run: () => result,
 		runAsync: async () => result,
@@ -26,13 +34,6 @@ describe("appleStartAction", () => {
 });
 
 describe("appleStartFailureRemediation", () => {
-	const failed = (stderr: string, stdout = ""): AppleCliResult => ({
-		ok: false,
-		exitCode: 1,
-		stdout,
-		stderr,
-	});
-
 	it("names the one-time kernel install apart from any other failed start", () => {
 		const noKernel = appleStartFailureRemediation(
 			failed("", "Install the recommended default kernel? [Y/n]"),

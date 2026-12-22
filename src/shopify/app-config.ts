@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isRecord } from "hanzio";
 import { findMonorepoRoot } from "../core/ports";
 
 /**
@@ -66,9 +67,18 @@ function asString(value: unknown): string | undefined {
 	return typeof value === "string" ? value : undefined;
 }
 
+function asBoolean(value: unknown): boolean | undefined {
+	return typeof value === "boolean" ? value : undefined;
+}
+
+/** A table of the toml; empty without one. */
+function table(value: unknown): Record<string, unknown> {
+	return isRecord(value) ? value : {};
+}
+
 function scopesOf(raw: Record<string, unknown>): string[] {
-	const accessScopes = raw.access_scopes as { scopes?: unknown } | undefined;
-	const scopes = asString(accessScopes?.scopes) ?? asString(raw.scopes) ?? "";
+	const scopes =
+		asString(table(raw.access_scopes).scopes) ?? asString(raw.scopes) ?? "";
 	return scopes
 		.split(",")
 		.map((scope) => scope.trim())
@@ -84,12 +94,9 @@ export function parseShopifyAppConfig(
 	const clientId = asString(raw.client_id);
 	if (!clientId) throw new Error(`${path} has no client_id`);
 
-	const webhooks = (raw.webhooks ?? {}) as {
-		api_version?: unknown;
-		subscriptions?: unknown;
-	};
-	const build = (raw.build ?? {}) as Record<string, unknown>;
-	const proxy = raw.app_proxy as Record<string, unknown> | undefined;
+	const webhooks = table(raw.webhooks);
+	const build = table(raw.build);
+	const proxy = table(raw.app_proxy);
 
 	return {
 		name,
@@ -97,11 +104,11 @@ export function parseShopifyAppConfig(
 		clientId,
 		appName: asString(raw.name),
 		applicationUrl: asString(raw.application_url),
-		embedded: typeof raw.embedded === "boolean" ? raw.embedded : undefined,
+		embedded: asBoolean(raw.embedded),
 		scopes: scopesOf(raw),
 		apiVersion: asString(webhooks.api_version),
 		appProxy:
-			proxy && typeof proxy.url === "string"
+			typeof proxy.url === "string"
 				? {
 						url: proxy.url,
 						prefix: String(proxy.prefix ?? "apps"),
@@ -114,10 +121,9 @@ export function parseShopifyAppConfig(
 		webDirectories: Array.isArray(raw.web_directories)
 			? (raw.web_directories as string[])
 			: undefined,
-		automaticallyUpdateUrlsOnDev:
-			typeof build.automatically_update_urls_on_dev === "boolean"
-				? build.automatically_update_urls_on_dev
-				: undefined,
+		automaticallyUpdateUrlsOnDev: asBoolean(
+			build.automatically_update_urls_on_dev,
+		),
 		devStoreUrl: asString(build.dev_store_url),
 		raw,
 	};

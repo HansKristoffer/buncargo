@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { getErrorMessage } from "hanzio";
+import { clamp, getErrorMessage } from "hanzio";
 import { abortableSleep } from "../deadline";
 import { withFileLock } from "../file-lock";
 import { readCurrentProcessIdentityAsync } from "../process-identity";
@@ -217,12 +217,13 @@ async function runCoordinator(controller: AbortController) {
 		return report().catch(() => controller.abort());
 	};
 
+	const busy = () => publications.active || visitors.connections().length > 0;
 	let idleSince = Date.now();
 	let nextRefresh = 0;
 
 	try {
 		while (!controller.signal.aborted) {
-			if (publications.active || visitors.connections().length) {
+			if (busy()) {
 				idleSince = Date.now();
 			} else if (Date.now() - idleSince > IDLE_TIMEOUT_MS) {
 				if (await leaveWhenIdle(origin, markLeaving)) {
@@ -247,16 +248,13 @@ async function runCoordinator(controller: AbortController) {
 				}
 			}
 
-			const now = Date.now();
-			const nextIdleCheck =
-				publications.active || visitors.connections().length
-					? nextRefresh
-					: idleSince + IDLE_TIMEOUT_MS;
-			const waitMs = Math.min(
-				5_000,
-				Math.max(250, Math.min(nextRefresh, nextIdleCheck) - now),
+			const next = busy()
+				? nextRefresh
+				: Math.min(nextRefresh, idleSince + IDLE_TIMEOUT_MS);
+			await abortableSleep(
+				clamp(next - Date.now(), 250, 5_000),
+				controller.signal,
 			);
-			await abortableSleep(waitMs, controller.signal);
 		}
 	} finally {
 		clearInterval(heartbeat);

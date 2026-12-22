@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
-import { getErrorMessage } from "hanzio";
+import { isRecord } from "hanzio";
 import {
 	type CheckoutFileSpec,
 	checkoutFileErrors,
 	checkoutFileProblem,
-	checkoutFileSpecs,
+	declaredCheckoutFiles,
 	dotenvKeyDiff,
 	exportBundle,
 	importBundle,
@@ -57,18 +57,18 @@ async function loadCheckoutFiles(): Promise<{
 	}
 
 	const { configPath, root, configDir } = location;
-	const mod = (await import(configPath)) as { default?: unknown };
+	const mod: { default?: unknown } = await import(configPath);
 	const evaluated =
 		mod.default !== undefined
 			? evaluateConfigExport(mod.default, { root, configDir }, configPath)
 			: undefined;
-	const raw = (evaluated?.options as { checkoutFiles?: unknown } | undefined)
-		?.checkoutFiles;
+	const options = evaluated?.options;
+	const declared = isRecord(options) ? options.checkoutFiles : undefined;
 
-	const errors = checkoutFileErrors(raw);
-	if (errors.length > 0) throw new CliError(errors[0] ?? "", errors.slice(1));
+	const [error, ...hints] = checkoutFileErrors(declared);
+	if (error !== undefined) throw new CliError(error, hints);
 
-	return { root, specs: checkoutFileSpecs(raw) };
+	return { root, specs: declaredCheckoutFiles(declared) };
 }
 
 function requireSpecs(specs: readonly CheckoutFileSpec[]): void {
@@ -87,17 +87,11 @@ const STATE_LABELS = {
 	missing: "missing",
 } as const;
 
-/** Run `use` on the checkout's files, any failure reported as a `CliError`. */
 async function withCheckoutFiles(
 	use: (root: string, specs: CheckoutFileSpec[]) => Promise<number> | number,
 ): Promise<number> {
 	const { root, specs } = await loadCheckoutFiles();
-	try {
-		return await use(root, specs);
-	} catch (error) {
-		if (error instanceof CliError) throw error;
-		throw new CliError(getErrorMessage(error));
-	}
+	return use(root, specs);
 }
 
 /** `--checkout` and `--store`: which side each conflicting key takes. */
@@ -154,9 +148,7 @@ const saveCommand = defineCommand({
 	},
 	exits: { ...BASE_EXITS, 1: "a file could not be saved, or bad arguments" },
 	run: ({ positionals }) =>
-		withCheckoutFiles((root, specs) =>
-			save(root, specs, positionals.length > 0 ? positionals : undefined),
-		),
+		withCheckoutFiles((root, specs) => save(root, specs, positionals)),
 });
 
 const pullCommand = defineCommand({
@@ -178,12 +170,7 @@ const pullCommand = defineCommand({
 	},
 	run: ({ values, positionals }) =>
 		withCheckoutFiles((root, specs) =>
-			pull(
-				root,
-				specs,
-				positionals.length > 0 ? positionals : undefined,
-				values.force,
-			),
+			pull(root, specs, positionals, values.force),
 		),
 });
 
@@ -231,7 +218,7 @@ const diffCommand = defineCommand({
 	exits: BASE_EXITS,
 	run: ({ positionals: [path] }) =>
 		withCheckoutFiles((root, specs) =>
-			diff(root, specs, path === undefined ? undefined : [path]),
+			diff(root, specs, path === undefined ? [] : [path]),
 		),
 });
 
@@ -331,17 +318,16 @@ function status(
 async function save(
 	root: string,
 	specs: readonly CheckoutFileSpec[],
-	paths: readonly string[] | undefined,
+	paths: readonly string[],
 ): Promise<number> {
 	requireSpecs(specs);
-	const { failed } = await saveCheckoutFiles(root, specs, { paths });
+	const { failed } = await saveCheckoutFiles(root, specs, paths);
 	if (failed.length === 0) {
 		log.done("The file store has this checkout's copies.");
 	}
 
-	for (const warning of portBoundSharedValues(root, specs, paths)) {
-		log.warn(warning);
-	}
+	const saved = selectSpecs(specs, paths);
+	for (const warning of portBoundSharedValues(root, saved)) log.warn(warning);
 
 	return failed.length === 0 ? 0 : 1;
 }
@@ -354,14 +340,10 @@ async function save(
  */
 function portBoundSharedValues(
 	root: string,
-	specs: readonly CheckoutFileSpec[],
-	paths: readonly string[] | undefined,
+	saved: readonly CheckoutFileSpec[],
 ): string[] {
-	const shared = specs.filter(
-		(spec) =>
-			!spec.machine &&
-			isDotenvPath(spec.path) &&
-			(!paths || paths.includes(spec.path)),
+	const shared = saved.filter(
+		(spec) => !spec.machine && isDotenvPath(spec.path),
 	);
 
 	return shared.flatMap((spec) => {
@@ -379,31 +361,30 @@ function portBoundSharedValues(
 async function pull(
 	root: string,
 	specs: readonly CheckoutFileSpec[],
-	paths: readonly string[] | undefined,
+	paths: readonly string[],
 	force: boolean,
 ): Promise<number> {
 	requireSpecs(specs);
 	const report = await syncCheckoutFiles(root, specs, { paths, force });
 
 	// Exit 1 unless every file now matches the store (or neither has it).
-	const behind = report.files.filter(
-		(file) =>
-			file.refusal || (file.state !== "in-sync" && file.state !== "missing"),
-	);
-	for (const file of behind) {
+	let behind = false;
+	for (const file of report.files) {
+		const problem = checkoutFileProblem(file);
+		if (problem === undefined) continue;
+
+		behind = true;
 		const hasOnlyLocalEdits = !file.refusal && file.state === "local-edits";
-		if (hasOnlyLocalEdits) {
-			log.warn(
-				`${file.path} has local edits, so it was not pulled. \`buncargo files pull --force ${file.path}\` replaces them (backed up first).`,
-			);
-		} else {
-			log.warn(`${file.path} ${checkoutFileProblem(file) ?? "was not pulled"}`);
-		}
+		log.warn(
+			hasOnlyLocalEdits
+				? `${file.path} has local edits, so it was not pulled. \`buncargo files pull --force ${file.path}\` replaces them (backed up first).`
+				: `${file.path} ${problem}`,
+		);
 	}
+	if (behind) return 1;
 
-	if (behind.length === 0) log.done("Checkout files match the file store.");
-
-	return behind.length === 0 ? 0 : 1;
+	log.done("Checkout files match the file store.");
+	return 0;
 }
 
 async function merge(
@@ -481,7 +462,7 @@ async function merge(
 function diff(
 	root: string,
 	specs: readonly CheckoutFileSpec[],
-	paths: readonly string[] | undefined,
+	paths: readonly string[],
 ): number {
 	requireSpecs(specs);
 	const opened = openCheckoutFiles(root, selectSpecs(specs, paths));
@@ -572,5 +553,5 @@ async function importFiles(
 	log.done(`Imported ${imported || "nothing"} into the file store.`);
 
 	if (specs.length === 0) return 0;
-	return pull(root, specs, undefined, false);
+	return pull(root, specs, [], false);
 }

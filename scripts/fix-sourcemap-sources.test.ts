@@ -17,11 +17,14 @@ test("a nested entry's map names the repository's source, a top-level chunk's is
 	expect(chunk.sources).toEqual(["../src/core/ports.ts"]);
 });
 
-test("a shipped map carries no source text", () => {
+test("a shipped map carries no source text, and still an entry per source", () => {
 	const map = shippedSourceMap(
 		{ sources: ["../src/core/ports.ts"], sourcesContent: ["export {}"] },
 		"/pkg/dist/ports-abc.js.map",
 		"/pkg/dist",
 	);
-	expect(map).toEqual({ sources: ["../src/core/ports.ts"] });
+	expect(map).toEqual({
+		sources: ["../src/core/ports.ts"],
+		sourcesContent: [null],
+	});
 });

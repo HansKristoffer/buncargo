@@ -101,10 +101,9 @@ export function parseSupabaseConfig(
 			inspectorPort: port(edgeRuntime.inspector_port, defaults.inspector),
 		},
 		auth: {
-			jwtSecret:
-				typeof auth.jwt_secret === "string" && auth.jwt_secret.length > 0
-					? auth.jwt_secret
-					: undefined,
+			jwtSecret: isString(auth.jwt_secret)
+				? auth.jwt_secret || undefined
+				: undefined,
 			additionalRedirectUrls: Array.isArray(auth.additional_redirect_urls)
 				? auth.additional_redirect_urls.filter(isString)
 				: [],

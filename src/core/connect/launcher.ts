@@ -11,6 +11,7 @@ import {
 	type CoordinatorState,
 	isCoordinatorReady,
 	readCoordinatorState,
+	readLiveCoordinator,
 } from "./coordinator-state";
 
 /**
@@ -66,7 +67,7 @@ async function launchCoordinator(
 	return withFileLock(
 		stateFilePath("connect-launch"),
 		async () => {
-			const existing = await readCoordinatorState();
+			const existing = await readLiveCoordinator();
 			if (existing?.ready) {
 				if (existing.bundle !== bundle) {
 					throw new Error(
@@ -89,7 +90,7 @@ async function launchCoordinator(
 				[process.execPath, bundle],
 				"buncargo sharing coordinator",
 			);
-			const child = spawn(command as string, args, {
+			const child = spawn(command, args, {
 				detached: true,
 				stdio: "ignore",
 				env: connectProcessEnv(),
@@ -104,7 +105,7 @@ async function launchCoordinator(
 			// Hold the launch lock until the child has published its birth identity. Concurrent worktrees adopt it.
 			const owner = await pollUntil(
 				async () => {
-					const state = await readCoordinatorState(false);
+					const state = await readCoordinatorState();
 					if (state && state.pid === child.pid) return state;
 					if (child.exitCode !== null) {
 						throw new Error("Connection coordinator exited during startup");
@@ -139,7 +140,7 @@ export async function awaitCoordinator(
 ): Promise<void> {
 	const ready = await pollUntil(
 		async () => {
-			const state = await readCoordinatorState(false);
+			const state = await readCoordinatorState();
 			const named =
 				state?.pid === owner.pid && state.identity === owner.identity;
 			if (named) {
@@ -213,7 +214,7 @@ export async function requestCoordinator<T>(
 		send: typeof request;
 	} = {
 		ensure: () => ensureConnectCoordinator(),
-		readState: () => readCoordinatorState(),
+		readState: readLiveCoordinator,
 		send: request,
 	},
 ): Promise<T> {

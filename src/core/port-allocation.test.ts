@@ -75,31 +75,22 @@ async function releasedClaim(
 }
 
 describe("buildPortMap", () => {
-	it("adds offset to all service ports", () => {
+	it("maps every service and app to its base port", () => {
 		const services = resolveServices({
 			postgres: { port: 5432 },
 			redis: { port: 6379 },
-		});
-
-		const result = buildPortMap(services, undefined, 10);
-
-		expect(result.postgres).toBe(5442);
-		expect(result.redis).toBe(6389);
-	});
-
-	it("adds offset to all app ports", () => {
-		const services = resolveServices({
-			postgres: { port: 5432 },
 		});
 		const apps = resolveApps({
 			api: { port: 3000, devCommand: "bun run dev" },
 			web: { port: 5173, devCommand: "bun run dev:web" },
 		});
 
-		const result = buildPortMap(services, apps, 20);
-
-		expect(result.api).toBe(3020);
-		expect(result.web).toBe(5193);
+		expect(buildPortMap(services, apps)).toEqual({
+			postgres: 5432,
+			redis: 6379,
+			api: 3000,
+			web: 5173,
+		});
 	});
 
 	it("derives a <name>Secondary entry for secondary ports", () => {
@@ -107,25 +98,14 @@ describe("buildPortMap", () => {
 			clickhouse: { port: 8123, secondaryPort: 9000 },
 		});
 
-		const result = buildPortMap(services, undefined, 15);
-
-		expect(result.clickhouse).toBe(8138);
-		expect(result.clickhouseSecondary).toBe(9015);
+		expect(buildPortMap(services, undefined)).toEqual({
+			clickhouse: 8123,
+			clickhouseSecondary: 9000,
+		});
 	});
 
 	it("returns empty object when no services or apps", () => {
-		expect(buildPortMap({}, undefined, 0)).toEqual({});
-	});
-
-	it("defaults to base ports when no offset is given", () => {
-		const services = resolveServices({
-			postgres: { port: 5432, secondaryPort: 5433 },
-		});
-
-		expect(buildPortMap(services, undefined)).toEqual({
-			postgres: 5432,
-			postgresSecondary: 5433,
-		});
+		expect(buildPortMap({}, undefined)).toEqual({});
 	});
 });
 

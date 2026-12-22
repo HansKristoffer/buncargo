@@ -1,17 +1,9 @@
-import type { PortOwner } from "../core/process";
 import type { CapturedValue } from "../core/process/output-capture";
-import type {
-	AnyDevEnvironment,
-	ComposeDocument,
-	LinkInspection,
-	NamedHostsActivation,
-	PortOffsetProvenance,
-	ResolvedDevConfig,
-	TaskConfig,
-} from "../types";
-import type { AnyApps, AnyServices } from "./context";
-import type { PrepareOptions } from "./lifecycle";
-import type { AppPipeline, Prepared } from "./pipeline";
+import type { AnyDevEnvironment, ResolvedDevConfig } from "../types";
+import type { AnyApps, AnyServices, DevEnvContext } from "./context";
+import type { DevEnvVarsApi } from "./env-vars";
+import type { DevLifecycleApi } from "./lifecycle";
+import type { AppPipeline } from "./pipeline";
 import type { StatusOutput } from "./status-output";
 
 /**
@@ -19,13 +11,20 @@ import type { StatusOutput } from "./status-output";
  * the start's phases one at a time, and the plumbing around them. Kept off
  * `DevEnvironment`, so the public type is what a script can rely on.
  */
-export interface EnvironmentInternals extends AppPipeline {
-	/** `start()` up to the apps: the run claimed, the services prepared. */
-	prepare(options?: PrepareOptions): Promise<Prepared>;
-	/** The Infisical session and required secrets `prepare()` needs, checked ahead of it. */
-	secretsSession(options: PrepareOptions): Promise<void>;
-	/** Tear down containers started during an incomplete boot (preserving volumes and other live runs). */
-	teardownFailedBoot(): Promise<void>;
+export interface EnvironmentInternals
+	extends
+		AppPipeline,
+		Pick<DevLifecycleApi, "prepare" | "secretsSession" | "teardownFailedBoot">,
+		Pick<DevEnvVarsApi, "exportedEnv" | "startTaskEgressGuard">,
+		Pick<
+			DevEnvContext,
+			| "adoptLivePorts"
+			| "composeModel"
+			| "ensureComposeFile"
+			| "inspectLinks"
+			| "planPortOffset"
+			| "setNamedHostsActive"
+		> {
 	/**
 	 * Where the run says a service's container stopping or recovering, and
 	 * the watchdog failing to start. Default: stderr.
@@ -50,48 +49,12 @@ export interface EnvironmentInternals extends AppPipeline {
 	readonly config: ResolvedDevConfig<AnyServices, AnyApps>;
 	/** Active profile name when explicitly selected (undefined for default/none). */
 	readonly activeProfile?: string;
+	/** Set when the active profile restricts the config to a subset of apps. */
+	readonly activeApps?: ReadonlySet<string>;
 	/** Rebuild this environment with a named profile's `env`/`secrets` applied. */
 	withProfile(profile: string): AnyDevEnvironment;
 	/** Rebuild this environment with an explicit app selection overriding profile `activeApps`. */
 	withOnlyApps(onlyApps: readonly string[]): AnyDevEnvironment;
-	/**
-	 * An egress proxy of its own for a guarded task `buncargo run` runs, and
-	 * the env that points the task at it; `undefined` for an unguarded task.
-	 */
-	startTaskEgressGuard(
-		task: TaskConfig,
-		signal?: AbortSignal,
-	): Promise<
-		{ env: Record<string, string>; close(): Promise<void> } | undefined
-	>;
-	/** Set when the active profile restricts the config to a subset of apps. */
-	readonly activeApps?: ReadonlySet<string>;
-	/** Sync inspection of every configured link. */
-	inspectLinks(): readonly LinkInspection[];
-	/** Non-secret shared env vars (`exportEnv`, integrations) published to linked checkouts. */
-	exportedEnv(selection?: {
-		apps?: readonly string[];
-		services?: readonly string[];
-		production?: boolean;
-	}): Record<string, string>;
-	/** Switch `urls` between localhost:port and named HTTPS hostnames. */
-	setNamedHostsActive(active: boolean, extras?: NamedHostsActivation): void;
-	/** Adopt live ports from an active run of this checkout (for `run` / `exec` / `env`). */
-	adoptLivePorts(ports: Readonly<Record<string, number>>): void;
-	/** Write the generated compose file when it is missing; returns the path passed to `-f`. */
-	ensureComposeFile(): string;
-	/** The service model the compose file is rendered from. */
-	composeModel(): ComposeDocument;
-	/**
-	 * Where the next full `start()` would put the port block, without
-	 * claiming or writing anything, asking `getOwner` who holds each port.
-	 * `status` passes the reading it already took and compares the answer
-	 * with `portOffset`, to warn before a run moves the ports.
-	 */
-	planPortOffset(getOwner: (port: number) => PortOwner | null): {
-		offset: number;
-		provenance: PortOffsetProvenance;
-	};
 }
 
 const internals = new WeakMap<object, EnvironmentInternals>();

@@ -169,6 +169,7 @@ const emulatorsApp = (port: number): SupervisedApp => ({
 	extraPorts: [port],
 	graceMs: 60_000,
 	stopDescendants: true,
+	startAfter: undefined,
 });
 
 describe("stopAgain on a CLI that waits a minute on its first SIGTERM", () => {
@@ -176,9 +177,7 @@ describe("stopAgain on a CLI that waits a minute on its first SIGTERM", () => {
 		const { child, jvm, port, output } = await spawnEmulators();
 		const session = new AppSupervision({ firebase: emulatorsApp(port) });
 		try {
-			await session.register("firebase", child, {
-				probation: false,
-			});
+			await session.register("firebase", child);
 			const started = performance.now();
 			await session.stop();
 

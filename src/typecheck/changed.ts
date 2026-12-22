@@ -1,7 +1,7 @@
 import { isRecord } from "hanzio";
 import { git } from "../core/git";
 import { CONFIG_FILES } from "../loader/find-config-file";
-import { workspaceManifests } from "./workspaces";
+import type { WorkspaceManifest } from "./workspaces";
 
 /**
  * `typecheck --changed`: which workspaces a change can break.
@@ -85,12 +85,11 @@ export function selectChangedWorkspaces(
 const keysOf = (value: unknown) => (isRecord(value) ? Object.keys(value) : []);
 
 /** Every package in the workspace patterns, typecheck script or not. */
-export function readWorkspaceGraph(
-	root: string,
-	patterns: readonly string[],
+export function workspaceGraph(
+	manifests: readonly WorkspaceManifest[],
 ): WorkspaceNode[] {
 	// An unreadable manifest has no edges to follow.
-	return workspaceManifests(root, patterns).flatMap(({ path, pkg }) =>
+	return manifests.flatMap(({ path, pkg }) =>
 		pkg
 			? [
 					{
@@ -109,10 +108,26 @@ export function readWorkspaceGraph(
 	);
 }
 
-/** The non-empty lines git printed, or none when it failed. */
-function gitLines(root: string, args: string[]): string[] {
-	const result = git(root, args);
-	return result.ok ? result.stdout.split("\n").filter(Boolean) : [];
+/**
+ * The paths a git listing prints, or undefined when it failed, which is not an
+ * empty list. NUL-separated: in lines, git quotes a name with an `å` in it.
+ */
+export function gitPaths(
+	root: string,
+	command: "diff" | "ls-files",
+	args: readonly string[],
+): string[] | undefined {
+	const result = git(root, [command, "-z", ...args]);
+	return result.ok ? result.stdout.split("\0").filter(Boolean) : undefined;
+}
+
+/** The merge base of HEAD and the first of `refs` that has one. */
+function mergeBase(root: string, refs: readonly string[]): string | undefined {
+	for (const ref of refs) {
+		const result = git(root, ["merge-base", "HEAD", ref]);
+		if (result.ok) return result.stdout.trim();
+	}
+	return undefined;
 }
 
 /**
@@ -123,10 +138,10 @@ function gitLines(root: string, args: string[]): string[] {
 export function changedFilesSince(root: string, ref?: string): string[] {
 	// Not defaultBaseRef: that picks the first ref that exists, and a shallow
 	// clone's origin/HEAD can exist without sharing a merge base with HEAD.
-	const candidates = ref ? [ref] : ["origin/HEAD", "origin/main", "main"];
-	const base = candidates
-		.map((candidate) => gitLines(root, ["merge-base", "HEAD", candidate])[0])
-		.find(Boolean);
+	const base = mergeBase(
+		root,
+		ref ? [ref] : ["origin/HEAD", "origin/main", "main"],
+	);
 	if (!base) {
 		throw new Error(
 			ref
@@ -137,17 +152,18 @@ export function changedFilesSince(root: string, ref?: string): string[] {
 
 	// --no-renames: a rename lists only its new path, and the workspace the
 	// file left can break too.
-	const tracked = gitLines(root, [
-		"diff",
+	const tracked = gitPaths(root, "diff", [
 		"--name-only",
 		"--relative",
 		"--no-renames",
 		base,
 	]);
-	const untracked = gitLines(root, [
-		"ls-files",
+	const untracked = gitPaths(root, "ls-files", [
 		"--others",
 		"--exclude-standard",
 	]);
+	if (!tracked || !untracked) {
+		throw new Error("--changed: git could not list the changed files.");
+	}
 	return [...new Set([...tracked, ...untracked])];
 }

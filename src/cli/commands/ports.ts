@@ -39,37 +39,25 @@ import * as log from "../log";
 
 /** A valid pinned offset (step multiple in `"offset"` mode, or base port `1024..65535` in `"slab"` mode). */
 export function parsePinnedOffset(
-	value: string | undefined,
-	portMode: PortAllocationMode = "offset",
+	value: string,
+	portMode: PortAllocationMode,
 ): number {
 	const offset = Number(value);
 	if (portMode === "slab") {
 		const isSlabBase =
-			value !== undefined &&
-			Number.isInteger(offset) &&
-			offset >= 1024 &&
-			offset <= 65535;
-		if (!isSlabBase) {
-			throw new CliError(
-				`ports pin takes a slab base port between 1024 and 65535, e.g. 15000: got "${value ?? ""}".`,
-			);
-		}
-		return offset;
-	}
-
-	const isStepOffset =
-		value !== undefined &&
-		Number.isInteger(offset) &&
-		offset >= 0 &&
-		offset % PORT_OFFSET_STEP === 0;
-
-	if (!isStepOffset) {
+			Number.isInteger(offset) && offset >= 1024 && offset <= 65535;
+		if (isSlabBase) return offset;
 		throw new CliError(
-			`ports pin takes an offset in steps of ${PORT_OFFSET_STEP}, e.g. 2500: got "${value ?? ""}".`,
+			`ports pin takes a slab base port between 1024 and 65535, e.g. 15000: got "${value}".`,
 		);
 	}
 
-	return offset;
+	const isStepOffset =
+		Number.isInteger(offset) && offset >= 0 && offset % PORT_OFFSET_STEP === 0;
+	if (isStepOffset) return offset;
+	throw new CliError(
+		`ports pin takes an offset in steps of ${PORT_OFFSET_STEP}, e.g. 2500: got "${value}".`,
+	);
 }
 
 /**
@@ -85,9 +73,7 @@ async function showPorts(): Promise<number> {
 	log.line(
 		`${env.projectName}: ${label} ${env.portOffset} (${env.portOffsetProvenance})`,
 	);
-	for (const [name, port] of Object.entries(
-		env.ports as Record<string, number>,
-	)) {
+	for (const [name, port] of Object.entries(env.ports)) {
 		log.line(`  ${name}: ${port}`);
 	}
 	if (unallocated) log.warn(unallocatedPortsMessage(env.root));
@@ -146,15 +132,15 @@ async function pinPorts(value: string): Promise<number> {
 		projectPrefix: env.projectPrefix,
 		root: env.root,
 		projectName: env.projectName,
-		services: env.services as Parameters<typeof pinOffset>[0]["services"],
-		apps: env.apps as Parameters<typeof pinOffset>[0]["apps"],
+		services: env.services,
+		apps: env.apps,
 		offset,
 		worktreeIsolation: env.worktreeIsolation,
 		portMode: env.portMode,
 		runtime: runtime.name,
 		getOwner: withBindProbe((port) => owners.owner(port)),
 		companionPorts: tailscaleBlockPorts({
-			mode: profileHostsMode(env?.hosts?.requireLocalHttps),
+			mode: profileHostsMode(env.hosts?.requireLocalHttps),
 			hosts: env.hosts !== null,
 			appNames: Object.keys(env.apps),
 		}),
@@ -179,6 +165,28 @@ async function pinPorts(value: string): Promise<number> {
 	);
 
 	return 0;
+}
+
+/** Whether to release `what`: asked unless `--yes`, refused without a terminal. */
+async function confirmRelease(
+	yes: boolean,
+	what: string,
+	question: string,
+): Promise<boolean> {
+	if (yes) return true;
+	if (!isInteractive()) {
+		throw new CliError(`Refusing to release ${what} without a terminal.`, [
+			"Pass --yes if that is really meant.",
+		]);
+	}
+
+	const accepted = await confirm({
+		question,
+		yes: "release",
+		no: "keep them",
+	});
+	if (!accepted) log.info("Kept. Nothing was released.");
+	return accepted;
 }
 
 /** `ports release --root` kept a claim a run used after it was listed. */
@@ -227,9 +235,8 @@ async function releaseClaims(root: string, yes: boolean): Promise<number> {
 
 	log.line(`Claims of ${root}:`);
 	for (const [key, claim] of Object.entries(claims)) {
-		const ports = claim.ports?.length
-			? `, ports ${claim.ports.join(", ")}`
-			: "";
+		const ports =
+			claim.ports.length > 0 ? `, ports ${claim.ports.join(", ")}` : "";
 		log.line(
 			`  ${offsetClaimHolder(key, claim)}: offset ${claim.offset}, project ${claim.projectName}${ports}`,
 		);
@@ -238,24 +245,8 @@ async function releaseClaims(root: string, yes: boolean): Promise<number> {
 		"Another checkout can then take these ports and run under these project names, using any volume left under them, its database included. No container or volume is touched, and the checkout's next run claims again.",
 	);
 
-	if (!yes) {
-		if (!isInteractive()) {
-			throw new CliError(
-				`Refusing to release ${root}'s claims without a terminal.`,
-				["Pass --yes if that is really meant."],
-			);
-		}
-
-		const accepted = await confirm({
-			question: `Release ${plural(keys.length, "claim")} of ${root}?`,
-			yes: "release",
-			no: "keep them",
-		});
-		if (!accepted) {
-			log.info("Kept. Nothing was released.");
-			return 0;
-		}
-	}
+	const question = `Release ${plural(keys.length, "claim")} of ${root}?`;
+	if (!(await confirmRelease(yes, `${root}'s claims`, question))) return 0;
 
 	// Only what was listed and checked: a run that started since the check
 	// rewrote its claim, and keeps it.
@@ -310,23 +301,8 @@ async function releaseIdleClaims(
 	);
 
 	const count = plural(keys.length, "claim");
-	if (!yes) {
-		if (!isInteractive()) {
-			throw new CliError(`Refusing to release ${count} without a terminal.`, [
-				"Pass --yes if that is really meant.",
-			]);
-		}
-
-		const accepted = await confirm({
-			question: `Release ${count} idle for longer than ${label}?`,
-			yes: "release",
-			no: "keep them",
-		});
-		if (!accepted) {
-			log.info("Kept. Nothing was released.");
-			return 0;
-		}
-	}
+	const question = `Release ${count} idle for longer than ${label}?`;
+	if (!(await confirmRelease(yes, count, question))) return 0;
 
 	const released = await markOffsetClaimsReclaimed(
 		stale,

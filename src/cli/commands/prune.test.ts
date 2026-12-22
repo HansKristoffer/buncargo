@@ -46,7 +46,7 @@ case "$1 $2" in
   "rm "*) grep -qx "$2" "${base}/listing/refuse" 2>/dev/null && { echo "container is restarting" >&2; exit 1; } ;;
   "volume ls") [ -f "${base}/listing/fail" ] && { echo "daemon hung" >&2; exit 1; }
     echo >> "${base}/listing/volume-listings"
-    if [ "$(wc -l < "${base}/listing/volume-listings")" -ge 3 ] && [ -f "${base}/listing/offsets.next" ]; then cp "${base}/listing/offsets.next" "$HOME/.buncargo/offsets.json"; fi
+    if [ "$(wc -l < "${base}/listing/volume-listings")" -ge 3 ] && [ -f "${base}/listing/offsets.next" ]; then mv "${base}/listing/offsets.next" "$HOME/.buncargo/offsets.json"; fi
     cat "${base}/listing/volumes" ;;
   "network ls") cat "${base}/listing/networks" ;;
 esac

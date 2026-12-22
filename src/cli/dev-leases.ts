@@ -7,7 +7,6 @@ import type { LeaseEntry } from "../core/leases";
 import { askConfirm, isInteractive } from "../core/prompt";
 import { readLiveRuns } from "../core/run-registry";
 import type { LeasePolicy } from "../environment";
-import { STOP_EXIT, stopTarget } from "./commands/stop";
 import { CliError } from "./errors";
 import * as log from "./log";
 import { type TakeoverDecision, takesOver } from "./takeover";
@@ -22,7 +21,14 @@ async function stopHolder(holder: LeaseEntry): Promise<boolean> {
 	const mayStillSpawn = app?.status === "starting" && app.pid === undefined;
 	if (!run || !app || mayStillSpawn) return false;
 
+	// Loaded only to stop one, not on every `dev`.
+	const { STOP_EXIT, stopTarget } = await import("./commands/stop");
 	return (await stopTarget(run, holder.app, true)) === STOP_EXIT.ok;
+}
+
+/** Who holds the lease, and how to take it over. */
+export function leaseHints(skip: SkippedLeaseApp): string[] {
+	return [...describeLeaseRefusal(skip), ...leaseTakeoverHints(skip)];
 }
 
 /**
@@ -33,8 +39,7 @@ async function stopHolder(holder: LeaseEntry): Promise<boolean> {
 export function leaseSkipLines(skip: SkippedLeaseApp): string[] {
 	return [
 		`Not starting ${skip.app}: ${skip.key} is held by another run.`,
-		...describeLeaseRefusal(skip),
-		...leaseTakeoverHints(skip),
+		...leaseHints(skip),
 	];
 }
 
@@ -88,7 +93,7 @@ export function warnSkippedLeaseApps(
 	skipped: readonly SkippedLeaseApp[],
 ): void {
 	for (const skip of skipped) {
-		const [first = "", ...rest] = leaseSkipLines(skip);
+		const [first, ...rest] = leaseSkipLines(skip);
 		log.warn(first);
 		for (const line of rest) log.hint(line);
 	}

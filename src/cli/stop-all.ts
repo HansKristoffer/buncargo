@@ -1,6 +1,5 @@
-import { getErrorMessage, pMap } from "hanzio";
+import { getErrorMessage, partition, pMap } from "hanzio";
 import {
-	availableContainerRuntimes,
 	type ContainerRuntimeAdapter,
 	groupBuncargoContainers,
 	isKnownStack,
@@ -8,7 +7,12 @@ import {
 	manualDownCommand,
 } from "../container-runtime";
 import { readAllOffsetClaims } from "../core/offset-claims";
-import { recordEvents, removalActor, removalOwner } from "../core/removal-log";
+import {
+	type RemovalRecord,
+	recordEvents,
+	removalActor,
+	removalOwner,
+} from "../core/removal-log";
 import { getRunsPath, type RunEntry, readAllRuns } from "../core/run-registry";
 import { plural } from "../core/style";
 import * as log from "./log";
@@ -27,7 +31,7 @@ import * as log from "./log";
  * command that removes each, for whoever owns them.
  */
 export async function stopAllBuncargoEnvironments(
-	runtimes: ContainerRuntimeAdapter[] = availableContainerRuntimes(),
+	runtimes: ContainerRuntimeAdapter[],
 ): Promise<void> {
 	if (runtimes.length === 0) {
 		log.info("No container runtime is running. Nothing to stop.");
@@ -55,18 +59,16 @@ export async function stopAllBuncargoEnvironments(
 	}
 
 	const claims = readAllOffsetClaims();
-	const ours = groups.filter((group) => isKnownStack(group, runs, claims));
-	const others = groups.filter((group) => !ours.includes(group));
+	const [ours, others] = partition(groups, (group) =>
+		isKnownStack(group, runs, claims),
+	);
 
 	if (ours.length > 0) {
 		log.info(`Removing ${plural(ours.length, "container stack")}...`);
 	}
 
 	const by = removalActor();
-	const completed: Array<{
-		group: (typeof ours)[number];
-		event: Parameters<typeof recordEvents>[0][number];
-	}> = [];
+	const removed: RemovalRecord[] = [];
 	try {
 		await pMap(
 			ours,
@@ -84,29 +86,24 @@ export async function stopAllBuncargoEnvironments(
 					(run) =>
 						run.projectName === group.projectName && run.root === group.root,
 				);
-				completed.push({
-					group,
-					event: {
-						kind: "containers",
-						at: new Date().toISOString(),
-						projectName: group.projectName,
-						root: group.root,
-						runtime: group.runtime,
-						reason: "dev --down --all removed every stack of this user's",
-						owner: removalOwner(owner),
-						by,
-					},
+				removed.push({
+					kind: "containers",
+					at: new Date().toISOString(),
+					projectName: group.projectName,
+					root: group.root,
+					runtime: group.runtime,
+					reason: "dev --down --all removed every stack of this user's",
+					owner: removalOwner(owner),
+					by,
 				});
 			},
 			{ concurrency: 6 },
 		);
 	} finally {
 		// Always record and report stacks that came down even if a sibling failed.
-		if (completed.length > 0) {
-			await recordEvents(completed.map((entry) => entry.event));
-			for (const { group } of completed) {
-				log.line(`  ${group.projectName}  ${group.root}`);
-			}
+		await recordEvents(removed);
+		for (const { projectName, root } of removed) {
+			log.line(`  ${projectName}  ${root}`);
 		}
 	}
 

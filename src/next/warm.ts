@@ -1,8 +1,10 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { anySignal } from "hanzio";
+import { warmPathOf } from "../core/process/warm-up";
+import { writeFileAtomicSync } from "../core/registry-file";
+import { sha256Hex } from "../core/sha256";
+import { getStateDir } from "../core/state-paths";
 import type { AppWarmPath } from "../types/app";
 
 const PAGE_EXTENSIONS = ["tsx", "ts", "jsx", "js"];
@@ -10,34 +12,30 @@ const OPTIONAL_CATCH_ALL = /^\[\[\.\.\.[^\]]+\]\]\.(tsx|ts|jsx|js)$/;
 const APP_PAGE = /^page\.(tsx|ts|jsx|js)$/;
 const HINT_LIMIT = 6;
 
+/** The first of `names` in `dir` that is a page's source file. */
+function sourceFile(dir: string, names: readonly string[]): string | undefined {
+	return PAGE_EXTENSIONS.flatMap((ext) =>
+		names.map((name) => path.join(dir, `${name}.${ext}`)),
+	).find((file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile());
+}
+
 function pageFile(pages: string, route: string): string | undefined {
-	for (const ext of PAGE_EXTENSIONS) {
-		for (const name of [route, path.join(route, "index")]) {
-			const file = path.join(pages, `${name}.${ext}`);
-			if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return file;
-		}
+	return sourceFile(pages, [route, path.join(route, "index")]);
+}
+
+/** Where a Next app keeps a router's routes: its own folder, else under `src`. */
+function routerRoot(appDir: string, router: "pages" | "app"): string {
+	const dir = path.join(appDir, router);
+	return fs.existsSync(dir) ? dir : path.join(appDir, "src", router);
+}
+
+/** A folder's entries; none when it is missing or changes while we read it. */
+function entriesOf(dir: string): fs.Dirent[] {
+	try {
+		return fs.readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return [];
 	}
-	return undefined;
-}
-
-function pageRoot(appDir: string): string {
-	const pages = path.join(appDir, "pages");
-	return fs.existsSync(pages) ? pages : path.join(appDir, "src/pages");
-}
-
-function appRouterRoot(appDir: string): string {
-	const app = path.join(appDir, "app");
-	return fs.existsSync(app) ? app : path.join(appDir, "src/app");
-}
-
-function hasAppRouterPage(appDir: string, route: string): boolean {
-	const root = appRouterRoot(appDir);
-	const dir = route === "/" ? root : path.join(root, route.slice(1));
-	for (const ext of PAGE_EXTENSIONS) {
-		const file = path.join(dir, `page.${ext}`);
-		if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return true;
-	}
-	return false;
 }
 
 // Only warm literal, local stylesheet links backed by a page in this checkout.
@@ -80,22 +78,19 @@ function stylesheets(pages: string): Set<string> {
  * router shells (`[[...*]]`).
  */
 export function discoverNextWarmPaths(appDir: string): AppWarmPath[] {
-	const pagesDir = pageRoot(appDir);
-	const appDirRoot = appRouterRoot(appDir);
-	const hasPage = (route: string) =>
-		Boolean(pageFile(pagesDir, route)) ||
-		hasAppRouterPage(appDir, route === "index" ? "/" : `/${route}`);
+	const pagesDir = routerRoot(appDir, "pages");
+	const appRouterDir = routerRoot(appDir, "app");
+	const hasPage = (route: "login" | "index") =>
+		pageFile(pagesDir, route) !== undefined ||
+		sourceFile(
+			route === "index" ? appRouterDir : path.join(appRouterDir, route),
+			["page"],
+		) !== undefined;
 	const login = hasPage("login") ? "/login" : "/";
 	const shells = new Set<string>();
 
 	const walkPages = (dir: string, segments: string[]) => {
-		let entries: fs.Dirent[];
-		try {
-			entries = fs.readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const entry of entries) {
+		for (const entry of entriesOf(dir)) {
 			if (entry.isDirectory()) {
 				if (entry.name === "api" && segments.length === 0) continue;
 				if (entry.name.startsWith("[")) continue;
@@ -108,35 +103,25 @@ export function discoverNextWarmPaths(appDir: string): AppWarmPath[] {
 	walkPages(pagesDir, []);
 
 	const walkApp = (dir: string, segments: string[]) => {
-		let entries: fs.Dirent[];
-		try {
-			entries = fs.readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const entry of entries) {
+		for (const entry of entriesOf(dir)) {
 			if (!entry.isDirectory()) continue;
 			if (entry.name === "api" && segments.length === 0) continue;
+			const child = path.join(dir, entry.name);
 			if (entry.name.startsWith("(") && entry.name.endsWith(")")) {
-				walkApp(path.join(dir, entry.name), segments);
+				walkApp(child, segments);
 				continue;
 			}
 			if (entry.name.startsWith("[[...")) {
-				const childDir = path.join(dir, entry.name);
-				try {
-					if (fs.readdirSync(childDir).some((file) => APP_PAGE.test(file))) {
-						shells.add(`/${segments.join("/")}`);
-					}
-				} catch {
-					// Ignore unreadable directory.
+				if (entriesOf(child).some((file) => APP_PAGE.test(file.name))) {
+					shells.add(`/${segments.join("/")}`);
 				}
 				continue;
 			}
 			if (entry.name.startsWith("[") || entry.name.startsWith("_")) continue;
-			walkApp(path.join(dir, entry.name), [...segments, entry.name]);
+			walkApp(child, [...segments, entry.name]);
 		}
 	};
-	walkApp(appDirRoot, []);
+	walkApp(appRouterDir, []);
 
 	const afterSeed = stylesheets(pagesDir);
 	if (hasPage("index")) afterSeed.add("/");
@@ -168,31 +153,20 @@ export interface NextRouteHints {
 	observe: () => void;
 }
 
-function defaultHintsDir(): string {
-	return path.join(os.homedir(), ".buncargo", "cache", "next-routes");
-}
-
 /**
  * Persist and read bounded Next route templates learned from dev manifests.
  * Never persists URLs, parameter values, or request bodies.
  */
 export function createNextRouteHints(appDir: string): NextRouteHints {
-	const pages = pageRoot(appDir);
-	const dir = defaultHintsDir();
-	const key = createHash("sha256")
-		.update(path.basename(appDir))
-		.digest("hex")
-		.slice(0, 12);
-	const file = path.join(dir, `${path.basename(appDir)}-${key}.json`);
+	const pages = routerRoot(appDir, "pages");
+	const dir = path.join(getStateDir(), "cache", "next-routes");
+	const app = path.basename(appDir);
+	const file = path.join(dir, `${app}-${sha256Hex(app).slice(0, 12)}.json`);
 	const pagesManifest = path.join(
 		appDir,
 		".next/dev/server/pages-manifest.json",
 	);
-	const warm = new Set(
-		discoverNextWarmPaths(appDir).map((entry) =>
-			typeof entry === "string" ? entry : entry.path,
-		),
-	);
+	const warm = new Set(discoverNextWarmPaths(appDir).map(warmPathOf));
 	const eligible = (route: unknown): route is string =>
 		typeof route === "string" &&
 		route.length < 240 &&
@@ -222,19 +196,12 @@ export function createNextRouteHints(appDir: string): NextRouteHints {
 	const previous = read();
 
 	function save(): void {
-		const tmp = `${file}.${process.pid}.tmp`;
+		const routes = limitHints([...new Set([...seen, ...previous])]);
 		try {
-			const json = JSON.stringify(
-				limitHints([...new Set([...seen, ...previous])]),
-			);
+			// Never through a symlink someone put in the cache's place.
 			fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 			if (!fs.lstatSync(dir).isDirectory()) return;
-			fs.writeFileSync(tmp, json, { mode: 0o600, flag: "wx" });
-			try {
-				fs.renameSync(tmp, file);
-			} finally {
-				fs.rmSync(tmp, { force: true });
-			}
+			writeFileAtomicSync(file, JSON.stringify(routes), { mode: 0o600 });
 		} catch {
 			// Read-only caches must not block dev.
 		}
@@ -271,8 +238,7 @@ export async function compileNextRoutes(
 ): Promise<void> {
 	const [first, ...rest] = routes;
 	if (!first) return;
-	const timeout = AbortSignal.timeout(45_000);
-	const signal = callerSignal ? anySignal(callerSignal, timeout) : timeout;
+	const signal = anySignal(callerSignal, AbortSignal.timeout(45_000));
 	const endpoint = `${origin.replace(/\/+$/, "")}/_next/mcp`;
 
 	const compile = async (routeSpecifier: string): Promise<void> => {

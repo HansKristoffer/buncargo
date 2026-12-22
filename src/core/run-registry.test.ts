@@ -198,6 +198,20 @@ describe("publishRun", () => {
 		});
 	});
 
+	// Starting one more app in a run describes every row again. A crashed app
+	// lost how it exited, and `status` then showed it as stopped on purpose.
+	it("keeps how a crashed app exited through a describe", async () => {
+		await publishRun(makeRun());
+		await patchRun("s1", {
+			apps: [{ name: "api", status: "stopped", exit: "exit 1" }],
+		});
+		await describeRun(makeRun());
+		expect((await loadRuns())[0]?.apps[0]).toMatchObject({
+			status: "stopped",
+			exit: "exit 1",
+		});
+	});
+
 	// `status` showed every app ready while the seed after them ran: the seed
 	// is the run's to record, and no later describe or claim may drop it.
 	it("keeps the seed through a describe and a claim, and drops it when a claim reopens the entry", async () => {

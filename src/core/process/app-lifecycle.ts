@@ -68,7 +68,7 @@ export type AppEvent =
 	| { type: "ready" }
 	| { type: "restarting"; reason: string }
 	/** Stopped intentionally while the run stays up; `r` / `s` starts it again. */
-	| { type: "stopped"; detail?: string }
+	| { type: "stopped" }
 	/** `runEnding`: the run was already stopping, so the exit was asked for. */
 	| { type: "exited"; exit: AppExit; runEnding: boolean }
 	/** It never came up, or a restart could not replace it. `park` spares it. */
@@ -131,7 +131,7 @@ export function initialLife(app: {
 }
 
 /** Spared: going down leaves the run going. */
-function spared(standing: AppStanding): boolean {
+export function spared(standing: AppStanding): boolean {
 	return standing === "optional" || standing === "parked";
 }
 
@@ -195,11 +195,11 @@ export function transition(life: AppLife, event: AppEvent): AppLife {
 			generation: life.generation + 1,
 			end: undefined,
 		}),
-		stopped: ({ detail }) => ({
+		stopped: (): AppLife => ({
 			...life,
 			phase: "down",
 			standing: life.standing === "optional" ? "optional" : "parked",
-			end: { verdict: "stopped", detail: detail ?? "stopped" },
+			end: { verdict: "stopped", detail: "stopped" },
 		}),
 		exited: ({ exit, runEnding }) => {
 			// Already down (stopped for never coming up): the reason stays.

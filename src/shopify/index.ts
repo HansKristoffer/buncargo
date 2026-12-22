@@ -124,7 +124,7 @@ function nudgeThemeAssets(root: string): number {
 	let touched = 0;
 	for (const name of readdirSync(extensions)) {
 		const assets = join(extensions, name, "assets");
-		if (existsSync(assets) && statSync(assets).isDirectory()) {
+		if (statSync(assets, { throwIfNoEntry: false })?.isDirectory()) {
 			touched += touchTree(assets, now);
 		}
 	}
@@ -177,13 +177,11 @@ export function shopify(
 
 			// Lenient: without the toml (CI, a fresh clone) the app still gets a
 			// dev command, and `setup` / `doctor` report what is missing.
-			appToml = (() => {
-				try {
-					return readShopifyAppConfig(file, root);
-				} catch {
-					return undefined;
-				}
-			})();
+			try {
+				appToml = readShopifyAppConfig(file, root);
+			} catch {
+				appToml = undefined;
+			}
 
 			const frontend = options.frontend;
 			for (const name of [frontend, options.backend]) {

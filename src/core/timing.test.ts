@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { observeStartupMetrics, recordStartupMetric } from "./startup-metrics";
+import { recordStartupMetric } from "./startup-metrics";
 import { createNoopPhaseTimer, createPhaseTimer, withPhase } from "./timing";
 
 describe("startup timing", () => {
@@ -96,40 +96,24 @@ describe("startup timing", () => {
 		});
 	});
 
-	it("isolates a scoped timer from concurrent unscoped metrics while still notifying global observers", async () => {
-		const external: Array<[string, number]> = [];
-		const stopExternal = observeStartupMetrics((name, amount) => {
-			external.push([name, amount]);
+	it("isolates a scoped timer from concurrent unscoped metrics", async () => {
+		const timer = createPhaseTimer({
+			startedAt: 0,
+			now: () => 10,
+			log: () => {},
+		});
+		const gate = Promise.withResolvers<void>();
+		const scopedRun = timer.run(async () => {
+			recordStartupMetric("subprocesses", 2);
+			await gate.promise;
+			recordStartupMetric("subprocesses", 1);
 		});
 
-		try {
-			const timer = createPhaseTimer({
-				startedAt: 0,
-				now: () => 10,
-				log: () => {},
-			});
-			const gate = Promise.withResolvers<void>();
-			const scopedRun = timer.run(async () => {
-				recordStartupMetric("subprocesses", 2);
-				await gate.promise;
-				recordStartupMetric("subprocesses", 1);
-			});
+		recordStartupMetric("subprocesses", 50);
+		gate.resolve();
+		await scopedRun;
+		timer.report();
 
-			// Unscoped concurrent work must not bleed into `timer`, which is
-			// running via `timer.run()`, while still reaching external observers.
-			recordStartupMetric("subprocesses", 50);
-			gate.resolve();
-			await scopedRun;
-			timer.report();
-
-			expect(timer.reported()?.counters).toEqual({ subprocesses: 3 });
-			expect(external).toEqual([
-				["subprocesses", 2],
-				["subprocesses", 50],
-				["subprocesses", 1],
-			]);
-		} finally {
-			stopExternal();
-		}
+		expect(timer.reported()?.counters).toEqual({ subprocesses: 3 });
 	});
 });
