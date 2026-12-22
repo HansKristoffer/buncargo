@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 /**
  * How another process calls back into this buncargo.
@@ -56,7 +55,7 @@ export function findCliEntry(fromDir: string): string | undefined {
  * found fails harmlessly, where guessing a script could run the wrong one.
  */
 export function buncargoCli(): CliInvocation {
-	const entry = findCliEntry(dirname(fileURLToPath(import.meta.url)));
+	const entry = findCliEntry(import.meta.dirname);
 	return entry
 		? { program: process.execPath, script: entry }
 		: { program: "/usr/bin/env", script: "buncargo" };

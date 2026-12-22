@@ -29,7 +29,7 @@ function entries(text: string, label: string): Entry[] {
 	const result: Entry[] = [];
 
 	for (let index = 0; index < lines.length; index++) {
-		const line = lines[index] ?? "";
+		const line = lines[index];
 		const content = line.replace(/\r?\n$/, "");
 		if (/^\s*(#.*)?$/.test(content)) {
 			result.push({ text: line });
@@ -40,11 +40,10 @@ function entries(text: string, label: string): Entry[] {
 			throw new DotenvMergeError(
 				`${label} line ${index + 1} is not KEY=value, a comment or blank, so it cannot be merged key by key.`,
 			);
-		const key = match[1] ?? "";
-		const value = match[2] ?? "";
+		const [, key, value] = match;
 		let end = index;
 		// Like Node's parser: a quote not closed on its line closes on a later one.
-		const quote = value[0] ?? "";
+		const quote = value.charAt(0);
 		if (QUOTES.has(quote) && !value.slice(1).includes(quote)) {
 			const close = lines.findIndex(
 				(later, at) => at > index && later.includes(quote),

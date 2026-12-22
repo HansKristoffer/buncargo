@@ -10,6 +10,7 @@ import {
 } from "./app-supervision";
 import { isProcessAlive } from "./lifecycle";
 import { canBindPort } from "./port-probe";
+import { DEFAULT_STOP_GRACE_MS } from "./terminate";
 
 const tempDir = useTempDirs();
 
@@ -18,12 +19,16 @@ const workerApp: SupervisedApp = {
 	worker: true,
 	checked: false,
 	attached: false,
+	port: undefined,
+	extraPorts: [],
+	graceMs: undefined,
+	stopDescendants: false,
+	startAfter: undefined,
 };
 const serverOn = (port: number): SupervisedApp => ({
-	optional: false,
+	...workerApp,
 	worker: false,
 	checked: true,
-	attached: false,
 	port,
 });
 
@@ -38,7 +43,7 @@ it("keeps supervision alive across replacement of its last child", async () => {
 	const session = new AppSupervision({ worker: workerApp });
 	let replacementPid: number | undefined;
 	try {
-		await session.register("worker", child(), { probation: false });
+		await session.register("worker", child());
 		const first = session.pids.worker;
 		const watching = session.wait().catch(() => {});
 		session.setSpawner("worker", async () => child());
@@ -61,7 +66,7 @@ it("never respawns a child when stop arrives while it is being retired", async (
 	const session = new AppSupervision({ worker: workerApp });
 	let spawns = 0;
 	try {
-		await session.register("worker", child(), { probation: false });
+		await session.register("worker", child());
 		session.setSpawner("worker", async () => {
 			spawns++;
 			return child();
@@ -104,7 +109,7 @@ it("adopts detached listeners after replacements and warns once per app", async 
 			join(root, "parent.ts"),
 			`import { spawn } from "node:child_process"; const app = spawn(process.execPath, ["listener.ts"], { detached: true, stdio: "ignore" }); app.unref(); while (!(await Bun.file(${JSON.stringify(marker)}).exists())) await Bun.sleep(10);`,
 		);
-		await session.register("web", child(), { probation: false });
+		await session.register("web", child());
 		session.setSpawner("web", async () => {
 			await rm(marker, { force: true });
 			return spawn(process.execPath, ["parent.ts"], {
@@ -136,7 +141,7 @@ it("runs concurrent restarts of one app one after another, coalescing a waiting 
 	let live = 0;
 	let overlap = false;
 	try {
-		await session.register("web", child(), { probation: false });
+		await session.register("web", child());
 		live = 1;
 		const watching = session.wait().catch(() => {});
 		session.setSpawner("web", async () => {
@@ -189,7 +194,7 @@ it("spawns the replacement only once what onRestart returned has settled", async
 	const spawnedBeforeRelease: boolean[] = [];
 	try {
 		const original = child();
-		await session.register("web", original, { probation: false });
+		await session.register("web", original);
 		const watching = session.wait().catch(() => {});
 		session.setSpawner("web", async () => {
 			spawnedBeforeRelease.push(!released);
@@ -231,34 +236,34 @@ async function stubborn() {
 	return app;
 }
 
-// The default grace is a minute here: an app that is not given its own would
-// hold `stop` far past the test's timeout.
 it("stops each app after its own grace, not the default", async () => {
-	const session = new AppSupervision(
-		{ emulators: { ...workerApp, graceMs: 50 } },
-		{ shutdownGraceMs: 60_000 },
-	);
+	const session = new AppSupervision({
+		emulators: { ...workerApp, graceMs: 50 },
+	});
 	try {
-		await session.register("emulators", await stubborn(), { probation: false });
+		await session.register("emulators", await stubborn());
 		const pid = session.pids.emulators;
 		if (pid === undefined) throw new Error("App did not have a pid");
+		const asked = performance.now();
 		await session.stop();
 		expect(isProcessAlive(pid)).toBe(false);
+		expect(performance.now() - asked).toBeLessThan(DEFAULT_STOP_GRACE_MS);
 	} finally {
 		await session.stop();
 	}
 });
 
 it("replaces an app after its own grace on restart", async () => {
-	const session = new AppSupervision(
-		{ emulators: { ...workerApp, graceMs: 50 } },
-		{ shutdownGraceMs: 60_000 },
-	);
+	const session = new AppSupervision({
+		emulators: { ...workerApp, graceMs: 50 },
+	});
 	try {
-		await session.register("emulators", await stubborn(), { probation: false });
+		await session.register("emulators", await stubborn());
 		const first = session.pids.emulators;
 		session.setSpawner("emulators", async () => child());
+		const asked = performance.now();
 		await session.restart("emulators");
+		expect(performance.now() - asked).toBeLessThan(DEFAULT_STOP_GRACE_MS);
 		if (first === undefined) throw new Error("App did not have a pid");
 		expect(isProcessAlive(first)).toBe(false);
 	} finally {
@@ -277,7 +282,7 @@ it("ends the run when a restart cannot replace an essential app", async () => {
 		},
 	);
 	try {
-		await session.register("web", child(), { probation: false });
+		await session.register("web", child());
 		const watching = session.wait().then(
 			() => undefined,
 			(error: Error) => error.message,
@@ -298,7 +303,7 @@ it("ends the run when a restart cannot replace an essential app", async () => {
 it("parks an optional app whose replacement failed, and still stops by its pids", async () => {
 	const session = new AppSupervision({ web: { ...workerApp, optional: true } });
 	try {
-		await session.register("web", child(), { probation: false });
+		await session.register("web", child());
 		const watching = session.wait().then(
 			() => "ended",
 			() => "ended",
@@ -348,7 +353,7 @@ it("stops a detached server whose launcher a restart retires mid-adoption", asyn
 			detached: true,
 			stdio: "ignore",
 		});
-		await session.register("web", launcher, { probation: false });
+		await session.register("web", launcher);
 		session.setSpawner("web", async () => child());
 		// Right after the supervisor starts looking for the server it left.
 		const restarted = new Promise<boolean>((resolve, reject) =>
@@ -379,7 +384,7 @@ it("stops a detached server whose launcher a restart retires mid-adoption", asyn
 it("stops one essential app via stopApp() without ending the session and restarts it cleanly", async () => {
 	const session = new AppSupervision({ web: workerApp });
 	try {
-		await session.register("web", child(), { probation: false });
+		await session.register("web", child());
 		session.setSpawner("web", async () => child());
 		const firstPid = session.pids.web;
 		if (firstPid === undefined) throw new Error("App did not have a pid");
@@ -417,7 +422,7 @@ it("stops one essential app via stopApp() without ending the session and restart
 it("refuses stopApp() for an essential app still booting an initial startup wave", async () => {
 	const session = new AppSupervision({ web: workerApp });
 	try {
-		await session.register("web", child(), { probation: true });
+		await session.register("web", child());
 		expect(session.life("web").phase).toBe("starting");
 		expect(await session.stopApp("web")).toBe(false);
 		expect(session.life("web").phase).toBe("starting");
@@ -439,7 +444,6 @@ it("returns from stop once a child still exiting has let go of the app's extra p
 		await session.register(
 			"firebase",
 			spawn(process.execPath, ["-e", cli], { detached: true, stdio: "ignore" }),
-			{ probation: false },
 		);
 		await until(() => !canBindPort(extra), {
 			what: "the UI to listen",
@@ -477,7 +481,7 @@ setTimeout(() => process.exit(1), 300);
 		{
 			keepOthersOnFailure: true,
 			onNotice: (_name, text) => notices.push(text),
-			clearLeftovers: async (_name, ports) => {
+			clearLeftovers: async (ports) => {
 				cleared.push(ports);
 				return [extra];
 			},
@@ -493,7 +497,7 @@ setTimeout(() => process.exit(1), 300);
 			output += data.toString();
 		});
 		const exited = new Promise((resolve) => cliProcess.once("exit", resolve));
-		await session.register("firebase", cliProcess, { probation: false });
+		await session.register("firebase", cliProcess);
 		await exited;
 
 		// The notice comes once both the ports and the group are done.
@@ -535,7 +539,7 @@ it("clears after a stopDescendants app stopped with SIGTERM without a notice", a
 		{
 			keepOthersOnFailure: true,
 			onNotice: (_name, text) => notices.push(text),
-			clearLeftovers: async (_name, ports) => {
+			clearLeftovers: async (ports) => {
 				cleared.push(ports);
 				return [extra];
 			},
@@ -548,7 +552,7 @@ it("clears after a stopDescendants app stopped with SIGTERM without a notice", a
 			{ detached: true, stdio: "ignore" },
 		);
 		const exited = new Promise((resolve) => cliProcess.once("exit", resolve));
-		await session.register("firebase", cliProcess, { probation: false });
+		await session.register("firebase", cliProcess);
 		cliProcess.kill("SIGTERM");
 		await exited;
 

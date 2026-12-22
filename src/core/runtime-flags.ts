@@ -15,13 +15,6 @@ function readTrimmed(env: NodeJS.ProcessEnv, name: string): string | undefined {
 	return raw ? raw : undefined;
 }
 
-/** Workspace identity injected into app processes by the dev environment. */
-export function devWorkspaceId(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readTrimmed(env, "BUNCARGO_WORKSPACE_ID");
-}
-
 /** Read an integer of at least `min`, falling back to `fallback` when unset or unusable. */
 function readInt(
 	env: NodeJS.ProcessEnv,
@@ -46,6 +39,34 @@ function readBinaryOverride(
 	}
 	return override;
 }
+
+/**
+ * Getters for the plain variables, one line each below. Like every getter here
+ * they read the environment when called.
+ */
+const text =
+	(name: string) =>
+	(env: NodeJS.ProcessEnv = process.env) =>
+		readTrimmed(env, name);
+const binary =
+	(name: string) =>
+	(env: NodeJS.ProcessEnv = process.env) =>
+		readBinaryOverride(env, name);
+const integer =
+	(name: string, fallback: number, min?: number) =>
+	(env: NodeJS.ProcessEnv = process.env) =>
+		readInt(env, name, fallback, min);
+const is =
+	(name: string, value: string) =>
+	(env: NodeJS.ProcessEnv = process.env) =>
+		env[name] === value;
+const isNot =
+	(name: string, value: string) =>
+	(env: NodeJS.ProcessEnv = process.env) =>
+		env[name] !== value;
+
+/** Workspace identity injected into app processes by the dev environment. */
+export const devWorkspaceId = text("BUNCARGO_WORKSPACE_ID");
 
 /**
  * Every environment variable that can mean "this is CI".
@@ -88,23 +109,13 @@ export function isCI(env: NodeJS.ProcessEnv = process.env): boolean {
  * GitHub Actions in particular: its log reads `::group::` and `::error::`
  * workflow commands.
  */
-export function isGitHubActions(env: NodeJS.ProcessEnv = process.env): boolean {
-	return env.GITHUB_ACTIONS === "true";
-}
+export const isGitHubActions = is("GITHUB_ACTIONS", "true");
 
 /** `BUNCARGO_BAR=0` - turn the menu bar offer off without persisting a decline. */
-export function barOfferOptedOut(
-	env: NodeJS.ProcessEnv = process.env,
-): boolean {
-	return env.BUNCARGO_BAR === "0";
-}
+export const barOfferOptedOut = is("BUNCARGO_BAR", "0");
 
 /** `BUNCARGO_NEXT_STOCK=1` - bypass buncargo's Next.js dev adapter and caches. */
-export function nextStockModeEnabled(
-	env: NodeJS.ProcessEnv = process.env,
-): boolean {
-	return env.BUNCARGO_NEXT_STOCK === "1";
-}
+export const nextStockModeEnabled = is("BUNCARGO_NEXT_STOCK", "1");
 
 /**
  * `BUNCARGO_CLI_NAME` - the wrapper command name shown in user-facing hints
@@ -148,11 +159,7 @@ export function interpolateCliName(
 /** `BUNCARGO_CONFIG` - explicit path to a dev.config.ts/.js file, overriding auto-discovery. */
 export const CONFIG_PATH_ENV = "BUNCARGO_CONFIG";
 
-export function configPathOverride(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readTrimmed(env, CONFIG_PATH_ENV);
-}
+export const configPathOverride = text(CONFIG_PATH_ENV);
 
 /** `BUNCARGO_PORT_OFFSET` - hard port offset that skips hashing and probing. */
 export const PORT_OFFSET_ENV = "BUNCARGO_PORT_OFFSET";
@@ -232,11 +239,7 @@ export function detachedRunEnv(mode: DetachedRunMode): string {
  */
 export const REEXEC_ENV = "BUNCARGO_REEXEC";
 
-export function reexecedFrom(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readTrimmed(env, REEXEC_ENV);
-}
+export const reexecedFrom = text(REEXEC_ENV);
 
 /**
  * `BUNCARGO_INSTALLING=1` - set on the `bun install` a buncargo runs for a
@@ -245,11 +248,7 @@ export function reexecedFrom(
  */
 export const INSTALLING_ENV = "BUNCARGO_INSTALLING";
 
-export function isInstallingCheckout(
-	env: NodeJS.ProcessEnv = process.env,
-): boolean {
-	return env[INSTALLING_ENV] === "1";
-}
+export const isInstallingCheckout = is(INSTALLING_ENV, "1");
 
 /**
  * `BUNCARGO_SKIP_INSTALL=1` - start on the checkout's `node_modules` as it is
@@ -258,11 +257,7 @@ export function isInstallingCheckout(
  */
 export const SKIP_INSTALL_ENV = "BUNCARGO_SKIP_INSTALL";
 
-export function skipsCheckoutInstall(
-	env: NodeJS.ProcessEnv = process.env,
-): boolean {
-	return env[SKIP_INSTALL_ENV] === "1";
-}
+export const skipsCheckoutInstall = is(SKIP_INSTALL_ENV, "1");
 
 /**
  * `BUNCARGO_FIREBASE_CONFIG` - set by `buncargo/firebase` on its app, never
@@ -278,18 +273,10 @@ export const FIREBASE_CONFIG_PATH_ENV = "BUNCARGO_FIREBASE_CONFIG";
  * Returns the raw string: validating it against the known names here would
  * duplicate the check the resolver already has to make for the config value.
  */
-export function containerRuntimeOverride(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readTrimmed(env, "BUNCARGO_CONTAINER_RUNTIME");
-}
+export const containerRuntimeOverride = text("BUNCARGO_CONTAINER_RUNTIME");
 
 /** `BUNCARGO_CONTAINER_BINARY` - use this runtime binary instead of the PATH lookup. */
-export function containerBinaryOverride(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readBinaryOverride(env, "BUNCARGO_CONTAINER_BINARY");
-}
+export const containerBinaryOverride = binary("BUNCARGO_CONTAINER_BINARY");
 
 /**
  * How named hosts are served on this machine, from `BUNCARGO_HOSTS`.
@@ -330,11 +317,7 @@ export function profileUrlHost(
  * another one (a Tailscale name, say). Service URLs and health checks stay on
  * `localhost`: only processes on this machine use them.
  */
-export function urlHostOverride(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readTrimmed(env, "BUNCARGO_URL_HOST");
-}
+export const urlHostOverride = text("BUNCARGO_URL_HOST");
 
 /**
  * `BUNCARGO_APP_NAME` - the app key in `dev.config.ts` buncargo started this
@@ -350,11 +333,7 @@ export function appNameFromEnv(
  * `BUNCARGO_TAILNET_DIRECTORY=0` - do not list this machine's runs to
  * BuncargoBar on other machines of its tailnet.
  */
-export function tailnetDirectoryEnabled(
-	env: NodeJS.ProcessEnv = process.env,
-): boolean {
-	return env.BUNCARGO_TAILNET_DIRECTORY !== "0";
-}
+export const tailnetDirectoryEnabled = isNot("BUNCARGO_TAILNET_DIRECTORY", "0");
 
 /**
  * `BUNCARGO_TEMP_PARENTS=<dir>[<delimiter><dir>…]` - the folders `gc` looks
@@ -388,46 +367,29 @@ export function watchdogParent(
 }
 
 /** `BUNCARGO_LOCAL_IP` - the address `<app>Local` URLs use instead of the first network interface's. */
-export function localIpOverride(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readTrimmed(env, "BUNCARGO_LOCAL_IP");
-}
+export const localIpOverride = text("BUNCARGO_LOCAL_IP");
 
 /**
  * `BUNCARGO_PRUNE_DELETED_CHECKOUTS=1` - the sweep also removes the volumes of
  * a checkout whose directory is gone. For machines where worktrees come and go
  * by the hundred; off by default, because a volume is someone's database.
  */
-export function pruneDeletedCheckoutVolumes(
-	env: NodeJS.ProcessEnv = process.env,
-): boolean {
-	return env.BUNCARGO_PRUNE_DELETED_CHECKOUTS === "1";
-}
+export const pruneDeletedCheckoutVolumes = is(
+	"BUNCARGO_PRUNE_DELETED_CHECKOUTS",
+	"1",
+);
 
 /**
  * `BUNCARGO_SYSTEMD_SCOPE=0` - start the watchdog, detached runs and the
  * sharing coordinator in the caller's cgroup, not a systemd scope of their own.
  */
-export function systemdScopeEnabled(
-	env: NodeJS.ProcessEnv = process.env,
-): boolean {
-	return env.BUNCARGO_SYSTEMD_SCOPE !== "0";
-}
+export const systemdScopeEnabled = isNot("BUNCARGO_SYSTEMD_SCOPE", "0");
 
 /** `BUNCARGO_SYNC_HOSTS=0` - skip writing the managed `/etc/hosts` block. */
-export function shouldSyncHostsFile(
-	env: NodeJS.ProcessEnv = process.env,
-): boolean {
-	return env.BUNCARGO_SYNC_HOSTS !== "0";
-}
+export const shouldSyncHostsFile = isNot("BUNCARGO_SYNC_HOSTS", "0");
 
 /** `BUNCARGO_MKCERT_PATH` - use this mkcert binary instead of downloading one. */
-export function mkcertPathOverride(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readBinaryOverride(env, "BUNCARGO_MKCERT_PATH");
-}
+export const mkcertPathOverride = binary("BUNCARGO_MKCERT_PATH");
 
 /** `BUNCARGO_MKCERT_VERSION` - release tag for the bundled mkcert download. */
 export function mkcertVersion(env: NodeJS.ProcessEnv = process.env): string {
@@ -435,11 +397,7 @@ export function mkcertVersion(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /** `BUNCARGO_INFISICAL_PATH` - use this infisical binary instead of the PATH lookup. */
-export function infisicalPathOverride(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readBinaryOverride(env, "BUNCARGO_INFISICAL_PATH");
-}
+export const infisicalPathOverride = binary("BUNCARGO_INFISICAL_PATH");
 
 /**
  * Whether the shell exports an Infisical token of its own (`INFISICAL_TOKEN`,
@@ -493,18 +451,10 @@ export function infisicalUniversalAuthFile(
 }
 
 /** `SECRETS_ENV` - Infisical environment slug, when the config does not name one. */
-export function secretsEnvironment(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readTrimmed(env, "SECRETS_ENV");
-}
+export const secretsEnvironment = text("SECRETS_ENV");
 
 /** `BUNCARGO_CLOUDFLARED_PATH` - use this cloudflared binary instead of the cache. */
-export function cloudflaredPathOverride(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readBinaryOverride(env, "BUNCARGO_CLOUDFLARED_PATH");
-}
+export const cloudflaredPathOverride = binary("BUNCARGO_CLOUDFLARED_PATH");
 
 /** `CLOUDFLARED_VERSION` - release tag for the bundled cloudflared download. */
 export function cloudflaredVersion(
@@ -514,32 +464,29 @@ export function cloudflaredVersion(
 }
 
 /** `BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS` - delay between starting exposed targets. */
-export function exposeTunnelStaggerMs(
-	env: NodeJS.ProcessEnv = process.env,
-): number {
-	return readInt(env, "BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS", 900);
-}
+export const exposeTunnelStaggerMs = integer(
+	"BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS",
+	900,
+);
 
 /** `BUNCARGO_QUICK_TUNNEL_MAX_ATTEMPTS` - retries after a transient tunnel error. */
-export function quickTunnelMaxAttempts(
-	env: NodeJS.ProcessEnv = process.env,
-): number {
-	return readInt(env, "BUNCARGO_QUICK_TUNNEL_MAX_ATTEMPTS", 5, 1);
-}
+export const quickTunnelMaxAttempts = integer(
+	"BUNCARGO_QUICK_TUNNEL_MAX_ATTEMPTS",
+	5,
+	1,
+);
 
 /** `BUNCARGO_QUICK_TUNNEL_RETRY_BASE_MS` - backoff base; delay is `base × attempt`. */
-export function quickTunnelRetryBaseMs(
-	env: NodeJS.ProcessEnv = process.env,
-): number {
-	return readInt(env, "BUNCARGO_QUICK_TUNNEL_RETRY_BASE_MS", 2000);
-}
+export const quickTunnelRetryBaseMs = integer(
+	"BUNCARGO_QUICK_TUNNEL_RETRY_BASE_MS",
+	2000,
+);
 
 /** `BUNCARGO_QUICK_TUNNEL_TIMEOUT_MS` - max wait for a public URL; `0` disables. */
-export function quickTunnelUrlTimeoutMs(
-	env: NodeJS.ProcessEnv = process.env,
-): number {
-	return readInt(env, "BUNCARGO_QUICK_TUNNEL_TIMEOUT_MS", 30_000);
-}
+export const quickTunnelUrlTimeoutMs = integer(
+	"BUNCARGO_QUICK_TUNNEL_TIMEOUT_MS",
+	30_000,
+);
 
 /**
  * `BUNCARGO_TYPECHECK_CONCURRENCY` - override the default typecheck pool size.
@@ -563,9 +510,7 @@ export function typecheckConcurrencyOverride(
  * `BUNCARGO_CHECK_SLOTS` - how many heavy checks may run at once across every
  * checkout on the machine. Default 3; 0 turns the cap off.
  */
-export function checkSlotCount(env: NodeJS.ProcessEnv = process.env): number {
-	return readInt(env, "BUNCARGO_CHECK_SLOTS", 3);
-}
+export const checkSlotCount = integer("BUNCARGO_CHECK_SLOTS", 3);
 
 /**
  * `BUNCARGO_WARM_SLOTS` - how many app route warm-ups may run at once across
@@ -587,11 +532,7 @@ export function warmSlotCount(env: NodeJS.ProcessEnv = process.env): number {
  */
 export const CHECK_SLOT_ENV = "BUNCARGO_CHECK_SLOT";
 
-export function heldCheckSlot(
-	env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-	return readTrimmed(env, CHECK_SLOT_ENV);
-}
+export const heldCheckSlot = text(CHECK_SLOT_ENV);
 
 /** Sharing credentials are consumed by the coordinator, never frontend processes. */
 export function connectTokens(env: NodeJS.ProcessEnv = process.env): string[] {

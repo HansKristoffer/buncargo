@@ -6,15 +6,9 @@ export type StartupMetricObserver = (name: string, amount: number) => void;
 const scopedObservers = new AsyncLocalStorage<
 	readonly StartupMetricObserver[]
 >();
-const globalObservers = new Set<StartupMetricObserver>();
 
 export function recordStartupMetric(name: string, amount = 1): void {
-	const scoped = scopedObservers.getStore();
-	if (scoped) {
-		for (const observer of scoped) observer(name, amount);
-	}
-	for (const observer of globalObservers) {
-		if (scoped?.includes(observer)) continue;
+	for (const observer of scopedObservers.getStore() ?? []) {
 		observer(name, amount);
 	}
 }
@@ -30,15 +24,4 @@ export function withStartupMetrics<T>(
 	const current = scopedObservers.getStore();
 	if (current?.includes(observer)) return fn();
 	return scopedObservers.run(current ? [...current, observer] : [observer], fn);
-}
-
-/** Subscribe outside a {@link withStartupMetrics} scope; returns unsubscribe. */
-export function observeStartupMetrics(
-	observer: StartupMetricObserver,
-): () => void {
-	globalObservers.add(observer);
-
-	return () => {
-		globalObservers.delete(observer);
-	};
 }

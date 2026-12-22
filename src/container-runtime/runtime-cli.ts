@@ -47,50 +47,39 @@ function cliResult(
 	return { status, ok: status === "ok", exitCode, stdout, stderr };
 }
 
+/** What a failed command said, or that it exited saying nothing. */
+export function cliFailure(result: RuntimeCliResult, command: string): string {
+	return result.stderr.trim() || `${command} exited ${result.exitCode}`;
+}
+
 /** Run the binary and block until it ends, for the synchronous probes. */
 export function runRuntimeCli(
 	binary: string,
 	args: string[],
-	options: RuntimeCliOptions = {},
+	options: Pick<RuntimeCliOptions, "timeoutMs"> = {},
 ): RuntimeCliResult {
 	recordStartupMetric("subprocesses");
-	const result = spawnSync(binary, args, {
-		cwd: options.cwd,
+	const { error, signal, status, stdout, stderr } = spawnSync(binary, args, {
 		timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
 		killSignal: "SIGKILL",
 		encoding: "utf-8",
-		env: options.env ? { ...process.env, ...options.env } : process.env,
-		stdio: options.inherit
-			? ["pipe", "inherit", "inherit"]
-			: ["pipe", "pipe", "pipe"],
 	});
 
 	// Bun reports a kill at the timeout as `ETIMEDOUT` with the kill signal; a
 	// signal or a missing exit code alone is read the same way, so a probe
 	// that was cut off never reads as an answer.
-	const killed = result.signal !== null;
-	if (result.error) {
-		const { error } = result;
+	if (error) {
 		const code = "code" in error ? error.code : undefined;
+		let failure: RuntimeCliStatus = "exit";
+		if (signal !== null || code === "ETIMEDOUT") failure = "timedOut";
+		else if (code === "ENOENT") failure = "notFound";
 
-		let status: RuntimeCliStatus = "exit";
-		if (killed || code === "ETIMEDOUT") status = "timedOut";
-		else if (code === "ENOENT") status = "notFound";
-
-		return cliResult(status, 1, "", error.message);
+		return cliResult(failure, 1, "", error.message);
 	}
-
-	const stdout = result.stdout ?? "";
-	const stderr = result.stderr ?? "";
-	if (killed || result.status === null) {
+	if (signal !== null || status === null) {
 		return cliResult("timedOut", 1, stdout, stderr);
 	}
-	return cliResult(
-		result.status === 0 ? "ok" : "exit",
-		result.status,
-		stdout,
-		stderr,
-	);
+	return cliResult(status === 0 ? "ok" : "exit", status, stdout, stderr);
 }
 
 /** Run the binary without blocking, so a pull or probe stays cancellable. */

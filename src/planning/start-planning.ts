@@ -111,17 +111,6 @@ export function resolveSelectedApps(
 	return { appNames, apps: pick(apps, appNames) };
 }
 
-function resolveRequiredServiceKeys(
-	apps: Readonly<Record<string, ResolvedApp>>,
-	services: Readonly<Record<string, ResolvedService>>,
-	appNames: string[],
-): string[] {
-	const serviceKeys = new Set(
-		appNames.flatMap((name) => apps[name].requiredServices ?? []),
-	);
-	return resolveServiceDependencies(services, [...serviceKeys]);
-}
-
 const dependencyConditions: readonly string[] = [
 	"service_started",
 	"service_healthy",
@@ -191,10 +180,9 @@ function stackOf(service: ResolvedService | undefined): string | undefined {
 /** Expand and validate Compose dependencies without resolving a runtime or model. */
 export function resolveServiceDependencies(
 	services: Readonly<Record<string, ResolvedService>>,
-	keys: string[],
+	keys: readonly string[],
 ): string[] {
-	const resolvedServiceKeys = [...keys];
-	const seenServiceKeys = new Set(keys);
+	const selected = new Set(keys);
 
 	// Compose dependencies are also selected resources, including aliases.
 	const byComposeName = new Map(
@@ -256,11 +244,7 @@ export function resolveServiceDependencies(
 				);
 			}
 
-			if (!seenServiceKeys.has(dependency)) {
-				seenServiceKeys.add(dependency);
-				resolvedServiceKeys.push(dependency);
-			}
-
+			selected.add(dependency);
 			visitDependency(dependency);
 		}
 
@@ -270,10 +254,7 @@ export function resolveServiceDependencies(
 		const stack = stackOf(services[key]);
 		if (stack) {
 			for (const [sibling, service] of Object.entries(services)) {
-				if (stackOf(service) !== stack || seenServiceKeys.has(sibling))
-					continue;
-				seenServiceKeys.add(sibling);
-				resolvedServiceKeys.push(sibling);
+				if (stackOf(service) === stack) selected.add(sibling);
 			}
 		}
 
@@ -285,58 +266,47 @@ export function resolveServiceDependencies(
 		visitDependency(key);
 	}
 
-	return resolvedServiceKeys;
-}
-
-export function buildStartPlan(
-	apps: Readonly<Record<string, ResolvedApp>>,
-	services: Readonly<Record<string, ResolvedService>>,
-	onlyApps: string[] | undefined,
-): StartPlan {
-	const selection = resolveSelectedApps(apps, onlyApps);
-	// With no app to name them through `requiredServices`, a config of only
-	// services is a run of all of them, not of none.
-	const requiredServiceKeys =
-		Object.keys(apps).length === 0
-			? resolveServiceDependencies(services, Object.keys(services))
-			: resolveRequiredServiceKeys(apps, services, selection.appNames);
-
-	return { ...selection, requiredServiceKeys };
+	return [...selected];
 }
 
 /**
- * A services-only selection: these services and their Compose dependencies,
- * and no apps. What `buncargo run` and `buncargo ci` start, where nothing is
- * spawned that could name the services through `requiredServices`.
+ * The plan for a start: the selected apps and the services they need. With
+ * `onlyServices` (`buncargo run`, `buncargo ci`), those services and their
+ * Compose dependencies, and no apps.
  */
-export function buildServicePlan(
-	services: Readonly<Record<string, ResolvedService>>,
-	serviceKeys: readonly string[],
-): StartPlan {
-	const unknown = serviceKeys.filter((key) => !services[key]);
-	if (unknown.length > 0) {
-		throw new Error(`Unknown service name(s): ${unknown.join(", ")}`);
-	}
-
-	const requiredServiceKeys = resolveServiceDependencies(services, [
-		...serviceKeys,
-	]);
-	return {
-		appNames: [],
-		apps: {},
-		requiredServiceKeys,
-	};
-}
-
-/** The plan for a start: a services-only one when `onlyServices` is given. */
 export function planStart(
 	apps: Readonly<Record<string, ResolvedApp>>,
 	services: Readonly<Record<string, ResolvedService>>,
-	selection: { onlyApps?: string[]; onlyServices?: readonly string[] },
+	{
+		onlyApps,
+		onlyServices,
+	}: { onlyApps?: string[]; onlyServices?: readonly string[] },
 ): StartPlan {
-	return selection.onlyServices
-		? buildServicePlan(services, selection.onlyServices)
-		: buildStartPlan(apps, services, selection.onlyApps);
+	if (onlyServices) {
+		const unknown = onlyServices.filter((key) => !services[key]);
+		if (unknown.length > 0) {
+			throw new Error(`Unknown service name(s): ${unknown.join(", ")}`);
+		}
+		const requiredServiceKeys = resolveServiceDependencies(
+			services,
+			onlyServices,
+		);
+		return { appNames: [], apps: {}, requiredServiceKeys };
+	}
+
+	const selection = resolveSelectedApps(apps, onlyApps);
+	// With no app to name them through `requiredServices`, a config of only
+	// services is a run of all of them, not of none.
+	const needed =
+		Object.keys(apps).length === 0
+			? Object.keys(services)
+			: Object.values(selection.apps).flatMap(
+					(app) => app.requiredServices ?? [],
+				);
+	return {
+		...selection,
+		requiredServiceKeys: resolveServiceDependencies(services, needed),
+	};
 }
 
 /**
@@ -378,17 +348,16 @@ export function findCycle<TApp>(
 
 /**
  * The command an app starts with: `prodCommand` in a production build, else
- * `devCommand`. Undefined when `devCommand` is not a string.
+ * `devCommand`. Undefined for a port-only app that has neither.
  */
 export function resolveStartCommand(
 	config: ResolvedApp,
 	productionBuild: boolean,
 ): string | undefined {
 	const command = productionBuild
-		? (config.prodCommand ??
-			(typeof config.devCommand === "string" ? config.devCommand : undefined))
+		? (config.prodCommand ?? config.devCommand)
 		: config.devCommand;
-	return typeof command === "string" ? command : undefined;
+	return command === false ? undefined : command;
 }
 
 /** The apps that have a command to run in this mode. */

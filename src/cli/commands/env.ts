@@ -1,6 +1,6 @@
+import { getAtPath, mapValues } from "hanzio";
 import { readEnvOverrides } from "../../core/env-overrides";
 import { internalsOf } from "../../environment/internals";
-import type { ResolvedLink } from "../../types";
 import { BASE_EXITS, defineCommand, defineGroup } from "../command-spec";
 import { CliError } from "../errors";
 import type { EnvJson } from "../json-documents";
@@ -8,20 +8,9 @@ import * as log from "../log";
 import { envSetCommand, envUnsetCommand } from "./env-set";
 import { loadLiveEnv } from "./load-env";
 
+/** The value at a dot path. Empty segments are skipped: `.ports.api` is `ports.api`. */
 export function getEnvDotPath(snapshot: object, path: string): unknown {
-	let current: unknown = snapshot;
-	for (const part of path.split(".").filter(Boolean)) {
-		if (
-			current === null ||
-			current === undefined ||
-			typeof current !== "object"
-		) {
-			return undefined;
-		}
-		current = (current as Record<string, unknown>)[part];
-	}
-
-	return current;
+	return getAtPath(snapshot, path.split(".").filter(Boolean));
 }
 
 /** `export NAME='value'` lines a shell can `eval`, quoted so nothing expands. */
@@ -34,38 +23,27 @@ export function formatEnvExports(vars: Record<string, string>): string {
 }
 
 export function formatEnvDotValue(value: unknown): string {
-	if (value === undefined) {
-		return "";
-	}
-	if (typeof value === "string") {
-		return value;
-	}
-	if (typeof value === "number" || typeof value === "boolean") {
-		return String(value);
-	}
-	return JSON.stringify(value);
+	return typeof value === "string" ? value : JSON.stringify(value);
 }
 
 async function readEnvJson(profile?: string): Promise<EnvJson> {
-	const env = await loadLiveEnv({ profile });
-	const liveLinks = env.links as Record<string, ResolvedLink | undefined>;
-	const configuredLinkNames = Object.keys(internalsOf(env).config.links ?? {});
-	const links = Object.fromEntries(
-		configuredLinkNames.map((name) => [name, liveLinks[name] ?? null]),
-	);
+	const env = await loadLiveEnv(profile);
+	// Resolved on each read, so read once.
+	const liveLinks = env.links;
+	const configuredLinks = internalsOf(env).config.links ?? {};
 	return {
 		projectName: env.projectName,
-		ports: env.ports as Record<string, number>,
-		urls: env.urls as Record<string, string>,
-		loopbackUrls: env.loopbackUrls as Record<string, string>,
+		ports: env.ports,
+		urls: env.urls,
+		loopbackUrls: env.loopbackUrls,
 		portOffset: env.portOffset,
 		portOffsetProvenance: env.portOffsetProvenance,
 		isWorktree: env.isWorktree,
 		localIp: env.localIp,
 		root: env.root,
-		captured: env.captured as Record<string, string>,
-		links,
-		details: env.details() as Record<string, unknown>,
+		captured: env.captured,
+		links: mapValues(configuredLinks, (_, name) => liveLinks[name] ?? null),
+		details: env.details(),
 		hosts: env.hosts
 			? {
 					active: env.hosts.active,
@@ -77,10 +55,10 @@ async function readEnvJson(profile?: string): Promise<EnvJson> {
 			: null,
 		// What `exec`, tasks and the apps are given (without their secrets),
 		// so `DATABASE_URL` can be read rather than reassembled from ports.
-		vars: env.buildEnvVars() as Record<string, string>,
+		vars: env.buildEnvVars(),
 		// `buncargo env set` keys, already applied to `vars`.
 		overrides: Object.keys(readEnvOverrides(env.root)),
-	} satisfies EnvJson;
+	};
 }
 
 const envShowCommand = defineCommand({

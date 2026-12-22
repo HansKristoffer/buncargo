@@ -13,16 +13,15 @@ export const PRISMA_MIGRATE_DEPLOY = "bunx --no-install prisma migrate deploy";
 export function migrationsFor(
 	config: Pick<AnyDevConfig, "prisma" | "migrations">,
 ): MigrationConfig[] {
-	const prisma = config.prisma && resolvePrismaConfig(config.prisma);
-	const prismaMigration: MigrationConfig[] = prisma
-		? [
-				{
-					name: "prisma",
-					command: PRISMA_MIGRATE_DEPLOY,
-					cwd: prisma.cwd,
-					requiredServices: [prisma.service],
-				},
-			]
-		: [];
-	return [...prismaMigration, ...(config.migrations ?? [])];
+	const declared = [...(config.migrations ?? [])];
+	if (!config.prisma) return declared;
+
+	const { cwd, service } = resolvePrismaConfig(config.prisma);
+	const deploy = {
+		name: "prisma",
+		command: PRISMA_MIGRATE_DEPLOY,
+		cwd,
+		requiredServices: [service],
+	};
+	return [deploy, ...declared];
 }

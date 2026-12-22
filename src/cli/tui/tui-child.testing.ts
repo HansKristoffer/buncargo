@@ -12,9 +12,15 @@ const output = new RunOutput({ terminals: "pty" });
 const tui = new RunTui({
 	output,
 	apps: ["api"],
+	taskNames: new Set(),
+	leftOut: new Set(),
+	info: () => [],
 	urlFor: () => undefined,
+	actions: [],
 	logPath: () => import.meta.path,
 	quit: () => process.exit(0),
+	stdin: process.stdin,
+	stdout: process.stdout,
 });
 process.on("SIGTERM", () => process.exit(143));
 process.on("SIGINT", () => {

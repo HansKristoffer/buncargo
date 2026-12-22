@@ -2,6 +2,7 @@ import type { Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { git } from "../core/git";
+import { isMissingFile } from "../core/registry-file";
 import type { MigrationRow } from "./migrations-applied";
 
 /**
@@ -24,7 +25,7 @@ export async function listMigrationFolders(dir: string): Promise<string[]> {
 	try {
 		entries = await readdir(dir, { withFileTypes: true });
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		if (isMissingFile(error)) return [];
 		throw error;
 	}
 
@@ -39,15 +40,13 @@ export async function listMigrationFolders(dir: string): Promise<string[]> {
 					);
 					return migrationSql.isFile() ? entry.name : undefined;
 				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-						return undefined;
-					}
+					if (isMissingFile(error)) return undefined;
 					throw error;
 				}
 			}),
 	);
 
-	return checked.filter((name): name is string => name !== undefined).sort();
+	return checked.filter((name) => name !== undefined).sort();
 }
 
 function timestampOf(folder: string): string | undefined {
@@ -95,18 +94,9 @@ export function migrationChainProblems(
 ): string[] {
 	const problems: string[] = [];
 
-	const byTimestamp = new Map<string, string[]>();
-	for (const folder of local) {
-		const timestamp = timestampOf(folder);
-		if (timestamp === undefined) continue;
-		byTimestamp.set(timestamp, [...(byTimestamp.get(timestamp) ?? []), folder]);
-	}
-	for (const [timestamp, folders] of byTimestamp) {
-		if (folders.length > 1) {
-			problems.push(
-				`${folders.join(" and ")} share the timestamp ${timestamp}`,
-			);
-		}
+	for (const [timestamp, folders] of Map.groupBy(local, timestampOf)) {
+		if (timestamp === undefined || folders.length === 1) continue;
+		problems.push(`${folders.join(" and ")} share the timestamp ${timestamp}`);
 	}
 
 	const onBase = new Set(base);
@@ -158,6 +148,6 @@ export function migrationFoldersAtRef(
 	return listed.stdout
 		.split("\n")
 		.map((path) => /^([^/]+)\/migration\.sql$/.exec(path)?.[1])
-		.filter((folder): folder is string => folder !== undefined)
+		.filter((folder) => folder !== undefined)
 		.sort();
 }

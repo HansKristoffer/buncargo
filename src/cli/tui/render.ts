@@ -7,19 +7,22 @@ import { colorizeName } from "../../core/style";
 // Pure pieces of the TUI's frame: every function returns rows of exactly the
 // width asked for, so the frame can be diffed row by row.
 
+/** `text` (ANSI allowed) in at most `width` columns, ending in `…` when cut. */
+function truncate(text: string, width: number): string {
+	// Long lines bypass full-string `Bun.stringWidth` because `Bun.sliceAnsi`
+	// stops once `width` columns have been emitted.
+	const needsDirectSlice = text.length > Math.max(width * 2, 256);
+	return needsDirectSlice || Bun.stringWidth(text) > width
+		? Bun.sliceAnsi(text, 0, width, "…")
+		: text;
+}
+
 /** `text` (ANSI allowed) cut or padded to exactly `width` columns. */
 export function fit(text: string, width: number): string {
 	if (width <= 0) return "";
 
-	// Long lines bypass full-string `Bun.stringWidth` because `Bun.sliceAnsi`
-	// stops once `width` columns have been emitted.
-	const needsDirectSlice = text.length > Math.max(width * 2, 256);
-	const cut =
-		needsDirectSlice || Bun.stringWidth(text) > width
-			? Bun.sliceAnsi(text, 0, width, "…")
-			: text;
+	const cut = truncate(text, width);
 	const pad = width - Bun.stringWidth(cut);
-
 	return `${cut}\u001b[0m${" ".repeat(Math.max(0, pad))}`;
 }
 
@@ -116,17 +119,17 @@ const GLYPH: Record<SidebarState, string> = {
 	off: pc.dim("·"),
 };
 
-interface SidebarEntry {
+export interface SidebarEntry {
 	name: string;
 	state?: SidebarState;
 	/** "exit 1", "stopped", "idle", "running", "ok", "off". */
 	detail?: string;
 	unread: boolean;
-	kind?: "app" | "task";
+	kind: "app" | "task";
 }
 
 type SidebarItem =
-	| { kind: "divider"; label: string }
+	| { kind: "divider" }
 	| { kind: "entry"; selectIndex: number; entry: SidebarEntry };
 
 /** Pinned status box shown at the bottom of the sidebar (e.g. connected to an existing run). */
@@ -134,10 +137,7 @@ export interface SidebarNotice {
 	readonly tone: "connected" | "disconnected";
 	readonly title: string;
 	readonly lines: readonly string[];
-	readonly action?: {
-		readonly key: string;
-		readonly label: string;
-	};
+	readonly action: { readonly key: string; readonly label: string };
 }
 
 interface SidebarLayout {
@@ -149,94 +149,62 @@ interface SidebarLayout {
 	hitAction(paneRow: number): boolean;
 }
 
+/**
+ * The notice's box in at most `maxHeight` rows: whole, without its lines, or
+ * not at all. Its action is always the row above the bottom border.
+ */
 function renderSidebarNotice(
 	notice: SidebarNotice,
 	width: number,
 	maxHeight: number,
-): { rows: string[]; actionRowOffset: number | undefined } {
-	if (width < 12 || maxHeight < 4) {
-		return { rows: [], actionRowOffset: undefined };
-	}
+): string[] {
+	if (width < 12) return [];
 
 	const margin = width >= 16 ? " " : "";
-	const boxWidth = width - margin.length * 2;
-	const innerWidth = boxWidth - 2;
+	const innerWidth = width - margin.length * 2 - 2;
 	const pad = innerWidth >= 6 ? " " : "";
 	const contentWidth = Math.max(1, innerWidth - pad.length * 2);
 	const border = notice.tone === "connected" ? pc.cyan : pc.yellow;
-	const glyph = notice.tone === "connected" ? pc.cyan("●") : pc.yellow("○");
+	const glyph = border(notice.tone === "connected" ? "●" : "○");
 
-	const boxRow = (content: string) =>
-		fit(
-			`${margin}${border("│")}${pad}${fit(content, contentWidth)}${pad}${border("│")}${margin}`,
-			width,
-		);
-	const top = fit(
-		`${margin}${border(`┌${"─".repeat(innerWidth)}┐`)}${margin}`,
-		width,
-	);
-	const mid = fit(
-		`${margin}${border(`├${"─".repeat(innerWidth)}┤`)}${margin}`,
-		width,
-	);
-	const bottom = fit(
-		`${margin}${border(`└${"─".repeat(innerWidth)}┘`)}${margin}`,
-		width,
-	);
-	const titleRow = boxRow(`${glyph} ${pc.bold(notice.title)}`);
-	const actionRow = notice.action
-		? boxRow(
-				`${border(pc.bold(`[${notice.action.key}]`))} ${pc.bold(notice.action.label)}`,
-			)
-		: undefined;
+	const rule = (left: string, right: string) => {
+		const line = border(`${left}${"─".repeat(innerWidth)}${right}`);
+		return fit(`${margin}${line}${margin}`, width);
+	};
+	const boxRow = (content: string) => {
+		const side = border("│");
+		const inner = `${pad}${fit(content, contentWidth)}${pad}`;
+		return fit(`${margin}${side}${inner}${side}${margin}`, width);
+	};
+	const top = [rule("┌", "┐"), boxRow(`${glyph} ${pc.bold(notice.title)}`)];
+	const { key, label } = notice.action;
+	const bottom = [
+		boxRow(`${border(pc.bold(`[${key}]`))} ${pc.bold(label)}`),
+		rule("└", "┘"),
+	];
 
-	const fullHeight = 3 + notice.lines.length + (actionRow ? 2 : 0);
-	if (fullHeight <= maxHeight) {
-		const rows = [
-			top,
-			titleRow,
-			...notice.lines.map((line) => boxRow(pc.dim(line))),
-		];
-		let actionRowOffset: number | undefined;
-		if (actionRow) {
-			actionRowOffset = rows.length + 1;
-			rows.push(mid, actionRow);
-		}
-		rows.push(bottom);
-		return { rows, actionRowOffset };
-	}
+	const lines = notice.lines.map((line) => boxRow(pc.dim(line)));
+	const whole = [...top, ...lines, rule("├", "┤"), ...bottom];
+	if (whole.length <= maxHeight) return whole;
 
-	const compactHeight = 3 + (actionRow ? 1 : 0);
-	if (compactHeight <= maxHeight) {
-		const rows = [top, titleRow];
-		let actionRowOffset: number | undefined;
-		if (actionRow) {
-			actionRowOffset = rows.length;
-			rows.push(actionRow);
-		}
-		rows.push(bottom);
-		return { rows, actionRowOffset };
-	}
-
-	return { rows: [], actionRowOffset: undefined };
+	const compact = [...top, ...bottom];
+	return compact.length <= maxHeight ? compact : [];
 }
 
+/** A selectable item per entry, and a divider between the apps and the tasks after them. */
 function buildSidebarItems(entries: readonly SidebarEntry[]): SidebarItem[] {
-	const items: SidebarItem[] = [];
-	let seenApp = false;
-	let insertedTasksDivider = false;
-
-	entries.forEach((entry, index) => {
-		const isTask = entry.kind === "task";
-		if (!isTask) {
-			seenApp = true;
-		} else if (seenApp && !insertedTasksDivider) {
-			insertedTasksDivider = true;
-			items.push({ kind: "divider", label: "Tasks" });
-		}
-		items.push({ kind: "entry", selectIndex: index + 1, entry });
-	});
+	const items = entries.map((entry, index): SidebarItem => ({
+		kind: "entry",
+		selectIndex: index + 1,
+		entry,
+	}));
+	const firstTask = entries.findIndex((entry) => entry.kind === "task");
+	if (firstTask > 0) items.splice(firstTask, 0, { kind: "divider" });
 	return items;
+}
+
+function sidebarRow(text: string, active: boolean, width: number): string {
+	return active ? `\u001b[7m${fit(text, width)}` : fit(text, width);
 }
 
 function renderSidebarEntry(
@@ -253,27 +221,16 @@ function renderSidebarEntry(
 		Bun.stringWidth(entry.name),
 		Math.max(4, Math.floor((width - 5) / 2)),
 	);
-	const labelBudget = Math.max(0, width - 5 - minNameCols);
-	const label =
-		labelBudget === 0
-			? ""
-			: Bun.stringWidth(rawLabel) > labelBudget
-				? Bun.sliceAnsi(rawLabel, 0, labelBudget, "…")
-				: rawLabel;
+	const label = truncate(rawLabel, Math.max(0, width - 5 - minNameCols));
 	const right = `${pc.dim(label)}${mark}`;
 	const rightWidth = Bun.stringWidth(right);
-	const nameBudget = Math.max(1, width - 4 - rightWidth);
-	const displayName =
-		Bun.stringWidth(entry.name) > nameBudget
-			? Bun.sliceAnsi(entry.name, 0, nameBudget, "…")
-			: entry.name;
+	const displayName = truncate(entry.name, Math.max(1, width - 4 - rightWidth));
 	let name = colorizeName(displayName);
 	if (active) name = displayName;
 	else if (state === "off") name = pc.dim(displayName);
 	const left = ` ${GLYPH[state]} ${name}`;
 	const gap = Math.max(1, width - Bun.stringWidth(left) - rightWidth);
-	const line = `${left}${" ".repeat(gap)}${right}`;
-	return active ? `\u001b[7m${fit(line, width)}` : fit(line, width);
+	return sidebarRow(`${left}${" ".repeat(gap)}${right}`, active, width);
 }
 
 /**
@@ -285,121 +242,73 @@ export function layoutSidebar(
 	selected: number,
 	width: number,
 	height: number,
-	scrollOffset = 0,
+	scrollOffset: number,
 	notice?: SidebarNotice,
 ): SidebarLayout {
-	const rows: string[] = [];
-	const row = (text: string, active: boolean) =>
-		rows.push(active ? `\u001b[7m${fit(text, width)}` : fit(text, width));
-
-	row(` ${selected === 0 ? "▶" : " "} Overview`, selected === 0);
-
 	// Always keep Overview, the top rule and at least one list row above any pinned box.
-	const noticeBudget = Math.max(0, height - 3);
-	const box = notice
-		? renderSidebarNotice(notice, width, noticeBudget)
-		: { rows: [], actionRowOffset: undefined };
-
+	const box = notice ? renderSidebarNotice(notice, width, height - 3) : [];
 	const items = buildSidebarItems(entries);
-	const listHeight = Math.max(0, height - 2 - box.rows.length);
-	const maxOffset = Math.max(0, items.length - listHeight);
-	let offset = clamp(scrollOffset, 0, maxOffset);
+	const listHeight = Math.max(0, height - 2 - box.length);
+	const lastPage = Math.max(0, items.length - listHeight);
 
 	// With more items below and room for it, the last row is reserved for `▼`
 	// so it never overwrites an app's label or `!` badge.
-	const visibleSlotsFor = (candidateOffset: number): number => {
-		if (listHeight <= 0) return 0;
-		const fitsToEnd = candidateOffset + listHeight >= items.length;
-		if (fitsToEnd || listHeight < 2) return listHeight;
-		return listHeight - 1;
-	};
+	const slotsAt = (candidate: number): number =>
+		candidate >= lastPage || listHeight < 2 ? listHeight : listHeight - 1;
 
-	if (selected === 0) {
-		offset = 0;
-	} else if (listHeight > 0) {
-		const selectedItemIndex = items.findIndex(
+	let offset = selected === 0 ? 0 : clamp(scrollOffset, 0, lastPage);
+	if (selected > 0 && listHeight > 0) {
+		const index = items.findIndex(
 			(item) => item.kind === "entry" && item.selectIndex === selected,
 		);
-		if (selectedItemIndex >= 0) {
-			if (selectedItemIndex < offset) {
-				offset = selectedItemIndex;
-				// Keep the "Tasks" divider visible above the first task when it still fits with the task.
-				const canShowDividerAbove =
-					offset > 0 &&
-					items[offset - 1]?.kind === "divider" &&
-					selectedItemIndex < offset - 1 + visibleSlotsFor(offset - 1);
-				if (canShowDividerAbove) {
-					offset -= 1;
-				}
-			} else if (selectedItemIndex >= offset + visibleSlotsFor(offset)) {
-				// If the selected item reaches the final page, anchor at the bottom so `▼` disappears.
-				const lastPageOffset = Math.max(0, items.length - listHeight);
-				if (selectedItemIndex >= lastPageOffset) {
-					offset = lastPageOffset;
-				} else {
-					const slots = listHeight >= 2 ? listHeight - 1 : listHeight;
-					offset = selectedItemIndex - slots + 1;
-				}
-			}
-			offset = clamp(offset, 0, maxOffset);
+		if (index < offset) {
+			// With the "Tasks" divider above the first task, when both fit.
+			const underDivider = items[index - 1]?.kind === "divider";
+			offset = underDivider && slotsAt(index - 1) > 1 ? index - 1 : index;
+		} else if (index >= offset + slotsAt(offset)) {
+			// The final page is anchored at the bottom so `▼` disappears.
+			offset = index >= lastPage ? lastPage : index - slotsAt(index) + 1;
 		}
 	}
 
-	const slots = visibleSlotsFor(offset);
-	const hasAbove = offset > 0;
-	const hasBelow = offset + slots < items.length;
-	const topRule = hasAbove
-		? `${pc.dim("─".repeat(Math.max(0, width - 2)))}${pc.yellow("▲")} `
-		: pc.dim("─".repeat(width));
-	rows.push(topRule);
+	const visible = items.slice(offset, offset + slotsAt(offset));
+	const hasBelow = offset + visible.length < items.length;
+	const ruleWith = (arrow: string) =>
+		`${pc.dim("─".repeat(Math.max(0, width - 2)))}${pc.yellow(arrow)} `;
 
-	const visible = items.slice(offset, offset + slots);
-	for (const item of visible) {
-		if (item.kind === "divider") {
-			const prefix = `─ ${item.label} `;
-			const fillLen = Math.max(0, width - Bun.stringWidth(prefix));
-			rows.push(fit(pc.dim(`${prefix}${"─".repeat(fillLen)}`), width));
-		} else {
-			rows.push(
-				renderSidebarEntry(item.entry, selected === item.selectIndex, width),
-			);
-		}
-	}
-
-	if (hasBelow && listHeight >= 2) {
-		rows.push(
-			`${pc.dim("─".repeat(Math.max(0, width - 2)))}${pc.yellow("▼")} `,
-		);
-	}
-
-	const listRegionHeight = Math.max(0, height - box.rows.length);
-	while (rows.length < listRegionHeight) rows.push(" ".repeat(width));
-	const clippedList = rows.slice(0, listRegionHeight);
-	const lastIdx = clippedList.length - 1;
-	const lastRow = lastIdx >= 0 ? clippedList[lastIdx] : undefined;
-	if (hasBelow && listHeight < 2 && lastRow !== undefined) {
-		clippedList[lastIdx] = fit(
-			`${Bun.sliceAnsi(lastRow, 0, Math.max(0, width - 2))} ${pc.yellow("▼")}`,
+	const rows = [
+		sidebarRow(
+			` ${selected === 0 ? "▶" : " "} Overview`,
+			selected === 0,
 			width,
-		);
-	}
+		),
+		offset > 0 ? ruleWith("▲") : pc.dim("─".repeat(width)),
+		...visible.map((item) =>
+			item.kind === "divider"
+				? fit(pc.dim("─ Tasks ".padEnd(width, "─")), width)
+				: renderSidebarEntry(item.entry, selected === item.selectIndex, width),
+		),
+	];
+	if (hasBelow && listHeight >= 2) rows.push(ruleWith("▼"));
 
-	const clipped = [...clippedList, ...box.rows].slice(0, height);
-	const actionRow =
-		box.actionRowOffset !== undefined
-			? clippedList.length + box.actionRowOffset
-			: undefined;
+	const listRows = Math.max(0, height - box.length);
+	while (rows.length < listRows) rows.push(" ".repeat(width));
+	rows.length = listRows;
+	if (hasBelow && listHeight < 2 && listRows > 0) {
+		// No row to spare for it: over the end of the last one.
+		const last = Bun.sliceAnsi(rows[listRows - 1], 0, Math.max(0, width - 2));
+		rows[listRows - 1] = fit(`${last} ${pc.yellow("▼")}`, width);
+	}
 
 	return {
-		rows: clipped,
+		rows: [...rows, ...box],
 		nextOffset: offset,
 		hitAt: (paneRow) => {
 			if (paneRow === 0) return 0;
-			if (paneRow < 2) return undefined;
 			const item = visible[paneRow - 2];
 			return item?.kind === "entry" ? item.selectIndex : undefined;
 		},
-		hitAction: (paneRow) => actionRow !== undefined && paneRow === actionRow,
+		hitAction: (paneRow) => box.length > 0 && paneRow === height - 2,
 	};
 }
 
@@ -582,20 +491,33 @@ function styleOverviewText(line: OutputLine, text: string): string {
 	});
 }
 
-/** Visual-to-logical mapping for one rendered Overview row (supports drag-selection while wrapped). */
-export interface OverviewRowMap {
+/**
+ * What one drawn row shows of its content, for selecting text in it: an
+ * Overview line, whole or one wrap of it, or a row of an app's buffer.
+ */
+export interface RowMap {
 	readonly lineIndex: number;
-	/** Start display column within `overviewPlainLine(line, nameWidth)`. */
+	/** First display column shown, within the whole line (`overviewPlainLine` for the Overview). */
 	readonly plainStart: number;
-	/** End display column (exclusive) within `overviewPlainLine(line, nameWidth)`. */
+	/** End display column (exclusive) within the whole line. */
 	readonly plainEnd: number;
 	/** Visual column where `plainStart` starts (0 on line's first row, `indentCols` on continuations). */
 	readonly visualIndent: number;
 }
 
+/** A row showing content line `lineIndex` from its start, cut at the pane's edge. */
+export function wholeRow(lineIndex: number): RowMap {
+	return {
+		lineIndex,
+		plainStart: 0,
+		plainEnd: Number.MAX_SAFE_INTEGER,
+		visualIndent: 0,
+	};
+}
+
 interface OverviewLayout {
 	readonly rows: string[];
-	readonly rowMap: readonly (OverviewRowMap | undefined)[];
+	readonly rowMap: readonly (RowMap | undefined)[];
 }
 
 interface OverviewRenderOptions {
@@ -603,8 +525,9 @@ interface OverviewRenderOptions {
 	height: number;
 	scroll: number;
 	nameWidth: number;
-	wrap?: boolean;
-	query?: string;
+	wrap: boolean;
+	/** The search text to highlight; "" for none. */
+	query: string;
 }
 
 /**
@@ -617,7 +540,15 @@ export function layoutOverview(
 ): OverviewLayout {
 	const end = Math.max(0, lines.length - options.scroll);
 	const highlight = (row: string) =>
-		options.query ? highlightMatches(row, options.query, options.width) : row;
+		highlightMatches(row, options.query, options.width);
+	/** The newest line sits on the pane's last row, blank rows above the oldest. */
+	const atBottom = (rows: string[], rowMap: RowMap[]): OverviewLayout => {
+		const blanks = Math.max(0, options.height - rows.length);
+		return {
+			rows: [...Array(blanks).fill(" ".repeat(options.width)), ...rows],
+			rowMap: [...Array(blanks).fill(undefined), ...rowMap],
+		};
+	};
 
 	if (!options.wrap) {
 		const first = Math.max(0, end - options.height);
@@ -627,17 +558,10 @@ export function layoutOverview(
 			const text = styleOverviewText(line, line.text);
 			return highlight(fit(prefix + text, options.width));
 		});
-		const rowMap: Array<OverviewRowMap | undefined> = visible.map((_, i) => ({
-			lineIndex: first + i,
-			plainStart: 0,
-			plainEnd: Number.MAX_SAFE_INTEGER,
-			visualIndent: 0,
-		}));
-		while (rows.length < options.height) {
-			rows.unshift(" ".repeat(options.width));
-			rowMap.unshift(undefined);
-		}
-		return { rows, rowMap };
+		return atBottom(
+			rows,
+			visible.map((_, i) => wholeRow(first + i)),
+		);
 	}
 
 	// Walk backwards from `end - 1` wrapping only enough logical lines to fill `height` rows.
@@ -648,11 +572,9 @@ export function layoutOverview(
 	const indent = " ".repeat(indentCols);
 
 	const collectedRows: string[] = [];
-	const collectedMap: OverviewRowMap[] = [];
+	const collectedMap: RowMap[] = [];
 	for (let i = end - 1; i >= 0 && collectedRows.length < options.height; i--) {
 		const line = lines[i];
-		if (!line) continue;
-
 		const remaining = options.height - collectedRows.length;
 		const segments = wrapTextSegments(
 			Bun.stripANSI(line.text),
@@ -677,16 +599,10 @@ export function layoutOverview(
 		}
 	}
 
-	const rows = collectedRows.reverse();
-	const rowMap: Array<OverviewRowMap | undefined> = collectedMap.reverse();
-	while (rows.length < options.height) {
-		rows.unshift(" ".repeat(options.width));
-		rowMap.unshift(undefined);
-	}
-	return { rows, rowMap };
+	return atBottom(collectedRows.reverse(), collectedMap.reverse());
 }
 
-/** Render a scrollable info/help pane of pre-styled lines. */
+/** A pane of pre-styled lines from line `scroll` on: the info overlay, or a list that starts at its top. */
 export function renderInfo(
 	lines: readonly string[],
 	width: number,

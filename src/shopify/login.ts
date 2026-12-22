@@ -1,4 +1,5 @@
 import {
+	APP_INFO_TIMEOUT_MS,
 	isShopifySessionCurrent,
 	readShopifySession,
 	shopifyAppInfo,
@@ -36,8 +37,10 @@ export function ensureShopifyLogin(input: {
 	const appInfoAnswers =
 		session &&
 		input.linked &&
-		shopifyAppInfo(input.root, input.config, { terminal: input.interactive })
-			.ok;
+		shopifyAppInfo(input.root, input.config, {
+			terminal: input.interactive,
+			timeoutMs: APP_INFO_TIMEOUT_MS,
+		});
 	if (appInfoAnswers) return;
 
 	if (!input.interactive) {

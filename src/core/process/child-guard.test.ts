@@ -49,7 +49,7 @@ test("killing the coordinator closes guarded frpc children without a cleanup dir
 	await writeFile(
 		script,
 		`import { startGuardedChild } from ${JSON.stringify(join(import.meta.dir, "child-guard.ts"))};
- startGuardedChild(process.execPath, ["-e", ${JSON.stringify(`require("node:fs").writeFileSync(${JSON.stringify(pidfile)},String(process.pid)); setInterval(()=>{},1000);`)}]);`,
+ startGuardedChild(process.execPath, ["-e", ${JSON.stringify(`require("node:fs").writeFileSync(${JSON.stringify(pidfile)},String(process.pid)); setInterval(()=>{},1000);`)}], "");`,
 	);
 	const parent = spawn(process.execPath, [script], { stdio: "ignore" });
 	const exited = new Promise<void>((resolve) =>

@@ -197,16 +197,33 @@ async function signalUntilGone(
 ): Promise<void> {
 	signalGroup(child, initialSignal);
 	await waitUntilGone(child, graceMs, descendants);
-	if (!ownedProcessAlive(child)) return;
+	if (!child.pid || !ownedProcessAlive(child)) return;
 
 	// The pid may have changed hands during the grace period.
 	const ours = await stillOurs(child);
-	if (!confirmedOurs(ours, child.pid ?? 0, "SIGKILL")) return;
+	if (!confirmedOurs(ours, child.pid, "SIGKILL")) return;
 
 	signalGroup(child, "SIGKILL");
 	await waitUntilGone(child, 1000);
 	if (ownedProcessAlive(child)) {
 		throw new Error(`Process group ${child.pid} did not exit after SIGKILL`);
+	}
+}
+
+/** Stop a group known to be ours and, when asked, what it started in others. */
+async function stopConfirmed(
+	child: AppChild | DetachedApp,
+	graceMs: number,
+	initialSignal: NodeJS.Signals,
+	withDescendants = false,
+): Promise<void> {
+	const descendants =
+		withDescendants && child.pid ? new Descendants(child.pid) : undefined;
+	await descendants?.record().catch(() => {});
+	try {
+		await signalUntilGone(child, graceMs, initialSignal, descendants);
+	} finally {
+		await descendants?.stopSurvivors().catch(() => {});
 	}
 }
 
@@ -258,18 +275,11 @@ export async function terminateOwnedProcess(
 ): Promise<void> {
 	const initialSignal = options.initialSignal ?? "SIGTERM";
 	try {
-		if (!ownedProcessAlive(child)) return;
+		if (!child.pid || !ownedProcessAlive(child)) return;
 		const ours = await stillOurs(child);
-		if (!confirmedOurs(ours, child.pid ?? 0, initialSignal)) return;
+		if (!confirmedOurs(ours, child.pid, initialSignal)) return;
 
-		const descendants =
-			options.descendants && child.pid ? new Descendants(child.pid) : undefined;
-		await descendants?.record().catch(() => {});
-		try {
-			await signalUntilGone(child, graceMs, initialSignal, descendants);
-		} finally {
-			await descendants?.stopSurvivors().catch(() => {});
-		}
+		await stopConfirmed(child, graceMs, initialSignal, options.descendants);
 	} catch (error) {
 		if (!(error instanceof ProcessIdentityUnreadable)) throw error;
 		console.warn(
@@ -300,17 +310,7 @@ export async function terminateProcessGroup(
 	const check = await checkProcessIdentityAsync(pid, identity);
 	if (!confirmedOurs(check, pid, "SIGTERM")) return false;
 
-	const descendants = options.descendants ? new Descendants(pid) : undefined;
-	await descendants?.record().catch(() => {});
-	try {
-		await signalUntilGone(
-			new DetachedApp(pid, identity),
-			graceMs,
-			"SIGTERM",
-			descendants,
-		);
-	} finally {
-		await descendants?.stopSurvivors().catch(() => {});
-	}
+	const group = new DetachedApp(pid, identity);
+	await stopConfirmed(group, graceMs, "SIGTERM", options.descendants);
 	return true;
 }

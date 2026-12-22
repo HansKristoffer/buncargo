@@ -5,7 +5,6 @@ export { resolveRepoKey } from "./repo-key";
 export {
 	type CheckoutFileSpec,
 	checkoutFileErrors,
-	checkoutFileSpecs,
 	declaredCheckoutFiles,
 } from "./spec";
 export { storeDir } from "./store";

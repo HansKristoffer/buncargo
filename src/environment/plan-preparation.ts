@@ -1,5 +1,7 @@
+import { partition, pick } from "hanzio";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import { cliName } from "../core/runtime-flags";
+import { startableApps } from "../planning";
 import { resolvePrismaConfig } from "../prisma/config";
 import { migrationsFor } from "../prisma/migrations-for";
 import type {
@@ -7,11 +9,9 @@ import type {
 	MigrationConfig,
 	ResolvedApp,
 	ResolvedService,
-	SecretsScopeInput,
 	StartOptions,
 } from "../types";
 import type { StartSecretsSelection } from "./prefetch-secrets";
-import { seedCanOverlap } from "./seed-startup";
 
 /** `prisma db push` in place of `migrate deploy`, for a throwaway database. */
 export const PRISMA_DB_PUSH = "bunx --no-install prisma db push";
@@ -108,86 +108,67 @@ export function planPreparation(
 				: migration,
 		);
 
-	const afterApps =
-		config.seed?.afterApps && config.seed.afterApps.length > 0
-			? config.seed.afterApps
-			: undefined;
-	const hasAfterApps = afterApps !== undefined;
+	const { seed } = config;
+	const spawnsApps = options.spawn && Object.keys(input.apps).length > 0;
+	const afterApps = seed?.afterApps?.length ? seed.afterApps : undefined;
 	const seedMissingApps = (afterApps ?? []).filter(
 		(name) => !(name in input.apps),
 	);
-	const appsSatisfied = seedMissingApps.length === 0;
-	const servicesSatisfied = hasAfterApps
-		? config.seed?.requiredServices !== undefined
-			? config.seed.requiredServices.every((name) => selected.includes(name))
-			: true
-		: prepared(config.seed?.requiredServices);
-
-	const appCount = Object.keys(input.apps).length;
-	const seedSelected = hasAfterApps
-		? appsSatisfied && servicesSatisfied && options.spawn && appCount > 0
-		: servicesSatisfied;
-	const seedAfterApps = hasAfterApps && seedSelected ? afterApps : undefined;
-	const seedBeforeOtherApps = config.seed?.beforeApps !== false;
+	// After its apps, a seed needs them and only the services it names.
+	const seedSelected = afterApps
+		? spawnsApps &&
+			seedMissingApps.length === 0 &&
+			prepared(seed?.requiredServices ?? [])
+		: prepared(seed?.requiredServices);
+	// It opted out of `beforeApps`, and no service waits for it to finish.
 	const seedOverlaps =
-		!hasAfterApps &&
+		!afterApps &&
+		seedSelected &&
+		seed?.beforeApps === false &&
 		options.seed === "auto" &&
-		options.spawn &&
-		appCount > 0 &&
-		seedCanOverlap(config.seed, services, selected);
+		spawnsApps &&
+		!selected.some((name) => services[name].afterPreparation);
 
 	// Containers-only mode brings every selected service up at once.
 	const containersOnly = options.prepare === "containers";
-	const targets = selected.map((key) => [key, services[key]] as const);
-	const earlyServices = Object.fromEntries(
-		targets.filter(
-			([, service]) => containersOnly || !service.afterPreparation,
-		),
+	const [lateNames, earlyNames] = partition(
+		selected,
+		(name) => !containersOnly && services[name].afterPreparation,
 	);
-	const lateServices = containersOnly
-		? {}
-		: Object.fromEntries(
-				targets.filter(([, service]) => service.afterPreparation),
-			);
 
-	const selectedAppNames = Object.keys(input.apps);
-	const integrationSecretScopes =
-		options.prepare === "all"
-			? (config.integrations ?? []).flatMap((integration) =>
-					(
-						integration.secretScopes?.({
-							selectedApps: selectedAppNames,
-							root: input.root,
-							defaults: config.secrets,
-						}) ?? []
-					).map((scope) => [integration.name, scope] as const),
-				)
-			: [];
-	const startableAppNames = Object.entries(input.apps)
-		.filter(([, app]) => app.devCommand !== false)
-		.map(([name]) => name);
-	const reactiveTasks =
-		options.prepare === "all" && options.spawn
+	const preparesAll = options.prepare === "all";
+	const integrationScopes = (
+		preparesAll ? (config.integrations ?? []) : []
+	).flatMap((integration) => {
+		const scopes = integration.secretScopes?.({
+			selectedApps: Object.keys(input.apps),
+			root: input.root,
+			defaults: config.secrets,
+		});
+		return (scopes ?? []).map((scope) => [integration.name, scope] as const);
+	});
+	const tasks =
+		preparesAll && options.spawn
 			? selectReactiveTasks(
 					config.tasks,
-					new Set(startableAppNames),
+					new Set(Object.keys(startableApps(input.apps, false))),
 					new Set(selected),
 				)
 			: {};
-	const taskSecretScopes: (readonly [string, SecretsScopeInput])[] = [];
-	let needsConfigTaskSecrets = false;
-	for (const [name, task] of Object.entries(reactiveTasks)) {
-		if (task.secrets === false) continue;
-		if (task.secrets !== undefined) {
-			taskSecretScopes.push([`task:${name}`, task.secrets]);
-		} else if (task.app === undefined && config.secrets) {
-			needsConfigTaskSecrets = true;
-		}
-	}
-	if (needsConfigTaskSecrets && config.secrets) {
-		taskSecretScopes.unshift(["tasks", config.secrets]);
-	}
-	const extraScopes = [...integrationSecretScopes, ...taskSecretScopes];
+	const taskScopes = Object.entries(tasks).flatMap(([name, task]) =>
+		task.secrets ? [[`task:${name}`, task.secrets] as const] : [],
+	);
+	// A task naming neither a scope nor an app, whose scope is fetched already.
+	const tasksUseDefaults = Object.values(tasks).some(
+		(task) => task.secrets === undefined && task.app === undefined,
+	);
+	const extraScopes = [
+		...integrationScopes,
+		...(tasksUseDefaults && config.secrets
+			? [["tasks", config.secrets] as const]
+			: []),
+		...taskScopes,
+	];
 
 	return {
 		migrations,
@@ -199,24 +180,24 @@ export function planPreparation(
 			config.hooks?.afterContainersReady !== undefined && anySelected,
 		seedSelected,
 		seedOverlaps,
-		seedAfterApps,
+		seedAfterApps: seedSelected ? afterApps : undefined,
 		seedMissingApps,
-		seedBeforeOtherApps,
-		earlyServices,
-		lateServices,
+		seedBeforeOtherApps: seed?.beforeApps !== false,
+		earlyServices: pick(services, earlyNames),
+		lateServices: pick(services, lateNames),
 		secrets: containersOnly
 			? undefined
 			: {
-					apps: options.prepare === "all" ? input.apps : {},
+					apps: preparesAll ? input.apps : {},
 					defaults: config.secrets,
-					seed: config.seed?.secrets,
+					seed: seed?.secrets,
 					includeSeed:
-						options.prepare === "all" &&
+						preparesAll &&
 						options.seed !== "skip" &&
-						config.seed !== undefined &&
+						seed !== undefined &&
 						seedSelected,
 					migrations,
-					...(extraScopes.length > 0 ? { extraScopes } : {}),
+					extraScopes,
 				},
 	};
 }

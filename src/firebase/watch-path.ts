@@ -68,18 +68,17 @@ export function planFunctionsWatch(input: {
 	);
 	if (!hidden) return { kind: "direct" };
 
-	const { realpath } = input;
-	const dir = input.linkDirs.find(
-		(candidate) =>
-			!isIgnoredByFirebaseWatch(candidate) &&
-			!isIgnoredByFirebaseWatch(realpath(candidate)),
-	);
 	if (input.linkDirs.length === 0) {
 		return {
 			kind: "unfixable",
 			reason: "buncargo links the project directory only on macOS and Linux",
 		};
 	}
+	const dir = input.linkDirs.find(
+		(candidate) =>
+			!isIgnoredByFirebaseWatch(candidate) &&
+			!isIgnoredByFirebaseWatch(input.realpath(candidate)),
+	);
 	if (dir === undefined) {
 		return {
 			kind: "unfixable",

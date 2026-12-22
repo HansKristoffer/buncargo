@@ -61,10 +61,8 @@ const SKIP_WALK_DIRS = new Set([
 
 /** Leading directory segments of `pattern` before any glob metacharacter. */
 function staticGlobPrefix(pattern: string): string {
-	const cleaned = pattern.replace(/^\.\//, "");
-	const segments = cleaned.split("/");
 	const prefix: string[] = [];
-	for (const segment of segments) {
+	for (const segment of pattern.split("/")) {
 		if (/[*?[{!]/.test(segment)) break;
 		if (segment) prefix.push(segment);
 	}
@@ -120,46 +118,32 @@ function findWorkspaces(
 		found.set(dir, { dir, scripts });
 	};
 
-	// Coalesce `**` globs by their static prefix so each subtree is walked at
-	// most once instead of walking from the repo root for every glob.
-	const recursiveByPrefix = new Map<string, Bun.Glob[]>();
+	const recursive: { prefix: string; matcher: Bun.Glob }[] = [];
 	for (const glob of globs) {
 		const pattern = `${trimTrailingSlash(glob).replace(/^\.\//, "")}/package.json`;
-		if (!pattern.includes("**")) {
-			for (const path of new Bun.Glob(pattern).scanSync({
-				cwd: root,
-				onlyFiles: true,
-			})) {
-				recordPath(path);
-			}
+		const matcher = new Bun.Glob(pattern);
+		if (pattern.includes("**")) {
+			recursive.push({ prefix: staticGlobPrefix(pattern), matcher });
 			continue;
 		}
-		const prefix = staticGlobPrefix(pattern);
-		const list = recursiveByPrefix.get(prefix);
-		const matcher = new Bun.Glob(pattern);
-		if (list) list.push(matcher);
-		else recursiveByPrefix.set(prefix, [matcher]);
-	}
-
-	// Collapse descendant prefixes under any already-scheduled ancestor prefix
-	// (e.g. `extensions/**` covers `extensions/nested/**`) so each subtree is
-	// walked at most once.
-	const prefixes = [...recursiveByPrefix.keys()].sort(
-		(a, b) => a.length - b.length,
-	);
-	const merged = new Map<string, Bun.Glob[]>();
-	for (const prefix of prefixes) {
-		const matchers = recursiveByPrefix.get(prefix) ?? [];
-		const ancestor = [...merged.keys()].find(
-			(existing) => existing === "" || prefix.startsWith(`${existing}/`),
-		);
-		if (ancestor !== undefined) {
-			merged.get(ancestor)?.push(...matchers);
-		} else {
-			merged.set(prefix, [...matchers]);
+		for (const path of matcher.scanSync({ cwd: root, onlyFiles: true })) {
+			recordPath(path);
 		}
 	}
-	for (const [prefix, matchers] of merged) {
+
+	// Each subtree is walked once: shortest prefix first, a glob joins the walk
+	// that already covers it (`extensions/**` covers `extensions/nested/**`).
+	recursive.sort((a, b) => a.prefix.length - b.prefix.length);
+	const walks = new Map<string, Bun.Glob[]>();
+	for (const { prefix, matcher } of recursive) {
+		const covering = [...walks].find(
+			([walked]) =>
+				walked === "" || walked === prefix || prefix.startsWith(`${walked}/`),
+		);
+		if (covering) covering[1].push(matcher);
+		else walks.set(prefix, [matcher]);
+	}
+	for (const [prefix, matchers] of walks) {
 		for (const path of walkPackageJsonPaths(root, prefix, matchers)) {
 			recordPath(path);
 		}

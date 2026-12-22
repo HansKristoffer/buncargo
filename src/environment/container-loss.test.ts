@@ -2,15 +2,18 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { resolveServices } from "../config/resolve";
 import { runtimeContainer } from "../container-runtime/fake-runtime.testing";
 import type { RuntimeContainer } from "../container-runtime/types";
-import type { RemovalRecord } from "../core/removal-log";
+import { type RemovalRecord, recordEvents } from "../core/removal-log";
+import { useTempHome } from "../core/test-env.testing";
 import { explainMissingContainers, withLossNotice } from "./container-loss";
 
-const SINCE = Date.parse("2026-10-17T09:30:00.000Z");
-const NOW = Date.parse("2026-10-17T10:05:00.000Z");
+// The removal log lives under HOME.
+useTempHome();
+
+const SINCE = Date.now() - 35 * 60_000;
 
 const SWEPT: RemovalRecord = {
 	kind: "containers",
-	at: "2026-10-17T10:00:00.000Z",
+	at: new Date(SINCE + 30 * 60_000).toISOString(),
 	projectName: "shop-ci",
 	root: "/work/shop",
 	runtime: "docker",
@@ -42,26 +45,23 @@ function target(list: () => RuntimeContainer[]) {
 	};
 }
 
-const deps = { now: NOW, records: () => [SWEPT] };
-
 describe("explainMissingContainers", () => {
 	it("says nothing while every selected container is there", async () => {
 		const present = target(() => [
 			container("shop-ci", "db"),
 			container("shop-ci", "redis"),
 		]);
-		expect(
-			await explainMissingContainers(present, SINCE, deps),
-		).toBeUndefined();
+		expect(await explainMissingContainers(present, SINCE)).toBeUndefined();
 	});
 
 	it("names who removed them when one is missing", async () => {
+		await recordEvents([SWEPT]);
 		const gone = target(() => [
 			container("shop-ci", "redis"),
 			container("shop", "db"),
 		]);
-		expect(await explainMissingContainers(gone, SINCE, deps)).toBe(
-			"buncargo's watchdog (pid 4242, user ci, buncargo 12.4.0) removed shop-ci's containers at 2026-10-17T10:00:00.000Z: owner gone for 16s",
+		expect(await explainMissingContainers(gone, SINCE)).toBe(
+			`buncargo's watchdog (pid 4242, user ci, buncargo 12.4.0) removed shop-ci's containers at ${SWEPT.at}: owner gone for 16s`,
 		);
 	});
 
@@ -69,7 +69,7 @@ describe("explainMissingContainers", () => {
 		const down = target(() => {
 			throw new Error("Cannot connect to the Docker daemon");
 		});
-		expect(await explainMissingContainers(down, SINCE, deps)).toBeUndefined();
+		expect(await explainMissingContainers(down, SINCE)).toBeUndefined();
 	});
 });
 

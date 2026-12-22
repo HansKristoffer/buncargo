@@ -35,12 +35,10 @@ export function listProposedVolumes(proposed: readonly VolumeReport[]): void {
 	log.warn("Removing these destroys their data, databases included.");
 }
 
-/** Ask once for every listed volume; Enter keeps them. */
-export function confirmVolumeRemoval(
-	proposed: readonly VolumeReport[],
-): Promise<boolean> {
+/** Ask once for everything listed (`3 volumes`); Enter keeps it. */
+export function confirmRemoval(listed: string): Promise<boolean> {
 	return confirm({
-		question: `Remove ${plural(proposed.length, "volume")}? This cannot be undone.`,
+		question: `Remove ${listed}? This cannot be undone.`,
 		yes: "remove",
 		no: "keep them",
 	});

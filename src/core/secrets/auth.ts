@@ -135,38 +135,12 @@ const rejectedTokens = new Map<string, SecretsError>();
 /** Single-flight 401 refreshes, ref-counted so cancelling all waiters aborts and drains the CLI. */
 const inFlightRefreshes = new SharedRequestCache<string>();
 
-function tokenHash(token: string): string {
-	return sha256Hex(token);
-}
+const rejectedTokenKey = (siteUrl: string, token: string) =>
+	`${siteUrl}|${sha256Hex(token)}`;
 
-function rejectedTokenKey(siteUrl: string, token: string): string {
-	return `${siteUrl}|${tokenHash(token)}`;
-}
-
-/**
- * The error reported when Infisical refuses a token with HTTP 401 and
- * refreshing yields either the same token or another refused token.
- * CLI session refusals become {@link InfisicalLoginError} so `stopsTheRun()`
- * stops startup cleanly and `secrets check` exits with code 2.
- */
-function refusedTokenError(
-	scope: InfisicalScope,
-	error: unknown,
-	isMachine: boolean,
-): SecretsError {
-	if (!isMachine) {
-		return new InfisicalLoginError(
-			`Infisical rejected the CLI session token for ${scope.siteUrl} (HTTP 401).`,
-			scope.siteUrl,
-		);
-	}
-	return error instanceof InfisicalRequestError
-		? error
-		: new InfisicalRequestError(
-				`Infisical rejected the machine identity access token for ${scope.siteUrl} (HTTP 401).`,
-				undefined,
-				401,
-			);
+function throwIfRejected(siteUrl: string, token: string): void {
+	const rejected = rejectedTokens.get(rejectedTokenKey(siteUrl, token));
+	if (rejected) throw rejected;
 }
 
 /**
@@ -196,7 +170,8 @@ export function clearAuthCache(): void {
  * stopped accepting (expired, or a logout elsewhere): on its 401 the token is
  * refreshed once across concurrent callers, skipping the retry when the
  * re-fetched token equals the refused one and negative-caching rejected tokens
- * for the rest of the run.
+ * for the rest of the run. A token exchanged for an organization expires on its
+ * own, under a session that still holds: that one is exchanged again.
  */
 export async function withScopeToken<T>(
 	scope: InfisicalScope,
@@ -207,84 +182,84 @@ export async function withScopeToken<T>(
 	const token = (tokenSignal: AbortSignal) =>
 		credentials
 			? machineToken(scope, credentials, tokenSignal)
-			: cliSessionToken(scope, tokenSignal);
+			: cliSessionToken(scope.siteUrl, tokenSignal);
 	const organizationId =
 		scope.organizationId ?? owningOrganizations.get(projectKey(scope));
-	const scoped = async (raw: string) =>
-		credentials
-			? raw
-			: scopedSessionToken({ ...scope, organizationId }, raw, signal);
-	let lastScoped: { key: string; value: string } | undefined;
+	let exchangeRefused = false;
 	const attempt = async (raw: string) => {
-		const resolvedToken = await scoped(raw);
-		if (!credentials && organizationId && resolvedToken !== raw) {
-			lastScoped = {
-				key: `${scope.siteUrl}|${organizationId}|${raw}`,
-				value: resolvedToken,
-			};
-		}
-		try {
-			return await use(resolvedToken);
-		} catch (error) {
-			// An identity belongs to one organization; a named one is the developer's word.
-			if (credentials || organizationId || !isRefusedProject(error))
+		if (credentials) return use(raw);
+
+		const useToken = async (resolved: string) => {
+			try {
+				return await use(resolved);
+			} catch (error) {
+				if (resolved !== raw && isRefusedToken(error)) {
+					scopedSessionTokens.forgetValue(resolved);
+					exchangeRefused = true;
+				}
 				throw error;
-			return useInOwningOrganization(scope, raw, signal, use, error);
+			}
+		};
+		const named = { ...scope, organizationId };
+		const resolved = await scopedSessionToken(named, raw, signal);
+		try {
+			return await useToken(resolved);
+		} catch (error) {
+			// A named organization is the developer's word.
+			if (organizationId || !isRefusedProject(error)) throw error;
+			return useInOwningOrganization(scope, raw, signal, useToken, error);
 		}
 	};
 
 	const first = await token(signal);
-	const firstRejectedKey = rejectedTokenKey(scope.siteUrl, first);
-	const knownRejected = rejectedTokens.get(firstRejectedKey);
-	if (knownRejected) throw knownRejected;
+	throwIfRejected(scope.siteUrl, first);
 
-	let firstError: unknown;
+	let refusal: InfisicalRequestError;
 	try {
 		return await attempt(first);
 	} catch (error) {
 		if (!isRefusedToken(error)) throw error;
-		firstError = error;
+		refusal = error;
 	}
 
 	// Single-flight refresh across concurrent callers holding the same refused token.
-	const baseKey = credentials
+	const tokens = credentials ? machineTokens : sessionTokens;
+	const key = credentials
 		? machineKey(scope, credentials)
-		: cliSessionKey(scope);
-	const refreshId = `${baseKey}|${tokenHash(first)}`;
+		: cliSessionKey(scope.siteUrl);
+	const refreshKey = `${key}|${sha256Hex(first)}`;
 	const second = await inFlightRefreshes.get(
-		refreshId,
+		refreshKey,
 		(sharedSignal) => {
-			if (lastScoped) {
-				scopedSessionTokens.forget(lastScoped.key, lastScoped.value);
-			}
-			if (credentials) {
-				machineTokens.forget(baseKey, first);
-			} else {
-				sessionTokens.forget(baseKey, first);
-			}
+			tokens.forget(key, first);
 			return token(timeoutSignal(LOAD_TIMEOUT_MS, sharedSignal));
 		},
 		signal,
 	);
-	if (second === first) {
-		const refused = refusedTokenError(scope, firstError, Boolean(credentials));
-		rejectedTokens.set(firstRejectedKey, refused);
-		throw refused;
+	if (second !== first || exchangeRefused) {
+		throwIfRejected(scope.siteUrl, second);
+		// An unchanged session was not what was refused: the next 401 asks again.
+		inFlightRefreshes.forget(refreshKey, first);
+		try {
+			return await attempt(second);
+		} catch (error) {
+			if (!isRefusedToken(error)) throw error;
+			refusal = error;
+		}
 	}
 
-	const secondRejectedKey = rejectedTokenKey(scope.siteUrl, second);
-	const secondKnownRejected = rejectedTokens.get(secondRejectedKey);
-	if (secondKnownRejected) throw secondKnownRejected;
-
-	try {
-		return await attempt(second);
-	} catch (retryError) {
-		if (!isRefusedToken(retryError)) throw retryError;
-		const refused = refusedTokenError(scope, retryError, Boolean(credentials));
-		rejectedTokens.set(firstRejectedKey, refused);
-		rejectedTokens.set(secondRejectedKey, refused);
-		throw refused;
+	// A refused CLI session is a login error, so `stopsTheRun()` stops startup
+	// cleanly and `secrets check` exits with code 2.
+	const refused = credentials
+		? refusal
+		: new InfisicalLoginError(
+				`Infisical rejected the CLI session token for ${scope.siteUrl} (HTTP 401).`,
+				scope.siteUrl,
+			);
+	for (const raw of [first, second]) {
+		rejectedTokens.set(rejectedTokenKey(scope.siteUrl, raw), refused);
 	}
+	throw refused;
 }
 
 function isRefusedProject(error: unknown): error is InfisicalRequestError {
@@ -431,23 +406,22 @@ function machineToken(
 
 const cliBinary = () => infisicalPathOverride() ?? "infisical";
 
-const cliSessionKey = (scope: InfisicalScope) =>
-	`${scope.siteUrl}|${cliBinary()}`;
+const cliSessionKey = (siteUrl: string) => `${siteUrl}|${cliBinary()}`;
 
 /** `infisical user get token`, under the machine-wide CLI lock. */
 function cliSessionToken(
-	scope: InfisicalScope,
+	siteUrl: string,
 	signal: AbortSignal,
 ): Promise<string> {
-	const until = unreachableUntil.get(scope.siteUrl);
+	const until = unreachableUntil.get(siteUrl);
 	if (until !== undefined && Date.now() < until)
-		return Promise.reject(unreachableError(scope));
+		return Promise.reject(unreachableError(siteUrl));
 	const binary = cliBinary();
 	return sessionTokens.get(
-		cliSessionKey(scope),
+		cliSessionKey(siteUrl),
 		(sharedSignal) =>
 			readCliSessionToken(
-				scope,
+				siteUrl,
 				binary,
 				timeoutSignal(LOAD_TIMEOUT_MS, sharedSignal),
 			),
@@ -462,16 +436,16 @@ function cliSessionToken(
  */
 class UnconfirmedLoginError extends InfisicalLoginError {}
 
-function unreachableError(scope: InfisicalScope): SecretsError {
+function unreachableError(siteUrl: string): SecretsError {
 	return new SecretsError(
-		`Infisical at ${scope.siteUrl} is unreachable (offline, or an outage), so the CLI could not check its session.`,
+		`Infisical at ${siteUrl} is unreachable (offline, or an outage), so the CLI could not check its session.`,
 	);
 }
 
 /** Whether `siteUrl` answers at all; any HTTP status counts. No credentials. */
-async function reachable(scope: InfisicalScope): Promise<boolean> {
+async function reachable(siteUrl: string): Promise<boolean> {
 	try {
-		await fetch(`${scope.siteUrl}/api/status`, {
+		await fetch(`${siteUrl}/api/status`, {
 			headers: { "user-agent": "buncargo" },
 			signal: AbortSignal.timeout(CLI_TIMEOUT_MS),
 		});
@@ -482,21 +456,21 @@ async function reachable(scope: InfisicalScope): Promise<boolean> {
 }
 
 async function readCliSessionToken(
-	scope: InfisicalScope,
+	siteUrl: string,
 	binary: string,
 	signal: AbortSignal,
 ): Promise<string> {
 	try {
 		return await withFileLock(
 			stateFilePath("infisical-cli"),
-			() => runCliSessionToken(scope, binary, signal),
+			() => runCliSessionToken(siteUrl, binary, signal),
 			{ timeoutMs: LOCK_TIMEOUT_MS, signal },
 		);
 	} catch (error) {
 		// Probed after the lock is released: other worktrees queue on it.
-		if (error instanceof UnconfirmedLoginError && !(await reachable(scope))) {
-			unreachableUntil.set(scope.siteUrl, Date.now() + UNREACHABLE_FOR_MS);
-			throw unreachableError(scope);
+		if (error instanceof UnconfirmedLoginError && !(await reachable(siteUrl))) {
+			unreachableUntil.set(siteUrl, Date.now() + UNREACHABLE_FOR_MS);
+			throw unreachableError(siteUrl);
 		}
 		throw error;
 	}
@@ -512,7 +486,7 @@ async function readCliSessionToken(
  * within seconds. The output is only matched, never kept or echoed.
  */
 async function runCliSessionToken(
-	scope: InfisicalScope,
+	siteUrl: string,
 	binary: string,
 	signal: AbortSignal,
 ): Promise<string> {
@@ -534,7 +508,7 @@ async function runCliSessionToken(
 				"token",
 				"--plain",
 				"--silent",
-				`--domain=${scope.siteUrl}`,
+				`--domain=${siteUrl}`,
 			],
 			{
 				stdin: "ignore",
@@ -582,25 +556,25 @@ async function runCliSessionToken(
 
 	if (loginFlow)
 		throw new InfisicalLoginError(
-			`The Infisical session for ${scope.siteUrl} has expired: the CLI asked for a login.`,
-			scope.siteUrl,
+			`The Infisical session for ${siteUrl} has expired: the CLI asked for a login.`,
+			siteUrl,
 		);
 	if (deadline.aborted)
 		throw new UnconfirmedLoginError(
-			`The Infisical CLI did not answer within ${CLI_TIMEOUT_MS / 1000}s for ${scope.siteUrl}: an expired session waits there on a login. If you are logged in, it was slow (the network, or a keychain prompt to allow): run the command again.`,
-			scope.siteUrl,
+			`The Infisical CLI did not answer within ${CLI_TIMEOUT_MS / 1000}s for ${siteUrl}: an expired session waits there on a login. If you are logged in, it was slow (the network, or a keychain prompt to allow): run the command again.`,
+			siteUrl,
 		);
 	// Deliberately without the CLI's output, which can contain secrets.
 	if (exitCode !== 0)
 		throw new UnconfirmedLoginError(
-			`No Infisical session for ${scope.siteUrl}.`,
-			scope.siteUrl,
+			`No Infisical session for ${siteUrl}.`,
+			siteUrl,
 		);
 	const token = (await stdout).trim();
 	if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token))
 		throw new InfisicalLoginError(
-			`No Infisical session for ${scope.siteUrl}.`,
-			scope.siteUrl,
+			`No Infisical session for ${siteUrl}.`,
+			siteUrl,
 		);
 	return token;
 }
@@ -733,20 +707,15 @@ export async function ensureSecretsSession(
 	options: { signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {},
 ): Promise<void> {
 	const env = options.env ?? process.env;
-	const sites = new Map<string, InfisicalScope>();
-	const checkedSites = new Set<string>();
-	for (const scope of scopes) {
-		if (checkedSites.has(scope.siteUrl)) continue;
-		checkedSites.add(scope.siteUrl);
-		if (signsInWithCli(env, scope.siteUrl)) sites.set(scope.siteUrl, scope);
-	}
-	if (sites.size === 0) return;
+	const named = new Set(Array.from(scopes, (scope) => scope.siteUrl));
+	const sites = [...named].filter((siteUrl) => signsInWithCli(env, siteUrl));
+	if (sites.length === 0) return;
 
 	const wait = anySignal(options.signal, AbortSignal.timeout(LOAD_TIMEOUT_MS));
 	await Promise.all(
-		[...sites.values()].map(async (scope) => {
+		sites.map(async (siteUrl) => {
 			try {
-				await cliSessionToken(scope, wait);
+				await cliSessionToken(siteUrl, wait);
 			} catch (error) {
 				if (stopsTheRun(error, env)) throw error;
 				options.signal?.throwIfAborted();

@@ -7,7 +7,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isRecord, typedSwitch } from "hanzio";
+import { isOneOf, isRecord } from "hanzio";
 import { readJsonDocumentSync } from "./registry-file";
 
 /** The `package.json` fields buncargo reads; each still needs its own check. */
@@ -53,88 +53,88 @@ export interface DetectedLockfile {
 	readonly manager: PackageManagerSpec;
 }
 
-const LOCKFILES: readonly {
-	readonly file: string;
-	readonly manager: PackageManagerName;
-}[] = [
-	{ file: "bun.lock", manager: "bun" },
-	{ file: "bun.lockb", manager: "bun" },
-	{ file: "pnpm-lock.yaml", manager: "pnpm" },
-	{ file: "yarn.lock", manager: "yarn" },
-	{ file: "package-lock.json", manager: "npm" },
+/** What differs between the package managers; commands are argv words. */
+interface PackageManagerCommands {
+	readonly lockfile: string;
+	readonly configFiles: readonly string[];
+	readonly frozenInstall: readonly string[];
+	readonly addDev: readonly string[];
+	readonly run: readonly string[];
+	readonly exec: readonly string[];
+	/** `exec` as a person types it, when that differs. */
+	readonly execDisplay?: string;
+}
+
+const COMMANDS: Readonly<Record<PackageManagerName, PackageManagerCommands>> = {
+	bun: {
+		lockfile: "bun.lock",
+		configFiles: [".npmrc"],
+		frozenInstall: ["bun", "install", "--frozen-lockfile"],
+		addDev: ["bun", "add", "-d"],
+		run: ["bun", "run"],
+		exec: ["bun", "x", "--no-install"],
+		execDisplay: "bunx --no-install",
+	},
+	pnpm: {
+		lockfile: "pnpm-lock.yaml",
+		configFiles: [".npmrc"],
+		frozenInstall: ["pnpm", "install", "--frozen-lockfile"],
+		addDev: ["pnpm", "add", "-D"],
+		run: ["pnpm", "run"],
+		exec: ["pnpm", "exec"],
+	},
+	yarn: {
+		lockfile: "yarn.lock",
+		configFiles: [".npmrc", ".yarnrc.yml"],
+		frozenInstall: ["yarn", "install", "--frozen-lockfile"],
+		addDev: ["yarn", "add", "-D"],
+		run: ["yarn", "run"],
+		exec: ["yarn"],
+	},
+	npm: {
+		lockfile: "package-lock.json",
+		configFiles: [".npmrc"],
+		frozenInstall: ["npm", "ci"],
+		addDev: ["npm", "install", "-D"],
+		run: ["npm", "run"],
+		exec: ["npm", "exec", "--no", "--"],
+	},
+};
+
+/** Every lockfile looked for, in order: Bun's older binary one too. */
+const LOCKFILES: readonly (readonly [string, PackageManagerName])[] = [
+	["bun.lock", "bun"],
+	["bun.lockb", "bun"],
+	["pnpm-lock.yaml", "pnpm"],
+	["yarn.lock", "yarn"],
+	["package-lock.json", "npm"],
 ];
 
-const DEFAULT_LOCKFILE: Record<PackageManagerName, string> = {
-	bun: "bun.lock",
-	pnpm: "pnpm-lock.yaml",
-	yarn: "yarn.lock",
-	npm: "package-lock.json",
-};
+/** argv for `words`: `bun` is the Bun running this, whatever `PATH` has. */
+function argv(words: readonly string[]): string[] {
+	const [program = "", ...args] = words;
+	return [program === "bun" ? process.execPath : program, ...args];
+}
 
 function packageManagerSpec(
 	name: PackageManagerName,
-	lockfile = DEFAULT_LOCKFILE[name],
+	lockfile = COMMANDS[name].lockfile,
 ): PackageManagerSpec {
-	return typedSwitch(name, {
-		bun: () => ({
-			name: "bun" as const,
-			lockfile,
-			configFiles: [".npmrc"],
-			installCommand: "bun install",
-			frozenInstallDisplay: "bun install --frozen-lockfile",
-			frozenInstallArgs: () => [
-				process.execPath,
-				"install",
-				"--frozen-lockfile",
-			],
-			addDevCommand: (pkg) => `bun add -d ${pkg}`,
-			runScriptArgs: (script) => [process.execPath, "run", script],
-			execArgs: (bin, args) => [
-				process.execPath,
-				"x",
-				"--no-install",
-				bin,
-				...args,
-			],
-			execDisplay: (bin, args) => ["bunx --no-install", bin, ...args].join(" "),
-		}),
-		pnpm: () => ({
-			name: "pnpm" as const,
-			lockfile,
-			configFiles: [".npmrc"],
-			installCommand: "pnpm install",
-			frozenInstallDisplay: "pnpm install --frozen-lockfile",
-			frozenInstallArgs: () => ["pnpm", "install", "--frozen-lockfile"],
-			addDevCommand: (pkg) => `pnpm add -D ${pkg}`,
-			runScriptArgs: (script) => ["pnpm", "run", script],
-			execArgs: (bin, args) => ["pnpm", "exec", bin, ...args],
-			execDisplay: (bin, args) => ["pnpm exec", bin, ...args].join(" "),
-		}),
-		yarn: () => ({
-			name: "yarn" as const,
-			lockfile,
-			configFiles: [".npmrc", ".yarnrc.yml"],
-			installCommand: "yarn install",
-			frozenInstallDisplay: "yarn install --frozen-lockfile",
-			frozenInstallArgs: () => ["yarn", "install", "--frozen-lockfile"],
-			addDevCommand: (pkg) => `yarn add -D ${pkg}`,
-			runScriptArgs: (script) => ["yarn", "run", script],
-			execArgs: (bin, args) => ["yarn", bin, ...args],
-			execDisplay: (bin, args) => ["yarn", bin, ...args].join(" "),
-		}),
-		npm: () => ({
-			name: "npm" as const,
-			lockfile,
-			configFiles: [".npmrc"],
-			installCommand: "npm install",
-			frozenInstallDisplay: "npm ci",
-			frozenInstallArgs: () => ["npm", "ci"],
-			addDevCommand: (pkg) => `npm install -D ${pkg}`,
-			runScriptArgs: (script) => ["npm", "run", script],
-			execArgs: (bin, args) => ["npm", "exec", "--no", "--", bin, ...args],
-			execDisplay: (bin, args) => ["npm exec --no --", bin, ...args].join(" "),
-		}),
-	});
+	const { configFiles, frozenInstall, addDev, run, exec, execDisplay } =
+		COMMANDS[name];
+	return {
+		name,
+		lockfile,
+		configFiles,
+		installCommand: `${name} install`,
+		frozenInstallDisplay: frozenInstall.join(" "),
+		frozenInstallArgs: () => argv(frozenInstall),
+		addDevCommand: (pkg) => [...addDev, pkg].join(" "),
+		runScriptArgs: (script) => argv([...run, script]),
+		execArgs: (bin, args) => argv([...exec, bin, ...args]),
+		execDisplay: (bin, args) =>
+			[execDisplay ?? exec.join(" "), bin, ...args].join(" "),
+	};
 }
 
 /** A config file whose `${VAR}` references name variables the environment lacks. */
@@ -194,14 +194,10 @@ export function unsetConfigVariables(
 
 /** First known lockfile directly in `dir`, or `undefined` when none exists. */
 export function findLockfile(dir: string): DetectedLockfile | undefined {
-	for (const entry of LOCKFILES) {
-		const path = join(dir, entry.file);
+	for (const [name, manager] of LOCKFILES) {
+		const path = join(dir, name);
 		if (existsSync(path)) {
-			return {
-				path,
-				name: entry.file,
-				manager: packageManagerSpec(entry.manager, entry.file),
-			};
+			return { path, name, manager: packageManagerSpec(manager, name) };
 		}
 	}
 	return undefined;
@@ -213,10 +209,7 @@ export function parsePackageManagerField(
 ): PackageManagerName | undefined {
 	if (typeof value !== "string") return undefined;
 	const name = value.trim().split("@")[0]?.toLowerCase();
-	if (name === "bun" || name === "pnpm" || name === "yarn" || name === "npm") {
-		return name;
-	}
-	return undefined;
+	return isOneOf(["bun", "pnpm", "yarn", "npm"], name) ? name : undefined;
 }
 
 /**
@@ -234,9 +227,7 @@ export function detectPackageManager(dir: string): PackageManagerSpec {
 	const fromManifest = parsePackageManagerField(
 		readPackageJson(dir)?.packageManager,
 	);
-	if (fromManifest) return packageManagerSpec(fromManifest);
-
-	return packageManagerSpec("bun");
+	return packageManagerSpec(fromManifest ?? "bun");
 }
 
 /** Positive `packages` patterns of a `pnpm-workspace.yaml`, or `undefined`. */

@@ -1,24 +1,24 @@
 import { arch, platform } from "node:os";
 import { containerRuntimeDisplayName } from "../container-runtime/names";
+import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
 import {
 	ContainerRuntimeUnavailableError,
+	type EnsureRuntimeOptions,
 	type RuntimeAvailability,
 } from "../container-runtime/types";
 import { abortableSleep, remainingTime } from "../core/deadline";
 import { isCI } from "../core/runtime-flags";
 import { formatDone, formatStep, formatWait } from "../core/style";
-import type { AppleCliResult, AppleContainerCli } from "./cli";
+import type { AppleContainerCli } from "./cli";
 import { APPLE_CONTAINER_COMMAND, createAppleContainerCli } from "./cli";
 
-const DISPLAY_NAME = containerRuntimeDisplayName("apple");
-
-export interface EnsureAppleContainerOptions {
-	signal?: AbortSignal;
-	autoStart?: boolean;
-	/** Whether this is CI, where a stopped service is waited for rather than started. */
-	ci?: boolean;
-	timeoutMs?: number;
-	verbose?: boolean;
+function unavailable(remediation: string): ContainerRuntimeUnavailableError {
+	const displayName = containerRuntimeDisplayName("apple");
+	return new ContainerRuntimeUnavailableError(
+		"apple",
+		displayName,
+		remediation,
+	);
 }
 
 /** Apple's runtime is Apple silicon macOS only; nothing else can run it. */
@@ -26,19 +26,9 @@ export function isAppleContainerSupported(): boolean {
 	return platform() === "darwin" && arch() === "arm64";
 }
 
-function unsupportedPlatformMessage(): string {
-	return `Apple container requires macOS on Apple silicon (this host is ${platform()}/${arch()}). Use docker.runtime: "docker".`;
-}
-
-function installMessage(): string {
-	return `Install it from https://github.com/apple/container, or point docker.binary / BUNCARGO_CONTAINER_BINARY at the "${APPLE_CONTAINER_COMMAND}" binary.`;
-}
-
 /** Whether this machine can run Apple's runtime and has it installed. */
-export function isAppleContainerInstalled(
-	cli: AppleContainerCli = createAppleContainerCli(),
-): boolean {
-	return isAppleContainerSupported() && cli.found;
+export function isAppleContainerInstalled(): boolean {
+	return isAppleContainerSupported() && createAppleContainerCli().found;
 }
 
 /**
@@ -60,11 +50,11 @@ export function appleContainerAvailability(
  * container a checkout has.
  */
 export function appleAvailabilityFromStatus(
-	status: AppleCliResult,
+	status: RuntimeCliResult,
 ): RuntimeAvailability {
 	if (status.ok) return { state: "up" };
 
-	if (status.timedOut) {
+	if (status.status === "timedOut") {
 		return {
 			state: "unreachable",
 			detail: "Apple container did not answer in time",
@@ -95,7 +85,9 @@ const START_REMEDIATION = `Run \`${APPLE_CONTAINER_COMMAND} system start\` and t
  * offers one: that needs the command run once in a terminal, which no retry
  * of ours replaces.
  */
-export function appleStartFailureRemediation(started: AppleCliResult): string {
+export function appleStartFailureRemediation(
+	started: RuntimeCliResult,
+): string {
 	const detail = started.stderr.trim();
 	const lastError = detail ? ` Last error: ${detail}` : "";
 	const noKernel = /kernel/i.test(`${started.stderr}\n${started.stdout}`);
@@ -117,24 +109,22 @@ export function appleStartFailureRemediation(started: AppleCliResult): string {
  */
 export async function ensureAppleContainerRunning(
 	cli: AppleContainerCli,
-	options: EnsureAppleContainerOptions = {},
+	options: EnsureRuntimeOptions = {},
 ): Promise<void> {
+	const ci = isCI();
 	const {
-		ci = isCI(),
 		autoStart = !ci,
 		timeoutMs = 60_000,
 		verbose = true,
+		signal,
 	} = options;
 
 	if (!isAppleContainerSupported()) {
-		throw new ContainerRuntimeUnavailableError(
-			"apple",
-			DISPLAY_NAME,
-			unsupportedPlatformMessage(),
+		throw unavailable(
+			`Apple container requires macOS on Apple silicon (this host is ${platform()}/${arch()}). Use docker.runtime: "docker".`,
 		);
 	}
 
-	const { signal } = options;
 	const deadline = performance.now() + timeoutMs;
 	const running = async () => {
 		const status = await cli.runAsync(["system", "status"], {
@@ -147,23 +137,15 @@ export async function ensureAppleContainerRunning(
 	if (await running()) return;
 
 	if (!cli.found) {
-		throw new ContainerRuntimeUnavailableError(
-			"apple",
-			DISPLAY_NAME,
-			installMessage(),
+		throw unavailable(
+			`Install it from https://github.com/apple/container, or point docker.binary / BUNCARGO_CONTAINER_BINARY at the "${APPLE_CONTAINER_COMMAND}" binary.`,
 		);
 	}
 
 	const action = appleStartAction(autoStart, ci);
-	if (action === "refuse") {
-		throw new ContainerRuntimeUnavailableError(
-			"apple",
-			DISPLAY_NAME,
-			START_REMEDIATION,
-		);
-	}
+	if (action === "refuse") throw unavailable(START_REMEDIATION);
 
-	let started: AppleCliResult | undefined;
+	let started: RuntimeCliResult | undefined;
 	if (action === "start") {
 		if (verbose) {
 			console.log(
@@ -180,11 +162,7 @@ export async function ensureAppleContainerRunning(
 		// kernel prompt) will not come up by waiting: say so now, not after
 		// the timeout.
 		if (!started.ok && !(await running())) {
-			throw new ContainerRuntimeUnavailableError(
-				"apple",
-				DISPLAY_NAME,
-				appleStartFailureRemediation(started),
-			);
+			throw unavailable(appleStartFailureRemediation(started));
 		}
 	}
 
@@ -201,9 +179,7 @@ export async function ensureAppleContainerRunning(
 		}
 	}
 
-	throw new ContainerRuntimeUnavailableError(
-		"apple",
-		DISPLAY_NAME,
+	throw unavailable(
 		started ? appleStartFailureRemediation(started) : START_REMEDIATION,
 	);
 }

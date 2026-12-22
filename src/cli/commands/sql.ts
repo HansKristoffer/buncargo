@@ -159,13 +159,11 @@ const PRESET_LABELS: Partial<Record<DockerPresetName, string>> = {
 
 /**
  * SQL for the client: one `-c` query, or a script on its stdin. A script's
- * `bytes` are fed as they are (a host file); without them the client reads
- * the caller's own stdin, unread. `text` is there only when `--json` had to
- * read the script to decide whether to wrap it.
+ * `bytes` are fed as they are: a host file, or stdin when `--json` had to look
+ * at it. Without them the client reads the caller's own stdin, unread.
  */
 type SqlInput =
-	| { kind: "query"; text: string }
-	| { kind: "script"; bytes?: Uint8Array; text?: string };
+	{ kind: "query"; text: string } | { kind: "script"; bytes?: Uint8Array };
 
 interface SqlClientInvocation {
 	/** Argv inside the service's container. */
@@ -178,6 +176,13 @@ interface SqlClientInvocation {
 	plainReason?: string;
 }
 
+/** The SQL `--json` decides on; `resolveInput` read a script's bytes for it. */
+function sqlText(input: SqlInput): string {
+	return input.kind === "query"
+		? input.text
+		: new TextDecoder().decode(input.bytes);
+}
+
 /**
  * The client argv for one preset, run inside its own container: the client
  * always matches the server, nothing has to be installed on the host, and the
@@ -188,21 +193,21 @@ export function sqlClientCommand(
 	credentials: Credentials | undefined,
 	options: {
 		input?: SqlInput;
-		json?: boolean;
+		json: boolean;
 		/** Postgres: another database than the service's own. */
 		database?: string;
 		/** Arguments after `--`, for the client. */
-		clientArgs?: readonly string[];
+		clientArgs: readonly string[];
 	},
 ): SqlClientInvocation {
-	const { input, json = false, clientArgs = [] } = options;
+	const { input, json, clientArgs } = options;
 	if (json && input === undefined) {
 		throw new CliError(
 			"--json needs SQL: pass --command, -- -f <file>, or pipe it on stdin.",
 		);
 	}
 
-	const script = input?.kind === "script" ? input : undefined;
+	const stdin = input?.kind === "script" ? input.bytes : undefined;
 
 	return typedSwitch(
 		preset,
@@ -224,10 +229,7 @@ export function sqlClientCommand(
 					return { command: [...psql, ...clientArgs], jsonWrapped: false };
 				}
 
-				const plan =
-					json && input.text !== undefined
-						? planJsonQuery(input.text)
-						: undefined;
+				const plan = json ? planJsonQuery(sqlText(input)) : undefined;
 				const stopOnError = ["-v", "ON_ERROR_STOP=1"];
 				if (plan?.wrap) {
 					return {
@@ -244,16 +246,15 @@ export function sqlClientCommand(
 					};
 				}
 
-				const plainReason = plan?.wrap === false ? plan.reason : undefined;
 				// `-f -` rather than a bare stdin: psql then names the line of
 				// an error (`psql:<stdin>:3: ERROR`).
 				const source =
 					input.kind === "query" ? ["-c", input.text] : ["-f", "-"];
 				return {
 					command: [...psql, ...stopOnError, ...clientArgs, ...source],
-					stdin: script?.bytes,
+					stdin,
 					jsonWrapped: false,
-					plainReason,
+					plainReason: plan?.reason,
 				};
 			},
 			clickhouse: () => {
@@ -274,7 +275,7 @@ export function sqlClientCommand(
 				const format = json ? ["--format", "JSONEachRow"] : [];
 				return {
 					command: [...client, ...query, ...format, ...clientArgs],
-					stdin: script?.bytes,
+					stdin,
 					jsonWrapped: false,
 				};
 			},
@@ -284,7 +285,7 @@ export function sqlClientCommand(
 					input?.kind === "query" ? splitCommandLine(input.text) : [];
 				return {
 					command: ["redis-cli", ...clientArgs, ...words],
-					stdin: script?.bytes,
+					stdin,
 					jsonWrapped: false,
 				};
 			},
@@ -307,7 +308,7 @@ export function extractScriptFiles(clientArgs: readonly string[]): {
 	const files: string[] = [];
 	const rest: string[] = [];
 	for (let index = 0; index < clientArgs.length; index++) {
-		const arg = clientArgs[index] as string;
+		const arg = clientArgs[index];
 		const next = clientArgs[index + 1];
 		const separate = (arg === "-f" || arg === "--file") && next !== undefined;
 		if (separate) {
@@ -349,6 +350,12 @@ export function psqlHasOwnInput(clientArgs: readonly string[]): boolean {
 	});
 }
 
+interface DatabaseService {
+	name: string;
+	preset: DockerPresetName;
+	service: ResolvedService;
+}
+
 /**
  * The named service, or the config's first service of one of `presets`:
  * `--db` in a config that lists ClickHouse first means its Postgres.
@@ -357,7 +364,7 @@ function pickService(
 	services: Record<string, ResolvedService>,
 	name: string | undefined,
 	presets: readonly DockerPresetName[],
-): { name: string; preset: DockerPresetName; service: ResolvedService } {
+): DatabaseService {
 	const candidates = Object.entries(services).flatMap(([key, service]) => {
 		const { preset } = service;
 		return preset ? [{ name: key, preset, service }] : [];
@@ -392,38 +399,25 @@ function pickService(
  * needs no `--detach`, which it refuses.
  */
 function notRunningError(
-	service: string,
-	projectName: string,
-	preset: DockerPresetName,
+	env: AnyDevEnvironment,
+	{ name, preset }: DatabaseService,
 ): CliError {
 	const hints = [
 		"Start the containers (it returns once they are up; no --detach): buncargo dev --up-only",
 	];
 	if (preset === "postgres") {
 		hints.push(
-			`Or start only ${service} with a fresh database: buncargo sql --create-scratch=<name>`,
+			`Or start only ${name} with a fresh database: buncargo sql --create-scratch=<name>`,
 		);
 	}
 
-	return new CliError(`${service} is not running for ${projectName}.`, hints);
+	return new CliError(`${name} is not running for ${env.projectName}.`, hints);
 }
 
-interface SqlRequest {
-	service?: string;
-	query?: string;
-	json: boolean;
-	createScratch?: string;
-	dropScratch?: string;
-	db?: string;
-	url: boolean;
-	clientArgs: string[];
-}
+type SqlArguments = Parsed<typeof SQL_SPEC>;
 
-function sqlRequest({
-	values,
-	positionals: [service],
-	passthrough,
-}: Parsed<typeof SQL_SPEC>): SqlRequest {
+/** The rules between `sql`'s flags. */
+function refuseFlagConflicts({ values, passthrough }: SqlArguments): void {
 	const query = values.command;
 	const createScratch = values["create-scratch"];
 	const dropScratch = values["drop-scratch"];
@@ -452,17 +446,6 @@ function sqlRequest({
 		);
 	}
 	if (problems.length > 0) throw argumentsError(problems, "sql");
-
-	return {
-		service,
-		query,
-		json: values.json,
-		createScratch,
-		dropScratch,
-		db,
-		url,
-		clientArgs: [...passthrough],
-	};
 }
 
 /** What `buncargo sql` reaches outside itself. */
@@ -516,51 +499,78 @@ async function readScriptFile(
  * get their arguments and stdin as they are.
  */
 async function resolveInput(
-	request: SqlRequest,
+	{ values: { command: query, json }, passthrough }: SqlArguments,
 	preset: DockerPresetName,
 	deps: SqlDeps,
-): Promise<{ input?: SqlInput; clientArgs: string[] }> {
+): Promise<{ input?: SqlInput; clientArgs: readonly string[] }> {
 	const psql = preset === "postgres";
-	const { files, rest } = psql
-		? extractScriptFiles(request.clientArgs)
-		: { files: [], rest: request.clientArgs };
+	const { files, rest: clientArgs } = psql
+		? extractScriptFiles(passthrough)
+		: { files: [], rest: passthrough };
 
-	if (request.query !== undefined && files.length > 0) {
-		throw argumentsError(
-			["Pass SQL one way: --command or -f, not both."],
-			"sql",
-		);
-	}
-	if (request.query !== undefined) {
-		return { input: { kind: "query", text: request.query }, clientArgs: rest };
-	}
-
-	const decode = (bytes: Uint8Array) =>
-		request.json ? new TextDecoder().decode(bytes) : undefined;
-	const stdinOnly = files.length === 1 && files[0] === "-";
-	if (files.length > 0 && !(stdinOnly && !request.json)) {
-		const parts: Uint8Array[] = [];
-		for (const file of files) parts.push(await readScriptFile(deps, file));
-		const bytes = Buffer.concat(parts);
-		return {
-			input: { kind: "script", bytes, text: decode(bytes) },
-			clientArgs: rest,
-		};
-	}
-	if (stdinOnly) return { input: { kind: "script" }, clientArgs: rest };
-
-	const ownInput = psql ? psqlHasOwnInput(rest) : rest.length > 0;
-	if (ownInput || deps.stdinIsTerminal()) return { clientArgs: rest };
-
-	if (!(psql && request.json)) {
-		return { input: { kind: "script" }, clientArgs: rest };
+	if (query !== undefined) {
+		if (files.length > 0) {
+			throw argumentsError(
+				["Pass SQL one way: --command or -f, not both."],
+				"sql",
+			);
+		}
+		return { input: { kind: "query", text: query }, clientArgs };
 	}
 
-	const bytes = await deps.readStdin();
-	return {
-		input: { kind: "script", bytes, text: decode(bytes) },
-		clientArgs: rest,
+	if (files.length === 0) {
+		const ownInput = psql ? psqlHasOwnInput(clientArgs) : clientArgs.length > 0;
+		if (ownInput || deps.stdinIsTerminal()) return { clientArgs };
+	}
+
+	// Piped SQL is a script like `-f -`.
+	const sources = files.length > 0 ? files : ["-"];
+	const stdinOnly = sources.length === 1 && sources[0] === "-";
+	if (stdinOnly && !(psql && json)) {
+		return { input: { kind: "script" }, clientArgs };
+	}
+
+	const parts: Uint8Array[] = [];
+	for (const file of sources) parts.push(await readScriptFile(deps, file));
+	return { input: { kind: "script", bytes: Buffer.concat(parts) }, clientArgs };
+}
+
+/**
+ * Create or drop `scratch_<name>`. A created one answers with its URL alone on
+ * stdout, so it can be captured:
+ * `DATABASE_URL=$(buncargo sql --create-scratch=x) bun test`.
+ */
+async function runScratch(
+	env: AnyDevEnvironment,
+	target: DatabaseService,
+	name: string,
+	action: "create" | "drop",
+	deps: SqlDeps,
+): Promise<number> {
+	const credentials = postgresCredentials(target.service);
+	const request = {
+		serviceName: target.name,
+		command: scratchCommand(credentials, name, action),
+		tty: false,
 	};
+
+	let argv = await deps.execArgv(env, request);
+	// It is for a command about to run against it: start the one service it
+	// lives in, as `dev --up-only` would, rather than send the caller off to
+	// start the whole stack.
+	if (!argv && action === "create") {
+		await deps.startService(env, target.name);
+		argv = await deps.execArgv(env, request);
+	}
+	if (!argv) throw notRunningError(env, target);
+
+	const code = await deps.spawn(argv, { cwd: env.root, stdout: "ignore" });
+
+	const port = env.ports[target.name];
+	if (code === 0 && action === "create" && port !== undefined) {
+		deps.print(databaseUrl(credentials, port, `${SCRATCH_PREFIX}${name}`));
+	}
+	return code;
 }
 
 /**
@@ -568,23 +578,23 @@ async function resolveInput(
  * so nobody greps the compose file for credentials or `docker exec`s into
  * another worktree's Postgres.
  */
-export function runSql(
-	parsed: Parsed<typeof SQL_SPEC>,
+export async function runSql(
+	parsed: SqlArguments,
 	deps: SqlDeps,
 ): Promise<number> {
-	return sql(sqlRequest(parsed), deps);
-}
-
-async function sql(request: SqlRequest, deps: SqlDeps): Promise<number> {
-	const { createScratch, dropScratch, db } = request;
-	const scratch = createScratch ?? dropScratch;
-	if (db !== undefined) assertDatabaseName(db, "--db");
+	refuseFlagConflicts(parsed);
+	const {
+		values: { db, json, url, "create-scratch": create, "drop-scratch": drop },
+		positionals: [service],
+	} = parsed;
+	if (db !== undefined) assertDatabaseName(db);
 
 	const env = await deps.loadEnv();
-	const postgresOnly = scratch !== undefined || db !== undefined || request.url;
+	const postgresOnly =
+		create !== undefined || drop !== undefined || db !== undefined || url;
 	const target = pickService(
 		env.services,
-		request.service,
+		service,
 		postgresOnly ? ["postgres"] : DEFAULT_PRESETS,
 	);
 	if (postgresOnly && target.preset !== "postgres") {
@@ -594,75 +604,45 @@ async function sql(request: SqlRequest, deps: SqlDeps): Promise<number> {
 		);
 	}
 
-	if (request.url && createScratch === undefined) {
+	if (create !== undefined) {
+		return runScratch(env, target, create, "create", deps);
+	}
+	if (drop !== undefined) return runScratch(env, target, drop, "drop", deps);
+
+	if (url) {
 		const credentials = postgresCredentials(target.service);
 		const port = servicePort(env, target.name);
 		deps.print(databaseUrl(credentials, port, db ?? credentials.database));
 		return 0;
 	}
 
-	const { input, clientArgs } =
-		scratch === undefined
-			? await resolveInput(request, target.preset, deps)
-			: { clientArgs: [] };
-	const invocation =
-		scratch === undefined
-			? sqlClientCommand(target.preset, target.service.credentials, {
-					input,
-					json: request.json,
-					database: db,
-					clientArgs,
-				})
-			: {
-					command: scratchCommand(
-						postgresCredentials(target.service),
-						scratch,
-						createScratch !== undefined ? "create" : "drop",
-					),
-					jsonWrapped: false,
-				};
-	if (invocation.plainReason) {
+	const { input, clientArgs } = await resolveInput(parsed, target.preset, deps);
+	const { command, stdin, jsonWrapped, plainReason } = sqlClientCommand(
+		target.preset,
+		target.service.credentials,
+		{ input, json, database: db, clientArgs },
+	);
+	if (plainReason) {
 		deps.warn(
-			`--json prints the rows of one SELECT or WITH query; this SQL ${invocation.plainReason}, so it ran as plain SQL.`,
+			`--json prints the rows of one SELECT or WITH query; this SQL ${plainReason}, so it ran as plain SQL.`,
 		);
 	}
 
-	const execRequest = {
+	const argv = await deps.execArgv(env, {
 		serviceName: target.name,
-		command: invocation.command,
-		tty: input === undefined && scratch === undefined && deps.isInteractive(),
-	};
-	let argv = await deps.execArgv(env, execRequest);
-	// A scratch database is for a command about to run against it: start the
-	// one service it lives in, as `dev --up-only` would, rather than send the
-	// caller off to start the whole stack.
-	if (!argv && createScratch !== undefined) {
-		await deps.startService(env, target.name);
-		argv = await deps.execArgv(env, execRequest);
-	}
-	if (!argv) {
-		throw notRunningError(target.name, env.projectName, target.preset);
-	}
+		command,
+		tty: input === undefined && deps.isInteractive(),
+	});
+	if (!argv) throw notRunningError(env, target);
 
-	// A scratch database answers with its URL alone on stdout, so it can be
-	// captured: `DATABASE_URL=$(buncargo sql --create-scratch=x) bun test`.
-	const code = await deps.spawn(argv, {
+	return deps.spawn(argv, {
 		cwd: env.root,
-		stdin: invocation.stdin,
-		stdout: scratch === undefined ? "inherit" : "ignore",
-		onStderr: invocation.jsonWrapped
+		stdin,
+		stdout: "inherit",
+		onStderr: jsonWrapped
 			? (text) => deps.warn(unwrapJsonErrors(text).trimEnd())
 			: undefined,
 	});
-
-	const port = (env.ports as Record<string, number | undefined>)[target.name];
-	if (code === 0 && createScratch !== undefined && port !== undefined) {
-		const credentials = postgresCredentials(target.service);
-		deps.print(
-			databaseUrl(credentials, port, `${SCRATCH_PREFIX}${createScratch}`),
-		);
-	}
-	return code;
 }
 
 const PRODUCTION_SQL_DEPS: SqlDeps = {

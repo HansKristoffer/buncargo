@@ -211,18 +211,38 @@ export function readAllOffsetClaims(
 }
 
 /**
- * Change the claims under the claims lock, read strictly, and write them back
- * when `change` returns the keys it changed.
+ * Change claims under the claims lock, read strictly. `change` is given each
+ * claim under `keys` as it is now, and returns what becomes of it: another
+ * claim, `"drop"`, or undefined to leave it. Returns the keys it changed.
  */
-async function updateOffsetClaims(
-	change: (claims: Record<string, OffsetClaim>) => string[],
+async function changeOffsetClaims(
+	keys: readonly string[],
+	change: (key: string, claim: OffsetClaim) => OffsetClaim | "drop" | undefined,
 ): Promise<string[]> {
+	if (keys.length === 0) return [];
 	return withFileLock(getOffsetClaimsPath(), async () => {
 		const claims = readAllOffsetClaims({ strict: true });
-		const changed = change(claims);
+		const changed: string[] = [];
+		for (const key of keys) {
+			const next = key in claims ? change(key, claims[key]) : undefined;
+			if (next === undefined) continue;
+			if (next === "drop") delete claims[key];
+			else claims[key] = next;
+			changed.push(key);
+		}
 		if (changed.length > 0) writeOffsetClaims(claims);
 		return changed;
 	});
+}
+
+/** The claims of `claims` that `keep` keeps, under the same keys. */
+export function filterClaims(
+	claims: Record<string, OffsetClaim>,
+	keep: (key: string, claim: OffsetClaim) => boolean,
+): Record<string, OffsetClaim> {
+	return Object.fromEntries(
+		Object.entries(claims).filter(([key, claim]) => keep(key, claim)),
+	);
 }
 
 /** Only confirmed deletion retires a checkout from allocation. */
@@ -234,11 +254,7 @@ export function claimCheckoutExists(key: string, claim: OffsetClaim): boolean {
 export function existingCheckoutClaims(
 	claims: Record<string, OffsetClaim>,
 ): Record<string, OffsetClaim> {
-	return Object.fromEntries(
-		Object.entries(claims).filter(([key, claim]) =>
-			claimCheckoutExists(key, claim),
-		),
-	);
+	return filterClaims(claims, claimCheckoutExists);
 }
 
 /**
@@ -259,26 +275,12 @@ export async function markDeletedOffsetClaims(input: {
 	back: readonly string[];
 	at: string;
 }): Promise<void> {
-	if (input.seen.length === 0 && input.back.length === 0) return;
-	await updateOffsetClaims((claims) => {
-		const stamped = input.seen.filter((key) => {
-			const claim = claims[key];
-			return (
-				claim !== undefined &&
-				claim.deletedSeenAt === undefined &&
-				checkoutDeleted(offsetClaimRoot(key, claim))
-			);
-		});
-		for (const key of stamped) claims[key].deletedSeenAt = input.at;
-
-		const cleared = input.back.filter((key) => {
-			const claim = claims[key];
-			return (
-				claim?.deletedSeenAt !== undefined && claimCheckoutExists(key, claim)
-			);
-		});
-		for (const key of cleared) delete claims[key].deletedSeenAt;
-		return [...stamped, ...cleared];
+	await changeOffsetClaims([...input.seen, ...input.back], (key, claim) => {
+		const exists = claimCheckoutExists(key, claim);
+		const stamped = claim.deletedSeenAt !== undefined;
+		if (!exists && !stamped) return { ...claim, deletedSeenAt: input.at };
+		if (exists && stamped) return { ...claim, deletedSeenAt: undefined };
+		return undefined;
 	});
 }
 
@@ -286,25 +288,15 @@ export async function markDeletedOffsetClaims(input: {
 export async function dropDeletedOffsetClaims(
 	keys: readonly string[],
 ): Promise<void> {
-	if (keys.length === 0) return;
-	await updateOffsetClaims((claims) => {
-		const dropped = keys.filter((key) => {
-			const claim = claims[key];
-			return (
-				claim !== undefined && checkoutDeleted(offsetClaimRoot(key, claim))
-			);
-		});
-		for (const key of dropped) delete claims[key];
-		return dropped;
-	});
+	await changeOffsetClaims(keys, (key, claim) =>
+		claimCheckoutExists(key, claim) ? undefined : "drop",
+	);
 }
 
 /** Every claim of the checkout at `root`, its dev claim and its suffixed ones, by key. */
 export function offsetClaimsOf(root: string): Record<string, OffsetClaim> {
-	return Object.fromEntries(
-		Object.entries(readAllOffsetClaims()).filter(([key, claim]) =>
-			sameCheckoutPath(offsetClaimRoot(key, claim), root),
-		),
+	return filterClaims(readAllOffsetClaims(), (key, claim) =>
+		sameCheckoutPath(offsetClaimRoot(key, claim), root),
 	);
 }
 
@@ -313,12 +305,8 @@ export function offsetClaimsOf(root: string): Record<string, OffsetClaim> {
  * used it since. Compared by what a run changes, not whole: the sweep stamps
  * `deletedSeenAt` on its own.
  */
-function unchangedSince(
-	current: OffsetClaim | undefined,
-	read: OffsetClaim,
-): current is OffsetClaim {
+function unchangedSince(current: OffsetClaim, read: OffsetClaim): boolean {
 	return (
-		current !== undefined &&
 		current.offset === read.offset &&
 		current.projectName === read.projectName &&
 		current.updatedAt === read.updatedAt &&
@@ -336,15 +324,9 @@ function unchangedSince(
 export async function retireOffsetClaimsIfUnchanged(
 	expected: Record<string, OffsetClaim>,
 ): Promise<string[]> {
-	const keys = Object.keys(expected);
-	if (keys.length === 0) return [];
-	return updateOffsetClaims((claims) => {
-		const released = keys.filter((key) =>
-			unchangedSince(claims[key], expected[key]),
-		);
-		for (const key of released) delete claims[key];
-		return released;
-	});
+	return changeOffsetClaims(Object.keys(expected), (key, claim) =>
+		unchangedSince(claim, expected[key]) ? "drop" : undefined,
+	);
 }
 
 /**
@@ -366,14 +348,13 @@ function suffixedClaimsOf(
 		if (Number.isNaN(lastUsedMs)) return false;
 		return now - lastUsedMs >= RECLAIM_MIN_IDLE_MS;
 	};
-	return Object.fromEntries(
-		Object.entries(claims).filter(
-			([key, claim]) =>
-				claim.suffix !== undefined &&
-				claim.projectName === stack.projectName &&
-				offsetClaimRoot(key, claim) === stack.root &&
-				usedByOwner(claim),
-		),
+	return filterClaims(
+		claims,
+		(key, claim) =>
+			claim.suffix !== undefined &&
+			claim.projectName === stack.projectName &&
+			offsetClaimRoot(key, claim) === stack.root &&
+			usedByOwner(claim),
 	);
 }
 
@@ -400,25 +381,16 @@ export async function releaseSuffixedClaimsOf(
 	);
 }
 
-/**
- * Why the block at `offset` with `ports` is someone else's, or undefined when
- * it is free: another checkout, or another environment of this one, claims the
- * offset or one of the ports. `key` is the asker's own {@link offsetClaimKey},
- * when `claims` holds it.
- */
-export function offsetClaimConflict(
-	claims: Record<string, OffsetClaim>,
-	block: { offset: number; ports: readonly number[] },
-	key?: string,
-): string | undefined {
-	return indexOffsetClaims(claims).conflicts(block, key)[0]?.reason;
-}
-
 export interface OffsetClaimIndex {
-	conflicts(
-		block: { offset: number; ports: readonly number[] },
-		key?: string,
-	): { key: string; reason: string }[];
+	/**
+	 * Every claim in the way of the block at `offset` with `ports`, because it
+	 * claims the offset or one of the ports, and which. In file order, so
+	 * messages are deterministic.
+	 */
+	conflicts(block: {
+		offset: number;
+		ports: readonly number[];
+	}): { key: string; reason: string }[];
 }
 
 /** Claims in file order, also grouped by each way their blocks can collide. */
@@ -428,19 +400,14 @@ function offsetClaimBuckets(claims: Record<string, OffsetClaim>) {
 		claim,
 		holder: offsetClaimHolder(key, claim),
 	}));
-	const byOffset = new Map<number, typeof entries>();
-	const byPort = new Map<number, typeof entries>();
-	for (const entry of entries) {
-		const offsetList = byOffset.get(entry.claim.offset);
-		if (offsetList) offsetList.push(entry);
-		else byOffset.set(entry.claim.offset, [entry]);
-		for (const port of entry.claim.ports) {
-			const portList = byPort.get(port);
-			if (portList) portList.push(entry);
-			else byPort.set(port, [entry]);
-		}
-	}
-	return { entries, byOffset, byPort };
+	const portEntries = entries.flatMap((entry) =>
+		entry.claim.ports.map((port) => ({ port, entry })),
+	);
+	return {
+		entries,
+		byOffset: Map.groupBy(entries, ({ claim }) => claim.offset),
+		byPort: Map.groupBy(portEntries, ({ port }) => port),
+	};
 }
 
 /** Pre-indexed view of `claims` for O(ports) conflict checks across many candidate blocks. */
@@ -449,32 +416,24 @@ export function indexOffsetClaims(
 ): OffsetClaimIndex {
 	const { entries, byOffset, byPort } = offsetClaimBuckets(claims);
 	return {
-		conflicts(block, key) {
-			const found = new Map<string, string>();
-			for (const entry of byOffset.get(block.offset) ?? []) {
-				if (entry.key === key) continue;
-				found.set(
-					entry.key,
-					`offset ${block.offset} is claimed by ${entry.holder}`,
-				);
+		conflicts({ offset, ports }) {
+			const reasons = new Map<string, string>();
+			for (const { key, holder } of byOffset.get(offset) ?? []) {
+				reasons.set(key, `offset ${offset} is claimed by ${holder}`);
 			}
-			for (const port of block.ports) {
-				for (const entry of byPort.get(port) ?? []) {
-					if (entry.key === key || found.has(entry.key)) continue;
-					found.set(
-						entry.key,
-						`port ${port} is in the block ${entry.holder} claims (offset ${entry.claim.offset})`,
-					);
+			for (const port of ports) {
+				for (const { entry } of byPort.get(port) ?? []) {
+					const { key, holder, claim } = entry;
+					if (reasons.has(key)) continue;
+					const block = `the block ${holder} claims (offset ${claim.offset})`;
+					reasons.set(key, `port ${port} is in ${block}`);
 				}
 			}
-			if (found.size === 0) return [];
-			// In `claims` order, so messages are deterministic.
-			const ordered: { key: string; reason: string }[] = [];
-			for (const entry of entries) {
-				const reason = found.get(entry.key);
-				if (reason !== undefined) ordered.push({ key: entry.key, reason });
-			}
-			return ordered;
+			if (reasons.size === 0) return [];
+			return entries.flatMap(({ key }) => {
+				const reason = reasons.get(key);
+				return reason === undefined ? [] : [{ key, reason }];
+			});
 		},
 	};
 }
@@ -571,9 +530,7 @@ export function readHeldOffsetClaims(): Record<string, OffsetClaim> {
 export function heldOffsetClaims(
 	claims: Record<string, OffsetClaim>,
 ): Record<string, OffsetClaim> {
-	return Object.fromEntries(
-		Object.entries(claims).filter(([, claim]) => offsetClaimHoldsBlock(claim)),
-	);
+	return filterClaims(claims, (_key, claim) => offsetClaimHoldsBlock(claim));
 }
 
 /**
@@ -588,19 +545,12 @@ export async function markOffsetClaimsReclaimed(
 	expected: Record<string, OffsetClaim>,
 	at: string,
 ): Promise<string[]> {
-	const keys = Object.keys(expected);
-	if (keys.length === 0) return [];
-	return updateOffsetClaims((claims) => {
-		const marked = keys.filter((key) => {
-			const current = claims[key];
-			return (
-				unchangedSince(current, expected[key]) &&
-				offsetClaimHoldsBlock(current) &&
-				claimCheckoutExists(key, current)
-			);
-		});
-		for (const key of marked) claims[key].reclaimedAt = at;
-		return marked;
+	return changeOffsetClaims(Object.keys(expected), (key, claim) => {
+		const givesUp =
+			unchangedSince(claim, expected[key]) &&
+			offsetClaimHoldsBlock(claim) &&
+			claimCheckoutExists(key, claim);
+		return givesUp ? { ...claim, reclaimedAt: at } : undefined;
 	});
 }
 
@@ -617,7 +567,7 @@ export interface OffsetClaimOverlap {
 }
 
 /**
- * Pairs of claims that collide by the rule {@link offsetClaimConflict}
+ * Pairs of claims that collide by the rule {@link indexOffsetClaims}
  * allocates by: the same offset, or a shared port. A pre-lock race, or two
  * configs whose ports meet through different offsets.
  */
@@ -627,7 +577,7 @@ export function overlappingOffsetClaims(
 	const { entries, byOffset, byPort } = offsetClaimBuckets(claims);
 	// Most blocks are disjoint. Only compare possible participants, keeping
 	// file order even when a pair shares both the offset and several ports.
-	const shared = (bucket: typeof entries | undefined) =>
+	const shared = (bucket: readonly unknown[] | undefined) =>
 		bucket !== undefined && bucket.length > 1;
 	const candidates = entries.filter(
 		({ claim }) =>
@@ -637,9 +587,10 @@ export function overlappingOffsetClaims(
 
 	const overlaps: OffsetClaimOverlap[] = [];
 	for (const [index, first] of candidates.entries()) {
-		for (let i = index + 1; i < candidates.length; i++) {
-			const second = candidates[i];
-			const ports = sharedPorts(first.claim, second.claim);
+		for (const second of candidates.slice(index + 1)) {
+			const ports = first.claim.ports.filter((port) =>
+				second.claim.ports.includes(port),
+			);
 			if (first.claim.offset !== second.claim.offset && ports.length === 0)
 				continue;
 			overlaps.push({
@@ -665,13 +616,6 @@ export function describeOffsetClaimOverlap(
 
 	const detail = overlap.ports.length > 0 ? ` (${shared})` : "";
 	return `${a} and ${b} both claim offset ${offset}${detail}`;
-}
-
-function sharedPorts(
-	a: { ports: readonly number[] },
-	b: { ports: readonly number[] },
-): number[] {
-	return a.ports.filter((port) => b.ports.includes(port));
 }
 
 /** Project names claimed by more than one existing checkout, with their holders. */

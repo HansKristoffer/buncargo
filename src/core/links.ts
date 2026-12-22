@@ -8,10 +8,11 @@
  */
 
 import { resolve } from "node:path";
-import { isOneOf, isString, typedSwitch } from "hanzio";
+import { isOneOf, isString, pick, typedSwitch } from "hanzio";
 import type {
 	LinkCandidate,
 	LinkInspection,
+	LinkStatusKind,
 	ResolvedApp,
 	ResolvedLink,
 	ResolvedLinkConfig,
@@ -22,12 +23,16 @@ import { withFileLock } from "./file-lock";
 import { object, recordOf } from "./json-shape";
 import { loopbackUrlPort } from "./loopback-env";
 import { readJsonDocumentSync, writeJsonDocument } from "./registry-file";
-import { type RunEntry, readLiveRuns, readLiveRunsSync } from "./run-registry";
-import { groupRunsByCheckout } from "./run-registry-read";
+import {
+	groupRunsByCheckout,
+	type RunEntry,
+	readLiveRuns,
+	readLiveRunsSync,
+} from "./run-registry";
 import { shellQuote } from "./shell-quote";
 import { projectStateFilePath } from "./state-paths";
 
-const LINKS_FILENAME = "links.json";
+export const LINKS_FILENAME = "links.json";
 
 const isLinksDocument = object({
 	version: isOneOf([1] as const),
@@ -64,118 +69,65 @@ export async function updateLinkPins(
 	});
 }
 
-interface LiveCheckoutGroup {
-	readonly root: string;
-	readonly projectPrefix: string;
-	readonly projectName: string;
-	readonly worktree: string | null;
-	readonly branch?: string;
-	readonly link: ResolvedLink;
-	readonly unhealthyServices: ReadonlySet<string>;
-}
+/** One checkout's live runs ({@link groupRunsByCheckout}) as a link, the newest winning. */
+function linkOf(root: string, ordered: readonly RunEntry[]): ResolvedLink {
+	const newest = ordered[ordered.length - 1];
+	const ports: Record<string, number> = {};
+	const urls: Record<string, string> = {};
+	const loopbackUrls: Record<string, string> = {};
+	const publicUrls: Record<string, string> = {};
+	const captured: Record<string, string> = {};
+	const env: Record<string, string> = {};
+	const appStatuses: Record<string, string> = {};
+	const serviceStatuses: Record<string, string> = {};
 
-/** Merge each checkout's live runs ({@link groupRunsByCheckout}), the newest winning. */
-function groupLiveRunsByCheckout(
-	runs: readonly RunEntry[],
-	canonicalize: (path: string) => string,
-): Map<string, LiveCheckoutGroup> {
-	const groups = new Map<string, LiveCheckoutGroup>();
-	for (const [root, ordered] of groupRunsByCheckout(runs, canonicalize)) {
-		const newest = ordered[ordered.length - 1];
-
-		const ports: Record<string, number> = {};
-		const urls: Record<string, string> = {};
-		const loopbackUrls: Record<string, string> = {};
-		const publicUrls: Record<string, string> = {};
-		const captured: Record<string, string> = {};
-		const env: Record<string, string> = {};
-		const appStatuses: Record<string, string> = {};
-		const serviceStatuses: Record<string, string> = {};
-		const unhealthyServices = new Set<string>();
-
-		for (const run of ordered) {
-			for (const app of run.apps) {
-				if (app.port !== undefined) ports[app.name] = app.port;
-				if (app.url !== undefined) urls[app.name] = app.url;
-				if (app.loopbackUrl !== undefined) {
-					loopbackUrls[app.name] = app.loopbackUrl;
-				}
-				if (app.publicUrl !== undefined) publicUrls[app.name] = app.publicUrl;
-				appStatuses[app.name] = app.status;
-			}
-			for (const service of run.services) {
-				if (service.port !== undefined) ports[service.name] = service.port;
-				if (service.url !== undefined) urls[service.name] = service.url;
-				if (service.loopbackUrl !== undefined) {
-					loopbackUrls[service.name] = service.loopbackUrl;
-				}
-				if (service.publicUrl !== undefined) {
-					publicUrls[service.name] = service.publicUrl;
-				}
-				serviceStatuses[service.name] =
-					service.problem !== undefined ? "degraded" : service.status;
-				if (service.status === "stopped" || service.problem !== undefined) {
-					unhealthyServices.add(service.name);
-				} else {
-					unhealthyServices.delete(service.name);
-				}
-			}
-			if (run.captures) Object.assign(captured, run.captures);
-			if (run.exports) Object.assign(env, run.exports);
+	for (const run of ordered) {
+		for (const row of [...run.apps, ...run.services]) {
+			const { name, port, url, loopbackUrl, publicUrl } = row;
+			if (port !== undefined) ports[name] = port;
+			if (url !== undefined) urls[name] = url;
+			if (loopbackUrl !== undefined) loopbackUrls[name] = loopbackUrl;
+			if (publicUrl !== undefined) publicUrls[name] = publicUrl;
 		}
-
-		const branch = ordered.findLast((run) => run.branch !== undefined)?.branch;
-		const link: ResolvedLink = {
-			project: newest.projectPrefix,
-			projectName: newest.projectName,
-			root,
-			worktree: newest.worktree,
-			...(branch !== undefined ? { branch } : {}),
-			ports,
-			urls,
-			loopbackUrls,
-			publicUrls,
-			captured,
-			env,
-			appStatuses,
-			serviceStatuses,
-		};
-
-		groups.set(root, {
-			root,
-			projectPrefix: newest.projectPrefix,
-			projectName: newest.projectName,
-			worktree: newest.worktree,
-			branch,
-			link,
-			unhealthyServices,
-		});
+		for (const app of run.apps) appStatuses[app.name] = app.status;
+		for (const { name, problem, status } of run.services) {
+			serviceStatuses[name] = problem === undefined ? status : "degraded";
+		}
+		Object.assign(captured, run.captures);
+		Object.assign(env, run.exports);
 	}
 
-	return groups;
-}
-
-function missingEndpoints(
-	group: LiveCheckoutGroup,
-	spec: ResolvedLinkConfig,
-): { missingApps: string[]; missingServices: string[] } {
-	const missingApps = (spec.apps ?? []).filter((appName) => {
-		const status = group.link.appStatuses[appName];
-		return status !== "ready" && status !== "reused";
-	});
-	const missingServices = (spec.services ?? []).filter((serviceName) => {
-		const status = group.link.serviceStatuses[serviceName];
-		return status !== "ready" || group.unhealthyServices.has(serviceName);
-	});
-	return { missingApps, missingServices };
-}
-
-function toCandidate(group: LiveCheckoutGroup): LinkCandidate {
 	return {
-		root: group.root,
-		projectName: group.projectName,
-		worktree: group.worktree,
-		...(group.branch !== undefined ? { branch: group.branch } : {}),
+		project: newest.projectPrefix,
+		projectName: newest.projectName,
+		root,
+		worktree: newest.worktree,
+		branch: ordered.findLast((run) => run.branch !== undefined)?.branch,
+		ports,
+		urls,
+		loopbackUrls,
+		publicUrls,
+		captured,
+		env,
+		appStatuses,
+		serviceStatuses,
+	};
+}
+
+/** The endpoints `spec` names that `link` does not serve: all of them without one. */
+function missingEndpoints(
+	link: ResolvedLink | undefined,
+	spec: ResolvedLinkConfig,
+): Pick<LinkInspection, "missingApps" | "missingServices"> {
+	const isServed = (status: string | undefined) =>
+		status === "ready" || status === "reused";
+	return {
+		missingApps: (spec.apps ?? []).filter(
+			(name) => !isServed(link?.appStatuses[name]),
+		),
+		missingServices: (spec.services ?? []).filter(
+			(name) => !isServed(link?.serviceStatuses[name]),
+		),
 	};
 }
 
@@ -193,6 +145,15 @@ function hasLinks(
 	return links !== undefined && Object.keys(links).length > 0;
 }
 
+/** Which checkout a link means, and the live link to it when it runs. */
+interface LinkTarget extends Pick<
+	LinkInspection,
+	"source" | "pinMissing" | "pinProjectMismatch" | "targetRoot" | "link"
+> {
+	/** The live checkouts it could mean, when several could. */
+	ambiguous?: readonly ResolvedLink[];
+}
+
 /**
  * Pure link resolution for one checkout against the machine's live runs and
  * this checkout's pins.
@@ -208,151 +169,100 @@ function hasLinks(
  */
 export function resolveLinks(input: {
 	root: string;
-	links?: Readonly<Record<string, ResolvedLinkConfig>>;
+	links: Readonly<Record<string, ResolvedLinkConfig>>;
 	pins: Readonly<Record<string, string>>;
 	liveRuns: readonly RunEntry[];
 	checkoutPresence: (path: string) => CheckoutPresence;
 	canonicalize: (path: string) => string;
 }): LinkResolution {
-	const specs = input.links;
-	if (!hasLinks(specs)) return NO_LINKS;
-
 	const { canonicalize } = input;
 	const ownRoot = canonicalize(input.root);
-	const groups = groupLiveRunsByCheckout(input.liveRuns, canonicalize);
+	const live = [...groupRunsByCheckout(input.liveRuns, canonicalize)]
+		.filter(([root]) => root !== ownRoot)
+		.map(([root, runs]) => linkOf(root, runs))
+		.sort((a, b) => a.root.localeCompare(b.root));
 
-	const inspections: LinkInspection[] = [];
-	const resolvedMap: Record<string, ResolvedLink | undefined> = {};
+	const pinnedTarget = (project: string, root: string): LinkTarget => {
+		const running = live.find((link) => link.root === root);
+		const link = running?.project === project ? running : undefined;
+		return {
+			source: "pinned",
+			pinMissing: !link && input.checkoutPresence(root) === "deleted",
+			pinProjectMismatch: link ? undefined : running?.project,
+			targetRoot: root,
+			link,
+		};
+	};
+	const liveTarget = (
+		project: string,
+		configuredPath: string | undefined,
+	): LinkTarget => {
+		const matching = live.filter((link) => link.project === project);
+		if (matching.length > 1) return { source: "none", ambiguous: matching };
+		const [link] = matching;
+		if (link) return { source: "auto", targetRoot: link.root, link };
 
-	for (const [name, spec] of Object.entries(specs)) {
-		const required = spec.required === true;
+		const isThere =
+			configuredPath !== undefined &&
+			input.checkoutPresence(configuredPath) === "present";
+		return { source: "none", targetRoot: isThere ? configuredPath : undefined };
+	};
+
+	const inspect = (name: string, spec: ResolvedLinkConfig): LinkInspection => {
+		const { project } = spec;
+		const pin = input.pins[name];
+		const pinnedRoot = pin ? canonicalize(pin) : undefined;
 		const configuredPath = spec.path
 			? canonicalize(resolve(ownRoot, spec.path))
 			: undefined;
-		const rawPin = input.pins[name];
-		const pinnedRoot = rawPin ? canonicalize(rawPin) : undefined;
-		const linked = (
-			group: LiveCheckoutGroup,
-			source:
-				| { source: "pinned"; pinnedRoot: string; pinMissing: false }
-				| { source: "auto" },
-		) => {
-			const { missingApps, missingServices } = missingEndpoints(group, spec);
-			const complete = missingApps.length === 0 && missingServices.length === 0;
-			resolvedMap[name] = group.link;
-			inspections.push({
-				name,
-				project: spec.project,
-				status: complete ? "linked" : "missing-endpoints",
-				required,
-				...source,
-				...(configuredPath ? { configuredPath } : {}),
-				targetRoot: group.root,
-				link: group.link,
-				missingApps,
-				missingServices,
-				candidates: [],
-			});
-		};
 
-		if (spec.disabled) {
-			resolvedMap[name] = undefined;
-			inspections.push({
-				name,
-				project: spec.project,
-				status: "disabled",
-				required: false,
-				source: pinnedRoot ? "pinned" : "none",
-				...(pinnedRoot ? { pinnedRoot } : {}),
-				...(configuredPath ? { configuredPath } : {}),
-				missingApps: [],
-				missingServices: [],
-				candidates: [],
-			});
-			continue;
-		}
+		let target: LinkTarget;
+		if (spec.disabled) target = { source: pinnedRoot ? "pinned" : "none" };
+		else if (pinnedRoot) target = pinnedTarget(project, pinnedRoot);
+		else target = liveTarget(project, configuredPath);
 
-		if (pinnedRoot) {
-			const pinMissing = input.checkoutPresence(pinnedRoot) === "deleted";
-			const candidate =
-				pinnedRoot === ownRoot ? undefined : groups.get(pinnedRoot);
-			const wrongProject =
-				candidate !== undefined && candidate.projectPrefix !== spec.project;
-			const group = wrongProject ? undefined : candidate;
-			if (!group) {
-				resolvedMap[name] = undefined;
-				inspections.push({
-					name,
-					project: spec.project,
-					status: "not-running",
-					required,
-					source: "pinned",
-					pinnedRoot,
-					pinMissing,
-					...(wrongProject
-						? { pinProjectMismatch: candidate.projectPrefix }
-						: {}),
-					...(configuredPath ? { configuredPath } : {}),
-					targetRoot: pinnedRoot,
-					missingApps: [...(spec.apps ?? [])],
-					missingServices: [...(spec.services ?? [])],
-					candidates: [],
-				});
-				continue;
-			}
+		// A link that is off, or could mean several checkouts, misses nothing.
+		const { ambiguous = [], link } = target;
+		const { missingApps, missingServices } =
+			spec.disabled || ambiguous.length > 0
+				? { missingApps: [], missingServices: [] }
+				: missingEndpoints(link, spec);
+		const isComplete = missingApps.length === 0 && missingServices.length === 0;
 
-			linked(group, { source: "pinned", pinnedRoot, pinMissing: false });
-			continue;
-		}
+		let status: LinkStatusKind = "not-running";
+		if (spec.disabled) status = "disabled";
+		else if (ambiguous.length > 0) status = "ambiguous";
+		else if (link) status = isComplete ? "linked" : "missing-endpoints";
 
-		const matching = [...groups.values()]
-			.filter(
-				(group) =>
-					group.projectPrefix === spec.project && group.root !== ownRoot,
-			)
-			.sort((a, b) => a.root.localeCompare(b.root));
-
-		if (matching.length === 1) {
-			linked(matching[0], { source: "auto" });
-			continue;
-		}
-
-		if (matching.length > 1) {
-			resolvedMap[name] = undefined;
-			inspections.push({
-				name,
-				project: spec.project,
-				status: "ambiguous",
-				required,
-				source: "none",
-				...(configuredPath ? { configuredPath } : {}),
-				missingApps: [],
-				missingServices: [],
-				candidates: matching.map(toCandidate),
-			});
-			continue;
-		}
-
-		const defaultTarget =
-			configuredPath && input.checkoutPresence(configuredPath) === "present"
-				? configuredPath
-				: undefined;
-		resolvedMap[name] = undefined;
-		inspections.push({
+		return {
 			name,
-			project: spec.project,
-			status: "not-running",
-			required,
-			source: "none",
-			...(configuredPath ? { configuredPath } : {}),
-			...(defaultTarget ? { targetRoot: defaultTarget } : {}),
-			missingApps: [...(spec.apps ?? [])],
-			missingServices: [...(spec.services ?? [])],
-			candidates: [],
-		});
-	}
+			project,
+			status,
+			required: spec.required === true && !spec.disabled,
+			source: target.source,
+			pinnedRoot,
+			pinMissing: target.pinMissing,
+			pinProjectMismatch: target.pinProjectMismatch,
+			configuredPath,
+			targetRoot: target.targetRoot,
+			link,
+			missingApps,
+			missingServices,
+			candidates: ambiguous.map((candidate) =>
+				pick(candidate, ["root", "projectName", "worktree", "branch"]),
+			),
+		};
+	};
 
-	return { inspections, links: resolvedMap };
+	const inspections = Object.entries(input.links).map(([name, spec]) =>
+		inspect(name, spec),
+	);
+	return {
+		inspections,
+		links: Object.fromEntries(
+			inspections.map(({ name, link }) => [name, link]),
+		),
+	};
 }
 
 function formatCandidate(candidate: LinkCandidate): string {
@@ -374,6 +284,9 @@ export function linkStartupIssues(inspections: readonly LinkInspection[]): {
 	const warnings: string[] = [];
 
 	for (const item of inspections) {
+		const report = (message: string) => {
+			(item.required ? errors : warnings).push(message);
+		};
 		typedSwitch(item.status, {
 			disabled: () => {},
 			linked: () => {},
@@ -382,21 +295,21 @@ export function linkStartupIssues(inspections: readonly LinkInspection[]): {
 				const [first] = item.candidates;
 				const examplePath = first ? shellQuote(first.root) : "<path>";
 				const pinCmd = `bunx buncargo links pin ${item.name} ${examplePath}`;
-				const message = `Link "${item.name}" (project "${item.project}") matched ${item.candidates.length} running checkouts: ${choices}. Pin one with \`${pinCmd}\`.`;
-				if (item.required) errors.push(message);
-				else warnings.push(message);
+				report(
+					`Link "${item.name}" (project "${item.project}") matched ${item.candidates.length} running checkouts: ${choices}. Pin one with \`${pinCmd}\`.`,
+				);
 			},
 			"not-running": () => {
 				if (item.pinProjectMismatch && item.pinnedRoot) {
-					const message = `Link "${item.name}" expects project "${item.project}", but ${item.pinnedRoot} is running "${item.pinProjectMismatch}". Run \`bunx buncargo links unpin ${item.name}\` or pin a "${item.project}" checkout.`;
-					if (item.required) errors.push(message);
-					else warnings.push(message);
+					report(
+						`Link "${item.name}" expects project "${item.project}", but ${item.pinnedRoot} is running "${item.pinProjectMismatch}". Run \`bunx buncargo links unpin ${item.name}\` or pin a "${item.project}" checkout.`,
+					);
 					return;
 				}
 				if (item.pinMissing && item.pinnedRoot) {
-					const message = `Link "${item.name}" (project "${item.project}") is pinned to ${item.pinnedRoot}, which does not exist. Run \`bunx buncargo links unpin ${item.name}\` or pin another checkout.`;
-					if (item.required) errors.push(message);
-					else warnings.push(message);
+					report(
+						`Link "${item.name}" (project "${item.project}") is pinned to ${item.pinnedRoot}, which does not exist. Run \`bunx buncargo links unpin ${item.name}\` or pin another checkout.`,
+					);
 					return;
 				}
 				if (!item.required) return;
@@ -503,7 +416,7 @@ export function resolveLinksFromRuns(
 		pins: readLinkPins(root),
 		liveRuns,
 		checkoutPresence,
-		canonicalize: (path) => canonicalCheckoutPath(path),
+		canonicalize: canonicalCheckoutPath,
 	});
 }
 
@@ -546,35 +459,23 @@ export function linkReadyFingerprint(
 	if (spec.disabled) return "disabled";
 	if (!link) return "down";
 
-	const appEntries = Object.entries(link.appStatuses);
-	const serviceEntries = Object.entries(link.serviceStatuses);
-	if (appEntries.length === 0 && serviceEntries.length === 0) {
-		return undefined;
-	}
+	const { appStatuses, serviceStatuses } = link;
+	const statuses = [
+		...Object.values(appStatuses),
+		...Object.values(serviceStatuses),
+	];
+	if (statuses.length === 0) return undefined;
 
-	const expectedApps = spec.apps ?? [];
-	const expectedServices = spec.services ?? [];
-	const anyStarting =
-		appEntries.some(([, status]) => status === "starting") ||
-		serviceEntries.some(([, status]) => status === "starting");
-
-	if (expectedApps.length > 0 || expectedServices.length > 0) {
-		for (const appName of expectedApps) {
-			const status = link.appStatuses[appName];
-			if (status === "starting" || (status === undefined && anyStarting)) {
-				return undefined;
-			}
-			if (status !== "ready" && status !== "reused") return "incomplete";
-		}
-		for (const serviceName of expectedServices) {
-			const status = link.serviceStatuses[serviceName];
-			if (status === "starting" || (status === undefined && anyStarting)) {
-				return undefined;
-			}
-			if (status !== "ready") return "incomplete";
-		}
-	} else if (anyStarting) {
-		return undefined;
+	const anyStarting = statuses.includes("starting");
+	const expected = [
+		...(spec.apps ?? []).map((name) => appStatuses[name]),
+		...(spec.services ?? []).map((name) => serviceStatuses[name]),
+	];
+	if (expected.length === 0 && anyStarting) return undefined;
+	for (const status of expected) {
+		if (status === "starting") return undefined;
+		if (status === undefined && anyStarting) return undefined;
+		if (status !== "ready" && status !== "reused") return "incomplete";
 	}
 
 	return JSON.stringify({
@@ -589,45 +490,34 @@ export function linkReadyFingerprint(
 }
 
 /**
- * Apps that should restart when `changedAliases` update: every app whose
- * `restartOn` includes `links.<alias>`, plus every app when that link sets
- * `onChange: "restart"`.
+ * Apps that should restart when `changedAliases` (none of a disabled link)
+ * update: every app whose `restartOn` includes `links.<alias>`, plus every app
+ * when that link sets `onChange: "restart"`.
  */
 export function appsToRestartForLinks(
 	apps: Readonly<Record<string, Pick<ResolvedApp, "restartOn">>>,
-	linksConfig: Readonly<Record<string, ResolvedLinkConfig>> | undefined,
+	linksConfig: Readonly<Record<string, ResolvedLinkConfig>>,
 	changedAliases: readonly string[],
 ): { app: string; links: string[] }[] {
-	if (!linksConfig || changedAliases.length === 0) return [];
-	const restartAllLinks = changedAliases.filter(
-		(alias) =>
-			!linksConfig[alias]?.disabled &&
-			linksConfig[alias]?.onChange === "restart",
+	const restartsAll = changedAliases.filter(
+		(alias) => linksConfig[alias].onChange === "restart",
 	);
-
-	const results: { app: string; links: string[] }[] = [];
-	for (const [appName, app] of Object.entries(apps)) {
-		const matched = new Set<string>(restartAllLinks);
-		for (const alias of changedAliases) {
-			if (linksConfig[alias]?.disabled) continue;
-			if (app.restartOn?.includes(`links.${alias}`)) matched.add(alias);
-		}
-		if (matched.size > 0) {
-			results.push({ app: appName, links: [...matched] });
-		}
-	}
-	return results;
+	return Object.entries(apps).flatMap(([app, { restartOn }]) => {
+		const own = changedAliases.filter((alias) =>
+			restartOn?.includes(`links.${alias}`),
+		);
+		const links = [...new Set([...restartsAll, ...own])];
+		return links.length > 0 ? [{ app, links }] : [];
+	});
 }
 
 /** Whether any app in `apps` reacts to changes in `linksConfig`. */
 export function hasReactiveLinks(
 	apps: Readonly<Record<string, Pick<ResolvedApp, "restartOn">>>,
-	linksConfig: Readonly<Record<string, ResolvedLinkConfig>> | undefined,
+	linksConfig: Readonly<Record<string, ResolvedLinkConfig>>,
 ): boolean {
-	if (!linksConfig) return false;
-	const activeAliases = Object.entries(linksConfig)
-		.filter(([, spec]) => !spec.disabled)
-		.map(([alias]) => alias);
-	if (activeAliases.length === 0) return false;
-	return appsToRestartForLinks(apps, linksConfig, activeAliases).length > 0;
+	const active = Object.keys(linksConfig).filter(
+		(alias) => !linksConfig[alias].disabled,
+	);
+	return appsToRestartForLinks(apps, linksConfig, active).length > 0;
 }

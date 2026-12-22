@@ -50,6 +50,36 @@ export function spawnAppCommand(
 	return spawn(command, [], { ...options, shell: SHELL });
 }
 
+/**
+ * How a finite command ended: at its `exit`, or at its `close`, when all it
+ * printed has been read too. Rejects when it could not be started. An abort
+ * stops its process group and waits for it, as whoever awaits the abort does.
+ */
+export async function commandExit(
+	child: ChildProcess,
+	event: "exit" | "close",
+	signal: AbortSignal,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+	let stopping: Promise<void> | undefined;
+	const onAbort = () => {
+		stopping = terminateOwnedProcess(child);
+		registerAbortCleanup(signal, stopping);
+	};
+	signal.addEventListener("abort", onAbort, { once: true });
+
+	try {
+		return await new Promise((resolveExit, reject) => {
+			child.once("error", reject);
+			child.once(event, (code, killedBy) =>
+				resolveExit({ code, signal: killedBy }),
+			);
+		});
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+		await stopping?.catch(() => {});
+	}
+}
+
 /** Where and with what env an app's commands run, in their own process group. */
 function appSpawnOptions(
 	config: ResolvedApp,
@@ -210,7 +240,6 @@ export async function runPrebuild(
 	options: {
 		signal: AbortSignal;
 		output: RunOutput;
-		graceMs?: number;
 		unsetEnv?: readonly string[];
 	},
 ): Promise<void> {
@@ -226,28 +255,12 @@ export async function runPrebuild(
 	options.output.pipe(name, child.stdout);
 	options.output.pipe(name, child.stderr);
 
-	// Cancelled once the build has exited: whoever awaits the abort waits for it.
-	const onAbort = () =>
-		registerAbortCleanup(
-			options.signal,
-			terminateOwnedProcess(child, options.graceMs),
+	const { code } = await commandExit(child, "exit", options.signal);
+	options.signal.throwIfAborted();
+
+	if (code !== 0) {
+		throw new Error(
+			`Prebuild for "${name}" (${command}) exited with code ${code ?? "null"}`,
 		);
-	options.signal.addEventListener("abort", onAbort, { once: true });
-
-	try {
-		const code = await new Promise<number | null>((resolvePromise, reject) => {
-			child.once("error", reject);
-			child.once("exit", (exitCode) => resolvePromise(exitCode));
-		});
-
-		options.signal.throwIfAborted();
-
-		if (code !== 0) {
-			throw new Error(
-				`Prebuild for "${name}" (${command}) exited with code ${code ?? "null"}`,
-			);
-		}
-	} finally {
-		options.signal.removeEventListener("abort", onAbort);
 	}
 }

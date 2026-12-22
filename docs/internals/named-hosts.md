@@ -8,9 +8,10 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
 ## Daemon and client
 
 - `daemon.ts` is the server (what `hostsd.js` bundles); `daemon-client.ts` is the CLI side; they
-  share only `daemon-pid.ts`. The import direction is one-way: the daemon must never import the
-  client, which reaches for the service manifest and the container runtimes. That split keeps
-  `dist/hostsd.js` small; `src/architecture.test.ts` enforces it.
+  share only `daemon-pid.ts` and `protocol.ts`, so a run never loads the proxy. The import
+  direction is one-way: the daemon must never import the client, which reaches for the service
+  manifest and the container runtimes. That split keeps `dist/hostsd.js` small;
+  `src/architecture.test.ts` enforces it.
 - The service executes one root-owned file, `/usr/local/libexec/buncargo/hostsd-<version>.js`
   (`daemon-bundle.ts`), never `dist/cli/bin.js`: that is code-split across sibling chunks, vanishes
   when a project reinstalls dependencies, and macOS denies a root daemon any path under
@@ -33,12 +34,13 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
 
 ## Protocol and manifest
 
-- One daemon serves every project on the machine, and each project talks to it from the buncargo
-  it pins. `protocol.ts` holds the one number they agree on: `HOSTS_PROTOCOL` (what this daemon
-  reports and `hosts install` records) and `MIN_HOSTS_PROTOCOL` (the oldest daemon this CLI works
-  with). Stale means *below the minimum*, never "different": comparing versions or bundle hashes
-  has two projects on two releases each call the other's install stale, prompt for a password on
-  every run, and downgrade the daemon under each other, dropping every proxied websocket.
+- One daemon serves every project on the machine, and each project talks to it from the buncargo it
+  pins. `protocol.ts` holds the health exchange and the one number they agree on: `HOSTS_PROTOCOL`
+  (what this daemon reports and `hosts install` records) and `MIN_HOSTS_PROTOCOL` (the oldest daemon
+  this CLI works with). Stale means *below the minimum*, never "different": comparing versions or
+  bundle hashes has two projects on two releases each call the other's install stale, prompt for a
+  password on every run, and downgrade the daemon under each other, dropping every proxied
+  websocket.
 - Bump `HOSTS_PROTOCOL` when the daemon gains something a CLI will rely on, and raise
   `MIN_HOSTS_PROTOCOL` in the same change only if the CLI cannot work without it. Fields within a
   protocol are additive. A daemon change no CLI depends on needs no bump.
@@ -90,7 +92,7 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
 - **Mint before publish.** The plan's hostnames are minted (`syncCertificateForRoutes({ include })`)
   before they reach the registry; published first, the daemon's next poll serves them with a
   certificate that omits them. A second `syncCertificateForRoutes` after publishing, under the same
-  lock, runs only when the first pass minted or the leaf file's `(mtimeMs, ino)` changed in the
+  lock, runs only when the first pass minted or the pair's `certificateFingerprint` changed in the
   gap, covering a concurrent run that minted while skipping redundant lock/parse work on steady
   starts.
 - `activateNamedHosts` returns warnings rather than printing them (a takeover activates twice, and

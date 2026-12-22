@@ -1,9 +1,8 @@
-import { join } from "node:path";
 import { isString } from "hanzio";
 import { checkoutDeleted } from "../checkout-presence";
 import { arrayOf, type Guarded, object } from "../json-shape";
 import { defineListRegistry } from "../registry-file";
-import { chownToInvokingUser, getStateDir } from "../state-paths";
+import { chownToInvokingUser, stateFilePath } from "../state-paths";
 
 /**
  * The certificate names each project wants, remembered across runs.
@@ -30,10 +29,8 @@ const REGISTRY_VERSION = 1;
  */
 const MAX_ROOTS = 200;
 
-const CERT_NAMES_FILENAME = "cert-names.json";
-
 export function getCertNamesPath(): string {
-	return join(getStateDir(), CERT_NAMES_FILENAME);
+	return stateFilePath("cert-names.json");
 }
 
 const isCertNameEntry = object({

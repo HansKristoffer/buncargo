@@ -46,7 +46,6 @@ describe("watchLinks", () => {
 				root: monoRoot,
 				linksConfig,
 				signal: controller.signal,
-				debounceMs: 30,
 				onChange: (aliases) => {
 					events.push([...aliases]);
 				},

@@ -14,7 +14,6 @@ import { useTempDirs, useTempHome } from "../core/test-env.testing";
 import { internalsOf } from "../environment";
 import { clearDevEnvCache, loadDevEnv } from "../loader";
 import {
-	EXTERNAL_FIREBASE_PROJECT_LINK,
 	emulatorPorts,
 	generatedFirebaseConfig,
 	rewriteFirebaseConfigPaths,
@@ -96,13 +95,8 @@ describe("rewriteFirebaseConfigPaths", () => {
 		};
 		const selected = ["firestore", "functions", "storage"] as const;
 		const ports = emulatorPorts(raw, selected, 0);
-		const generated = generatedFirebaseConfig(
-			raw,
-			selected,
-			ports,
-			"demo-kanpla",
-			"127.0.0.1",
-			{ projectLink: EXTERNAL_FIREBASE_PROJECT_LINK },
+		const generated = rewriteFirebaseConfigPaths(
+			generatedFirebaseConfig(raw, selected, ports, "demo-kanpla", "127.0.0.1"),
 		);
 
 		expect(generated.firestore).toEqual({

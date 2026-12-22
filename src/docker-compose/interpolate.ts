@@ -1,4 +1,4 @@
-import { isRecord, must } from "hanzio";
+import { isRecord } from "hanzio";
 import { sha256Hex } from "../core/sha256";
 import type {
 	ComposeDocument,
@@ -29,6 +29,25 @@ export const BUNCARGO_LABELS = {
 	/** Per-service identity, independent of the selected app/service subset. */
 	serviceHash: "buncargo.service-hash",
 } as const;
+
+/**
+ * What Compose substitutes from: this process's environment, `envVars` over
+ * it, and the project's name.
+ */
+export function interpolationEnv(
+	projectName: string,
+	envVars: Record<string, string> = {},
+): Record<string, string> {
+	return {
+		...Object.fromEntries(
+			Object.entries(process.env).filter(
+				(entry): entry is [string, string] => entry[1] !== undefined,
+			),
+		),
+		...envVars,
+		COMPOSE_PROJECT_NAME: projectName,
+	};
+}
 
 /**
  * One match per `$` form: `$$`, `${VAR}` with an optional `:-`, `-`, `:?` or `?`
@@ -95,6 +114,10 @@ export function interpolate(
 }
 
 /** Interpolate every string in a compose node, the way the YAML path does. */
+export function interpolateNode<T extends DockerComposeNode>(
+	node: T,
+	env: Record<string, string>,
+): T;
 export function interpolateNode(
 	node: DockerComposeNode,
 	env: Record<string, string>,
@@ -120,11 +143,10 @@ function stableStringify(value: unknown): string {
 	if (Array.isArray(value)) {
 		return `[${value.map(stableStringify).join(",")}]`;
 	}
-	if (typeof value === "object" && value !== null) {
-		const record = value as Record<string, unknown>;
-		return `{${Object.keys(record)
+	if (isRecord(value)) {
+		return `{${Object.keys(value)
 			.sort()
-			.map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+			.map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
 			.join(",")}}`;
 	}
 	return JSON.stringify(value) ?? "null";
@@ -147,26 +169,12 @@ export function normalizeComposeLabels(
 	return isRecord(labels) ? labels : {};
 }
 
-function withoutHashLabels(
+function withoutHashLabel(
 	service: DockerComposeServiceRaw,
-	preserveSyntax = false,
 ): DockerComposeServiceRaw {
 	const { labels, ...rest } = service;
-
-	if (preserveSyntax && Array.isArray(labels)) {
-		return {
-			...rest,
-			labels: labels.filter(
-				(entry) => String(entry).split("=")[0] !== BUNCARGO_LABELS.serviceHash,
-			),
-		};
-	}
-
-	const userLabels = Object.fromEntries(
-		Object.entries(normalizeComposeLabels(labels)).filter(
-			([key]) => key !== BUNCARGO_LABELS.serviceHash,
-		),
-	);
+	const { [BUNCARGO_LABELS.serviceHash]: _hash, ...userLabels } =
+		normalizeComposeLabels(labels);
 
 	return {
 		...rest,
@@ -183,7 +191,7 @@ function withoutHashLabels(
  * covers itself; user labels stay part of the definition.
  */
 export function configHashFor(service: DockerComposeServiceRaw): string {
-	return sha256Hex(stableStringify(withoutHashLabels(service))).slice(0, 16);
+	return sha256Hex(stableStringify(withoutHashLabel(service))).slice(0, 16);
 }
 
 /** The short-syntax source of a volume mount, or of a long-syntax one. */
@@ -205,24 +213,14 @@ export function serviceFingerprint(
 	name: string,
 	env: Record<string, string>,
 ): string {
-	const service = must(
-		model.services?.[name],
-		`Service ${name} is missing from the Compose model`,
-	);
-	const interpolated = interpolateNode(
-		service as DockerComposeNode,
-		env,
-	) as DockerComposeServiceRaw;
+	const interpolated = interpolateNode(model.services[name], env);
 
 	const volumes: Record<string, unknown> = {};
 	for (const mount of interpolated.volumes ?? []) {
 		const source = mountSource(mount);
 		if (source === undefined || !model.volumes?.[source]) continue;
 
-		volumes[source] = interpolateNode(
-			model.volumes[source] as DockerComposeNode,
-			env,
-		);
+		volumes[source] = interpolateNode(model.volumes[source], env);
 	}
 
 	return sha256Hex(
@@ -271,7 +269,7 @@ export function canProveServiceInputs(
 	const service = model.services[name];
 	if (!service || !canProveServiceUnchanged(service)) return false;
 
-	const nodes: unknown[] = [withoutHashLabels(service, true)];
+	const nodes: unknown[] = [service];
 	// Top-level volume settings can themselves reference Compose's implicit .env.
 	for (const mount of service.volumes ?? []) {
 		const rawSource = mountSource(mount);
@@ -281,7 +279,10 @@ export function canProveServiceInputs(
 		if (model.volumes?.[source]) nodes.push(model.volumes[source]);
 	}
 
-	const known = (variable: string) => env[variable] !== undefined;
+	// Its hash label reads a variable only the backend's environment sets.
+	const hashVariable = serviceHashEnv(name);
+	const known = (variable: string) =>
+		variable === hashVariable || env[variable] !== undefined;
 	return nodes.flatMap(stringsIn).every((value) => {
 		const { variables, understood } = readInterpolation(value);
 		return understood && variables.every(known);

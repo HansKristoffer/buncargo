@@ -3,7 +3,6 @@ import { foreignStackOf } from "../container-runtime/foreign-stack";
 import type { SweepResult, SweptStack } from "../container-runtime/sweep";
 import type { RunLimitPass } from "./run-limits";
 import type { RunEntry } from "./run-registry";
-import { stateFilePath } from "./state-paths";
 
 export interface WatchdogLoopDeps {
 	/**
@@ -36,26 +35,8 @@ export interface WatchdogLoopDeps {
 	outlived?: () => string | undefined;
 }
 
-/**
- * Held by a caller while it starts a watchdog, so only one ever does, and by
- * a runner while it exits (see {@link exitUnlessClaimed}).
- *
- * Distinct from the runner's own lock, and it has to be: the runner holds
- * that one for its whole life, so a spawner cannot keep it across the spawn
- * without deadlocking the process it just started. Without this second file
- * two callers each spawn a runner, and the loser, which exits silently on
- * the lock it cannot get, can instead start *after* the winner has been
- * stopped, and quietly become the watchdog nobody asked for.
- *
- * Here rather than in `watchdog.ts`, a public subpath, because the runner
- * needs it too.
- */
-export function getWatchdogSpawnLockFile(): string {
-	return stateFilePath("watchdog.pid.spawn");
-}
-
 export interface WatchdogExitDeps {
-	/** Run `operation` holding {@link getWatchdogSpawnLockFile}. */
+	/** Run `operation` holding the spawn lock (`getWatchdogSpawnLockFile`). */
 	withSpawnLock: (operation: () => Promise<void>) => Promise<void>;
 	removePidFile: () => void;
 	restorePidFile: () => void;
@@ -166,6 +147,17 @@ export function watchesNothing(result: SweepResult): boolean {
 	);
 }
 
+/** Log each failure when it first appears, not on every pass it is still there. */
+function failureLog(log: (message: string) => void) {
+	let reported = new Set<string>();
+	return (failures: readonly string[]) => {
+		for (const failure of failures) {
+			if (!reported.has(failure)) log(failure);
+		}
+		reported = new Set(failures);
+	};
+}
+
 /**
  * The watchdog's loop: sweep, report, wait, until nothing is left to watch.
  *
@@ -177,15 +169,15 @@ export function watchesNothing(result: SweepResult): boolean {
  * a daemon restarting) clear up by themselves, and a watchdog that exited on
  * them would leave nothing sweeping until the next buncargo command.
  *
- * A failure is logged when it first appears and again only if it changes, so
- * one stack that cannot come down does not write the same line every pass for
- * as long as the machine is up.
+ * A failure is logged once ({@link failureLog}), so one stack that cannot come
+ * down does not write the same line every pass for as long as the machine is
+ * up.
  */
 export async function runWatchdogLoop(deps: WatchdogLoopDeps): Promise<void> {
-	let reportedFailures = new Map<string, string>();
-	let reportedPassError: string | undefined;
-	let reportedServeFailures = new Set<string>();
-	let reportedStopFailures = new Set<string>();
+	const reportStops = failureLog(deps.log);
+	const reportServe = failureLog(deps.log);
+	const reportSweep = failureLog(deps.log);
+	const reportPass = failureLog(deps.log);
 
 	while (true) {
 		const outlived = deps.outlived?.();
@@ -197,31 +189,21 @@ export async function runWatchdogLoop(deps: WatchdogLoopDeps): Promise<void> {
 		try {
 			const runs = await deps.stopRuns();
 			for (const line of runs.stopped) deps.log(line);
-			for (const failure of runs.failures) {
-				if (!reportedStopFailures.has(failure)) deps.log(failure);
-			}
-			reportedStopFailures = new Set(runs.failures);
+			reportStops(runs.failures);
 
 			const serve = await deps.sweepServeEntries();
 			for (const line of serve.removed) deps.log(line);
-			for (const failure of serve.failures) {
-				if (!reportedServeFailures.has(failure)) deps.log(failure);
-			}
-			reportedServeFailures = new Set(serve.failures);
+			reportServe(serve.failures);
 
 			const result = await deps.sweep();
-			reportedPassError = undefined;
+			reportPass([]);
 			for (const stack of result.swept) deps.log(describeSwept(stack));
-
-			const failures = new Map<string, string>();
-			for (const failure of result.failed) {
-				const key = `${failure.projectName}\t${failure.root}`;
-				failures.set(key, failure.error);
-				if (reportedFailures.get(key) !== failure.error) {
-					deps.log(`Could not remove ${failure.projectName}: ${failure.error}`);
-				}
-			}
-			reportedFailures = failures;
+			reportSweep(
+				result.failed.map(
+					({ projectName, error }) =>
+						`Could not remove ${projectName}: ${error}`,
+				),
+			);
 
 			if (watchesNothing(result)) {
 				if (await deps.exitIfIdle(result)) {
@@ -232,10 +214,7 @@ export async function runWatchdogLoop(deps: WatchdogLoopDeps): Promise<void> {
 			}
 		} catch (error) {
 			const message = getErrorMessage(error);
-			if (message !== reportedPassError) {
-				deps.log(`Sweep failed, retrying next pass: ${message}`);
-			}
-			reportedPassError = message;
+			reportPass([`Sweep failed, retrying next pass: ${message}`]);
 		}
 
 		await deps.sleep(deps.intervalMs);

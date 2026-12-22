@@ -3,7 +3,10 @@ import type { AnyDevConfig, DevConfigLike } from "../types";
 import { applyIntegrations } from "./integrations";
 import { validateApps } from "./validation/apps";
 import { validateSupplementShapes } from "./validation/config-shapes";
-import { createValidationContext } from "./validation/context";
+import {
+	assertNoConfigErrors,
+	createValidationContext,
+} from "./validation/context";
 import { validateEntryShapes } from "./validation/entry-shapes";
 import { validateReferences } from "./validation/references";
 import { validateRuntimeOptions } from "./validation/runtime-options";
@@ -84,8 +87,5 @@ export function validateConfig(value: unknown): string[] {
 export function assertValidConfig(
 	config: unknown,
 ): asserts config is DevConfigLike {
-	const errors = validateConfig(config);
-	if (errors.length > 0) {
-		throw new Error(`Invalid dev config:\n  - ${errors.join("\n  - ")}`);
-	}
+	assertNoConfigErrors(validateConfig(config));
 }

@@ -176,7 +176,7 @@ export function warnSecretsOnce(scope: InfisicalScope, message: string): void {
 export function reportScopeOnce(
 	scope: InfisicalScope,
 	line: string,
-	options: { warn?: boolean } = {},
+	options: { warn: boolean },
 ): void {
 	if (!firstTime(reportedScopes, scope)) return;
 	if (options.warn) console.warn(formatWarn(line));

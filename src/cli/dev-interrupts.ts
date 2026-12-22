@@ -59,7 +59,7 @@ export function decideSignal(
 	stopping: readonly string[],
 ): SignalDecision {
 	return typedSwitch(state, "kind", {
-		running: (): SignalDecision => ({
+		running: () => ({
 			action: "interrupt",
 			next: {
 				kind: "interrupted",
@@ -69,7 +69,7 @@ export function decideSignal(
 				warned: false,
 			},
 		}),
-		interrupted: (previous): SignalDecision => {
+		interrupted: (previous) => {
 			const echo =
 				signal === previous.last && now - previous.at < SIGNAL_ECHO_MS;
 			if (echo) return { action: "ignore" };

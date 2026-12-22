@@ -5,8 +5,9 @@ import {
 	resolveService,
 	resolveServices,
 } from "../config/resolve";
+import { fixedBackoff } from "../core/deadline";
 import { buildComposeModel } from "../docker-compose";
-import { buildStartPlan } from "../planning/start-planning";
+import { planStart } from "../planning";
 import type { ServiceConfig } from "../types";
 import { ensureServicesRunning } from "./ensure-services";
 import {
@@ -54,7 +55,7 @@ it("waits for successful completion, not merely a running job", async () => {
 	await pollServiceReadiness("init", job, undefined, {
 		runtime: runtime(states),
 		projectName: "fixture",
-		pollInterval: 1,
+		backoff: fixedBackoff(1),
 	});
 	expect(states).toHaveLength(1);
 	const model = buildComposeModel({ init: job });
@@ -67,7 +68,7 @@ it("reads completion through the shared state words, not Docker's alone", async 
 		await pollServiceReadiness("init", job, undefined, {
 			runtime: runtime([{ state, exitCode: 0, logTail: "" }]),
 			projectName: "fixture",
-			pollInterval: 1,
+			backoff: fixedBackoff(1),
 		});
 	}
 });
@@ -88,7 +89,7 @@ it("a still-running job times out and cancellation interrupts polling", async ()
 		pollServiceReadiness("init", { ...job, healthTimeout: 10 }, undefined, {
 			runtime: runtime([{ state: "running", logTail: "" }]),
 			projectName: "fixture",
-			pollInterval: 1,
+			backoff: fixedBackoff(1),
 		}),
 	).rejects.toThrow("did not become ready");
 	await expect(
@@ -124,7 +125,7 @@ it("rejects unsupported Apple completion before invoking its daemon", async () =
 
 it("rejects phase inversions and malformed worker/job endpoints before startup", () => {
 	expect(() =>
-		buildStartPlan(
+		planStart(
 			resolveApps({
 				api: { port: 3000, devCommand: false, requiredServices: ["db"] },
 			}),
@@ -135,7 +136,7 @@ it("rejects phase inversions and malformed worker/job endpoints before startup",
 				},
 				sync: { port: 8080, afterPreparation: true },
 			}),
-			undefined,
+			{},
 		),
 	).toThrow("afterPreparation");
 	for (const service of [

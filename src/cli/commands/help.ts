@@ -9,9 +9,17 @@ import {
 import { CliError } from "../errors";
 import { loadAllCommands } from "./registry";
 
-async function commandRows(): Promise<string[]> {
-	const binPrefix = `${cliName()} `;
-	const rows: HelpRow[] = (await loadAllCommands()).map((command) => {
+function alignRows(rows: readonly HelpRow[]): string {
+	const width = Math.max(0, ...rows.map((row) => row.command.length));
+	const lines = rows.map((row) =>
+		`  ${row.command.padEnd(width)}  ${row.description ?? ""}`.trimEnd(),
+	);
+	return lines.join("\n");
+}
+
+async function commandRows(): Promise<HelpRow[]> {
+	const bin = `${cliName()} `;
+	return (await loadAllCommands()).map((command) => {
 		if ("subcommands" in command) {
 			const subcommands = Object.keys(command.subcommands).join(" | ");
 			return {
@@ -20,19 +28,11 @@ async function commandRows(): Promise<string[]> {
 			};
 		}
 
-		const usage = commandUsage(command.spec);
 		return {
-			command: usage.startsWith(binPrefix)
-				? usage.slice(binPrefix.length)
-				: usage,
+			command: commandUsage(command.spec).slice(bin.length),
 			description: command.spec.summary,
 		};
 	});
-
-	const width = Math.max(...rows.map((row) => row.command.length));
-	return rows.map((row) =>
-		`  ${row.command.padEnd(width)}  ${row.description ?? ""}`.trimEnd(),
-	);
 }
 
 /** The config's tasks and integration commands, which only it knows. */
@@ -50,19 +50,13 @@ async function configSections(): Promise<string> {
 	const profile = selectActiveProfile(config?.profiles, undefined);
 	const tasks = applyProfileTasks(config?.tasks, profile?.tasks) ?? {};
 	const rows = (config?.integrations ?? []).flatMap(integrationCommandRows);
-	const width = Math.max(0, ...rows.map((row) => row.command.length));
 
 	let text = "";
 	if (Object.keys(tasks).length > 0) {
 		const { formatTaskRows } = await import("./run");
 		text += `\nTASKS (bunx buncargo run <task>):\n${formatTaskRows(tasks).join("\n")}\n`;
 	}
-	if (rows.length > 0) {
-		const lines = rows.map(
-			(row) => `  ${row.command.padEnd(width)}  ${row.description}`,
-		);
-		text += `\nINTEGRATIONS:\n${lines.join("\n")}\n`;
-	}
+	if (rows.length > 0) text += `\nINTEGRATIONS:\n${alignRows(rows)}\n`;
 
 	return text;
 }
@@ -77,7 +71,7 @@ USAGE:
   bunx buncargo [--config <path>] <command> [options]
 
 COMMANDS:
-${rows.join("\n")}
+${alignRows(rows)}
 
 EXAMPLES:
   bunx buncargo dev                     # Start everything

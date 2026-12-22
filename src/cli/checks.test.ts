@@ -124,7 +124,7 @@ describe("dependencies check", () => {
 			JSON.stringify({ devDependencies: { typescript: "5" } }),
 		);
 		const env = { root, services: {}, apps: {} } as AnyDevEnvironment;
-		const deps = allChecks(env, undefined).filter(
+		const deps = allChecks(env, undefined, {}).filter(
 			(check) => check.name === "Dependencies are installed",
 		);
 		expect(deps).toHaveLength(1);
@@ -155,7 +155,7 @@ describe("loopback URLs check", () => {
 				WEB_URL: "http://localhost:5273/app",
 			}),
 		} as unknown as AnyDevEnvironment;
-		const checks = allChecks(env, undefined).filter(
+		const checks = allChecks(env, undefined, {}).filter(
 			(check) => check.name === "Loopback URLs point at this checkout",
 		);
 		const results = await runChecks(checks, { root: env.root, env });
@@ -245,7 +245,7 @@ describe("infisical setup check fix", () => {
 				return { exitCode: 0 };
 			},
 		} as unknown as AnyDevEnvironment;
-		const check = allChecks(env, undefined).find(
+		const check = allChecks(env, undefined, {}).find(
 			(item) => item.name === "Infisical secrets are readable",
 		);
 		expect(check).toBeDefined();
@@ -283,7 +283,7 @@ describe("infisical setup check fix", () => {
 				return { exitCode: 0 };
 			},
 		} as unknown as AnyDevEnvironment;
-		const check = allChecks(env, undefined).find(
+		const check = allChecks(env, undefined, {}).find(
 			(item) => item.name === "Infisical secrets are readable",
 		);
 		const stdinDesc = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
@@ -356,7 +356,7 @@ describe('node: "project" in doctor', () => {
 			services: {},
 			apps: {},
 		} as unknown as AnyDevEnvironment;
-		expect(allChecks(env, undefined).map((check) => check.name)).toContain(
+		expect(allChecks(env, undefined, {}).map((check) => check.name)).toContain(
 			"Node lts/* (.nvmrc)",
 		);
 	});
@@ -373,7 +373,7 @@ describe('node: "project" in doctor', () => {
 					"No Node 22 (.nvmrc) installed under nvm; run `nvm install 22`",
 			},
 		} as unknown as AnyDevEnvironment;
-		const check = allChecks(env, undefined).find(
+		const check = allChecks(env, undefined, {}).find(
 			(item) => item.name === "Node 22 (.nvmrc) is installed",
 		);
 		if (!check) throw new Error("missing the project Node check");
@@ -420,7 +420,7 @@ describe("watch.paths check", () => {
 			apps: {},
 		} as unknown as AnyDevEnvironment;
 		expect(
-			allChecks(env, undefined).some(
+			allChecks(env, undefined, {}).some(
 				(item) => item.name === "watch.paths exist",
 			),
 		).toBe(false);

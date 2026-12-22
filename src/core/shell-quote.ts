@@ -21,7 +21,7 @@ export function splitCommandLine(value: string): string[] {
 	let quote: '"' | "'" | undefined;
 
 	for (let i = 0; i < value.length; i++) {
-		const char = value[i] as string;
+		const char = value[i];
 
 		if (quote === "'") {
 			// Single quotes are literal: even a backslash carries no meaning.

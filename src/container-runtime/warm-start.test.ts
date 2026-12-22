@@ -2,8 +2,9 @@ import { describe, expect, it } from "bun:test";
 import { resolveServices } from "../config/resolve";
 import { freePorts, NOT_CI, withEnv } from "../core/test-env.testing";
 import { dockerRuntimeAdapter } from "../docker/adapter";
+import { DOCKER_LIST_ARGS } from "../docker/containers";
 import { dockerListLine, useFakeDocker } from "../docker/fake-docker.testing";
-import { serviceHashEnv } from "../docker-compose/interpolate";
+import { BUNCARGO_LABELS, serviceHashEnv } from "../docker-compose/interpolate";
 import { ensureServicesRunning } from "./ensure-services";
 
 const fakeDocker = useFakeDocker();
@@ -13,19 +14,21 @@ describe("ensureServicesRunning against Docker", () => {
 		const docker = fakeDocker({ ps: { stdout: "" } });
 		const [port] = freePorts(1);
 		const start = (wait: boolean) =>
-			ensureServicesRunning({
-				runtime: dockerRuntimeAdapter({ binary: docker.binary }),
-				root: docker.root,
-				projectName: "demo",
-				envVars: {},
-				services: resolveServices({
-					postgres: { port, healthCheck: "pg_isready" },
+			withEnv({ PATH: `${docker.root}:${process.env.PATH}` }, () =>
+				ensureServicesRunning({
+					runtime: dockerRuntimeAdapter(),
+					root: docker.root,
+					projectName: "demo",
+					envVars: {},
+					services: resolveServices({
+						postgres: { port, healthCheck: "pg_isready" },
+					}),
+					ports: { postgres: port },
+					model: { services: { postgres: { image: "postgres:16" } } },
+					verbose: false,
+					wait,
 				}),
-				ports: { postgres: port },
-				model: { services: { postgres: { image: "postgres:16" } } },
-				verbose: false,
-				wait,
-			});
+			);
 
 		// Cold: nothing listed, so the start brings the stack up.
 		expect((await start(false)).started).toBe(true);
@@ -49,8 +52,40 @@ describe("ensureServicesRunning against Docker", () => {
 		});
 		docker.resetCalls();
 		expect((await start(true)).started).toBe(false);
-		expect(docker.calls()).toHaveLength(1);
-		expect(docker.calls()[0]?.[0]).toBe("ps");
+		// Only about this project: Docker is slower the more containers it lists.
+		expect(docker.calls()).toEqual([
+			[
+				...DOCKER_LIST_ARGS,
+				"--filter",
+				`label=${BUNCARGO_LABELS.project}=demo`,
+			],
+		]);
+
+		// Every start asks again: whoever removed the container since, an app
+		// must never start on an answer from before.
+		docker.setReplies({ ps: { stdout: "" } });
+		expect((await start(false)).started).toBe(true);
+	});
+
+	it("lists the containers once when it brings them up", async () => {
+		const docker = fakeDocker({ ps: { stdout: "" } });
+		const [port] = freePorts(1);
+		await ensureServicesRunning({
+			runtime: dockerRuntimeAdapter({ binary: docker.binary }),
+			root: docker.root,
+			projectName: "demo",
+			envVars: {},
+			services: resolveServices({
+				postgres: { port, healthCheck: async () => true },
+			}),
+			ports: { postgres: port },
+			model: { services: { postgres: { image: "postgres:16" } } },
+			verbose: false,
+		});
+		expect(docker.calls().map(([command]) => command)).toEqual([
+			"ps",
+			"compose",
+		]);
 	});
 
 	it("asks Docker to start only when the listing fails", async () => {

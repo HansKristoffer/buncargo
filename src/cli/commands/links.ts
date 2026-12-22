@@ -132,38 +132,34 @@ const showLinksCommand = defineCommand({
 	},
 	json: "LinksJson (--json)",
 	run: async ({ values }) => {
-		const env = await loadLiveEnv({ profile: values.profile });
+		const env = await loadLiveEnv(values.profile);
 		const { inspections } = await resolveLiveLinksAsync(
 			env.root,
 			internalsOf(env).config.links,
 		);
-		const issues = linkStartupIssues(inspections);
+		const { errors, warnings } = linkStartupIssues(inspections);
 		const doc: LinksJson = {
 			version: 1,
 			root: env.root,
 			project: env.projectName,
 			links: [...inspections],
-			errors: issues.errors,
-			warnings: issues.warnings,
+			errors,
+			warnings,
 		};
 
 		if (values.json) log.line(JSON.stringify(doc, null, 2));
 		else printLinks(doc);
 
-		if (values.check) {
-			const hasAmbiguous = inspections.some(
-				(item) => item.status === "ambiguous",
-			);
-			if (issues.errors.length > 0 || hasAmbiguous) {
-				if (!values.json) {
-					for (const error of issues.errors) log.error(error);
-					for (const warning of issues.warnings) log.warn(warning);
-				}
-				return 1;
-			}
-		}
+		const failed =
+			errors.length > 0 ||
+			inspections.some((item) => item.status === "ambiguous");
+		if (!values.check || !failed) return 0;
 
-		return 0;
+		if (!values.json) {
+			for (const error of errors) log.error(error);
+			for (const warning of warnings) log.warn(warning);
+		}
+		return 1;
 	},
 });
 

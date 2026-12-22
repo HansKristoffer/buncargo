@@ -1,12 +1,5 @@
-import {
-	chmodSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { writeFileAtomicSync } from "../registry-file";
 import type { PrivilegedRunner } from "./privileged";
 
 export const HOSTS_BLOCK_START = "# buncargo-start";
@@ -52,26 +45,22 @@ function findManagedBlock(
 	return undefined;
 }
 
-export function extractManagedBlock(contents: string): {
+/** The user's own lines, before and after the managed block. */
+function withoutManagedBlock(contents: string): {
 	before: string;
-	block: string | null;
 	after: string;
 } {
 	const found = findManagedBlock(contents);
-	if (!found) {
-		return { before: contents.replace(/\s*$/, ""), block: null, after: "" };
-	}
+	if (!found) return { before: contents.trimEnd(), after: "" };
 
-	const { start, end } = found;
 	return {
-		before: contents.slice(0, start).replace(/\s*$/, ""),
-		block: contents.slice(start, end + HOSTS_BLOCK_END.length),
-		after: contents.slice(end + HOSTS_BLOCK_END.length).replace(/^\s*/, ""),
+		before: contents.slice(0, found.start).trimEnd(),
+		after: contents.slice(found.end + HOSTS_BLOCK_END.length).trimStart(),
 	};
 }
 
 export function applyHostsBlock(contents: string, hostnames: string[]): string {
-	const { before, after } = extractManagedBlock(contents);
+	const { before, after } = withoutManagedBlock(contents);
 
 	if (hostnames.length === 0) {
 		const remaining = [before, after].filter(Boolean).join("\n");
@@ -107,17 +96,9 @@ function writeHostsFileAtomically(filePath: string, contents: string): void {
 		}
 	})();
 
-	const temp = join(
-		dirname(filePath),
-		`.buncargo-hosts.${process.pid}.${Date.now()}.tmp`,
-	);
-
 	try {
-		writeFileSync(temp, contents, { mode });
-		chmodSync(temp, mode);
-		renameSync(temp, filePath);
+		writeFileAtomicSync(filePath, contents, { mode });
 	} catch (error) {
-		rmSync(temp, { force: true });
 		try {
 			writeFileSync(filePath, contents);
 		} catch {
@@ -139,10 +120,6 @@ export function syncHostsFile(
 	}
 }
 
-export function cleanHostsFile(filePath = DEFAULT_HOSTS_FILE): void {
-	syncHostsFile([], filePath);
-}
-
 function isPermissionError(error: unknown): boolean {
 	const code = (error as NodeJS.ErrnoException).code;
 	return code === "EACCES" || code === "EPERM";
@@ -157,10 +134,10 @@ function isPermissionError(error: unknown): boolean {
  */
 export function cleanHostsFileAsRoot(
 	runner: Pick<PrivilegedRunner, "writeFile">,
-	filePath = DEFAULT_HOSTS_FILE,
+	filePath: string,
 ): void {
 	try {
-		cleanHostsFile(filePath);
+		syncHostsFile([], filePath);
 		return;
 	} catch (error) {
 		if (!isPermissionError(error)) throw error;

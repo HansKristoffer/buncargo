@@ -102,14 +102,20 @@
     "build": "rm -rf dist && bun run build:js && bun run build:assets && bun run build:daemon && bun scripts/fix-sourcemap-sources.ts dist && bun run build:types",
     "build:assets": "mkdir -p dist/next/assets && cp src/next/assets/* dist/next/assets/",
     "build:daemon": "bun build ./src/cli/hostsd.ts --outdir ./dist --target bun --minify --sourcemap=linked && bun build ./src/cli/connectd.ts --outdir ./dist --target bun --minify --sourcemap=linked",
-    "build:js": "bun build ./src/index.ts ./src/api/index.ts ./src/cli/bin.ts ./src/core/watchdog-runner.ts ./src/vite/index.ts ./src/next/index.ts ./src/expo/index.ts ./src/shopify/index.ts ./src/supabase/index.ts ./src/firebase/index.ts ./src/client/index.ts ./src/runtime/index.ts ./src/engine-checks/index.ts --outdir ./dist --root ./src --target node --packages external --splitting --minify-syntax --sourcemap=linked",
+    "build:js": "bun build ./src/index.ts ./src/api/index.ts ./src/cli/bin.ts ./src/core/watchdog-runner.ts ./src/vite/index.ts ./src/next/index.ts ./src/expo/index.ts ./src/shopify/index.ts ./src/supabase/index.ts ./src/firebase/index.ts ./src/client/index.ts ./src/runtime/index.ts ./src/engine-checks/index.ts --outdir ./dist --root ./src --target bun --external @xterm/headless --external typescript --splitting --minify-syntax --sourcemap=linked",
     "build:types": "tsc -p tsconfig.build.json",
     "prepublishOnly": "bun run build",
     "prepare": "git config core.hooksPath .githooks || true",
     "fmt": "bun fmt --no-script '{src,scripts,example,server/connect}/**/*.{ts,tsx,js,jsx,mjs,cjs,json,jsonc}'",
-    "lint": "bun run typecheck && knip && knip --production --config knip.production.jsonc && biome check src scripts example server/connect && bun fmt --no-script --check '{src,scripts,example,server/connect}/**/*.{ts,tsx,js,jsx,mjs,cjs,json,jsonc}'",
-    "lint:write": "bun run typecheck && knip && biome check --fix src scripts example server/connect && bun run fmt",
-    "typecheck": "bun check && tsc --noEmit -p tsconfig.json",
+    "lint": "bun run --parallel --no-exit-on-error typecheck:bun typecheck:tsc check:unused check:unused-production check:biome check:format",
+    "lint:write": "biome check --fix src scripts example server/connect && bun run fmt && bun run lint",
+    "check:unused": "knip",
+    "check:unused-production": "knip --production --config knip.production.jsonc",
+    "check:biome": "biome check src scripts example server/connect",
+    "check:format": "bun fmt --no-script --check '{src,scripts,example,server/connect}/**/*.{ts,tsx,js,jsx,mjs,cjs,json,jsonc}'",
+    "typecheck": "bun run --parallel --no-exit-on-error typecheck:bun typecheck:tsc",
+    "typecheck:bun": "bun check",
+    "typecheck:tsc": "tsc --noEmit -p tsconfig.json --incremental --tsBuildInfoFile .buncargo/tsc.tsbuildinfo",
     "test": "bun test --parallel",
     "test:integration-cloudflared": "BUNCARGO_TEST_CLOUDFLARED_SMOKE=1 bun test src/core/quick-tunnel/quick-tunnel.test.ts",
     "test:integration-cloudflared-e2e": "BUNCARGO_TEST_CLOUDFLARED_SMOKE=1 BUNCARGO_TEST_CLOUDFLARED_E2E=1 bun test src/core/quick-tunnel/quick-tunnel.test.ts",
@@ -127,13 +133,13 @@
   "devDependencies": {
     "@biomejs/biome": "2.3.4",
     "@types/bun": "1.4.2",
+    "hanzio": "^5.0.0",
     "knip": "^6.45.1",
     "typescript": "^5.7.0",
     "vite": "8.1.5"
   },
   "dependencies": {
-    "@xterm/headless": "^6.0.0",
-    "hanzio": "^5.0.0"
+    "@xterm/headless": "^6.0.0"
   },
   "peerDependencies": {
     "typescript": "^5.7.0 || ^6.0.0"

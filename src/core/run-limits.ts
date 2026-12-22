@@ -14,11 +14,11 @@
  * containers to the hold, where the sweep takes them as for any ended run.
  */
 
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { getErrorMessage, typedSwitch } from "hanzio";
 import type { CheckoutPresence } from "./checkout-presence";
 import type { ProxyActivity } from "./hosts/proxy-activity";
+import { execAsync } from "./process/exec";
 import { PROC_TCP_FILES, procNetTcpRows } from "./process/port-snapshot";
 import { runStopGraceMs, terminateProcessGroup } from "./process/terminate";
 import {
@@ -144,7 +144,7 @@ export async function readConnectionActivity(
 		const ports =
 			process.platform === "linux"
 				? await readProcNetPorts()
-				: establishedPortsFromNetstat(await netstat());
+				: await readNetstatPorts();
 		return { at: now, ports: new Set(ports) };
 	} catch {
 		return undefined;
@@ -165,15 +165,11 @@ async function readProcNetPorts(): Promise<number[]> {
 	return read.flatMap(establishedPortsFromProcNet);
 }
 
-function netstat(): Promise<string> {
-	return new Promise((resolve, reject) => {
-		execFile(
-			"netstat",
-			["-an", "-p", "tcp"],
-			{ timeout: 5_000, maxBuffer: 16 * 1024 * 1024 },
-			(error, stdout) => (error ? reject(error) : resolve(stdout)),
-		);
-	});
+async function readNetstatPorts(): Promise<number[]> {
+	const command = ["netstat", "-an", "-p", "tcp"];
+	const options = { timeoutMs: 5_000 };
+	const { stdout } = await execAsync(command, process.cwd(), {}, options);
+	return establishedPortsFromNetstat(stdout);
 }
 
 /** Connections are read only for a run the idle limit applies to. */
@@ -343,9 +339,7 @@ export function createRunLimiter(
 		);
 		const alive = await deps.liveness([...runs, ...terminalRuns]);
 		const tracksIdle = runs.some((run) => run.idleLimitMs !== undefined);
-		const proxy = tracksIdle
-			? deps.readProxyActivity(now)
-			: new Map<string, number>();
+		const proxy = tracksIdle ? deps.readProxyActivity(now) : undefined;
 		const connections = tracksIdle
 			? await deps.readConnections(now)
 			: undefined;

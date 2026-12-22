@@ -110,7 +110,7 @@ export function parseOrigin(config: string): OriginInConfig | undefined {
 	for (const line of config.split(/\r?\n/)) {
 		const header = /^\s*\[([^\]]*)\](.*)$/.exec(line);
 		if (header) {
-			const [, section = "", rest = ""] = header;
+			const [, section, rest] = header;
 			if (rest.trim() !== "" && !/^\s*[#;]/.test(rest)) return undefined;
 			const remote = /^\s*remote\s+"([^"]*)"\s*$/i.exec(section);
 			inOrigin = remote?.[1] === "origin";
@@ -121,7 +121,7 @@ export function parseOrigin(config: string): OriginInConfig | undefined {
 		if (!inOrigin) continue;
 		const url = /^\s*url\s*=\s*(.*?)\s*$/i.exec(line);
 		if (!url) continue;
-		const value = url[1] ?? "";
+		const value = url[1];
 		if (value === "" || /["\\#;]/.test(value)) return undefined;
 		return { url: value };
 	}

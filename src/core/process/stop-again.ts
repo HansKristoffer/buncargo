@@ -48,11 +48,8 @@ export function watchForStopAgain(
 
 	const fire = () => {
 		const child = target();
-		const running =
-			child?.pid !== undefined &&
-			child.exitCode === null &&
-			child.signalCode === null;
-		if (!running || child.pid === undefined) return;
+		const isRunning = child?.exitCode === null && child.signalCode === null;
+		if (!isRunning || child.pid === undefined) return;
 		try {
 			deps.kill(child.pid, "SIGTERM");
 		} catch {

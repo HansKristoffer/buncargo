@@ -6,7 +6,6 @@ import type { ChildProcess } from "node:child_process";
 import { abortError } from "../deadline";
 import { spawnGuarded } from "../process/child-guard";
 import { terminateOwnedProcess } from "../process/terminate";
-import { quickTunnelUrlTimeoutMs } from "../runtime-flags";
 
 /** Primary: ASCII box line from cloudflared (`|  https://…  |`). */
 const urlRegexPipe = /\|\s+(https?:\/\/\S+)/;
@@ -37,121 +36,87 @@ export function startCloudflaredTunnel(
 	lifecycle: {
 		binary: string;
 		signal?: AbortSignal;
-		timeoutMs?: number;
-		graceMs?: number;
+		/** How long to wait for the public URL; `0` waits for good. */
+		timeoutMs: number;
+		/** How long the process group has between TERM and KILL. */
+		graceMs: number;
 	},
 ): {
 	url: Promise<string>;
 	child: ChildProcess;
 	close: () => Promise<void>;
 } {
-	lifecycle.signal?.throwIfAborted();
+	const { binary, signal, timeoutMs, graceMs } = lifecycle;
+	signal?.throwIfAborted();
 	const child = spawnGuarded(
-		lifecycle.binary,
+		binary,
 		["tunnel", "--url", localUrl, "--no-tls-verify"],
 		{ output: "pipe", detached: true },
 	);
 
-	let settled = false;
-	let urlResolver!: (value: string | PromiseLike<string>) => void;
-	let urlRejector!: (reason: unknown) => void;
-	let timeoutId: ReturnType<typeof setTimeout> | undefined;
+	// The first outcome wins: settling a settled promise does nothing.
+	const { promise, resolve, reject } = Promise.withResolvers<string>();
+	const timer =
+		timeoutMs > 0
+			? setTimeout(() => {
+					const message = `quick tunnel URL timed out after ${timeoutMs}ms (no public URL from cloudflared)`;
+					reject(new Error(message));
+				}, timeoutMs)
+			: undefined;
 
-	const clearUrlTimeout = () => {
-		if (timeoutId !== undefined) {
-			clearTimeout(timeoutId);
-			timeoutId = undefined;
-		}
-	};
-
-	const pendingUrl = new Promise<string>((resolve, reject) => {
-		urlResolver = (v) => {
-			if (!settled) {
-				settled = true;
-				clearUrlTimeout();
-				resolve(v);
-			}
-		};
-		urlRejector = (e) => {
-			if (!settled) {
-				settled = true;
-				clearUrlTimeout();
-				reject(e);
-			}
-		};
-
-		const timeoutMs = lifecycle.timeoutMs ?? quickTunnelUrlTimeoutMs();
-		if (timeoutMs > 0) {
-			timeoutId = setTimeout(() => {
-				urlRejector(
-					new Error(
-						`quick tunnel URL timed out after ${timeoutMs}ms (no public URL from cloudflared)`,
-					),
-				);
-			}, timeoutMs);
-		}
-	});
-
-	const log: { buf: string } = { buf: "" };
+	let output = "";
 	const append = (data: Buffer) => {
-		log.buf += data.toString();
-		if (log.buf.length > MAX_CAPTURED_LOG) {
-			log.buf = log.buf.slice(-MAX_CAPTURED_LOG);
-		}
-		const url = parseQuickTunnelUrlFromOutput(log.buf);
-		if (url) {
-			urlResolver(url);
-		}
+		output = `${output}${data.toString()}`.slice(-MAX_CAPTURED_LOG);
+		const url = parseQuickTunnelUrlFromOutput(output);
+		if (url) resolve(url);
 	};
-	child.stdout?.on("data", append).on("error", urlRejector);
-	child.stderr?.on("data", append).on("error", urlRejector);
+	child.stdout?.on("data", append).on("error", reject);
+	child.stderr?.on("data", append).on("error", reject);
 
-	child.on("exit", (code, signal) => {
-		lifecycle.signal?.removeEventListener("abort", onAbort);
-		if (!settled) {
-			const tail = log.buf.trimEnd();
-			const excerpt = tail.length > 1200 ? `…${tail.slice(-1200)}` : tail;
-			const detail = excerpt ? `\ncloudflared output (tail):\n${excerpt}` : "";
-			urlRejector(
-				new Error(
-					`cloudflared exited before a tunnel URL was parsed (code=${code}, signal=${signal ?? "none"}). ` +
-						`Parallel quick-tunnel requests are often rate-limited; buncargo starts tunnels sequentially with a short pause. ` +
-						`If this persists, try fewer expose targets or increase BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS.${detail}`,
-				),
-			);
-		}
+	child.on("exit", (code, exitSignal) => {
+		signal?.removeEventListener("abort", onAbort);
+		const tail = output.trimEnd();
+		const excerpt = tail.length > 1200 ? `…${tail.slice(-1200)}` : tail;
+		const detail = excerpt ? `\ncloudflared output (tail):\n${excerpt}` : "";
+		reject(
+			new Error(
+				`cloudflared exited before a tunnel URL was parsed (code=${code}, signal=${exitSignal ?? "none"}). ` +
+					`Parallel quick-tunnel requests are often rate-limited; buncargo starts tunnels sequentially with a short pause. ` +
+					`If this persists, try fewer expose targets or increase BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS.${detail}`,
+			),
+		);
 	});
-	child.on("error", urlRejector);
+	child.on("error", reject);
 
 	let closing: Promise<void> | undefined;
 	const close = (): Promise<void> => {
 		closing ??= (async () => {
-			clearUrlTimeout();
-			lifecycle.signal?.removeEventListener("abort", onAbort);
-			urlRejector(
-				new Error("Quick tunnel was closed before its URL was ready"),
-			);
-			await terminateOwnedProcess(child, lifecycle.graceMs ?? 1000);
+			signal?.removeEventListener("abort", onAbort);
+			reject(new Error("Quick tunnel was closed before its URL was ready"));
+			await terminateOwnedProcess(child, graceMs);
 		})();
 		return closing;
 	};
 	const onAbort = () => {
-		urlRejector(abortError(lifecycle.signal));
+		reject(abortError(signal));
 		void close().catch(() => {});
 	};
-	lifecycle.signal?.addEventListener("abort", onAbort, { once: true });
-	if (lifecycle.signal?.aborted) onAbort();
-	const url = pendingUrl.catch(async (error: unknown) => {
-		try {
-			await close();
-		} catch (cleanupError) {
-			throw new AggregateError(
-				[error, cleanupError],
-				"Quick tunnel failed and could not be stopped",
-			);
-		}
-		throw error;
-	});
+	signal?.addEventListener("abort", onAbort, { once: true });
+	if (signal?.aborted) onAbort();
+
+	const url = promise
+		.finally(() => clearTimeout(timer))
+		.catch(async (error: unknown) => {
+			try {
+				await close();
+			} catch (cleanupError) {
+				throw new AggregateError(
+					[error, cleanupError],
+					"Quick tunnel failed and could not be stopped",
+				);
+			}
+			throw error;
+		});
 	// Low-level callers may close before awaiting the URL. Keep that rejection
 	// handled while preserving the rejecting promise returned to callers.
 	void url.catch(() => {});

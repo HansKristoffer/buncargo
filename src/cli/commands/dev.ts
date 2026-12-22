@@ -71,7 +71,7 @@ async function mergeIntoLiveSupervisor(
 		import("./restart"),
 	]);
 	const { root, targetApps, allStartableApps } = plan;
-	const json = values.json === true;
+	const { json } = values;
 	const {
 		run,
 		results,

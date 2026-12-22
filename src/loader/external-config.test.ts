@@ -26,7 +26,7 @@ import {
 	isUnderExternalStateDir,
 	usesExternalProjectState,
 } from "../core/state-paths";
-import { useTempDirs, useTempHome } from "../core/test-env.testing";
+import { useTempDirs, useTempHome, withEnv } from "../core/test-env.testing";
 import { internalsOf } from "../environment";
 import { clearDevEnvCache, loadDevEnv, resolveConfigLocation } from ".";
 
@@ -129,7 +129,6 @@ describe("external config discovery precedence", () => {
 
 		// 3. Auto-matched user config when no in-repo config exists.
 		const matchedUser = resolveConfigLocation(subDir);
-		expect(matchedUser?.source).toBe("user-config");
 		expect(matchedUser?.external).toBe(true);
 		expect(matchedUser?.root).toBe(checkout);
 		expect(matchedUser?.configPath).toBe(realpathSync(userConfig));
@@ -138,26 +137,22 @@ describe("external config discovery precedence", () => {
 		const inRepoConfig = join(checkout, "dev.config.ts");
 		writeConfig(inRepoConfig, "from-repo");
 		const matchedRepo = resolveConfigLocation(subDir);
-		expect(matchedRepo?.source).toBe("in-repo");
 		expect(matchedRepo?.external).toBe(false);
 		expect(matchedRepo?.root).toBe(checkout);
 		expect(matchedRepo?.configPath).toBe(realpathSync(inRepoConfig));
 
 		// 1b. BUNCARGO_CONFIG beats in-repo dev.config.ts.
-		const matchedEnv = resolveConfigLocation(subDir, {
-			env: { ...process.env, BUNCARGO_CONFIG: envConfig },
-		});
-		expect(matchedEnv?.source).toBe("explicit");
+		const matchedEnv = withEnv({ BUNCARGO_CONFIG: envConfig }, () =>
+			resolveConfigLocation(subDir),
+		);
 		expect(matchedEnv?.external).toBe(true);
 		expect(matchedEnv?.root).toBe(checkout);
 		expect(matchedEnv?.configPath).toBe(realpathSync(envConfig));
 
 		// 1a. Explicit configPath (--config) beats BUNCARGO_CONFIG.
-		const matchedFlag = resolveConfigLocation(subDir, {
-			configPath: flagConfig,
-			env: { ...process.env, BUNCARGO_CONFIG: envConfig },
-		});
-		expect(matchedFlag?.source).toBe("explicit");
+		const matchedFlag = withEnv({ BUNCARGO_CONFIG: envConfig }, () =>
+			resolveConfigLocation(subDir, { configPath: flagConfig }),
+		);
 		expect(matchedFlag?.external).toBe(true);
 		expect(matchedFlag?.root).toBe(checkout);
 		expect(matchedFlag?.configPath).toBe(realpathSync(flagConfig));
@@ -171,9 +166,7 @@ describe("external config discovery precedence", () => {
 			`Config file not found (--config): ${missing}`,
 		);
 		expect(() =>
-			resolveConfigLocation(base, {
-				env: { ...process.env, BUNCARGO_CONFIG: missing },
-			}),
+			withEnv({ BUNCARGO_CONFIG: missing }, () => resolveConfigLocation(base)),
 		).toThrow(`Config file not found (BUNCARGO_CONFIG): ${missing}`);
 	});
 });

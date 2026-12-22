@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { resolveService } from "../config/resolve";
+import { exponentialBackoff, fixedBackoff } from "../core/deadline";
 import type { ServiceConfig } from "../types";
 import {
 	fakeAppleRuntime,
@@ -139,7 +140,7 @@ describe("waitForService failure reporting", () => {
 			{
 				runtime,
 				projectName: "app-main",
-				pollInterval: 5,
+				backoff: fixedBackoff(5),
 			},
 		).catch((thrown: Error) => thrown);
 
@@ -166,7 +167,7 @@ describe("waitForService failure reporting", () => {
 			{
 				runtime,
 				projectName: "app-main",
-				pollInterval: 1,
+				backoff: fixedBackoff(1),
 			},
 		).catch((thrown: Error) => thrown);
 
@@ -199,7 +200,7 @@ describe("waitForService failure reporting", () => {
 				healthTimeout: 2000,
 			}),
 			8108,
-			{ runtime, projectName: "app-main", pollInterval: 1 },
+			{ runtime, projectName: "app-main", backoff: fixedBackoff(1) },
 		);
 
 		expect(listings).toBe(1);
@@ -229,7 +230,7 @@ describe("waitForService failure reporting", () => {
 				healthTimeout: 2000,
 			}),
 			8080,
-			{ runtime, projectName: "app-main", pollInterval: 1 },
+			{ runtime, projectName: "app-main", backoff: fixedBackoff(1) },
 		);
 
 		expect(seen).toEqual([]);
@@ -249,7 +250,7 @@ describe("waitForService failure reporting", () => {
 			{
 				runtime,
 				projectName: "app-main",
-				pollInterval: 5,
+				backoff: fixedBackoff(5),
 			},
 		).catch((thrown: Error) => thrown);
 
@@ -270,7 +271,7 @@ describe("waitForService failure reporting", () => {
 			{
 				runtime,
 				projectName: "app-main",
-				pollInterval: 5,
+				backoff: fixedBackoff(5),
 			},
 		).catch((thrown: Error) => thrown);
 
@@ -296,7 +297,7 @@ describe("waitForService failure reporting", () => {
 			{
 				runtime,
 				projectName: "app-main",
-				pollInterval: 5,
+				backoff: fixedBackoff(5),
 			},
 		).catch(() => {});
 
@@ -440,7 +441,7 @@ describe("readiness logs", () => {
 			{
 				runtime,
 				projectName: "demo",
-				pollInterval: 1,
+				backoff: fixedBackoff(1),
 			},
 		);
 		expect(listings()).toBe(3);
@@ -456,7 +457,7 @@ describe("readiness logs", () => {
 			"worker",
 			resolveService("worker", { kind: "job", rerun: "always" }),
 			undefined,
-			{ runtime, projectName: "demo", pollInterval: 1 },
+			{ runtime, projectName: "demo", backoff: fixedBackoff(1) },
 		).catch((thrown: Error) => thrown);
 		expect((error as Error).message).toContain("exit code 3");
 		expect((error as Error).message).toContain("FATAL: boom");
@@ -504,7 +505,7 @@ describe("service readiness deadlines", () => {
 				{
 					runtime: stubRuntime("db", undefined),
 					projectName: "test",
-					pollInterval: 20,
+					backoff: fixedBackoff(20),
 				},
 			),
 		).rejects.toThrow("did not become ready");
@@ -749,7 +750,7 @@ describe("host-side Postgres and Redis wire probes", () => {
 		}
 	});
 
-	it("backs off poll intervals exponentially from pollInterval up to maxPollInterval", async () => {
+	it("spaces its polls by the backoff it is given", async () => {
 		const times: number[] = [];
 		await pollServiceReadiness(
 			"db",
@@ -765,8 +766,7 @@ describe("host-side Postgres and Redis wire probes", () => {
 			{
 				runtime: fakeRuntime(),
 				projectName: "test",
-				pollInterval: 10,
-				maxPollInterval: 60,
+				backoff: exponentialBackoff({ initialMs: 10, maxMs: 60 }),
 			},
 		);
 		expect(times).toHaveLength(4);

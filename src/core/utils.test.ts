@@ -16,7 +16,7 @@ import { getOffsetClaimsPath } from "./offset-claims";
 import { computeDevIdentity, findMonorepoRoot } from "./ports";
 import * as registryFile from "./registry-file";
 import { adoptLiveCaptures } from "./run-publish";
-import { buildRunEntry, publishRun } from "./run-registry";
+import { buildRunEntry, publishRun, readLiveRuns } from "./run-registry";
 import { NOT_CI, useEnv, useTempHome, withEnv } from "./test-env.testing";
 import { getEnvVar } from "./utils";
 
@@ -75,10 +75,11 @@ function planFor(config: HostsTestConfig) {
 	return planNamedHosts({
 		projectPrefix: applied.projectPrefix,
 		worktreeSuffix: identity.worktreeSuffix,
+		root,
 		apps: resolveApps(apps),
 		services: resolveServices(applied.services),
 		ports,
-		hosts: applied.options?.hosts ?? true,
+		hosts: applied.options?.hosts || true,
 		primaryApp: applied.options?.primaryApp,
 	});
 }
@@ -375,7 +376,7 @@ describe("getEnvVar against the run", () => {
 			captures: { tunnelUrl: "https://tunnel.example" },
 		});
 		const run = createDevEnvironment(config, { root });
-		await adoptLiveCaptures(run);
+		adoptLiveCaptures(run, await readLiveRuns());
 		const vars: Record<string, string> = run.buildEnvVars();
 		// The capture's env name and BUNCARGO_WORKSPACE_ID are not in the
 		// config's typed names.

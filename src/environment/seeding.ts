@@ -6,7 +6,12 @@ import { toUrlMap, type UrlMap } from "../core/ports";
 import { type ExecResult, execAsync } from "../core/process";
 import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
 import { resolvePrismaConfig } from "../prisma/config";
-import type { SeedCheckContext, SeedOutcome, SeedRunOptions } from "../types";
+import type {
+	ExecOptions,
+	SeedCheckContext,
+	SeedOutcome,
+	SeedRunOptions,
+} from "../types";
 import type {
 	AnyApps,
 	AnyServices,
@@ -35,51 +40,27 @@ function lastLines(text: string): string[] {
 /** How long the seed command, and its `seed.check`, may run before the seed fails. */
 const SEED_TIMEOUT_MS = 600_000;
 
-async function runSeedCommand(input: {
-	command: string;
-	signal?: AbortSignal;
-	root: string;
-	cwd?: string;
-	envVars: Record<string, string>;
-	forceExit?: boolean;
-	verbose?: boolean;
-	prefixOutput?: boolean;
-	onOutputLine?: (line: string) => void;
-	/** The config's `unsetEnv`. */
-	unsetEnv?: readonly string[];
-}): Promise<ExecResult> {
-	const specifier = resolveBunSeedSpecifier(input.command);
-	const forceExit = input.forceExit ?? Boolean(specifier);
-	const workingDir = input.cwd ? resolve(input.root, input.cwd) : input.root;
+/**
+ * What runs the seed. A seed module that leaves a handle open would never exit
+ * on its own, so a Bun script runs through a wrapper that exits once the
+ * module has settled, unless `forceExit` is false.
+ */
+function seedInvocation(
+	root: string,
+	seed: { command: string; cwd?: string; forceExit?: boolean },
+): string | string[] {
+	const specifier = resolveBunSeedSpecifier(seed.command);
+	if (!specifier || seed.forceExit === false) return seed.command;
 
-	// A seed module that leaves a handle open would never exit on its own, so a
-	// Bun script runs through a wrapper that exits once the module has settled.
-	let command: string | string[] = input.command;
-	if (forceExit && specifier) {
-		const href = pathToFileURL(resolve(workingDir, specifier)).href;
-		const wrapped = `await import(${JSON.stringify(href)}); process.exit(process.exitCode ?? 0)`;
-		command = [process.execPath, "--eval", wrapped];
-	}
-
-	return execAsync(command, input.root, input.envVars, {
-		cwd: input.cwd,
-		verbose: input.verbose,
-		outputPrefix: input.prefixOutput ? "seed" : undefined,
-		onOutputLine: input.onOutputLine,
-		throwOnError: false,
-		signal: input.signal,
-		timeoutMs: SEED_TIMEOUT_MS,
-		unsetEnv: input.unsetEnv,
-	});
+	const script = resolve(root, seed.cwd ?? ".", specifier);
+	const href = JSON.stringify(pathToFileURL(script).href);
+	const wrapped = `await import(${href}); process.exit(process.exitCode ?? 0)`;
+	return [process.execPath, "--eval", wrapped];
 }
 
 function isPostgresUrl(value: string): boolean {
-	try {
-		const protocol = new URL(value).protocol;
-		return protocol === "postgres:" || protocol === "postgresql:";
-	} catch {
-		return false;
-	}
+	const protocol = URL.parse(value)?.protocol;
+	return protocol === "postgres:" || protocol === "postgresql:";
 }
 
 const CHECK_TABLE_SQL_TIMEOUT_MS = 2000;
@@ -131,18 +112,21 @@ async function tableHasRowsViaSql(
 
 function createCheckTableHelper(
 	urls: UrlMap,
-	exec: (
-		cmd: string,
-		options?: { throwOnError?: boolean; secrets?: false },
-	) => Promise<{
-		exitCode: number;
-		stdout: string;
-		stderr: string;
-	}>,
+	exec: (cmd: string, options: ExecOptions) => Promise<ExecResult>,
 	defaultService: string,
 	log: (line: string) => void,
 	signal: AbortSignal,
 ): SeedCheckContext<AnyServices, AnyApps>["checkTable"] {
+	/** The `psql` way, for when `Bun.SQL` cannot connect. */
+	async function tableHasRowsViaPsql(url: string, tableName: string) {
+		const escaped = tableName.replaceAll('"', '""');
+		const { exitCode, stdout } = await exec(
+			`psql "${url}" -tAc 'SELECT 1 FROM "${escaped}" LIMIT 1'`,
+			{ throwOnError: false, secrets: false },
+		);
+		return exitCode === 0 && stdout.trim() !== "";
+	}
+
 	return async (tableName: string, service?: string): Promise<boolean> => {
 		const serviceName = service ?? defaultService;
 		const serviceUrl = urls[serviceName];
@@ -153,31 +137,13 @@ function createCheckTableHelper(
 			return true;
 		}
 
-		const directHasRows = await tableHasRowsViaSql(
-			serviceUrl,
-			tableName,
-			signal,
-		);
-		if (directHasRows !== undefined) {
-			if (directHasRows) {
-				log(formatStep(`📊 Table "${tableName}" already has rows`));
-			}
-			return !directHasRows;
-		}
-
-		const escaped = tableName.replaceAll('"', '""');
-		const checkResult = await exec(
-			`psql "${serviceUrl}" -tAc 'SELECT 1 FROM "${escaped}" LIMIT 1'`,
-			{ throwOnError: false, secrets: false },
-		);
-
-		const out = checkResult.stdout.trim();
-		const shouldSeed = checkResult.exitCode !== 0 || out === "0" || out === "";
-		if (!shouldSeed) {
+		const hasRows =
+			(await tableHasRowsViaSql(serviceUrl, tableName, signal)) ??
+			(await tableHasRowsViaPsql(serviceUrl, tableName));
+		if (hasRows) {
 			log(formatStep(`📊 Table "${tableName}" already has rows`));
 		}
-
-		return shouldSeed;
+		return !hasRows;
 	};
 }
 
@@ -225,20 +191,10 @@ export async function runSeedIfNeeded(
 					ctx.output.log,
 					signal,
 				);
-				const baseCtx = envVars.getHookContext(signal, selection);
-				const seedCtx = Object.defineProperties(
-					{},
-					{
-						...Object.getOwnPropertyDescriptors(baseCtx),
-						checkTable: {
-							value: checkTable,
-							enumerable: true,
-							configurable: true,
-							writable: true,
-						},
-					},
-				) as Parameters<typeof seedCheck>[0];
-				return seedCheck(seedCtx);
+				// Added to the context, which is this check's own: copying it would
+				// evaluate its lazy `env` and `extraPorts`.
+				const context = envVars.getHookContext(signal, selection);
+				return seedCheck(Object.assign(context, { checkTable }));
 			},
 			SEED_TIMEOUT_MS,
 			options.signal,
@@ -287,19 +243,22 @@ export async function runSeedIfNeeded(
 			keep(line);
 		});
 
-	const result = await runSeedCommand({
-		command: seed.command,
-		signal: options.signal,
-		root: ctx.root,
-		cwd: seed.cwd,
+	const result = await execAsync(
+		seedInvocation(ctx.root, seed),
+		ctx.root,
 		// Secrets beneath the computed env, as for every other process.
-		envVars: { ...secrets, ...computed },
-		forceExit: seed.forceExit,
-		prefixOutput: options.prefixOutput,
-		onOutputLine,
-		verbose,
-		unsetEnv: ctx.config.unsetEnv,
-	});
+		{ ...secrets, ...computed },
+		{
+			cwd: seed.cwd,
+			verbose,
+			outputPrefix: options.prefixOutput ? "seed" : undefined,
+			onOutputLine,
+			throwOnError: false,
+			signal: options.signal,
+			timeoutMs: SEED_TIMEOUT_MS,
+			unsetEnv: ctx.config.unsetEnv,
+		},
+	);
 
 	// Stopped, not failed: its exit code is the kill's (a restart of an app it
 	// needs, or the run's end).

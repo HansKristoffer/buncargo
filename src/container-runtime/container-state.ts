@@ -57,9 +57,10 @@ export function isContainerServing(state: ContainerState): boolean {
 /**
  * Holds what a running container holds: its published ports, its place in a
  * stack, a reason not to remove it. Prune leaves it, the sweep and `ls` count
- * it as up, the allocator treats its ports as taken. `unknown` counts, since
- * reading a live container as stopped is the costly mistake: it frees its
- * ports to another checkout and makes its stack look abandoned.
+ * it as up, the allocator treats its ports as taken, and a forced delete stops
+ * it gracefully first. `unknown` counts, since reading a live container as
+ * stopped is the costly mistake: it frees its ports to another checkout, makes
+ * its stack look abandoned, and kills what may be a running database.
  */
 export function isContainerLive(state: ContainerState): boolean {
 	return typedSwitch(state, {
@@ -84,22 +85,7 @@ export function keepsUnownedStack(state: ContainerState): boolean {
 }
 
 /**
- * Known to have stopped. Only this may skip a graceful stop before a forced
- * delete: an `unknown` container may be a database that is running.
- */
-export function isContainerStopped(state: ContainerState): boolean {
-	return state === "created" || state === "stopped";
-}
-
-/** How a container looked when readiness asked why it was not ready yet. */
-export interface ContainerObservation {
-	/** The runtime's own word. */
-	state: string;
-	exitCode?: number;
-}
-
-/**
- * How many diagnoses in a row may find a service between restarts before
+ * How many readings in a row may find a service between restarts before
  * readiness calls it a crash loop. One is a restart policy doing its job (a
  * service that lost a race with its dependency); two, seconds apart and with
  * no run between them, is a container that keeps dying.
@@ -107,30 +93,26 @@ export interface ContainerObservation {
 const CRASH_LOOP_RESTARTS = 2;
 
 export type StartupVerdict =
-	| { kind: "pending" }
+	| "pending"
 	/** It stopped, or is on its way out. */
-	| { kind: "stopped" }
+	| "stopped"
 	/** It keeps exiting under a restart policy, and will until the timeout. */
-	| { kind: "crash-loop" };
+	| "crash-loop";
 
 /**
- * Whether a starting service has failed, from what readiness has seen of it.
- * `restartsInARow` counts the observations up to this one, included, that
- * found it restarting with no other state between them. Matched positively:
- * a state nobody has shown us keeps polling rather than aborting a startup
- * that would have worked.
+ * Whether a starting service has failed, from the state readiness found it in.
+ * `restartsInARow` counts the readings up to this one, included, that found it
+ * restarting with no other state between them. Matched positively: a state
+ * nobody has shown us keeps polling rather than aborting a startup that would
+ * have worked.
  */
 export function startupVerdict(
-	observation: ContainerObservation,
+	state: ContainerState,
 	restartsInARow: number,
 ): StartupVerdict {
-	const state = parseContainerState(observation.state);
+	if (state === "stopped" || state === "stopping") return "stopped";
 
-	if (state === "stopped" || state === "stopping") return { kind: "stopped" };
-
-	if (state === "restarting" && restartsInARow >= CRASH_LOOP_RESTARTS) {
-		return { kind: "crash-loop" };
-	}
-
-	return { kind: "pending" };
+	const looping =
+		state === "restarting" && restartsInARow >= CRASH_LOOP_RESTARTS;
+	return looping ? "crash-loop" : "pending";
 }

@@ -8,11 +8,10 @@ import {
 	treeFingerprint,
 } from "../../../core/check-passes";
 import { buncargoCli } from "../../../core/cli-entry";
-import { git } from "../../../core/git";
 import { findMonorepoRoot } from "../../../core/ports";
 import { isCI, isGitHubActions } from "../../../core/runtime-flags";
 import { loadCheckConfig } from "../../../loader/config-settings";
-import { changedFilesSince } from "../../../typecheck/changed";
+import { changedFilesSince, gitPaths } from "../../../typecheck/changed";
 import type { CheckConfig } from "../../../types";
 import {
 	BASE_EXITS,
@@ -46,49 +45,32 @@ import { formatVerdict, stepRerun, stepRunner, verdictFails } from "./runner";
 const BIOME_CONFIGS = ["biome.json", "biome.jsonc"];
 
 function stagedFiles(root: string): string[] {
-	const result = git(root, [
-		"diff",
+	const files = gitPaths(root, "diff", [
 		"--cached",
 		"--name-only",
 		"--relative",
 		"--diff-filter=d",
 	]);
-	if (!result.ok) {
+	if (!files) {
 		throw new CliError("check --staged: git could not list staged files.");
 	}
 
-	return result.stdout.split("\n").filter(Boolean);
+	return files;
 }
 
-/** A comma-separated `--only`/`--skip` value; names are checked against the plan later. */
-function stepList(
-	flag: string,
-	value: string | undefined,
-	errors: string[],
-): string[] | undefined {
-	if (value === undefined) return undefined;
-	const names = commaList(value);
-	if (names.length === 0) {
-		errors.push(`--${flag} requires at least one step name.`);
-	}
-
-	return names;
-}
-
-function unknownStepErrors(
-	config: CheckConfig,
-	lists: readonly (readonly string[] | undefined)[],
-): string[] {
+/** Refuse `--only` and `--skip` names that are neither a built-in step nor a gate. */
+function assertKnownSteps(config: CheckConfig, names: readonly string[]): void {
 	const known = stepNames(config);
-	const unknown = lists
-		.flatMap((names) => names ?? [])
-		.filter((name) => !known.includes(name));
-	if (unknown.length === 0) return [];
+	const unknown = names.filter((name) => !known.includes(name));
+	if (unknown.length === 0) return;
 
 	const noun = unknown.length > 1 ? "steps" : "step";
-	return [
-		`Unknown check ${noun}: ${unknown.join(", ")}. Known: ${known.join(", ")}`,
-	];
+	throw argumentsError(
+		[
+			`Unknown check ${noun}: ${unknown.join(", ")}. Known: ${known.join(", ")}`,
+		],
+		"check",
+	);
 }
 
 /** `check --list`: the plan, as names and rerun commands or as JSON. */
@@ -227,11 +209,8 @@ const CHECK_SPEC = {
 
 async function loadConfig(root: string): Promise<CheckConfig> {
 	const settings = await loadCheckConfig(root);
-	if (settings.errors.length > 0) {
-		throw new CliError(settings.errors[0] ?? "Invalid check config.", [
-			...settings.errors.slice(1),
-		]);
-	}
+	const [error, ...hints] = settings.errors;
+	if (error) throw new CliError(error, hints);
 
 	if (settings.warning) console.warn(settings.warning);
 	return settings.config ?? {};
@@ -240,10 +219,16 @@ async function loadConfig(root: string): Promise<CheckConfig> {
 async function check({
 	values: { base, staged, all, list, json, fix, write, ...values },
 }: Parsed<typeof CHECK_SPEC>): Promise<number> {
-	const errors: string[] = [];
-	const only = stepList("only", values.only, errors);
-	const skip = stepList("skip", values.skip, errors);
+	const only = values.only === undefined ? undefined : commaList(values.only);
+	const skip = values.skip === undefined ? undefined : commaList(values.skip);
 	const shouldWrite = fix || write;
+
+	const errors: string[] = [];
+	for (const [flag, names] of Object.entries({ only, skip })) {
+		if (names?.length === 0) {
+			errors.push(`--${flag} requires at least one step name.`);
+		}
+	}
 	if (staged && all) errors.push("--staged and --all cannot be combined.");
 	if (shouldWrite && staged) {
 		errors.push("--fix and --write cannot be combined with --staged.");
@@ -264,8 +249,7 @@ async function check({
 
 	const root = findMonorepoRoot();
 	const config = await loadConfig(root);
-	const stepErrors = unknownStepErrors(config, [only, skip]);
-	if (stepErrors.length > 0) throw argumentsError(stepErrors, "check");
+	assertKnownSteps(config, [...(only ?? []), ...(skip ?? [])]);
 
 	let mode: CheckMode = "changed";
 	if (all) mode = "all";

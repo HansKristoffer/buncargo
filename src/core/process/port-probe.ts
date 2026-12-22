@@ -1,4 +1,5 @@
-import { abortableSleep } from "../deadline";
+import { type Clock, MONOTONIC_CLOCK } from "../clock";
+import { exponentialBackoff, pollWith } from "../deadline";
 
 const BIND_PROBE_HOSTS = ["127.0.0.1", "::1", "0.0.0.0", "::"] as const;
 
@@ -37,11 +38,10 @@ export function canBindPort(port: number): boolean {
 	return probePortBind(port) !== "in-use";
 }
 
-export interface PortReleaseWait {
+interface PortReleaseWait {
 	timeoutMs: number;
-	sleep?: (ms: number) => Promise<void>;
-	now?: () => number;
 	canBind?: (port: number) => boolean;
+	clock?: Clock;
 }
 
 /**
@@ -53,17 +53,15 @@ export async function waitForPortsReleased(
 	{
 		timeoutMs,
 		canBind = canBindPort,
-		sleep = abortableSleep,
-		now = performance.now.bind(performance),
+		clock = MONOTONIC_CLOCK,
 	}: PortReleaseWait,
-): Promise<number[]> {
-	const deadline = now() + timeoutMs;
-	let held = ports.filter((port) => !canBind(port));
-	let delayMs = 10;
-	while (held.length > 0 && now() < deadline) {
-		await sleep(Math.min(delayMs, Math.max(0, deadline - now())));
+): Promise<readonly number[]> {
+	let held = ports;
+	const areReleased = () => {
 		held = held.filter((port) => !canBind(port));
-		delayMs = Math.min(100, delayMs * 2);
-	}
+		return held.length === 0;
+	};
+	const intervalMs = exponentialBackoff({ initialMs: 10, maxMs: 100 });
+	await pollWith(clock, areReleased, { timeoutMs, intervalMs });
 	return held;
 }

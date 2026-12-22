@@ -19,8 +19,5 @@
 		"server/connect/**/*.ts",
 		"example/**/*.ts"
 	],
-	"ignoreBinaries": [
-		"netstat",
-		"buncargo-no-such-binary"
-	]
+	"ignoreBinaries": ["buncargo-no-such-binary"]
 }

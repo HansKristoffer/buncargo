@@ -338,6 +338,7 @@ describe("attachToExistingRun", () => {
 				run,
 				serviceKeys: [],
 				links: () => [],
+				warnings: [],
 				onRunEnded: async () => {
 					runEnded++;
 				},
@@ -419,6 +420,8 @@ describe("attachToExistingRun", () => {
 			run,
 			serviceKeys: [],
 			links: () => [],
+			warnings: [],
+			onRunEnded: async () => {},
 			signal: controller.signal,
 			terminal: fakeTerminal(),
 		});

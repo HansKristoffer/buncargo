@@ -1,24 +1,34 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { isString } from "hanzio";
-import { arrayOf, type Guarded, object } from "../json-shape";
+import { isBoolean, isString } from "hanzio";
+import {
+	arrayOf,
+	type Guarded,
+	isFiniteNumber,
+	isPort,
+	isPositiveInteger,
+	object,
+	optional,
+} from "../json-shape";
 import { matchesProcessIdentity } from "../process-identity";
 import { readJsonDocument, writeJsonDocument } from "../registry-file";
 import { stateFilePath } from "../state-paths";
-import { record } from "./protocol";
 
 /** How old a heartbeat may be before the coordinator no longer counts as ready. */
 const COORDINATOR_MAX_AGE_MS = 10000;
 
-export interface CoordinatorState {
-	pid: number;
-	identity: string;
-	bundle: string;
-	updatedAt: number;
-	ready: boolean;
-	connection: { port: number; token: string };
-	cli: { program: string; script?: string };
-}
+const isCoordinatorState = object({
+	pid: isPositiveInteger,
+	identity: isString,
+	bundle: isString,
+	updatedAt: isFiniteNumber,
+	ready: isBoolean,
+	connection: object({ port: isPort, token: isString }),
+	/** What BuncargoBar runs to reach this machine's connections. */
+	cli: object({ program: isString, script: optional(isString) }),
+});
+
+export type CoordinatorState = Guarded<typeof isCoordinatorState>;
 
 export const coordinatorStatePath = () =>
 	stateFilePath("connect-coordinator.json");
@@ -47,67 +57,35 @@ export async function readIntents(): Promise<
 			.filter((file) => file.endsWith(".json"))
 			.map(async (file) => {
 				const path = join(directory, file);
-				const intent = await readJsonDocument(path, (value) =>
-					isSharingIntent(value) ? value : undefined,
-				);
+				const intent = await readJsonDocument(path, isSharingIntent);
 				return intent && { path, intent };
 			}),
 	);
 	return read.filter((entry) => entry !== undefined);
 }
 
-export async function readCoordinatorState(
-	liveOnly = true,
-): Promise<CoordinatorState | undefined> {
-	const state = await readJsonDocument(coordinatorStatePath(), (value) => {
-		const state = record(value);
-		if (
-			typeof state.pid !== "number" ||
-			!Number.isInteger(state.pid) ||
-			state.pid <= 0 ||
-			typeof state.identity !== "string" ||
-			typeof state.bundle !== "string" ||
-			typeof state.updatedAt !== "number" ||
-			!Number.isFinite(state.updatedAt) ||
-			typeof state.ready !== "boolean"
-		) {
-			return;
-		}
-		const cli = record(state.cli);
-		if (
-			typeof cli.program !== "string" ||
-			(cli.script !== undefined && typeof cli.script !== "string")
-		) {
-			return;
-		}
-		const connection = record(state.connection);
-		if (
-			!Number.isInteger(connection.port) ||
-			typeof connection.token !== "string"
-		) {
-			return;
-		}
+export function readCoordinatorState(): Promise<CoordinatorState | undefined> {
+	return readJsonDocument(coordinatorStatePath(), isCoordinatorState);
+}
 
-		return state as unknown as CoordinatorState;
-	});
-	if (!state) return undefined;
-
-	const isLive = matchesProcessIdentity(state.pid, state.identity);
-	return !liveOnly || isLive ? state : undefined;
+/** The recorded coordinator, while that very process still runs. */
+export async function readLiveCoordinator(): Promise<
+	CoordinatorState | undefined
+> {
+	const state = await readCoordinatorState();
+	return state && matchesProcessIdentity(state.pid, state.identity)
+		? state
+		: undefined;
 }
 
 export const writeCoordinatorState = (state: CoordinatorState) =>
 	writeJsonDocument(coordinatorStatePath(), state);
 
 /** Readiness requires a fresh heartbeat from the same live process, not just a saved ready flag. */
-export function isCoordinatorReady(
-	state: CoordinatorState | undefined,
-	now = Date.now(),
-): boolean {
+export function isCoordinatorReady(state: CoordinatorState): boolean {
 	return (
-		!!state &&
 		state.ready &&
-		Math.abs(now - state.updatedAt) < COORDINATOR_MAX_AGE_MS &&
+		Math.abs(Date.now() - state.updatedAt) < COORDINATOR_MAX_AGE_MS &&
 		matchesProcessIdentity(state.pid, state.identity)
 	);
 }

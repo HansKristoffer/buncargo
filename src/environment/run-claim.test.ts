@@ -28,7 +28,12 @@ import {
 } from "./run-claim";
 
 /** How a library start claims its apps: no reused ones, no services listed. */
-const appsOnly = { policy: libraryLeasePolicy, serviceNames: [] };
+const appsOnly = {
+	policy: libraryLeasePolicy,
+	serviceNames: [],
+	production: false,
+	seedPlanned: false,
+};
 
 const home = useTempHome();
 
@@ -109,7 +114,6 @@ describe("createRunClaimApi", () => {
 					postgres: "postgresql://postgres:postgres@localhost:5432/demo",
 				},
 				selectedServiceKeys: ["postgres"],
-				hasSelectedServices: true,
 				runtime: { name: "docker" },
 				runtimeBinary: "docker",
 			},
@@ -230,7 +234,6 @@ describe("a claim's lifecycle and its apps", () => {
 				postgres: "postgresql://postgres:postgres@localhost:5432/demo",
 			},
 			selectedServiceKeys: ["postgres"],
-			hasSelectedServices: true,
 			runtime: { name: "docker" },
 			runtimeBinary: "docker",
 		};
@@ -240,6 +243,9 @@ describe("a claim's lifecycle and its apps", () => {
 			projectName: "demo-apps",
 			root,
 			isWorktree: false,
+			portMode: "offset",
+			workspaceId: "",
+			details: () => ({}),
 			ports: {},
 			urls: {},
 			loopbackUrls: {},

@@ -3,9 +3,9 @@ import { isTcpPortOpen } from "../tcp-probe";
 import {
 	classifyPortOccupant,
 	collectProcessTree,
-	createPortOwnerSnapshot,
 	formatPortOwner,
 	type PortOwner,
+	snapshotOf,
 } from "./port-owner";
 import {
 	type ListenerSnapshot,
@@ -143,16 +143,10 @@ async function readOpenPorts(
 	ports: readonly number[],
 	signal: AbortSignal,
 ): Promise<ReadonlySet<number>> {
-	const results = await Promise.all(
-		ports.map(async (port) =>
-			(await isLoopbackPortOpen(port, signal)) ? port : undefined,
-		),
+	const answers = await Promise.all(
+		ports.map((port) => isLoopbackPortOpen(port, signal)),
 	);
-	const open = new Set<number>();
-	for (const port of results) {
-		if (port !== undefined) open.add(port);
-	}
-	return open;
+	return new Set(ports.filter((_, index) => answers[index]));
 }
 
 export function systemDriftProbe(options: {
@@ -165,11 +159,8 @@ export function systemDriftProbe(options: {
 		async foreignHolder(port, listeners, signal) {
 			// Visible: ours (the app, or a server it detached) is no drift.
 			const visibleForeign = (snapshot: ListenerSnapshot) => {
-				const owner = createPortOwnerSnapshot({
-					listeners: snapshot,
-					containers: new Map(),
-					ports: [port],
-				}).owner(port);
+				const readings = { listeners: snapshot, containers: new Map() };
+				const owner = snapshotOf(readings).owner(port);
 				return classifyPortOccupant(owner, options) === "fail" ? owner : null;
 			};
 			if (isListed(listeners, port)) return visibleForeign(listeners);

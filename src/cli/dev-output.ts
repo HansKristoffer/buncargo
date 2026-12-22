@@ -1,5 +1,5 @@
 import { getErrorMessage } from "hanzio";
-import { environmentOpenUrl } from "../core/app-url";
+import { environmentOpenUrl, type OpenUrlSource } from "../core/app-url";
 import { pc } from "../core/colors";
 import { AppLogs } from "../core/process/app-logs";
 import { printStream, RunOutput } from "../core/process/run-output";
@@ -20,14 +20,9 @@ import {
 import type { RunTui, TuiAction } from "./tui/run-tui";
 
 /** What `runDevFlow` needs of the environment to show a run's output. */
-interface DevOutputSource {
+interface DevOutputSource extends OpenUrlSource {
 	root: string;
 	sessionId: string;
-	urls: object;
-	loopbackUrls: object;
-	publicUrls: object;
-	hosts?: { active: boolean } | null;
-	apps?: object;
 }
 
 /**
@@ -54,11 +49,7 @@ export async function openDevOutput(
 		 */
 		reseed?: { command: string; reruns(app: string): boolean };
 	},
-): Promise<{
-	output: RunOutput;
-	start(): void;
-	stop(): Promise<void>;
-}> {
+) {
 	let logs: AppLogs | undefined;
 	try {
 		logs = new AppLogs(env.root, env.sessionId);
@@ -66,11 +57,10 @@ export async function openDevOutput(
 		log.warn(`App output is not logged to files: ${String(error)}`);
 	}
 
-	const names = Object.keys(apps);
 	const taskNames = options.tasks ?? [];
 	const leftOut = new Set(options.leftOut);
 	// Keep left-out apps alongside active apps, above the `Tasks` divider.
-	const panes = [...names, ...leftOut, ...taskNames];
+	const panes = [...Object.keys(apps), ...leftOut, ...taskNames];
 	const terminal = isInteractive();
 	if (options.tui === "on" && !terminal) {
 		log.warn("--tui needs a terminal; printing prefixed lines instead.");
@@ -84,7 +74,6 @@ export async function openDevOutput(
 	// CI and stream runs skip parsing them.
 	const output = new RunOutput({ terminals: useTui ? "pty" : "pipe", logs });
 	let tui: RunTui | undefined;
-	const info = options.info;
 	if (useTui) {
 		const { RunTui: RunTuiClass } = await import("./tui/run-tui");
 		tui = new RunTuiClass({
@@ -93,52 +82,44 @@ export async function openDevOutput(
 			taskNames: new Set(taskNames),
 			leftOut,
 			profile: options.profile,
-			info: info ? () => info(output) : undefined,
+			info: () => options.info?.(output) ?? [],
 			urlFor: (app) => environmentOpenUrl(env, app),
 			actions,
 			logPath: (app) => (app ? logs?.file(app) : logs?.dir),
 			quit: () => process.kill(process.pid, "SIGINT"),
+			stdin: process.stdin,
+			stdout: process.stdout,
 		});
 	}
 
 	// Once a late-started app leaves its initial `starting` phase (ready/stopped/failed),
 	// graduate it out of `pendingLeftOut` so later `buncargo restart` calls restart it normally.
 	const pendingLeftOut = new Set(options.leftOut);
-	const stopLeftOutWatch =
-		pendingLeftOut.size > 0
-			? output.subscribe({
-					state: (app, detail) => {
-						if (detail.state !== "starting") pendingLeftOut.delete(app);
-					},
-				})
-			: undefined;
+	output.subscribe({
+		state: (app, detail) => {
+			if (detail.state !== "starting") pendingLeftOut.delete(app);
+		},
+	});
 
-	const stopPrinting = tui
-		? undefined
-		: printStream(output, { width: prefixWidth(panes) });
+	if (!tui) {
+		printStream(output, { width: prefixWidth(panes) });
+		// Stream mode has no footer: say once where each declared action leads.
+		const hinted = new Set<TuiAction>();
+		output.subscribe({
+			capture: (app, captured) => {
+				for (const action of actions) {
+					const isThisCapture =
+						action.app === app && action.open === captured.name;
+					if (!isThisCapture || hinted.has(action)) continue;
 
-	// Stream mode has no footer: say once where each declared action leads.
-	const hinted = new Set<TuiAction>();
-	const stopHints = tui
-		? undefined
-		: output.subscribe({
-				capture: (app, captured) => {
-					for (const action of actions) {
-						const isThisCapture =
-							action.app === app && action.open === captured.name;
-						if (!isThisCapture || hinted.has(action)) continue;
-
-						hinted.add(action);
-						log.hint(
-							`${app}: ${action.label} → buncargo open ${app} ${action.open}`,
-						);
-					}
-				},
-			});
-	const stopStream = () => {
-		stopPrinting?.();
-		stopHints?.();
-	};
+					hinted.add(action);
+					log.hint(
+						`${app}: ${action.label} → buncargo open ${app} ${action.open}`,
+					);
+				}
+			},
+		});
+	}
 
 	// Left waiting until the spawner binds `controls`, rather than read and
 	// dropped by a run still starting.
@@ -171,26 +152,22 @@ export async function openDevOutput(
 		output.screens.get(app)?.input(text);
 		return undefined;
 	});
-	const stopWatching = () => {
-		stopLeftOutWatch?.();
-		stopRestarts();
-		stopSends();
-	};
 
 	return {
 		output,
 		start: () => tui?.start(),
 		stop: async () => {
 			// Before either view goes: what the apps left on screen reaches it,
-			// as it does the log files. Dispose virtual terminals after the TUI
-			// releases its markers, even if `close()` rejects.
+			// as it does the log files. Dispose virtual terminals (and every
+			// listener above) after the TUI releases its markers, even if
+			// `close()` rejects.
 			try {
 				await output.close();
 			} finally {
 				tui?.stop();
 				output.dispose();
-				stopStream();
-				stopWatching();
+				stopRestarts();
+				stopSends();
 			}
 		},
 	};
@@ -305,7 +282,7 @@ export function formatTuiInfoLines(input: {
 	serviceKeys: readonly string[];
 	appNames: readonly string[];
 	reusedNames: ReadonlySet<string>;
-	leftOutNames?: ReadonlySet<string>;
+	leftOutNames: ReadonlySet<string>;
 	taskNames: readonly string[];
 	urlFor: (app: string) => string | undefined;
 	output: RunOutput;
@@ -325,80 +302,64 @@ export function formatTuiInfoLines(input: {
 	lines.push(` ${meta.join(pc.dim(" · "))}`);
 	lines.push(` ${pc.dim(input.root)}`);
 
-	if (input.serviceKeys.length > 0) {
-		lines.push("", pc.bold(" Services"));
-		const width = Math.max(8, ...input.serviceKeys.map((k) => k.length));
-		for (const key of input.serviceKeys) {
-			const port = input.ports[key];
-			const url = input.urls[key];
-			const detail = url ?? (port !== undefined ? `:${port}` : "");
-			lines.push(`  ${pc.green("●")} ${key.padEnd(width)}  ${pc.dim(detail)}`);
+	/** A titled list of `rows`, their names padded to one width; nothing without rows. */
+	const section = <T extends { name: string }>(
+		title: string,
+		rows: readonly T[],
+		render: (label: string, row: T) => string,
+	) => {
+		if (rows.length === 0) return;
+		const width = Math.max(8, ...rows.map((row) => row.name.length));
+		lines.push("", pc.bold(` ${title}`));
+		for (const row of rows) {
+			lines.push(`  ${render(row.name.padEnd(width), row)}`);
 		}
-	}
+	};
+	const named = (names: readonly string[]) => names.map((name) => ({ name }));
 
-	if (input.appNames.length > 0) {
-		lines.push("", pc.bold(" Apps"));
-		const width = Math.max(8, ...input.appNames.map((n) => n.length));
-		for (const name of input.appNames) {
-			const state = input.output.states.get(name);
-			const isOff = input.leftOutNames?.has(name) === true && !state;
-			const status = input.reusedNames.has(name)
-				? pc.cyan("reused")
-				: isOff
-					? "off"
-					: (state?.detail ?? state?.state ?? "starting");
-			const open = isOff ? undefined : input.urlFor(name);
-			const loopback = isOff ? undefined : input.loopbackUrls[name];
-			const extra =
-				open && loopback && open !== loopback ? pc.dim(` (${loopback})`) : "";
-			const addr = isOff
-				? pc.dim("not started")
-				: open
-					? pc.cyan(open)
-					: pc.dim("worker");
-			const label = isOff
-				? pc.dim(name.padEnd(width))
-				: colorizeName(name.padEnd(width));
-			lines.push(`  ${label}  ${addr}${extra}  ${pc.dim(`[${status}]`)}`);
+	section("Services", named(input.serviceKeys), (label, { name }) => {
+		const port = input.ports[name];
+		const detail = input.urls[name] ?? (port !== undefined ? `:${port}` : "");
+		return `${pc.green("●")} ${label}  ${pc.dim(detail)}`;
+	});
+
+	section("Apps", named(input.appNames), (label, { name }) => {
+		const state = input.output.states.get(name);
+		if (input.leftOutNames.has(name) && !state) {
+			return `${pc.dim(label)}  ${pc.dim("not started")}  ${pc.dim("[off]")}`;
 		}
-	}
+		const status = input.reusedNames.has(name)
+			? pc.cyan("reused")
+			: (state?.detail ?? state?.state ?? "starting");
+		const open = input.urlFor(name);
+		const loopback = input.loopbackUrls[name];
+		const address = open ? pc.cyan(open) : pc.dim("worker");
+		const extra =
+			open && loopback && open !== loopback ? pc.dim(` (${loopback})`) : "";
+		return `${colorizeName(label)}  ${address}${extra}  ${pc.dim(`[${status}]`)}`;
+	});
 
-	if (input.taskNames.length > 0) {
-		lines.push("", pc.bold(" Reactive Tasks"));
-		const width = Math.max(8, ...input.taskNames.map((n) => n.length));
-		for (const name of input.taskNames) {
-			const state = input.output.states.get(name);
-			const status = state?.detail ?? state?.state ?? "idle";
-			lines.push(`  ${colorizeName(name.padEnd(width))}  ${pc.dim(status)}`);
-		}
-	}
+	section("Reactive Tasks", named(input.taskNames), (label, { name }) => {
+		const state = input.output.states.get(name);
+		const status = state?.detail ?? state?.state ?? "idle";
+		return `${colorizeName(label)}  ${pc.dim(status)}`;
+	});
 
-	const tunnels = Object.entries(input.publicUrls).filter(
-		(entry): entry is [string, string] => entry[1] !== undefined,
+	const tunnels = Object.entries(input.publicUrls).flatMap(([name, url]) =>
+		url === undefined ? [] : [{ name, url }],
 	);
-	if (tunnels.length > 0) {
-		lines.push("", pc.bold(" Public Tunnels"));
-		const width = Math.max(8, ...tunnels.map(([n]) => n.length));
-		for (const [name, url] of tunnels) {
-			lines.push(`  ${colorizeName(name.padEnd(width))}  ${pc.cyan(url)}`);
-		}
-	}
+	section(
+		"Public Tunnels",
+		tunnels,
+		(label, { url }) => `${colorizeName(label)}  ${pc.cyan(url)}`,
+	);
 
-	if (input.links.length > 0) {
-		lines.push("", pc.bold(" Links"));
-		const width = Math.max(8, ...input.links.map((l) => l.name.length));
-		for (const item of input.links) {
-			if (item.link) {
-				const branch = item.link.branch ? ` (${item.link.branch})` : "";
-				const target = `${item.link.projectName}${branch} ${pc.dim(item.link.root)}`;
-				lines.push(
-					`  ${item.name.padEnd(width)}  ${pc.dim(item.status)}  ${target}`,
-				);
-			} else {
-				lines.push(`  ${item.name.padEnd(width)}  ${pc.dim(item.status)}`);
-			}
-		}
-	}
+	section("Links", input.links, (label, { status, link }) => {
+		const row = `${label}  ${pc.dim(status)}`;
+		if (!link) return row;
+		const branch = link.branch ? ` (${link.branch})` : "";
+		return `${row}  ${link.projectName}${branch} ${pc.dim(link.root)}`;
+	});
 
 	return lines;
 }

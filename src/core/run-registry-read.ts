@@ -364,39 +364,19 @@ export function getRunsPath(): string {
 	return stateFilePath(RUNS_FILENAME);
 }
 
-let cachedRunsRead:
-	| {
-			path: string;
-			ino: number;
-			mtimeMs: number;
-			size: number;
-			entries: RunEntry[];
-	  }
-	| undefined;
+let lastRead: { file: string; entries: RunEntry[] } | undefined;
 
+/** The entries, parsed again only once another file is at `path`. */
 function readParsedRunsCached(path: string): RunEntry[] {
 	try {
-		const stat = statSync(path);
-		if (
-			cachedRunsRead &&
-			cachedRunsRead.path === path &&
-			cachedRunsRead.ino === stat.ino &&
-			cachedRunsRead.mtimeMs === stat.mtimeMs &&
-			cachedRunsRead.size === stat.size
-		) {
-			return cachedRunsRead.entries;
+		const { ino, mtimeMs, size } = statSync(path);
+		const file = [path, ino, mtimeMs, size].join("\0");
+		if (lastRead?.file !== file) {
+			lastRead = { file, entries: runsRegistry.readSync(path) };
 		}
-		const entries = runsRegistry.readSync(path);
-		cachedRunsRead = {
-			path,
-			ino: stat.ino,
-			mtimeMs: stat.mtimeMs,
-			size: stat.size,
-			entries,
-		};
-		return entries;
+		return lastRead.entries;
 	} catch {
-		cachedRunsRead = undefined;
+		lastRead = undefined;
 		return [];
 	}
 }
@@ -411,14 +391,10 @@ export function groupRunsByCheckout(
 	runs: readonly RunEntry[],
 	canonicalize: (path: string) => string,
 ): Map<string, RunEntry[]> {
-	const byRoot = new Map<string, RunEntry[]>();
-	for (const run of runs) {
-		if (run.suffix !== undefined) continue;
-		const root = canonicalize(run.root);
-		const group = byRoot.get(root);
-		if (group) group.push(run);
-		else byRoot.set(root, [run]);
-	}
+	const byRoot = Map.groupBy(
+		runs.filter((run) => run.suffix === undefined),
+		(run) => canonicalize(run.root),
+	);
 	for (const group of byRoot.values())
 		group.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
 	return byRoot;

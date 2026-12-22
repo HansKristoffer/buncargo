@@ -2,7 +2,7 @@
  * Idempotent Pub/Sub topic provisioning against the Firebase Pub/Sub emulator.
  */
 
-import { anySignal, getErrorMessage } from "hanzio";
+import { anySignal, getErrorMessage, pMap } from "hanzio";
 import { urlHost } from "./emulators";
 
 /** Per-request timeout when provisioning topics against the local Pub/Sub emulator. */
@@ -26,29 +26,23 @@ export interface EnsurePubsubTopicsInput {
 export async function ensurePubsubTopics(
 	input: EnsurePubsubTopicsInput,
 ): Promise<void> {
-	const unique = [
-		...new Set(input.topics.map((t) => t.trim()).filter(Boolean)),
-	];
-	if (unique.length === 0) return;
-
+	const unique = new Set(input.topics.map((t) => t.trim()).filter(Boolean));
 	const doFetch = input.fetchImpl ?? fetch;
 	const host = urlHost(input.host);
 	const baseUrl = `http://${host}:${input.port}/v1/projects/${encodeURIComponent(input.projectId)}/topics`;
 
 	const provisionOne = async (topic: string): Promise<void> => {
 		input.signal?.throwIfAborted();
-		const url = `${baseUrl}/${encodeURIComponent(topic)}`;
-		const requestSignal = anySignal(
-			input.signal,
-			AbortSignal.timeout(TOPIC_REQUEST_TIMEOUT_MS),
-		);
 		let response: Response;
 		try {
-			response = await doFetch(url, {
+			response = await doFetch(`${baseUrl}/${encodeURIComponent(topic)}`, {
 				method: "PUT",
 				headers: { "content-type": "application/json" },
 				body: "{}",
-				signal: requestSignal,
+				signal: anySignal(
+					input.signal,
+					AbortSignal.timeout(TOPIC_REQUEST_TIMEOUT_MS),
+				),
 			});
 		} catch (error) {
 			input.signal?.throwIfAborted();
@@ -57,11 +51,7 @@ export async function ensurePubsubTopics(
 			);
 		}
 
-		if (
-			response.status !== 200 &&
-			response.status !== 201 &&
-			response.status !== 409
-		) {
+		if (![200, 201, 409].includes(response.status)) {
 			const body = await response.text().catch(() => "");
 			throw new Error(
 				`Pub/Sub emulator rejected topic "${topic}" with HTTP ${response.status}${body ? `: ${body.trim()}` : ""}`,
@@ -69,14 +59,5 @@ export async function ensurePubsubTopics(
 		}
 	};
 
-	const workers = Math.min(TOPIC_CONCURRENCY, unique.length);
-	let next = 0;
-	await Promise.all(
-		Array.from({ length: workers }, async () => {
-			while (next < unique.length) {
-				const topic = unique[next++];
-				if (topic !== undefined) await provisionOne(topic);
-			}
-		}),
-	);
+	await pMap(unique, provisionOne, { concurrency: TOPIC_CONCURRENCY });
 }

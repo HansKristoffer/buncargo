@@ -1,6 +1,7 @@
 import { getErrorMessage, typedSwitch } from "hanzio";
 import { serviceContainerName } from "../container-runtime/container-name";
 import type {
+	AnyDevEnvironment,
 	BuncargoIntegration,
 	ContainerRuntimeName,
 	NamedHost,
@@ -8,8 +9,12 @@ import type {
 	ResolvedApp,
 	ResolvedService,
 } from "../types";
-import { environmentOpenUrl, preferredAppUrl } from "./app-url";
-import { sameCheckoutPath } from "./canonical-path";
+import {
+	environmentOpenUrl,
+	type OpenUrlSource,
+	preferredAppUrl,
+} from "./app-url";
+import { canonicalCheckoutPath } from "./canonical-path";
 import { readGitBranch } from "./git-branch";
 import { allocatedExtraPorts } from "./port-allocation";
 import type { StartDevServersOptions } from "./process/dev-servers";
@@ -19,16 +24,14 @@ import { readProcessIdentitiesAsync } from "./process-identity";
 import {
 	buildRunEntryAsync,
 	describeRun,
-	findRunsByRoot,
+	groupRunsByCheckout,
 	patchRunBatch,
 	type RunAppEntry,
 	type RunAppStatus,
 	type RunDetailEntry,
 	type RunEntry,
 	type RunPatch,
-	type RunSeedEntry,
 	type RunServiceEntry,
-	type RunServiceStatus,
 } from "./run-registry";
 import { detachedRunMode, hostsMode } from "./runtime-flags";
 import { describeService } from "./service-identity";
@@ -50,6 +53,13 @@ import { DETACHED_IDLE_LIMIT_MS } from "./watchdog-constants";
  * still a working dev environment.
  */
 
+/** What a run publishes the exported env of; all of it without one. */
+interface ExportSelection {
+	apps?: readonly string[];
+	services?: readonly string[];
+	production?: boolean;
+}
+
 /**
  * The part of a `DevEnvironment` a run entry is built from.
  *
@@ -69,22 +79,18 @@ export interface RunSource {
 	readonly profile?: string;
 	readonly root: string;
 	readonly isWorktree: boolean;
-	readonly portMode?: PortAllocationMode;
-	readonly ports: object;
-	readonly urls: object;
-	readonly loopbackUrls: object;
-	readonly publicUrls: object;
+	readonly portMode: PortAllocationMode;
+	readonly ports: Readonly<Record<string, number>>;
+	readonly urls: Readonly<Record<string, string>>;
+	readonly loopbackUrls: Readonly<Record<string, string>>;
+	readonly publicUrls: Readonly<Record<string, string | undefined>>;
 	readonly services: Readonly<Record<string, ResolvedService>>;
 	/** Integrations record their own fields on each app's entry, by name (`integrations.expo`). */
 	readonly integrations?: readonly BuncargoIntegration[];
-	readonly workspaceId?: string;
-	details?(): Record<string, string>;
+	readonly workspaceId: string;
+	details(): Record<string, string>;
 	/** Non-secret shared env vars (`exportEnv`, integrations) published for linked checkouts. */
-	exportedEnv?(selection?: {
-		apps?: readonly string[];
-		services?: readonly string[];
-		production?: boolean;
-	}): Record<string, string>;
+	exportedEnv?(selection?: ExportSelection): Record<string, string>;
 	readonly hosts: {
 		readonly active: boolean;
 		readonly tld: string;
@@ -105,8 +111,7 @@ function runDetails(env: Pick<RunSource, "details">): {
 	details?: RunDetailEntry[];
 } {
 	try {
-		const values = env.details?.() ?? {};
-		const details = Object.entries(values).map(([label, value]) => ({
+		const details = Object.entries(env.details()).map(([label, value]) => ({
 			label,
 			value,
 		}));
@@ -119,14 +124,8 @@ function runDetails(env: Pick<RunSource, "details">): {
 /** Non-secret exported env for linked checkouts; best-effort like details. */
 function runExports(
 	env: Pick<RunSource, "exportedEnv">,
-	selection?: {
-		apps?: readonly string[];
-		services?: readonly string[];
-		production?: boolean;
-	},
-): {
-	exports?: Record<string, string>;
-} {
+	selection?: ExportSelection,
+): { exports?: Record<string, string> } {
 	try {
 		const values = env.exportedEnv?.(selection) ?? {};
 		return Object.keys(values).length > 0 ? { exports: values } : {};
@@ -153,7 +152,7 @@ function integrationFields(
 			config,
 			port,
 			root: env.root,
-			workspaceId: env.workspaceId ?? "",
+			workspaceId: env.workspaceId,
 		});
 		if (fields) integrations[integration.name] = fields;
 	}
@@ -181,15 +180,23 @@ function namedHostnames(hosts: RunSource["hosts"]): Map<string, string> {
 	);
 }
 
-// `RunSource` types the maps as `object` (see its doc); they are keyed by app
-// and service name.
-function endpointMaps(env: RunSource) {
-	return {
-		ports: env.ports as Record<string, number>,
-		urls: env.urls as Record<string, string>,
-		loopbackUrls: env.loopbackUrls as Record<string, string>,
-		publicUrls: env.publicUrls as Record<string, string>,
-		hostnameFor: namedHostnames(env.hosts),
+/** Where each app and service is reached, by name, as its row records it. */
+function endpointReader(env: RunSource) {
+	const hostnames = namedHostnames(env.hosts);
+
+	return (name: string) => {
+		const port = env.ports[name];
+		const loopbackUrl =
+			port === undefined
+				? undefined
+				: (env.loopbackUrls[name] ?? `http://localhost:${port}`);
+		return {
+			port,
+			url: env.urls[name] ?? loopbackUrl,
+			loopbackUrl,
+			publicUrl: env.publicUrls[name],
+			hostname: hostnames.get(name),
+		};
 	};
 }
 
@@ -201,137 +208,98 @@ function appEntries(
 		attached?: string;
 	},
 ): RunAppEntry[] {
-	const { ports, urls, loopbackUrls, publicUrls, hostnameFor } =
-		endpointMaps(env);
+	const endpointOf = endpointReader(env);
 
 	return Object.entries(input.apps).flatMap(([name, app]) => {
-		const port = ports[name];
+		const endpoint = endpointOf(name);
 		// The registry records only a worker's kind; an app with a port is a server.
 		const kind = app.port === undefined ? ("worker" as const) : undefined;
-		if (port === undefined && kind === undefined) return [];
+		if (endpoint.port === undefined && kind === undefined) return [];
 
-		const loopbackUrl =
-			port === undefined
-				? undefined
-				: (loopbackUrls[name] ?? `http://localhost:${port}`);
+		const extraPorts = allocatedExtraPorts(
+			{ [name]: app },
+			env.ports,
+			env.portMode,
+		);
 		return [
 			{
 				name,
 				kind,
 				protocol: app.port === undefined ? "http" : app.exposeProtocol,
-				port,
 				attached: input.attached === name ? true : undefined,
-				url: urls[name] ?? loopbackUrl,
-				loopbackUrl,
-				publicUrl: publicUrls[name],
+				...endpoint,
 				openUrl: preferredAppUrl(
-					{
-						url: urls[name] ?? loopbackUrl,
-						loopbackUrl,
-						publicUrl: publicUrls[name],
-						entryPath: app.entryPath,
-					},
+					{ ...endpoint, entryPath: app.entryPath },
 					env.hosts?.active ?? false,
 				),
-				hostname: hostnameFor.get(name),
-				...integrationFields(env, name, app, port),
+				...integrationFields(env, name, app, endpoint.port),
 				exclusive: app.exclusive,
 				stopGraceMs: app.stopGraceMs,
 				warm: app.warm?.length ? app.warm.map(warmPathOf) : undefined,
-				...extraPortFields(name, app, ports, env.portMode),
+				extraPorts: extraPorts.length > 0 ? extraPorts : undefined,
+				stopDescendants: app.stopDescendants || undefined,
 				status: input.statusFor(name),
 			},
 		];
 	});
 }
 
-/** What `stop <app>` needs to stop and wait for what an app runs besides its port. */
-function extraPortFields(
-	name: string,
-	app: ResolvedApp,
-	ports: Readonly<Record<string, number>>,
-	portMode?: PortAllocationMode,
-): Pick<RunAppEntry, "extraPorts" | "stopDescendants"> {
-	const extraPorts = allocatedExtraPorts({ [name]: app }, ports, portMode);
-	return {
-		extraPorts: extraPorts.length > 0 ? extraPorts : undefined,
-		stopDescendants: app.stopDescendants || undefined,
-	};
-}
-
+/**
+ * The rows of the selected services. They read `ready`: a run publishes itself
+ * after `env.start({ wait: true })` has waited for every container.
+ */
 function serviceEntries(
 	env: RunSource,
-	status: RunServiceStatus,
-	serviceNames?: readonly string[],
+	serviceNames: readonly string[],
 ): RunServiceEntry[] {
-	const { ports, urls, loopbackUrls, publicUrls, hostnameFor } =
-		endpointMaps(env);
+	const endpointOf = endpointReader(env);
 
 	return Object.entries(env.services)
-		.filter(([name]) => !serviceNames || serviceNames.includes(name))
-		.flatMap(([name, service]) => {
-			const port = ports[name];
-
-			const identity =
-				port === undefined
-					? { preset: undefined, tablePlusUrl: undefined }
-					: describeService({
-							name,
-							service,
-							port,
-							projectName: env.projectName,
-						});
-			const loopbackUrl =
-				port === undefined
-					? undefined
-					: (loopbackUrls[name] ?? `http://localhost:${port}`);
-			return [
-				{
-					name,
-					kind: service.kind === "job" ? ("job" as const) : undefined,
-					preset: identity.preset,
-					protocol:
-						service.port === undefined
-							? defaultServiceProtocol(service.preset)
-							: service.exposeProtocol,
-					stack: service.kind === "external" ? service.stack : undefined,
-					container:
-						env.containerRuntime && service.kind !== "external"
-							? {
-									runtime: env.containerRuntime,
-									binary: env.containerRuntimeBinary,
-									service: service.serviceName,
-									name: serviceContainerName(
-										env.containerRuntime,
-										env.projectName,
-										service,
-									),
-								}
-							: undefined,
-					port,
-					url: urls[name] ?? loopbackUrl,
-					loopbackUrl,
-					publicUrl: publicUrls[name],
-					hostname: hostnameFor.get(name),
-					tablePlusUrl: identity.tablePlusUrl,
-					status,
-				},
-			];
+		.filter(([name]) => serviceNames.includes(name))
+		.map(([name, service]) => {
+			const endpoint = endpointOf(name);
+			const { preset, tablePlusUrl } = describeService({
+				name,
+				service,
+				port: endpoint.port,
+				projectName: env.projectName,
+			});
+			return {
+				name,
+				kind: service.kind === "job" ? "job" : undefined,
+				preset,
+				protocol:
+					service.port === undefined
+						? defaultServiceProtocol(service.preset)
+						: service.exposeProtocol,
+				stack: service.kind === "external" ? service.stack : undefined,
+				container:
+					env.containerRuntime && service.kind !== "external"
+						? {
+								runtime: env.containerRuntime,
+								binary: env.containerRuntimeBinary,
+								service: service.serviceName,
+								name: serviceContainerName(
+									env.containerRuntime,
+									env.projectName,
+									service,
+								),
+							}
+						: undefined,
+				...endpoint,
+				tablePlusUrl,
+				status: "ready",
+			};
 		});
 }
 
 interface PublishRunInput {
-	serviceNames?: readonly string[];
+	serviceNames: readonly string[];
 	/** Apps this run is responsible for, spawned or reused. */
 	apps: Readonly<Record<string, ResolvedApp>>;
 	/** Apps served by someone else, so this run cannot stop them. */
 	reusedNames?: readonly string[];
 	attached?: string;
-	/**
-	 * Defaults to `ready`: a run publishes itself after `env.start({ wait: true })`
-	 * has waited for every container, so by then they are up by construction.
-	 */
-	serviceStatus?: RunServiceStatus;
 	/** The config's tasks, which BuncargoBar offers to run. */
 	tasks?: Readonly<Record<string, { readonly description?: string }>>;
 	/** Whether apps run in production build mode. */
@@ -383,7 +351,11 @@ async function writeRun(
 	env: RunSource,
 	input: PublishRunInput,
 ): Promise<RunEntry> {
-	const reused = new Set(input.reusedNames ?? []);
+	const reused = new Set(input.reusedNames);
+	const tasks = Object.entries(input.tasks ?? {}).map(([name, task]) => ({
+		name,
+		description: task.description || undefined,
+	}));
 
 	const entry: RunEntry = {
 		...(await buildRunEntryAsync({
@@ -399,31 +371,20 @@ async function writeRun(
 		...detachedFields(env.hosts),
 		primaryApp: env.resolvePrimaryApp(Object.keys(input.apps)),
 		hosts: env.hosts ? { active: env.hosts.active, tld: env.hosts.tld } : null,
-		...(input.seedPlanned ? { seedPlanned: true } : {}),
+		seedPlanned: input.seedPlanned || undefined,
 		apps: appEntries(env, {
 			apps: input.apps,
 			attached: input.attached,
 			statusFor: (name) => (reused.has(name) ? "reused" : "starting"),
 		}),
-		services: serviceEntries(
-			env,
-			input.serviceStatus ?? "ready",
-			input.serviceNames,
-		),
+		services: serviceEntries(env, input.serviceNames),
 		...runExports(env, {
 			apps: Object.keys(input.apps),
 			services: input.serviceNames,
 			production: input.production,
 		}),
 		...runDetails(env),
-		...(input.tasks && Object.keys(input.tasks).length > 0
-			? {
-					tasks: Object.entries(input.tasks).map(([name, task]) => ({
-						name,
-						...(task.description ? { description: task.description } : {}),
-					})),
-				}
-			: {}),
+		tasks: tasks.length > 0 ? tasks : undefined,
 	};
 
 	await describeRun(entry);
@@ -438,22 +399,19 @@ interface RunSession {
 
 interface PendingPatch {
 	patch: RunPatch;
-	identify: boolean;
 	resolve(): void;
 }
 
-interface PatchQueue {
-	pending: PendingPatch[];
-	running: Promise<void>;
-}
+/** Each session's patches still to write, and the write that empties them. */
+const patchQueues = new Map<
+	string,
+	{ pending: PendingPatch[]; drained: Promise<void> }
+>();
 
-const pendingPatches = new Map<string, PatchQueue>();
-
-/** Fill in the birth identity of each app pid in the batch's `identify` patches, in one read. */
+/** Fill in the birth identity of each app pid the batch records, in one read. */
 async function attachIdentities(batch: readonly PendingPatch[]): Promise<void> {
-	const identifying = batch.filter((item) => item.identify);
-	const apps = identifying.flatMap((item) => item.patch.apps ?? []);
-	const pids = apps.flatMap((app) => (app.pid === undefined ? [] : [app.pid]));
+	const apps = batch.flatMap(({ patch }) => patch.apps ?? []);
+	const pids = apps.flatMap((app) => app.pid ?? []);
 	const identities = await readProcessIdentitiesAsync(pids);
 
 	for (const app of apps) {
@@ -461,93 +419,49 @@ async function attachIdentities(batch: readonly PendingPatch[]): Promise<void> {
 	}
 }
 
-/** Coalesce one turn's spawn/status events; later batches stay ordered. */
-function enqueue(
+/** Write a session's patches, all that are pending at a time, in order. */
+async function drain(
 	sessionId: string,
-	patch: RunPatch,
-	identify = false,
+	pending: PendingPatch[],
 ): Promise<void> {
-	let queue = pendingPatches.get(sessionId);
-	if (!queue) {
-		queue = { pending: [], running: Promise.resolve() };
-		pendingPatches.set(sessionId, queue);
-		const current = queue;
-		current.running = new Promise<void>((resolve) =>
-			setImmediate(resolve),
-		).then(async () => {
-			try {
-				while (current.pending.length > 0) {
-					const batch = current.pending.splice(0);
-					try {
-						await attachIdentities(batch);
-						await patchRunBatch(
-							sessionId,
-							batch.map((item) => item.patch),
-						);
-					} catch (error) {
-						reportFailure("update", error);
-					} finally {
-						for (const item of batch) item.resolve();
-					}
-				}
-			} finally {
-				pendingPatches.delete(sessionId);
-			}
-		});
+	// One turn's spawn and status events land in one write.
+	await new Promise((resolve) => setImmediate(resolve));
+
+	while (pending.length > 0) {
+		const batch = pending.splice(0);
+		try {
+			await attachIdentities(batch);
+			await patchRunBatch(
+				sessionId,
+				batch.map((item) => item.patch),
+			);
+		} catch (error) {
+			reportFailure("update", error);
+		} finally {
+			for (const item of batch) item.resolve();
+		}
 	}
-	return new Promise((resolve) =>
-		queue?.pending.push({ patch, identify, resolve }),
-	);
+	patchQueues.delete(sessionId);
+}
+
+/** Queue a patch to a session's entry; resolves once it was written, or failed. */
+export function patchCurrentRun(
+	{ sessionId }: RunSession,
+	patch: RunPatch,
+): Promise<void> {
+	let queue = patchQueues.get(sessionId);
+	if (!queue) {
+		const pending: PendingPatch[] = [];
+		queue = { pending, drained: drain(sessionId, pending) };
+		patchQueues.set(sessionId, queue);
+	}
+	const { pending } = queue;
+	return new Promise((resolve) => pending.push({ patch, resolve }));
 }
 
 /** Wait for observational writes before ending the session. Claims remain immediate. */
 export async function flushRunPatches(run: RunSession): Promise<void> {
-	await pendingPatches.get(run.sessionId)?.running;
-}
-
-export async function patchCurrentRun(
-	run: RunSession,
-	patch: RunPatch,
-): Promise<void> {
-	await enqueue(run.sessionId, patch);
-}
-
-/** Mark every named app with one status, e.g. all of wave 1 becoming `ready`. */
-export async function markApps(
-	run: RunSession,
-	names: readonly string[],
-	status: RunAppStatus,
-): Promise<void> {
-	if (names.length === 0) return;
-	await patchCurrentRun(run, {
-		apps: names.map((name) => ({ name, status })),
-	});
-}
-
-/**
- * Record the seed's state: running, or how it ended (`status` reads it).
- * Queued like the app rows, so a seed's end never lands before its start.
- */
-export async function recordRunSeed(
-	run: RunSession,
-	seed: RunSeedEntry,
-): Promise<void> {
-	await patchCurrentRun(run, { seed });
-}
-
-/**
- * Put each named app's row back to `starting` for a restart about to replace
- * its process, whatever the row says (see {@link RunPatch.restarting}).
- * Written by the run as the restart begins, before the old process is
- * retired, so its readiness can only come after; `buncargo restart` waits
- * for this rather than writing it.
- */
-async function markAppsRestarting(
-	run: RunSession,
-	names: readonly string[],
-): Promise<void> {
-	if (names.length === 0) return;
-	await patchCurrentRun(run, { restarting: [...names] });
+	await patchQueues.get(run.sessionId)?.drained;
 }
 
 /**
@@ -563,19 +477,9 @@ export async function recordAppSpawn(
 	pid: number,
 	attached: boolean,
 ): Promise<void> {
-	await enqueue(
-		run.sessionId,
-		{
-			apps: [
-				{
-					name,
-					pid,
-					attached: attached || undefined,
-				},
-			],
-		},
-		true,
-	);
+	await patchCurrentRun(run, {
+		apps: [{ name, pid, attached: attached || undefined }],
+	});
 }
 
 /**
@@ -589,13 +493,14 @@ export function appRowEvents(
 	return {
 		onMilestone: (name, pid, { text, failed }) => {
 			const at = new Date().toISOString();
-			void patchCurrentRun(run, {
-				milestones: [
-					failed
-						? { app: name, pid, text, at, failed }
-						: { app: name, pid, text, at },
-				],
-			});
+			const milestone = {
+				app: name,
+				pid,
+				text,
+				at,
+				failed: failed || undefined,
+			};
+			void patchCurrentRun(run, { milestones: [milestone] });
 		},
 		onAppPhase: (name, life, previous) => {
 			// A new pid: spawned, or a server its launcher detached.
@@ -608,19 +513,18 @@ export function appRowEvents(
 				starting: () => {},
 				reused: () => {},
 				ready: () => {
-					void markApps(run, [name], "ready");
+					void patchCurrentRun(run, { apps: [{ name, status: "ready" }] });
 				},
+				// Before the old process is retired, so the new one's readiness can
+				// only come after; `buncargo restart` waits for this.
 				restarting: () => {
-					void markAppsRestarting(run, [name]);
+					void patchCurrentRun(run, { restarting: [name] });
 				},
 				down: () => {
 					const status = life.end?.verdict ?? "stopped";
 					// Crashed or killed, rather than stopped: `status` says so.
-					if (life.end?.unasked) {
-						void patchCurrentRun(run, {
-							apps: [{ name, status, exit: life.end.detail }],
-						});
-					} else void markApps(run, [name], status);
+					const exit = life.end?.unasked ? { exit: life.end.detail } : {};
+					void patchCurrentRun(run, { apps: [{ name, status, ...exit }] });
 				},
 			});
 		},
@@ -634,18 +538,12 @@ export function appRowEvents(
  */
 export async function recordAppUrls(
 	env: RunSession &
-		Pick<
-			RunSource,
-			"urls" | "loopbackUrls" | "publicUrls" | "hosts" | "exportedEnv"
-		> & {
-			readonly apps?: object;
-		},
+		OpenUrlSource &
+		Pick<RunSource, "publicUrls" | "exportedEnv">,
 	names: readonly string[],
 ): Promise<void> {
 	const apps = names.flatMap((name) => {
-		const publicUrl = (env.publicUrls as Record<string, string | undefined>)[
-			name
-		];
+		const publicUrl = env.publicUrls[name];
 		if (!publicUrl) return [];
 
 		return [{ name, publicUrl, openUrl: environmentOpenUrl(env, name) }];
@@ -671,8 +569,6 @@ export async function recordRunCapture(
 	captured: CapturedValue,
 ): Promise<void> {
 	if (env.apps[app]?.captures?.[captured.name]?.secret) return;
-	const { details } = runDetails(env);
-	const { exports } = runExports(env);
 	const captures = { [captured.name]: captured.value };
 	const recorded: RunPatch = typedSwitch(captured.as, {
 		event: () => ({}),
@@ -684,48 +580,28 @@ export async function recordRunCapture(
 	});
 	await patchCurrentRun(env, {
 		...recorded,
-		...(exports ? { exports } : {}),
-		...(details ? { details } : {}),
+		...runExports(env),
+		...runDetails(env),
 	});
 }
 
 /**
- * Adopt the captures of this checkout's live run, for a command in another
- * process (`env`, `generate`, `wait`) that should see what `dev` captured.
- * Returns them; the newest run wins when several are live.
+ * Adopt the captures and public URLs (captured and tunnel ones alike) of this
+ * checkout's live runs, for a command in another process (`env`, `generate`,
+ * `wait`) that should see what `dev` recorded. The newest run wins.
  */
-export async function adoptLiveCaptures(
-	env: {
-		root: string;
-		captured: Readonly<Record<string, string>>;
-		setPublicUrls?(urls: Record<string, string>): void;
-	},
-	preloadedRuns?: readonly RunEntry[],
-): Promise<Record<string, string>> {
-	try {
-		const source =
-			preloadedRuns?.filter((run) => sameCheckoutPath(run.root, env.root)) ??
-			(await findRunsByRoot(env.root));
-		const runs = source
-			.filter((run) => run.suffix === undefined)
-			.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-		const captures: Record<string, string> = Object.assign(
-			{},
-			...runs.map((run) => run.captures ?? {}),
-		);
-		Object.assign(env.captured as Record<string, string>, captures);
-		// Captured and tunnel public URLs alike, as the run published them.
-		env.setPublicUrls?.(
-			Object.fromEntries(
-				runs.flatMap((run) =>
-					run.apps.flatMap((app) =>
-						app.publicUrl ? [[app.name, app.publicUrl] as const] : [],
-					),
-				),
-			),
-		);
-		return captures;
-	} catch {
-		return {};
+export function adoptLiveCaptures(
+	env: Pick<AnyDevEnvironment, "root" | "captured" | "setPublicUrls">,
+	liveRuns: readonly RunEntry[],
+): void {
+	const byCheckout = groupRunsByCheckout(liveRuns, canonicalCheckoutPath);
+	const runs = byCheckout.get(canonicalCheckoutPath(env.root)) ?? [];
+	const publicUrls: Record<string, string> = {};
+	for (const run of runs) {
+		Object.assign(env.captured, run.captures);
+		for (const { name, publicUrl } of run.apps) {
+			if (publicUrl) publicUrls[name] = publicUrl;
+		}
 	}
+	env.setPublicUrls(publicUrls);
 }

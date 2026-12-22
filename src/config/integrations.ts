@@ -8,6 +8,7 @@ import type {
 	ServiceConfig,
 } from "../types";
 import { activeProfileName } from "./resolve";
+import { assertNoConfigErrors } from "./validation/context";
 
 type AnyHooks = DevHooks<
 	Record<string, ServiceConfig>,
@@ -98,22 +99,12 @@ function mergeProfileIntegrations(
 	if (!isIntegrationList(override)) {
 		return withProfileOptions(base, override, profile);
 	}
-	const byName = new Map(override.map((entry) => [entry.name, entry]));
-	const merged: BuncargoIntegration[] = [];
-	const placed = new Set<string>();
-	for (const entry of base ?? []) {
-		const replacement = byName.get(entry.name);
-		if (replacement) {
-			merged.push(replacement);
-			placed.add(entry.name);
-		} else {
-			merged.push(entry);
-		}
-	}
-	for (const entry of override) {
-		if (!placed.has(entry.name)) merged.push(entry);
-	}
-	return merged;
+	const replacements = new Map(override.map((entry) => [entry.name, entry]));
+	const configured = new Set(base?.map((entry) => entry.name));
+	return [
+		...(base ?? []).map((entry) => replacements.get(entry.name) ?? entry),
+		...override.filter((entry) => !configured.has(entry.name)),
+	];
 }
 
 /** Each base integration a profile gives options to, rebuilt with them. */
@@ -122,13 +113,11 @@ function withProfileOptions(
 	optionsByName: Readonly<Record<string, object | undefined>>,
 	profile: string,
 ): BuncargoIntegration[] {
-	const errors = Object.keys(optionsByName)
-		.map((name) => profileIntegrationOptionsError(profile, name, base))
-		.filter(isDefined);
-	if (errors.length > 0) {
-		const lines = errors.map((error) => `  - ${error}`).join("\n");
-		throw new Error(`Invalid dev config:\n${lines}`);
-	}
+	assertNoConfigErrors(
+		Object.keys(optionsByName)
+			.map((name) => profileIntegrationOptionsError(profile, name, base))
+			.filter(isDefined),
+	);
 
 	return (base ?? []).map((entry) => {
 		const options = optionsByName[entry.name];

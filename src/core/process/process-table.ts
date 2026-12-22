@@ -34,7 +34,7 @@ export function parseProcessTable(output: string): ProcessRow[] {
 			pid: Number(pid),
 			ppid: Number(ppid),
 			rssKb: Number(rss),
-			command: command ?? "",
+			command,
 		});
 	}
 	return rows;

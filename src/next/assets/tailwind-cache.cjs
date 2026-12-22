@@ -19,7 +19,6 @@ function tailwindCacheRoot() {
 }
 
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
-const MAX_LEGACY_BYTES = 16 * 1024 * 1024;
 const MAX_CSS_ENTRIES = 200;
 const MAX_BY_FILE_ENTRIES = 15000;
 
@@ -127,145 +126,13 @@ function pruneCssDir(cssDir) {
 	} catch {}
 }
 
-// --- Legacy direct expandTailwindAtRules cache (fallback when top-level
-//     `tailwindcss` / `autoprefixer` packages are not present, e.g. unit tests) ---
-
-function readLegacy(file, key) {
-	try {
-		const stat = fs.lstatSync(file);
-		if (!stat.isFile() || stat.size > MAX_LEGACY_BYTES) return;
-		const raw = fs.readFileSync(file, "utf8");
-		if (
-			raw.slice(0, 64) !== key ||
-			raw.slice(64, 128) !== digest(raw.slice(128))
-		)
-			return;
-		const entries = new Map(JSON.parse(raw.slice(128)));
-		for (const [hash, tokens] of entries) {
-			if (
-				typeof hash !== "string" ||
-				!Array.isArray(tokens) ||
-				!tokens.every((s) => typeof s === "string")
-			)
-				return;
-		}
-		return entries;
-	} catch {
-		// First run or unusable cache.
-	}
-}
-
-function saveLegacy(file, key, entries) {
-	try {
-		const data = JSON.stringify([...entries]);
-		if (Buffer.byteLength(data) + 128 > MAX_LEGACY_BYTES) return;
-		writeAtomic(file, Buffer.from(key + digest(data) + data, "utf8"));
-	} catch {}
-}
-
-function prepareLegacy(context, version, defaultExtractor, file) {
-	const { changedContent: inputs, tailwindConfig: config } = context;
-	const { extract, transform } = config.content;
-	if (
-		!Array.isArray(inputs) ||
-		inputs.length < 100 ||
-		Object.keys(extract).length ||
-		Object.keys(transform).length ||
-		typeof config.prefix !== "string" ||
-		typeof config.separator !== "string" ||
-		inputs.some((item) => !item.file || !/^(?:jsx?|tsx?)$/.test(item.extension))
-	)
-		return;
-
-	const key = digest(
-		JSON.stringify([version, config.prefix, config.separator]),
-	);
-	const cached = readLegacy(file, key);
-	const current = new Map();
-	const scan = defaultExtractor(context);
-	let changed = false;
-	const tokens = new Set();
-	for (const { file: src } of inputs) {
-		const content = fs.readFileSync(src, "utf8");
-		const hash = digest(content);
-		if (current.has(hash)) continue;
-		let matches = cached?.get(hash);
-		if (!matches) {
-			const lines = new Set(content.split("\n").map((line) => line.trim()));
-			const found = new Set();
-			for (const line of lines)
-				for (const token of scan(line)) found.add(token);
-			matches = [...found];
-			changed = true;
-		}
-		current.set(hash, matches);
-		for (const token of matches) tokens.add(token);
-	}
-	return {
-		sources: [{ content: "cached", extension: inputs[0].extension }],
-		extractor: () => [...tokens],
-		publish() {
-			if (changed || current.size !== cached?.size)
-				saveLegacy(file, key, current);
-		},
-	};
-}
-
-function installExpandFallback(local, version, dir) {
-	const entry = local.resolve("tailwindcss/lib/lib/expandTailwindAtRules");
-	const { defaultExtractor } = local("tailwindcss/lib/lib/defaultExtractor");
-	const expand = local(entry).default;
-	if (typeof expand !== "function" || typeof defaultExtractor !== "function")
-		return;
-	const file = path.join(dir, digest(path.basename(process.cwd())));
-	require.cache[entry].exports = {
-		__esModule: true,
-		default(context) {
-			const run = expand(context);
-			return async (root, result) => {
-				let batch;
-				try {
-					batch = prepareLegacy(context, version, defaultExtractor, file);
-				} catch {}
-				if (!batch) return run(root, result);
-				const { changedContent, tailwindConfig } = context;
-				context.changedContent = batch.sources;
-				context.tailwindConfig = {
-					...tailwindConfig,
-					content: {
-						...tailwindConfig.content,
-						extract: { DEFAULT: batch.extractor },
-					},
-				};
-				try {
-					const output = await run(root, result);
-					batch.publish();
-					return output;
-				} finally {
-					context.tailwindConfig = tailwindConfig;
-					if (context.changedContent === batch.sources)
-						context.changedContent = changedContent;
-				}
-			};
-		},
-	};
-}
-
 // --- Full lazy PostCSS (Tailwind + Autoprefixer) cache ---
 
 function hasAnyTailwindSyntax(root) {
 	let found = false;
-	root.walkAtRules((rule) => {
-		if (
-			rule.name === "tailwind" ||
-			rule.name === "apply" ||
-			rule.name === "screen" ||
-			rule.name === "layer" ||
-			rule.name === "config"
-		) {
-			found = true;
-			return false;
-		}
+	root.walkAtRules(/^(?:tailwind|apply|screen|layer|config)$/, () => {
+		found = true;
+		return false;
 	});
 	if (found) return true;
 	root.walkDecls((decl) => {
@@ -284,6 +151,48 @@ function tailwindDirectivesIn(root) {
 	});
 	return dirs;
 }
+
+/** Whether these `@tailwind` directives make Tailwind read the content files. */
+function readsContent(directives) {
+	return ["utilities", "components", "variants", "screens"].some((name) =>
+		directives.has(name),
+	);
+}
+
+/** The class candidates in a file, each distinct line scanned once. */
+function extractTokens(content, scan) {
+	const lines = new Set(content.split("\n").map((line) => line.trim()));
+	const found = new Set();
+	for (const line of lines) for (const token of scan(line)) found.add(token);
+	return [...found];
+}
+
+/** Run Tailwind on `tokens` alone, in place of the content files they are from. */
+async function withTokens(context, tokens, run) {
+	const { changedContent, tailwindConfig } = context;
+	context.changedContent = [{ content: "cached", extension: "tsx" }];
+	context.tailwindConfig = {
+		...tailwindConfig,
+		content: {
+			...tailwindConfig.content,
+			extract: { DEFAULT: () => tokens },
+		},
+	};
+	try {
+		return await run();
+	} finally {
+		context.tailwindConfig = tailwindConfig;
+		context.changedContent = changedContent;
+	}
+}
+
+const hashTokens = (tokens) => digest([...tokens].sort().join("\n"));
+const cssKey = (...parts) => digest(JSON.stringify(parts));
+const inputHashOf = (root) =>
+	digest(root.source?.input?.css ?? root.toString());
+const isEmptyOptions = (options) =>
+	!options ||
+	(typeof options === "object" && Object.keys(options).length === 0);
 
 function findWorkspaceRoot(cwd) {
 	let dir = path.resolve(cwd);
@@ -382,48 +291,40 @@ function hashRelFiles(wsRoot, relFiles) {
 	return h.digest("hex");
 }
 
+/** `dir` and the directories above it, up to `top`. */
+function dirsUpTo(dir, top) {
+	const parent = path.dirname(dir);
+	const isLast = dir === top || parent === dir;
+	return isLast ? [dir] : [dir, ...dirsUpTo(parent, top)];
+}
+
+/** Everything Browserslist takes Autoprefixer's browsers from. */
 function computeBrowserslistKey(cwd, wsRoot) {
-	const candidates = [
-		path.join(cwd, ".browserslistrc"),
-		path.join(wsRoot, ".browserslistrc"),
-		path.join(cwd, "package.json"),
-		path.join(wsRoot, "package.json"),
-	];
+	const { BROWSERSLIST, BROWSERSLIST_CONFIG, BROWSERSLIST_ENV } = process.env;
+	const names = [".browserslistrc", "browserslist", "package.json"];
+	const files = dirsUpTo(path.resolve(cwd), wsRoot).flatMap((dir) =>
+		names.map((name) => path.join(dir, name)),
+	);
+	if (BROWSERSLIST_CONFIG) files.push(path.resolve(cwd, BROWSERSLIST_CONFIG));
+
 	const h = createHash("sha256");
-	for (const file of candidates) {
+	h.update(JSON.stringify([BROWSERSLIST, BROWSERSLIST_ENV]));
+	for (const file of files) {
+		h.update("\0");
 		try {
 			const raw = fs.readFileSync(file, "utf8");
-			if (file.endsWith("package.json")) {
-				const pkg = JSON.parse(raw);
-				h.update(JSON.stringify(pkg.browserslist ?? null));
-			} else {
-				h.update(raw);
-			}
+			const { browserslist = null } = file.endsWith("package.json")
+				? JSON.parse(raw)
+				: { browserslist: raw };
+			h.update(JSON.stringify(browserslist));
 		} catch {}
-		h.update("\0");
 	}
 	return h.digest("hex");
 }
 
-// Inspect the active PostCSS processor pipeline so we never skip or corrupt
-// third-party PostCSS plugins if an app adds them alongside Tailwind/Autoprefixer.
-function inspectPipeline(result) {
-	const plugins = Array.isArray(result?.processor?.plugins)
-		? result.processor.plugins
-		: [];
-	const names = plugins.map((p) => p?.postcssPlugin || "");
-	const twIdx = names.indexOf("tailwindcss");
-	const apIdx = names.indexOf("autoprefixer");
-	const onlyKnown = names.every(
-		(n) => n === "tailwindcss" || n === "autoprefixer",
-	);
-	return {
-		onlyKnown,
-		twFirst: twIdx === 0,
-		hasApAfterTw: twIdx !== -1 && apIdx === twIdx + 1 && names.length === 2,
-		twOnly: twIdx === 0 && names.length === 1,
-		apOnlySafe: onlyKnown && apIdx !== -1,
-	};
+/** The names of the PostCSS plugins in this run, `""` for one without a name. */
+function pluginNames(result) {
+	return result.processor.plugins.map((plugin) => plugin.postcssPlugin || "");
 }
 
 function install() {
@@ -441,16 +342,7 @@ function install() {
 	const cacheDir = tailwindCacheRoot();
 	if (!cacheDir) return;
 
-	// Check whether top-level `tailwindcss` is installed. Minimal fixtures that only
-	// provide `tailwindcss/lib/lib/expandTailwindAtRules` use the fallback hook.
-	let twEntry;
-	try {
-		twEntry = local.resolve("tailwindcss");
-	} catch {
-		installExpandFallback(local, twVersion, cacheDir);
-		return;
-	}
-
+	const twEntry = local.resolve("tailwindcss");
 	let apVersion = "";
 	let apEntry = null;
 	try {
@@ -460,8 +352,7 @@ function install() {
 		// Autoprefixer is optional; Tailwind-only PostCSS configs still work.
 	}
 
-	const cssRoot = tailwindCacheRoot();
-	const cssDir = cssRoot ? ensureSafeDir(cssRoot, "css") : null;
+	const cssDir = ensureSafeDir(cacheDir, "css");
 	if (!cssDir) return;
 
 	const wsRoot = findWorkspaceRoot(cwd);
@@ -471,11 +362,10 @@ function install() {
 	const tokenFile = path.join(cacheDir, appId + ".tokens.v8");
 
 	const browsersKey = computeBrowserslistKey(cwd, wsRoot);
-	const apEnvKey = digest(JSON.stringify(["ap-v2", apVersion, browsersKey]));
-	const twApEnvKey = digest(
-		JSON.stringify(["tw-ap-v2", twVersion, apVersion, browsersKey]),
-	);
-	const twOnlyEnvKey = digest(JSON.stringify(["tw-only-v2", twVersion]));
+	// v2 of these two holds stylesheets Autoprefixer never ran on.
+	const apEnvKey = cssKey("ap-v3", apVersion, browsersKey);
+	const twApEnvKey = cssKey("tw-ap-v3", twVersion, apVersion, browsersKey);
+	const twOnlyEnvKey = cssKey("tw-only-v2", twVersion);
 
 	let memMeta = null;
 	function loadMeta() {
@@ -500,33 +390,73 @@ function install() {
 	let memByFile = null; // absFile -> { mtimeMs, size, hash }
 	let memByHash = null; // contentHash -> string[]
 	function loadTokens(key) {
-		if (memTokKey === key && memByFile && memByHash) return;
-		memTokKey = key;
-		memByFile = new Map();
-		memByHash = new Map();
+		if (memTokKey === key) return;
 		const loaded = readBinCache(tokenFile, key);
-		if (loaded) {
-			if (loaded.byFile instanceof Map) memByFile = loaded.byFile;
-			if (loaded.byHash instanceof Map) memByHash = loaded.byHash;
-		}
+		memTokKey = key;
+		memByFile = loaded?.byFile instanceof Map ? loaded.byFile : new Map();
+		memByHash = loaded?.byHash instanceof Map ? loaded.byHash : new Map();
 	}
-	function persistTokens(key, byFile, byHash) {
-		let trimmedByFile = byFile;
-		if (byFile.size > MAX_BY_FILE_ENTRIES) {
-			trimmedByFile = new Map();
+	function persistTokens(byHash) {
+		if (memByFile.size > MAX_BY_FILE_ENTRIES) {
 			const prefix = wsRoot + path.sep;
-			for (const [k, v] of byFile) {
-				if (k.startsWith(prefix)) trimmedByFile.set(k, v);
-			}
+			memByFile = new Map(
+				[...memByFile].filter(([file]) => file.startsWith(prefix)),
+			);
 		}
-		memByFile = trimmedByFile;
 		memByHash = byHash;
-		saveBinCache(tokenFile, key, { byFile: trimmedByFile, byHash });
+		saveBinCache(tokenFile, memTokKey, { byFile: memByFile, byHash });
+	}
+
+	/**
+	 * The class candidates in `files`, from the cache by a file's mtime and size,
+	 * else by its content. Tailwind's extractor is loaded only for content never
+	 * seen. With `prune`, what none of `files` holds leaves the cache.
+	 */
+	function collectTokens(files, { prefix, separator }, prune) {
+		loadTokens(digest(JSON.stringify([twVersion, prefix, separator])));
+		let scan;
+		const extract = (content) => {
+			scan ??= local("tailwindcss/lib/lib/defaultExtractor").defaultExtractor({
+				tailwindConfig: { prefix, separator },
+			});
+			return extractTokens(content, scan);
+		};
+
+		const tokens = new Set();
+		const seen = new Map();
+		let dirty = false;
+		for (const file of files) {
+			let st;
+			try {
+				st = fs.statSync(file);
+			} catch {
+				continue;
+			}
+			const prev = memByFile.get(file);
+			const untouched =
+				prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size;
+			let hash = untouched ? prev.hash : undefined;
+			let matches = memByHash.get(hash);
+			if (!matches) {
+				const content = fs.readFileSync(file, "utf8");
+				hash = digest(content);
+				matches = memByHash.get(hash) ?? extract(content);
+				memByHash.set(hash, matches);
+				memByFile.set(file, { mtimeMs: st.mtimeMs, size: st.size, hash });
+				dirty = true;
+			}
+			seen.set(hash, matches);
+			for (const token of matches) tokens.add(token);
+		}
+
+		if (dirty || (prune && seen.size !== memByHash.size)) {
+			persistTokens(prune ? seen : memByHash);
+		}
+		return [...tokens];
 	}
 
 	// Lazy loaders for real tailwindcss & autoprefixer (only triggered on cache MISS).
 	let realTwFactory = null;
-	let realDefaultExtractor = null;
 	let realApFactory = null;
 
 	function loadRealTailwind() {
@@ -535,9 +465,6 @@ function install() {
 			"tailwindcss/lib/lib/expandTailwindAtRules",
 		);
 		const ptfEntry = local.resolve("tailwindcss/lib/processTailwindFeatures");
-		realDefaultExtractor = local(
-			"tailwindcss/lib/lib/defaultExtractor",
-		).defaultExtractor;
 		const origExpand = local(expandEntry).default;
 
 		// Patch expandTailwindAtRules BEFORE loading processTailwindFeatures so
@@ -549,144 +476,47 @@ function install() {
 				return async (root, result) => {
 					const dirs = tailwindDirectivesIn(root);
 					if (dirs.size === 0) return root;
-					const needsScan =
-						dirs.has("utilities") ||
-						dirs.has("components") ||
-						dirs.has("variants") ||
-						dirs.has("screens");
-					if (!needsScan) {
-						const saved = context.changedContent;
+					const inputs = context.changedContent;
+					if (!readsContent(dirs)) {
 						context.changedContent = [];
 						try {
 							return await run(root, result);
 						} finally {
-							context.changedContent = saved;
+							context.changedContent = inputs;
 						}
 					}
 
-					const config = context.tailwindConfig;
-					const extractKeys = Object.keys(config.content?.extract || {});
-					const transformKeys = Object.keys(config.content?.transform || {});
-					const inputs = context.changedContent;
-					const standardFiles =
+					const { content, prefix, separator } = context.tailwindConfig;
+					const canFastScan =
+						Object.keys(content?.extract || {}).length === 0 &&
+						Object.keys(content?.transform || {}).length === 0 &&
+						typeof prefix === "string" &&
+						typeof separator === "string" &&
 						Array.isArray(inputs) &&
 						inputs.length > 0 &&
 						inputs.every(
 							(item) => item.file && /^(?:jsx?|tsx?)$/.test(item.extension),
 						);
-					const canFastScan =
-						extractKeys.length === 0 &&
-						transformKeys.length === 0 &&
-						typeof config.prefix === "string" &&
-						typeof config.separator === "string" &&
-						standardFiles;
-
-					// If the wrapper already extracted all tokens for this run, hand them straight in.
-					if (result.__kanplaTokens && canFastScan) {
-						const { changedContent, tailwindConfig } = context;
-						const toks = result.__kanplaTokens;
-						context.changedContent = [{ content: "cached", extension: "tsx" }];
-						context.tailwindConfig = {
-							...tailwindConfig,
-							content: {
-								...tailwindConfig.content,
-								extract: { DEFAULT: () => toks },
-							},
-						};
-						try {
-							return await run(root, result);
-						} finally {
-							context.tailwindConfig = tailwindConfig;
-							if (context.changedContent !== changedContent)
-								context.changedContent = changedContent;
-						}
-					}
-
 					if (!canFastScan) {
 						result.__kanplaMetaUpdate = { canFastScan: false };
 						return run(root, result);
 					}
 
-					const tokKey = digest(
-						JSON.stringify([twVersion, config.prefix, config.separator]),
-					);
-					loadTokens(tokKey);
-					const scan = realDefaultExtractor(context);
-					let dirty = false;
-					const tokens = new Set();
-					const nextByHash = inputs.length >= 100 ? new Map() : memByHash;
-					const nextByFile = memByFile;
-
-					for (const { file } of inputs) {
-						let st;
-						try {
-							st = fs.statSync(file);
-						} catch {
-							continue;
-						}
-						const prev = nextByFile.get(file);
-						let hash;
-						let matches;
-						if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
-							hash = prev.hash;
-							matches = memByHash.get(hash);
-						}
-						if (!matches) {
-							const content = fs.readFileSync(file, "utf8");
-							hash = digest(content);
-							matches = memByHash.get(hash);
-							if (!matches) {
-								const lines = new Set(
-									content.split("\n").map((line) => line.trim()),
-								);
-								const found = new Set();
-								for (const line of lines)
-									for (const tok of scan(line)) found.add(tok);
-								matches = [...found];
-							}
-							dirty = true;
-						}
-						nextByHash.set(hash, matches);
-						nextByFile.set(file, {
-							mtimeMs: st.mtimeMs,
-							size: st.size,
-							hash,
-						});
-						for (const tok of matches) tokens.add(tok);
-					}
-
-					const { changedContent, tailwindConfig } = context;
-					const tokList = [...tokens];
-					context.changedContent = [
-						{ content: "cached", extension: inputs[0].extension },
-					];
-					context.tailwindConfig = {
-						...tailwindConfig,
-						content: {
-							...tailwindConfig.content,
-							extract: { DEFAULT: () => tokList },
-						},
-					};
-					try {
-						const output = await run(root, result);
-						if (
-							dirty ||
-							(inputs.length >= 100 && nextByHash.size !== memByHash.size)
-						) {
-							persistTokens(tokKey, nextByFile, nextByHash);
-						}
+					// Already extracted by the wrapper when it looked for a cached build.
+					let tokens = result.__kanplaTokens;
+					if (!tokens) {
+						const files = inputs.map((item) => item.file);
+						// Fewer may be only what changed since the last run: drop nothing then.
+						const prune = files.length >= 100;
+						tokens = collectTokens(files, { prefix, separator }, prune);
 						result.__kanplaMetaUpdate = {
 							canFastScan: true,
-							prefix: config.prefix,
-							separator: config.separator,
-							tokensHash: digest(tokList.slice().sort().join("\n")),
+							prefix,
+							separator,
+							tokensHash: hashTokens(tokens),
 						};
-						return output;
-					} finally {
-						context.tailwindConfig = tailwindConfig;
-						if (context.changedContent !== changedContent)
-							context.changedContent = changedContent;
 					}
+					return withTokens(context, tokens, () => run(root, result));
 				};
 			},
 		};
@@ -696,19 +526,12 @@ function install() {
 		require.cache[ptfEntry].exports = {
 			__esModule: true,
 			default(setupContext) {
-				const wrappedSetup = (opts) => {
+				const run = origPtf((opts) => {
 					const dirs = opts.tailwindDirectives;
-					const needsScan =
-						dirs.has("utilities") ||
-						dirs.has("components") ||
-						dirs.has("variants") ||
-						dirs.has("screens");
-					if (dirs.size > 0 && !needsScan) {
-						return setupContext({ ...opts, tailwindDirectives: new Set() });
-					}
-					return setupContext(opts);
-				};
-				const run = origPtf(wrappedSetup);
+					return dirs.size > 0 && !readsContent(dirs)
+						? setupContext({ ...opts, tailwindDirectives: new Set() })
+						: setupContext(opts);
+				});
 				return async (root, result) => {
 					if (!hasAnyTailwindSyntax(root)) return;
 					return run(root, result);
@@ -753,10 +576,7 @@ function install() {
 		}
 		return {
 			twVersion,
-			canFastScan:
-				extra?.canFastScan !== undefined
-					? extra.canFastScan
-					: (prevMeta?.canFastScan ?? false),
+			canFastScan: extra?.canFastScan ?? prevMeta?.canFastScan ?? false,
 			prefix: extra?.prefix ?? prevMeta?.prefix ?? "",
 			separator: extra?.separator ?? prevMeta?.separator ?? ":",
 			configFiles: [...configDeps].sort(),
@@ -789,9 +609,20 @@ function install() {
 		}
 	}
 
-	function saveCss(cacheKey, cssText) {
-		writeVerifiedText(path.join(cssDir, cacheKey + ".css"), cssText);
+	const cssFile = (key) => path.join(cssDir, key + ".css");
+	function saveCss(key, root) {
+		writeVerifiedText(cssFile(key), root.toString());
 		pruneCssDir(cssDir);
+	}
+	/** Put the build cached under `key` in the stylesheet's place, if there is one. */
+	function serveCached(key, root, helper) {
+		const css = readVerifiedText(cssFile(key));
+		if (css === null) return false;
+		const { from } = helper.result.opts;
+		const { nodes } = helper.postcss.parse(css, { from });
+		root.removeAll();
+		root.append(nodes);
+		return true;
 	}
 
 	// Install lazy wrapper for `tailwindcss` in require.cache.
@@ -800,238 +631,95 @@ function install() {
 	twMod.loaded = true;
 	const twWrapper = function kanplaTailwindWrapper(configOrPath) {
 		let realPlugin = null;
-		const getRealPlugin = () => {
-			if (!realPlugin) {
-				realPlugin = loadRealTailwind()(configOrPath);
+		const runTailwind = async (root, helper) => {
+			realPlugin ??= loadRealTailwind()(configOrPath);
+			for (const plugin of realPlugin.plugins ?? [realPlugin]) {
+				if (typeof plugin === "function") await plugin(root, helper.result);
+				else await plugin.Once?.(root, helper);
 			}
-			return realPlugin;
 		};
-
-		const isDefaultCfg =
-			!configOrPath ||
-			(typeof configOrPath === "object" &&
-				Object.keys(configOrPath).length === 0);
 
 		return {
 			postcssPlugin: "tailwindcss",
 			async Once(root, helper) {
 				const { result } = helper;
-				if (!hasAnyTailwindSyntax(root)) {
-					return;
-				}
+				if (!hasAnyTailwindSyntax(root)) return;
+				// Its input no longer names what this stylesheet holds.
+				result.__kanplaBuilt = true;
 
-				const pipeline = inspectPipeline(result);
-				const canCacheCombined = isDefaultCfg && pipeline.hasApAfterTw;
-				const canCacheTwOnly = isDefaultCfg && pipeline.twOnly;
-				const canCacheCss = canCacheCombined || canCacheTwOnly;
-				const envKey = canCacheCombined ? twApEnvKey : twOnlyEnvKey;
+				const names = pluginNames(result).join();
+				const withAutoprefixer =
+					names === "tailwindcss,autoprefixer" &&
+					result.processor.plugins[1].cacheable;
+				const cacheable =
+					isEmptyOptions(configOrPath) &&
+					(withAutoprefixer || names === "tailwindcss");
+				if (!cacheable) return runTailwind(root, helper);
 
-				const rawCss = root.source?.input?.css ?? root.toString();
-				const inputHash = digest(rawCss);
-				const dirs = tailwindDirectivesIn(root);
-				const needsScan =
-					dirs.has("utilities") ||
-					dirs.has("components") ||
-					dirs.has("variants") ||
-					dirs.has("screens");
-
-				const meta = canCacheCss ? loadMeta() : null;
+				const envKey = withAutoprefixer ? twApEnvKey : twOnlyEnvKey;
+				const inputHash = inputHashOf(root);
+				const needsScan = readsContent(tailwindDirectivesIn(root));
+				const meta = loadMeta();
 				const configHash =
-					meta && meta.twVersion === twVersion && meta.configFiles?.length
+					meta?.twVersion === twVersion
 						? hashRelFiles(wsRoot, meta.configFiles)
 						: null;
 
-				// Fast path 1: base-only / @apply-only CSS (no @tailwind utilities/components).
-				if (canCacheCss && configHash && !needsScan) {
-					const cacheKey = digest(
-						JSON.stringify(["tw-base", envKey, configHash, inputHash]),
-					);
-					const cachedCss = readVerifiedText(
-						path.join(cssDir, cacheKey + ".css"),
-					);
-					if (cachedCss !== null) {
-						const parsed = helper.postcss.parse(cachedCss, {
-							from: result.opts.from,
-						});
-						root.removeAll();
-						root.append(parsed.nodes);
-						emitDepMessages(result, meta, false);
-						if (canCacheCombined) result.__kanplaSkipAp = true;
-						return;
-					}
-					result.__kanplaSaveKey = cacheKey;
-				}
-
-				// Fast path 2: full @tailwind utilities CSS (standard default extractor).
-				if (
-					canCacheCss &&
-					configHash &&
-					needsScan &&
-					meta.canFastScan === true &&
-					meta.contentGlobs?.length
-				) {
-					const tokKey = digest(
-						JSON.stringify([twVersion, meta.prefix, meta.separator]),
-					);
-					loadTokens(tokKey);
-					const contentFiles = resolveContentFiles(
+				let key = null;
+				if (configHash && !needsScan) {
+					// Base-only / @apply-only CSS (no @tailwind utilities/components).
+					key = cssKey("tw-base", envKey, configHash, inputHash);
+				} else if (configHash && meta.canFastScan && meta.contentGlobs.length) {
+					// Full @tailwind utilities CSS (standard default extractor).
+					const files = resolveContentFiles(
 						wsRoot,
 						meta.contentGlobs,
 						Module.createRequire(twEntry),
 					);
 					const allJsTs =
-						contentFiles.length > 0 &&
-						contentFiles.every((f) => /\.(?:jsx?|tsx?)$/i.test(f));
-
+						files.length > 0 &&
+						files.every((file) => /\.(?:jsx?|tsx?)$/i.test(file));
 					if (allJsTs) {
-						const tokens = new Set();
-						const missingFiles = [];
-						let dirtyByFile = false;
+						const tokens = collectTokens(files, meta, false);
+						const tokensHash = hashTokens(tokens);
+						key = cssKey("tw-full", envKey, configHash, inputHash, tokensHash);
+						result.__kanplaTokens = tokens;
+					}
+				}
+				if (key && serveCached(key, root, helper)) {
+					emitDepMessages(result, meta, needsScan);
+					result.__kanplaPrefixed = withAutoprefixer;
+					return;
+				}
 
-						for (const file of contentFiles) {
-							let st;
-							try {
-								st = fs.statSync(file);
-							} catch {
-								continue;
-							}
-							const prev = memByFile.get(file);
-							let matches;
-							if (
-								prev &&
-								prev.mtimeMs === st.mtimeMs &&
-								prev.size === st.size
-							) {
-								matches = memByHash.get(prev.hash);
-							}
-							if (!matches) {
-								const content = fs.readFileSync(file, "utf8");
-								const hash = digest(content);
-								matches = memByHash.get(hash);
-								if (matches) {
-									memByFile.set(file, {
-										mtimeMs: st.mtimeMs,
-										size: st.size,
-										hash,
-									});
-									dirtyByFile = true;
-								} else {
-									missingFiles.push({ file, st, content, hash });
-								}
-							}
-							if (matches) {
-								for (const tok of matches) tokens.add(tok);
-							}
-						}
+				await runTailwind(root, helper);
 
-						if (missingFiles.length > 0) {
-							if (!realDefaultExtractor) {
-								realDefaultExtractor = local(
-									"tailwindcss/lib/lib/defaultExtractor",
-								).defaultExtractor;
-							}
-							const scan = realDefaultExtractor({
-								tailwindConfig: { separator: meta.separator },
-							});
-							for (const item of missingFiles) {
-								const lines = new Set(
-									item.content.split("\n").map((line) => line.trim()),
-								);
-								const found = new Set();
-								for (const line of lines)
-									for (const tok of scan(line)) found.add(tok);
-								const matches = [...found];
-								memByHash.set(item.hash, matches);
-								memByFile.set(item.file, {
-									mtimeMs: item.st.mtimeMs,
-									size: item.st.size,
-									hash: item.hash,
-								});
-								for (const tok of matches) tokens.add(tok);
-							}
-							persistTokens(tokKey, memByFile, memByHash);
-						} else if (dirtyByFile) {
-							persistTokens(tokKey, memByFile, memByHash);
-						}
-
-						const tokList = [...tokens];
-						const tokensHash = digest(tokList.slice().sort().join("\n"));
-						const cacheKey = digest(
-							JSON.stringify([
-								"tw-full",
-								envKey,
-								configHash,
-								inputHash,
-								tokensHash,
-							]),
+				// If config changed, start fresh dep list instead of carrying stale paths.
+				const update = result.__kanplaMetaUpdate;
+				const updatedMeta = extractMetaFromMessages(
+					result.messages,
+					configHash ? meta : null,
+					update,
+				);
+				if (updatedMeta.configFiles.length > 0) {
+					saveMeta(updatedMeta);
+					const newConfigHash = hashRelFiles(wsRoot, updatedMeta.configFiles);
+					if (newConfigHash && !key && !needsScan) {
+						key = cssKey("tw-base", envKey, newConfigHash, inputHash);
+					} else if (newConfigHash && !key && update?.tokensHash) {
+						key = cssKey(
+							"tw-full",
+							envKey,
+							newConfigHash,
+							inputHash,
+							update.tokensHash,
 						);
-						const cachedCss = readVerifiedText(
-							path.join(cssDir, cacheKey + ".css"),
-						);
-						if (cachedCss !== null) {
-							const parsed = helper.postcss.parse(cachedCss, {
-								from: result.opts.from,
-							});
-							root.removeAll();
-							root.append(parsed.nodes);
-							emitDepMessages(result, meta, true);
-							if (canCacheCombined) result.__kanplaSkipAp = true;
-							return;
-						}
-						result.__kanplaTokens = tokList;
-						result.__kanplaSaveKey = cacheKey;
 					}
 				}
-
-				// Cache miss: run real Tailwind.
-				const plugin = getRealPlugin();
-				const plugins = Array.isArray(plugin.plugins)
-					? plugin.plugins
-					: [plugin];
-				for (const p of plugins) {
-					if (typeof p === "function") {
-						await p(root, result);
-					} else if (p && typeof p.Once === "function") {
-						await p.Once(root, helper);
-					}
-				}
-
-				if (canCacheCss) {
-					// If config changed, start fresh dep list instead of carrying stale paths.
-					const baseMeta = configHash ? meta : null;
-					const updatedMeta = extractMetaFromMessages(
-						result.messages,
-						baseMeta,
-						result.__kanplaMetaUpdate,
-					);
-					if (updatedMeta.configFiles.length > 0) {
-						saveMeta(updatedMeta);
-						const newConfigHash = hashRelFiles(wsRoot, updatedMeta.configFiles);
-						if (newConfigHash && !result.__kanplaSaveKey) {
-							if (!needsScan) {
-								result.__kanplaSaveKey = digest(
-									JSON.stringify(["tw-base", envKey, newConfigHash, inputHash]),
-								);
-							} else if (
-								updatedMeta.canFastScan &&
-								result.__kanplaMetaUpdate?.tokensHash
-							) {
-								result.__kanplaSaveKey = digest(
-									JSON.stringify([
-										"tw-full",
-										envKey,
-										newConfigHash,
-										inputHash,
-										result.__kanplaMetaUpdate.tokensHash,
-									]),
-								);
-							}
-						}
-					}
-					if (canCacheTwOnly && result.__kanplaSaveKey) {
-						saveCss(result.__kanplaSaveKey, root.toString());
-					}
-				}
+				if (!key) return;
+				// Autoprefixer's turn comes later; its wrapper saves what both made.
+				if (withAutoprefixer) result.__kanplaSaveKey = key;
+				else saveCss(key, root);
 			},
 		};
 	};
@@ -1047,57 +735,38 @@ function install() {
 	apMod.loaded = true;
 	const apWrapper = function kanplaAutoprefixerWrapper(opts) {
 		let realApPlugin = null;
-		const getRealAp = () => {
-			if (!realApPlugin) {
-				realApPlugin = loadRealAutoprefixer()(opts);
-			}
-			return realApPlugin;
+		const runAutoprefixer = async (root, helper) => {
+			realApPlugin ??= loadRealAutoprefixer()(opts);
+			// Autoprefixer 10 does its work in the `OnceExit` that `prepare()` returns.
+			const hooks = realApPlugin.prepare?.(helper.result) ?? realApPlugin;
+			await hooks.Once?.(root, helper);
+			await hooks.OnceExit?.(root, helper);
 		};
-
-		const isDefaultOpts =
-			!opts || (typeof opts === "object" && Object.keys(opts).length === 0);
+		// The options are no part of a key, so only a run without any is cached.
+		const cacheable = isEmptyOptions(opts);
 
 		return {
 			postcssPlugin: "autoprefixer",
-			async Once(root, helper) {
+			cacheable,
+			async OnceExit(root, helper) {
 				const { result } = helper;
-				if (result.__kanplaSkipAp) {
-					return;
-				}
-				if (result.__kanplaSaveKey) {
-					const p = getRealAp();
-					if (typeof p.Once === "function") await p.Once(root, helper);
-					else if (typeof p === "function") await p(root, result);
-					saveCss(result.__kanplaSaveKey, root.toString());
-					return;
-				}
-				// Static non-Tailwind CSS file (e.g. fontawesome.css, emoji-mart.css).
-				const pipeline = inspectPipeline(result);
-				if (isDefaultOpts && pipeline.apOnlySafe) {
-					const rawCss = root.source?.input?.css ?? root.toString();
-					const cacheKey = digest(
-						JSON.stringify(["ap-only", apEnvKey, digest(rawCss)]),
+				if (result.__kanplaPrefixed) return;
+
+				let key = result.__kanplaSaveKey;
+				// A stylesheet Tailwind leaves alone (fontawesome.css, emoji-mart.css) is
+				// named by its input.
+				const isStatic =
+					cacheable &&
+					!result.__kanplaBuilt &&
+					pluginNames(result).every(
+						(name) => name === "tailwindcss" || name === "autoprefixer",
 					);
-					const cachedCss = readVerifiedText(
-						path.join(cssDir, cacheKey + ".css"),
-					);
-					if (cachedCss !== null) {
-						const parsed = helper.postcss.parse(cachedCss, {
-							from: result.opts.from,
-						});
-						root.removeAll();
-						root.append(parsed.nodes);
-						return;
-					}
-					const p = getRealAp();
-					if (typeof p.Once === "function") await p.Once(root, helper);
-					else if (typeof p === "function") await p(root, result);
-					saveCss(cacheKey, root.toString());
-					return;
+				if (isStatic) {
+					key = cssKey("ap-only", apEnvKey, inputHashOf(root));
+					if (serveCached(key, root, helper)) return;
 				}
-				const p = getRealAp();
-				if (typeof p.Once === "function") await p.Once(root, helper);
-				else if (typeof p === "function") await p(root, result);
+				await runAutoprefixer(root, helper);
+				if (key) saveCss(key, root);
 			},
 		};
 	};

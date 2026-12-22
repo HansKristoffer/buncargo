@@ -2,6 +2,21 @@ import { type Dirent, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "hanzio";
 
+const GLOB_CHARS = /[*?[{!]/;
+
+/** `pattern` as the paths it matches are spelled; the root is `.`. */
+export function cleanPattern(pattern: string): string {
+	return pattern.replace(/^\.\//, "").replace(/\/+$/, "") || ".";
+}
+
+/** Whether any of `patterns` matches a path, compiled once for many paths. */
+export function globMatcher(
+	patterns: readonly string[],
+): (path: string) => boolean {
+	const globs = patterns.map((pattern) => new Bun.Glob(pattern));
+	return (path) => globs.some((glob) => glob.match(path));
+}
+
 function statKind(path: string): "dir" | "file" | undefined {
 	try {
 		const stat = statSync(path);
@@ -16,12 +31,8 @@ function statKind(path: string): "dir" | "file" | undefined {
 /** Leading directory segments of `pattern` before any glob metacharacter. */
 function staticPrefix(pattern: string): string {
 	const segments = pattern.split("/");
-	const prefix: string[] = [];
-	for (const segment of segments) {
-		if (/[*?[{!]/.test(segment)) break;
-		if (segment) prefix.push(segment);
-	}
-	return prefix.join("/");
+	const firstGlob = segments.findIndex((segment) => GLOB_CHARS.test(segment));
+	return segments.slice(0, firstGlob).filter(Boolean).join("/");
 }
 
 /** Max segment depth a pattern can match, or `undefined` when unbounded. */
@@ -40,29 +51,26 @@ export function globPaths(
 	root: string,
 	{ directories = false }: { directories?: boolean } = {},
 ): string[] {
-	const clean = (pattern: string) =>
-		pattern.replace(/^\.\//, "").replace(/\/+$/, "");
-	const negated = patterns
-		.filter((pattern) => pattern.startsWith("!"))
-		.map((pattern) => new Bun.Glob(clean(pattern.slice(1))));
+	const wanted = directories ? "dir" : "file";
+	const isNegated = globMatcher(
+		patterns
+			.filter((pattern) => pattern.startsWith("!"))
+			.map((pattern) => cleanPattern(pattern.slice(1))),
+	);
 	const paths = new Set<string>();
 	const record = (rel: string) => {
-		if (negated.some((negation) => negation.match(rel))) return;
-		paths.add(rel);
+		if (!isNegated(rel)) paths.add(rel);
 	};
 
 	// Walk directly with `readdirSync` instead of `Bun.Glob.scanSync` so we
 	// prune `node_modules` and dot directories before descending into them.
 	for (const rawPattern of patterns) {
 		if (rawPattern.startsWith("!")) continue;
-		const pattern = clean(rawPattern);
-		if (!pattern) continue;
+		const pattern = cleanPattern(rawPattern);
 
-		if (!/[*?[{!]/.test(pattern)) {
-			const segments = pattern.split("/");
-			if (segments.includes("node_modules")) continue;
-			const kind = statKind(join(root, pattern));
-			if (directories ? kind === "dir" : kind === "file") record(pattern);
+		if (!GLOB_CHARS.test(pattern)) {
+			if (pattern.split("/").includes("node_modules")) continue;
+			if (statKind(join(root, pattern)) === wanted) record(pattern);
 			continue;
 		}
 
@@ -87,25 +95,14 @@ export function globPaths(
 					continue;
 				}
 				const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-				const nextDepth = depth + 1;
-				const isDir = entry.isDirectory();
-				const isFile = entry.isFile();
-				const linkKind =
-					!isDir && !isFile && entry.isSymbolicLink()
-						? statKind(join(root, rel))
-						: undefined;
-				const entryIsDir = isDir || linkKind === "dir";
-				const entryIsFile = isFile || linkKind === "file";
-
-				if (directories) {
-					if (entryIsDir && glob.match(rel)) record(rel);
-				} else if (entryIsFile && glob.match(rel)) {
+				// `stat`, so a symlink counts as what it points at.
+				if (glob.match(rel) && statKind(join(root, rel)) === wanted) {
 					record(rel);
 				}
 
 				// Match `Bun.Glob.scanSync`'s `followSymlinks: false` default so cyclic
 				// directory symlinks never cause unbounded recursion.
-				if (isDir) walk(rel, nextDepth);
+				if (entry.isDirectory()) walk(rel, depth + 1);
 			}
 		};
 

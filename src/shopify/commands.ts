@@ -2,7 +2,6 @@ import * as log from "../cli/log";
 import type { IntegrationCommand } from "../types";
 import { readShopifyAppConfig } from "./app-config";
 import { shopifyLogin } from "./cli";
-import { describeChange, linkShopifyApp } from "./link";
 
 /**
  * `buncargo shopify <command>`. The app, preview and GraphiQL URLs are
@@ -37,7 +36,10 @@ export function shopifyCommands(state: {
 			summary:
 				"Link an app toml to a Shopify app, keeping its scopes, webhooks and dev store",
 			usage: "link [--config=<name>]",
-			run: ({ args, root }) => {
+			// Loaded on use, as the check's fix does: it pulls in git and the
+			// process modules, and every config load builds these commands.
+			run: async ({ args, root }) => {
+				const { describeChange, linkShopifyApp } = await import("./link");
 				const cwd = root ?? process.cwd();
 				const { path, before } = linkShopifyApp(cwd, configArg(args));
 				log.line(describeChange(path, before));

@@ -1,10 +1,10 @@
-import { CommandSignalError, type ExecResult } from "../core/process/exec";
+import {
+	CommandSignalError,
+	type ExecResult,
+	shellExitCode,
+} from "../core/process/exec";
 
-const FORWARDED_SIGNALS: ReadonlyArray<readonly [NodeJS.Signals, number]> = [
-	["SIGINT", 130],
-	["SIGTERM", 143],
-	["SIGHUP", 129],
-];
+const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /**
  * Run a foreground command, forwarding SIGINT/SIGTERM/SIGHUP to it.
@@ -18,9 +18,9 @@ export async function runForwardingSignals(
 	const controller = new AbortController();
 	let interrupted: number | undefined;
 
-	const listeners = FORWARDED_SIGNALS.map(([signal, code]) => {
+	const listeners = FORWARDED_SIGNALS.map((signal) => {
 		const listener = () => {
-			interrupted = code;
+			interrupted = shellExitCode(null, signal);
 			controller.abort(new CommandSignalError(signal));
 		};
 		process.on(signal, listener);

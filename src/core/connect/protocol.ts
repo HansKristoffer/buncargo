@@ -182,9 +182,9 @@ export function parseRun(value: unknown): RunInput {
 		name: run.name,
 		hostname: run.hostname,
 		project: run.project,
-		branch: run.branch as string | undefined,
-		worktree: run.worktree as string | null,
-		primaryApp: run.primaryApp as string | undefined,
+		branch: run.branch,
+		worktree: run.worktree,
+		primaryApp: run.primaryApp,
 		targets: run.targets.map((target) => ({
 			id: target.id,
 			name: target.name,

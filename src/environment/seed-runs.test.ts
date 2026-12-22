@@ -124,10 +124,11 @@ function harness(options: { aborted?: boolean } = {}) {
 		comeUp(name);
 	};
 	const goDown = (name: string) => {
-		seeds.onAppPhase(name, "restarting", "ready");
-		seeds.onAppPhase(name, "starting", "restarting");
+		seeds.onAppPhase(name, "restarting", "ready", false);
+		seeds.onAppPhase(name, "starting", "restarting", false);
 	};
-	const comeUp = (name: string) => seeds.onAppPhase(name, "ready", "starting");
+	const comeUp = (name: string) =>
+		seeds.onAppPhase(name, "ready", "starting", false);
 	/** The run's apps up, and its own seed run to success. */
 	const seeded = async () => {
 		comeUp("firebase");
@@ -180,7 +181,7 @@ describe("seed runs", () => {
 
 	it("reruns the seed, forced, once a restarted app is ready again", async () => {
 		const { seeds, runs, recorded, announced, ranTimes, restart } = harness();
-		seeds.onAppPhase("firebase", "ready", "starting");
+		seeds.onAppPhase("firebase", "ready", "starting", false);
 		const first = seeds.run(new AbortController().signal, false);
 		await ranTimes(1);
 		runs[0]?.end(succeeded);
@@ -209,7 +210,7 @@ describe("seed runs", () => {
 		await ranTimes(2);
 
 		// Two restarts of an app the rerun does not need while it runs.
-		seeds.onAppPhase("frontend", "ready", "starting");
+		seeds.onAppPhase("frontend", "ready", "starting", false);
 		restart("frontend");
 		restart("frontend");
 		expect(runs).toHaveLength(2);
@@ -256,8 +257,8 @@ describe("seed runs", () => {
 	it("runs the seed again after an app that keeps its data restarted under it", async () => {
 		const { seeds, runs, ranTimes, restart } = harness();
 		const own = seeds.run(new AbortController().signal, false);
-		seeds.onAppPhase("admin", "ready", "starting");
-		seeds.onAppPhase("firebase", "ready", "starting");
+		seeds.onAppPhase("admin", "ready", "starting", false);
+		seeds.onAppPhase("firebase", "ready", "starting", false);
 		await ranTimes(1);
 
 		restart("admin");
@@ -280,7 +281,7 @@ describe("seed runs", () => {
 		const own = seeds.run(new AbortController().signal, false);
 		await ranTimes(1);
 
-		seeds.onAppPhase("admin", "down", "ready");
+		seeds.onAppPhase("admin", "down", "ready", false);
 		await said("Stopped the seed");
 		expect(runs).toHaveLength(1);
 		expect(announced.at(-1)).toContain("admin went down under it");
@@ -369,13 +370,13 @@ describe("seed runs", () => {
 
 	it("leaves an app that keeps its data, and a run that ended, alone", async () => {
 		const kept = harness();
-		kept.seeds.onAppPhase("admin", "ready", "starting");
+		kept.seeds.onAppPhase("admin", "ready", "starting", false);
 		kept.restart("admin");
 		await kept.seeds.idle();
 		expect(kept.runs).toHaveLength(0);
 
 		const ended = harness({ aborted: true });
-		ended.seeds.onAppPhase("firebase", "ready", "starting");
+		ended.seeds.onAppPhase("firebase", "ready", "starting", false);
 		ended.restart("firebase");
 		await ended.seeds.idle();
 		expect(ended.runs).toHaveLength(0);

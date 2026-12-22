@@ -6,11 +6,7 @@ import { newCredential } from "../core/connect/credentials";
 import { ensureConnectCoordinator } from "../core/connect/launcher";
 import { abortableSleep } from "../core/deadline";
 import { writeJsonDocument } from "../core/registry-file";
-import {
-	connectName,
-	connectOrigin,
-	connectTokens,
-} from "../core/runtime-flags";
+import { connectName, connectOrigin } from "../core/runtime-flags";
 import type { ResolvedApp, ResolvedService } from "../types";
 import * as log from "./log";
 
@@ -60,10 +56,7 @@ export async function keepCoordinator(input: {
 }
 
 /** Registration intent belongs to this invocation; the run registry owns target lifetime. */
-export function createDevConnect() {
-	const tokens = connectTokens();
-	if (!tokens.length) return;
-
+export function createDevConnect(tokens: readonly string[]) {
 	const name = connectName() ?? hostname();
 	const origin = connectOrigin();
 	const controller = new AbortController();
@@ -129,4 +122,4 @@ export function createDevConnect() {
 	};
 }
 
-export type DevConnect = NonNullable<ReturnType<typeof createDevConnect>>;
+export type DevConnect = ReturnType<typeof createDevConnect>;

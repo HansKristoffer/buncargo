@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import {
 	chmod,
@@ -12,15 +11,14 @@ import {
 	rm,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { promisify } from "node:util";
 import { isRecord } from "hanzio";
 import { withSignal as aborted } from "./deadline";
 import { withFileLock } from "./file-lock";
+import { execAsync } from "./process/exec";
 import { readJsonDocument, writeJsonDocument } from "./registry-file";
 import { chownToInvokingUser } from "./state-paths";
 import { isInstalledTool, toolBinaryFingerprint } from "./tool-binary";
 
-const runFile = promisify(execFile);
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 export type ToolFetch = (
@@ -168,12 +166,17 @@ async function verifyBinary(
 		throw new Error("Downloaded tool is not a regular executable file");
 	}
 
-	const { stdout, stderr } = await runFile(path, args, {
-		timeout: 5000,
-		signal,
-		killSignal: "SIGKILL",
-		maxBuffer: 1024 * 1024,
-	});
+	const { stdout, stderr } = await execAsync(
+		[path, ...args],
+		dirname(path),
+		{},
+		{
+			timeoutMs: 5000,
+			signal,
+			killGraceMs: 0,
+			maxBufferBytes: 1024 * 1024,
+		},
+	);
 	if (!expected.test(`${stdout}\n${stderr}`)) {
 		throw new Error("Downloaded tool did not report the expected version");
 	}
@@ -266,9 +269,9 @@ async function extractArchiveEntry(
 		);
 	}
 
-	await runFile(
-		"tar",
+	await execAsync(
 		[
+			"tar",
 			"-xzf",
 			archive,
 			"-C",
@@ -277,7 +280,9 @@ async function extractArchiveEntry(
 			"--",
 			entry,
 		],
-		{ timeout: 30_000, signal, killSignal: "SIGKILL" },
+		staging,
+		{},
+		{ timeoutMs: 30_000, signal, killGraceMs: 0 },
 	);
 
 	return join(staging, basename(entry));

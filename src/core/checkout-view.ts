@@ -1,10 +1,6 @@
 import { isDefined } from "hanzio";
 import type {
 	AppConfig,
-	ComputedLoopbackUrls,
-	ComputedPorts,
-	ComputedPublicUrls,
-	ComputedUrls,
 	EnvInputFile,
 	EnvValues,
 	EnvVarsBuilder,
@@ -14,9 +10,11 @@ import type {
 	NamedHost,
 	NamedHostsActivation,
 	PortAllocationMode,
+	ResolvedApp,
 	ResolvedApps,
 	ResolvedLink,
 	ResolvedLinkConfig,
+	ResolvedService,
 	ResolvedServices,
 	ServiceConfig,
 } from "../types";
@@ -39,15 +37,19 @@ import { readServedTailscaleUrlsSync } from "./hosts/tailscale-serve";
 import { getLocalIp } from "./network";
 import { type PortPlan, readPortPlan } from "./port-allocation";
 import {
-	asComputedLoopbackUrls,
-	asComputedPorts,
 	computeDevIdentity,
 	computeLoopbackUrls,
 	computeUrls,
+	type PortMap,
 	type UrlMap,
 } from "./ports";
 import { hostsMode, profileHostsMode, profileUrlHost } from "./runtime-flags";
 import { workspaceId } from "./workspace-identity";
+
+type AnyServices = Record<string, ServiceConfig>;
+type AnyApps = Record<string, AppConfig>;
+/** A config's `env`, written for its own keys, which nothing here knows. */
+type ConfigEnvBuilder = (...args: never[]) => EnvValues;
 
 /** The parts of a resolved config (integrations applied) a checkout view reads. */
 export interface CheckoutConfig<
@@ -59,7 +61,7 @@ export interface CheckoutConfig<
 	services: ResolvedServices<TServices>;
 	apps: ResolvedApps<TApps>;
 	links?: Readonly<Record<string, ResolvedLinkConfig>>;
-	env?: (...args: never[]) => EnvValues;
+	env?: ConfigEnvBuilder;
 	options?: {
 		envFiles?: readonly EnvInputFile[];
 		worktreeIsolation?: boolean;
@@ -88,10 +90,10 @@ export interface CheckoutView<
 	readonly localIp: string;
 	readonly workspaceId: string;
 	readonly portPlan: PortPlan;
-	readonly ports: ComputedPorts<TServices, TApps>;
+	readonly ports: PortMap;
 	/** App and service URLs on their ports, before any named host. */
 	readonly plainUrls: UrlMap;
-	readonly loopbackUrls: ComputedLoopbackUrls<TServices, TApps>;
+	readonly loopbackUrls: UrlMap;
 	/** Empty when the config has no `options.hosts`. */
 	readonly hostPlan: NamedHost[];
 	/** Warnings about services listed in `options.hosts.services` that cannot get a named host. */
@@ -106,15 +108,11 @@ export interface CheckoutView<
  * files and overrides and writing nothing. Every call returns new objects,
  * which the caller may mutate.
  */
-export function resolveCheckoutView<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(
-	config: CheckoutConfig<TServices, TApps>,
+export function resolveCheckoutView(
+	config: CheckoutConfig<AnyServices, AnyApps>,
 	root: string,
-	options: { suffix?: string } = {},
-): CheckoutView<TServices, TApps> {
-	const { suffix } = options;
+	{ suffix }: { suffix?: string } = {},
+): CheckoutView<AnyServices, AnyApps> {
 	const identity = computeDevIdentity({
 		projectPrefix: config.projectPrefix,
 		suffix,
@@ -153,7 +151,7 @@ export function resolveCheckoutView<
 		localIp,
 		workspaceId: workspaceId(root),
 		portPlan,
-		ports: asComputedPorts<TServices, TApps>(portPlan.ports),
+		ports: portPlan.ports,
 		plainUrls: computeUrls(
 			services,
 			apps,
@@ -161,9 +159,7 @@ export function resolveCheckoutView<
 			localIp,
 			profileUrlHost(config.requireLocalHttps),
 		),
-		loopbackUrls: asComputedLoopbackUrls<TServices, TApps>(
-			computeLoopbackUrls(services, apps, portPlan.ports),
-		),
+		loopbackUrls: computeLoopbackUrls(services, apps, portPlan.ports),
 		hostPlan: hosts
 			? planNamedHosts({
 					projectPrefix: config.projectPrefix,
@@ -267,12 +263,9 @@ export function namedUrls(
 }
 
 /** What one computed environment is built from: a view, or a run's context over one. */
-export interface SharedEnvSource<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
-> {
+export interface SharedEnvSource {
 	readonly config: {
-		env?: (...args: never[]) => EnvValues;
+		env?: ConfigEnvBuilder;
 		activeApps?: ReadonlySet<string>;
 	};
 	/** Effective active apps for this run (including any explicit `onlyApps` selection). */
@@ -281,11 +274,11 @@ export interface SharedEnvSource<
 	readonly workspaceId: string;
 	readonly localIp: string;
 	readonly portOffset: number;
-	readonly services: ResolvedServices<TServices>;
-	readonly apps: ResolvedApps<TApps>;
-	readonly ports: ComputedPorts<TServices, TApps>;
-	readonly urls: ComputedUrls<TServices, TApps>;
-	readonly loopbackUrls: ComputedLoopbackUrls<TServices, TApps>;
+	readonly services: Readonly<Record<string, ResolvedService>>;
+	readonly apps: Readonly<Record<string, ResolvedApp>>;
+	readonly ports: PortMap;
+	readonly urls: UrlMap;
+	readonly loopbackUrls: UrlMap;
 	readonly inputEnv: EnvInput;
 	readonly envOverrides: Readonly<Record<string, string>>;
 }
@@ -300,13 +293,10 @@ export interface SharedEnvExtras {
 }
 
 /** The context `env` and `envVars` callbacks receive. */
-export function envOverlayContext<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(
-	source: SharedEnvSource<TServices, TApps>,
+export function envOverlayContext(
+	source: SharedEnvSource,
 	extras: SharedEnvExtras,
-): EnvVarsContext<TServices, TApps> {
+): EnvVarsContext<AnyServices, AnyApps> {
 	const activeApps = source.activeApps ?? source.config.activeApps;
 	return {
 		env: source.inputEnv.merged,
@@ -314,7 +304,7 @@ export function envOverlayContext<
 		workspaceId: source.workspaceId,
 		localIp: source.localIp,
 		portOffset: source.portOffset,
-		publicUrls: extras.publicUrls as ComputedPublicUrls<TServices, TApps>,
+		publicUrls: extras.publicUrls,
 		loopbackUrls: source.loopbackUrls,
 		captured: extras.captured,
 		links: extras.links ?? {},
@@ -335,11 +325,8 @@ function namedAllowedHosts(hosts: HostsRuntime | null): string[] {
 	return [...new Set(names)];
 }
 
-function buildBaseSharedEnv<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(
-	source: SharedEnvSource<TServices, TApps>,
+function buildBaseSharedEnv(
+	source: SharedEnvSource,
 	extras: SharedEnvExtras,
 	captured: Record<string, string>,
 ): EnvValues {
@@ -360,23 +347,34 @@ function buildBaseSharedEnv<
 	return shared;
 }
 
+/** `shared` under what the config's `env` returns. */
+function withConfigEnv(
+	shared: EnvValues,
+	source: SharedEnvSource,
+	extras: SharedEnvExtras,
+): EnvValues {
+	return mergeSharedEnvWithOverlay(
+		shared,
+		source.config.env as EnvVarsBuilder<AnyServices, AnyApps> | undefined,
+		source.ports,
+		source.urls,
+		envOverlayContext(source, extras),
+	);
+}
+
 /**
  * The environment every process of a run shares, and what `getEnvVar`
  * answers from: computed names, captures, the declared input beneath them,
  * the config's `env` overlay above, and `buncargo env set` last.
  */
-export function sharedEnv<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(
-	source: SharedEnvSource<TServices, TApps>,
+export function sharedEnv(
+	source: SharedEnvSource,
 	extras: SharedEnvExtras,
 ): EnvValues {
-	const { apps, ports, urls } = source;
 	const shared = buildBaseSharedEnv(
 		source,
 		extras,
-		capturedEnv(apps, extras.captured),
+		capturedEnv(source.apps, extras.captured),
 	);
 
 	// Vite answers 403 to a Host it does not know. Comma-separated: the
@@ -391,12 +389,10 @@ export function sharedEnv<
 		shared.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS = allowedHosts.join(",");
 	}
 
-	const merged = mergeSharedEnvWithOverlay(
+	const merged = withConfigEnv(
 		{ ...source.inputEnv.declared, ...shared },
-		source.config.env as EnvVarsBuilder<TServices, TApps> | undefined,
-		ports,
-		urls,
-		envOverlayContext(source, extras),
+		source,
+		extras,
 	);
 	applyEnvOverrides(
 		merged as Record<string, string>,
@@ -412,28 +408,18 @@ export function sharedEnv<
  * carries `.env` file passthroughs (`inputEnv.declared`), `buncargo env set`
  * overrides, Infisical secrets, or `secret: true` captures.
  */
-export function exportableSharedEnv<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(
-	source: SharedEnvSource<TServices, TApps>,
+export function exportableSharedEnv(
+	source: SharedEnvSource,
 	extras: SharedEnvExtras,
 ): EnvValues {
-	const { apps, ports, urls } = source;
 	const shared = buildBaseSharedEnv(
 		source,
 		extras,
-		publicCapturedEnv(apps, extras.captured),
+		publicCapturedEnv(source.apps, extras.captured),
 	);
 
-	const merged = mergeSharedEnvWithOverlay(
-		shared,
-		source.config.env as EnvVarsBuilder<TServices, TApps> | undefined,
-		ports,
-		urls,
-		envOverlayContext(source, extras),
-	);
-	for (const secretKey of secretCaptureEnvKeys(apps)) {
+	const merged = withConfigEnv(shared, source, extras);
+	for (const secretKey of secretCaptureEnvKeys(source.apps)) {
 		delete merged[secretKey];
 	}
 	return merged;

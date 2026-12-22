@@ -1,9 +1,22 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
-import { useTempDirs, useTempHome, withEnv } from "../core/test-env.testing";
+import { dirname, join } from "node:path";
+import {
+	envWith,
+	useTempDirs,
+	useTempHome,
+	withEnv,
+} from "../core/test-env.testing";
+import { lookupOnPath } from "../core/tool-binary";
 import { nextAssetPath } from "./app";
 import { restoreNextEnvIfChanged } from "./next-env-guard";
 import { prepareTurbopackCache } from "./turbopack-cache";
@@ -29,7 +42,7 @@ const adapter = (await import(nextAssetPath("dev-adapter.mjs"))).default as {
 	};
 };
 
-useTempHome("all");
+const home = useTempHome("all");
 const tempDir = useTempDirs();
 const savedCwd = process.cwd();
 
@@ -107,6 +120,143 @@ export { faCheck } from "@fortawesome/uninstalled-svg-icons";
 		);
 		expect(stock.experimental).toBeUndefined();
 		expect(stock.modularizeImports).toBeUndefined();
+	});
+});
+
+describe("Tailwind and Autoprefixer cache", () => {
+	/** An app with stand-ins that show in the CSS when they ran, and on what. */
+	function cssApp(at = "."): string {
+		const app = join(tempDir("buncargo-next-css-"), at);
+		const files = {
+			"tailwind.config.js": "",
+			"node_modules/tailwindcss/package.json": '{ "version": "3.4.17" }',
+			"node_modules/tailwindcss/index.js": `
+				const { readFileSync } = require("node:fs");
+				const file = require("node:path").resolve("tailwind.config.js");
+				const build = (root, result) => {
+					result.messages.push({ type: "dependency", file });
+					const name = readFileSync("notes.mdx", "utf8");
+					root.walkAtRules("tailwind", (rule) => rule.replaceWith(\`.\${name} {}\`));
+				};
+				module.exports = () => ({ postcssPlugin: "tailwindcss", plugins: [build] });`,
+			"node_modules/tailwindcss/lib/processTailwindFeatures.js":
+				"exports.default = () => {};",
+			"node_modules/tailwindcss/lib/lib/expandTailwindAtRules.js":
+				"exports.default = () => {};",
+			"node_modules/tailwindcss/lib/lib/defaultExtractor.js":
+				"exports.defaultExtractor = () => () => [];",
+			"node_modules/autoprefixer/package.json": '{ "version": "10.4.21" }',
+			"node_modules/autoprefixer/index.js": `
+				let runs = 0;
+				module.exports = (options) => ({
+					postcssPlugin: "autoprefixer",
+					prepare: () => ({
+						OnceExit: (root) => void root.append(\`.run-\${++runs}-\${options?.grid} {}\`),
+					}),
+				});`,
+		};
+		for (const [path, text] of Object.entries(files)) {
+			mkdirSync(dirname(join(app, path)), { recursive: true });
+			writeFileSync(join(app, path), text);
+		}
+		const vite = dirname(Bun.resolveSync("vite", import.meta.dir));
+		const postcss = dirname(Bun.resolveSync("postcss/package.json", vite));
+		symlinkSync(postcss, join(app, "node_modules/postcss"), "dir");
+		return app;
+	}
+
+	/**
+	 * What `steps` return in one PostCSS worker, which the cache knows by its
+	 * name and which, like Next's, makes its plugins once.
+	 */
+	function inWorker(app: string, steps: string, env = {}): unknown {
+		writeFileSync(
+			join(app, "transforms_postcss.cjs"),
+			`const { writeFileSync } = require("node:fs");
+			const postcss = require("postcss");
+			const notes = (text) => writeFileSync("notes.mdx", text);
+			const plugins = (options) => [
+				require("tailwindcss")(),
+				require("autoprefixer")(options),
+			];
+			const [plain, grid] = [plugins(), plugins({ grid: true })];
+			const css = async (source, used = plain) =>
+				(await postcss(used).process(source, { from: "a.css" })).css;
+			(async () => console.log(JSON.stringify(await (async () => { ${steps} })())))();`,
+		);
+		const cache = nextAssetPath("tailwind-cache.cjs");
+		const worker = Bun.spawnSync(
+			["node", "--require", cache, "transforms_postcss.cjs"],
+			{
+				cwd: app,
+				env: envWith({
+					BUNCARGO_TAILWIND_CACHE_DIR: join(app, "cache"),
+					...env,
+				}),
+			},
+		);
+		expect(worker.stderr.toString()).toBe("");
+		return JSON.parse(worker.stdout.toString());
+	}
+
+	// It called a `Once` Autoprefixer 10 has not got: no CSS was ever prefixed.
+	it("runs Autoprefixer once, then serves what it made", () => {
+		if (!lookupOnPath("node")) return;
+		expect(
+			inWorker(cssApp(), 'return [await css(".a {}"), await css(".a {}")];'),
+		).toEqual([".a {}.run-1-undefined {}", ".a {}.run-1-undefined {}"]);
+	});
+
+	// Content that is not JS or TS has no token cache, and its stylesheet was
+	// kept by its source alone: a class new in an .mdx file never showed.
+	it("builds a stylesheet again when content outside the token cache changed", () => {
+		if (!lookupOnPath("node")) return;
+		expect(
+			inWorker(
+				cssApp(),
+				`notes("one"); const one = await css("@tailwind utilities;");
+				notes("two"); return [one, await css("@tailwind utilities;")];`,
+			),
+		).toEqual([
+			expect.stringContaining(".one"),
+			expect.stringContaining(".two"),
+		]);
+	});
+
+	it("runs Autoprefixer again for other browsers", () => {
+		if (!lookupOnPath("node")) return;
+		const app = cssApp();
+		const steps = 'await css(".b {}"); return css(".a {}");';
+		inWorker(app, 'return css(".a {}");');
+		expect(inWorker(app, steps)).toContain(".run-1");
+
+		writeFileSync(join(app, "browserslist"), "chrome 100");
+		expect(inWorker(app, steps)).toContain(".run-2");
+		expect(inWorker(app, steps, { BROWSERSLIST: "chrome 1" })).toContain(
+			".run-2",
+		);
+	});
+
+	it("runs Autoprefixer again for a browser list between the app and the root", () => {
+		if (!lookupOnPath("node")) return;
+		const app = cssApp("apps/web");
+		mkdirSync(join(app, "../../.git"));
+		inWorker(app, 'return css(".a {}");');
+		writeFileSync(join(app, "../.browserslistrc"), "chrome 100");
+		expect(inWorker(app, 'await css(".b {}"); return css(".a {}");')).toContain(
+			".run-2",
+		);
+	});
+
+	it("keeps Autoprefixer's options apart", () => {
+		if (!lookupOnPath("node")) return;
+		expect(
+			inWorker(
+				cssApp(),
+				`notes("one"); await css("@tailwind base;"); await css("@tailwind base;");
+				return css("@tailwind base;", grid);`,
+			),
+		).toContain("-true");
 	});
 });
 
@@ -190,6 +340,11 @@ describe("Next warm discovery, route hints, and MCP compile_route", () => {
 		const hints = createNextRouteHints(appDir);
 		hints.observe();
 		expect(hints.read()).toEqual(["/dashboard/settings"]);
+		// `os.homedir()` kept the HOME bun started with: every test run left a
+		// file in the developer's own `~/.buncargo`.
+		expect(readdirSync(join(home(), ".buncargo/cache/next-routes"))).toEqual([
+			expect.stringContaining("buncargo-next-hints-"),
+		]);
 
 		const compiled: string[] = [];
 		const server = Bun.serve({
@@ -252,6 +407,7 @@ describe("cross-worktree Turbopack cache", () => {
 			warmPaths: ["/login"],
 		});
 		expect(onWarm).toBeDefined();
+		expect(readdirSync(join(home(), ".buncargo/cache/next"))).toHaveLength(1);
 
 		// Simulate Turbopack flushing a settled SST commit.
 		const dbDir = join(appDir, ".next/dev/cache/turbopack/v16.4.5-deadbeef");

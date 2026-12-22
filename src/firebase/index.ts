@@ -1,11 +1,11 @@
 import { mkdirSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
-import { getErrorMessage } from "hanzio";
+import { getErrorMessage, recordFromKeys } from "hanzio";
 import { childProcessEnv } from "../core/child-env";
 import { pollUntil } from "../core/deadline";
 import { publicEnvCopies } from "../core/integration-cli";
-import { findMonorepoRoot, toPortMap } from "../core/ports";
+import { findMonorepoRoot } from "../core/ports";
 import {
 	cliName,
 	effectivePortMode,
@@ -27,20 +27,20 @@ import { formatWarn } from "../core/style";
 import { isTcpPortOpen } from "../core/tcp-probe";
 import type {
 	AppConfig,
-	AppStopAgain,
 	BuncargoIntegration,
 	EnvValues,
-	IntegrationAppReadyContext,
 	IntegrationConfig,
 	SecretsScopeInput,
 } from "../types";
-import { FirebaseCheckouts } from "./checkout-state";
+import {
+	type FirebaseCheckoutConfig,
+	FirebaseCheckouts,
+} from "./checkout-state";
 import { firebaseChecks } from "./checks";
 import { firebaseCliAt } from "./cli";
 import {
 	anchorListenHost,
 	anchorPort,
-	type EmulatorDialOptions,
 	EXTERNAL_FIREBASE_PROJECT_LINK,
 	emulatorEnv,
 	emulatorPorts,
@@ -54,45 +54,37 @@ import {
 	inspectorBasePort,
 	nodeCodebaseCount,
 	prefixExternalFirebasePath,
+	rewriteFirebaseConfigPaths,
+	type SuitePortOptions,
 	selectEmulators,
-	suiteListenHost,
 	suitePorts,
 	uiEnabled,
 	unselectedEmulatorEnv,
 } from "./emulators";
 import {
 	buildFunctions,
-	computeFunctionsBuildFingerprint,
 	type FirebaseFunctionsBuildOptions,
-	hasFunctionsBuildOutput,
-	readFunctionsBuildStamp,
 	watchFunctions,
-	writeFunctionsBuildStamp,
 } from "./functions-build";
 import {
-	endRunFunctionsEnv,
 	type FirebaseFunctionsEnvOptions,
-	functionsEgressChanged,
-	functionsEgressEnv,
 	functionsSecretDefaults,
 	loadFunctionsEnvValues,
 	resolveFunctionsSourceDir,
-	rewriteRunFunctionsEnv,
 	writeRunFunctionsEnv,
 } from "./functions-env";
 import {
 	DEFAULT_JVM_FLAGS,
 	describeJavaHeap,
 	emulatorCloudSdkDir,
-	hasHeapFlag,
 	isBrokenJavaHome,
+	JAVA_EMULATORS,
 	type JavaHeapByEmulator,
 	type JavaHeapOption,
-	mergeHeapFlag,
-	mergeJvmFlags,
 	resolveJavaFlags,
 	resolveJavaHeapPlan,
 	setsJavaHeap,
+	unshimmedJvmEnv,
 } from "./jvm";
 import { firebaseMilestones } from "./milestones";
 import { firebaseShimPath } from "./path-shims";
@@ -226,9 +218,7 @@ function functionsDiscoveryEnv(
 }
 
 /** What to say when firebase-tools could not list the functions. */
-function functionsDiscoveryHint(): string {
-	return `Firebase could not list the Cloud Functions ("Cannot determine backend specification"): loading the functions bundle either threw (its error is above) or took longer than ${FUNCTIONS_DISCOVERY_TIMEOUT_ENV} seconds (buncargo sets ${DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S} unless the config or shell sets it). For a slow load, raise ${FUNCTIONS_DISCOVERY_TIMEOUT_ENV} in the config's env, then \`buncargo restart firebase\`.`;
-}
+const FUNCTIONS_DISCOVERY_HINT = `Firebase could not list the Cloud Functions ("Cannot determine backend specification"): loading the functions bundle either threw (its error is above) or took longer than ${FUNCTIONS_DISCOVERY_TIMEOUT_ENV} seconds (buncargo sets ${DEFAULT_FUNCTIONS_DISCOVERY_TIMEOUT_S} unless the config or shell sets it). For a slow load, raise ${FUNCTIONS_DISCOVERY_TIMEOUT_ENV} in the config's env, then \`buncargo restart firebase\`.`;
 
 /**
  * How far this checkout moved the suite: every emulator port moves by what
@@ -399,26 +389,25 @@ export interface FirebaseIntegrationOptions {
 	inspectFunctions?: boolean | number;
 }
 
-/** Emulators that run on a JVM (the rest run on Node or a native binary). */
-const JAVA_EMULATORS: readonly FirebaseEmulator[] = [
-	"firestore",
-	"database",
-	"pubsub",
-	"storage",
-];
+/**
+ * After this line a second SIGTERM skips the Functions emulator's wait for its
+ * work queue (`WorkQueue.flush`, up to 60 s while triggers keep coming). It
+ * comes after the `persist` export (`controller.js`: `onExit` exports, then
+ * `cleanShutdown` logs it), so nothing is left to save by then.
+ */
+const SHUTTING_DOWN = /emulators: Shutting down emulators\./;
 
 /**
- * The second SIGTERM that skips the Functions emulator's wait for its work
- * queue (`WorkQueue.flush`, up to 60 s while triggers keep coming). The line
- * comes after the `persist` export (`controller.js`: `onExit` exports, then
- * `cleanShutdown` logs it), so nothing is left to save by then. firebase-tools
- * ignores a signal within 100 ms of the last one; the default profile's clean
- * stop takes under a second, so 2 s lets it finish on its own.
+ * firebase-tools ignores a signal within 100 ms of the last one; the default
+ * profile's clean stop takes under a second, so 2 s lets it finish on its own.
  */
-const FIREBASE_STOP_AGAIN: AppStopAgain = {
-	pattern: /emulators: Shutting down emulators\./,
-	afterMs: 2000,
-};
+const DEFAULT_STOP_AGAIN_AFTER_MS = 2000;
+
+/**
+ * How long the early topics wait for the Pub/Sub emulator's port, from the
+ * line it prints as its JVM starts.
+ */
+const EARLY_PUBSUB_TIMEOUT_MS = 30_000;
 
 export function firebase(
 	options: FirebaseIntegrationOptions = {},
@@ -433,9 +422,8 @@ export function firebase(
 	}
 	const workdirOption = options.workdir;
 	const configFile = options.configFile ?? FIREBASE_CONFIG_FILE;
-	const stopAgainAfterMs = options.stopAgainAfterMs;
+	const { stopAgainAfterMs = DEFAULT_STOP_AGAIN_AFTER_MS } = options;
 	if (
-		stopAgainAfterMs !== undefined &&
 		stopAgainAfterMs !== false &&
 		!(Number.isFinite(stopAgainAfterMs) && stopAgainAfterMs >= 100)
 	) {
@@ -443,18 +431,16 @@ export function firebase(
 			`firebase({ stopAgainAfterMs: ${stopAgainAfterMs} }) must be 100 or more (firebase-tools ignores a signal within 100 ms of the last), or false to let the suite wait for its functions.`,
 		);
 	}
-	const resolvedJavaHeapPlan = resolveJavaHeapPlan(
-		options.javaHeap,
-		totalmem(),
-	);
-	const resolvedJavaFlags = resolveJavaFlags(options.javaFlags);
+	const javaHeapPlan = resolveJavaHeapPlan(options.javaHeap, totalmem());
+	const javaFlags = resolveJavaFlags(options.javaFlags);
 	// Beside the configured file: `--config` makes its directory the project
 	// directory where `functions.source` and rules paths resolve from.
 	const generatedConfigInWorkdir = normalize(
 		join(dirname(configFile), FIREBASE_GENERATED_CONFIG_FILE),
 	);
 	const workdirOf = (root: string) => resolve(root, workdirOption ?? ".");
-	const listenHost = suiteListenHost(options.reachable === true);
+	// Where a listener `firebase.json` gives no host binds.
+	const listenHost = options.reachable ? "0.0.0.0" : "127.0.0.1";
 	const dataDir =
 		options.persist === false
 			? undefined
@@ -462,27 +448,23 @@ export function firebase(
 
 	const checkouts = new FirebaseCheckouts();
 
-	const projectOf = (root: string): FirebaseProject => {
-		const existing = checkouts.get(root)?.config;
-		if (existing) return existing.project;
-		return readFirebaseProject(workdirOf(root), configFile);
-	};
+	const projectOf = (root: string): FirebaseProject =>
+		checkouts.configOf(root)?.project ??
+		readFirebaseProject(workdirOf(root), configFile);
 
 	/** What `config()` selected for the checkout, else what it would select. */
 	const selectedOf = (root: string): readonly FirebaseEmulator[] =>
 		checkouts.configOf(root)?.selected ??
 		selectEmulators(projectOf(root).raw, options.emulators);
 
+	const functionsSelected = (root: string) =>
+		selectedOf(root).includes("functions");
+
 	const shouldIsolateCredentials = (root: string) => {
-		const state = checkouts.configOf(root);
-		const activeProjectId =
-			state?.resolvedProjectId ??
-			options.projectId ??
-			state?.project.defaultProject;
+		const projectId =
+			checkouts.configOf(root)?.resolvedProjectId ?? options.projectId;
 		return (
-			options.isolateCredentials ??
-			activeProjectId?.startsWith("demo-") ??
-			false
+			options.isolateCredentials ?? projectId?.startsWith("demo-") ?? false
 		);
 	};
 
@@ -510,9 +492,6 @@ export function firebase(
 		};
 	};
 
-	const tmpDirOf = (root: string): string =>
-		checkouts.get(root)?.config?.tmpDir ?? emulatorTmpDir(root);
-
 	/**
 	 * What keeps a developer's Google credentials out of a demo project's
 	 * apps and its exported env; undefined when the project is not isolated.
@@ -521,7 +500,7 @@ export function firebase(
 		shouldIsolateCredentials(root)
 			? {
 					GOOGLE_APPLICATION_CREDENTIALS: "",
-					CLOUDSDK_CONFIG: emulatorCloudSdkDir(tmpDirOf(root)),
+					CLOUDSDK_CONFIG: emulatorCloudSdkDir(emulatorTmpDir(root)),
 				}
 			: undefined;
 
@@ -537,9 +516,9 @@ export function firebase(
 	 * One that cannot be made warns once and leaves `linkProblem` set.
 	 */
 	const ensureCheckoutLink = async (root: string) => {
-		const plan = checkouts.configOf(root)?.watchPlan;
-		if (plan?.kind !== "link") return;
 		const checkout = checkouts.of(root);
+		const plan = checkout.config?.watchPlan;
+		if (plan?.kind !== "link") return;
 		try {
 			ensureProjectLink(plan.link, plan.projectDir);
 			checkout.linkProblem = undefined;
@@ -559,19 +538,17 @@ export function firebase(
 	 * also serves `buncargo env` and `secrets`.
 	 */
 	const linkedConfigPath = (root: string): string | undefined => {
-		const plan = checkouts.configOf(root)?.watchPlan;
+		const { config, linkProblem } = checkouts.of(root);
+		const plan = config?.watchPlan;
 		if (plan?.kind !== "link") return undefined;
-		const dir =
-			checkouts.get(root)?.linkProblem === undefined
-				? plan.link
-				: plan.projectDir;
+		const dir = linkProblem === undefined ? plan.link : plan.projectDir;
 		return join(dir, FIREBASE_GENERATED_CONFIG_FILE);
 	};
 
 	/** Say once, as the suite is first ready, that rebuilds will not reload. */
 	const warnUnreloadable = (root: string, watching: boolean) => {
-		const plan = checkouts.configOf(root)?.watchPlan;
 		const checkout = checkouts.of(root);
+		const plan = checkout.config?.watchPlan;
 		if (plan?.kind !== "unfixable" || checkout.warnedUnfixable) return;
 		checkout.warnedUnfixable = true;
 		const how = {
@@ -583,220 +560,120 @@ export function firebase(
 
 	/** Why the emulator will not reload this checkout's functions, if it will not. */
 	const reloadProblem = (root: string): string | undefined => {
-		const plan = checkouts.configOf(root)?.watchPlan;
-		if (plan?.kind === "unfixable") return plan.reason;
-		return checkouts.get(root)?.linkProblem;
+		const { config, linkProblem } = checkouts.of(root);
+		const plan = config?.watchPlan;
+		return plan?.kind === "unfixable" ? plan.reason : linkProblem;
 	};
 
-	const useSlabPorts = (root: string): boolean =>
-		effectivePortMode(checkouts.configOf(root)?.portMode) === "slab";
-
-	const resolveSuitePorts = (
-		root: string,
-		raw: Record<string, unknown>,
-		selected: readonly FirebaseEmulator[],
+	/** Where the suite listens once the `firebase` app has `appPort`. */
+	const suitePortsOf = (
+		state: FirebaseCheckoutConfig,
 		appPort: number | undefined,
-		dial: EmulatorDialOptions = {},
-	): { ports: FirebaseEmulatorPorts; nextPort?: number } => {
-		if (appPort !== undefined && useSlabPorts(root)) {
-			return emulatorPortsInSlab(raw, selected, appPort, dial);
-		}
-		return {
-			ports: emulatorPorts(raw, selected, suiteOffset(raw, appPort), dial),
-		};
+		dial: Omit<SuitePortOptions, "inspectorBase"> = {},
+	): FirebaseEmulatorPorts => {
+		const { selected, inspectorBase } = state;
+		const { raw } = state.project;
+		const portOptions = { ...dial, inspectorBase };
+		const slab = effectivePortMode(state.portMode) === "slab";
+		return slab && appPort !== undefined
+			? emulatorPortsInSlab(raw, selected, appPort, portOptions)
+			: emulatorPorts(raw, selected, suiteOffset(raw, appPort), portOptions);
 	};
 
 	const buildEmulatorEnv = (
-		root: string,
-		raw: Record<string, unknown>,
-		selected: readonly FirebaseEmulator[],
-		projectId: string,
+		state: FirebaseCheckoutConfig,
 		appPort: number | undefined,
 	): Record<string, string> => {
-		const unreachable =
-			(options.unselectedEmulators ??
-				(projectId.startsWith("demo-") ? "unreachable" : "unset")) ===
-			"unreachable"
-				? unselectedEmulatorEnv(selected)
-				: {};
-		const env = {
-			...unreachable,
+		const { selected, resolvedProjectId: projectId } = state;
+		const unselected =
+			options.unselectedEmulators ??
+			(projectId.startsWith("demo-") ? "unreachable" : "unset");
+		const envDialing = (wildcardHost: string | undefined) => ({
+			...(unselected === "unreachable" ? unselectedEmulatorEnv(selected) : {}),
 			...emulatorEnv(
 				selected,
-				resolveSuitePorts(root, raw, selected, appPort, { listenHost }).ports,
+				suitePortsOf(state, appPort, { listenHost, wildcardHost }),
 				projectId,
 			),
-		};
+		});
 		// A reachable suite is dialed by other machines' browsers at the URL
 		// host; servers on this machine keep loopback.
 		const browserHost = options.reachable ? urlHostOverride() : undefined;
-		const browserEnv = browserHost
-			? {
-					...unreachable,
-					...emulatorEnv(
-						selected,
-						resolveSuitePorts(root, raw, selected, appPort, {
-							listenHost,
-							wildcardHost: browserHost,
-						}).ports,
-						projectId,
-					),
-				}
-			: env;
+		const browserEnv: Record<string, string> = envDialing(browserHost);
 		return {
-			...env,
+			...envDialing(undefined),
 			...(options.webConfigEnv
 				? {
 						[options.webConfigEnv]: firebaseWebConfig(projectId, browserHost),
 					}
 				: {}),
 			...publicEnvCopies(
-				Object.fromEntries(
-					FIREBASE_PUBLIC_ENV.map((name) => [name, browserEnv[name]]),
-				),
+				recordFromKeys(FIREBASE_PUBLIC_ENV, (name) => browserEnv[name]),
 				options.publicEnvPrefix,
 			),
 		};
 	};
 
 	/**
-	 * Write the checkout's Functions `.env` again from what it was rendered
-	 * from: after a build emptied the folder, or with the proxy's new address.
-	 */
-	const rewriteFunctionsEnv = (
-		root: string,
-		egressEnv?: Readonly<Record<string, string>>,
-	) => {
-		const written = checkouts.get(root)?.functionsEnv;
-		if (!written) return;
-		const render = {
-			exclude: options.functionsEnv?.exclude,
-			isolateCredentials: shouldIsolateCredentials(root),
-		};
-		rewriteRunFunctionsEnv(written, render, egressEnv);
-	};
-
-	const functionsSelected = (root: string) =>
-		selectedOf(root).includes("functions");
-
-	/**
 	 * Where this checkout's shared worker inspector listens, from the
 	 * `firebase` app's allocated port; undefined when `config` did not start
 	 * the app with the flag.
 	 */
-	const inspectorOf = (
-		root: string,
-		appPort: number | undefined,
-	): { port: number; address: string } | undefined => {
+	const inspectorOf = (root: string, appPort: number | undefined) => {
 		const state = checkouts.configOf(root);
-		const inspector = state?.inspectorBase;
-		if (!state || inspector === undefined) return undefined;
-		const raw = projectOf(root).raw;
-		const slabPort =
-			appPort !== undefined && useSlabPorts(root)
-				? emulatorPortsInSlab(raw, state.selected, appPort).nextPort
-				: undefined;
-		const port = slabPort ?? inspector + suiteOffset(raw, appPort);
-		return { port, address: inspectorAddress(raw, port) };
+		if (!state) return undefined;
+		const port = suitePortsOf(state, appPort).inspector;
+		if (port === undefined) return undefined;
+		return { port, address: inspectorAddress(state.project.raw, port) };
 	};
 
-	const functionsOutputDir = (root: string): string =>
-		resolve(
-			workdirOf(root),
-			dirname(configFile),
-			resolveFunctionsSourceDir(projectOf(root).raw),
-		);
-
-	const functionsBuildStampPath = (root: string): string =>
-		projectStateFilePath(root, "firebase-functions-build.stamp.json");
-
-	const recordFunctionsBuildStamp = (
-		root: string,
-		build: FirebaseFunctionsBuildOptions,
-		outputDir: string,
-	): void => {
-		const fingerprint = computeFunctionsBuildFingerprint({
-			build,
-			watchDir: resolve(root, build.cwd ?? "."),
-			outputDir,
-		});
-		if (fingerprint) {
-			writeFunctionsBuildStamp(functionsBuildStampPath(root), {
-				fingerprint,
-				outputDir,
-			});
+	/** `pubsubTopics` and the emulator to create them on; undefined without one. */
+	const pubsubTopicsOf = (root: string, appPort: number | undefined) => {
+		const topics = options.pubsubTopics;
+		const state = checkouts.configOf(root);
+		if (!topics?.length || !state) return undefined;
+		const { host, port } = suitePortsOf(state, appPort);
+		if (host.pubsub === undefined || port.pubsub === undefined) {
+			return undefined;
 		}
+		return {
+			host: host.pubsub,
+			port: port.pubsub,
+			projectId: state.resolvedProjectId,
+			topics,
+		};
 	};
 
 	const startEarlyPubsub = (
 		root: string,
 		appPort: number | undefined,
 	): void => {
-		const topics = options.pubsubTopics;
-		const state = checkouts.configOf(root);
-		if (!topics?.length || !state || !state.selected.includes("pubsub")) return;
 		const checkout = checkouts.of(root);
-		if (checkout.earlyPubsub) return;
-
-		const { ports } = resolveSuitePorts(
-			root,
-			state.project.raw,
-			state.selected,
-			appPort,
-		);
-		const pubsubPort = ports.port.pubsub;
-		const pubsubHost = ports.host.pubsub ?? "127.0.0.1";
-		if (pubsubPort === undefined) return;
+		const topics = pubsubTopicsOf(root, appPort);
+		if (!topics || checkout.earlyPubsub) return;
 
 		const controller = new AbortController();
 		const { signal } = controller;
 		const promise = (async () => {
 			const open = await pollUntil(
-				() => isTcpPortOpen(pubsubPort, pubsubHost, 500, signal),
-				{
-					timeoutMs: 30_000,
-					intervalMs: 100,
-					signal,
-				},
+				() => isTcpPortOpen(topics.port, topics.host, 500, signal),
+				{ timeoutMs: EARLY_PUBSUB_TIMEOUT_MS, intervalMs: 100, signal },
 			);
-			if (!open) return;
-			signal.throwIfAborted();
-			await ensurePubsubTopics({
-				host: pubsubHost,
-				port: pubsubPort,
-				projectId: state.resolvedProjectId,
-				topics,
-				signal,
-			});
+			// Rejects, so `onAppReady` creates the topics itself.
+			if (!open) throw new Error("The Pub/Sub emulator did not open its port");
+			await ensurePubsubTopics({ ...topics, signal });
 		})();
 		// Avoid unhandled rejection if the run aborts before `onAppReady` awaits it.
 		void promise.catch(() => {});
-		checkout.earlyPubsub = {
-			abort: () => controller.abort(),
-			promise,
-		};
+		checkout.earlyPubsub = { abort: () => controller.abort(), promise };
 	};
 
-	/** `functionsBuild.watch` for the `firebase` app's process that became ready. */
-	const watchCheckoutFunctions = (app: IntegrationAppReadyContext) => {
-		const { root } = app;
-		const build = options.functionsBuild;
-		const watch = build?.watch;
+	/** Drop what the app's last process left: a failed load, topics underway. */
+	const forgetProcess = (root: string): void => {
 		const checkout = checkouts.of(root);
-		const exec = checkout.buildExec;
-		if (!build || !watch || !exec || !app.signal) return;
-		const outputDir = functionsOutputDir(root);
-		watchFunctions(app, {
-			build: { ...build, watch },
-			exec,
-			run: checkout,
-			outputDir,
-			watchDir: resolve(root, build.cwd ?? "."),
-			persists: dataDir !== undefined,
-			reloadProblem: () => reloadProblem(root),
-			rewriteEnv: () => rewriteFunctionsEnv(root),
-			onBuildSucceeded: () => recordFunctionsBuildStamp(root, build, outputDir),
-		});
+		checkout.functionsLoadFailure = undefined;
+		checkout.earlyPubsub?.abort();
+		checkout.earlyPubsub = undefined;
 	};
 
 	return {
@@ -812,13 +689,12 @@ export function firebase(
 			const root = ctx?.root ?? findMonorepoRoot();
 			const external = ctx?.external ?? usesExternalProjectState(root);
 			checkouts.lastRoot = root;
-			const read = readFirebaseProject(workdirOf(root), configFile);
-			const selected = selectEmulators(read.raw, options.emulators);
-			const raw = read.raw;
-
+			const project = readFirebaseProject(workdirOf(root), configFile);
+			const { raw } = project;
+			const selected = selectEmulators(raw, options.emulators);
 			const projectId =
 				options.projectId ??
-				read.defaultProject ??
+				project.defaultProject ??
 				`demo-${config.projectPrefix}`;
 			const inspector = selected.includes("functions")
 				? inspectorBasePort(options.inspectFunctions)
@@ -829,90 +705,90 @@ export function firebase(
 			const externalProjectLink = externalFirebaseDir
 				? {
 						link: join(externalFirebaseDir, EXTERNAL_FIREBASE_PROJECT_LINK),
-						target: dirname(read.path),
+						target: dirname(project.path),
 					}
 				: undefined;
+			const sources = functionsSourceDirs(raw);
 			const watchPlan = selected.includes("functions")
 				? planFunctionsWatch({
 						projectDir:
 							externalFirebaseDir ??
 							resolve(workdirOf(root), dirname(configFile)),
 						sources: external
-							? functionsSourceDirs(raw).map((source) =>
-									prefixExternalFirebasePath(source),
-								)
-							: functionsSourceDirs(raw),
+							? sources.map(prefixExternalFirebasePath)
+							: sources,
 						linkDirs: projectLinkDirs(root),
 						realpath: realpathOfExisting,
 					})
 				: undefined;
 			const checkout = checkouts.of(root);
-			checkout.config = {
-				project: read,
+			const state: FirebaseCheckoutConfig = {
+				project,
 				selected,
 				resolvedProjectId: projectId,
 				configSecrets: config.secrets,
 				portMode: config.options?.portMode,
-				tmpDir: emulatorTmpDir(root),
 				external,
 				externalProjectLink,
 				inspectorBase: inspector,
 				watchPlan,
 			};
+			checkout.config = state;
 			const base = anchorPort(raw);
 
-			if (
-				inspector !== undefined &&
-				(!Number.isInteger(inspector) ||
+			if (inspector !== undefined) {
+				if (
+					!Number.isInteger(inspector) ||
 					inspector < 1024 ||
-					inspector > MAX_INSPECTOR_BASE_PORT)
-			) {
-				throw new Error(
-					`firebase({ inspectFunctions: ${inspector} }) must be true or a base port from 1024 to ${MAX_INSPECTOR_BASE_PORT}.`,
-				);
-			}
-			if (inspector !== undefined && config.apps?.[FIREBASE_APP]) {
-				throw new Error(
-					`firebase({ inspectFunctions }) starts the integration's own "${FIREBASE_APP}" app with --inspect-functions, and this config defines apps.${FIREBASE_APP} itself: remove one of them.`,
-				);
-			}
-			const codebases = nodeCodebaseCount(raw);
-			if (inspector !== undefined && codebases > 1) {
-				throw new Error(
-					`firebase({ inspectFunctions }) needs a single Node.js functions codebase: ${configFile} lists ${codebases}, and firebase-tools refuses one inspector port for several ("Cannot debug on a single port with multiple codebases").`,
-				);
+					inspector > MAX_INSPECTOR_BASE_PORT
+				) {
+					throw new Error(
+						`firebase({ inspectFunctions: ${inspector} }) must be true or a base port from 1024 to ${MAX_INSPECTOR_BASE_PORT}.`,
+					);
+				}
+				if (config.apps?.[FIREBASE_APP]) {
+					throw new Error(
+						`firebase({ inspectFunctions }) starts the integration's own "${FIREBASE_APP}" app with --inspect-functions, and this config defines apps.${FIREBASE_APP} itself: remove one of them.`,
+					);
+				}
+				const codebases = nodeCodebaseCount(raw);
+				if (codebases > 1) {
+					throw new Error(
+						`firebase({ inspectFunctions }) needs a single Node.js functions codebase: ${configFile} lists ${codebases}, and firebase-tools refuses one inspector port for several ("Cannot debug on a single port with multiple codebases").`,
+					);
+				}
 			}
 
 			const generatedConfigPath = externalFirebaseDir
 				? join(externalFirebaseDir, FIREBASE_GENERATED_CONFIG_FILE)
 				: normalize(join(workdirOption ?? ".", generatedConfigInWorkdir));
+			// Under a hidden folder (including `~/.buncargo/external`), through
+			// the non-dot-folder link `beforeServers` makes.
+			const configArgument =
+				watchPlan?.kind === "link"
+					? `"$${FIREBASE_CONFIG_PATH_ENV}"`
+					: shellQuote(
+							external ? generatedConfigPath : generatedConfigInWorkdir,
+						);
+			const inspectorVariable =
+				process.platform === "win32"
+					? `%${INSPECTOR_PORT_ENV}%`
+					: `"$${INSPECTOR_PORT_ENV}"`;
 			const effectiveDataDir =
-				dataDir === undefined
-					? undefined
-					: external && !isAbsolute(dataDir)
-						? resolve(getProjectStateDir(root), dataDir)
-						: dataDir;
+				dataDir && external && !isAbsolute(dataDir)
+					? resolve(getProjectStateDir(root), dataDir)
+					: dataDir;
 
 			const command = [
 				shellQuote(firebaseCliAt(root, workdirOf(root), options.cliDir).bin),
 				"emulators:start",
 				"--config",
-				// Under a hidden folder (including `~/.buncargo/external`), through
-				// the non-dot-folder link `beforeServers` makes.
-				watchPlan?.kind === "link"
-					? `"$${FIREBASE_CONFIG_PATH_ENV}"`
-					: external
-						? shellQuote(generatedConfigPath)
-						: shellQuote(generatedConfigInWorkdir),
+				configArgument,
 				"--project",
 				shellQuote(projectId),
 				...(selected.length > 0 ? ["--only", selected.join(",")] : []),
 				...(inspector !== undefined
-					? [
-							process.platform === "win32"
-								? `--inspect-functions=%${INSPECTOR_PORT_ENV}%`
-								: `--inspect-functions="$${INSPECTOR_PORT_ENV}"`,
-						]
+					? [`--inspect-functions=${inspectorVariable}`]
 					: []),
 				...(effectiveDataDir
 					? [
@@ -929,7 +805,7 @@ export function firebase(
 			const startCommand =
 				process.platform === "win32" ? command : `exec ${command}`;
 
-			const apps: Record<string, AppConfig> = { ...(config.apps ?? {}) };
+			const apps: Record<string, AppConfig> = { ...config.apps };
 			apps[FIREBASE_APP] ??= {
 				port: base,
 				// Where the UI listens, so its URLs never name an address it refuses.
@@ -946,13 +822,9 @@ export function firebase(
 				// Its JVMs run detached; one the CLI leaves keeps its port.
 				stopDescendants: true,
 				stopAgain:
-					options.stopAgainAfterMs === false
+					stopAgainAfterMs === false
 						? undefined
-						: {
-								...FIREBASE_STOP_AGAIN,
-								afterMs:
-									options.stopAgainAfterMs ?? FIREBASE_STOP_AGAIN.afterMs,
-							},
+						: { pattern: SHUTTING_DOWN, afterMs: stopAgainAfterMs },
 				ephemeralData: options.persist === false,
 				milestones: firebaseMilestones(checkout.reloadTracker),
 				captures: {
@@ -996,42 +868,28 @@ export function firebase(
 					{
 						path: generatedConfigPath,
 						gitignore: !external,
-						render: (renderCtx) =>
-							`${JSON.stringify(
-								generatedFirebaseConfig(
-									raw,
-									selected,
-									resolveSuitePorts(
-										root,
-										raw,
-										selected,
-										renderCtx.ports[FIREBASE_APP],
-									).ports,
-									projectId,
-									listenHost,
-									external
-										? { projectLink: EXTERNAL_FIREBASE_PROJECT_LINK }
-										: undefined,
-								),
-								null,
-								2,
-							)}\n`,
+						render: ({ ports }) => {
+							const generated = generatedFirebaseConfig(
+								raw,
+								selected,
+								suitePortsOf(state, ports[FIREBASE_APP]),
+								projectId,
+								listenHost,
+							);
+							const written = external
+								? rewriteFirebaseConfigPaths(generated)
+								: generated;
+							return `${JSON.stringify(written, null, 2)}\n`;
+						},
 					},
 				],
 				env: (ports, urls, envCtx): EnvValues => {
-					if (!isActiveForProfile(envCtx.activeApps)) {
-						return userEnv?.(ports, urls, envCtx) ?? {};
-					}
+					const own = userEnv?.(ports, urls, envCtx);
+					if (!isActiveForProfile(envCtx.activeApps)) return own ?? {};
 					return {
-						...buildEmulatorEnv(
-							root,
-							raw,
-							selected,
-							projectId,
-							(ports as Record<string, number>)[FIREBASE_APP],
-						),
+						...buildEmulatorEnv(state, ports[FIREBASE_APP]),
 						...functionsDiscoveryEnv(selected, envCtx.env),
-						...userEnv?.(ports, urls, envCtx),
+						...own,
 					};
 				},
 			} as IntegrationConfig;
@@ -1043,7 +901,6 @@ export function firebase(
 		appEnv: (app) => {
 			if (!isActiveForProfile(app.activeApps)) return undefined;
 
-			const tmpDir = tmpDirOf(app.root);
 			const credentials = credentialIsolation(app.root);
 			// No credentials to find: Google's auth library would only probe
 			// the GCE metadata server, which the egress guard blocks and logs.
@@ -1054,6 +911,7 @@ export function firebase(
 
 			if (app.name !== FIREBASE_APP) return isolation;
 
+			const tmpDir = emulatorTmpDir(app.root);
 			const env: Record<string, string> = {
 				TMPDIR: tmpDir,
 			};
@@ -1076,21 +934,18 @@ export function firebase(
 
 			Object.assign(env, isolation);
 
-			const heapPlan = setsJavaHeap(process.env)
-				? undefined
-				: resolvedJavaHeapPlan;
 			// Default tuning flags apply only when the suite runs a JVM emulator
 			// (or configures `javaHeap`), so Functions/Auth-only suites do not
 			// write a `java` shim or touch `tmpDir` on read-only `appEnv` calls.
-			const applyDefaultFlags =
+			const selected = selectedOf(app.root);
+			const tunesJvm =
 				options.javaFlags !== undefined ||
-				resolvedJavaHeapPlan !== undefined ||
-				selectedOf(app.root).some((name) => JAVA_EMULATORS.includes(name));
-			const effectiveJavaFlags = applyDefaultFlags ? resolvedJavaFlags : [];
-			const jvm =
-				heapPlan || effectiveJavaFlags.length > 0
-					? { heap: heapPlan, flags: effectiveJavaFlags }
-					: undefined;
+				javaHeapPlan !== undefined ||
+				JAVA_EMULATORS.some((name) => selected.includes(name));
+			const jvm = {
+				heap: setsJavaHeap(process.env) ? undefined : javaHeapPlan,
+				flags: tunesJvm ? javaFlags : [],
+			};
 			// Built on every spawn: no hook runs when a respawn finds the proxy
 			// moved. A shim is rewritten only when its content changed, so
 			// `buncargo env` after a run writes nothing. The app's own `PATH`
@@ -1104,138 +959,72 @@ export function firebase(
 				app.path ?? childProcessEnv().PATH,
 			);
 			if (shims) env.PATH = shims.path;
-			const fallbackHeap = heapPlan?.default ?? heapPlan?.firestore;
-			if (fallbackHeap && !shims?.java) {
-				// No `java` shim (Windows, or no `java` on PATH): the JVM
-				// echoes this variable, but the heap still applies.
-				env.JAVA_TOOL_OPTIONS = mergeHeapFlag(
-					process.env.JAVA_TOOL_OPTIONS,
-					fallbackHeap,
-				);
-			}
-			const javaHome = process.env.JAVA_HOME?.trim();
-			if (javaHome && !isBrokenJavaHome(javaHome)) {
-				// The Pub/Sub emulator's launcher runs `$JAVA_HOME/bin/java`
-				// when it is set, not the `java` shim, and passes these (after
-				// `$JAVA_OPTS`) as arguments.
-				const pubsubHeap = heapPlan?.pubsub ?? heapPlan?.default;
-				const pubsubFlags = [
-					...(pubsubHeap && !hasHeapFlag(process.env.JAVA_OPTS)
-						? [`-Xmx${pubsubHeap}`]
-						: []),
-					...effectiveJavaFlags,
-				];
-				const mergedPubsub = mergeJvmFlags(
-					process.env.CLOUD_PUBSUB_EMULATOR_OPTS,
-					pubsubFlags,
-					[
-						process.env.JAVA_OPTS,
-						process.env.JAVA_TOOL_OPTIONS,
-						process.env.JDK_JAVA_OPTIONS,
-						process.env._JAVA_OPTIONS,
-					],
-				);
-				if (
-					mergedPubsub !== undefined &&
-					mergedPubsub !== process.env.CLOUD_PUBSUB_EMULATOR_OPTS?.trim()
-				) {
-					env.CLOUD_PUBSUB_EMULATOR_OPTS = mergedPubsub;
-				}
-			}
+			Object.assign(
+				env,
+				unshimmedJvmEnv(jvm, shims?.java === true, process.env),
+			);
 
-			const written = checkouts.get(app.root)?.functionsEnv;
-			if (
-				app.egressEnv &&
-				written &&
-				functionsEgressChanged(written, app.egressEnv)
-			) {
-				rewriteFunctionsEnv(app.root, app.egressEnv);
+			if (app.egressEnv) {
+				checkouts.of(app.root).functionsEnv?.followEgress(app.egressEnv);
 			}
 
 			return env;
 		},
 
-		secretScopes: ({ selectedApps, root, defaults }) => {
-			if (defaults === false) return [];
-			if (
-				!options.functionsEnv?.secrets ||
-				!selectedApps.includes(FIREBASE_APP)
-			) {
-				return [];
-			}
-			const effectiveRoot = root ?? checkouts.lastRoot;
-			if (!effectiveRoot || !functionsSelected(effectiveRoot)) return [];
+		secretScopes: ({ selectedApps, root = checkouts.lastRoot, defaults }) => {
+			const secrets = options.functionsEnv?.secrets;
+			if (defaults === false || !secrets) return [];
+			if (!root || !selectedApps.includes(FIREBASE_APP)) return [];
+			if (!functionsSelected(root)) return [];
 
-			const fromFile = readInfisicalProjectId(effectiveRoot);
-			const scope =
-				fromFile && defaults === undefined
-					? (fillScopeProjectId(
-							options.functionsEnv.secrets,
-							fromFile,
-						) as SecretsScopeInput)
-					: options.functionsEnv.secrets;
-			return [scope];
+			const fromFile =
+				defaults === undefined ? readInfisicalProjectId(root) : undefined;
+			if (!fromFile) return [secrets];
+			return [fillScopeProjectId(secrets, fromFile) as SecretsScopeInput];
 		},
 
 		onAppReady: async (app) => {
 			if (app.name !== FIREBASE_APP) return;
-			const checkout = checkouts.of(app.root);
-			if (checkout.functionsLoadFailure !== undefined) {
-				const detail = checkout.functionsLoadFailure;
-				checkout.functionsLoadFailure = undefined;
-				checkout.earlyPubsub?.abort();
-				checkout.earlyPubsub = undefined;
+			const { root, signal } = app;
+			const checkout = checkouts.of(root);
+			const failure = checkout.functionsLoadFailure;
+			if (failure !== undefined) {
+				forgetProcess(root);
 				throw new Error(
-					`Firebase Functions failed to load (${detail}). Fix the error and run \`${cliName()} restart ${FIREBASE_APP}\` (see \`${cliName()} logs ${FIREBASE_APP}\`).`,
+					`Firebase Functions failed to load (${failure}). Fix the error and run \`${cliName()} restart ${FIREBASE_APP}\` (see \`${cliName()} logs ${FIREBASE_APP}\`).`,
 				);
 			}
-			const watching = app.watch !== false && functionsSelected(app.root);
-			warnUnreloadable(app.root, watching);
-			if (watching) watchCheckoutFunctions(app);
-			const state = checkouts.configOf(app.root);
-			if (
-				!options.pubsubTopics?.length ||
-				!state ||
-				!state.selected.includes("pubsub")
-			) {
-				return;
+			const watching = app.watch !== false && functionsSelected(root);
+			warnUnreloadable(root, watching);
+			if (watching && checkout.functionsBuild) {
+				watchFunctions(app, {
+					plan: checkout.functionsBuild,
+					run: checkout,
+					persists: dataDir !== undefined,
+					reloadProblem: () => reloadProblem(root),
+					rewriteEnv: () => checkout.functionsEnv?.rewrite(),
+				});
 			}
 
+			const topics = pubsubTopicsOf(root, app.ports[FIREBASE_APP]);
+			if (!topics) return;
 			const early = checkout.earlyPubsub;
 			checkout.earlyPubsub = undefined;
 			if (early) {
-				const onAbort = () => early.abort();
-				app.signal?.addEventListener("abort", onAbort, { once: true });
-				if (app.signal?.aborted) early.abort();
+				signal?.addEventListener("abort", early.abort, { once: true });
+				if (signal?.aborted) early.abort();
 				try {
 					await early.promise;
-					app.signal?.throwIfAborted();
+					signal?.throwIfAborted();
 					return;
 				} catch {
-					app.signal?.throwIfAborted();
+					signal?.throwIfAborted();
 					// Fall back to a fresh pass once the full suite is ready.
 				} finally {
-					app.signal?.removeEventListener("abort", onAbort);
+					signal?.removeEventListener("abort", early.abort);
 				}
 			}
-
-			const { ports } = resolveSuitePorts(
-				app.root,
-				state.project.raw,
-				state.selected,
-				app.ports[FIREBASE_APP],
-			);
-			const pubsubPort = ports.port.pubsub;
-			const pubsubHost = ports.host.pubsub ?? "127.0.0.1";
-			if (pubsubPort === undefined) return;
-
-			await ensurePubsubTopics({
-				host: pubsubHost,
-				port: pubsubPort,
-				projectId: state.resolvedProjectId,
-				topics: options.pubsubTopics,
-				signal: app.signal,
-			});
+			await ensurePubsubTopics({ ...topics, signal });
 		},
 
 		async beforeApp(app, ctx, hookOptions) {
@@ -1243,113 +1032,85 @@ export function firebase(
 			if (ctx.selectedApps && !ctx.selectedApps.includes(FIREBASE_APP)) {
 				return;
 			}
-			const checkout = checkouts.of(ctx.root);
-			checkout.functionsLoadFailure = undefined;
-			checkout.earlyPubsub?.abort();
-			checkout.earlyPubsub = undefined;
+			const { root } = ctx;
+			const checkout = checkouts.of(root);
+			forgetProcess(root);
 
-			const dir = tmpDirOf(ctx.root);
-			const projectId = checkouts.configOf(ctx.root)?.resolvedProjectId;
-			if (hookOptions?.respawn) {
-				removeStaleHubLocators(dir, { projectId });
-				return;
-			}
+			const dir = emulatorTmpDir(root);
+			removeStaleHubLocators(dir, checkout.config?.resolvedProjectId);
+			if (hookOptions?.respawn) return;
 
 			mkdirSync(dir, { recursive: true });
-			await markFirebaseTempDir(dir, ctx.root);
-			if (shouldIsolateCredentials(ctx.root)) {
+			await markFirebaseTempDir(dir, root);
+			const isolateCredentials = shouldIsolateCredentials(root);
+			if (isolateCredentials) {
 				mkdirSync(emulatorCloudSdkDir(dir), { recursive: true });
 			}
-			removeStaleHubLocators(dir, { projectId });
-			const externalLink = checkouts.configOf(ctx.root)?.externalProjectLink;
+			const externalLink = checkout.config?.externalProjectLink;
 			if (externalLink) {
 				ensureProjectLink(externalLink.link, externalLink.target);
 			}
-			await ensureCheckoutLink(ctx.root);
+			await ensureCheckoutLink(root);
 
-			if (!functionsSelected(ctx.root)) return;
+			if (!functionsSelected(root)) return;
 
 			// First: a build that empties its output folder takes the `.env`.
-			if (options.functionsBuild) {
-				checkout.buildExec = ctx.exec;
-				const outputDir = functionsOutputDir(ctx.root);
-				const stampPath = functionsBuildStampPath(ctx.root);
-				const fingerprint = computeFunctionsBuildFingerprint({
-					build: options.functionsBuild,
-					watchDir: resolve(ctx.root, options.functionsBuild.cwd ?? "."),
-					outputDir,
-				});
-				const stamp = fingerprint
-					? readFunctionsBuildStamp(stampPath)
-					: undefined;
-				const unchanged =
-					fingerprint !== undefined &&
-					stamp?.fingerprint === fingerprint &&
-					stamp.outputDir === outputDir &&
-					hasFunctionsBuildOutput(outputDir);
-				if (!unchanged) {
-					await buildFunctions(
-						ctx.exec,
-						options.functionsBuild,
-						options.functionsBuild.command,
-						ctx.signal,
-					);
-					if (fingerprint) {
-						writeFunctionsBuildStamp(stampPath, { fingerprint, outputDir });
-					}
-				}
+			const build = options.functionsBuild;
+			if (build) {
+				checkout.functionsBuild = {
+					build,
+					exec: ctx.exec,
+					watchDir: resolve(root, build.cwd ?? "."),
+					outputDir: resolve(
+						workdirOf(root),
+						dirname(configFile),
+						resolveFunctionsSourceDir(projectOf(root).raw),
+					),
+					stampPath: projectStateFilePath(
+						root,
+						"firebase-functions-build.stamp.json",
+					),
+				};
+				await buildFunctions(checkout.functionsBuild, ctx.signal);
 			}
 
 			const fnEnv = options.functionsEnv;
-			if (!fnEnv) return;
-
-			const targetPath = functionsEnvPaths(ctx.root)?.abs;
-			if (!targetPath) return;
+			const targetPath = functionsEnvPaths(root)?.abs;
+			if (!fnEnv || !targetPath) return;
 
 			const secretDefaults = functionsSecretDefaults(
-				ctx.root,
+				root,
 				ctx.secrets,
-				checkouts.configOf(ctx.root)?.configSecrets,
+				checkout.config?.configSecrets,
 			);
 			const values = await loadFunctionsEnvValues(fnEnv, ctx, secretDefaults);
 
 			// One file per checkout and one writer per path: what this checkout
 			// wrote before, and another's file at this path, are restored first.
 			for (const other of checkouts.all()) {
-				const written = other.functionsEnv;
-				if (!written) continue;
-				if (other !== checkout && written.handle.path !== targetPath) {
+				if (other !== checkout && other.functionsEnv?.path !== targetPath) {
 					continue;
 				}
-				written.handle.restore();
+				other.functionsEnv?.end(false);
 				other.functionsEnv = undefined;
 			}
-			checkout.functionsEnv = writeRunFunctionsEnv(
-				targetPath,
-				values,
-				functionsEgressEnv(ctx.egressEnv?.(FIREBASE_APP) ?? {}),
-				{
-					exclude: fnEnv.exclude,
-					isolateCredentials: shouldIsolateCredentials(ctx.root),
-					backupDir: projectStateFilePath(
-						ctx.root,
-						"firebase-functions-env-backup",
-					),
-				},
-			);
+			checkout.functionsEnv = writeRunFunctionsEnv(targetPath, values, {
+				exclude: fnEnv.exclude,
+				isolateCredentials,
+				egressEnv: ctx.egressEnv?.(FIREBASE_APP) ?? {},
+				backupDir: projectStateFilePath(root, "firebase-functions-env-backup"),
+			});
 		},
 
 		hooks: {
 			async afterServersStop(ctx) {
-				checkouts.endRun(ctx.root, (written) =>
-					endRunFunctionsEnv(written, options.functionsEnv),
-				);
+				checkouts.endRun(ctx.root, options.functionsEnv?.keepOnExit === true);
 			},
 
 			onCapture(event, ctx) {
 				if (event.app !== FIREBASE_APP) return;
 				if (event.name === "firebasePubsubReady") {
-					startEarlyPubsub(ctx.root, toPortMap(ctx.ports)[FIREBASE_APP]);
+					startEarlyPubsub(ctx.root, ctx.ports[FIREBASE_APP]);
 					return;
 				}
 				if (event.name === "firebaseFunctionsLoaded") {
@@ -1366,12 +1127,12 @@ export function firebase(
 					return;
 				}
 				if (event.name === "firebaseDiscoveryTimeout") {
-					console.warn(formatWarn(functionsDiscoveryHint()));
+					console.warn(formatWarn(FUNCTIONS_DISCOVERY_HINT));
 					return;
 				}
 				if (event.name !== "firebaseOom") return;
-				const hint = resolvedJavaHeapPlan
-					? `Raise firebase({ javaHeap }) above ${describeJavaHeap(resolvedJavaHeapPlan)}`
+				const hint = javaHeapPlan
+					? `Raise firebase({ javaHeap }) above ${describeJavaHeap(javaHeapPlan)}`
 					: 'Set firebase({ javaHeap: "auto" }) in dev.config.ts';
 				console.warn(
 					formatWarn(
@@ -1386,86 +1147,70 @@ export function firebase(
 			const selected = checkouts.configOf(app.root)?.selected ?? [];
 			const inspector = inspectorOf(app.root, app.port);
 			const hints = [
-				...(selected.length > 0 ? [selected.join(", ")] : []),
-				...(inspector ? [`inspector ${inspector.address}`] : []),
+				selected.join(", "),
+				inspector ? `inspector ${inspector.address}` : "",
 			];
-			return hints.length > 0 ? hints.join("; ") : undefined;
+			return hints.filter(Boolean).join("; ") || undefined;
 		},
 
+		// A getter: `config()`, which runs first, settles the root they name.
 		get setupChecks() {
-			const workers = functionsWorkersCheck({
-				appName: FIREBASE_APP,
-				inspecting: () =>
-					options.inspectFunctions !== undefined &&
-					options.inspectFunctions !== false,
-			});
+			const { functionsBuild } = options;
 			return [
 				...firebaseChecks({
 					project: projectOf,
 					workdir: workdirOf,
 					cliDir: options.cliDir,
 					emulators: selectedOf,
-					dataDir: (root: string) => {
-						if (!dataDir) return undefined;
-						const isExternal =
+					dataDir: (root) => {
+						const external =
 							checkouts.configOf(root)?.external ??
 							usesExternalProjectState(root);
-						if (isExternal || isAbsolute(dataDir)) return undefined;
+						if (!dataDir || external || isAbsolute(dataDir)) return undefined;
 						return normalize(join(workdirOption ?? ".", dataDir));
 					},
-					...(options.functionsEnv
-						? {
-								functionsEnvPath: (root: string) =>
-									functionsEnvPaths(root)?.rel,
-							}
-						: {}),
+					functionsEnvPath: options.functionsEnv
+						? (root) => functionsEnvPaths(root)?.rel
+						: undefined,
 					configFile,
 					root: checkouts.lastRoot,
 					appName: FIREBASE_APP,
-					...(options.functionsBuild?.watch
-						? {
-								functionsBuildWatch: {
-									field: "functionsBuild.watch.paths",
-									paths: options.functionsBuild.watch.paths,
-									cwd: options.functionsBuild.cwd,
-									base: "functionsBuild.cwd",
-								},
-							}
-						: {}),
+					functionsBuildWatch: functionsBuild?.watch && {
+						field: "functionsBuild.watch.paths",
+						paths: functionsBuild.watch.paths,
+						cwd: functionsBuild.cwd,
+						base: "functionsBuild.cwd",
+					},
 				}),
-				workers,
+				functionsWorkersCheck({
+					appName: FIREBASE_APP,
+					inspecting: inspectorBasePort(options.inspectFunctions) !== undefined,
+				}),
 			];
 		},
 
 		describe: (ctx) => {
 			if (!isActiveForProfile(ctx.activeApps)) return {};
 			const state = checkouts.configOf(ctx.root);
-			const url = (ctx.urls as Record<string, string>)[FIREBASE_APP];
-			const rows: Record<string, string> = {};
-			if (url && state && uiEnabled(state.project.raw)) {
-				rows["Firebase Emulator UI"] = url;
-			}
-			const port = (ctx.ports as Record<string, number>)[FIREBASE_APP];
-			const inspector = inspectorOf(ctx.root, port);
-			if (inspector) rows[FUNCTIONS_INSPECTOR_LABEL] = inspector.address;
-			return rows;
+			const url = ctx.urls[FIREBASE_APP];
+			const showsUi = url && state && uiEnabled(state.project.raw);
+			const inspector = inspectorOf(ctx.root, ctx.ports[FIREBASE_APP]);
+			return {
+				...(showsUi ? { "Firebase Emulator UI": url } : {}),
+				...(inspector
+					? { [FUNCTIONS_INSPECTOR_LABEL]: inspector.address }
+					: {}),
+			};
 		},
 
 		// A run without the `firebase` app publishes no emulator hosts, so
 		// `runs.json` holds no dead endpoints for linked checkouts.
 		exportEnv: (ctx) => {
 			const state = checkouts.configOf(ctx.root);
-			if (!state) return undefined;
-			if (!ctx.selectedApps?.includes(FIREBASE_APP)) return undefined;
+			if (!state || !ctx.selectedApps?.includes(FIREBASE_APP)) return undefined;
 
 			return {
-				...buildEmulatorEnv(
-					ctx.root,
-					state.project.raw,
-					state.selected,
-					state.resolvedProjectId,
-					(ctx.ports as Record<string, number>)[FIREBASE_APP],
-				),
+				...buildEmulatorEnv(state, ctx.ports[FIREBASE_APP]),
 				// Unlike `appEnv`, without `METADATA_SERVER_DETECTION`.
 				...credentialIsolation(ctx.root),
 			};

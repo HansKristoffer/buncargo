@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { withDeadline, withSignal } from "../core/deadline";
 import type { PrismaConfig, ResolvedService } from "../types";
 import { resolvePrismaConfig } from "./config";
-import { isLoopbackHostname } from "./foreign-urls";
+import { LOOPBACK_HOSTNAMES } from "./foreign-urls";
 import { appliedButMissing, listMigrationFolders } from "./migration-chain";
 
 export interface MigrationRow {
@@ -48,7 +48,7 @@ export async function appliedMigrationCount(
 		url?: string;
 		signal?: AbortSignal;
 	},
-	readRows = readMigrationRows,
+	readRows: typeof readMigrationRows,
 ): Promise<number | undefined> {
 	input.signal?.throwIfAborted();
 	if (input.service.preset !== "postgres" || !input.url) return;
@@ -56,7 +56,7 @@ export async function appliedMigrationCount(
 	try {
 		const url = new URL(input.url);
 		const isLocalPostgres =
-			isLoopbackHostname(url.hostname) &&
+			LOOPBACK_HOSTNAMES.has(url.hostname) &&
 			["postgres:", "postgresql:"].includes(url.protocol);
 		if (!isLocalPostgres) return;
 
@@ -89,7 +89,7 @@ export async function appliedMigrationCount(
 export async function missingAppliedMigrations(
 	url: string,
 	dir: string,
-	readRows = readMigrationRows,
+	readRows: typeof readMigrationRows,
 ): Promise<string[] | undefined> {
 	try {
 		const [rows, local] = await Promise.all([

@@ -78,27 +78,14 @@ function validateListShapes(
 	value: Record<string, unknown>,
 	checks: ShapeChecks,
 ): void {
-	const { errors, object, record, check, fields } = checks;
-	if (value.migrations !== undefined) {
-		if (!Array.isArray(value.migrations))
-			errors.push("migrations must be an array");
-		else
-			for (const [index, migration] of value.migrations.entries())
-				if (record(migration, `migrations.${index}`)) {
-					fields(
-						migration,
-						`migrations.${index}.`,
-						["name", "command", "cwd"],
-						"string",
-					);
-					fields(migration, `migrations.${index}.`, ["check"], "function");
-					checks.secretsScope(migration.secrets, `migrations.${index}.secrets`);
-				}
+	const { errors, object, check, fields, entries, nonemptyStrings } = checks;
+	for (const [path, migration] of entries(value.migrations, "migrations")) {
+		fields(migration, `${path}.`, ["name", "command", "cwd"], "string");
+		fields(migration, `${path}.`, ["check"], "function");
+		checks.secretsScope(migration.secrets, `${path}.secrets`);
 	}
 
-	if (value.integrations !== undefined) {
-		validateIntegrationsShape(value.integrations, "integrations", checks);
-	}
+	validateIntegrationsShape(value.integrations, "integrations", checks);
 
 	check(
 		value.preflight,
@@ -115,41 +102,25 @@ function validateListShapes(
 		"an array of { name, apps?, run }",
 	);
 
-	if (value.generatedFiles !== undefined) {
-		if (!Array.isArray(value.generatedFiles))
-			errors.push("generatedFiles must be an array");
-		else
-			for (const [index, entry] of value.generatedFiles.entries()) {
-				const path = `generatedFiles.${index}`;
-				if (!record(entry, path)) continue;
-				if (typeof entry.path !== "string" || !entry.path)
-					errors.push(`${path}.path must be a nonempty string`);
-				if (typeof entry.render !== "function")
-					errors.push(`${path}.render must be a function`);
-				fields(entry, `${path}.`, ["gitignore"], "boolean");
-			}
+	for (const [path, file] of entries(value.generatedFiles, "generatedFiles")) {
+		nonemptyStrings(file, path, ["path"]);
+		if (typeof file.render !== "function")
+			errors.push(`${path}.render must be a function`);
+		fields(file, `${path}.`, ["gitignore"], "boolean");
 	}
 
-	if (value.setupChecks !== undefined) {
-		if (!Array.isArray(value.setupChecks))
-			errors.push("setupChecks must be an array");
-		else
-			for (const [index, entry] of value.setupChecks.entries()) {
-				const path = `setupChecks.${index}`;
-				if (!record(entry, path)) continue;
-				if (typeof entry.name !== "string" || !entry.name)
-					errors.push(`${path}.name must be a nonempty string`);
-				if (typeof entry.check !== "function")
-					errors.push(`${path}.check must be a function`);
-				check(
-					entry.fix,
-					`${path}.fix`,
-					typeof entry.fix === "string" || typeof entry.fix === "function",
-					"a command string or a function",
-				);
-				fields(entry, `${path}.`, ["fixDescription", "severity"], "string");
-				fields(entry, `${path}.`, ["fast"], "boolean");
-			}
+	for (const [path, entry] of entries(value.setupChecks, "setupChecks")) {
+		nonemptyStrings(entry, path, ["name"]);
+		if (typeof entry.check !== "function")
+			errors.push(`${path}.check must be a function`);
+		check(
+			entry.fix,
+			`${path}.fix`,
+			typeof entry.fix === "string" || typeof entry.fix === "function",
+			"a command string or a function",
+		);
+		fields(entry, `${path}.`, ["fixDescription", "severity"], "string");
+		fields(entry, `${path}.`, ["fast"], "boolean");
 	}
 }
 
@@ -159,14 +130,8 @@ function validateIntegrationsShape(
 	pathPrefix: string,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check } = checks;
-	if (!Array.isArray(value)) {
-		errors.push(`${pathPrefix} must be an array`);
-		return;
-	}
-	for (const [index, entry] of value.entries()) {
-		const path = `${pathPrefix}.${index}`;
-		if (!record(entry, path)) continue;
+	const { errors, check, entries } = checks;
+	for (const [path, entry] of entries(value, pathPrefix)) {
 		if (typeof entry.name !== "string" || !/^[a-z][a-z0-9-]*$/.test(entry.name))
 			errors.push(`${path}.name must be a lowercase name`);
 		for (const key of [
@@ -262,8 +227,7 @@ function validateTasksShape(
 		if (!record(entry, path)) continue;
 		unknownKeys(entry, path, TASK_KEYS);
 		fields(entry, `${path}.`, ["description"], "string");
-		if (typeof entry.command !== "string" || !entry.command)
-			errors.push(`${path}.command must be a nonempty string`);
+		checks.nonemptyStrings(entry, path, ["command"]);
 		fields(entry, `${path}.`, ["app", "cwd"], "string");
 		checks.secretsScope(entry.secrets, `${path}.secrets`);
 		fields(entry, `${path}.`, ["egressGuard"], "boolean");
@@ -648,7 +612,7 @@ export function validateTypecheckShape(
 
 /** `check.docs`: a boolean, or `{ paths }` with its exemptions. */
 function validateDocsCheckShape(value: unknown, checks: ShapeChecks): void {
-	const { errors, record, fields, unknownKeys } = checks;
+	const { record, fields, unknownKeys, entries, nonemptyStrings } = checks;
 	if (value === undefined || typeof value === "boolean") return;
 	if (!record(value, "check.docs")) return;
 	unknownKeys(value, "check.docs", ["paths"]);
@@ -657,19 +621,10 @@ function validateDocsCheckShape(value: unknown, checks: ShapeChecks): void {
 	if (paths === undefined || typeof paths === "boolean") return;
 	if (!record(paths, "check.docs.paths")) return;
 	unknownKeys(paths, "check.docs.paths", ["exempt"]);
-	if (paths.exempt === undefined) return;
-	if (!Array.isArray(paths.exempt)) {
-		errors.push("check.docs.paths.exempt must be an array");
-		return;
-	}
-
-	for (const [index, exemption] of paths.exempt.entries()) {
-		const path = `check.docs.paths.exempt.${index}`;
-		if (!record(exemption, path)) continue;
+	const exemptions = entries(paths.exempt, "check.docs.paths.exempt");
+	for (const [path, exemption] of exemptions) {
 		unknownKeys(exemption, path, ["file", "path", "reason"]);
-		for (const key of ["file", "reason"])
-			if (typeof exemption[key] !== "string" || !exemption[key])
-				errors.push(`${path}.${key} must be a nonempty string`);
+		nonemptyStrings(exemption, path, ["file", "reason"]);
 		fields(exemption, `${path}.`, ["path"], "string");
 	}
 }
@@ -688,16 +643,9 @@ export const BUILT_IN_CHECK_STEPS = [
 ] as const;
 
 function validateGatesShape(value: unknown, checks: ShapeChecks): void {
-	const { errors, record, fields, unknownKeys } = checks;
-	if (value === undefined) return;
-	if (!Array.isArray(value)) {
-		errors.push("check.gates must be an array");
-		return;
-	}
+	const { errors, fields, unknownKeys, entries, nonemptyStrings } = checks;
 	const names = new Set<string>();
-	for (const [index, gate] of value.entries()) {
-		const path = `check.gates.${index}`;
-		if (!record(gate, path)) continue;
+	for (const [path, gate] of entries(value, "check.gates")) {
 		unknownKeys(gate, path, [
 			"name",
 			"command",
@@ -708,9 +656,7 @@ function validateGatesShape(value: unknown, checks: ShapeChecks): void {
 			"fix",
 			"reuse",
 		]);
-		for (const key of ["name", "command"])
-			if (typeof gate[key] !== "string" || !gate[key])
-				errors.push(`${path}.${key} must be a nonempty string`);
+		nonemptyStrings(gate, path, ["name", "command"]);
 		fields(gate, `${path}.`, ["cwd", "fix"], "string");
 		fields(gate, `${path}.`, ["staged", "rootWide", "reuse"], "boolean");
 		pathList(gate.when, `${path}.when`, checks);
@@ -729,15 +675,8 @@ function validateGatesShape(value: unknown, checks: ShapeChecks): void {
 }
 
 function validateTestAlsoShape(value: unknown, checks: ShapeChecks): void {
-	const { errors, record, unknownKeys } = checks;
-	if (value === undefined) return;
-	if (!Array.isArray(value)) {
-		errors.push("check.testAlso must be an array");
-		return;
-	}
-	for (const [index, entry] of value.entries()) {
-		const path = `check.testAlso.${index}`;
-		if (!record(entry, path)) continue;
+	const { errors, unknownKeys, entries } = checks;
+	for (const [path, entry] of entries(value, "check.testAlso")) {
 		unknownKeys(entry, path, ["when", "tests"]);
 		for (const key of ["when", "tests"]) {
 			if (entry[key] === undefined)

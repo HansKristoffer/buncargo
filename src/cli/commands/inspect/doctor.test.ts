@@ -10,6 +10,7 @@ import {
 	NOT_CI,
 	useTempDirs,
 	useTempHome,
+	withEnv,
 } from "../../../core/test-env.testing";
 import {
 	type FakeDockerReply,
@@ -312,6 +313,20 @@ describe("doctorReportLines", () => {
 		expect(lines).toContain("  ⚠ warning: Node 22 (.nvmrc) (running 24.21.0)");
 		expect(lines.some((line) => line.includes("✓ warning"))).toBe(false);
 		expect(lines.at(-1)).toBe("No issues found.");
+	});
+
+	// A wrapper's users have no `buncargo` on PATH to run the fix with.
+	it("names the wrapper CLI in its fixes", () => {
+		const lines = withEnv({ BUNCARGO_CLI_NAME: "acme-dev" }, () =>
+			doctorReportLines({
+				notes: [],
+				warnings: [],
+				issues: ["The CA is not trusted. Run `buncargo hosts install`."],
+			}),
+		);
+		expect(lines).toContain(
+			"  ✗ The CA is not trusted. Run `acme-dev hosts install`.",
+		);
 	});
 });
 

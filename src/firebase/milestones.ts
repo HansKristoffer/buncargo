@@ -17,7 +17,7 @@ export function firebaseMilestones(
 	return [
 		{
 			pattern: /emulators: Starting emulators: (.+)$/,
-			text: (match) => `starting emulators: ${match[1]?.trim()}`,
+			text: (match) => `starting emulators: ${match[1].trim()}`,
 		},
 		{
 			pattern: /functions: Watching ".+" for Cloud Functions/,
@@ -29,7 +29,7 @@ export function firebaseMilestones(
 		{
 			pattern: /functions: Loaded functions definitions from source: ?(.*)$/,
 			text: (match) => {
-				const names = (match[1] ?? "")
+				const names = match[1]
 					.replace(/\.\s*$/, "")
 					.split(",")
 					.map((name) => name.trim())
@@ -51,7 +51,7 @@ export function firebaseMilestones(
 			pattern: /functions: Failed to reload triggers: ?(.*)$/,
 			text: (match) => {
 				tracker.failed();
-				return `functions failed to reload: ${match[1]?.trim()}`;
+				return `functions failed to reload: ${match[1].trim()}`;
 			},
 			failed: true,
 		},

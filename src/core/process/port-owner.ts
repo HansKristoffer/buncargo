@@ -11,7 +11,8 @@ import {
 } from "../../docker/port-lookup";
 import { CONFIG_FILES } from "../../loader/find-config-file";
 import type { ContainerRuntimeName, PortContainerOwner } from "../../types";
-import { abortableSleep } from "../deadline";
+import { type Clock, MONOTONIC_CLOCK } from "../clock";
+import { pollWith } from "../deadline";
 import { externalStackProjectName, getProjectName } from "../ports";
 import {
 	matchesProcessIdentityAsync,
@@ -97,12 +98,6 @@ export type PortOwner =
 	| { kind: "container"; container: PortContainerOwner }
 	| { kind: "unidentified" };
 
-interface Polling {
-	timeoutMs: number;
-	sleep?: (ms: number) => Promise<void>;
-	now?: () => number;
-}
-
 /**
  * Who still holds a port a snapshot found taken, read again until it is free
  * or `timeoutMs` passes. A snapshot is read once for a whole wave, and the
@@ -111,18 +106,16 @@ interface Polling {
  */
 export async function currentPortOwner(
 	lookup: () => Promise<PortOwner | null>,
-	{
-		timeoutMs,
-		sleep = abortableSleep,
-		now = performance.now.bind(performance),
-	}: Polling,
+	timeoutMs: number,
+	clock: Clock = MONOTONIC_CLOCK,
 ): Promise<PortOwner | null> {
-	const deadline = now() + timeoutMs;
-	for (;;) {
-		const owner = await lookup();
-		if (!owner || now() >= deadline) return owner;
-		await sleep(Math.min(100, Math.max(0, deadline - now())));
-	}
+	let owner: PortOwner | null = null;
+	const isFree = async () => {
+		owner = await lookup();
+		return owner === null;
+	};
+	await pollWith(clock, isFree, { timeoutMs, intervalMs: 100 });
+	return owner;
 }
 
 /**
@@ -148,35 +141,6 @@ export function withBindProbe(
  */
 function listeningPids(port: number): number[] {
 	return readListenerSnapshot([port]).pidsByPort.get(port) ?? [];
-}
-
-/** The runtimes a lookup asks, the selected one (Docker by default) first. */
-function runtimesToAsk(options: PortOwnerLookupOptions): {
-	name: ContainerRuntimeName;
-	owners: (signal?: AbortSignal) => Promise<Map<number, PortContainerOwner>>;
-}[] {
-	if (options.skipContainers) return [];
-
-	const selected = options.runtime;
-	const selectedName = selected?.name ?? "docker";
-
-	const fallbacks = (options.fallbackRuntimes ?? [])
-		.filter((other) => other.name !== selectedName)
-		.map((other) => ({
-			name: other.name,
-			owners: (signal?: AbortSignal) => containerPortOwners(other, signal),
-		}));
-
-	return [
-		{
-			name: selectedName,
-			owners: (signal) =>
-				selected
-					? containerPortOwners(selected, signal)
-					: dockerContainerPortOwnersAsync(signal),
-		},
-		...fallbacks,
-	];
 }
 
 /**
@@ -234,281 +198,220 @@ interface SnapshotOptions {
 	 */
 	cwdPorts?: number[];
 	includeCwd?: boolean;
-	listeners?: ListenerSnapshot;
-	containers?: Map<number, PortContainerOwner>;
-	cwds?: Map<number, string | undefined>;
 	/**
-	 * Linux-only lazy listening inodes from `/proc/net/tcp{,6}`. When supplied,
-	 * `/proc/<pid>/fd` is scanned only if a queried port actually listens.
+	 * Processes that probably hold the ports, such as a live run's apps. On
+	 * Linux they and what they started are looked at first, and only for a port
+	 * none of them holds is every process on the machine.
 	 */
-	linuxInodes?: ListeningInodesByPort;
-	/**
-	 * Ask the container runtime even when every port in `ports` bound freely:
-	 * for conflict-diagnosis calls made after a runtime already reported a port
-	 * in use (a restarting container or a hermetic test stub may not hold the
-	 * host socket at the instant of the bind probe).
-	 */
-	alwaysReadContainers?: boolean;
+	likelyPids?: readonly number[];
 }
 
-/** Ports in `ports` not already explained by `containers`. */
-function uncoveredPorts(
-	ports: readonly number[] | undefined,
-	containers: ReadonlyMap<number, PortContainerOwner> | undefined,
-): number[] | undefined {
-	if (!ports) return undefined;
-	if (!containers || containers.size === 0) return [...ports];
-	return ports.filter((port) => !containers.has(port));
+/** One reading of the system, for {@link snapshotOf} to answer from. */
+interface PortReadings {
+	containers: ReadonlyMap<number, PortContainerOwner>;
+	/** The listeners with their pids; none yet beside `sockets`. */
+	listeners: ListenerSnapshot;
+	/**
+	 * Linux: the listening sockets alone. Finding their pids scans every
+	 * `/proc/<pid>/fd`, so it waits for a question that needs one.
+	 */
+	sockets?: ListeningInodesByPort;
+	/** Working directories read already; any other is read when asked for. */
+	cwds?: Map<number, string | undefined>;
 }
 
 /**
- * Subset of `ports` that did not prove free via local bind probe.
+ * The ports whose listeners have to be read: not explained by a container,
+ * nor proven free by a local bind probe. Undefined means the caller may query
+ * arbitrary ports later.
  *
  * A quick bind probe (~0.1ms per port) avoids reading `/proc/net/tcp{,6}`
  * (~25ms on Linux) or forking `lsof` (~30ms on macOS) when every asked port
- * binds cleanly. Privileged or otherwise `"unprobeable"` ports stay in the
- * subset so host listener lookup still runs for them (e.g. `:443` squatters).
- * Undefined means the caller may query arbitrary ports later.
+ * binds cleanly. Privileged or otherwise `"unprobeable"` ports stay in, so
+ * host listener lookup still runs for them (e.g. `:443` squatters).
  */
-export function busySubset(
+export function portsToRead(
 	ports: readonly number[] | undefined,
+	containers: ReadonlyMap<number, PortContainerOwner> | undefined,
 	probe: (port: number) => BindProbeResult,
 ): number[] | undefined {
-	if (!ports) return undefined;
-	return ports.filter((port) => probe(port) !== "free");
+	return ports?.filter(
+		(port) => !containers?.has(port) && probe(port) !== "free",
+	);
+}
+
+/** Answers from one reading of the system. */
+export function snapshotOf(
+	{ containers, listeners, sockets, cwds = new Map() }: PortReadings,
+	options: SyncPortOwnerOptions & SnapshotOptions = {},
+): PortOwnerSnapshot {
+	const ignored = new Set(options.ignorePids);
+	const cwdPorts = options.cwdPorts ?? options.ports ?? [];
+
+	function pidsOn(port: number): number[] {
+		if (sockets?.has(port)) {
+			// The socket table was already filtered to the requested ports. Resolve
+			// them together once, on the first request that actually needs a pid.
+			const found = resolveLinuxInodeOwners(sockets, options.likelyPids);
+			sockets = undefined;
+			for (const [held, pids] of found.pidsByPort)
+				listeners.pidsByPort.set(held, pids);
+			for (const [pid, command] of found.commandByPid)
+				listeners.commandByPid.set(pid, command);
+		}
+		const pids = listeners.pidsByPort.get(port) ?? [];
+		return pids.filter((pid) => !ignored.has(pid));
+	}
+
+	function cwdOf(pid: number): string | undefined {
+		if (!cwds.has(pid)) {
+			// The first request resolves every pid this snapshot could be asked
+			// about, so a run pays one call rather than one per app.
+			const wanted = new Set([
+				pid,
+				...cwdPorts.flatMap((port) => pidsOn(port)),
+			]);
+			const unread = [...wanted].filter((each) => !cwds.has(each));
+			const found = readProcessCwds(unread);
+			for (const each of unread) cwds.set(each, found.get(each));
+		}
+		return cwds.get(pid);
+	}
+
+	return {
+		owner(port, scope) {
+			const container = containers.get(port);
+			if (container) return { kind: "container", container };
+			if (scope === "containers") return null;
+
+			const pids = pidsOn(port);
+			if (pids.length === 0) return null;
+			return {
+				kind: "process",
+				pids,
+				command: listeners.commandByPid.get(pids[0]),
+				cwd: options.includeCwd === false ? undefined : cwdOf(pids[0]),
+			};
+		},
+		isBusy(port) {
+			if (containers.has(port)) return true;
+			// A socket of this user proves occupancy. Ignoring individual pids
+			// or checking a different user's socket still needs the full lookup.
+			const uids = [...(sockets?.get(port)?.values() ?? [])];
+			const isOurs = uids.some((uid) => uid === process.getuid?.());
+			if (isOurs && ignored.size === 0) return true;
+			return pidsOn(port).length > 0;
+		},
+	};
 }
 
 /**
- * A snapshot read synchronously. Without `containers` it asks Docker alone:
- * any other runtime is read through its async listing, in
- * {@link createPortOwnerSnapshotAsync}.
+ * A snapshot read synchronously. It asks Docker alone: any other runtime is
+ * read through its async listing, in {@link createPortOwnerSnapshotAsync}.
  */
 export function createPortOwnerSnapshot(
 	options: SyncPortOwnerOptions & SnapshotOptions = {},
 ): PortOwnerSnapshot {
-	if (options.ports?.length === 0 && !options.listeners && !options.containers)
-		return { owner: () => null, isBusy: () => false };
-
-	const containers =
-		options.containers ??
-		(options.skipContainers ? new Map() : dockerContainerPortOwners());
-	const neededPorts = uncoveredPorts(options.ports, containers);
-	const ignore =
-		options.ignorePids && options.ignorePids.length > 0
-			? new Set(options.ignorePids)
-			: undefined;
-
-	let linuxInodes = options.linuxInodes;
-	const listeners: ListenerSnapshot = (() => {
-		if (options.listeners) return options.listeners;
-		if (neededPorts?.length === 0) return emptyListenerSnapshot();
-		if (linuxInodes !== undefined) return emptyListenerSnapshot();
-		const probedPorts = busySubset(neededPorts, probePortBind);
-		if (probedPorts?.length === 0) return emptyListenerSnapshot();
-		linuxInodes = readLinuxListeningInodes(probedPorts);
-		return linuxInodes !== undefined
-			? emptyListenerSnapshot()
-			: readListenerSnapshot(probedPorts);
-	})();
-
-	function ensurePortResolved(port: number): void {
-		if (!linuxInodes?.has(port)) return;
-		// The socket table was already filtered to the requested ports. Resolve
-		// them together once, on the first request that actually needs a pid.
-		const resolved = resolveLinuxInodeOwners(linuxInodes);
-		for (const [p, pids] of resolved.pidsByPort) {
-			listeners.pidsByPort.set(p, pids);
-		}
-		for (const [pid, cmd] of resolved.commandByPid) {
-			listeners.commandByPid.set(pid, cmd);
-		}
-		linuxInodes = undefined;
-	}
-
-	function pidsFor(port: number): number[] {
-		const raw = listeners.pidsByPort.get(port);
-		if (!raw || raw.length === 0) return [];
-		return ignore ? raw.filter((pid) => !ignore.has(pid)) : raw;
-	}
-
-	const cwds = options.cwds ?? new Map<number, string | undefined>();
-	const batchSource = options.cwdPorts ?? options.ports;
-
-	let pendingBatch: number[] | undefined =
-		batchSource && !linuxInodes
-			? [...new Set(batchSource.flatMap((port) => pidsFor(port)))]
-			: undefined;
-
-	function cwdFor(pid: number): string | undefined {
-		if (cwds.has(pid)) return cwds.get(pid);
-		// The first request resolves every pid this snapshot could be asked
-		// about, so a run pays one call rather than one per app.
-		const batch = pendingBatch?.includes(pid) ? pendingBatch : [pid];
-		pendingBatch = undefined;
-
-		const resolved = readProcessCwds(batch);
-		for (const candidate of batch) {
-			cwds.set(candidate, resolved.get(candidate));
-		}
-
-		return cwds.get(pid);
-	}
-
-	function owner(port: number, scope?: "containers"): PortOwner | null {
-		const container = containers.get(port);
-		if (container) return { kind: "container", container };
-		if (scope === "containers") return null;
-
-		ensurePortResolved(port);
-		const pids = pidsFor(port);
-
-		const primaryPid = pids[0];
-		if (primaryPid === undefined) return null;
-
-		return {
-			kind: "process",
-			pids,
-			command: listeners.commandByPid.get(primaryPid),
-			cwd: options.includeCwd !== false ? cwdFor(primaryPid) : undefined,
-		};
-	}
-
-	return {
-		owner,
-		isBusy: (port) => {
-			if (containers.has(port)) return true;
-			// A socket of this user proves occupancy. Ignoring individual pids
-			// or checking a different user's socket still needs the full lookup.
-			const sockets = linuxInodes?.get(port);
-			if (sockets && !ignore) {
-				const uid = process.getuid?.();
-				for (const holder of sockets.values()) {
-					if (holder === uid) return true;
-				}
-			}
-			ensurePortResolved(port);
-			return pidsFor(port).length > 0;
-		},
-	};
+	const containers = options.skipContainers
+		? new Map<number, PortContainerOwner>()
+		: dockerContainerPortOwners();
+	const ports = portsToRead(options.ports, containers, probePortBind);
+	const sockets = readLinuxListeningInodes(ports);
+	const listeners = sockets
+		? emptyListenerSnapshot()
+		: readListenerSnapshot(ports);
+	return snapshotOf({ containers, listeners, sockets }, options);
 }
 
 /** One cancellable reading per phase; listener and container listings run together. */
 export async function createPortOwnerSnapshotAsync(
 	options: PortOwnerLookupOptions &
 		SnapshotOptions & {
+			/** Container-held ports, when the caller has listed them already. */
+			containers?: ReadonlyMap<number, PortContainerOwner>;
+			/**
+			 * Ask the container runtime even when every port in `ports` bound freely:
+			 * for conflict-diagnosis calls made after a runtime already reported a port
+			 * in use (a restarting container or a hermetic test stub may not hold the
+			 * host socket at the instant of the bind probe).
+			 */
+			alwaysReadContainers?: boolean;
 			signal?: AbortSignal;
 		} = {},
 ): Promise<PortOwnerSnapshot> {
-	options.signal?.throwIfAborted();
-	if (options.ports?.length === 0 && !options.listeners && !options.containers)
-		return { owner: () => null, isBusy: () => false };
+	const { signal } = options;
+	signal?.throwIfAborted();
 
-	const readContainers = async (): Promise<Map<number, PortContainerOwner>> => {
-		if (options.containers) return options.containers;
-		const runtimes = runtimesToAsk(options);
-		const results = await Promise.allSettled(
-			runtimes.map(({ owners }) =>
-				Promise.resolve().then(() => owners(options.signal)),
-			),
-		);
-		options.signal?.throwIfAborted();
-
-		return mergeContainerOwners(
-			runtimes.map(({ name }, index) => {
-				const result = results[index];
-				return {
-					name,
-					owners: result?.status === "fulfilled" ? result.value : undefined,
-				};
-			}),
-		);
+	const ports = portsToRead(options.ports, options.containers, probePortBind);
+	const readContainers = () => {
+		// Every asked port bound cleanly on loopback and wildcard addresses: no
+		// published container holds one either, so skip `docker ps`.
+		const isAllFree = ports?.length === 0 && !options.alwaysReadContainers;
+		return isAllFree
+			? new Map<number, PortContainerOwner>()
+			: readContainerOwners(options, signal);
 	};
-
-	// When every asked port is already covered by `containers` or binds freely
-	// locally, skip `/proc/net/tcp{,6}` and `lsof` completely.
-	const neededPorts = uncoveredPorts(options.ports, options.containers);
-	const probedPorts =
-		options.listeners === undefined && options.linuxInodes === undefined
-			? busySubset(neededPorts, probePortBind)
-			: neededPorts;
-	const skipListeners =
-		options.listeners === undefined &&
-		options.linuxInodes === undefined &&
-		probedPorts?.length === 0;
-
-	if (skipListeners) {
-		// Every asked port either is already covered by `options.containers` or
-		// bound cleanly on loopback and wildcard addresses: no host process or
-		// published container holds it, so skip `docker ps` / container listings
-		// unless a conflict-diagnosis caller asked for them.
-		const containers =
-			options.containers ??
-			(options.ports !== undefined && !options.alwaysReadContainers
-				? new Map()
-				: await readContainers());
-		return createPortOwnerSnapshot({
-			...options,
-			listeners: emptyListenerSnapshot(),
-			containers,
-			cwds: options.cwds ?? new Map(),
-		});
-	}
-
-	// On Linux, read `/proc/net/tcp{,6}` in parallel with containers and keep
-	// `/proc/<pid>/fd` scanning lazy so free ports pay 0 fd scans and 0 forks.
-	if (!options.listeners && process.platform === "linux") {
-		const [linuxInodes, containers] = await Promise.all([
-			options.linuxInodes !== undefined
-				? Promise.resolve(options.linuxInodes)
-				: readLinuxListeningInodesAsync(options.signal, probedPorts),
-			readContainers(),
-		]);
-		if (linuxInodes !== undefined) {
-			return createPortOwnerSnapshot({
-				...options,
-				containers,
-				linuxInodes,
-			});
-		}
-		// `/proc/net` unavailable: fall back to `lsof`.
-		const listeners = await readListenerSnapshotAsync(
-			options.signal,
-			probedPorts,
-		);
-		return finishAsyncSnapshot(options, listeners, containers);
-	}
-
-	const [listeners, containers] = await Promise.all([
-		options.listeners ?? readListenerSnapshotAsync(options.signal, probedPorts),
-		readContainers(),
+	const [containers, { listeners, sockets }] = await Promise.all([
+		options.containers ?? readContainers(),
+		readListeners(ports, signal),
 	]);
+	if (sockets || options.includeCwd === false)
+		return snapshotOf({ containers, listeners, sockets }, options);
 
-	return finishAsyncSnapshot(options, listeners, containers);
+	// Each `lsof` is a fork: every cwd this snapshot may be asked for in one.
+	// A container holds its port itself, so only process holders need a cwd.
+	const cwdPorts = options.cwdPorts ??
+		options.ports ?? [...listeners.pidsByPort.keys()];
+	const pids = cwdPorts
+		.filter((port) => !containers.has(port))
+		.flatMap((port) => listeners.pidsByPort.get(port) ?? []);
+	const found = await readProcessCwdsAsync([...new Set(pids)], signal);
+	const cwds = new Map(pids.map((pid) => [pid, found.get(pid)]));
+	signal?.throwIfAborted();
+
+	return snapshotOf({ containers, listeners, cwds }, options);
 }
 
-async function finishAsyncSnapshot(
-	options: PortOwnerLookupOptions & SnapshotOptions & { signal?: AbortSignal },
-	listeners: ListenerSnapshot,
-	containers: Map<number, PortContainerOwner>,
-): Promise<PortOwnerSnapshot> {
-	// A container holds its port itself, so only process holders need a cwd.
-	const cwdScope = options.cwdPorts ?? options.ports;
-	const pids = [
-		...new Set(
-			(cwdScope ?? [...listeners.pidsByPort.keys()]).flatMap((port) =>
-				containers.has(port) ? [] : (listeners.pidsByPort.get(port) ?? []),
-			),
-		),
-	];
-	const resolved =
-		options.cwds ??
-		(options.includeCwd === false
-			? new Map()
-			: await readProcessCwdsAsync(pids, options.signal));
-	const cwds = new Map(pids.map((pid) => [pid, resolved.get(pid)]));
-	options.signal?.throwIfAborted();
+/** Listening sockets alone on Linux, else (or without `/proc/net`) `lsof`'s listeners. */
+async function readListeners(
+	ports: readonly number[] | undefined,
+	signal: AbortSignal | undefined,
+): Promise<Pick<PortReadings, "listeners" | "sockets">> {
+	const sockets = await readLinuxListeningInodesAsync(signal, ports);
+	if (sockets) return { listeners: emptyListenerSnapshot(), sockets };
+	return { listeners: await readListenerSnapshotAsync(signal, ports) };
+}
 
-	return createPortOwnerSnapshot({ ...options, listeners, containers, cwds });
+/**
+ * The containers of every runtime a lookup asks. The selected one (Docker by
+ * default) wins a port two claim.
+ */
+async function readContainerOwners(
+	options: PortOwnerLookupOptions,
+	signal: AbortSignal | undefined,
+): Promise<Map<number, PortContainerOwner>> {
+	if (options.skipContainers) return new Map();
+
+	const { runtime, fallbackRuntimes = [] } = options;
+	const selected = runtime?.name ?? "docker";
+	const asked = [
+		{
+			name: selected,
+			owners: runtime
+				? containerPortOwners(runtime, signal)
+				: dockerContainerPortOwnersAsync(signal),
+		},
+		...fallbackRuntimes
+			.filter((other) => other.name !== selected)
+			.map((other) => ({
+				name: other.name,
+				owners: containerPortOwners(other, signal),
+			})),
+	];
+	const owners = await Promise.all(asked.map((reading) => reading.owners));
+	return mergeContainerOwners(
+		asked.map(({ name }, index) => ({ name, owners: owners[index] })),
+	);
 }
 
 /**
@@ -596,8 +499,9 @@ export async function killPortOwnerFoundBy(
 	port: number,
 	options: KillPortOwnerOptions = {},
 ): Promise<boolean> {
-	const { verbose = false, timeout = 5000, runtime, skipContainers } = options;
-	const owner = await lookup(port, { runtime, skipContainers });
+	const { verbose = false, timeout = 5000 } = options;
+	const { runtime, skipContainers, ignorePids } = options;
+	const owner = await lookup(port, { runtime, skipContainers, ignorePids });
 	if (!owner) return false;
 
 	// The process holding a published port is the runtime's own (Docker

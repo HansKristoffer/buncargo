@@ -176,17 +176,7 @@ describe("isLockStale", () => {
 	});
 
 	it("waits for a lock whose owner is still being written, until it is 30 s old", () => {
-		expect(isLockStale(undefined, now - 1000, now, "here", alive)).toBe(false);
-		// A dead owner, but its pid is not a number: judged by age alone.
-		expect(
-			isLockStale(
-				{ pid: "1", host: "here", createdAt: fresh },
-				now - 1000,
-				now,
-				"here",
-				dead,
-			),
-		).toBe(false);
+		expect(isLockStale(undefined, now - 1000, now, "here", dead)).toBe(false);
 		expect(
 			isLockStale(undefined, now - LOCK_STALE_MS - 1, now, "here", alive),
 		).toBe(true);
@@ -227,6 +217,19 @@ describe("withStoreLock", () => {
 		});
 		await expect(withStoreLock(dir, () => "ran", 100)).rejects.toThrow(
 			`locked by pid ${process.pid}`,
+		);
+	});
+
+	it("judges an owner it cannot read by the lock's age alone", async () => {
+		const dir = join(temp(), "store");
+		// Dead, but its pid is not a number.
+		holdLock(dir, {
+			pid: String(deadPid()),
+			host: hostname(),
+			createdAt: new Date().toISOString(),
+		});
+		await expect(withStoreLock(dir, () => "ran", 100)).rejects.toThrow(
+			"is locked by pid ?",
 		);
 	});
 

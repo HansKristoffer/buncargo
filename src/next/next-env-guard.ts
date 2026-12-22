@@ -62,7 +62,6 @@ export function restoreNextEnvIfChanged(guard: NextEnvGuard | null): void {
  */
 export function createNextEnvGuard(cwd: string): NextEnvGuard | null {
 	const filePath = path.join(cwd, "next-env.d.ts");
-	if (!fs.existsSync(filePath)) return null;
 	let content: string;
 	try {
 		content = fs.readFileSync(filePath, "utf8");

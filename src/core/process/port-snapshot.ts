@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
-import { readFile, readlink } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { execAsync, runSync } from "./exec";
+import { collectProcessTree } from "./signal-tree";
 
 /**
  * One reading of every TCP listener on the machine.
@@ -71,10 +72,18 @@ export function parseProcNetTcp(
 	return target;
 }
 
-function portFilter(
-	ports?: readonly number[],
-): ReadonlySet<number> | undefined {
-	return ports ? new Set(ports) : undefined;
+/** One map from both tables; undefined when neither could be read. */
+function listeningInodes(
+	tables: readonly (string | undefined)[],
+	ports: readonly number[] | undefined,
+): ListeningInodesByPort | undefined {
+	const readable = tables.filter((table) => table !== undefined);
+	if (readable.length === 0) return undefined;
+
+	const wanted = ports && new Set(ports);
+	const inodesByPort: ListeningInodesByPort = new Map();
+	for (const table of readable) parseProcNetTcp(table, wanted, inodesByPort);
+	return inodesByPort;
 }
 
 /**
@@ -85,20 +94,17 @@ export function readLinuxListeningInodes(
 	ports?: readonly number[],
 ): ListeningInodesByPort | undefined {
 	if (process.platform !== "linux") return undefined;
-	const want = portFilter(ports);
-	const inodesByPort: ListeningInodesByPort = new Map();
-	let readAny = false;
+	if (ports?.length === 0) return new Map();
 
-	for (const file of PROC_TCP_FILES) {
+	const tables = PROC_TCP_FILES.map((file) => {
 		try {
-			parseProcNetTcp(readFileSync(file, "utf8"), want, inodesByPort);
-			readAny = true;
+			return readFileSync(file, "utf8");
 		} catch {
 			// IPv6 may be disabled or `/proc/net` restricted.
+			return undefined;
 		}
-	}
-
-	return readAny ? inodesByPort : undefined;
+	});
+	return listeningInodes(tables, ports);
 }
 
 /** Async counterpart: reads `/proc/net/tcp` and `/proc/net/tcp6` in parallel. */
@@ -108,35 +114,36 @@ export async function readLinuxListeningInodesAsync(
 ): Promise<ListeningInodesByPort | undefined> {
 	signal?.throwIfAborted();
 	if (process.platform !== "linux") return undefined;
+	if (ports?.length === 0) return new Map();
 
-	const results = await Promise.all(
+	const tables = await Promise.all(
 		PROC_TCP_FILES.map((file) =>
 			readFile(file, { encoding: "utf8", signal }).catch(() => undefined),
 		),
 	);
 	signal?.throwIfAborted();
+	return listeningInodes(tables, ports);
+}
 
-	const want = portFilter(ports);
-	const inodesByPort: ListeningInodesByPort = new Map();
-	let readAny = false;
-	for (const content of results) {
-		if (content === undefined) continue;
-		readAny = true;
-		parseProcNetTcp(content, want, inodesByPort);
+/** Every process on this Linux machine; none when `/proc` is unreadable. */
+function everyPid(): number[] {
+	try {
+		return readdirSync("/proc").map(Number).filter(Number.isInteger);
+	} catch {
+		return [];
 	}
-	return readAny ? inodesByPort : undefined;
 }
 
 /**
  * Map a set of listening `(port -> socket inodes)` to their owning pids and
- * executable names by scanning `/proc/<pid>/fd`.
+ * executable names. The trees of `likelyPids` are looked through first: only a
+ * socket none of them holds takes reading every process, which on a busy
+ * machine is 200 ms.
  */
 export function resolveLinuxInodeOwners(
 	inodesByPort: ListeningInodesByPort,
+	likelyPids: readonly number[] = [],
 ): ListenerSnapshot {
-	const snapshot = emptyListenerSnapshot();
-	if (inodesByPort.size === 0) return snapshot;
-
 	// A non-root process can only read `/proc/<pid>/fd` for its own UID, so
 	// sockets owned by other users (root daemons, sshd, Docker) never match
 	// any readable FD and need not trigger a `/proc` walk.
@@ -153,24 +160,28 @@ export function resolveLinuxInodeOwners(
 			else if (!list.includes(port)) list.push(port);
 		}
 	}
-	if (portsByInode.size === 0) return snapshot;
+	if (portsByInode.size === 0) return emptyListenerSnapshot();
 
-	let entries: string[];
-	try {
-		entries = readdirSync("/proc");
-	} catch {
-		return snapshot;
-	}
+	const likely = socketHolders(
+		portsByInode,
+		likelyPids.flatMap(collectProcessTree),
+	);
+	return likely.found.size === portsByInode.size
+		? likely.snapshot
+		: socketHolders(portsByInode, everyPid()).snapshot;
+}
 
-	for (const entry of entries) {
-		const first = entry.charCodeAt(0);
-		if (first < 48 || first > 57) continue;
-		const pid = Number.parseInt(entry, 10);
-		if (!Number.isInteger(pid) || pid <= 0) continue;
-
+/** Which of `pids` hold the sockets, by `/proc/<pid>/fd`, and the sockets they hold. */
+function socketHolders(
+	portsByInode: ReadonlyMap<string, readonly number[]>,
+	pids: readonly number[],
+) {
+	const snapshot = emptyListenerSnapshot();
+	const found = new Set<string>();
+	for (const pid of pids) {
 		let fds: string[];
 		try {
-			fds = readdirSync(`/proc/${entry}/fd`);
+			fds = readdirSync(`/proc/${pid}/fd`);
 		} catch {
 			// Another user's process, or exited mid-scan.
 			continue;
@@ -180,15 +191,17 @@ export function resolveLinuxInodeOwners(
 		for (const fd of fds) {
 			let link: string;
 			try {
-				link = readlinkSync(`/proc/${entry}/fd/${fd}`);
+				link = readlinkSync(`/proc/${pid}/fd/${fd}`);
 			} catch {
 				continue;
 			}
 			if (!link.startsWith("socket:[")) continue;
-			const ports = portsByInode.get(link.slice(8, -1));
+			const inode = link.slice(8, -1);
+			const ports = portsByInode.get(inode);
 			if (!ports) continue;
 
 			matched = true;
+			found.add(inode);
 			for (const port of ports) {
 				const list = snapshot.pidsByPort.get(port);
 				if (!list) snapshot.pidsByPort.set(port, [pid]);
@@ -198,7 +211,7 @@ export function resolveLinuxInodeOwners(
 
 		if (matched) {
 			try {
-				const comm = readFileSync(`/proc/${entry}/comm`, "utf8").trim();
+				const comm = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
 				if (comm) snapshot.commandByPid.set(pid, comm);
 			} catch {
 				// Exited after matching; pid is still recorded.
@@ -206,7 +219,7 @@ export function resolveLinuxInodeOwners(
 		}
 	}
 
-	return snapshot;
+	return { snapshot, found };
 }
 
 /**
@@ -394,23 +407,8 @@ export async function readProcessCwdsAsync(
 ): Promise<Map<number, string>> {
 	signal?.throwIfAborted();
 	if (pids.length === 0) return new Map();
-	if (process.platform === "linux") {
-		const cwds = new Map<number, string>();
-		const results = await Promise.all(
-			pids.map(async (pid) => {
-				try {
-					return [pid, await readlink(`/proc/${pid}/cwd`)] as const;
-				} catch {
-					return undefined;
-				}
-			}),
-		);
-		signal?.throwIfAborted();
-		for (const entry of results) {
-			if (entry?.[1]) cwds.set(entry[0], entry[1]);
-		}
-		return cwds;
-	}
+	// Links in `/proc` are read faster than a promise each would be scheduled.
+	if (process.platform === "linux") return readProcessCwds(pids);
 
 	return parseProcessCwds(await lsofAsync(lsofCwdArgv(pids), signal));
 }

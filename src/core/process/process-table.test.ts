@@ -1,14 +1,20 @@
 import { describe, expect, it } from "bun:test";
+import { until } from "../test-env.testing";
 import { readDescendantRows } from "./process-table";
 
 describe("readDescendantRows", () => {
 	it("reads a live child's command line and memory", async () => {
 		const child = Bun.spawn(["sleep", "30"], { stdout: "ignore" });
 		try {
-			const rows = await readDescendantRows(process.pid);
-			const row = rows?.find((candidate) => candidate.pid === child.pid);
-			expect(row).toMatchObject({ ppid: process.pid, command: "sleep 30" });
-			expect(row?.rssKb).toBeGreaterThan(0);
+			// Between its fork and its exec it still has this process's command.
+			const row = await until(async () => {
+				const rows = await readDescendantRows(process.pid);
+				return rows?.find(
+					({ pid, command }) => pid === child.pid && command === "sleep 30",
+				);
+			});
+			expect(row.ppid).toBe(process.pid);
+			expect(row.rssKb).toBeGreaterThan(0);
 		} finally {
 			child.kill();
 			await child.exited;

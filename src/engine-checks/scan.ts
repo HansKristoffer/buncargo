@@ -74,30 +74,20 @@ function defaultCompilerOptions(ts: ClassicTypescript): TS.CompilerOptions {
 function compilerOptionsFor(
 	ts: ClassicTypescript,
 	tsconfigPath: string,
-	cache: Map<string, TS.CompilerOptions>,
 ): TS.CompilerOptions {
-	const cached = cache.get(tsconfigPath);
-	if (cached) return cached;
+	if (tsconfigPath === "") return defaultCompilerOptions(ts);
 
-	const options =
-		tsconfigPath === ""
-			? defaultCompilerOptions(ts)
-			: {
-					...(ts.getParsedCommandLineOfConfigFile(
-						tsconfigPath,
-						{},
-						{
-							...ts.sys,
-							// Only `options` is used; skip walking the repo to build `fileNames`.
-							readDirectory: () => [],
-							onUnRecoverableConfigFileDiagnostic: () => {},
-						},
-					)?.options ?? defaultCompilerOptions(ts)),
-					noEmit: true,
-				};
-
-	cache.set(tsconfigPath, options);
-	return options;
+	const parsed = ts.getParsedCommandLineOfConfigFile(
+		tsconfigPath,
+		{},
+		{
+			...ts.sys,
+			// Only `options` is used; skip walking the repo to build `fileNames`.
+			readDirectory: () => [],
+			onUnRecoverableConfigFileDiagnostic: () => {},
+		},
+	);
+	return { ...(parsed?.options ?? defaultCompilerOptions(ts)), noEmit: true };
 }
 
 function jsDocTagValues(
@@ -164,7 +154,6 @@ function collectCapabilities(
 	program: TS.Program,
 	rel: (filePath: string) => string,
 	inEnginePaths: (relFile: string) => boolean,
-	reportUntagged: boolean,
 	report: ReportViolation,
 ): Capability[] {
 	const checker = program.getTypeChecker();
@@ -180,7 +169,7 @@ function collectCapabilities(
 
 		const relFile = rel(sourceFile.fileName);
 		const shouldReportUntagged =
-			reportUntagged && !sourceFile.isDeclarationFile && inEnginePaths(relFile);
+			!sourceFile.isDeclarationFile && inEnginePaths(relFile);
 
 		const visit = (node: TS.Node) => {
 			if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) {
@@ -222,14 +211,7 @@ function collectCapabilities(
 	});
 }
 
-function isNamedFunctionMember(
-	ts: ClassicTypescript,
-	node: TS.Node,
-): node is
-	| TS.FunctionDeclaration
-	| TS.MethodDeclaration
-	| TS.GetAccessorDeclaration
-	| TS.SetAccessorDeclaration {
+function isNamedFunctionMember(ts: ClassicTypescript, node: TS.Node) {
 	return (
 		ts.isFunctionDeclaration(node) ||
 		ts.isMethodDeclaration(node) ||
@@ -238,16 +220,7 @@ function isNamedFunctionMember(
 	);
 }
 
-function isNamedDeclaration(
-	ts: ClassicTypescript,
-	node: TS.Node,
-): node is
-	| TS.FunctionDeclaration
-	| TS.PropertySignature
-	| TS.MethodSignature
-	| TS.VariableDeclaration
-	| TS.MethodDeclaration
-	| TS.PropertyAssignment {
+function isNamedDeclaration(ts: ClassicTypescript, node: TS.Node) {
 	return (
 		ts.isFunctionDeclaration(node) ||
 		ts.isPropertySignature(node) ||
@@ -258,11 +231,7 @@ function isNamedDeclaration(
 	);
 }
 
-function isNamedBindingParent(
-	ts: ClassicTypescript,
-	node: TS.Node,
-): node is
-	TS.VariableDeclaration | TS.PropertyAssignment | TS.PropertyDeclaration {
+function isNamedBindingParent(ts: ClassicTypescript, node: TS.Node) {
 	return (
 		ts.isVariableDeclaration(node) ||
 		ts.isPropertyAssignment(node) ||
@@ -270,10 +239,7 @@ function isNamedBindingParent(
 	);
 }
 
-function isTypeAssertionNode(
-	ts: ClassicTypescript,
-	node: TS.Node,
-): node is TS.AsExpression | TS.TypeAssertion {
+function isTypeAssertionNode(ts: ClassicTypescript, node: TS.Node) {
 	return ts.isAsExpression(node) || ts.isTypeAssertionExpression(node);
 }
 
@@ -634,11 +600,10 @@ function scanProgram(
 		.getSourceFiles()
 		.filter((source) => rootSet.has(toPosixPath(source.fileName)));
 
-	const checkCapabilities = config.enabledRules.has("capability-owner");
-	const capabilities = checkCapabilities
-		? collectCapabilities(ts, program, rel, inEnginePaths, true, report)
+	const capabilities = config.enabledRules.has("capability-owner")
+		? collectCapabilities(ts, program, rel, inEnginePaths, report)
 		: [];
-	const hasCapabilities = checkCapabilities && capabilities.length > 0;
+	const hasCapabilities = capabilities.length > 0;
 	const capabilityBrandKeys = new Set(
 		capabilities.flatMap((cap) => [...cap.brands]),
 	);
@@ -679,7 +644,6 @@ function scanProgram(
 		file: string,
 		what: string,
 	) => {
-		if (!checkCapabilities || capabilities.length === 0) return;
 		for (const type of types) {
 			if (!type) continue;
 			const detail = findCapabilityViolation(
@@ -705,7 +669,7 @@ function scanProgram(
 		const visit = (node: TS.Node) => {
 			if (
 				checkCoreRules &&
-				(ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) &&
+				isTypeAssertionNode(ts, node) &&
 				!ts.isConstTypeReference(node.type)
 			) {
 				if (checkCasts && !isNestedTypeAssertion(ts, node)) {
@@ -900,13 +864,12 @@ export async function scanEngineSources(
 		brandOwners: normalizeBrandOwners(config.brandOwners),
 	};
 
-	const optionsCache = new Map<string, TS.CompilerOptions>();
 	const violations: EngineViolation[] = [];
 	const castsOnly =
 		enabledRules.size === 1 && enabledRules.has("no-unlisted-cast");
 
 	for (const [tsconfig, rootNames] of groups) {
-		const configured = compilerOptionsFor(ts, tsconfig, optionsCache);
+		const configured = compilerOptionsFor(ts, tsconfig);
 		// Casts depend only on syntax and their enclosing functions. Keep the
 		// project's parser settings without loading dependencies or ambient types.
 		const options = castsOnly

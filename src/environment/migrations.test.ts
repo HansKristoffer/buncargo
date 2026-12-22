@@ -14,6 +14,8 @@ describe("runMigrationsSequentially", () => {
 				calls.push(command);
 				return { exitCode: 0, stdout: "", stderr: "" };
 			},
+			async () => false,
+			console.error,
 		);
 
 		expect(calls).toEqual(["first", "second"]);
@@ -35,6 +37,8 @@ describe("runMigrationsSequentially", () => {
 					}
 					return { exitCode: 0, stdout: "", stderr: "" };
 				},
+				async () => false,
+				console.error,
 			),
 		).rejects.toThrow('Migration "one" failed');
 

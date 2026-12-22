@@ -157,8 +157,8 @@ export function stepVerdict(
 		pattern: RegExp;
 		sinceMs: number;
 		seen: Set<string>;
-		/** When the wait began. Default: `sinceMs`. */
-		startedMs?: number;
+		/** When the wait began. */
+		startedMs: number;
 	},
 ): {
 	kind: "reached" | "failed" | "down" | "pending";
@@ -181,7 +181,7 @@ export function stepVerdict(
 				? "reached"
 				: undefined;
 		if (!says) continue;
-		if (at < (input.startedMs ?? input.sinceMs)) decided = says;
+		if (at < input.startedMs) decided = says;
 		else return { kind: says, fresh };
 	}
 	if (decided) return { kind: decided, fresh };
@@ -344,35 +344,20 @@ export function parseStepSince(value: string, now: number): number | undefined {
 	return Number.isNaN(at) ? undefined : at;
 }
 
-function findAppInRuns(
-	entries: readonly RunEntry[],
-	name: string,
-	owner: boolean,
-): RunAppEntry | undefined {
-	// The newest run owns the app when a takeover left two entries behind.
-	const newestFirst = [...entries].sort((a, b) =>
-		b.startedAt.localeCompare(a.startedAt),
-	);
-	for (const run of newestFirst) {
-		const app = run.apps.find(
-			(entry) => entry.name === name && !(owner && entry.status === "reused"),
-		);
-		if (app) return app;
-	}
-	return undefined;
-}
-
 /**
  * The newest run's row for app `name`. `owner`: only a row of the run that
  * spawned it, which records its steps; a run reusing it records none.
  */
-async function findApp(
-	runs: CheckoutRunsWatch,
+function findApp(
+	runs: readonly RunEntry[],
 	name: string,
 	owner: boolean,
-): Promise<RunAppEntry | undefined> {
-	const entries = await runs.read().catch((): RunEntry[] => []);
-	return findAppInRuns(entries, name, owner);
+): RunAppEntry | undefined {
+	// The newest run owns the app when a takeover left two entries behind.
+	return runs
+		.toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))
+		.flatMap((run) => run.apps)
+		.find((app) => app.name === name && !(owner && app.status === "reused"));
 }
 
 /** Settled outcome of an {@link AppWait}. */
@@ -396,10 +381,27 @@ interface AppWait {
 	steps: RunAppMilestone[];
 	/** Warm paths last seen on the app (`--warmed`). */
 	warm?: string[];
-	/** The outcome once the row settles the wait; else `undefined`. */
+	/**
+	 * The outcome once the row settles the wait; else `undefined`, also for an
+	 * app that went down, which ends every mode the same way ({@link wentDown}).
+	 */
 	settle: (app: RunAppEntry | undefined) => AppWaitSettled | undefined;
 	/** What a wait that timed out with the row there says. */
 	timedOut: (app: RunAppEntry) => string;
+}
+
+/** The outcome of a wait whose app failed or stopped instead. */
+function wentDown(
+	name: string,
+	app: RunAppEntry | undefined,
+): AppWaitSettled | undefined {
+	const verdict = healthVerdict(app);
+	if (verdict === undefined || verdict === "ready") return undefined;
+	return {
+		outcome: verdict,
+		exitCode: WAIT_EXIT.failed,
+		message: `${name} is ${verdict}.`,
+	};
 }
 
 /** `--app` alone: until the app is healthy. */
@@ -409,22 +411,14 @@ function healthWait(name: string, timeoutSeconds: number): AppWait {
 		owner: false,
 		waitingFor: name,
 		steps: [],
-		settle: (app) => {
-			const verdict = healthVerdict(app);
-			if (verdict === undefined) return undefined;
-			if (verdict === "ready") {
-				return {
-					outcome: "ready",
-					exitCode: WAIT_EXIT.ok,
-					message: `${name} is ready.`,
-				};
-			}
-			return {
-				outcome: verdict,
-				exitCode: WAIT_EXIT.failed,
-				message: `${name} is ${verdict}.`,
-			};
-		},
+		settle: (app) =>
+			healthVerdict(app) === "ready"
+				? {
+						outcome: "ready",
+						exitCode: WAIT_EXIT.ok,
+						message: `${name} is ready.`,
+					}
+				: undefined,
 		timedOut: () => `${name} did not become healthy within ${timeoutSeconds}s.`,
 	};
 }
@@ -464,14 +458,7 @@ function stepWait(
 					message: `${name} reported a failed step before ${step.pattern}.`,
 					hint: `Its output: ${cliName()} logs ${name}`,
 				}),
-				down: () => ({
-					outcome:
-						app?.status === "stopped"
-							? ("stopped" as const)
-							: ("failed" as const),
-					exitCode: WAIT_EXIT.failed,
-					message: `${name} is ${app?.status}.`,
-				}),
+				down: () => undefined,
 				pending: () => undefined,
 			});
 		},
@@ -524,14 +511,7 @@ function warmedWait(
 					exitCode: WAIT_EXIT.noSeed,
 					message: `${name} has no warm list: nothing to wait for. Set \`warm\` on the app in dev.config.ts.`,
 				}),
-				down: () => ({
-					outcome:
-						app?.status === "stopped"
-							? ("stopped" as const)
-							: ("failed" as const),
-					exitCode: WAIT_EXIT.failed,
-					message: `${name} is ${app?.status}.`,
-				}),
+				down: () => undefined,
 				pending: () => undefined,
 			});
 		},
@@ -580,25 +560,19 @@ function waitFor(
 		return settled.exitCode;
 	};
 	return watchingRuns(root, async (runs, interrupted) => {
-		const read = async () => {
-			const live = await runs.read();
-			return {
-				hasLiveRun: live.length > 0,
-				app: findAppInRuns(live, name, mode.owner),
-			};
-		};
 		const polled = await pollRuns(
-			read,
-			({ hasLiveRun, app }) => {
-				if (!hasLiveRun) {
+			() => runs.read(),
+			(live): AppWaitSettled | undefined => {
+				if (live.length === 0) {
 					return {
-						outcome: "run-ended" as const,
+						outcome: "run-ended",
 						exitCode: WAIT_EXIT.runEnded,
 						message: `No live buncargo run in ${root}.`,
 						hint: `Start one with \`${cliName()} dev --detach\`.`,
 					};
 				}
-				return mode.settle(app);
+				const app = findApp(live, name, mode.owner);
+				return mode.settle(app) ?? wentDown(name, app);
 			},
 			{
 				deadline: waitDeadline(timeoutSeconds),
@@ -614,11 +588,12 @@ function waitFor(
 			});
 		}
 		if (polled.kind === "timed-out") {
+			const app = findApp(polled.last, name, mode.owner);
 			return finish({
 				outcome: "timed-out",
 				exitCode: WAIT_EXIT.timeout,
-				message: polled.last.app
-					? mode.timedOut(polled.last.app)
+				message: app
+					? mode.timedOut(app)
 					: `No buncargo run in ${root} has an app named ${name}.`,
 			});
 		}
@@ -628,8 +603,11 @@ function waitFor(
 		// Held until the app or its whole run goes away, or we are told to
 		// stop: the way the Shopify CLI ends the web process it runs, so 0.
 		await pollRuns(
-			() => findApp(runs, name, mode.owner),
-			(app) => (!app || isDown(app) ? true : undefined),
+			() => runs.read().catch((): RunEntry[] => []),
+			(live) => {
+				const app = findApp(live, name, mode.owner);
+				return !app || isDown(app) ? true : undefined;
+			},
 			{
 				deadline: Number.POSITIVE_INFINITY,
 				interrupted,
@@ -739,72 +717,54 @@ export const waitCommand = defineCommand({
 	json: "WaitSeedJson (--seed --json) | WaitAppJson (--app --json)",
 	run: ({ values }) => {
 		const timeout = Number(values.timeout ?? DEFAULT_WAIT_SECONDS);
+		/** Refuse the flags given beside `flag` that do not combine with it. */
+		const refuseBeside = (
+			flag: keyof typeof values,
+			others: readonly (keyof typeof values)[],
+		) => {
+			const given = others.filter((other) => values[other]);
+			if (given.length === 0) return;
+			throw argumentsError(
+				given.map((other) => `--${flag} and --${other} do not go together`),
+				"wait",
+			);
+		};
+
 		if (values.seed) {
-			const others = (
-				["app", "step", "since", "hold", "warmed"] as const
-			).filter((flag) => values[flag] !== undefined && values[flag] !== false);
-			if (others.length > 0) {
-				throw argumentsError(
-					others.map((flag) => `--seed and --${flag} do not go together`),
-					"wait",
-				);
-			}
+			refuseBeside("seed", ["app", "step", "since", "hold", "warmed"]);
 			return waitForSeed(timeout, values.json);
 		}
 		if (values.app === undefined)
 			throw argumentsError(["--app (or --seed) is required"], "wait");
-		if (values.json && values.hold) {
-			throw argumentsError(["--json and --hold do not go together"], "wait");
-		}
+		if (values.json) refuseBeside("json", ["hold"]);
 		if (values.warmed) {
-			const others = (["step", "since", "hold"] as const).filter(
-				(flag) => values[flag] !== undefined && values[flag] !== false,
-			);
-			if (others.length > 0) {
-				throw argumentsError(
-					others.map((flag) => `--warmed and --${flag} do not go together`),
-					"wait",
-				);
-			}
-			return waitFor(
-				values.app,
-				timeout,
-				warmedWait(values.app, timeout, values.json),
-				false,
-				values.json,
-			);
+			refuseBeside("warmed", ["step", "since", "hold"]);
+			const mode = warmedWait(values.app, timeout, values.json);
+			return waitFor(values.app, timeout, mode, false, values.json);
 		}
-		const step = stepOption(values);
-		const mode = step
-			? stepWait(values.app, timeout, step, values.json)
-			: healthWait(values.app, timeout);
+		if (values.step === undefined && values.since !== undefined)
+			throw argumentsError(["--since needs --step"], "wait");
+		if (values.step !== undefined) refuseBeside("step", ["hold"]);
+
+		const mode =
+			values.step === undefined
+				? healthWait(values.app, timeout)
+				: stepWait(
+						values.app,
+						timeout,
+						stepOption(values.step, values.since),
+						values.json,
+					);
 		return waitFor(values.app, timeout, mode, values.hold, values.json);
 	},
 });
 
-/** `--step` and `--since`, with the checks across flags. */
-function stepOption(values: {
-	step?: string;
-	since?: string;
-	hold: boolean;
-}): { pattern: RegExp; sinceMs: number; startedMs: number } | undefined {
-	if (values.step === undefined) {
-		if (values.since !== undefined) {
-			throw argumentsError(["--since needs --step"], "wait");
-		}
-		return undefined;
-	}
-	if (values.hold) {
-		throw argumentsError(["--step and --hold do not go together"], "wait");
-	}
-	// Both checked by the flags' own `validate`.
+/** `--step` and `--since`, both checked by the flags' own `validate`. */
+function stepOption(step: string, since: string | undefined) {
 	const now = Date.now();
 	return {
-		pattern: new RegExp(values.step),
+		pattern: new RegExp(step),
 		startedMs: now,
-		sinceMs:
-			values.since === undefined
-				? now
-				: (parseStepSince(values.since, now) ?? now),
+		sinceMs: since === undefined ? now : (parseStepSince(since, now) ?? now),
 	};
 }

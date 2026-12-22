@@ -144,9 +144,8 @@ function readPredeployInputs(
 		{ prisma, migrations, seed },
 		createShapeChecks(errors),
 	);
-	if (errors.length > 0) {
-		throw new CliError(errors[0] ?? "Invalid dev config.", errors.slice(1));
-	}
+	const [error, ...hints] = errors;
+	if (error) throw new CliError(error, hints);
 
 	// Validated above; `predeploy` by the loader.
 	return { predeploy, prisma, migrations, seed } as PredeployInputs;
@@ -195,7 +194,7 @@ async function runShell(command: string, cwd: string) {
 	return { exitCode, output: stdout + stderr };
 }
 
-const defaultIo: PredeployIo = {
+const PRODUCTION_IO: PredeployIo = {
 	run: runShell,
 	sleep: (ms) => Bun.sleep(ms),
 	log: (message) => console.log(`predeploy: ${message}`),
@@ -210,7 +209,7 @@ const defaultIo: PredeployIo = {
 export async function runPredeploy(
 	root: string,
 	inputs: PredeployInputs,
-	io: PredeployIo = defaultIo,
+	io: PredeployIo,
 ): Promise<void> {
 	const config = inputs.predeploy ?? {};
 	const deploy = predeployEnvironment(config, io.env);
@@ -261,27 +260,16 @@ export async function runPredeploy(
 		await config.afterSeed?.(ctx);
 		io.log("done.");
 	} catch (error) {
-		await reportFailure(
-			config,
-			ctx,
-			{ ...step, message: getErrorMessage(error) },
-			io,
-		);
+		// Its own failure is printed: the deploy's error is the one to throw.
+		try {
+			await config.onFailure?.(ctx, {
+				...step,
+				message: getErrorMessage(error),
+			});
+		} catch (hookError) {
+			io.log(`predeploy.onFailure threw: ${getErrorMessage(hookError)}`);
+		}
 		throw error;
-	}
-}
-
-/** `onFailure`, whose own failure is printed and leaves the deploy's error to throw. */
-async function reportFailure(
-	config: PredeployConfig,
-	ctx: PredeployContext,
-	failure: PredeployFailure,
-	io: PredeployIo,
-): Promise<void> {
-	try {
-		await config.onFailure?.(ctx, failure);
-	} catch (error) {
-		io.log(`predeploy.onFailure threw: ${getErrorMessage(error)}`);
 	}
 }
 
@@ -367,17 +355,15 @@ export const predeployCommand = defineCommand({
 async function predeploy(): Promise<number> {
 	const root = findMonorepoRoot();
 	const settings = await loadPredeployConfig(root);
-	if (settings.errors.length > 0) {
-		throw new CliError(settings.errors[0] ?? "Invalid predeploy config.", [
-			...settings.errors.slice(1),
-		]);
-	}
+	const [error, ...hints] = settings.errors;
+	if (error) throw new CliError(error, hints);
 
 	// Unlike `typecheck`, a deploy must not migrate with half a config.
 	if (settings.warning || !settings.config) {
 		throw new CliError(settings.warning ?? "No dev.config.ts found.");
 	}
 
-	await runPredeploy(root, readPredeployInputs(settings.config));
+	const inputs = readPredeployInputs(settings.config);
+	await runPredeploy(root, inputs, PRODUCTION_IO);
 	return 0;
 }

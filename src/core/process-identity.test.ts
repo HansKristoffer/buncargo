@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
 	checkProcessIdentitiesAsync,
+	checkProcessIdentityAsync,
 	matchesProcessIdentityAsync,
 	processIdentityMatcherAsync,
 	readProcessIdentities,
@@ -96,7 +97,7 @@ describe("asynchronous identity inspection", () => {
 			"cancel identities",
 		);
 		await expect(
-			matchesProcessIdentityAsync(process.pid, undefined, signal),
+			checkProcessIdentityAsync(process.pid, undefined, signal),
 		).rejects.toThrow("cancel identities");
 	});
 

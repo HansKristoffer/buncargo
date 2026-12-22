@@ -253,18 +253,20 @@ describe("AppSupervision", () => {
 					worker: false,
 					checked: false,
 					attached: false,
+					port: undefined,
+					extraPorts: [],
+					graceMs: 0,
+					stopDescendants: false,
+					startAfter: undefined,
 				},
 			},
 			{
-				shutdownGraceMs: 0,
 				onPhase: (_name, life) => {
 					if (life.phase === "down") exitReported();
 				},
 			},
 		);
-		await owner.register("web", app as unknown as ChildProcess, {
-			probation: false,
-		});
+		await owner.register("web", app as unknown as ChildProcess);
 		let bystander = 0;
 		try {
 			await reported;

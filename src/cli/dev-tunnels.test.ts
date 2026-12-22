@@ -6,11 +6,7 @@ import {
 	retireRuns,
 } from "../core/run-registry";
 import { useTempDirs } from "../core/test-env.testing";
-import {
-	type PublicTunnel,
-	resolveExposeTargets,
-	stopPublicTunnels,
-} from "../core/tunnel";
+import type { PublicTunnel } from "../core/tunnel";
 import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
 import { createTunnelCoordinator } from "./dev-tunnels";
 
@@ -37,10 +33,8 @@ function dbEnvironment(overrides: object = {}) {
 function planDbExpose(coordinator: ReturnType<typeof createTunnelCoordinator>) {
 	return coordinator.planExpose({
 		exposeValue: undefined,
-		appsRequested: false,
-		selectedAppNames: new Set(),
-		selectedServiceNames: new Set(["db"]),
-		startAppNames: new Set(),
+		appNames: new Set(),
+		serviceNames: new Set(["db"]),
 		reusedAppNames: new Set(),
 	});
 }
@@ -50,34 +44,30 @@ it("closes a tunnel acquired while startup is being cancelled", async () => {
 	const env = dbEnvironment();
 	const coordinator = createTunnelCoordinator(
 		env,
-		{
-			resolveExposeTargets,
-			stopPublicTunnels,
-			startPublicTunnels: async (_targets, options) =>
-				new Promise<PublicTunnel[]>((resolve) => {
-					options?.signal?.addEventListener(
-						"abort",
-						() =>
-							setTimeout(
-								() =>
-									resolve([
-										{
-											kind: "service",
-											name: "db",
-											localUrl: "http://localhost:5432",
-											publicUrl: "https://example.com",
-											close: async () => {
-												closed++;
-											},
+		async (_targets, options) =>
+			new Promise<PublicTunnel[]>((resolve) => {
+				options?.signal?.addEventListener(
+					"abort",
+					() =>
+						setTimeout(
+							() =>
+								resolve([
+									{
+										kind: "service",
+										name: "db",
+										localUrl: "http://localhost:5432",
+										publicUrl: "https://example.com",
+										close: async () => {
+											closed++;
 										},
-									]),
-								10,
-							),
-						{ once: true },
-					);
-				}),
-		},
-		{ exposeRequested: true },
+									},
+								]),
+							10,
+						),
+					{ once: true },
+				);
+			}),
+		new AbortController().signal,
 	);
 	await planDbExpose(coordinator);
 	const opening = coordinator.openOwnedTunnels().catch(() => {});
@@ -91,24 +81,20 @@ it("opens the tunnels again after an attempt that failed", async () => {
 	let attempts = 0;
 	const coordinator = createTunnelCoordinator(
 		env,
-		{
-			resolveExposeTargets,
-			stopPublicTunnels,
-			startPublicTunnels: async () => {
-				attempts++;
-				if (attempts === 1) throw new Error("cloudflared is not reachable");
-				return [
-					{
-						kind: "service",
-						name: "db",
-						localUrl: "http://localhost:5432",
-						publicUrl: "https://example.com",
-						close: async () => {},
-					},
-				];
-			},
+		async () => {
+			attempts++;
+			if (attempts === 1) throw new Error("cloudflared is not reachable");
+			return [
+				{
+					kind: "service",
+					name: "db",
+					localUrl: "http://localhost:5432",
+					publicUrl: "https://example.com",
+					close: async () => {},
+				},
+			];
 		},
-		{ exposeRequested: true },
+		new AbortController().signal,
 	);
 	await planDbExpose(coordinator);
 
@@ -120,37 +106,6 @@ it("opens the tunnels again after an attempt that failed", async () => {
 	expect(attempts).toBe(2);
 	expect(coordinator.hasPendingTargets()).toBe(false);
 	await coordinator.stop();
-});
-
-it("refuses an expose target outside --apps", async () => {
-	const env = {
-		services: { db: { port: 5432, expose: true } },
-		apps: { web: { expose: true }, api: { expose: true } },
-		ports: { db: 5432, web: 3000, api: 4000 },
-		root: process.cwd(),
-	} as unknown as DevEnvironment<
-		Record<string, ServiceConfig>,
-		Record<string, AppConfig>
-	>;
-	const coordinator = createTunnelCoordinator(
-		env,
-		{
-			resolveExposeTargets,
-			stopPublicTunnels,
-			startPublicTunnels: async () => [],
-		},
-		{ exposeRequested: true },
-	);
-
-	await expect(
-		coordinator.planExpose({
-			exposeValue: "db, web,api",
-			appsRequested: true,
-			selectedAppNames: new Set(["web"]),
-			startAppNames: new Set(["web"]),
-			reusedAppNames: new Set(),
-		}),
-	).rejects.toThrow("Expose target not included in --apps: api");
 });
 
 it("keeps the URLs apps printed when its tunnels open and close", async () => {
@@ -167,20 +122,16 @@ it("keeps the URLs apps printed when its tunnels open and close", async () => {
 	});
 	const coordinator = createTunnelCoordinator(
 		env,
-		{
-			resolveExposeTargets,
-			stopPublicTunnels,
-			startPublicTunnels: async () => [
-				{
-					kind: "service",
-					name: "db",
-					localUrl: "http://localhost:5432",
-					publicUrl: "https://db.trycloudflare.com",
-					close: async () => {},
-				},
-			],
-		},
-		{ exposeRequested: true },
+		async () => [
+			{
+				kind: "service",
+				name: "db",
+				localUrl: "http://localhost:5432",
+				publicUrl: "https://db.trycloudflare.com",
+				close: async () => {},
+			},
+		],
+		new AbortController().signal,
 	);
 	await planDbExpose(coordinator);
 	// A wave-1 app printed its own public URL.
@@ -262,28 +213,23 @@ it("inherits a reused app's tunnel URL from the live run serving it, on its port
 	const opened: string[] = [];
 	const coordinator = createTunnelCoordinator(
 		env,
-		{
-			resolveExposeTargets,
-			stopPublicTunnels,
-			startPublicTunnels: async (targets) => {
-				opened.push(...targets.map((target) => target.name));
-				return targets.map((target) => ({
-					...target,
-					localUrl: `http://localhost:${target.port}`,
-					publicUrl: `https://${target.name}-new.trycloudflare.com`,
-					close: async () => {},
-				}));
-			},
+		async (targets) => {
+			opened.push(...targets.map((target) => target.name));
+			return targets.map((target) => ({
+				...target,
+				localUrl: `http://localhost:${target.port}`,
+				publicUrl: `https://${target.name}-new.trycloudflare.com`,
+				close: async () => {},
+			}));
 		},
-		{ exposeRequested: true },
+		new AbortController().signal,
 	);
 
 	try {
 		await coordinator.planExpose({
 			exposeValue: undefined,
-			appsRequested: false,
-			selectedAppNames: new Set(["api", "web", "shop"]),
-			startAppNames: new Set(),
+			appNames: new Set(["api", "web", "shop"]),
+			serviceNames: new Set(),
 			reusedAppNames: new Set(["api", "web", "shop"]),
 		});
 		await coordinator.openOwnedTunnels();

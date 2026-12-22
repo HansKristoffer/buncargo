@@ -19,7 +19,7 @@ export class InfisicalRequestError extends SecretsError {
 }
 
 /** Whether `error` is Infisical refusing a token it no longer accepts. */
-export function isRefusedToken(error: unknown): boolean {
+export function isRefusedToken(error: unknown): error is InfisicalRequestError {
 	return error instanceof InfisicalRequestError && error.status === 401;
 }
 

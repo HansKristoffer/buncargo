@@ -24,14 +24,13 @@ Traps in the cross-cutting modules of `src/core/`. Who owns which concern is the
   `startup-metrics.ts`, `timing.ts` (`PhaseTimer.run` / `withPhase`) and `cli/log.ts`
   (`withJsonOutput`) use `AsyncLocalStorage` the same way so concurrent runs in one process never
   bleed counters, nested phase parents, or stdout/stderr JSON routing.
-- `errors.ts` is a zero-import leaf that owns `RUN_FAILURE_CODES`, `TaggedError`, `CancelledError`
-  and the three-way outcome split (`classifyErrorOutcome`: `interrupted` | `expected` | `defect`).
-  Deliberate cancellations (`CancelledError`, `RunInterrupted`, `AppStopped`,
-  `PromptInterruptedError`, `CommandSignalError`, `AbortError`) are distinct from timeouts
-  (`DeadlineExceededError`, `CommandTimeoutError`, `FileLockTimeoutError`, `TimeoutError`), which
-  stay expected failures. `cli/errors.ts` and `cli/run-failure.ts` read `_tag`, `failureCode`,
-  `cliMessage` and `hints` generically so adding a domain error does not pull its subsystem into
-  the CLI's static import graph.
+- `errors.ts` is a zero-import leaf that owns `RUN_FAILURE_CODES`, `TaggedError` and `CancelledError`.
+  A deliberate cancellation (`isCancellation`: `CancelledError`, `RunInterrupted`, `AppStopped`,
+  `PromptInterruptedError`, `CommandSignalError`, `AbortError`) is told apart from a timeout
+  (`isTimeoutError`: `DeadlineExceededError`, `CommandTimeoutError`, `FileLockTimeoutError`,
+  `TimeoutError`), which is a failure. `cli/errors.ts` and `cli/run-failure.ts` read `_tag`,
+  `failureCode`, `cliMessage` and `hints` generically so adding a domain error does not pull its
+  subsystem into the CLI's static import graph.
 - `scope.ts` owns `ResourceScope` (`withScope`, LIFO finalizers, `onFailure` rollback,
   `deferParallel`, `move()` ownership handoff for library `start()`), `startBackgroundTask`
   (parent-signal cleanup plus backpressured `interrupt()` that aborts and drains), `acquireChecked`
@@ -74,8 +73,8 @@ well-known such key (`ELASTIC_CLOUD_ID`).
   `buildTaskEnv`). `settleEnvs` warns once per key no process resolved, only after every app of the
   start has its env, since a key only one app holds is fine for the rest.
 - `createBlockedEgressReporter` says each new blocked `host:port` at once and sums its repeats per
-  10 s window; known harmless hosts (`harmlessEgress`) are named once. The proxy's `onClose` flushes
-  the open window, so a run ending mid-window loses no count.
+  10 s window; known harmless hosts (`harmlessEgress`) are named once. The proxy flushes the open
+  window as it closes, so a run ending mid-window loses no count.
 
 ## Persisted files and locks
 

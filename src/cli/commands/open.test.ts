@@ -14,6 +14,7 @@ it("names every URL once: apps, then captures, then labels", () => {
 			apps: { web: {}, shopify: {}, worker: {} },
 			services: {},
 			urls: { web: "https://web.localhost" },
+			loopbackUrls: {},
 			publicUrls: { shopify: "https://abc.trycloudflare.com" },
 			captured: {
 				appUrl: "https://abc.trycloudflare.com",
@@ -241,6 +242,7 @@ it("lists a labelled host:port for `url`, never for `open`", () => {
 		apps: { firebase: {} },
 		services: {},
 		urls: { firebase: "http://localhost:4100" },
+		loopbackUrls: {},
 		publicUrls: {},
 		captured: {},
 		details: () => ({

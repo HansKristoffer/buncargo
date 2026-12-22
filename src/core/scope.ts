@@ -1,9 +1,5 @@
 import { abortError } from "./deadline";
-import {
-	CancelledError,
-	classifyErrorOutcome,
-	type ErrorOutcome,
-} from "./errors";
+import { CancelledError } from "./errors";
 
 /**
  * Structured resource scopes, backpressured background tasks, and per-key
@@ -15,26 +11,12 @@ import {
  * ownership handoff (`move`) for library `start()` sessions.
  */
 
-/** Outcome passed to every {@link ResourceScope} finalizer as it closes. */
+/** How a {@link ResourceScope} closed, passed to every finalizer. */
 export type ScopeExit =
-	| { readonly ok: true }
-	| {
-			readonly ok: false;
-			readonly outcome: ErrorOutcome;
-			readonly error: unknown;
-	  };
+	{ readonly ok: true } | { readonly ok: false; readonly error: unknown };
 
 /** A cleanup action registered on a {@link ResourceScope}. */
 type ScopeFinalizer = (exit: ScopeExit) => void | Promise<void>;
-
-/** Build a failed {@link ScopeExit} using buncargo's three-way error taxonomy. */
-export function scopeFailure(error: unknown, signal?: AbortSignal): ScopeExit {
-	return {
-		ok: false,
-		outcome: classifyErrorOutcome(error, signal),
-		error,
-	};
-}
 
 /**
  * A handle to background work bound to a cancellation signal.
@@ -174,11 +156,9 @@ export class ResourceScope {
 	}
 
 	/** Register a rollback finalizer that runs only when closing on failure/interruption. */
-	onFailure(
-		finalizer: (error: unknown, outcome: ErrorOutcome) => void | Promise<void>,
-	): void {
+	onFailure(finalizer: (error: unknown) => void | Promise<void>): void {
 		this.defer((exit) => {
-			if (!exit.ok) return finalizer(exit.error, exit.outcome);
+			if (!exit.ok) return finalizer(exit.error);
 		});
 	}
 
@@ -275,7 +255,6 @@ export class ResourceScope {
 }
 
 interface WithScopeOptions {
-	signal?: AbortSignal;
 	/** Report cleanup errors out-of-band so they never override the body result/error. */
 	onCleanupError?: (error: unknown) => void;
 }
@@ -294,9 +273,10 @@ export async function withScope<T>(
 		value = await body(scope);
 	} catch (error) {
 		try {
-			await scope.close(scopeFailure(error, options.signal), {
-				onError: options.onCleanupError,
-			});
+			await scope.close(
+				{ ok: false, error },
+				{ onError: options.onCleanupError },
+			);
 		} catch (cleanupError) {
 			throw new AggregateError(
 				[error, cleanupError],

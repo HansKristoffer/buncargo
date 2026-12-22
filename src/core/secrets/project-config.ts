@@ -5,9 +5,9 @@
 
 import { join } from "node:path";
 import { isRecord, mapValues } from "hanzio";
-import type { SecretsScopeInput } from "../../types";
+import type { SecretsHolder, SecretsScopeInput } from "../../types";
 import { readJsonDocumentSync } from "../registry-file";
-import { isScopeList, primaryScope } from "./scope";
+import { isScopeList } from "./scope";
 
 /** Read `workspaceId` from `<root>/.infisical.json`, or `undefined` if absent/invalid. */
 export function readInfisicalProjectId(root: string): string | undefined {
@@ -33,98 +33,58 @@ export function fillScopeProjectId(
 	return input.projectId ? input : { ...input, projectId };
 }
 
-function hasAnySecretsField(config: {
-	secrets?: SecretsScopeInput | false;
-	apps?: Record<string, { secrets?: SecretsScopeInput | false }>;
-	seed?: { secrets?: SecretsScopeInput | false };
-	migrations?: { secrets?: SecretsScopeInput | false }[];
-	profiles?: Record<string, { secrets?: SecretsScopeInput | false }>;
-}): boolean {
-	if (config.secrets) return true;
-	if (config.seed?.secrets) return true;
-	if (config.migrations?.some((m) => Boolean(m.secrets))) return true;
-	if (config.apps && Object.values(config.apps).some((a) => Boolean(a.secrets)))
-		return true;
-	if (
-		config.profiles &&
-		Object.values(config.profiles).some((p) => Boolean(p.secrets))
-	)
-		return true;
-	return false;
+/** The parts of a config that can hold a `secrets` scope. */
+interface SecretsHolders extends SecretsHolder {
+	apps?: Record<string, SecretsHolder>;
+	seed?: SecretsHolder;
+	migrations?: SecretsHolder[];
+	profiles?: Record<string, SecretsHolder>;
+}
+
+function hasAnySecretsField(config: SecretsHolders): boolean {
+	const holders = [
+		config,
+		config.seed,
+		...(config.migrations ?? []),
+		...Object.values(config.apps ?? {}),
+		...Object.values(config.profiles ?? {}),
+	];
+	return holders.some((holder) => Boolean(holder?.secrets));
 }
 
 /**
  * Fill omitted `projectId` fields from `<root>/.infisical.json`'s `workspaceId`
  * on declared `secrets` scopes without opting in configs or apps that never
- * declared `secrets`. When top-level `secrets` is `false`, profiles that
- * explicitly re-enable `secrets` still inherit `workspaceId`. The file is read
- * (through `readProjectId`, which may memoize it) only for a config that
- * declares `secrets` somewhere.
+ * declared `secrets`. The file is read (through `readProjectId`, which may
+ * memoize it) only for a config that declares `secrets` somewhere.
  */
-export function applyInfisicalProjectConfig<
-	T extends {
-		secrets?: SecretsScopeInput | false;
-		apps?: Record<string, { secrets?: SecretsScopeInput | false }>;
-		seed?: { secrets?: SecretsScopeInput | false };
-		migrations?: { secrets?: SecretsScopeInput | false }[];
-		profiles?: Record<string, { secrets?: SecretsScopeInput | false }>;
-	},
->(config: T, readProjectId: () => string | undefined): T {
+export function applyInfisicalProjectConfig<T extends SecretsHolders>(
+	config: T,
+	readProjectId: () => string | undefined,
+): T {
 	if (!hasAnySecretsField(config)) return config;
 	const projectId = readProjectId();
 	if (!projectId) return config;
 
-	const topDisabled = config.secrets === false;
-	const defaultProjectId = primaryScope(config.secrets)?.projectId;
-	const nextSecrets =
-		!topDisabled && config.secrets !== undefined
-			? fillScopeProjectId(config.secrets, projectId)
-			: undefined;
-	const effectiveDefaultProjectId =
-		defaultProjectId ?? (nextSecrets ? projectId : undefined);
+	const fill = <H extends SecretsHolder>(holder: H): H =>
+		holder.secrets
+			? { ...holder, secrets: fillScopeProjectId(holder.secrets, projectId) }
+			: holder;
 
-	const nextApps =
-		!topDisabled && config.apps
-			? mapValues(config.apps, (app) =>
-					app.secrets && !effectiveDefaultProjectId
-						? { ...app, secrets: fillScopeProjectId(app.secrets, projectId) }
-						: app,
-				)
-			: undefined;
-	const nextSeed =
-		!topDisabled && config.seed?.secrets && !effectiveDefaultProjectId
-			? {
-					...config.seed,
-					secrets: fillScopeProjectId(config.seed.secrets, projectId),
-				}
-			: config.seed;
-	const nextMigrations = !topDisabled
-		? config.migrations?.map((migration) =>
-				migration.secrets && !effectiveDefaultProjectId
-					? {
-							...migration,
-							secrets: fillScopeProjectId(migration.secrets, projectId),
-						}
-					: migration,
-			)
-		: undefined;
-	const nextProfiles = config.profiles
-		? mapValues(config.profiles, (profile) =>
-				profile.secrets && (!effectiveDefaultProjectId || topDisabled)
-					? {
-							...profile,
-							secrets: fillScopeProjectId(profile.secrets, projectId),
-						}
-					: profile,
-			)
-		: undefined;
+	// Every other scope falls back to the config-level one's project.
+	if (config.secrets) return fill(config);
 
-	return {
+	const { apps, seed, migrations, profiles } = config;
+	const filled = {
 		...config,
-		...(nextSecrets !== undefined ? { secrets: nextSecrets } : {}),
-		...(nextApps !== undefined ? { apps: nextApps } : {}),
-		...(nextSeed !== undefined ? { seed: nextSeed } : {}),
-		...(nextMigrations !== undefined ? { migrations: nextMigrations } : {}),
-		...(nextProfiles !== undefined ? { profiles: nextProfiles } : {}),
+		...(profiles ? { profiles: mapValues(profiles, fill) } : {}),
+	};
+	// Off for all of them, though a profile can turn it back on.
+	if (config.secrets === false) return filled;
+	return {
+		...filled,
+		...(apps ? { apps: mapValues(apps, fill) } : {}),
+		...(seed ? { seed: fill(seed) } : {}),
+		...(migrations ? { migrations: migrations.map(fill) } : {}),
 	};
 }

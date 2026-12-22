@@ -1,6 +1,3 @@
-/** Minimum gap between two reload-failure lines, whatever the cause. */
-const FAILURE_LOG_INTERVAL_MS = 60_000;
-
 export interface ThrottledFailureLog {
 	/** Log this failure unless one was already logged inside the interval. */
 	report: (message: string) => void;
@@ -20,9 +17,10 @@ export interface ThrottledFailureLog {
 export function createThrottledFailureLog(deps: {
 	log: (message: string) => void;
 	now: () => number;
-	intervalMs?: number;
+	/** Minimum gap between two lines, whatever the cause. */
+	intervalMs: number;
 }): ThrottledFailureLog {
-	const intervalMs = deps.intervalMs ?? FAILURE_LOG_INTERVAL_MS;
+	const { intervalMs } = deps;
 	let lastLoggedAt: number | undefined;
 	let suppressed = 0;
 

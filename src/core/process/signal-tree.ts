@@ -5,8 +5,8 @@ import {
 	walkDescendants,
 } from "./process-walk";
 
-/** `ppid -> direct child pids` from one `ps`; empty when `ps` cannot run. */
-function psChildrenMap(): Map<number, number[]> {
+/** Every process under its parent's pid, from one `ps`; empty when `ps` cannot run. */
+function psChildrenByParent(): Map<number, { pid: number; ppid: number }[]> {
 	const { exitCode, stdout } = runSync(["ps", "-eo", "pid=,ppid="]);
 	const lines = exitCode === 0 ? stdout.split(/\r?\n/) : [];
 	const rows = lines.flatMap((line) => {
@@ -14,24 +14,18 @@ function psChildrenMap(): Map<number, number[]> {
 		const valid = Number.isInteger(pid) && pid > 0 && Number.isInteger(ppid);
 		return valid ? [{ pid, ppid }] : [];
 	});
-	const byParent = childrenByParent(rows);
-	return new Map(
-		[...byParent].map(([ppid, children]) => [
-			ppid,
-			children.map((child) => child.pid),
-		]),
-	);
+	return childrenByParent(rows);
 }
 
 /** `pid` and every process below it: from `/proc`, else from one `ps`. */
 export function collectProcessTree(pid: number): number[] {
-	let psChildren: Map<number, number[]> | undefined;
+	let fromPs: ReturnType<typeof psChildrenByParent> | undefined;
 	const childrenOf = (current: number): number[] => {
 		const linuxChildren = linuxChildPids(current);
 		if (linuxChildren !== undefined) return linuxChildren;
 
-		psChildren ??= psChildrenMap();
-		return psChildren.get(current) ?? [];
+		fromPs ??= psChildrenByParent();
+		return (fromPs.get(current) ?? []).map((child) => child.pid);
 	};
 	return [pid, ...walkDescendants(pid, childrenOf, (child) => child)];
 }

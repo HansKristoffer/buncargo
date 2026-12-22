@@ -11,6 +11,7 @@ import {
 	type RunEntry,
 	readLiveRuns,
 } from "../../core/run-registry";
+import { interpolateCliName } from "../../core/runtime-flags";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import type { RunsJson } from "../json-documents";
 import * as log from "../log";
@@ -26,8 +27,10 @@ import * as log from "../log";
  * still works with `--no-docker-autostart` or a stopped Docker.
  */
 async function showRuns(json: boolean): Promise<void> {
-	const runs = await readLiveRuns();
-	const leases = await readLeases().catch(() => []);
+	const [runs, leases] = await Promise.all([
+		readLiveRuns(),
+		readLeases().catch(() => []),
+	]);
 	const now = Date.now();
 	const proxy = readProxyActivity(now);
 	const connections = await readRunConnections(runs, now);
@@ -79,7 +82,7 @@ function printRun(run: RunEntry, idle: string | undefined): void {
 	const branch = run.branch ? `  (${run.branch})` : "";
 	log.line(`  ${label}${branch}  pid ${run.pid}`);
 	log.line(`    root: ${run.root}`);
-	if (run.sessionId) log.line(`    run: ${run.sessionId}`);
+	log.line(`    run: ${run.sessionId}`);
 	if (run.profile) log.line(`    profile: ${run.profile}`);
 	if (idle) log.line(`    detached: ${idle}`);
 
@@ -93,7 +96,11 @@ function printRun(run: RunEntry, idle: string | undefined): void {
 			log.line(`      public: ${app.publicUrl}`);
 		}
 		if (app.integrations?.expo) {
-			log.line(`      simulator: bunx buncargo expo sim ${app.name}`);
+			log.line(
+				interpolateCliName(
+					`      simulator: bunx buncargo expo sim ${app.name}`,
+				),
+			);
 		}
 		if (app.exclusive) {
 			log.line(`      lease: ${app.exclusive}`);

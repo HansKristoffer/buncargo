@@ -4,19 +4,16 @@ import { askChoice, isInteractive } from "../../core/prompt";
 import { isCI } from "../../core/runtime-flags";
 import { plural } from "../../core/style";
 import { internalsOf } from "../../environment/internals";
-import type { AnyDevEnvironment, CheckContext, SetupCheck } from "../../types";
+import type { CheckContext, SetupCheck } from "../../types";
 import type { CheckResult } from "../checks";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import { CliError } from "../errors";
 import * as log from "../log";
 
-function printResult(
-	result: CheckResult,
-	isWarningCheck: (r: CheckResult) => boolean,
-): void {
+function printResult(result: CheckResult, isWarning: boolean): void {
 	const detail = result.detail ? ` (${result.detail})` : "";
 	if (result.ok) log.done(result.check.name);
-	else if (isWarningCheck(result)) log.warn(`${result.check.name}${detail}`);
+	else if (isWarning) log.warn(`${result.check.name}${detail}`);
 	else log.error(`${result.check.name}${detail}`);
 }
 
@@ -72,7 +69,7 @@ async function setup(values: {
 		import("../checks"),
 		import("../core-checks"),
 	]);
-	const env = (await loadDevEnv()) as AnyDevEnvironment;
+	const env = await loadDevEnv();
 	const internals = internalsOf(env);
 	const ctx = buildCheckContext(env, internals);
 	const checks = allChecks(env, internals.config.setupChecks, {
@@ -83,7 +80,7 @@ async function setup(values: {
 	const canAsk = !autoFix && isInteractive();
 
 	const results = await runChecks(checks, ctx);
-	for (const result of results) printResult(result, isWarning);
+	for (const result of results) printResult(result, isWarning(result));
 
 	let skipped = 0;
 	for (const result of results) {

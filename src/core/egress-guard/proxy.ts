@@ -5,10 +5,15 @@
  * checkout's port block. In `"block"` mode, non-allowlisted outbound requests
  * fail fast with HTTP 403 and a clear message; in `"warn"` mode, they are
  * reported and forwarded.
+ *
+ * Load it through `startEgressGuardProxy` in `index.ts`, which waits for the
+ * first guarded run: the Node servers it imports cost about 10 ms.
  */
 
-import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import type { Socket } from "node:net";
+import { createServer, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { connect, type Socket } from "node:net";
+import type { ResolvedEgressGuardConfig } from "../../types";
 import { listenLoopback } from "../connect/endpoint";
 import {
 	compileAllowRules,
@@ -28,8 +33,6 @@ export interface BlockedEgressEvent {
 export interface EgressGuardProxy {
 	readonly port: number;
 	readonly url: string;
-	/** Let these exact hostnames through from now on (`allowHostsOf`, resolved per process). */
-	allowHosts(hosts: readonly string[]): void;
 	/**
 	 * One guarded process's final `env` (`admin`, `task "routes"`): the hosts
 	 * of its `allowHostsOf` URLs go through from now on, and a key of a
@@ -45,18 +48,6 @@ export interface EgressGuardProxy {
 	 */
 	settleEnvs(): void;
 	close(): Promise<void>;
-}
-
-interface StartEgressGuardProxyOptions {
-	readonly allow: readonly string[];
-	readonly mode: "block" | "warn";
-	readonly onBlocked?: (event: BlockedEgressEvent) => void;
-	/** Called as the proxy closes, before its sockets go. */
-	readonly onClose?: () => void;
-	/** `egressGuard.allowHostsOf`, learned per process with `learnEnv`. */
-	readonly allowHostsOf: readonly string[];
-	/** Where `learnEnv` and `settleEnvs` say what they warn about. */
-	readonly onEnvWarning: (line: string) => void;
 }
 
 function parseStrictPort(raw: string): number | undefined {
@@ -96,10 +87,15 @@ function blockedBody(host: string, port: number): string {
 	return `Blocked by buncargo egressGuard: outbound connection to ${host}:${port} is not allowlisted. Add "${host}" to egressGuard.allow in dev.config.ts to permit it.\n`;
 }
 
+/** How every line about a call starts: what was done with it, and where it went. */
+function describeEgress(event: BlockedEgressEvent): string {
+	const action = event.mode === "block" ? "Blocked" : "Allowed (warn)";
+	return `${action} outbound ${event.method} to ${event.host}:${event.port}`;
+}
+
 /** One-line summary of a blocked or warn-mode egress event for logs and warnings. */
 export function formatBlockedEgress(event: BlockedEgressEvent): string {
-	const action = event.mode === "block" ? "Blocked" : "Allowed (warn)";
-	return `${action} outbound ${event.method} to ${event.host}:${event.port} (add "${event.host}" to egressGuard.allow to permit)`;
+	return `${describeEgress(event)} (add "${event.host}" to egressGuard.allow to permit)`;
 }
 
 /** How long repeats of one blocked `host:port` are counted before a line sums them up. */
@@ -126,13 +122,12 @@ export interface BlockedEgressReporter {
 export function createBlockedEgressReporter(
 	say: (line: string) => void,
 	deps: {
-		windowMs?: number;
+		windowMs: number;
 		/** Run `fn` after `ms`; returns what cancels it. */
-		schedule?: (fn: () => void, ms: number) => () => void;
-	} = {},
+		schedule: (fn: () => void, ms: number) => () => void;
+	},
 ): BlockedEgressReporter {
-	const windowMs = deps.windowMs ?? EGRESS_REPEAT_WINDOW_MS;
-	const schedule = deps.schedule ?? scheduleUnref;
+	const { windowMs, schedule } = deps;
 	const harmlessSaid = new Set<string>();
 	// Per `mode host:port`: the last event, its repeats in the open window,
 	// and what cancels the window's end.
@@ -142,11 +137,9 @@ export function createBlockedEgressReporter(
 	>();
 
 	const sayRepeats = (event: BlockedEgressEvent, repeats: number) => {
-		const action = event.mode === "block" ? "Blocked" : "Allowed (warn)";
 		const seconds = Math.round(windowMs / 1000);
-		const target = `${event.host}:${event.port}`;
 		say(
-			`${action} outbound ${event.method} to ${target} again (×${repeats} within ${seconds}s; add "${event.host}" to egressGuard.allow to permit)`,
+			`${describeEgress(event)} again (×${repeats} within ${seconds}s; add "${event.host}" to egressGuard.allow to permit)`,
 		);
 	};
 
@@ -168,9 +161,8 @@ export function createBlockedEgressReporter(
 			if (what !== undefined) {
 				if (harmlessSaid.has(host)) return;
 				harmlessSaid.add(host);
-				const action = event.mode === "block" ? "Blocked" : "Allowed (warn)";
 				say(
-					`${action} outbound ${event.method} to ${event.host}:${event.port}, ${what} (harmless; further calls to ${host} are not shown)`,
+					`${describeEgress(event)}, ${what} (harmless; further calls to ${host} are not shown)`,
 				);
 				return;
 			}
@@ -202,140 +194,123 @@ function scheduleUnref(fn: () => void, ms: number): () => void {
 	return () => clearTimeout(timer);
 }
 
-/** Start the loopback egress proxy on `127.0.0.1:0`. */
+/**
+ * Start the loopback egress proxy on `127.0.0.1:0`. `say` gets a line for each
+ * call it blocked or let through with a warning, and for each guarded
+ * process's env it warns about ({@link createGuardedEnvLedger}).
+ */
 export async function startEgressGuardProxy(
-	options: StartEgressGuardProxyOptions,
+	guard: Pick<ResolvedEgressGuardConfig, "allow" | "allowHostsOf" | "mode">,
+	say: (line: string) => void,
 ): Promise<EgressGuardProxy> {
-	// Loaded here: only a guarded run serves, and at the top they cost every
-	// command that loads an environment about 10 ms.
-	const [{ createServer, request: httpRequest }, https, net] =
-		await Promise.all([
-			import("node:http"),
-			import("node:https"),
-			import("node:net"),
-		]);
-	const httpsRequest = https.request;
-	const netConnect = net.connect;
+	const reporter = createBlockedEgressReporter(say, {
+		windowMs: EGRESS_REPEAT_WINDOW_MS,
+		schedule: scheduleUnref,
+	});
+	const guardedEnvs = createGuardedEnvLedger(guard.allowHostsOf, say);
 	const sockets = new Set<Socket>();
 	// Hosts learned once the guarded processes' env is final (`allowHostsOf`):
 	// exact names, kept out of `allow` so none is ever read as a pattern or port.
 	const learned = new Set<string>();
-	const matchesAllow = compileAllowRules(options.allow);
-	const isAllowed = (host: string, port: number) =>
-		learned.has(normalizeHost(host)) || matchesAllow(host, port);
+	const matchesAllow = compileAllowRules(guard.allow);
 	let boundPort = 0;
+
+	/** Report a call the allowlist does not name; true when it must not go out. */
+	const refuses = (method: string, host: string, port: number): boolean => {
+		if (learned.has(normalizeHost(host)) || matchesAllow(host, port)) {
+			return false;
+		}
+		reporter.report({ method, host, port, mode: guard.mode });
+		return guard.mode === "block";
+	};
+	/** A call to the proxy itself, which would recurse. */
+	const targetsSelf = (host: string, port: number): boolean =>
+		isLoopbackHost(host) && port === boundPort;
 	const trackSocket = (socket: Socket) => {
 		sockets.add(socket);
 		socket.once("close", () => sockets.delete(socket));
 	};
 
-	const server: Server = createServer(
-		(req: IncomingMessage, res: ServerResponse) => {
-			let target: URL;
-			try {
-				const rawUrl = req.url ?? "";
-				if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl)) {
-					target = new URL(rawUrl);
-				} else {
-					const hostHeader = req.headers.host?.trim();
-					if (!hostHeader) {
-						res.writeHead(400, { "content-type": "text/plain" });
-						res.end("Missing Host header on proxy request\n");
-						return;
-					}
-					target = new URL(`http://${hostHeader}${rawUrl}`);
-				}
-			} catch {
-				res.writeHead(400, { "content-type": "text/plain" });
-				res.end("Bad proxy request URL\n");
-				return;
-			}
+	const server = createServer((req, res) => {
+		const badRequest = (reason: string) => {
+			res.writeHead(400, { "content-type": "text/plain" });
+			res.end(`${reason}\n`);
+		};
 
-			if (target.protocol !== "http:" && target.protocol !== "https:") {
-				res.writeHead(400, { "content-type": "text/plain" });
-				res.end(`Unsupported proxy scheme: ${target.protocol}\n`);
-				return;
-			}
+		const rawUrl = req.url ?? "";
+		const isAbsolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl);
+		const hostHeader = req.headers.host?.trim();
+		if (!isAbsolute && !hostHeader) {
+			return badRequest("Missing Host header on proxy request");
+		}
 
-			const host = normalizeHost(target.hostname);
-			const port = target.port
-				? parseStrictPort(target.port)
-				: target.protocol === "https:"
-					? 443
-					: 80;
-			if (port === undefined) {
-				res.writeHead(400, { "content-type": "text/plain" });
-				res.end("Invalid proxy target port\n");
-				return;
-			}
+		const target = URL.parse(
+			isAbsolute ? rawUrl : `http://${hostHeader}${rawUrl}`,
+		);
+		if (!target) return badRequest("Bad proxy request URL");
+		if (target.protocol !== "http:" && target.protocol !== "https:") {
+			return badRequest(`Unsupported proxy scheme: ${target.protocol}`);
+		}
 
-			// Refuse requests targeting this proxy's own port to prevent recursion.
-			if (isLoopbackHost(host) && port === boundPort) {
-				res.writeHead(400, { "content-type": "text/plain" });
-				res.end("Refusing self-proxied request to buncargo egressGuard\n");
-				return;
-			}
-
-			const allowed = isAllowed(host, port);
-			if (!allowed) {
-				options.onBlocked?.({
-					method: req.method ?? "GET",
-					host,
-					port,
-					mode: options.mode,
-				});
-				if (options.mode === "block") {
-					res.writeHead(403, {
-						"content-type": "text/plain",
-						"x-buncargo-egress-blocked": "1",
-					});
-					res.end(blockedBody(host, port));
-					return;
-				}
-			}
-
-			const headers = { ...req.headers };
-			delete headers["proxy-connection"];
-			const makeRequest =
-				target.protocol === "https:" ? httpsRequest : httpRequest;
-			const upstream = makeRequest(
-				{
-					hostname: host,
-					port,
-					method: req.method,
-					path: `${target.pathname}${target.search}`,
-					headers,
-				},
-				(upstreamRes) => {
-					if (res.destroyed || res.writableEnded) {
-						upstreamRes.resume();
-						return;
-					}
-					upstreamRes.on("error", () => {
-						if (!res.destroyed) res.destroy();
-					});
-					res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
-					upstreamRes.pipe(res);
-				},
+		const host = normalizeHost(target.hostname);
+		const defaultPort = target.protocol === "https:" ? 443 : 80;
+		const port = target.port ? parseStrictPort(target.port) : defaultPort;
+		if (port === undefined) return badRequest("Invalid proxy target port");
+		if (targetsSelf(host, port)) {
+			return badRequest(
+				"Refusing self-proxied request to buncargo egressGuard",
 			);
-			const abortUpstream = () => {
-				if (!res.writableEnded) upstream.destroy();
-			};
-			req.on("aborted", abortUpstream);
-			req.on("error", abortUpstream);
-			res.on("close", abortUpstream);
-			upstream.on("error", (error) => {
-				if (res.destroyed || res.writableEnded) return;
-				if (res.headersSent) {
-					res.destroy(error);
+		}
+		if (refuses(req.method ?? "GET", host, port)) {
+			res.writeHead(403, {
+				"content-type": "text/plain",
+				"x-buncargo-egress-blocked": "1",
+			});
+			res.end(blockedBody(host, port));
+			return;
+		}
+
+		const headers = { ...req.headers };
+		delete headers["proxy-connection"];
+		const makeRequest =
+			target.protocol === "https:" ? httpsRequest : httpRequest;
+		const upstream = makeRequest(
+			{
+				hostname: host,
+				port,
+				method: req.method,
+				path: `${target.pathname}${target.search}`,
+				headers,
+			},
+			(upstreamRes) => {
+				if (res.destroyed || res.writableEnded) {
+					upstreamRes.resume();
 					return;
 				}
-				res.writeHead(502, { "content-type": "text/plain" });
-				res.end(`Proxy upstream error: ${error.message}\n`);
-			});
-			req.pipe(upstream);
-		},
-	);
+				upstreamRes.on("error", () => {
+					if (!res.destroyed) res.destroy();
+				});
+				res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+				upstreamRes.pipe(res);
+			},
+		);
+		const abortUpstream = () => {
+			if (!res.writableEnded) upstream.destroy();
+		};
+		req.on("aborted", abortUpstream);
+		req.on("error", abortUpstream);
+		res.on("close", abortUpstream);
+		upstream.on("error", (error) => {
+			if (res.destroyed || res.writableEnded) return;
+			if (res.headersSent) {
+				res.destroy(error);
+				return;
+			}
+			res.writeHead(502, { "content-type": "text/plain" });
+			res.end(`Proxy upstream error: ${error.message}\n`);
+		});
+		req.pipe(upstream);
+	});
 
 	server.on("connection", trackSocket);
 	server.on("clientError", (_error, socket) => {
@@ -344,36 +319,22 @@ export async function startEgressGuardProxy(
 		}
 	});
 
-	server.on("connect", (req: IncomingMessage, clientSocket: Socket, head) => {
+	server.on("connect", (req, clientSocket: Socket, head) => {
 		const target = parseConnectAuthority(req.url ?? "");
-		if (!target) {
+		if (!target || targetsSelf(target.host, target.port)) {
 			clientSocket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
 			return;
 		}
-		if (isLoopbackHost(target.host) && target.port === boundPort) {
-			clientSocket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
+		if (refuses("CONNECT", target.host, target.port)) {
+			const body = blockedBody(target.host, target.port);
+			clientSocket.end(
+				`HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nX-Buncargo-Egress-Blocked: 1\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+			);
 			return;
-		}
-
-		const allowed = isAllowed(target.host, target.port);
-		if (!allowed) {
-			options.onBlocked?.({
-				method: "CONNECT",
-				host: target.host,
-				port: target.port,
-				mode: options.mode,
-			});
-			if (options.mode === "block") {
-				const body = blockedBody(target.host, target.port);
-				clientSocket.end(
-					`HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nX-Buncargo-Egress-Blocked: 1\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
-				);
-				return;
-			}
 		}
 
 		let established = false;
-		const upstream = netConnect(target.port, normalizeHost(target.host), () => {
+		const upstream = connect(target.port, normalizeHost(target.host), () => {
 			if (clientSocket.destroyed) {
 				upstream.destroy();
 				return;
@@ -411,29 +372,17 @@ export async function startEgressGuardProxy(
 	server.on("error", () => {});
 
 	let closed = false;
-	const guardedEnvs = createGuardedEnvLedger(
-		options.allowHostsOf,
-		options.onEnvWarning,
-	);
-	const allowHosts = (hosts: readonly string[]) => {
-		for (const host of hosts) {
-			const normalized = normalizeHost(host);
-			if (normalized) learned.add(normalized);
-		}
-	};
-
 	return {
 		port: boundPort,
 		url: `http://127.0.0.1:${boundPort}`,
-		allowHosts,
 		learnEnv: (process, env) => {
-			allowHosts(guardedEnvs.learn(process, env));
+			for (const host of guardedEnvs.learn(process, env)) learned.add(host);
 		},
 		settleEnvs: () => guardedEnvs.settle(),
 		close: async () => {
 			if (closed) return;
 			closed = true;
-			options.onClose?.();
+			reporter.flush();
 			for (const socket of sockets) socket.destroy();
 			sockets.clear();
 			await new Promise<void>((resolve) => {

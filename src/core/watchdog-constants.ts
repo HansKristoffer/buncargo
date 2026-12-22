@@ -23,6 +23,21 @@ export function getWatchdogLockFile(): string {
 }
 
 /**
+ * Held by a caller while it starts a watchdog, so only one ever does, and by
+ * a runner while it exits (`exitUnlessClaimed`).
+ *
+ * Distinct from the runner's own lock, and it has to be: the runner holds
+ * that one for its whole life, so a spawner cannot keep it across the spawn
+ * without deadlocking the process it just started. Without this second file
+ * two callers each spawn a runner, and the loser, which exits silently on
+ * the lock it cannot get, can instead start *after* the winner has been
+ * stopped, and quietly become the watchdog nobody asked for.
+ */
+export function getWatchdogSpawnLockFile(): string {
+	return `${getWatchdogPidFile()}.spawn`;
+}
+
+/**
  * How long a crashed run's containers are kept before they are reclaimed.
  *
  * Reached only once the owning process is gone without releasing, so it

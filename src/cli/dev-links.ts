@@ -10,7 +10,6 @@ import { CliError } from "./errors";
 /** One missing linked repo scheduled to start via `buncargo dev --with-links`. */
 interface PlannedLinkStart {
 	readonly name: string;
-	readonly project: string;
 	readonly targetRoot: string;
 	readonly required: boolean;
 	readonly profile?: string;
@@ -31,25 +30,16 @@ export function planLinkedStarts(
 	phase: "before" | "after",
 ): PlannedLinkStart[] {
 	const wantRequired = phase === "before";
-	const planned: PlannedLinkStart[] = [];
+	return inspections.flatMap((item) => {
+		const { name, targetRoot, required } = item;
+		const isMissing =
+			item.status === "not-running" && required === wantRequired;
+		if (!isMissing || item.pinMissing || item.pinProjectMismatch) return [];
+		if (!targetRoot) return [];
 
-	for (const item of inspections) {
-		if (item.status !== "not-running") continue;
-		if (item.required !== wantRequired) continue;
-		if (item.pinMissing || item.pinProjectMismatch) continue;
-		if (!item.targetRoot) continue;
-
-		const profile = linksConfig?.[item.name]?.profile;
-		planned.push({
-			name: item.name,
-			project: item.project,
-			targetRoot: item.targetRoot,
-			required: item.required,
-			...(profile ? { profile } : {}),
-		});
-	}
-
-	return planned;
+		const profile = linksConfig?.[name]?.profile;
+		return [{ name, targetRoot, required, profile }];
+	});
 }
 
 /**
@@ -87,9 +77,7 @@ const LINKED_CHILD_STRIP_ENV = [
  * (which already strips connect tokens and `BUNCARGO_DETACHED`) minus
  * {@link LINKED_CHILD_STRIP_ENV}.
  */
-export function linkedStartEnv(
-	baseEnv: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
+export function linkedStartEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 	const env = agentAwareProcessEnv(baseEnv);
 	for (const key of LINKED_CHILD_STRIP_ENV) {
 		delete env[key];
@@ -97,29 +85,22 @@ export function linkedStartEnv(
 	return env;
 }
 
-interface LinkedStartResult {
-	readonly target: PlannedLinkStart;
-	readonly exitCode: number;
-	readonly output: string;
-}
-
 interface StartLinkedOptions {
-	readonly signal?: AbortSignal;
+	readonly signal: AbortSignal;
+	readonly onStart: (target: PlannedLinkStart) => void;
+	readonly onDone: (target: PlannedLinkStart) => void;
+	readonly onWarning: (message: string) => void;
+	/** Test seams; default to this CLI and a real process. */
 	readonly cli?: CliInvocation;
-	readonly onStart?: (target: PlannedLinkStart) => void;
-	readonly onDone?: (target: PlannedLinkStart) => void;
-	readonly onWarning?: (message: string) => void;
-	readonly runSpawn?: (
-		argv: readonly string[],
-		options: { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal },
-	) => Promise<{ exitCode: number; output: string }>;
+	readonly runSpawn?: typeof defaultSpawn;
 }
 
 async function defaultSpawn(
 	argv: readonly string[],
-	options: { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal },
+	options: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal },
 ): Promise<{ exitCode: number; output: string }> {
-	options.signal?.throwIfAborted();
+	const { signal } = options;
+	signal.throwIfAborted();
 	const child = Bun.spawn([...argv], {
 		cwd: options.cwd,
 		env: options.env,
@@ -134,7 +115,7 @@ async function defaultSpawn(
 			// Process already exited.
 		}
 	};
-	options.signal?.addEventListener("abort", onAbort, { once: true });
+	signal.addEventListener("abort", onAbort, { once: true });
 	try {
 		const [exitCode, stdout, stderr] = await Promise.all([
 			child.exited,
@@ -146,13 +127,8 @@ async function defaultSpawn(
 			output: [stdout.trim(), stderr.trim()].filter(Boolean).join("\n"),
 		};
 	} finally {
-		options.signal?.removeEventListener("abort", onAbort);
+		signal.removeEventListener("abort", onAbort);
 	}
-}
-
-function outputTail(output: string, maxLines = 15): string[] {
-	if (!output.trim()) return [];
-	return output.trim().split("\n").slice(-maxLines);
 }
 
 /**
@@ -162,70 +138,47 @@ function outputTail(output: string, maxLines = 15): string[] {
  */
 export async function startLinkedCheckouts(
 	targets: readonly PlannedLinkStart[],
-	options: StartLinkedOptions = {},
-): Promise<LinkedStartResult[]> {
-	if (targets.length === 0) return [];
-	options.signal?.throwIfAborted();
-
-	const cli = options.cli ?? buncargoCli();
-	const runSpawn = options.runSpawn ?? defaultSpawn;
-	const env = linkedStartEnv();
+	options: StartLinkedOptions,
+): Promise<void> {
+	const { signal, cli = buncargoCli(), runSpawn = defaultSpawn } = options;
+	signal.throwIfAborted();
+	const env = linkedStartEnv(process.env);
 
 	// Independent linked repos boot concurrently so multi-repo startup waits
 	// for the slowest companion rather than their sum.
 	const results = await Promise.all(
-		targets.map(async (target): Promise<LinkedStartResult> => {
-			options.signal?.throwIfAborted();
-			options.onStart?.(target);
+		targets.map(async (target) => {
+			options.onStart(target);
 
 			const argv = buildLinkedStartArgv(cli, target);
-			let outcome: { exitCode: number; output: string };
-			try {
-				outcome = await runSpawn(argv, {
-					cwd: target.targetRoot,
-					env,
-					signal: options.signal,
-				});
-			} catch (error) {
-				if (options.signal?.aborted) throw error;
-				outcome = { exitCode: 1, output: getErrorMessage(error) };
-			}
+			const spawned = runSpawn(argv, { cwd: target.targetRoot, env, signal });
+			const outcome = await spawned.catch((error: unknown) => {
+				if (signal.aborted) throw error;
+				return { exitCode: 1, output: getErrorMessage(error) };
+			});
 
-			if (outcome.exitCode === 0) {
-				options.onDone?.(target);
-			}
-
-			return {
-				target,
-				exitCode: outcome.exitCode,
-				output: outcome.output,
-			};
+			if (outcome.exitCode === 0) options.onDone(target);
+			return { target, ...outcome };
 		}),
 	);
+	// The stop killed the ones still starting: they did not fail.
+	signal.throwIfAborted();
 
 	for (const { target, exitCode, output } of results) {
 		if (exitCode === 0) continue;
 
-		const quotedRoot = shellQuote(target.targetRoot);
-		const manualCmd = target.profile
-			? `cd ${quotedRoot} && bunx buncargo dev --detach --profile=${shellQuote(target.profile)}`
-			: `cd ${quotedRoot} && bunx buncargo dev --detach`;
+		const { name, targetRoot, profile } = target;
+		const profileFlag = profile ? ` --profile=${shellQuote(profile)}` : "";
+		const manualCmd = `cd ${shellQuote(targetRoot)} && bunx buncargo dev --detach${profileFlag}`;
+		const lines = output.trim() ? output.trim().split("\n") : [];
 		if (target.required) {
 			throw new CliError(
-				`Failed to start required linked repo "${target.name}" (${target.targetRoot}) with exit code ${exitCode}.`,
-				[
-					...outputTail(output),
-					`Start it directly to inspect: \`${manualCmd}\``,
-				],
+				`Failed to start required linked repo "${name}" (${targetRoot}) with exit code ${exitCode}.`,
+				[...lines.slice(-15), `Start it directly to inspect: \`${manualCmd}\``],
 			);
 		}
 
-		const tail = outputTail(output, 5).join("\n");
-		const detail = tail ? `\n${tail}` : "";
-		options.onWarning?.(
-			`Could not start optional linked repo "${target.name}" (${target.targetRoot}, exit ${exitCode}). Start it manually with \`${manualCmd}\`.${detail}`,
-		);
+		const failure = `Could not start optional linked repo "${name}" (${targetRoot}, exit ${exitCode}). Start it manually with \`${manualCmd}\`.`;
+		options.onWarning([failure, ...lines.slice(-5)].join("\n"));
 	}
-
-	return results;
 }

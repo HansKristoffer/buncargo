@@ -1,8 +1,8 @@
-import { statSync } from "node:fs";
 import { getErrorMessage } from "hanzio";
 import { withFileLock } from "../file-lock";
 import { rememberCertNames } from "./cert-names";
 import {
+	certificateFingerprint,
 	certNeedsRenewal,
 	hostnamesForCertificate,
 } from "./certificate-inspect";
@@ -27,6 +27,13 @@ import { loadHostRoutes } from "./registry";
  * other run's named hosts wait on, so a hung mkcert must not hold it.
  */
 const MINT_TIMEOUT_MS = 30_000;
+
+/**
+ * How long a run waits for that lock: longer than one mint may hold it. A run
+ * that gives up first falls back to `localhost:port`, though the certificate
+ * it waited for was about to cover it.
+ */
+const MINT_LOCK_TIMEOUT_MS = MINT_TIMEOUT_MS + 5_000;
 
 /** Where a mint gets `mkcert`: the binary already installed, or a download. */
 export interface MkcertSource {
@@ -60,19 +67,8 @@ async function downloadMkcert(mkcert: MkcertSource): Promise<string> {
 /** Result of {@link syncCertificateForRoutes}, used to skip redundant re-syncs. */
 export interface SyncCertificateResult {
 	minted: boolean;
-	certStat?: { mtimeMs: number; ino: number };
-}
-
-/** Read `(mtimeMs, ino)` of the leaf cert file, or undefined if missing. */
-export function readCertStat(
-	certPath = getCertPath(),
-): { mtimeMs: number; ino: number } | undefined {
-	try {
-		const stat = statSync(certPath);
-		return { mtimeMs: stat.mtimeMs, ino: stat.ino };
-	} catch {
-		return undefined;
-	}
+	/** {@link certificateFingerprint} as the sync left the pair. */
+	fingerprint: string;
 }
 
 /**
@@ -98,45 +94,45 @@ export async function syncCertificateForRoutes(
 		 * it, so this project keeps its coverage while it is not running.
 		 */
 		root?: string;
+		/** Ends the wait for the lock. */
+		signal?: AbortSignal;
 	} = {},
 ): Promise<SyncCertificateResult> {
 	const certPath = getCertPath();
 	const include = options.include ?? [];
 	let mkcertPath = mkcert.installed();
 
-	for (;;) {
-		const outcome = await withFileLock(certPath, async () => {
-			const routes = await loadHostRoutes();
+	const sync = async (): Promise<SyncCertificateResult | undefined> => {
+		const routes = await loadHostRoutes();
 
-			// Remembered names as well as live routes, so a stopped project keeps
-			// its coverage (`cert-names.ts`).
-			const remembered = await rememberCertNames({
-				root: options.root,
-				names: include,
-			});
-			const hostnames = [
-				...new Set([
-					...routes.map((route) => route.hostname),
-					...include,
-					...remembered,
-				]),
-			].sort();
-			const wanted = hostnamesForCertificate(hostnames);
+		// Remembered names as well as live routes, so a stopped project keeps
+		// its coverage (`cert-names.ts`).
+		const remembered = await rememberCertNames({
+			root: options.root,
+			names: include,
+		});
+		const wanted = hostnamesForCertificate([
+			...routes.map((route) => route.hostname),
+			...include,
+			...remembered,
+		]);
 
+		const due = certNeedsRenewal(certPath, wanted);
+		if (due) {
 			// Downloading can take minutes. Release the lock so the daemon can
 			// go on reading the last valid certificate, then recompute the
 			// union, which a concurrent run may have widened.
-			if (!mkcertPath && certNeedsRenewal(certPath, wanted)) {
-				return undefined;
-			}
+			if (!mkcertPath) return undefined;
+			mintCert(wanted, { mkcertPath, timeoutMs: MINT_TIMEOUT_MS });
+		}
+		return { minted: due, fingerprint: certificateFingerprint() };
+	};
 
-			const minted = mintCert(wanted, {
-				mkcertPath,
-				timeoutMs: MINT_TIMEOUT_MS,
-			});
-			return { minted, certStat: readCertStat(certPath) };
+	for (;;) {
+		const outcome = await withFileLock(certPath, sync, {
+			timeoutMs: MINT_LOCK_TIMEOUT_MS,
+			signal: options.signal,
 		});
-
 		if (outcome) return outcome;
 
 		mkcertPath = await downloadMkcert(mkcert);

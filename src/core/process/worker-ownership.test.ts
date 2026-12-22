@@ -73,9 +73,13 @@ it("serializes simultaneous worker starts and supports explicit takeover", async
 		startDevServers(
 			resolveApps({ jobs: { kind: "worker", devCommand: command } }),
 			root,
-			{ jobs: {} },
+			() => ({}),
 			{},
-			{ verbose: false, skipContainers: true, deferPublicUrlApps: false },
+			{
+				verbose: false,
+				skipContainers: true,
+				waitForHealth: async () => {},
+			},
 		);
 	const starts = await Promise.allSettled([run(), run()]);
 	expect(starts.filter((result) => result.status === "fulfilled")).toHaveLength(
@@ -103,12 +107,13 @@ it("an unexpected zero exit fails supervision and reports the worker", async () 
 				},
 			}),
 			root,
-			{ jobs: {} },
+			() => ({}),
 			{},
 			{
 				verbose: false,
 				skipContainers: true,
 				waitForExit: true,
+				waitForHealth: async () => {},
 				onAppPhase: (name, life) => {
 					if (life.phase === "down") exits.push(name);
 				},
@@ -124,7 +129,7 @@ it("cancels an owned worker while readiness is pending", async () => {
 	const running = startDevServers(
 		resolveApps({ jobs: { kind: "worker", devCommand: command } }),
 		root,
-		{ jobs: {} },
+		() => ({}),
 		{},
 		{
 			verbose: false,
@@ -182,9 +187,11 @@ function exitedChild(): AppChild {
 
 it("hands a non-essential worker that died while being claimed to the supervisor", async () => {
 	const root = fixture();
-	await expect(spawnOwnedWorker(root, "jobs", exitedChild)).rejects.toThrow(
-		'Worker "jobs" exited before process startup',
-	);
+	await expect(
+		spawnOwnedWorker(root, "jobs", exitedChild, undefined, {
+			allowEarlyExit: false,
+		}),
+	).rejects.toThrow('Worker "jobs" exited before process startup');
 	const child = await spawnOwnedWorker(root, "jobs", exitedChild, undefined, {
 		allowEarlyExit: true,
 	});
@@ -194,7 +201,19 @@ it("hands a non-essential worker that died while being claimed to the supervisor
 	// The supervisor reports its exit although it never sees an `exit` event.
 	const exits: (number | null | undefined)[] = [];
 	const session = new AppSupervision(
-		{ jobs: { optional: true, worker: true, checked: false, attached: false } },
+		{
+			jobs: {
+				optional: true,
+				worker: true,
+				checked: false,
+				attached: false,
+				port: undefined,
+				extraPorts: [],
+				graceMs: undefined,
+				stopDescendants: false,
+				startAfter: undefined,
+			},
+		},
 		{
 			onPhase: (_name, life) => {
 				if (life.phase === "down") exits.push(life.end?.exit?.code);
@@ -202,7 +221,7 @@ it("hands a non-essential worker that died while being claimed to the supervisor
 		},
 	);
 	try {
-		await session.register("jobs", child, { probation: false });
+		await session.register("jobs", child);
 		await Bun.sleep(0);
 		expect(exits).toEqual([3]);
 		expect(session.controller.signal.aborted).toBe(false);
@@ -224,7 +243,9 @@ it("says a running worker whose identity cannot be read was not claimed, not tha
 		queueMicrotask(() => child.emit("spawn"));
 		return child as unknown as AppChild;
 	};
-	const refusal = await spawnOwnedWorker(root, "jobs", unreadable).then(
+	const refusal = await spawnOwnedWorker(root, "jobs", unreadable, undefined, {
+		allowEarlyExit: false,
+	}).then(
 		() => "",
 		(error: Error) => error.message,
 	);

@@ -250,7 +250,7 @@ fallback read. A replies directory a wait created is removed with it while empty
   `start()` records pids but reads no requests, so a row the command marked would stay `starting`
   forever. Answers: `began` (with `reseed` when the run reruns the seed after it), `failed`,
   `not-ours`, or, for an app the run left out (`dev-late-start.ts`), `started` with the apps it
-  took on or `refused` (missing service, held lease, preflight needing a terminal).
+  took on or `refused` (a service that will not start, a held lease, a preflight needing a terminal).
 - A request that arrives before the run binds `output.startApp` (its seed after the apps, a later
   wave) is marked queued (`<id>.queued` beside the reply, so a reply file stays one answer) and
   awaits `RunOutput.whenStartAppBound()`; refusing it would be wrong, because the app exists and

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { git, gitIgnoredPaths } from "../../../core/git";
+import { gitIgnoredPaths } from "../../../core/git";
+import { gitPaths } from "../../../typecheck/changed";
 import type { CheckConfig, DocPathsCheckConfig } from "../../../types";
 
 /**
@@ -33,14 +34,8 @@ interface DocProblem {
 
 /** Every Markdown file git sees, tracked or new, relative to `root`. */
 export function markdownFiles(root: string): string[] {
-	const files = git(root, [
-		"ls-files",
-		"--cached",
-		"--others",
-		"--exclude-standard",
-		"*.md",
-	]);
-	return files.stdout.split("\n").filter(Boolean);
+	const args = ["--cached", "--others", "--exclude-standard", "*.md"];
+	return gitPaths(root, "ls-files", args) ?? [];
 }
 
 /** A malformed escape (`%zz`) is a broken link, not a crash. */
@@ -107,12 +102,12 @@ function missingPaths(
 	config: DocPathsCheckConfig,
 ): string[] {
 	const missing: string[] = [];
-	for (const [, code = ""] of text.matchAll(INLINE_CODE)) {
+	for (const [, code] of text.matchAll(INLINE_CODE)) {
 		// Drop a `:line` or `#anchor` suffix, then a directory's trailing slash,
 		// which git still needs to match a `dir/` ignore pattern.
 		const written = code.replace(/[#:].*$/, "");
 		const path = written.replace(/\/$/, "");
-		const firstSegment = path.split("/")[0] ?? "";
+		const [firstSegment] = path.split("/");
 
 		const looksLikeRepoPath =
 			path.includes("/") &&
@@ -176,11 +171,11 @@ export function findDocProblems(
 				}
 			}
 
-			for (const [, target = ""] of text.matchAll(MARKDOWN_LINK)) {
+			for (const [, target] of text.matchAll(MARKDOWN_LINK)) {
 				// `{{...}}` is a template placeholder filled in when the doc is rendered.
 				if (EXTERNAL_TARGET.test(target) || target.includes("{{")) continue;
 
-				const linked = decodedPath(target.split("#")[0] ?? "");
+				const linked = decodedPath(target.split("#")[0]);
 				if (linked && existsSync(resolve(dirname(path), linked))) continue;
 
 				problems.push({ file, line, message: `broken link to ${target}` });

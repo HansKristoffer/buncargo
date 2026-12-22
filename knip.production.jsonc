@@ -26,7 +26,6 @@
 		"server/connect/**/*.ts!",
 		"example/**/*.ts!"
 	],
-	"ignoreBinaries": ["netstat"],
 	"ignoreIssues": {
 		// `resetFirstRunPrompt`: a test forgets the module's one-prompt latch.
 		"src/core/prompt.ts": ["exports"],

@@ -1,7 +1,23 @@
+import { isString } from "hanzio";
 import { parseContainerState } from "../container-runtime/container-state";
+import {
+	cliFailure,
+	type RuntimeCliOptions,
+	type RuntimeCliResult,
+} from "../container-runtime/runtime-cli";
 import type { RuntimeContainer } from "../container-runtime/types";
+import {
+	arrayOf,
+	type Guarded,
+	isFiniteNumber,
+	nullable,
+	object,
+	optional,
+	recordOf,
+} from "../core/json-shape";
 import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
-import { type DockerRunResult, runDocker, runDockerAsync } from "./binary";
+import { dockerUnixSocketPath, runDocker, runDockerAsync } from "./binary";
+import { askDockerEngine } from "./engine";
 
 const LABELS = [
 	"com.docker.compose.project",
@@ -63,44 +79,29 @@ export function parseDockerExitCode(status: string): number | undefined {
 }
 
 /**
- * Every host port a `{{.Ports}}` field publishes.
+ * Every host port a `{{.Ports}}` field publishes, and the container port
+ * behind each that differs from it.
  *
  * The field is a comma-separated list of `<address>:<host>-><container>/<proto>`
  * entries, a range as `<address>:8000-8002->8000-8002/tcp`, and unpublished
  * ports as a bare `5432/tcp`. Only the mapped ones are reachable from the
  * host, so only those can be holding one of ours.
  */
-export function parseDockerPublishedPorts(portsField: string): number[] {
-	const ports: number[] = [];
-	for (const match of portsField.matchAll(/:(\d{1,5})(?:-(\d{1,5}))?->/g)) {
-		const first = Number.parseInt(match[1] ?? "", 10);
-		const last = match[2] === undefined ? first : Number.parseInt(match[2], 10);
-		for (let port = first; port <= last; port++) {
-			if (port > 0 && !ports.includes(port)) ports.push(port);
-		}
-	}
-	return ports;
-}
-
-/**
- * The container port behind each published host port that differs from it:
- * `127.0.0.1:55001->5432/tcp` maps 55001 to 5432. A range maps
- * position by position.
- */
-function parseDockerTargetPorts(portsField: string): Record<number, number> {
-	const targets: Record<number, number> = {};
-	for (const match of portsField.matchAll(
-		/:(\d{1,5})(?:-(\d{1,5}))?->(\d{1,5})(?:-\d{1,5})?\//g,
+export function parseDockerPorts(portsField: string) {
+	const ports = new Set<number>();
+	const targetPorts: Record<number, number> = {};
+	for (const [, first, last = first, target] of portsField.matchAll(
+		/:(\d{1,5})(?:-(\d{1,5}))?->(\d{1,5})/g,
 	)) {
-		const first = Number.parseInt(match[1] ?? "", 10);
-		const last = match[2] === undefined ? first : Number.parseInt(match[2], 10);
-		const target = Number.parseInt(match[3] ?? "", 10);
-		for (let port = first; port <= last; port++) {
-			const mapped = target + (port - first);
-			if (mapped !== port) targets[port] = mapped;
+		// A range maps position by position.
+		const shift = Number(target) - Number(first);
+		for (let port = Number(first); port <= Number(last); port++) {
+			if (port === 0) continue;
+			ports.add(port);
+			if (shift !== 0) targetPorts[port] = port + shift;
 		}
 	}
-	return targets;
+	return { ports: [...ports], targetPorts };
 }
 
 /** One line of {@link DOCKER_LIST_ARGS} output, or undefined for one without an id. */
@@ -112,9 +113,6 @@ function parseDockerContainer(line: string): RuntimeContainer | undefined {
 
 	const [composeProject, oneOff, project, root, worktree, service, hash] =
 		labels;
-	const healthy = parseDockerHealth(status);
-	const exitCode = parseDockerExitCode(status);
-	const targetPorts = parseDockerTargetPorts(portsText);
 
 	return {
 		id,
@@ -122,50 +120,115 @@ function parseDockerContainer(line: string): RuntimeContainer | undefined {
 		state: parseContainerState(state),
 		runtimeState: state,
 		status,
-		...(healthy === undefined ? {} : { healthy }),
-		...(exitCode === undefined ? {} : { exitCode }),
-		ports: parseDockerPublishedPorts(portsText),
-		...(Object.keys(targetPorts).length > 0 ? { targetPorts } : {}),
+		healthy: parseDockerHealth(status),
+		exitCode: parseDockerExitCode(status),
+		...parseDockerPorts(portsText),
 		portsText,
 		labels: {
-			...(composeProject ? { composeProject } : {}),
-			...(project ? { project } : {}),
-			...(root ? { root } : {}),
-			...(worktree ? { worktree } : {}),
+			composeProject: composeProject || undefined,
+			project: project || undefined,
+			root: root || undefined,
+			worktree: worktree || undefined,
 			// A `compose run` container carries the service's labels without
 			// being its replica.
-			...(service && oneOff !== "True" ? { service } : {}),
-			...(hash ? { serviceHash: hash } : {}),
+			service: oneOff === "True" ? undefined : service || undefined,
+			serviceHash: hash || undefined,
 		},
 	};
 }
 
-function containersFrom(result: DockerRunResult): RuntimeContainer[] {
+/** The containers of {@link DOCKER_LIST_ARGS} output, one a line. */
+function parseListing(lines: readonly string[]): RuntimeContainer[] {
+	return lines.flatMap((line) => parseDockerContainer(line) ?? []);
+}
+
+function containersFrom(result: RuntimeCliResult): RuntimeContainer[] {
 	// A daemon that cannot answer throws: "no containers" is something the
 	// watch and the sweep act on, and "could not ask" must not read as it.
-	if (!result.ok) {
-		throw new Error(
-			result.stderr.trim() || `docker ps exited ${result.exitCode}`,
-		);
-	}
+	if (!result.ok) throw new Error(cliFailure(result, "docker ps"));
 
-	return result.stdout.split("\n").flatMap((line) => {
-		const container = parseDockerContainer(line);
-		return container ? [container] : [];
+	return parseListing(result.stdout.split("\n"));
+}
+
+/** The Engine's own container listing, as far as {@link listLineOf} reads it. */
+const isEngineListing = arrayOf(
+	object({
+		Id: isString,
+		Names: arrayOf(isString),
+		State: isString,
+		Status: isString,
+		Ports: nullable(
+			arrayOf(
+				object({
+					IP: optional(isString),
+					PrivatePort: isFiniteNumber,
+					PublicPort: optional(isFiniteNumber),
+					Type: isString,
+				}),
+			),
+		),
+		Labels: nullable(recordOf(isString)),
+	}),
+);
+
+/**
+ * A container the Engine lists as the {@link DOCKER_LIST_ARGS} line `docker ps`
+ * prints for it, but for the order and the grouping of its ports.
+ */
+function listLineOf(
+	container: Guarded<typeof isEngineListing>[number],
+): string {
+	const { Id, State, Status, Labels } = container;
+	// A name with a slash inside is the alias another container links it by.
+	const names = container.Names.map((name) => name.replace(/^\//, ""));
+	const name = names.find((each) => !each.includes("/")) ?? names.join();
+	const ports = (container.Ports ?? []).map((port) => {
+		const { IP = "", PublicPort } = port;
+		const target = `${port.PrivatePort}/${port.Type}`;
+		const address = IP.includes(":") ? `[${IP}]` : IP;
+		return PublicPort ? `${address}:${PublicPort}->${target}` : target;
 	});
+	return [
+		Id.slice(0, 12),
+		name,
+		State,
+		Status,
+		ports.join(", "),
+		...LABELS.map((label) => Labels?.[label]),
+	].join("\t");
 }
 
-/** Every container, in one `docker ps`. Throws when Docker cannot answer. */
-export function listDockerContainers(binary?: string): RuntimeContainer[] {
-	return containersFrom(runDocker(binary, DOCKER_LIST_ARGS));
+/** Every container, in one blocking `docker ps`. Throws when Docker cannot answer. */
+export function listDockerContainers(): RuntimeContainer[] {
+	return containersFrom(runDocker(undefined, DOCKER_LIST_ARGS));
 }
 
-/** {@link listDockerContainers}, cancellable: what startup paths use. */
+/**
+ * {@link listDockerContainers}, cancellable, and of one `project` when asked.
+ *
+ * A project's few containers take the Engine a few milliseconds, so there
+ * starting `docker` would be nearly all of the wait. Asked of this machine's
+ * own Engine only: behind any other, a port another project's container holds
+ * can bind here, and nothing but the full listing shows it.
+ */
 export async function listDockerContainersAsync(
 	binary?: string,
-	options: { signal?: AbortSignal; timeoutMs?: number; cwd?: string } = {},
+	options: Pick<RuntimeCliOptions, "signal" | "timeoutMs"> & {
+		project?: string;
+	} = {},
 ): Promise<RuntimeContainer[]> {
-	return containersFrom(
-		await runDockerAsync(binary, DOCKER_LIST_ARGS, options),
-	);
+	const list = async (...filter: string[]) =>
+		containersFrom(
+			await runDockerAsync(binary, [...DOCKER_LIST_ARGS, ...filter], options),
+		);
+	const unix = options.project ? dockerUnixSocketPath(binary) : undefined;
+	if (!unix) return list();
+
+	const label = `${BUNCARGO_LABELS.project}=${options.project}`;
+	const filters = encodeURIComponent(JSON.stringify({ label: [label] }));
+	const path = `/containers/json?all=1&filters=${filters}`;
+	const listed = await askDockerEngine(unix, path, isEngineListing, options);
+	return listed
+		? parseListing(listed.map(listLineOf))
+		: list("--filter", `label=${label}`);
 }

@@ -176,41 +176,37 @@ describe("startDevServers port drift", () => {
 	it("fails an app that drifted off its port instead of waiting out its health timeout", async () => {
 		const root = tempDir("buncargo-drift-");
 		const [assigned, drifted] = freePorts(2);
-		// The app answers on no port, so only the drift report can end its
-		// readiness check before the health timeout.
-		const probe: DriftProbe = {
-			openPorts: async (ports) => new Set(ports),
-			listeners: async () => {
-				const snapshot = emptyListenerSnapshot();
-				snapshot.pidsByPort.set(drifted, [appPid ?? -1]);
-				return snapshot;
-			},
-			foreignHolder: async () => ({ kind: "unidentified" }),
-			processTree: (pid) => [pid],
-		};
-		let appPid: number | undefined;
+		// Takes the app's port once the run has found it free, as a stranger can.
+		let stranger: ReturnType<typeof Bun.serve> | undefined;
 		const run = startDevServers(
 			resolveApps({
 				marketing: {
 					port: assigned,
-					healthTimeout: 60_000,
-					devCommand: "sleep 60",
+					devCommand: `bun -e 'Bun.serve({ port: ${drifted}, fetch: () => new Response("ok") })'`,
 				},
 			}),
 			root,
-			{},
+			() => ({}),
 			{ marketing: assigned },
 			{
 				verbose: false,
 				waitForExit: false,
-				portDrift: probe,
-				onAppPhase: (_name, life) => {
-					appPid ??= life.pid;
+				onAppPhase: () => {
+					stranger ??= Bun.serve({
+						port: assigned,
+						fetch: () => new Response("stranger"),
+					});
 				},
+				// Never answers, so only the drift report can end the wait.
+				waitForHealth: () => new Promise(() => {}),
 			},
 		);
-		await expect(run).rejects.toThrow(
-			`marketing listens on :${drifted}, not its assigned :${assigned}`,
-		);
-	});
+		try {
+			await expect(run).rejects.toThrow(
+				`marketing listens on :${drifted}, not its assigned :${assigned}`,
+			);
+		} finally {
+			stranger?.stop(true);
+		}
+	}, 15_000);
 });

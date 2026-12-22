@@ -23,14 +23,21 @@ export function workspacePatterns(root: string, override?: string[]): string[] {
 	return DEFAULT_PATTERNS;
 }
 
+/** A package directory, relative to the root. */
+export interface WorkspaceManifest {
+	path: string;
+	/** Undefined when its `package.json` is unreadable. */
+	pkg: PackageJson | undefined;
+}
+
 /**
- * Every package directory `patterns` match, relative to `root`, with its
- * `package.json` (undefined when unreadable).
+ * Every package directory `patterns` match, each once, with its
+ * `package.json`.
  */
 export function workspaceManifests(
 	root: string,
 	patterns: readonly string[],
-): { path: string; pkg: PackageJson | undefined }[] {
+): WorkspaceManifest[] {
 	const manifests = globPaths(
 		patterns.map((pattern) => `${pattern.replace(/\/$/, "")}/package.json`),
 		root,

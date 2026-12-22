@@ -1164,11 +1164,10 @@ lists the rest under them as `off`, and `r` on one starts it in the running
 run, with its `requiredApps` the run has not started; `buncargo restart <app>`
 does the same from another terminal. It joins the run as an `essential: false`
 app, since the run went on without it: its exit never ends the run, and `r`
-starts it again. Its `startAfter` apps come up first. It runs on the run's own
-services: an app that needs a service the run did not start is refused, with
-the `dev --apps=` that starts them all. A lease another run holds refuses it
-too, without a prompt over the TUI (`--takeover` on the run still takes it
-over), and so does a `preflight` step of its own that needs a terminal, such as
+starts it again. Its `startAfter` apps come up first. A service it needs that
+the run did not start is started and migrated before it. A lease another run
+holds refuses it, without a prompt over the TUI (`--takeover` on the run still
+takes it over), and so does a `preflight` step of its own that needs a terminal, such as
 an expired Shopify CLI session. An app already answering on its port outside the
 run (another run of the checkout, a terminal) is never started twice: asking for
 it is refused, a required app answering there is used where it runs, and a port
@@ -1185,8 +1184,8 @@ Once its own apps are up, the run says which apps it left out (each with the
 services it lacks) in the Overview, in stream mode and in its log. `buncargo
 status` lists them under the run's apps as `off`, with the command that starts
 each, and `status --json` has them in each run's `startable`: the `apps` it
-would start, its `missingServices`, and the `command` (`buncargo restart
-<app>`, or the `buncargo dev --apps=` to start a new run with it).
+would start, the `missingServices` that come up first, and the `command`
+(`buncargo restart <app>`).
 
 ```ts
 profiles: { default: { apps: ["web"] } }, // `mobile` is off until `r` starts it
@@ -1651,8 +1650,8 @@ a milestone keeps the time the run saw its line. Restarting `firebase` does
 not rerun `functionsBuild`: that runs once as the run starts, and the watch
 keeps the bundle current while the run lives, so what a restart waits for is
 the emulators booting, the Functions emulator loading the bundle and the seed.
-`--json` prints one `RestartJson` document instead of lines: `exitCode`, and per
-app asked, up to the first that did not restart, its `outcome` (`restarted`,
+`--json` prints one `RestartJson` document instead of lines: `exitCode` (the
+first failure's, in the order asked), and per app asked its `outcome` (`restarted`,
 `started`, `failed`, `not-found` or `refused`), `message`, `hints`, for
 `started` the `apps` it starts, `queued: true` when it waited for the run's
 startup, `reseed` (the seed command) when the seed reruns, and with `--wait`
@@ -1670,8 +1669,9 @@ ended before its startup finished, or several runs could start the app, `2` no
 run of the checkout started the app or has it in its config, and `3` refused,
 with nothing restarted: a script's `start()` takes no restart requests
 (restart the app from that script instead), the app runs in another terminal
-and was reused, or a left-out app needs a service the run did not start, a
-lease another run holds, or a preflight step that needs a terminal. With
+and was reused, or a left-out app cannot start: another run holds its lease or
+serves it, its port is taken, a service it needs did not come up, or its
+preflight failed or needs a terminal. With
 `--wait` only: `4` the app failed or stopped instead of becoming ready, or the
 run ended first, `5` it (or its seed rerun) was not done within `--timeout`,
 and `6` it is ready but the seed rerun after it failed.

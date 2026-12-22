@@ -1,13 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { warmPathOf } from "../core/process/warm-up";
 import { nextStockModeEnabled } from "../core/runtime-flags";
+import { sha256Hex } from "../core/sha256";
+import { resolveUserHome, STATE_DIRNAME } from "../core/state-paths";
 import { discoverNextWarmPaths } from "./warm";
 
-const digest = (value: string) =>
-	createHash("sha256").update(value).digest("hex");
 const IMMUTABLE_FILE = /^\d+\.(sst|blob|meta|del)$/;
 const LOCKFILES = [
 	"pnpm-lock.yaml",
@@ -83,7 +82,7 @@ function copyDatabase(from: string, to: string): string {
 	if (readCurrentCommit(from) !== before || readCurrentCommit(to) !== before) {
 		throw new Error("Cache changed");
 	}
-	return digest(JSON.stringify([before, sizes]));
+	return sha256Hex(JSON.stringify([before, sizes]));
 }
 
 // Build in a unique sibling; rename cannot overwrite a populated directory.
@@ -115,12 +114,14 @@ function identity(
 	adapterPath: string | undefined,
 	version: string,
 ): { repoHash: string; key: string } | undefined {
-	const [repo, head] = git(
+	// The prefix is empty, and so its line gone, for an app at the root.
+	const [repo, head, prefix = ""] = git(
 		cwd,
 		"rev-parse",
 		"--path-format=absolute",
 		"--git-common-dir",
 		"HEAD",
+		"--show-prefix",
 	).split("\n");
 	if (
 		!repo ||
@@ -130,10 +131,6 @@ function identity(
 	) {
 		return undefined;
 	}
-	const appPrefix = git(cwd, "rev-parse", "--show-prefix").replace(/\/$/, "");
-	const appPaths = APP_INPUTS.map((name) =>
-		appPrefix ? `${appPrefix}/${name}` : name,
-	);
 	const inputs = git(
 		cwd,
 		"ls-tree",
@@ -141,38 +138,30 @@ function identity(
 		"HEAD",
 		"--",
 		...SHARED_INPUTS,
-		...appPaths,
+		...APP_INPUTS.map((name) => `${prefix}${name}`),
 	);
 	if (!LOCKFILES.some((lock) => inputs.includes(`\t${lock}`))) {
 		return undefined;
 	}
-	const adapterContent =
-		adapterPath && fs.existsSync(adapterPath)
-			? fs.readFileSync(adapterPath, "utf8")
-			: "";
-	const loaderContent =
+	const loaderPath =
 		adapterPath &&
-		fs.existsSync(
-			path.join(path.dirname(adapterPath), "fa-reexport-loader.cjs"),
-		)
-			? fs.readFileSync(
-					path.join(path.dirname(adapterPath), "fa-reexport-loader.cjs"),
-					"utf8",
-				)
-			: "";
-	const family = digest(
+		path.join(path.dirname(adapterPath), "fa-reexport-loader.cjs");
+	const [adapter, loader] = [adapterPath, loaderPath].map((file) =>
+		file && fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "",
+	);
+	const family = sha256Hex(
 		JSON.stringify([
 			repo,
 			inputs,
 			version,
 			process.platform,
 			process.arch,
-			adapterContent,
-			loaderContent,
+			adapter,
+			loader,
 		]),
 	);
 	return {
-		repoHash: digest(repo).slice(0, 16),
+		repoHash: sha256Hex(repo).slice(0, 16),
 		key: `${family}-${head}`,
 	};
 }
@@ -226,7 +215,7 @@ function versionDir(parent: string, version: string): string {
 	if (versions.length !== 1) {
 		throw new Error("Missing or ambiguous cache version");
 	}
-	return versions[0]!;
+	return versions[0];
 }
 
 // Do not traverse symlinks when creating cache directories.
@@ -292,8 +281,8 @@ export function prepareTurbopackCache(
 
 		const app = path.basename(cwd);
 		const root = ensureDirectory(
-			os.homedir(),
-			".buncargo",
+			resolveUserHome(),
+			STATE_DIRNAME,
 			"cache",
 			"next",
 			id.repoHash,
@@ -315,12 +304,9 @@ export function prepareTurbopackCache(
 			if (selected === id.key) return undefined;
 		}
 
-		const warmPaths =
-			options.warmPaths && options.warmPaths.length > 0
-				? options.warmPaths
-				: discoverNextWarmPaths(cwd).map((p) =>
-						typeof p === "string" ? p : p.path,
-					);
+		const warmPaths = options.warmPaths?.length
+			? options.warmPaths
+			: discoverNextWarmPaths(cwd).map(warmPathOf);
 		return publishAfterWarm({
 			cwd,
 			adapterPath: options.adapterPath,

@@ -11,8 +11,9 @@ interface SourceMap {
  * text.
  *
  * The package ships no `src/`, so the maps are there for stack traces, which
- * need only the mappings and the paths. `sourcesContent` was more than twice
- * the size of the JavaScript.
+ * need only the mappings and the paths. The text in `sourcesContent` was more
+ * than twice the size of the JavaScript. It stays as one `null` per source:
+ * Bun rejects a map without it, warns on stderr and prints `dist/` positions.
  *
  * `bun build --sourcemap` writes every map's `sources` relative to the output
  * directory, which is only right for the chunks at its top level: the map of
@@ -25,14 +26,13 @@ export function shippedSourceMap(
 	mapPath: string,
 	outdir: string,
 ): SourceMap {
-	const { sourcesContent: _content, ...rest } = map;
-	if (!rest.sources) return rest;
-
+	const sources = map.sources ?? [];
 	return {
-		...rest,
-		sources: rest.sources.map((source) =>
+		...map,
+		sources: sources.map((source) =>
 			relative(dirname(mapPath), resolve(outdir, source)),
 		),
+		sourcesContent: sources.map(() => null),
 	};
 }
 

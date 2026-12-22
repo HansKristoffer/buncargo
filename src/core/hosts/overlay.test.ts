@@ -7,6 +7,7 @@ import { freePorts, useTempDirs, useTempHome } from "../test-env.testing";
 import { createHostsReloader } from "./daemon";
 import {
 	acceptsHtml,
+	type daemonOverlayPolicy,
 	injectOverlayScripts,
 	isHostsRouteOverlayField,
 	isHtmlContentType,
@@ -15,14 +16,14 @@ import {
 	serveOverlayScript,
 } from "./overlay";
 import { planNamedHosts } from "./plan";
-import { type LocalProxy, startLocalProxy } from "./proxy";
+import type { LocalProxy, ProxyRouteLookup } from "./proxy";
 import {
 	loadHostRoutes,
 	pidRouteOwners,
 	routesFromPlan,
 	upsertHostRoutes,
 } from "./registry";
-import { TEST_TLS } from "./test-tls.testing";
+import { startTestProxy, TEST_TLS } from "./test-tls.testing";
 
 const tempDir = useTempDirs();
 const _home = useTempHome();
@@ -179,11 +180,7 @@ describe("app.overlay config validation and route registration", () => {
 			});
 		}
 
-		let capturedLookup:
-			| ((
-					hostname: string,
-			  ) => number | { port: number; overlay?: unknown } | undefined)
-			| undefined;
+		let capturedLookup: ProxyRouteLookup | undefined;
 		const reloader = createHostsReloader({
 			pruneRoutes: async () => loaded,
 			onRequest: () => {},
@@ -201,7 +198,7 @@ describe("app.overlay config validation and route registration", () => {
 			service: true,
 		});
 		await reloader.reload("startup");
-		expect(capturedLookup?.("kanpla.localhost")).toEqual({
+		expect(capturedLookup?.("kanpla.localhost")).toMatchObject({
 			port: 3000,
 			overlay: { paths: ["/login"], script: join(dir, "dev/overlay.js") },
 		});
@@ -243,7 +240,10 @@ describe("app.overlay config validation and route registration", () => {
 			{ enabled: true },
 			{
 				ensureHostsReady: async () => ({ ok: true }),
-				syncCertificateForRoutes: async () => ({ minted: false }),
+				syncCertificateForRoutes: async () => ({
+					minted: false,
+					fingerprint: "",
+				}),
 				waitForDaemonRoutes: async () => ({ ok: true, protocol: 2 }),
 				owners: pidRouteOwners,
 			},
@@ -329,10 +329,8 @@ describe("hostsd overlay proxy behavior", () => {
 			{ paths: ["/login", "/login/*", "/fragment"], script: scriptPath },
 			...extraOverlays,
 		];
-		const proxy = await startLocalProxy({
-			hostname: "127.0.0.1",
+		const proxy = await startTestProxy({
 			httpsPort: proxyPort,
-			tls: TEST_TLS,
 			lookup: (hostname) =>
 				hostname === "web.demo.localhost"
 					? {
@@ -586,38 +584,29 @@ describe("hostsd overlay proxy behavior", () => {
 			isHostsRouteOverlayField({ paths: ["/login"], script: scriptPath }),
 		).toBe(true);
 
+		const serve = (
+			path: string,
+			policy: Partial<ReturnType<typeof daemonOverlayPolicy>> = {},
+		) =>
+			serveOverlayScript(path, "GET", {
+				maxBytes: 1024,
+				ownerUid: undefined,
+				...policy,
+			});
+
 		// Relative path refused.
-		expect((await serveOverlayScript("relative.js", "GET")).status).toBe(403);
+		expect((await serve("relative.js")).status).toBe(403);
 		// Directory (non-regular file) refused.
-		expect((await serveOverlayScript(dir, "GET")).status).toBe(403);
+		expect((await serve(dir)).status).toBe(403);
 		// Oversized file refused.
-		expect(
-			(await serveOverlayScript(scriptPath, "GET", { maxBytes: 4 })).status,
-		).toBe(413);
+		expect((await serve(scriptPath, { maxBytes: 4 })).status).toBe(413);
 		// Root daemon without a non-root invoking user fails closed.
-		expect(
-			(
-				await serveOverlayScript(scriptPath, "GET", {
-					processUid: 0,
-					invokingUid: 0,
-				})
-			).status,
-		).toBe(403);
+		expect((await serve(scriptPath, { ownerUid: 0 })).status).toBe(403);
 		// Root daemon refuses files owned by another uid.
 		const myUid = process.getuid?.() ?? 1000;
-		expect(
-			(
-				await serveOverlayScript(scriptPath, "GET", {
-					processUid: 0,
-					invokingUid: myUid + 1,
-				})
-			).status,
-		).toBe(403);
+		expect((await serve(scriptPath, { ownerUid: myUid + 1 })).status).toBe(403);
 		// Root daemon serves regular files owned by the invoking user.
-		const allowed = await serveOverlayScript(scriptPath, "GET", {
-			processUid: 0,
-			invokingUid: myUid,
-		});
+		const allowed = await serve(scriptPath, { ownerUid: myUid });
 		expect(allowed.status).toBe(200);
 		expect(await allowed.text()).toBe("console.log('ok');\n");
 

@@ -47,8 +47,10 @@ function run(
 ): LateStartRun & {
 	asked: Record<string, ResolvedApp>[];
 	inRun: Set<string>;
+	prepared: (readonly string[])[];
 } {
 	const asked: Record<string, ResolvedApp>[] = [];
+	const prepared: (readonly string[])[] = [];
 	const inRun = new Set(["web", "api"]);
 	return {
 		apps,
@@ -56,6 +58,7 @@ function run(
 		runServices: new Set(["postgres"]),
 		running: () => [...inRun],
 		servedElsewhere,
+		prepareServices: async (missing) => void prepared.push(missing),
 		preflight,
 		start: (toStart, options) => {
 			asked.push(toStart);
@@ -67,6 +70,7 @@ function run(
 			interactive: false,
 		}),
 		asked,
+		prepared,
 	};
 }
 
@@ -89,16 +93,6 @@ it("starts the app with the required apps the run has not started, all spared", 
 	expect(Object.keys(asked ?? {})).toEqual(["metroProxy", "mobile"]);
 	expect(asked?.mobile?.essential).toBe(false);
 	expect(asked?.metroProxy?.essential).toBe(false);
-});
-
-it("refuses an app that needs a service the run did not start, naming the start that has it", async () => {
-	const late = run();
-	expect(await startLeftOutApp(late, "search")).toEqual({
-		status: "refused",
-		reason:
-			"search needs redis, which this run did not start. End the run and start it with them: buncargo dev --apps=web,api,search",
-	});
-	expect(late.asked).toEqual([]);
 });
 
 it("refuses what it cannot start without asking the run", async () => {
@@ -264,16 +258,20 @@ it("forwards portOwners to spawnLate only when late preflight ran no steps", asy
 	expect(received).toEqual([snapshot, undefined]);
 });
 
-it("lazily prepares missing services via prepareServices instead of refusing", async () => {
-	const prepared: { services: readonly string[]; apps: readonly string[] }[] =
-		[];
+it("starts the services an app needs and the run did not start before it", async () => {
 	const late = run();
-	late.prepareServices = async (missingServices, lateApps) => {
-		prepared.push({ services: missingServices, apps: lateApps });
-	};
 	expect(await startLeftOutApp(late, "search")).toEqual({
 		status: "started",
 		apps: ["search"],
 	});
-	expect(prepared).toEqual([{ services: ["redis"], apps: ["search"] }]);
+	expect(late.prepared).toEqual([["redis"]]);
+
+	late.prepareServices = async () => {
+		throw new Error("Docker is not running");
+	};
+	expect(await startLeftOutApp(late, "search")).toEqual({
+		status: "refused",
+		reason: "Docker is not running",
+	});
+	expect(late.asked).toHaveLength(1);
 });

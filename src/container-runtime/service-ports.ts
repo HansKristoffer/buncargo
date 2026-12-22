@@ -3,6 +3,8 @@ import {
 	classifyPortOccupant,
 	createPortOwnerSnapshotAsync,
 	formatPortOwner,
+	type PortOwner,
+	withBindProbe,
 } from "../core/process";
 import type { PortContainerOwner, ResolvedService } from "../types";
 import { availableContainerRuntimes } from "./resolve";
@@ -19,7 +21,7 @@ export async function assertServicePortsClaimable(
 		root: string;
 		projectName: string;
 		projectPrefix?: string;
-		/** The runtime's container owners, when the caller has just listed them. */
+		/** The ports the project's own containers hold, when the caller has just listed them. */
 		containerOwners?: Map<number, PortContainerOwner>;
 	},
 	signal?: AbortSignal,
@@ -41,37 +43,42 @@ export async function assertServicePortsClaimable(
 		signal,
 	});
 
-	// Built only on a conflict: it also asks the other runtimes who holds the port.
-	let diagnosticSnapshot:
-		Awaited<ReturnType<typeof createPortOwnerSnapshotAsync>> | undefined;
-
-	for (const port of targetPorts) {
-		const owner = snapshot.owner(port);
-		const classification = classifyPortOccupant(owner, {
+	const actionFor = (owner: PortOwner | null) =>
+		classifyPortOccupant(owner, {
 			root: context.root,
 			projectName: context.projectName,
 			runtime: runtime.name,
 		});
-		if (classification === "fail" && owner) {
-			diagnosticSnapshot ??= await createPortOwnerSnapshotAsync({
-				signal,
-				runtime,
-				ports: targetPorts,
-				fallbackRuntimes: availableContainerRuntimes().filter(
-					(candidate) => candidate.name !== runtime.name,
-				),
-			});
 
-			const checkout =
-				context.projectPrefix === undefined
-					? undefined
-					: { root: context.root, projectPrefix: context.projectPrefix };
-			throw new Error(
-				formatPortOwner(port, diagnosticSnapshot.owner(port) ?? owner, {
-					runtime: runtime.name,
-					checkout,
-				}),
-			);
-		}
+	// Another project's container need not show here: `docker-proxy` runs as
+	// root, unseen but for the port not binding, and a forwarder can run from
+	// this checkout. So whatever is not our own container's is looked up in full.
+	const ownerOf = withBindProbe(snapshot.owner);
+	const isSettled = targetPorts.every((port) => {
+		const action = actionFor(ownerOf(port));
+		return action === "free" || action === "reuse";
+	});
+	if (isSettled) return;
+
+	const diagnosis = await createPortOwnerSnapshotAsync({
+		signal,
+		runtime,
+		ports: targetPorts,
+		fallbackRuntimes: availableContainerRuntimes(),
+	});
+	for (const port of targetPorts) {
+		// A port that only does not bind is left to `up`: a listener on another
+		// address, or our own container on the host's network, is no conflict.
+		const owner = diagnosis.owner(port) ?? snapshot.owner(port);
+		if (!owner || actionFor(owner) !== "fail") continue;
+
+		const { root, projectPrefix } = context;
+		throw new Error(
+			formatPortOwner(port, owner, {
+				runtime: runtime.name,
+				checkout:
+					projectPrefix === undefined ? undefined : { root, projectPrefix },
+			}),
+		);
 	}
 }

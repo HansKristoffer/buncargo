@@ -29,13 +29,16 @@ import {
 	REGISTRY_FALLBACK_MS,
 	watchCheckoutRuns,
 } from "../core/run-registry-watch";
+import { withScope } from "../core/scope";
 import type { PreparedSeed } from "../environment";
 import type {
+	AnyDevEnvironment,
 	LinkInspection,
 	ResolvedApp,
 	ResolvedEgressGuardConfig,
 } from "../types";
 import { createStopSink, STOP_EXIT, stopTarget } from "./commands/stop";
+import { leftOutApps } from "./dev-late-start";
 import { appActions, formatTuiInfoLines, hostsModeLabel } from "./dev-output";
 import {
 	awaitRestartReply,
@@ -44,7 +47,6 @@ import {
 	withdrawRestartRequest,
 } from "./restart-requests";
 import type { SidebarNotice } from "./tui/render";
-import type { RunTui } from "./tui/run-tui";
 
 /** Bytes read of each log file on attach, so a long run opens at once. */
 const INITIAL_LOG_BYTES = 512 * 1024;
@@ -132,15 +134,15 @@ export function attachedAppState(
 	row: Pick<RunAppEntry, "status" | "exit">,
 ): AppStateDetail {
 	return typedSwitch(row.status, {
-		ready: (): AppStateDetail => ({ state: "ready" }),
-		reused: (): AppStateDetail => ({ state: "ready", detail: "reused" }),
-		starting: (): AppStateDetail => ({ state: "starting" }),
-		stopped: (): AppStateDetail => ({
+		ready: () => ({ state: "ready" }),
+		reused: () => ({ state: "ready", detail: "reused" }),
+		starting: () => ({ state: "starting" }),
+		stopped: () => ({
 			state: "stopped",
 			detail: row.exit ?? "stopped",
 			restartable: true,
 		}),
-		failed: (): AppStateDetail => ({
+		failed: () => ({
 			state: "failed",
 			detail: row.exit ?? "failed",
 			restartable: true,
@@ -192,21 +194,12 @@ export function planAttachedPanes(input: {
 	run: Pick<RunEntry, "apps">;
 }): { panes: string[]; leftOut: Set<string> } {
 	const inRun = new Set(input.run.apps.map((app) => app.name));
-	const activeApps = Object.keys(input.allApps).filter((name) =>
+	const configured = Object.keys(input.allApps).filter((name) =>
 		inRun.has(name),
 	);
-	for (const app of input.run.apps) {
-		if (!activeApps.includes(app.name)) activeApps.push(app.name);
-	}
-
-	const leftOut = new Set(
-		Object.entries(input.allApps)
-			.filter(
-				([name, config]) => config.devCommand !== false && !inRun.has(name),
-			)
-			.map(([name]) => name),
-	);
-	return { panes: [...activeApps, ...leftOut], leftOut };
+	const leftOut = new Set(leftOutApps(input.allApps, inRun));
+	const panes = new Set([...configured, ...inRun, ...leftOut]);
+	return { panes: [...panes], leftOut };
 }
 
 function listLogFiles(dir: string): string[] {
@@ -219,12 +212,6 @@ function listLogFiles(dir: string): string[] {
 	}
 }
 
-export interface LogTailHandle {
-	/** The running instance's log directory, once it exists on disk. */
-	dir(): string | undefined;
-	stop(): void;
-}
-
 /**
  * Replay recent lines of a run's `.buncargo/logs/<run>/*.log` files into
  * `output` in time order, then keep streaming what they append.
@@ -233,7 +220,7 @@ export function startRunLogTail(
 	root: string,
 	sessionId: string,
 	output: RunOutput,
-): LogTailHandle {
+) {
 	const cursors = new Map<string, LogCursor>();
 	const findDir = () =>
 		listRunLogDirs(root).findLast((dir) => isSessionLogDir(dir, sessionId));
@@ -302,6 +289,7 @@ export function startRunLogTail(
 	timer.unref?.();
 
 	return {
+		/** The running instance's log directory, once it exists on disk. */
 		dir: () => logDir,
 		stop: () => {
 			clearInterval(timer);
@@ -312,57 +300,35 @@ export function startRunLogTail(
 }
 
 /** What `attachToExistingRun` needs of the checkout environment. */
-export interface AttachEnvSource {
-	root: string;
-	projectName: string;
-	portOffset: number;
-	ports: Readonly<Record<string, number | undefined>>;
-	urls: Readonly<Record<string, string | undefined>>;
-	loopbackUrls: Readonly<Record<string, string | undefined>>;
-	publicUrls: Readonly<Record<string, string | undefined>>;
-	hosts: {
-		active: boolean;
-		mode: "loopback" | "tailscale";
-		tld: string;
-	} | null;
-	apps: Readonly<Record<string, ResolvedApp>>;
-}
+export type AttachEnvSource = Pick<
+	AnyDevEnvironment,
+	| "root"
+	| "projectName"
+	| "portOffset"
+	| "ports"
+	| "urls"
+	| "loopbackUrls"
+	| "publicUrls"
+	| "hosts"
+	| "apps"
+>;
 
-function buildRunEndpointMaps(
-	env: AttachEnvSource,
-	run: RunEntry,
-): {
-	ports: Record<string, number | undefined>;
-	urls: Record<string, string | undefined>;
-	loopbackUrls: Record<string, string | undefined>;
-	publicUrls: Record<string, string | undefined>;
-} {
-	const ports: Record<string, number | undefined> = { ...env.ports };
-	const urls: Record<string, string | undefined> = { ...env.urls };
-	const loopbackUrls: Record<string, string | undefined> = {
-		...env.loopbackUrls,
+/** The checkout's ports and URLs, with what the run recorded over them. */
+function runEndpoints(env: AttachEnvSource, run: RunEntry) {
+	const maps = {
+		ports: { ...env.ports },
+		urls: { ...env.urls },
+		loopbackUrls: { ...env.loopbackUrls },
+		publicUrls: { ...env.publicUrls },
 	};
-	const publicUrls: Record<string, string | undefined> = { ...env.publicUrls };
-
-	for (const entry of [...run.services, ...run.apps]) {
-		if (entry.port !== undefined) ports[entry.name] = entry.port;
-		if (entry.url !== undefined) urls[entry.name] = entry.url;
-		if (entry.loopbackUrl !== undefined) {
-			loopbackUrls[entry.name] = entry.loopbackUrl;
-		}
-		if (entry.publicUrl !== undefined) publicUrls[entry.name] = entry.publicUrl;
+	for (const row of [...run.services, ...run.apps]) {
+		const { name, port, url, loopbackUrl, publicUrl } = row;
+		if (port !== undefined) maps.ports[name] = port;
+		if (url !== undefined) maps.urls[name] = url;
+		if (loopbackUrl !== undefined) maps.loopbackUrls[name] = loopbackUrl;
+		if (publicUrl !== undefined) maps.publicUrls[name] = publicUrl;
 	}
-
-	return { ports, urls, loopbackUrls, publicUrls };
-}
-
-function openUrlForAttachedApp(
-	env: AttachEnvSource,
-	run: RunEntry,
-	app: string,
-): string | undefined {
-	const row = run.apps.find((entry) => entry.name === app);
-	return row?.openUrl ?? row?.url ?? environmentOpenUrl(env, app);
+	return maps;
 }
 
 /**
@@ -378,12 +344,12 @@ export async function attachToExistingRun(input: {
 	links: () => readonly LinkInspection[];
 	egressGuard?: ResolvedEgressGuardConfig;
 	/** What this run warned about before attaching, repeated in the Overview. */
-	warnings?: readonly string[];
+	warnings: readonly string[];
 	/** Called once when the watched run ends, so this run can hold its containers. */
-	onRunEnded?: () => Promise<void>;
+	onRunEnded: () => Promise<void>;
 	signal: AbortSignal;
-	/** The terminal the viewer draws on; the process's own by default. */
-	terminal?: { stdin: NodeJS.ReadStream; stdout: NodeJS.WriteStream };
+	/** The terminal the viewer draws on. */
+	terminal: { stdin: NodeJS.ReadStream; stdout: NodeJS.WriteStream };
 }): Promise<AttachOutcome> {
 	const { env, signal } = input;
 	let latestRun = input.run;
@@ -408,7 +374,10 @@ export async function attachToExistingRun(input: {
 		}
 	};
 	mirror(latestRun);
-	const urlFor = (app: string) => openUrlForAttachedApp(env, latestRun, app);
+	const urlFor = (app: string) => {
+		const row = latestRun.apps.find((entry) => entry.name === app);
+		return row?.openUrl ?? row?.url ?? environmentOpenUrl(env, app);
+	};
 
 	// Ends every wait on the other run once there is no viewer, or no run, to
 	// wait for: their timers would hold the process open after `q`.
@@ -494,9 +463,9 @@ export async function attachToExistingRun(input: {
 	output.startApp = async (name): Promise<StartReply> => {
 		const reply = await sendRestart(name);
 		return typedSwitch(reply, "status", {
-			started: ({ apps }): StartReply => ({ status: "started", apps }),
-			refused: ({ reason }): StartReply => ({ status: "refused", reason }),
-			began: (): StartReply => ({ status: "started", apps: [name] }),
+			started: ({ apps }) => ({ status: "started", apps }),
+			refused: ({ reason }) => ({ status: "refused", reason }),
+			began: () => ({ status: "started", apps: [name] }),
 			failed: ({ reason }) => {
 				throw new Error(reason);
 			},
@@ -507,40 +476,36 @@ export async function attachToExistingRun(input: {
 	};
 
 	const settled = Promise.withResolvers<AttachOutcome>();
-	let done = false;
-	const finish = (outcome: AttachOutcome) => {
-		if (done) return;
-		done = true;
-		settled.resolve(outcome);
-	};
+	const finish = (outcome: AttachOutcome) => settled.resolve(outcome);
 	const onAbort = () => finish("quit");
 	signal.addEventListener("abort", onAbort, { once: true });
-	if (signal.aborted) finish("quit");
 
-	let tui: RunTui | undefined;
-	let logTail: LogTailHandle | undefined;
-	let runsWatch: ReturnType<typeof watchCheckoutRuns> | undefined;
-	let watchLoop: Promise<void> | undefined;
-	try {
-		const { RunTui: RunTuiClass } = await import("./tui/run-tui");
-		const view: RunTui = new RunTuiClass({
+	return withScope(async (scope) => {
+		scope.defer(() => {
+			signal.removeEventListener("abort", onAbort);
+			output.dispose();
+		});
+		const { RunTui } = await import("./tui/run-tui");
+		const tui = new RunTui({
 			output,
 			apps: panes,
+			taskNames: new Set(),
 			leftOut,
 			profile: latestRun.profile,
 			urlFor,
 			actions: appActions(env.apps),
 			logPath: (app) => {
-				const dir = logTail?.dir();
-				if (!dir) return undefined;
-				return app ? join(dir, `${app}.log`) : dir;
+				const dir = logTail.dir();
+				return dir && app ? join(dir, `${app}.log`) : dir;
 			},
-			sidebarNotice: () => attachedRunNotice(latestRun, connected),
-			onNoticeAction: () => finish("takeover"),
+			notice: {
+				box: () => attachedRunNotice(latestRun, connected),
+				onAction: () => finish("takeover"),
+			},
 			quit: () => finish("quit"),
-			...input.terminal,
+			stdin: input.terminal.stdin,
+			stdout: input.terminal.stdout,
 			info: () => {
-				const endpoints = buildRunEndpointMaps(env, latestRun);
 				const banner = connected
 					? ` ${pc.cyan("●")} Connected to running buncargo instance (${runLabel(latestRun)}) · ${pc.bold("t")} restart here`
 					: ` ${pc.yellow("○")} Connected buncargo instance (pid ${latestRun.pid}) ended · ${pc.bold("t")} start here`;
@@ -554,7 +519,7 @@ export async function attachToExistingRun(input: {
 						profile: latestRun.profile,
 						hostsMode: hostsModeLabel(env.hosts),
 						egressGuard: input.egressGuard,
-						...endpoints,
+						...runEndpoints(env, latestRun),
 						serviceKeys:
 							latestRun.services.length > 0
 								? latestRun.services.map((service) => service.name)
@@ -579,85 +544,78 @@ export async function attachToExistingRun(input: {
 				];
 			},
 		});
-		tui = view;
-		if (done) return await settled.promise;
+		scope.defer(() => tui.stop());
+		scope.defer(() => output.close());
+		if (signal.aborted) return "quit";
 
 		// The Overview hears only what is said after `start()`: the history
 		// replays into it from here.
-		view.start();
-		logTail = startRunLogTail(env.root, latestRun.sessionId, output);
+		tui.start();
+		const logTail = startRunLogTail(env.root, latestRun.sessionId, output);
+		scope.defer(() => logTail.stop());
 		output.event(
 			"buncargo",
 			`Connected to running buncargo instance (${runLabel(latestRun)}). Press t to restart services in this terminal.`,
 		);
-		for (const warning of input.warnings ?? []) {
+		for (const warning of input.warnings) {
 			output.event("buncargo", warning, "warn");
 		}
 
 		const registry = watchCheckoutRuns(env.root, {
 			fallbackMs: REGISTRY_FALLBACK_MS,
 		});
-		runsWatch = registry;
-		watchLoop = (async () => {
-			while (!done) {
+		/** Mirrors the run's rows until this viewer ends, or that run does, which it says. */
+		const followRun = async (): Promise<void> => {
+			while (connected) {
 				await registry.next();
-				if (done) return;
+				if (watching.signal.aborted) return;
 				const liveRuns = await registry
 					.read()
 					.catch((): RunEntry[] | undefined => undefined);
-				if (!liveRuns || done) continue;
+				if (watching.signal.aborted) return;
+				if (!liveRuns) continue;
 
-				const current = liveRuns.find(
-					(entry) => entry.sessionId === latestRun.sessionId,
-				);
+				const { sessionId } = latestRun;
+				const current = liveRuns.find((run) => run.sessionId === sessionId);
 				if (current) {
 					latestRun = current;
 					mirror(current);
-					view.refresh();
-					continue;
+					tui.refresh();
+				} else {
+					connected = false;
 				}
-				if (!connected) continue;
+			}
 
-				connected = false;
-				watching.abort();
-				for (const app of latestRun.apps) {
-					output.state(
-						app.name,
-						{ state: "stopped", detail: "ended", restartable: false },
-						{ quiet: true },
-					);
-				}
+			watching.abort();
+			for (const app of latestRun.apps) {
+				output.state(
+					app.name,
+					{ state: "stopped", detail: "ended", restartable: false },
+					{ quiet: true },
+				);
+			}
+			output.event(
+				"buncargo",
+				`Connected buncargo instance (pid ${latestRun.pid}) ended. Press t to start services here, or q to quit.`,
+				"warn",
+			);
+			tui.refresh();
+			await input.onRunEnded().catch((error: unknown) => {
 				output.event(
 					"buncargo",
-					`Connected buncargo instance (pid ${latestRun.pid}) ended. Press t to start services here, or q to quit.`,
-					"warn",
+					`Could not claim this checkout's containers: ${getErrorMessage(error)}`,
+					"error",
 				);
-				view.refresh();
-				await input.onRunEnded?.().catch((error: unknown) => {
-					output.event(
-						"buncargo",
-						`Could not claim this checkout's containers: ${getErrorMessage(error)}`,
-						"error",
-					);
-				});
-			}
-		})();
+			});
+		};
+		const following = followRun();
+		scope.defer(async () => {
+			// A restart still waiting on the other run gives up with the viewer.
+			watching.abort();
+			registry.close();
+			await following.catch(() => {});
+		});
 
 		return await settled.promise;
-	} finally {
-		done = true;
-		// A restart still waiting on the other run gives up with the viewer.
-		connected = false;
-		watching.abort();
-		signal.removeEventListener("abort", onAbort);
-		runsWatch?.close();
-		logTail?.stop();
-		await watchLoop?.catch(() => {});
-		try {
-			await output.close();
-		} finally {
-			tui?.stop();
-			output.dispose();
-		}
-	}
+	});
 }

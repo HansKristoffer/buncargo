@@ -69,17 +69,34 @@ recorded in `~/.buncargo/events.json`.
   `timedOut`). A synchronous probe that was signalled or ended without a status reads as timed out,
   never as an answer.
 - Assigned ports (what `buncargo ci` asks for) render bindings as `127.0.0.1::5432` and read the
-  host port back from the listing `ensureServicesRunning` already makes after `up`; the context
+  host port back from a listing `ensureServicesRunning` makes after `up` only for them; the context
   keeps it over a later allocation. The claimed block is still allocated, because apps need it.
   Apple's `--publish` needs a host port, so `capabilities.assignedHostPorts` is false there.
 
 ## Listing, readiness and reuse
 
-- `containers(signal)` is each backend's one listing of every container into `RuntimeContainer`
-  records. Service states, port owners, the inventory, a service's diagnosis and Apple's tcp probe
-  are projections of it (`container-runtime/containers.ts`), so Docker has one `docker ps` format
-  and one parser. A warm start lists once inside the project lock; only a failed listing calls
-  `ensureRunning`, because a listing that answers proves the daemon is up.
+- `containers(signal, project)` is each backend's one listing of its containers into
+  `RuntimeContainer` records. Service states, port owners, the inventory, a service's diagnosis and
+  Apple's tcp probe are projections of it (`container-runtime/containers.ts`), so Docker has one
+  `docker ps` format and one parser. Under the lock a start lists once, warm or cold; only a failed
+  listing calls `ensureRunning`, because a listing that answers proves the daemon is up. Nothing is
+  listed after `up`: a container that just started reports no health, so its service is probed
+  either way.
+- Whoever only wants its own project says so (the start, readiness, the watch), because Docker's time
+  grows with every container it lists: 0.7 s for 31 of them on a busy machine. It is a lower bound:
+  Apple lists everything, so a reader still filters. What another project holds takes a full listing,
+  and a start asks for one only once a port is not its own.
+- One project's listing goes over the Engine's own socket (`docker/engine.ts`), the one the `docker`
+  command would use: 10 ms, where starting that command takes 0.2 s. The answer is put into the
+  `docker ps` format and read by the same parser. Behind any other transport (a pinned binary, a
+  remote host or context) Docker lists everything: a port taken there can bind here, so only the full
+  listing shows who holds it.
+- `docker-proxy` runs as root, so on Linux a port another project's container holds has no visible
+  owner. A check that has not listed every container must bind it (`withBindProbe`) to know that it
+  has to look. Not binding is no verdict: `assertServicePortsClaimable` refuses only for a holder the
+  full reading names, since a listener on another address leaves a service's port usable.
+- No listing is kept for a later question. Asking before the config is loaded saves the wait, but an
+  answer from before a `down` or a `docker rm` starts an app without its database.
 - The synchronous port-owner lookups (`core/process/port-owner.ts`) ask Docker alone, through
   `docker/port-lookup.ts`, because the port has no blocking listing.
 - `container-state.ts` is the one reading of both runtimes' state words. Paused and restarting are

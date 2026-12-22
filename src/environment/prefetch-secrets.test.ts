@@ -16,6 +16,12 @@ import { preflightStartSecrets } from "./prefetch-secrets";
 const home = useTempHome();
 // Each test points it at its own fake Infisical.
 useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
+/** No app has a `required` key: only the fetches are under test. */
+const nothingRequired = {
+	requiredApps: {},
+	appEnv: () => ({}),
+	extraScopes: [],
+};
 
 it("prefetches distinct app, seed and migration scopes that consumers share", async () => {
 	const fake = startFakeInfisical({ holdRequests: true });
@@ -39,6 +45,7 @@ it("prefetches distinct app, seed and migration scopes that consumers share", as
 		fake.requests.filter((request) => request === "GET /api/v4/secrets");
 	try {
 		const pending = preflightStartSecrets({
+			...nothingRequired,
 			apps,
 			defaults: { siteUrl: fake.siteUrl },
 			seed: { projectId: "seed" },
@@ -88,6 +95,7 @@ it("aborts the CLI fetch and releases its machine lock", async () => {
 	const controller = new AbortController();
 	try {
 		const pending = preflightStartSecrets({
+			...nothingRequired,
 			apps: {},
 			defaults: { projectId: "p1", siteUrl: fake.siteUrl },
 			includeSeed: true,
@@ -127,6 +135,7 @@ it("reports a failed prefetched scope only once when consumers retry", async () 
 	};
 	try {
 		await preflightStartSecrets({
+			...nothingRequired,
 			apps,
 			includeSeed: false,
 			migrations: [],
@@ -151,6 +160,7 @@ it("does not prefetch disabled apps, commands or environments", async () => {
 
 	try {
 		await preflightStartSecrets({
+			...nothingRequired,
 			apps: { disabled },
 			defaults: scope,
 			includeSeed: true,
@@ -158,6 +168,7 @@ it("does not prefetch disabled apps, commands or environments", async () => {
 			migrations: [{ name: "offline", command: "true", secrets: false }],
 		});
 		await preflightStartSecrets({
+			...nothingRequired,
 			apps: { api: { ...disabled, secrets: scope } },
 			defaults: false,
 			includeSeed: true,

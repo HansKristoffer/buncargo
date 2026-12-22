@@ -7,7 +7,7 @@ import {
 	publishCurrentRun,
 	recordRunCapture,
 } from "../core/run-publish";
-import { getRunsPath, loadRuns } from "../core/run-registry";
+import { getRunsPath, loadRuns, readLiveRuns } from "../core/run-registry";
 import { useTempDirs, withEnv } from "../core/test-env.testing";
 import type { CaptureEvent, IntegrationConfig } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
@@ -203,8 +203,7 @@ it("keeps a secret capture in the run's environment and out of the registry", as
 	expect(run?.captures).toEqual({ dashboard: "https://dash.example" });
 	expect(JSON.stringify(run)).not.toContain("whsec_1");
 	// What `buncargo env --get captured.*` reads in another process.
-	const elsewhere = { root: env.root, captured: {} };
-	expect(await adoptLiveCaptures(elsewhere)).toEqual({
-		dashboard: "https://dash.example",
-	});
+	const elsewhere = { root: env.root, captured: {}, setPublicUrls: () => {} };
+	adoptLiveCaptures(elsewhere, await readLiveRuns());
+	expect(elsewhere.captured).toEqual({ dashboard: "https://dash.example" });
 });

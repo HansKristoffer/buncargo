@@ -100,6 +100,18 @@ export function restartExit(result: RestartResultJson): number {
 	return RESTART_EXIT.ok;
 }
 
+interface RestartInput {
+	root: string;
+	/** Only this run (`--run`). */
+	session: string | undefined;
+	names: readonly string[];
+	json: boolean;
+	/** `--wait`'s timeout in seconds, 0 for ever; without it, return on the answer. */
+	wait: number | undefined;
+	/** With `wait`: until each app's `warm` list has compiled too. */
+	warmed: boolean;
+}
+
 /**
  * `buncargo restart <app>`: what `r` does in the TUI, for a run in stream mode
  * (another terminal, a script, an agent). The run itself does the restart, so
@@ -112,18 +124,12 @@ export function restartExit(result: RestartResultJson): number {
  * it and the command waits for as long as the run lives. With `wait`
  * (seconds, 0 for ever) it returns once the app is ready, or not, and the
  * seed rerun after it (`ephemeralData`) has ended. A library `start()` takes
- * no requests: exit 3, with the request withdrawn. Stops at the first app
- * that did not restart; `json` prints every answer so far as one
- * {@link RestartJson} instead of lines.
+ * no requests: exit 3, with the request withdrawn. The exit code is the first
+ * failure's, in the order asked.
  */
 export async function restartAppsInRun(
-	input: {
-		root: string;
-		session: string | undefined;
-		names: readonly string[];
-		json: boolean;
-		wait: number | undefined;
-		warmed?: boolean;
+	input: RestartInput & {
+		/** The checkout's live runs, for a caller that has read them. */
 		runs?: readonly RunEntry[];
 	},
 	timeouts: RestartTimeouts = RESTART_TIMEOUTS,
@@ -132,78 +138,65 @@ export async function restartAppsInRun(
 	results: RestartResultJson[];
 	deadline: number;
 }> {
-	const runs = (input.runs ?? (await findRunsByRoot(input.root))).filter(
-		(run) => !input.session || run.sessionId === input.session,
+	const { root, session, names, json, wait, warmed } = input;
+	const runs = (input.runs ?? (await findRunsByRoot(root))).filter(
+		(run) => !session || run.sessionId === session,
 	);
-	const say = input.json ? () => {} : log.info;
+	const say = json ? () => {} : log.info;
 	// Each step as `--wait` sees it; beside a JSON document, on stderr.
-	const step = input.json
+	const step = json
 		? (line: string) => console.error(line)
 		: (line: string) => log.line(line);
 
 	// One budget from the first request through queued starts and any final
 	// readiness check for apps already running in the supervisor.
 	const deadline =
-		input.wait === undefined
-			? Number.POSITIVE_INFINITY
-			: waitDeadline(input.wait);
+		wait === undefined ? Number.POSITIVE_INFINITY : waitDeadline(wait);
 	const runOne = async (name: string): Promise<RestartResultJson> => {
-		const asked = await restartApp(runs, input.root, name, {
+		const { result: answered, follow } = await restartApp(runs, root, name, {
 			...timeouts,
 			deadline,
 			say,
 		});
-		let result = asked.result;
-		if (!input.json) printResult(result);
+		if (!json) printResult(answered);
+		if (wait === undefined) return answered;
 
-		const answered = OUTCOME_EXIT[result.outcome] === RESTART_EXIT.ok;
-		const waits = answered && !result.wait && input.wait !== undefined;
-		const hadUrl = Boolean(result.url || result.urls);
-		if (waits && asked.run) {
-			const wait = await waitForApp(asked.run, name, {
-				before: asked.before,
-				reseed: result.reseed,
-				warmed: input.warmed === true,
-				requestedAt: asked.requestedAt,
+		let result = answered;
+		if (follow) {
+			const waited = await waitForApp(follow.run, name, {
+				...follow,
+				reseed: answered.reseed,
+				warmed,
 				deadline,
 				fallbackMs: timeouts.fallbackMs,
 				onStep: (seen) => step(formatStep(name, seen)),
 			});
-			if (wait) result = { ...result, wait };
-			if (wait?.app === "ready" && (!result.url || !result.loopbackUrl)) {
-				const liveRun = await readRun(asked.run);
-				const liveRow = liveRun?.apps.find((app) => app.name === name);
-				if (liveRow?.openUrl && !result.url) {
-					result = { ...result, url: liveRow.openUrl };
-				}
-				if (liveRow?.loopbackUrl && !result.loopbackUrl) {
-					result = { ...result, loopbackUrl: liveRow.loopbackUrl };
-				}
+			if (waited) result = { ...result, wait: waited };
+			// Recorded only once it was up.
+			if (waited?.app === "ready" && !(result.url && result.loopbackUrl)) {
+				const row = appRow(await readRun(follow.run), name);
+				result = {
+					...result,
+					url: result.url ?? row?.openUrl,
+					loopbackUrl: result.loopbackUrl ?? row?.loopbackUrl,
+				};
 			}
 		}
-		if (!input.json && input.wait !== undefined) {
-			printWait(name, result, input.wait, !hadUrl);
-		}
+		const saidUrl = Boolean(answered.url || answered.urls);
+		if (!json) printWait(name, result, wait, !saidUrl);
 		return result;
 	};
 
-	const results = await Promise.all(input.names.map(runOne));
-	const failed = results.find(
-		(result) => restartExit(result) !== RESTART_EXIT.ok,
-	);
-	const exitCode = failed ? restartExit(failed) : RESTART_EXIT.ok;
+	const results = await Promise.all(names.map(runOne));
+	const exitCode =
+		results.map(restartExit).find((code) => code !== RESTART_EXIT.ok) ??
+		RESTART_EXIT.ok;
 	return { exitCode, results, deadline };
 }
 
+/** {@link restartAppsInRun}, printing every answer as one document with `json`. */
 export async function restartApps(
-	input: {
-		root: string;
-		session: string | undefined;
-		names: readonly string[];
-		json: boolean;
-		wait: number | undefined;
-		warmed?: boolean;
-	},
+	input: RestartInput,
 	timeouts: RestartTimeouts,
 ): Promise<number> {
 	const { exitCode, results } = await restartAppsInRun(input, timeouts);
@@ -307,10 +300,14 @@ export function formatElapsed(ms: number): string {
 	return `+${(Math.max(0, ms) / 1000).toFixed(1)}s`;
 }
 
-/**
- * One live step line. `ready` and `seed-ended` are not printed as they
- * happen: the verdict lines say them, with their time.
- */
+/** Not printed as they happen: the verdict lines say them, with their time. */
+const VERDICT_STEPS: ReadonlySet<RestartStepJson["step"]> = new Set([
+	"ready",
+	"seed-ended",
+	"warmed",
+]);
+
+/** One live step line. */
 function formatStep(name: string, seen: RestartStepJson): string {
 	const failed = seen.failed ? "failed: " : "";
 	const what =
@@ -318,14 +315,23 @@ function formatStep(name: string, seen: RestartStepJson): string {
 	return `   ${what} (${formatElapsed(seen.elapsedMs)})`;
 }
 
-/** What one request came to, and what `--wait` needs to follow it. */
+/** What one request came to, and what `--wait` follows when the run acted on it. */
 interface Asked {
 	result: RestartResultJson;
-	/** The run as it stood before the request, including its previous seed. */
-	run?: RunEntry;
-	/** The app's pid before the request: `--wait` reads only a newer process. */
-	before?: number;
-	requestedAt: string;
+	follow?: {
+		/** The run as it stood before the request, including its previous seed. */
+		run: RunEntry;
+		/** The app's pid before the request: `--wait` reads only a newer process. */
+		before: number | undefined;
+		requestedAt: string;
+	};
+}
+
+function appRow(
+	run: RunEntry | undefined,
+	name: string,
+): RunAppEntry | undefined {
+	return run?.apps.find((app) => app.name === name);
 }
 
 async function restartApp(
@@ -338,50 +344,40 @@ async function restartApp(
 		say: (line: string) => void;
 	},
 ): Promise<Asked> {
-	const { say } = timeouts;
 	const requestedAt = new Date().toISOString();
-	const result = (
+	const answer = (
 		outcome: RestartResultJson["outcome"],
 		message: string,
 		hints: string[] = [],
 	): RestartResultJson => ({ app: name, outcome, message, hints });
-	const alone = (answer: RestartResultJson): Asked => ({
-		result: answer,
-		requestedAt,
-	});
 
-	const running = runs.find((entry) =>
-		entry.apps.some((app) => app.name === name && app.pid !== undefined),
-	);
-	const row = running?.apps.find((app) => app.name === name);
+	const running = runs.find((entry) => appRow(entry, name)?.pid !== undefined);
+	const row = appRow(running, name);
 	const starting = running === undefined;
 
 	// Not running: the run listing it has begun its start; otherwise the
 	// run that spawned apps can start it, if only one did.
-	const listing = runs.find((entry) =>
-		entry.apps.some((app) => app.name === name),
-	);
+	const listing = runs.find((entry) => appRow(entry, name));
 	const bin = cliName();
 	const spawning = runsThatCanStart(runs);
 	if (!running && !listing && spawning.length > 1) {
-		return alone(
-			result(
+		return {
+			result: answer(
 				"failed",
 				`${name} is not running, and ${spawning.length} runs of ${root} could start it.`,
 				[`Pass --run=<session> (from \`${bin} runs\`).`],
 			),
-		);
+		};
 	}
 
 	const run = running ?? listing ?? spawning[0];
 	if (!run) {
-		return alone(
-			result("not-found", `No run of ${root} started "${name}".`, [
+		return {
+			result: answer("not-found", `No run of ${root} started "${name}".`, [
 				`\`${bin} runs\` shows what is active.`,
 			]),
-		);
+		};
 	}
-	const before = run.apps.find((app) => app.name === name)?.pid;
 
 	const id = requestRestart(run.root, run.sessionId, name);
 	const taken = await awaitRestartTaken(
@@ -393,15 +389,15 @@ async function restartApp(
 		withdrawRestartRequest(run.root, run.sessionId, id);
 		const which = starting ? "The run" : `The run that started ${name}`;
 		const done = starting ? "started" : "restarted";
-		return alone(
-			result(
+		return {
+			result: answer(
 				"refused",
 				`${which} (pid ${run.pid}) takes no restart requests: it is a script's \`start()\`, not \`${bin} dev\`. Nothing was ${done}.`,
 				[
 					`Restart it from that script, or stop it (\`${bin} stop ${name}\`) and start it with \`${bin} dev\`.`,
 				],
 			),
-		);
+		};
 	}
 
 	// The old process gets its stop grace before the new one spawns.
@@ -409,64 +405,68 @@ async function restartApp(
 		timeouts.answerMs + (row?.stopGraceMs ?? DEFAULT_STOP_GRACE_MS);
 	// What the run was still doing when it queued the request.
 	let waitedFor = "its startup";
-	const answer = await awaitRestartReply(run.root, run.sessionId, id, {
-		answerMs,
-		queuedUntil: timeouts.deadline,
-		runAlive: async () => (await readRun(run)) !== undefined,
-		onQueued: async () => {
-			const seed = (await readRun(run))?.seed;
-			if (seed?.status === "running") {
-				waitedFor = `its startup (the seed, ${seed.command})`;
-			}
-			say(
-				`The run (pid ${run.pid}) is still starting; ${name} starts once ${waitedFor} is done.`,
-			);
+	const { reply, queued, ended } = await awaitRestartReply(
+		run.root,
+		run.sessionId,
+		id,
+		{
+			answerMs,
+			queuedUntil: timeouts.deadline,
+			runAlive: async () => (await readRun(run)) !== undefined,
+			onQueued: async () => {
+				const seed = (await readRun(run))?.seed;
+				if (seed?.status === "running") {
+					waitedFor = `its startup (the seed, ${seed.command})`;
+				}
+				timeouts.say(
+					`The run (pid ${run.pid}) is still starting; ${name} starts once ${waitedFor} is done.`,
+				);
+			},
 		},
-	});
-	const { reply, queued } = answer;
+	);
 
-	if (!reply) {
-		if (answer.ended === "timed-out") {
-			return alone({
-				...result(
+	if (ended === "timed-out") {
+		return {
+			result: {
+				...answer(
 					"started",
 					`The run (pid ${run.pid}) is still starting; ${name} starts once ${waitedFor} is done.`,
 				),
 				queued,
 				wait: { app: "timed-out" },
-			});
-		}
-		if (answer.ended === "run-ended") {
-			return alone(
-				result(
-					"failed",
-					`The run (pid ${run.pid}) ended before its startup finished; ${name} was not started.`,
-					[`Why it ended: ${bin} logs --run=${run.sessionId}`],
-				),
-			);
-		}
+			},
+		};
+	}
+	if (ended === "run-ended") {
+		return {
+			result: answer(
+				"failed",
+				`The run (pid ${run.pid}) ended before its startup finished; ${name} was not started.`,
+				[`Why it ended: ${bin} logs --run=${run.sessionId}`],
+			),
+		};
+	}
+	if (!reply) {
 		const waitedSeconds = Math.round(answerMs / 1000);
-		return alone(
-			result(
+		return {
+			result: answer(
 				"failed",
 				`The run (pid ${run.pid}) took the request but did not answer within ${waitedSeconds}s; ${name} may still restart.`,
 				[`Check what it did: ${bin} logs ${name} -f`],
 			),
-		);
+		};
 	}
 
 	const afterStartup = queued ? `, once ${waitedFor} was done` : "";
-	const latestRun =
-		reply.status === "began" || reply.status === "started"
-			? ((await readRun(run)) ?? run)
-			: run;
-	const answered: RestartResultJson = typedSwitch(reply, "status", {
+	const acted = reply.status === "began" || reply.status === "started";
+	const latestRun = (acted ? await readRun(run) : undefined) ?? run;
+	const result: RestartResultJson = typedSwitch(reply, "status", {
 		began: ({ reseed }) => {
 			const rerun = reseed
 				? ` The run runs the seed (${reseed}) once it is ready.`
 				: "";
 			return {
-				...result("restarted", `Restarted ${name}.${rerun}`),
+				...answer("restarted", `Restarted ${name}.${rerun}`),
 				...appUrlFields(latestRun, name, [name]),
 				...(reseed ? { reseed } : {}),
 			};
@@ -478,7 +478,7 @@ async function restartApp(
 					: `Started ${apps.join(", ")}`;
 			const urlApps = apps.length > 0 ? apps : [name];
 			return {
-				...result(
+				...answer(
 					"started",
 					`${what} in the run (pid ${run.pid})${afterStartup}.`,
 				),
@@ -488,29 +488,27 @@ async function restartApp(
 		},
 		refused: ({ reason }) => {
 			const [first, ...rest] = reason.split("\n");
-			return result("refused", `The run did not start ${name}: ${first}`, rest);
+			return answer("refused", `The run did not start ${name}: ${first}`, rest);
 		},
 		failed: ({ reason }) =>
-			result("failed", `${name} could not be restarted: ${reason}`, [
+			answer("failed", `${name} could not be restarted: ${reason}`, [
 				`Its output: ${bin} logs ${name}`,
 			]),
 		"not-ours": ({ reason }) => {
 			if (starting) {
-				return result(
+				return answer(
 					"not-found",
 					`No run of ${root} started "${name}": ${reason}.`,
 					[`\`${bin} runs\` shows what is active.`],
 				);
 			}
-			return result("refused", `The run did not restart ${name}: ${reason}.`);
+			return answer("refused", `The run did not restart ${name}: ${reason}.`);
 		},
 	});
 
 	return {
-		result: queued ? { ...answered, queued } : answered,
-		run,
-		before,
-		requestedAt,
+		result: queued ? { ...result, queued } : result,
+		...(acted ? { follow: { run, before: row?.pid, requestedAt } } : {}),
 	};
 }
 
@@ -524,30 +522,23 @@ function appUrlFields(
 	requested: string,
 	appNames: readonly string[],
 ): Pick<RestartResultJson, "url" | "loopbackUrl" | "urls" | "loopbackUrls"> {
-	const entries: [string, string][] = [];
-	const loopbackEntries: [string, string][] = [];
-	for (const appName of appNames) {
-		const row = run.apps.find((app) => app.name === appName);
-		if (row?.openUrl) entries.push([appName, row.openUrl]);
-		if (row?.loopbackUrl) loopbackEntries.push([appName, row.loopbackUrl]);
-	}
-	const requestedRow = run.apps.find((app) => app.name === requested);
-	const requestedUrl =
-		entries.find(([appName]) => appName === requested)?.[1] ??
-		requestedRow?.openUrl;
-	const requestedLoopback =
-		loopbackEntries.find(([appName]) => appName === requested)?.[1] ??
-		requestedRow?.loopbackUrl;
-	const hasExtra = entries.some(([appName]) => appName !== requested);
-	const hasExtraLoopback = loopbackEntries.some(
-		([appName]) => appName !== requested,
-	);
+	const urlsOf = (field: "openUrl" | "loopbackUrl") =>
+		appNames.flatMap((name) => {
+			const url = appRow(run, name)?.[field];
+			return url ? [[name, url] as const] : [];
+		});
+	const urls = urlsOf("openUrl");
+	const loopbackUrls = urlsOf("loopbackUrl");
+	const nameOthers = (entries: typeof urls) =>
+		entries.some(([name]) => name !== requested);
+
+	const { openUrl, loopbackUrl } = appRow(run, requested) ?? {};
 	return {
-		...(requestedUrl ? { url: requestedUrl } : {}),
-		...(requestedLoopback ? { loopbackUrl: requestedLoopback } : {}),
-		...(hasExtra ? { urls: Object.fromEntries(entries) } : {}),
-		...(hasExtraLoopback
-			? { loopbackUrls: Object.fromEntries(loopbackEntries) }
+		...(openUrl ? { url: openUrl } : {}),
+		...(loopbackUrl ? { loopbackUrl } : {}),
+		...(nameOthers(urls) ? { urls: Object.fromEntries(urls) } : {}),
+		...(nameOthers(loopbackUrls)
+			? { loopbackUrls: Object.fromEntries(loopbackUrls) }
 			: {}),
 	};
 }
@@ -617,7 +608,7 @@ export function rowAfterRequest(
  * it (`reseed`), that seed's end. `undefined` for a reactive task, which
  * has no row and no readiness. Each step it sees on the way (the new
  * process, its `milestones`, the seed rerun starting) goes to `onStep` as
- * it is seen; `ready` and `seed-ended` only into the result's `steps`.
+ * it is seen; {@link VERDICT_STEPS} only into the result's `steps`.
  */
 async function waitForApp(
 	run: RunEntry,
@@ -635,77 +626,55 @@ async function waitForApp(
 	const runs = watchCheckoutRuns(run.root, { fallbackMs: options.fallbackMs });
 	try {
 		const first = await readRun(run, runs);
-		const isTask = first && !first.apps.some((app) => app.name === name);
-		if (isTask) return undefined;
+		if (first && !appRow(first, name)) return undefined;
 
 		const steps = new RestartSteps(name, options);
 		const finish = (wait: Omit<WaitResult, "steps">): WaitResult =>
 			steps.all.length > 0 ? { ...wait, steps: steps.all } : wait;
-		const read = () => readRun(run, runs);
-		const until = { deadline: options.deadline, next: runs.next };
-
 		const seen = { before: options.before, comingUp: false };
-		const polledApp = await pollRuns(
-			read,
-			(entry): WaitResult["app"] | undefined => {
-				if (!entry) return "run-ended";
-				const row = rowAfterRequest(
-					entry.apps.find((app) => app.name === name),
-					seen,
-				);
-				if (row) steps.sawRow(row);
-				return healthVerdict(row);
-			},
-			until,
-		);
-		const app = polledApp.kind === "settled" ? polledApp.value : "timed-out";
-		if (app === "ready") steps.add("ready", `${name} is ready`, true);
+		const newRow = (entry: RunEntry) => {
+			const row = rowAfterRequest(appRow(entry, name), seen);
+			if (row) steps.sawRow(row);
+			return row;
+		};
+		/** Until `settle` answers, the run ends, or the budget is spent. */
+		const until = async <T>(
+			settle: (entry: RunEntry) => T | undefined,
+		): Promise<T | "run-ended" | "timed-out"> => {
+			const polled = await pollRuns(
+				() => readRun(run, runs),
+				(entry) => (entry ? settle(entry) : "run-ended"),
+				{ deadline: options.deadline, next: runs.next },
+			);
+			return polled.kind === "settled" ? polled.value : "timed-out";
+		};
+
+		const app = await until((entry) => healthVerdict(newRow(entry)));
+		if (app === "ready") steps.add("ready", `${name} is ready`);
 		if (app !== "ready" || (!options.reseed && !options.warmed)) {
 			return finish({ app });
 		}
 
 		let seed: WaitResult["seed"];
 		if (options.reseed) {
-			const polledSeed = await pollRuns(
-				read,
-				(entry) => {
-					if (!entry) return "run-ended";
-					// A seed already present before the request can share its
-					// millisecond. Its completion belongs to the previous start.
-					if (entry.seed && entry.seed.startedAt === run.seed?.startedAt)
-						return;
-					const verdict = seedRerunVerdict(
-						entry.seed,
-						options.requestedAt,
-						name,
-					);
-					steps.sawSeed(entry.seed, verdict);
-					return verdict === "pending" ? undefined : verdict;
-				},
-				until,
-			);
-			seed = polledSeed.kind === "settled" ? polledSeed.value : "timed-out";
+			seed = await until((entry) => {
+				// A seed already present before the request can share its
+				// millisecond. Its completion belongs to the previous start.
+				if (entry.seed && entry.seed.startedAt === run.seed?.startedAt) return;
+				const verdict = seedRerunVerdict(entry.seed, options.requestedAt, name);
+				steps.sawSeed(entry.seed, verdict);
+				return verdict === "pending" ? undefined : verdict;
+			});
 		}
 
 		let warmed: WaitResult["warmed"];
 		if (options.warmed && (seed === undefined || seed === "succeeded")) {
 			const seenWarm = new Set<string>();
-			const polledWarm = await pollRuns(
-				read,
-				(entry): NonNullable<WaitResult["warmed"]> | undefined => {
-					if (!entry) return "run-ended";
-					const row = rowAfterRequest(
-						entry.apps.find((item) => item.name === name),
-						seen,
-					);
-					if (row) steps.sawRow(row);
-					const verdict = warmVerdict(row, seenWarm);
-					return verdict.kind === "pending" ? undefined : verdict.kind;
-				},
-				until,
-			);
-			warmed = polledWarm.kind === "settled" ? polledWarm.value : "timed-out";
-			if (warmed === "warmed") steps.add("warmed", `${name} is warmed`, true);
+			warmed = await until((entry) => {
+				const { kind } = warmVerdict(newRow(entry), seenWarm);
+				return kind === "pending" ? undefined : kind;
+			});
+			if (warmed === "warmed") steps.add("warmed", `${name} is warmed`);
 		}
 
 		return finish({
@@ -726,9 +695,7 @@ async function waitForApp(
 class RestartSteps {
 	readonly all: RestartStepJson[] = [];
 	private readonly requestedMs: number;
-	private spawned = false;
 	private readonly milestones = new Set<string>();
-	private seedStarted = false;
 
 	constructor(
 		private readonly name: string,
@@ -741,41 +708,39 @@ class RestartSteps {
 		this.requestedMs = Date.parse(options.requestedAt);
 	}
 
+	/** `atMs`: when the run says it happened; else timed by this read of the row. */
 	add(
 		step: RestartStepJson["step"],
 		text: string,
-		quiet = false,
-		atMs = Date.now(),
-		failed = false,
+		atMs?: number,
+		failed?: boolean,
 	): void {
+		const isRecorded = atMs !== undefined && !Number.isNaN(atMs);
+		const at = isRecorded ? atMs : Date.now();
 		const seen: RestartStepJson = {
 			step,
 			text,
-			elapsedMs: Math.max(0, atMs - this.requestedMs),
+			elapsedMs: Math.max(0, at - this.requestedMs),
 			...(failed ? { failed: true } : {}),
 		};
 		this.all.push(seen);
-		if (!quiet) this.options.onStep(seen);
+		if (!VERDICT_STEPS.has(step)) this.options.onStep(seen);
+	}
+
+	private has(step: RestartStepJson["step"]): boolean {
+		return this.all.some((seen) => seen.step === step);
 	}
 
 	sawRow(row: RunAppEntry): void {
-		if (!this.spawned && row.pid !== undefined) {
-			this.spawned = true;
+		if (row.pid !== undefined && !this.has("spawned")) {
 			this.add("spawned", `${this.name} started (pid ${row.pid})`);
 		}
 		for (const milestone of row.milestones ?? []) {
 			const key = milestoneKey(milestone);
 			if (this.milestones.has(key)) continue;
 			this.milestones.add(key);
-			// Timed when the run saw the line, not when this poll saw the row.
 			const at = Date.parse(milestone.at);
-			this.add(
-				"milestone",
-				milestone.text,
-				false,
-				Number.isNaN(at) ? undefined : at,
-				milestone.failed === true,
-			);
+			this.add("milestone", milestone.text, at, milestone.failed);
 		}
 	}
 
@@ -787,26 +752,13 @@ class RestartSteps {
 		if (!followsRestart(seed, this.options.requestedAt, this.name)) return;
 
 		const startedMs = Date.parse(seed.startedAt);
-		if (!this.seedStarted) {
-			this.seedStarted = true;
-			this.add(
-				"seed-started",
-				`The seed rerun (${reseed}) started`,
-				false,
-				Number.isNaN(startedMs) ? undefined : startedMs,
-			);
+		if (!this.has("seed-started")) {
+			this.add("seed-started", `The seed rerun (${reseed}) started`, startedMs);
 		}
 		if (verdict === "pending") return;
 		const endedMs =
-			seed.durationMs !== undefined && !Number.isNaN(startedMs)
-				? startedMs + seed.durationMs
-				: undefined;
-		this.add(
-			"seed-ended",
-			`The seed rerun (${reseed}) ${verdict}`,
-			true,
-			endedMs,
-		);
+			seed.durationMs === undefined ? undefined : startedMs + seed.durationMs;
+		this.add("seed-ended", `The seed rerun (${reseed}) ${verdict}`, endedMs);
 	}
 }
 
@@ -876,7 +828,7 @@ export const restartCommand = defineCommand({
 		[RESTART_EXIT.notFound]:
 			"no run of this checkout started the app or can start it",
 		[RESTART_EXIT.refused]:
-			"refused: the run takes no requests (a script's start()), the app is not its own, or a left-out app needs a service the run did not start, a lease another run holds or a terminal for its preflight",
+			"refused: the run takes no requests (a script's start()), the app is not its own, or a left-out app cannot start (another run holds its lease or serves it, its port is taken, a service it needs did not come up, its preflight failed or needs a terminal)",
 		[RESTART_EXIT.notReady]:
 			"--wait: the app failed or stopped instead of becoming ready, or the run ended first",
 		[RESTART_EXIT.timedOut]:

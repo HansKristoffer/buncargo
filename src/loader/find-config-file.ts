@@ -3,11 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { CONFIG_FILENAMES, findMatchingUserConfig } from "../core/git-remote";
 import { findMonorepoRoot } from "../core/ports";
 import { configPathOverride } from "../core/runtime-flags";
-import {
-	getUserConfigsDir,
-	isPathInside,
-	resolveUserHome,
-} from "../core/state-paths";
+import { getUserConfigsDir, isPathInside } from "../core/state-paths";
 
 export const CONFIG_FILES: readonly string[] = CONFIG_FILENAMES;
 
@@ -24,15 +20,11 @@ export interface ResolvedConfigLocation {
 	 * files are written inside the target checkout.
 	 */
 	readonly external: boolean;
-	/** Which discovery tier matched. */
-	readonly source: "explicit" | "in-repo" | "user-config";
 }
 
 export interface ResolveConfigOptions {
 	/** Explicit config path (e.g. from `--config` or `loadDevEnv({ configPath })`). */
 	readonly configPath?: string;
-	/** Environment variables to read `BUNCARGO_CONFIG` and `HOME` from. */
-	readonly env?: NodeJS.ProcessEnv;
 	/**
 	 * Whether in-repo discovery walks up parent directories from `startDir`.
 	 * Default `true`; pass `false` when `startDir` is already a resolved root.
@@ -45,25 +37,33 @@ export function findRootConfigFile(root: string): string | null {
 	return CONFIG_FILES.find((file) => existsSync(join(root, file))) ?? null;
 }
 
-/** The nearest in-repo config file at or above `startDir`, or null outside any checkout. */
-export function findConfigFile(startDir: string): string | null {
-	let currentDir = resolve(startDir);
+/** The nearest in-repo config file at or above `startDir` (only in it without `walkUp`), or null. */
+export function findConfigFile(startDir: string, walkUp = true): string | null {
+	let dir = resolve(startDir);
+	for (;;) {
+		const file = findRootConfigFile(dir);
+		if (file) return join(dir, file);
 
-	while (true) {
-		for (const file of CONFIG_FILES) {
-			const configPath = join(currentDir, file);
-			if (existsSync(configPath)) {
-				return configPath;
-			}
-		}
-
-		const parentDir = dirname(currentDir);
-		if (parentDir === currentDir) {
-			return null;
-		}
-
-		currentDir = parentDir;
+		const parent = dirname(dir);
+		if (!walkUp || parent === dir) return null;
+		dir = parent;
 	}
+}
+
+/** The location of `configFile` for the checkout `rootDir`, symlinks resolved. */
+function locate(
+	configFile: string,
+	rootDir: string,
+	external?: boolean,
+): ResolvedConfigLocation {
+	const configPath = realpathSync(configFile);
+	const root = realpathSync(rootDir);
+	return {
+		configPath,
+		root,
+		configDir: dirname(configPath),
+		external: external ?? !isPathInside(root, configPath),
+	};
 }
 
 /**
@@ -80,65 +80,28 @@ export function resolveConfigLocation(
 	options: ResolveConfigOptions = {},
 ): ResolvedConfigLocation | null {
 	const cwd = resolve(startDir);
-	const env = options.env ?? process.env;
 	const flagPath = options.configPath?.trim() || undefined;
-	const envPath = flagPath === undefined ? configPathOverride(env) : undefined;
-	const explicitRaw = flagPath ?? envPath;
-
-	if (explicitRaw !== undefined) {
-		const candidate = resolve(cwd, explicitRaw);
-		if (!existsSync(candidate)) {
+	const explicitPath = flagPath ?? configPathOverride();
+	if (explicitPath !== undefined) {
+		const configFile = resolve(cwd, explicitPath);
+		if (!existsSync(configFile)) {
 			const via = flagPath !== undefined ? "--config" : "BUNCARGO_CONFIG";
-			throw new Error(`Config file not found (${via}): ${candidate}`);
+			throw new Error(`Config file not found (${via}): ${configFile}`);
 		}
-		const configPath = realpathSync(candidate);
-		const configDir = dirname(configPath);
-		const checkoutRoot = realpathSync(findMonorepoRoot(cwd));
-		const external = !isPathInside(checkoutRoot, configPath);
-		return {
-			configPath,
-			root: checkoutRoot,
-			configDir,
-			external,
-			source: "explicit",
-		};
+		return locate(configFile, findMonorepoRoot(cwd));
 	}
 
-	const walkUp = options.walkUp ?? true;
-	const foundInRepo = walkUp
-		? findConfigFile(cwd)
-		: (() => {
-				const rootFile = findRootConfigFile(cwd);
-				return rootFile ? join(cwd, rootFile) : null;
-			})();
-	if (foundInRepo) {
-		const configPath = realpathSync(foundInRepo);
-		const configDir = dirname(configPath);
-		const root = realpathSync(findMonorepoRoot(configDir));
-		return {
-			configPath,
-			root,
-			configDir,
-			external: false,
-			source: "in-repo",
-		};
+	const inRepo = findConfigFile(cwd, options.walkUp);
+	if (inRepo) {
+		// From the file itself: a symlinked config belongs to the checkout it is in.
+		const configDir = dirname(realpathSync(inRepo));
+		return locate(inRepo, findMonorepoRoot(configDir), false);
 	}
 
-	const checkoutRoot = realpathSync(findMonorepoRoot(cwd));
-	const configsDir = getUserConfigsDir(resolveUserHome(env));
-	const userConfig = findMatchingUserConfig(checkoutRoot, configsDir);
-	if (userConfig) {
-		const configPath = realpathSync(userConfig);
-		return {
-			configPath,
-			root: checkoutRoot,
-			configDir: dirname(configPath),
-			external: true,
-			source: "user-config",
-		};
-	}
-
-	return null;
+	const root = realpathSync(findMonorepoRoot(cwd));
+	const userConfig = findMatchingUserConfig(root, getUserConfigsDir());
+	// External even for a checkout that holds `~/.buncargo` itself.
+	return userConfig ? locate(userConfig, root, true) : null;
 }
 
 /** Resolve once for commands that need both a checkout root and its config. */
@@ -161,9 +124,6 @@ export function requireConfigLocation(
  * in-repo `dev.config.*`, and `~/.buncargo/configs/`. Undefined outside any
  * configured checkout.
  */
-export function findCheckoutRoot(
-	startDir: string,
-	options: ResolveConfigOptions = {},
-): string | undefined {
-	return resolveConfigLocation(startDir, options)?.root;
+export function findCheckoutRoot(startDir: string): string | undefined {
+	return resolveConfigLocation(startDir)?.root;
 }

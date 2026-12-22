@@ -2,7 +2,7 @@ import { isOneOf, typedSwitch } from "hanzio";
 import { isScopeList } from "../../core/secrets/scope";
 import { findCycle } from "../../planning";
 import type { AnyDevConfig } from "../../types";
-import type { ValidationContext } from "./context";
+import { unknownNames, type ValidationContext } from "./context";
 
 /**
  * The binds every way buncargo reaches an app still dials: IPv4 loopback,
@@ -84,24 +84,14 @@ export function validateApps(
 			errors.push(`App "${name}" must have a devCommand`);
 		}
 
-		for (const serviceName of app.requiredServices ?? []) {
-			if (!config.services?.[serviceName]) {
-				errors.push(`App "${name}" requires unknown service "${serviceName}"`);
-			}
+		for (const service of unknownNames(app.requiredServices, config.services)) {
+			errors.push(`App "${name}" requires unknown service "${service}"`);
 		}
-
-		for (const dependencyName of app.requiredApps ?? []) {
-			if (!config.apps?.[dependencyName]) {
-				errors.push(`App "${name}" requires unknown app "${dependencyName}"`);
-			}
+		for (const needed of unknownNames(app.requiredApps, config.apps)) {
+			errors.push(`App "${name}" requires unknown app "${needed}"`);
 		}
-
-		for (const dependencyName of app.startAfter ?? []) {
-			if (!config.apps?.[dependencyName]) {
-				errors.push(
-					`App "${name}" starts after unknown app "${dependencyName}"`,
-				);
-			}
+		for (const earlier of unknownNames(app.startAfter, config.apps)) {
+			errors.push(`App "${name}" starts after unknown app "${earlier}"`);
 		}
 
 		if (app.prebuild !== undefined && !app.prebuild.trim()) {

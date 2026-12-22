@@ -5,7 +5,7 @@ interface SharedRequest<T> {
 	pending: Promise<T>;
 	waiters: number;
 	settled: boolean;
-	/** Set once it succeeded; what {@link SharedRequestCache.forget} compares. */
+	/** Set only once it succeeded. */
 	value?: T;
 }
 
@@ -56,10 +56,8 @@ export class SharedRequestCache<T> {
 					request.controller.abort(abortError(signal));
 					// The last caller acknowledges cancellation after owned work
 					// has drained, including the authentication CLI's file lock.
-					void request.pending.then(
-						() => reject(abortError(signal)),
-						() => reject(abortError(signal)),
-					);
+					const drained = () => reject(abortError(signal));
+					void request.pending.then(drained, drained);
 				} else {
 					reject(abortError(signal));
 				}
@@ -82,8 +80,7 @@ export class SharedRequestCache<T> {
 
 	/** Return the already-settled cached value without creating signals or timers. */
 	peek(key: string): T | undefined {
-		const entry = this.entries.get(key);
-		return entry?.settled ? entry.value : undefined;
+		return this.entries.get(key)?.value;
 	}
 
 	/**
@@ -91,8 +88,12 @@ export class SharedRequestCache<T> {
 	 * `get` loads again. A newer load another caller already started is kept.
 	 */
 	forget(key: string, value: T): void {
-		const entry = this.entries.get(key);
-		if (entry?.settled && entry.value === value) this.entries.delete(key);
+		if (this.entries.get(key)?.value === value) this.entries.delete(key);
+	}
+
+	/** {@link forget} `value` under whichever key it is cached. */
+	forgetValue(value: T): void {
+		for (const key of this.entries.keys()) this.forget(key, value);
 	}
 
 	clear(): void {

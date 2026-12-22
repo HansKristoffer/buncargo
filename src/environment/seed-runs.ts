@@ -94,7 +94,7 @@ export interface SeedRuns {
 		name: string,
 		phase: AppPhase,
 		previous: AppPhase,
-		failed?: boolean,
+		failed: boolean,
 	): void;
 	/**
 	 * Whether the seed runs (again) after the restart of `app` that just
@@ -110,6 +110,14 @@ export interface SeedRuns {
 /** An app the seed needs failed: the seed fails without running (again). */
 class NeededAppFailed extends Error {}
 
+/** A seed running or about to run again. */
+interface Flight {
+	/** The apps that stopped it, and those that stopped its current attempt. */
+	readonly stoppedBy: Set<string>;
+	readonly stoppedAttempt: Set<string>;
+	attempt?: AbortController;
+}
+
 export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 	const { needs } = options;
 	const queue = new KeyedSerializer();
@@ -121,15 +129,7 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 	const down = new Set<string>();
 	const failed = new Set<string>();
 	let changed = Promise.withResolvers<void>();
-	// The seed running or about to run again: the apps that stopped it, and
-	// those that stopped its current attempt.
-	let current:
-		| {
-				stoppedBy: Set<string>;
-				stoppedAttempt: Set<string>;
-				attempt?: AbortController;
-		  }
-		| undefined;
+	let current: Flight | undefined;
 	// Apps whose last time going down stopped a seed.
 	const stoppedSeed = new Set<string>();
 	let ownSeedBegan = false;
@@ -208,12 +208,11 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 		force: boolean,
 		rerunAfter?: readonly string[],
 	): Promise<SeedOutcome> {
-		const flight = {
-			stoppedBy: new Set<string>(rerunAfter),
-			stoppedAttempt: new Set<string>(),
+		const flight: Flight = {
+			stoppedBy: new Set(rerunAfter),
+			stoppedAttempt: new Set(),
 		};
-		const seed: typeof current = flight;
-		current = seed;
+		current = flight;
 		try {
 			for (let first = true; ; first = false) {
 				throwIfFailed();
@@ -231,7 +230,7 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 				throwIfFailed();
 
 				const attempt = new AbortController();
-				seed.attempt = attempt;
+				flight.attempt = attempt;
 				flight.stoppedAttempt.clear();
 				const after =
 					flight.stoppedBy.size > 0 ? [...flight.stoppedBy] : undefined;
@@ -266,7 +265,7 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 			}
 			throw error;
 		} finally {
-			if (current === seed) current = undefined;
+			if (current === flight) current = undefined;
 		}
 	}
 
@@ -351,7 +350,7 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 				ownSeedBegan = true;
 				return runToEnd(signal, force);
 			}),
-		onAppPhase(name, phase, previous, hasFailed = false) {
+		onAppPhase(name, phase, previous, hasFailed) {
 			const readyBefore = readyOnce.has(name);
 			if (phase === "ready") readyOnce.add(name);
 			if (needs.has(name)) trackNeeded(name, phase, readyBefore, hasFailed);

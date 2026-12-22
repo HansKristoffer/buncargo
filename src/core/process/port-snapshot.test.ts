@@ -1,13 +1,16 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { freePorts, until } from "../test-env.testing";
 import { collectProcessTree, createPortOwnerSnapshotAsync } from "./port-owner";
 import {
 	parseProcNetTcp,
+	readLinuxListeningInodes,
 	readListenerSnapshot,
 	readListenerSnapshotAsync,
 	readProcessCwds,
 	readProcessCwdsAsync,
+	resolveLinuxInodeOwners,
 } from "./port-snapshot";
 
 describe("parseProcNetTcp", () => {
@@ -141,4 +144,56 @@ describe("port-snapshot live introspection", () => {
 			server.stop(true);
 		}
 	});
+
+	it("looks among the likely processes first, then everywhere", async () => {
+		const [port] = freePorts(1);
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port,
+			fetch: () => new Response("ok"),
+		});
+		const other = spawn("sleep", ["30"]);
+		try {
+			for (const likelyPids of [[process.pid], [other.pid ?? 0]]) {
+				const snapshot = await createPortOwnerSnapshotAsync({
+					ports: [port],
+					skipContainers: true,
+					likelyPids,
+				});
+				expect(snapshot.owner(port)).toMatchObject({ pids: [process.pid] });
+			}
+		} finally {
+			other.kill();
+			server.stop(true);
+		}
+	});
+
+	// A leftover on 127.0.0.1 answers before the app beside it on another
+	// address: naming the app alone hid it. `likelyPids` is read on Linux only,
+	// and macOS has no 127.0.0.2 to listen on.
+	it.skipIf(process.platform !== "linux")(
+		"names everyone on a port, the likely process not alone on it",
+		async () => {
+			const [port] = freePorts(1);
+			const listen = (hostname: string) =>
+				`Bun.serve({ hostname: "${hostname}", port: ${port}, fetch: () => new Response() }); console.log("up");`;
+			const pids: number[] = [];
+			const children = ["127.0.0.1", "127.0.0.2"].map((hostname) =>
+				spawn(process.execPath, ["-e", listen(hostname)]),
+			);
+			try {
+				for (const child of children) {
+					if (child.pid) pids.push(child.pid);
+					await once(child.stdout, "data");
+				}
+
+				const sockets = readLinuxListeningInodes([port]);
+				if (!sockets) return;
+				const holders = resolveLinuxInodeOwners(sockets, pids.slice(1));
+				expect(new Set(holders.pidsByPort.get(port))).toEqual(new Set(pids));
+			} finally {
+				for (const child of children) child.kill();
+			}
+		},
+	);
 });

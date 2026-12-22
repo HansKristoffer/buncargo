@@ -197,6 +197,21 @@ try {
 	command([process.execPath, "imports.mjs"], consumer);
 	command(["node", "imports.mjs"], consumer);
 
+	// Vite loads its config on Node, which has no `Bun`.
+	writeFileSync(
+		join(consumer, "read-env.mjs"),
+		`import { defineDevConfig } from "buncargo";
+import { getEnvVar } from "buncargo/api";
+const apps = { web: { port: 3000, devCommand: false } };
+const env = (ports) => ({ VITE_PORT: ports.web });
+const config = defineDevConfig({ projectPrefix: "node", services: {}, apps, env });
+console.log(getEnvVar(config, "VITE_PORT"));`,
+	);
+	assert.equal(
+		command(["node", "read-env.mjs"], consumer),
+		command([process.execPath, "read-env.mjs"], consumer),
+	);
+
 	// Bun loads the same build the CLI runs: a second copy of a module keeps
 	// its own module state. The package ships no source to load.
 	assert(!existsSync(join(installed, "src")), "the package ships src/");
@@ -221,6 +236,20 @@ try {
 		rootModules.length <= 60,
 		`import "buncargo" loads ${rootModules.length} modules`,
 	);
+
+	// A stack trace names the repository's source, not a chunk of the build.
+	// Without the build's `// @bun` marker Bun reads no shipped source map, and
+	// it rejects a map with no `sourcesContent`, with a warning on stderr.
+	const failure = Bun.spawnSync(
+		[
+			process.execPath,
+			"-e",
+			'(await import("buncargo/api")).createDevEnvironment({ projectPrefix: 1 })',
+		],
+		{ cwd: consumer, stdout: "pipe", stderr: "pipe" },
+	).stderr.toString();
+	assert(failure.includes("src/config/validate-config.ts:"), failure);
+	assert(!failure.includes("sourcemap"), failure);
 
 	// Exercise the published browser entry, including shared build chunks.
 	const clientBuild = await Bun.build({
@@ -318,7 +347,9 @@ void checkFixtures;
 			compilerOptions: {
 				noEmit: true,
 				strict: true,
-				skipLibCheck: true,
+				// Our own declarations too: one that imports a package we do not
+				// ship fails only here.
+				skipLibCheck: false,
 				module: "preserve",
 				moduleResolution: "bundler",
 				target: "esnext",
@@ -339,6 +370,14 @@ void checkFixtures;
 	);
 
 	const cli = join(installed, packageJson.bin.buncargo);
+	// Bun reads a file marked `// @bun` as ASCII: a symbol the build left in it
+	// would print as `â`.
+	const refusal = Bun.spawnSync([process.execPath, cli, "no-such-command"], {
+		cwd: consumer,
+		stderr: "pipe",
+	}).stderr.toString();
+	assert(refusal.includes("❌"), refusal);
+
 	writeFileSync(
 		join(consumer, "dev.config.ts"),
 		`export default {

@@ -6,13 +6,13 @@ import {
 	pruneHostRoutes,
 	readHostsDaemonHealth,
 	reloadAge,
-	runHostsDaemon,
 	runHostsInstall,
 	runHostsUninstall,
 	syncHostsFile,
 	unservedHostnames,
 } from "../../core/hosts";
 import { browserTrustWarnings } from "../../core/hosts/browser-trust";
+import { runHostsDaemon } from "../../core/hosts/daemon";
 import {
 	getCaPath,
 	isCaTrusted,
@@ -192,9 +192,9 @@ async function printHostsStatus(): Promise<void> {
 		log.line(`  stale: ${stale}`);
 	}
 
-	const caPath = getCaPath(mkcertPath);
+	const caPath = getCaPath();
 	let ca = "missing";
-	if (caPath) ca = isCaTrusted(mkcertPath) ? caPath : `${caPath} (not trusted)`;
+	if (caPath) ca = isCaTrusted() ? caPath : `${caPath} (not trusted)`;
 	log.line(`ca: ${ca}`);
 	for (const warning of browserTrustWarnings(caPath)) log.warn(warning);
 

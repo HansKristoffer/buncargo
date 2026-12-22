@@ -4,6 +4,7 @@ import { exponentialBackoff, getErrorMessage } from "hanzio";
 // helpers, which reach into the container backends. The root daemon spawns
 // nothing and should not carry them.
 import { isProcessAlive } from "../process/lifecycle";
+import { isMissingFile } from "../registry-file";
 import { shouldSyncHostsFile } from "../runtime-flags";
 import {
 	certificateFingerprint,
@@ -13,16 +14,22 @@ import {
 } from "./certificate-inspect";
 import { readDaemonPid, releaseDaemonPid, writeDaemonPid } from "./daemon-pid";
 import { createThrottledFailureLog } from "./failure-log";
-import { cleanHostsFile, syncHostsFile } from "./hosts-file";
-import type { HostsRouteOverlay } from "./overlay";
+import { syncHostsFile } from "./hosts-file";
 import { getCertPath, getRoutesPath, HOSTS_SERVICE_LOG } from "./paths";
 import { isDnsHostname } from "./plan";
-import { HOSTS_HTTP_PORT, HOSTS_HTTPS_PORT } from "./protocol";
 import {
+	HOSTS_HTTP_PORT,
+	HOSTS_HTTPS_PORT,
+	RELOAD_STALL_MS,
+	readProxyHealth,
+} from "./protocol";
+import {
+	LOOPBACK_HOSTNAMES,
 	type LocalProxy,
+	type ProxyOwner,
 	type ProxyRouteLookup,
 	type ProxyRoutesView,
-	readProxyHealth,
+	type ProxyRouteTarget,
 	startLocalProxy,
 } from "./proxy";
 import {
@@ -60,14 +67,8 @@ export const CERTIFICATE_RECHECK_MS = 60 * 60_000;
  * project's failures delay every other project's routes by up to this long.
  */
 const MAX_RELOAD_BACKOFF_MS = 5_000;
-
-/**
- * How long without a finished reload before the loop is presumed stopped.
- *
- * Comfortably above {@link MAX_RELOAD_BACKOFF_MS} so a daemon that is merely
- * backing off through a run of failures is not mistaken for a dead one.
- */
-export const RELOAD_STALL_MS = 45_000;
+/** Minimum gap between two reload-failure lines in the service log. */
+const FAILURE_LOG_INTERVAL_MS = 60_000;
 
 /**
  * Write straight to fd 2, bypassing the buffering Bun applies when stderr is a
@@ -152,10 +153,7 @@ const MAX_SERVICE_LOG_BYTES = 5_000_000;
  * with one repeated line. Truncating at startup bounds it without a rotation
  * scheme; the interesting lines are the ones after the most recent start.
  */
-export function truncateOversizedLog(
-	path: string,
-	maxBytes = MAX_SERVICE_LOG_BYTES,
-): void {
+export function truncateOversizedLog(path: string, maxBytes: number): void {
 	try {
 		if (statSync(path).size <= maxBytes) return;
 		// Truncate rather than unlink: launchd and systemd hold this file open,
@@ -181,8 +179,13 @@ function exitDaemon(code: number): never {
 	process.exit(code);
 }
 
-export type HostsReloadReason =
-	"startup" | "poll" | "refresh" | "recovery" | "manual";
+export type HostsReloadReason = "startup" | "poll" | "refresh" | "recovery";
+
+/** What the reloader serves of a registered route. */
+interface ReloadedRoute extends ProxyRouteTarget {
+	hostname: string;
+	root: string;
+}
 
 export interface HostsReloaderDeps {
 	/**
@@ -190,14 +193,7 @@ export interface HostsReloaderDeps {
 	 * previous call signals the route list is unchanged (callers must return a
 	 * new array whenever routes change, never mutate a previously returned array).
 	 */
-	pruneRoutes: (reason?: HostsReloadReason) => Promise<
-		readonly {
-			hostname: string;
-			port: number;
-			root: string;
-			overlay?: HostsRouteOverlay | readonly HostsRouteOverlay[];
-		}[]
-	>;
+	pruneRoutes: (reason: HostsReloadReason) => Promise<readonly ReloadedRoute[]>;
 	/**
 	 * A request was proxied to a route of this checkout: what a detached
 	 * run's idle limit counts (`proxy-activity.ts`).
@@ -214,15 +210,13 @@ export interface HostsReloaderDeps {
 	certificateServes: (
 		cert: string,
 	) => ((hostname: string, now: number) => boolean) | undefined;
-	startProxy: (input: {
-		lookup: ProxyRouteLookup;
-		routes: () => ProxyRoutesView;
-		cert: string;
-		key: string;
-	}) => Promise<LocalProxy>;
+	startProxy: (
+		input: Pick<ProxyOwner, "lookup" | "routes"> & {
+			tls: { cert: string; key: string };
+		},
+	) => Promise<LocalProxy>;
 	/** Undefined when `/etc/hosts` syncing is turned off. */
 	syncHostsFile?: (hostnames: string[]) => void;
-	cleanHostsFile?: () => void;
 	log: (message: string) => void;
 	now: () => number;
 	/** Only reached by a user-level daemon that has gone idle. */
@@ -232,7 +226,7 @@ export interface HostsReloaderDeps {
 
 export interface HostsReloader {
 	/** Reload, or join the reload already running. */
-	reload: (reason?: HostsReloadReason) => Promise<void>;
+	reload: (reason: HostsReloadReason) => Promise<void>;
 	/**
 	 * A reload that starts after this call: one already running may have read
 	 * the registry before the caller's write landed. Callers arriving together
@@ -254,14 +248,7 @@ export interface HostsReloader {
  * without binding a port, minting a certificate or waiting on real time.
  */
 export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
-	const routeMap = new Map<
-		string,
-		{
-			port: number;
-			root: string;
-			overlay?: HostsRouteOverlay | readonly HostsRouteOverlay[];
-		}
-	>();
+	const routeMap = new Map<string, ReloadedRoute>();
 	let proxy: LocalProxy | undefined;
 	let inFlight: Promise<void> | undefined;
 	let queuedRefresh: Promise<void> | undefined;
@@ -274,9 +261,9 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 	let lastHostsFileFailure: string | undefined;
 	let lastCertificateGap: string | undefined;
 	let lastInvalidHostnames = "";
-	let lastLoadedRoutes:
-		Awaited<ReturnType<HostsReloaderDeps["pruneRoutes"]>> | undefined;
-	let lastHostnames: string[] = [];
+	let lastLoadedRoutes: readonly ReloadedRoute[] | undefined;
+	/** The route map's keys, sorted. */
+	let hostnames: string[] = [];
 	let lastRedirectError: string | undefined;
 	let lastGapCheckAt = Number.NEGATIVE_INFINITY;
 	// What the listener actually serves. Nothing until the first bind, and
@@ -292,11 +279,8 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 	// and the health path does not, so this is where a request is counted.
 	const lookup: ProxyRouteLookup = (hostname) => {
 		const route = routeMap.get(hostname);
-		if (!route) return undefined;
-		deps.onRequest(route.root);
-		return route.overlay !== undefined
-			? { port: route.port, overlay: route.overlay }
-			: route.port;
+		if (route) deps.onRequest(route.root);
+		return route;
 	};
 
 	const routes = (): ProxyRoutesView => {
@@ -306,7 +290,7 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 				return [...routeMap.keys()].filter((hostname) => serves(hostname, now));
 			},
 			lastReloadAt,
-			...(bindError === undefined ? {} : { bindError }),
+			bindError,
 		};
 	};
 
@@ -344,16 +328,11 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 	 * one would be lines of the user's choosing in the hosts file. Logged once
 	 * per distinct set, since the file is read every second.
 	 */
-	function servableRoutes(
-		loaded: Awaited<ReturnType<HostsReloaderDeps["pruneRoutes"]>>,
-	): typeof loaded {
-		const servable: Array<(typeof loaded)[number]> = [];
-		const invalidNames: string[] = [];
-		for (const route of loaded) {
-			if (isDnsHostname(route.hostname)) servable.push(route);
-			else invalidNames.push(JSON.stringify(route.hostname));
-		}
-		const invalid = invalidNames.join(", ");
+	function servableRoutes(loaded: readonly ReloadedRoute[]): ReloadedRoute[] {
+		const invalid = loaded
+			.filter((route) => !isDnsHostname(route.hostname))
+			.map((route) => JSON.stringify(route.hostname))
+			.join(", ");
 
 		if (invalid !== "" && invalid !== lastInvalidHostnames) {
 			deps.log(
@@ -362,7 +341,7 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		}
 
 		lastInvalidHostnames = invalid;
-		return servable;
+		return loaded.filter((route) => isDnsHostname(route.hostname));
 	}
 
 	async function performReload(reason: HostsReloadReason): Promise<void> {
@@ -370,36 +349,25 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		// Load before clearing, so a registry that could not be read leaves the
 		// previous map serving. An unreadable file is not a file with no routes,
 		// and clearing first would 404 every named URL on the machine.
-		const rawLoaded = await deps.pruneRoutes(reason);
+		const loaded = await deps.pruneRoutes(reason);
 		if (stopped) return;
 
-		let hostnames: string[];
-		if (rawLoaded === lastLoadedRoutes) {
-			hostnames = lastHostnames;
-		} else {
-			lastLoadedRoutes = rawLoaded;
-			const loaded = servableRoutes(rawLoaded);
+		if (loaded !== lastLoadedRoutes) {
+			lastLoadedRoutes = loaded;
 			routeMap.clear();
-			for (const route of loaded) {
-				routeMap.set(route.hostname, {
-					port: route.port,
-					root: route.root,
-					...(route.overlay !== undefined ? { overlay: route.overlay } : {}),
-				});
+			for (const route of servableRoutes(loaded)) {
+				routeMap.set(route.hostname, route);
 			}
 			hostnames = [...routeMap.keys()].sort();
-			lastHostnames = hostnames;
 		}
 		const hostKey = hostnames.join(",");
 
 		if (hostnames.length === 0) {
-			// Explicitly against undefined: a zero timestamp is a real reading,
-			// and treating it as "not idle yet" restarts the clock every tick.
-			if (idleSince === undefined) idleSince = deps.now();
+			idleSince ??= deps.now();
 			if (!deps.service && deps.now() - idleSince > IDLE_EXIT_MS) {
 				proxy?.stop();
 				try {
-					deps.cleanHostsFile?.();
+					deps.syncHostsFile?.([]);
 				} catch (error) {
 					reportHostsFileFailure("clean", error);
 				}
@@ -466,7 +434,6 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		// A mint in progress. `lastCertKey` stays put, so the next pass, or the
 		// rename that lands the mint, rebinds.
 		if (!pair || stopped) return;
-		const { cert, key } = pair;
 
 		// Bind the replacement *before* dropping the old listener. Both hold
 		// the port at once under SO_REUSEPORT and the kernel hands new
@@ -476,12 +443,7 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		//
 		// A throw here therefore leaves the previous listener serving, and
 		// `lastCertKey` unadvanced so the next reload retries.
-		const next = await deps.startProxy({
-			lookup,
-			routes,
-			cert,
-			key,
-		});
+		const next = await deps.startProxy({ lookup, routes, tls: pair });
 
 		if (stopped) {
 			next.stop();
@@ -494,7 +456,7 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		lastCertKey = certKey;
 		reportRedirectError(next.redirectError);
 
-		const leafServes = deps.certificateServes(cert);
+		const leafServes = deps.certificateServes(pair.cert);
 		// The listener took it, so it serves something: list the route map
 		// rather than nothing, which would put every run on `localhost:port`.
 		// Logged once per bind, which is once per certificate.
@@ -524,7 +486,7 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		);
 	}
 
-	function reload(reason: HostsReloadReason = "manual"): Promise<void> {
+	function reload(reason: HostsReloadReason): Promise<void> {
 		// The poll, a CLI's refresh and in-request recovery share this
 		// operation. Every reload that finishes advances `lastReloadAt`,
 		// failed or not: it says the loop is running. Advanced on success
@@ -569,67 +531,51 @@ function routesFileStamp(path: string): string | undefined {
 		const stat = statSync(path);
 		return `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
 	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "ENOENT"
-			? "missing"
-			: undefined;
+		return isMissingFile(error) ? "missing" : undefined;
 	}
 }
 
 /**
  * Skips the registry lock and JSON parse on idle 1-second `"poll"` ticks when
  * `routes.json` has not changed on disk, every cached app pid is still alive,
- * and static service routes were checked recently. `"startup"`, `"refresh"`,
- * `"recovery"` and `"manual"` always run a full locked prune.
+ * and static service routes were checked recently. Any other reason always
+ * runs a full locked prune.
  */
 export function createCachedRoutePruner(deps: {
 	stamp: () => string | undefined;
 	prune: () => Promise<HostsRoute[]>;
 	isAlive: (pid: number) => boolean;
 	now: () => number;
-}): (reason?: HostsReloadReason) => Promise<readonly HostsRoute[]> {
-	let lastStamp: string | undefined;
-	let cached: readonly HostsRoute[] | undefined;
+}): (reason: HostsReloadReason) => Promise<readonly HostsRoute[]> {
+	/** What the file looked like when `cached` was read from it. */
+	let cachedStamp: string | undefined;
+	let cached: readonly HostsRoute[] = [];
 	let lastServiceCheckAt = Number.NEGATIVE_INFINITY;
 
 	return async (reason) => {
-		const now = deps.now();
-		const currentStamp = deps.stamp();
-		if (
-			reason === "poll" &&
-			cached !== undefined &&
-			currentStamp !== undefined &&
-			currentStamp === lastStamp
-		) {
-			const hasService = cached.some((route) => route.kind === "service");
+		const stamp = deps.stamp();
+		if (reason === "poll" && stamp !== undefined && stamp === cachedStamp) {
 			const serviceCheckDue =
-				hasService && now - lastServiceCheckAt >= SERVICE_CHECKOUT_RECHECK_MS;
+				cached.some((route) => route.kind === "service") &&
+				deps.now() - lastServiceCheckAt >= SERVICE_CHECKOUT_RECHECK_MS;
 			const allAppsAlive = cached.every(
 				(route) => route.kind !== "app" || deps.isAlive(route.pid),
 			);
-			if (!serviceCheckDue && allAppsAlive) {
-				return cached;
-			}
+			if (!serviceCheckDue && allAppsAlive) return cached;
 		}
 
-		const beforeStamp = deps.stamp();
-		const routes = Object.freeze(await deps.prune());
-		const afterStamp = deps.stamp();
-		cached = routes;
-		// Only cache this stamp when the file stayed untouched across `prune()`.
-		// A concurrent CLI write after `prune()` released the file lock changes
-		// `afterStamp`, so leaving `lastStamp` unset forces the next poll to read it.
-		lastStamp =
-			beforeStamp !== undefined && afterStamp === beforeStamp
-				? beforeStamp
-				: undefined;
+		cached = Object.freeze(await deps.prune());
+		// Only when the file stayed untouched across `prune()`: a CLI write that
+		// landed after it released the file lock is one the next poll must read.
+		cachedStamp = deps.stamp() === stamp ? stamp : undefined;
 		lastServiceCheckAt = deps.now();
-		return routes;
+		return cached;
 	};
 }
 
-export async function runHostsDaemon(
-	options: { service?: boolean } = {},
-): Promise<void> {
+export async function runHostsDaemon(options: {
+	service?: boolean;
+}): Promise<void> {
 	const service = options.service ?? false;
 
 	// The listener sets SO_REUSEPORT so a reload can bind its replacement before
@@ -655,19 +601,19 @@ export async function runHostsDaemon(
 		}
 	}
 
-	if (service) truncateOversizedLog(HOSTS_SERVICE_LOG);
+	if (service) truncateOversizedLog(HOSTS_SERVICE_LOG, MAX_SERVICE_LOG_BYTES);
 
 	writeDaemonPid(process.pid);
 
-	const syncHosts = shouldSyncHostsFile();
 	const activity = createProxyActivityRecorder({
-		write: (seen, now) => writeProxyActivity(seen, now),
+		write: writeProxyActivity,
 		now: Date.now,
 	});
 	let consecutiveFailures = 0;
 	const failureLog = createThrottledFailureLog({
 		log: logDaemonError,
 		now: Date.now,
+		intervalMs: FAILURE_LOG_INTERVAL_MS,
 	});
 
 	// A throw here (no mkcert, :443 taken, unreadable registry) must not end the
@@ -713,18 +659,17 @@ export async function runHostsDaemon(
 		describeCertificateGap,
 		readCertificatePair,
 		certificateServes,
-		startProxy: ({ cert, key, ...input }) =>
+		startProxy: (input) =>
 			startLocalProxy({
 				...input,
-				tls: { cert, key },
+				hostnames: LOOPBACK_HOSTNAMES,
 				httpsPort: HOSTS_HTTPS_PORT,
 				httpPort: HOSTS_HTTP_PORT,
 				refresh: () => reloadOrReport(() => reloader.refresh()),
 				staleAfterMs: RELOAD_STALL_MS,
 				onStale,
 			}),
-		syncHostsFile: syncHosts ? syncHostsFile : undefined,
-		cleanHostsFile: syncHosts ? cleanHostsFile : undefined,
+		syncHostsFile: shouldSyncHostsFile() ? syncHostsFile : undefined,
 		log: logDaemonError,
 		now: Date.now,
 		onIdleExit: () => exitDaemon(0),

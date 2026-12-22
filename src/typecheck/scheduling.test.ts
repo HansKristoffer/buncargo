@@ -6,23 +6,23 @@ import {
 	requestedTypecheckConcurrency,
 	runBounded,
 	selectWorkspaces,
-	sortWorkspacesByExpectedDuration,
+	sortByExpectedDuration,
 } from "./scheduling";
 
-describe("sortWorkspacesByExpectedDuration", () => {
-	const workspaces = [
-		{ path: "apps/platform", fileCount: 513 },
-		{ path: "apps/expo", fileCount: 136 },
-		{ path: "apps/backend", fileCount: 2341 },
+describe("sortByExpectedDuration", () => {
+	const jobs = [
+		{ job: "apps/platform", fileCount: 513 },
+		{ job: "apps/expo", fileCount: 136 },
+		{ job: "apps/backend", fileCount: 2341 },
 	];
 
 	it("orders by cached duration, longest first", () => {
-		const sorted = sortWorkspacesByExpectedDuration(workspaces, {
+		const sorted = sortByExpectedDuration(jobs, {
 			"apps/backend": 30.9,
 			"apps/expo": 25.5,
 			"apps/platform": 8.2,
 		});
-		expect(sorted.map((workspace) => workspace.path)).toEqual([
+		expect(sorted.map(({ job }) => job)).toEqual([
 			"apps/backend",
 			"apps/expo",
 			"apps/platform",
@@ -30,21 +30,26 @@ describe("sortWorkspacesByExpectedDuration", () => {
 	});
 
 	it("falls back to descending file count when the cache is empty", () => {
-		const sorted = sortWorkspacesByExpectedDuration(workspaces, {});
-		expect(sorted.map((workspace) => workspace.path)).toEqual([
+		const sorted = sortByExpectedDuration(jobs, {});
+		expect(sorted.map(({ job }) => job)).toEqual([
 			"apps/backend",
 			"apps/platform",
 			"apps/expo",
 		]);
 	});
 
+	it("keeps the incoming order of workspaces that took equally long", () => {
+		const took = { "apps/platform": 2, "apps/expo": 2, "apps/backend": 2 };
+		expect(sortByExpectedDuration(jobs, took)).toEqual(jobs);
+	});
+
 	it("places untimed workspaces after timed ones, then by file count", () => {
-		const mixed = [...workspaces, { path: "packages/new", fileCount: 50 }];
-		const sorted = sortWorkspacesByExpectedDuration(mixed, {
+		const mixed = [...jobs, { job: "packages/new", fileCount: 50 }];
+		const sorted = sortByExpectedDuration(mixed, {
 			"apps/backend": 30.9,
 			"apps/platform": 8.2,
 		});
-		expect(sorted.map((workspace) => workspace.path)).toEqual([
+		expect(sorted.map(({ job }) => job)).toEqual([
 			"apps/backend",
 			"apps/platform",
 			"apps/expo",
@@ -54,8 +59,9 @@ describe("sortWorkspacesByExpectedDuration", () => {
 });
 
 describe("defaultTypecheckConcurrency", () => {
+	const gb = 1024 ** 3;
+
 	it("caps local at 4 and sizes CI by memory", () => {
-		const gb = 1024 ** 3;
 		expect(defaultTypecheckConcurrency({}, 64, 314 * gb)).toBe(
 			LOCAL_TYPECHECK_CONCURRENCY_CAP,
 		);
@@ -68,19 +74,15 @@ describe("defaultTypecheckConcurrency", () => {
 	});
 
 	it("never goes below 1", () => {
-		expect(defaultTypecheckConcurrency({}, 0)).toBe(1);
+		expect(defaultTypecheckConcurrency({}, 0, 16 * gb)).toBe(1);
 	});
 
 	it("honours BUNCARGO_TYPECHECK_CONCURRENCY over the CPU default", () => {
-		expect(
-			defaultTypecheckConcurrency({ BUNCARGO_TYPECHECK_CONCURRENCY: "3" }, 8),
-		).toBe(3);
-		expect(
-			defaultTypecheckConcurrency(
-				{ CI: "1", BUNCARGO_TYPECHECK_CONCURRENCY: "3" },
-				8,
-			),
-		).toBe(3);
+		const env = { BUNCARGO_TYPECHECK_CONCURRENCY: "3" };
+		expect(defaultTypecheckConcurrency(env, 8, 16 * gb)).toBe(3);
+		expect(defaultTypecheckConcurrency({ CI: "1", ...env }, 8, 16 * gb)).toBe(
+			3,
+		);
 	});
 });
 
@@ -149,6 +151,7 @@ describe("runBounded", () => {
 				},
 			],
 			2,
+			new AbortController().signal,
 		);
 		const outcome = pool.then(
 			() => "resolved",

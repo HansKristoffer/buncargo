@@ -18,10 +18,6 @@ import { recordStartupMetric } from "./startup-metrics";
 const IDENTITY_PREFIX = "v2:";
 let bootId: string | undefined;
 
-function hashBirth(birth: string): string {
-	return sha256Hex(birth);
-}
-
 /**
  * Birth on Linux from a pid's `/proc/<pid>/stat`: boot id and start tick, a
  * file read rather than a fork, and already the same in every environment.
@@ -102,7 +98,7 @@ export function encodeBirths(births: Map<number, string>): Map<number, string> {
 	return new Map(
 		[...births].map(([pid, birth]) => [
 			pid,
-			`${IDENTITY_PREFIX}${hashBirth(birth)}`,
+			`${IDENTITY_PREFIX}${sha256Hex(birth)}`,
 		]),
 	);
 }

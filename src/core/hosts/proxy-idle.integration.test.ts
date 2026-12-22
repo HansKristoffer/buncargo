@@ -8,8 +8,7 @@
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { optedIn } from "../test-env.testing";
-import { startLocalProxy } from "./proxy";
-import { ACCEPT_TEST_TLS, TEST_TLS } from "./test-tls.testing";
+import { ACCEPT_TEST_TLS, startTestProxy } from "./test-tls.testing";
 
 /** Comfortably past Bun's 10s default so a regression cannot pass on timing. */
 const QUIET_STREAM_MS = 13_000;
@@ -55,16 +54,8 @@ describe.skipIf(!optedIn("BUNCARGO_TEST_PROXY_IDLE"))(
 				});
 				servers.push(upstream);
 
-				const routes = new Map([["api.serpier.localhost", upstream.port]]);
-				const proxy = await startLocalProxy({
-					lookup: (hostname) => routes.get(hostname),
-					routes: () => ({
-						hostnames: [...routes.keys()],
-						lastReloadAt: Date.now(),
-					}),
-					tls: TEST_TLS,
-					httpsPort: 0,
-					hostname: "127.0.0.1",
+				const proxy = await startTestProxy({
+					lookup: () => ({ port: upstream.port ?? 0 }),
 				});
 				servers.push(proxy);
 

@@ -23,7 +23,8 @@ export async function findDetachedApp(
 		["ps", "-o", "pid=,pgid=", "-p", owner.pids.join(",")],
 		process.cwd(),
 		{},
-		{ timeoutMs: 1000, throwOnError: false },
+		// As long as `lsof` gets: giving up reads as no server left behind.
+		{ timeoutMs: 5000, throwOnError: false },
 	);
 	for (const line of result.stdout.trim().split("\n")) {
 		const [pid, pgid] = line.trim().split(/\s+/).map(Number);

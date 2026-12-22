@@ -12,6 +12,7 @@ import {
 	type RequiredByTask,
 	RunInterrupted,
 	runVerdict,
+	spared,
 	transition,
 } from "./app-lifecycle";
 import { DetachedApp } from "./detached-app";
@@ -59,15 +60,15 @@ export interface SupervisedApp {
 	checked: boolean;
 	attached: boolean;
 	/** Where a launcher that exits 0 may have left its server. Not for workers. */
-	port?: number;
+	port: number | undefined;
 	/** Its `extraPorts`: stopping it waits for these to be free too. */
-	extraPorts?: readonly number[];
+	extraPorts: readonly number[];
 	/** Its `stopGraceMs`. */
-	graceMs?: number;
+	graceMs: number | undefined;
 	/** Its `stopDescendants`: stopping it also stops what it started detached. */
-	stopDescendants?: boolean;
+	stopDescendants: boolean | undefined;
 	/** Apps it waits for (`startAfter`): its run cannot go on without them. */
-	startAfter?: readonly string[];
+	startAfter: readonly string[] | undefined;
 }
 
 interface Entry {
@@ -83,7 +84,6 @@ interface Entry {
 export interface AppSupervisionOptions {
 	/** The run: aborting it stops every app. */
 	signal?: AbortSignal;
-	shutdownGraceMs?: number;
 	/**
 	 * Every step of an app's life, after it is taken. A promise returned for
 	 * `restarting` is awaited before the replacement spawns (alongside the
@@ -110,8 +110,8 @@ export interface AppSupervisionOptions {
 	 * servers in groups of their own). Resolves with the ports it freed.
 	 */
 	clearLeftovers?: (
-		name: string,
 		ports: readonly number[],
+		graceMs: number,
 	) => Promise<readonly number[]>;
 }
 
@@ -146,13 +146,7 @@ export class AppSupervision {
 		apps: Readonly<Record<string, SupervisedApp>>,
 		private options: AppSupervisionOptions = {},
 	) {
-		for (const [name, spec] of Object.entries(apps)) {
-			this.apps.set(name, {
-				spec,
-				life: initialLife(spec),
-				process: new AbortController(),
-			});
-		}
+		for (const [name, spec] of Object.entries(apps)) this.add(name, spec);
 
 		if (options.signal?.aborted) this.onAbort();
 		else
@@ -181,22 +175,39 @@ export class AppSupervision {
 		});
 	}
 
+	spec(name: string): SupervisedApp {
+		return this.entry(name).spec;
+	}
+
 	life(name: string): AppLife {
 		return this.entry(name).life;
 	}
 
-	lives(): ReadonlyMap<string, AppLife> {
-		return new Map([...this.apps].map(([name, entry]) => [name, entry.life]));
+	/**
+	 * Whether the run goes on if `name` goes down now: it is `essential: false`,
+	 * parked, or not up yet in a run that spares the others.
+	 */
+	spares(name: string): boolean {
+		const entry = this.entry(name);
+		return entry.life.standing !== "essential" || this.onProbation(entry);
+	}
+
+	/**
+	 * Until an essential app is up the first time, its crash parks it rather
+	 * than ending the run. Not the attached app: quitting it ends the run,
+	 * booted or not.
+	 */
+	private onProbation({ spec, life }: Entry): boolean {
+		return (
+			this.options.keepOthersOnFailure === true &&
+			!spec.attached &&
+			life.generation === 0
+		);
 	}
 
 	/** Aborted, with the reason, when the app's current process exits or is replaced. */
 	processSignal(name: string): AbortSignal {
 		return this.entry(name).process.signal;
-	}
-
-	/** How long one app gets between SIGTERM and SIGKILL. */
-	graceFor(name: string): number | undefined {
-		return this.apps.get(name)?.spec.graceMs ?? this.options.shutdownGraceMs;
 	}
 
 	/**
@@ -209,8 +220,7 @@ export class AppSupervision {
 		name: string | undefined,
 	): Promise<void> {
 		const spec = name === undefined ? undefined : this.apps.get(name)?.spec;
-		const graceMs = spec?.graceMs ?? this.options.shutdownGraceMs;
-		await terminateOwnedProcess(child, graceMs, {
+		await terminateOwnedProcess(child, spec?.graceMs, {
 			descendants: spec?.stopDescendants === true,
 		});
 		const ports = spec ? appPorts(spec) : [];
@@ -229,17 +239,13 @@ export class AppSupervision {
 	}
 
 	/** Another process serves its port: it comes up like a spawned app. */
-	reuse(name: string, probation: boolean): void {
+	reuse(name: string): void {
 		const entry = this.entry(name);
 		entry.process = new AbortController();
-		this.apply(name, { type: "reused", probation });
+		this.apply(name, { type: "reused", probation: this.onProbation(entry) });
 	}
 
-	async register(
-		name: string,
-		child: AppChild,
-		options: { probation: boolean },
-	): Promise<void> {
+	async register(name: string, child: AppChild): Promise<void> {
 		// An async worker claim can finish while stop is cancelling this session.
 		if (this.controller.signal.aborted) {
 			await this.terminate(child, name);
@@ -253,7 +259,7 @@ export class AppSupervision {
 		this.apply(name, {
 			type: "spawned",
 			pid: child.pid,
-			probation: options.probation,
+			probation: this.onProbation(this.entry(name)),
 		});
 	}
 
@@ -312,16 +318,12 @@ export class AppSupervision {
 		if (!this.options.keepOthersOnFailure) return essential[0];
 
 		// The lives as they would be with every failed app parked.
-		const lives = new Map(this.lives());
-		for (const failure of essential) {
-			lives.set(
-				failure.app,
-				transition(this.entry(failure.app).life, {
-					type: "failed",
-					failure,
-					park: true,
-				}),
-			);
+		const lives = new Map<string, AppLife>();
+		for (const [name, { life }] of this.apps) {
+			const failure = essential.find(({ app }) => app === name);
+			const parked =
+				failure && transition(life, { type: "failed", failure, park: true });
+			lives.set(name, parked ?? life);
 		}
 
 		const verdict = runVerdict(
@@ -360,6 +362,11 @@ export class AppSupervision {
 		return this.operations.runCoalesced(name, () => this.replace(name, reason));
 	}
 
+	/** Resolves once every restart and stop of `name` asked for so far is over. */
+	async settled(name: string): Promise<void> {
+		await this.operations.run(name, async () => {});
+	}
+
 	private async replace(name: string, reason: string): Promise<boolean> {
 		const entry = this.apps.get(name);
 		const current = entry?.child;
@@ -379,7 +386,7 @@ export class AppSupervision {
 			this.controller.signal.throwIfAborted();
 
 			const child = await entry.spawn();
-			await this.register(name, child, { probation: false });
+			await this.register(name, child);
 		} catch (error) {
 			// A run that is ending reports its apps itself.
 			if (!this.controller.signal.aborted) {
@@ -421,7 +428,7 @@ export class AppSupervision {
 		entry.process.abort(new AppStopped(name));
 		await this.retire(current, name);
 		if (!this.controller.signal.aborted) {
-			this.apply(name, { type: "stopped", detail: "stopped" });
+			this.apply(name, { type: "stopped" });
 		}
 		return true;
 	}
@@ -610,17 +617,16 @@ export class AppSupervision {
 		const ports = appPorts(spec);
 		// Not "without this run stopping it": `buncargo stop <app>` signals from
 		// outside, and this run sees that as an exit nobody here asked for.
-		const how =
-			child.signalCode !== null && child.signalCode !== undefined
-				? `on ${child.signalCode}`
-				: `with ${child.exitCode ?? "no code"}`;
+		const how = child.signalCode
+			? `on ${child.signalCode}`
+			: `with ${child.exitCode}`;
 		try {
 			// The ports are read now: a start of this checkout soon after binds
 			// them, and only what holds them at the exit is what it left. Its
 			// leader is gone and its servers are reparented to init, so the tree
 			// names none of them (no `descendants`); its group still does.
 			const [freed] = await Promise.all([
-				this.options.clearLeftovers?.(name, ports) ?? [],
+				this.options.clearLeftovers?.(ports, LEFTOVER_GRACE_MS) ?? [],
 				terminateOwnedProcess(child, LEFTOVER_GRACE_MS),
 			]);
 			// SIGTERM or SIGINT was a stop someone asked for (`buncargo stop
@@ -705,9 +711,7 @@ export class AppSupervision {
 		if (!this.sealed || this.live.size > 0) return;
 
 		for (const { life } of this.apps.values()) {
-			const waitingForRestart =
-				life.phase === "down" &&
-				(life.standing === "optional" || life.standing === "parked");
+			const waitingForRestart = life.phase === "down" && spared(life.standing);
 			if (waitingForRestart || life.phase === "restarting") return;
 		}
 

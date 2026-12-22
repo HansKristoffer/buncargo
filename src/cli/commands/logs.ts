@@ -12,6 +12,7 @@ import {
 	createErrorFilter,
 	errorContextStart,
 } from "../../core/process/run-output";
+import { isMissingFile } from "../../core/registry-file";
 import { findRunsByRoot, type RunEntry } from "../../core/run-registry";
 import { cliName } from "../../core/runtime-flags";
 import { colorizeName } from "../../core/style";
@@ -77,21 +78,6 @@ async function readLogs(input: {
 		since === undefined
 			? undefined
 			: new Date(Date.now() - (parseSinceDuration(since) ?? 0)).toISOString();
-
-	// One filter per app: an error's structured block follows it in its own
-	// file, and the apps' lines are merged only after.
-	const errorFilters = new Map<string, (text: string) => boolean>();
-
-	const print = (line: LogLine) => {
-		const time = line.time.slice(11, 19);
-		console.log(
-			app === undefined
-				? `${time} ${colorizeName(line.app)} ${line.text}`
-				: `${time} ${line.text}`,
-		);
-	};
-
-	const cursors = new Map<string, LogCursor>();
 	const context = errorsOnly
 		? {
 				start: errorContextStart,
@@ -99,37 +85,34 @@ async function readLogs(input: {
 				follow: input.follow,
 			}
 		: undefined;
-	const read = (
-		name: string,
-		emit: (line: LogLine) => void,
-		limit?: number,
-		earliest = after,
-	) => {
-		const file = join(dir, `${name}.log`);
-		const next = readLogLines(file, cursors.get(name), {
-			tailLines: limit,
-			since: earliest,
-			context,
-		});
-		cursors.set(name, next.cursor);
-		let isError = errorFilters.get(name);
-		if (errorsOnly && !isError) {
-			isError = createErrorFilter();
-			errorFilters.set(name, isError);
-		}
-		for (const row of next.lines) {
-			// Earlier rows can open a block that continues past the cutoff.
-			if (isError && !isError(row.text)) continue;
-			if (after !== undefined && row.time < after) continue;
-			emit({ app: name, ...row });
-		}
-	};
 
-	const lines: LogLine[] = [];
-	const collect = (line: LogLine) => lines.push(line);
+	/** Reads one app's log, each call from where the last one ended. */
+	const createReader = (name: string) => {
+		const file = join(dir, `${name}.log`);
+		// Its own filter: an error's structured block follows it in its own
+		// file, and the apps' lines are merged only after.
+		const isError = errorsOnly ? createErrorFilter() : undefined;
+		let cursor: LogCursor | undefined;
+		return (tailLines?: number, earliest = after): LogLine[] => {
+			const next = readLogLines(file, cursor, {
+				tailLines,
+				since: earliest,
+				context,
+			});
+			cursor = next.cursor;
+			// Earlier rows can open a block that continues past the cutoff.
+			return next.lines
+				.filter((row) => !isError || isError(row.text))
+				.filter((row) => after === undefined || row.time >= after)
+				.map((row) => ({ app: name, ...row }));
+		};
+	};
+	const readers = new Map(selected.map((name) => [name, createReader(name)]));
+
 	const byTime = (a: LogLine, b: LogLine) => a.time.localeCompare(b.time);
+	const lines: LogLine[] = [];
 	let oldest: string | undefined;
-	for (const name of selected) {
+	for (const read of readers.values()) {
 		// Sparse errors can fill a tail across apps even when no one file
 		// has enough. Sort early only when we can discard at least half.
 		// The next app wins ties, so it must still read the oldest time.
@@ -140,7 +123,7 @@ async function readLogs(input: {
 			lines.splice(0, lines.length - tail);
 			oldest = lines[0].time;
 		}
-		read(name, collect, tail, oldest);
+		for (const line of read(tail, oldest)) lines.push(line);
 	}
 	lines.sort(byTime);
 	const printable = tail !== undefined ? lines.slice(-tail) : lines;
@@ -155,6 +138,15 @@ async function readLogs(input: {
 		log.line(JSON.stringify(document, null, 2));
 		return 0;
 	}
+
+	const print = (line: LogLine) => {
+		const time = line.time.slice(11, 19);
+		console.log(
+			app === undefined
+				? `${time} ${colorizeName(line.app)} ${line.text}`
+				: `${time} ${line.text}`,
+		);
+	};
 	for (const line of printable) print(line);
 
 	if (!input.follow) return 0;
@@ -168,13 +160,18 @@ async function readLogs(input: {
 		const ended = due && !(await runIsLive(root, dir));
 		if (due) checkedAt = Date.now();
 
-		for (const name of app === undefined ? readdirApps(dir) : selected) {
+		// Every app also follows one whose log began since.
+		if (app === undefined) {
+			for (const name of readdirApps(dir)) {
+				if (!readers.has(name)) readers.set(name, createReader(name));
+			}
+		}
+		for (const read of readers.values()) {
 			try {
-				read(name, print);
+				for (const line of read()) print(line);
 			} catch (error) {
 				// The file rotated after the listing. Retry on the next tick.
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-				throw error;
+				if (!isMissingFile(error)) throw error;
 			}
 		}
 
@@ -296,27 +293,13 @@ export const logsCommand = defineCommand({
 	exits: BASE_EXITS,
 	json: "LogsJson | LogsErrorJson (--json)",
 	run: async ({ values, positionals: [app] }) => {
-		const emitJsonError = (error: unknown): number => {
-			const cliError = toCliError(error);
-			const document: LogsErrorJson = {
-				version: 1,
-				ok: false,
-				error: cliError.message,
-				...(cliError.hints.length > 0 ? { hints: cliError.hints } : {}),
-				exitCode: 1,
-			};
-			log.line(JSON.stringify(document, null, 2));
-			return 1;
-		};
-
-		if (values.json && values.follow) {
-			const err = argumentsError(
-				["--json and --follow do not go together"],
-				"logs",
-			);
-			return emitJsonError(err);
-		}
 		try {
+			if (values.json && values.follow) {
+				throw argumentsError(
+					["--json and --follow do not go together"],
+					"logs",
+				);
+			}
 			return await readLogs({
 				root: values.root ?? findMonorepoRoot(),
 				app,
@@ -331,8 +314,17 @@ export const logsCommand = defineCommand({
 				json: values.json,
 			});
 		} catch (error) {
-			if (values.json) return emitJsonError(error);
-			throw error;
+			if (!values.json) throw error;
+			const { message, hints } = toCliError(error);
+			const document: LogsErrorJson = {
+				version: 1,
+				ok: false,
+				error: message,
+				...(hints.length > 0 ? { hints } : {}),
+				exitCode: 1,
+			};
+			log.line(JSON.stringify(document, null, 2));
+			return 1;
 		}
 	},
 });

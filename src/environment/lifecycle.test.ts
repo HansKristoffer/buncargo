@@ -21,6 +21,7 @@ import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../core/secrets/fetch";
 import { loadScopeSecrets, resolveScopes } from "../core/secrets/index";
 import {
+	freePorts,
 	NOT_CI,
 	until,
 	useEnv,
@@ -179,10 +180,14 @@ function fixture(
 	const appPipeline = createAppPipeline({
 		root: ctx.root,
 		ports: {},
+		portMode: () => "offset",
 		projectName: ctx.projectName,
-		unsetEnv: undefined,
-		seedCommand: undefined,
-		egressGuard: undefined,
+		apps,
+		config,
+		buildTaskEnv: async () => ({}),
+		beforeApp: async () => {},
+		onAppReady: async () => {},
+		egressProxy: () => undefined,
 		setEgressProxy: async () => {},
 		primeGuardedNodeVersion: async () => {},
 		runtime: () => runtime,
@@ -1165,6 +1170,43 @@ it("routes background migration command output through ctx.output.commandLine wh
 	expect(logs.some((line) => line.includes("Running migrations"))).toBe(true);
 });
 
+it("reports a background migration's failure where the run's output goes by then", async () => {
+	const root = tempDir("buncargo-bg-failure-");
+	const runtime = fakeRuntime({
+		containers: async () => [],
+		up: async () => {},
+	});
+	const { ctx, envVars, lifecycle } = fixture({ root, runtime });
+	ctx.config.prisma = undefined;
+	ctx.config.hooks = undefined;
+	ctx.config.seed = undefined;
+	ctx.config.migrations = [{ name: "custom", command: "migrate-custom" }];
+	ctx.apps = resolveApps({
+		emulator: { kind: "worker", devCommand: "true" },
+		api: { kind: "worker", requiredServices: ["db"], devCommand: "true" },
+	});
+	const before: string[] = [];
+	const after: string[] = [];
+	ctx.output = { log: (line) => before.push(line) };
+	envVars.exec = async () => {
+		// The TUI takes the terminal while the migration runs.
+		ctx.output = { log: (line) => after.push(line) };
+		return { exitCode: 1, stdout: "", stderr: "relation is missing" };
+	};
+
+	const prepared = await lifecycle.prepare({
+		wait: false,
+		verbose: false,
+		watchdog: false,
+		productionBuild: false,
+	});
+	await expect(prepared.servicesReady?.promise).rejects.toThrow(
+		'Migration "custom" failed',
+	);
+	expect(before).toEqual([]);
+	expect(after).toContain("relation is missing");
+});
+
 it("overlaps containers, migrations, and lateServices when config.seed is omitted", async () => {
 	const root = tempDir("buncargo-overlap-seedless-");
 	const upOrder: string[] = [];
@@ -1252,6 +1294,7 @@ it("overlaps when seed.afterApps is service-free, and stays serial for user befo
 it("overlaps migrations with slower unrelated containers as soon as their requiredServices are ready", async () => {
 	const root = tempDir("buncargo-overlap-migration-");
 	const events: string[] = [];
+	const [db, slow] = freePorts(2);
 	let releaseSlow!: () => void;
 	const slowReady = new Promise<void>((resolve) => {
 		releaseSlow = resolve;
@@ -1265,17 +1308,17 @@ it("overlaps migrations with slower unrelated containers as soon as their requir
 	ctx.config.prisma = undefined;
 	ctx.config.hooks = undefined;
 	ctx.config.seed = undefined;
-	ctx.ports.db = 5432;
-	ctx.ports.slow = 4001;
+	ctx.ports.db = db;
+	ctx.ports.slow = slow;
 	ctx.services.db = resolveService("db", {
-		port: 5432,
+		port: db,
 		healthCheck: async () => {
 			events.push("db-ready");
 			return true;
 		},
 	});
 	ctx.services.slow = resolveService("slow", {
-		port: 4001,
+		port: slow,
 		healthCheck: async () => {
 			await slowReady;
 			events.push("slow-ready");

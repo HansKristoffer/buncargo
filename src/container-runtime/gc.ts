@@ -7,19 +7,20 @@
  */
 
 import type { CheckoutPresence } from "../core/checkout-presence";
-import { type OffsetClaim, offsetClaimRoot } from "../core/offset-claims";
+import type { OffsetClaim } from "../core/offset-claims";
 import type { RunEntry } from "../core/run-registry";
 import type {
 	BuncargoContainer,
 	BuncargoVolume,
 	ContainerRuntimeName,
 } from "../types";
+import { sameStack } from "./foreign-stack";
 import { type ContainerGroup, groupBuncargoContainers } from "./inventory";
-import { claimedCheckouts, volumeStateOf } from "./prune";
+import { claimedCheckouts, claimedStack, volumeStateOf } from "./prune";
 import { integrationStackVerdict, runFor, stackVerdict } from "./sweep";
 import { decideVolume } from "./volume-decision";
 
-export interface GcStackItem {
+interface GcStackItem {
 	projectName: string;
 	root: string;
 	/** Container runtime name, or an integration stack's name (e.g. `supabase`). */
@@ -76,29 +77,25 @@ export function staleDeletedClaims(input: {
 	remainingVolumes: readonly Pick<BuncargoVolume, "project">[];
 }): GcClaimItem[] {
 	const volumeProjects = new Set(
-		input.remainingVolumes.flatMap((volume) =>
-			volume.project ? [volume.project] : [],
-		),
+		input.remainingVolumes.map((volume) => volume.project),
 	);
 	const items: GcClaimItem[] = [];
 
 	for (const [key, claim] of Object.entries(input.claims)) {
-		const root = offsetClaimRoot(key, claim);
-		if (input.checkoutPresence(root) !== "deleted") continue;
-		const hasRun = input.remainingRuns.some(
-			(run) => run.projectName === claim.projectName && run.root === root,
-		);
-		const hasContainer = input.remainingContainers.some(
-			(container) =>
-				container.project === claim.projectName && container.root === root,
-		);
-		if (hasRun || hasContainer || volumeProjects.has(claim.projectName)) {
-			continue;
-		}
+		const stack = claimedStack(key, claim);
+		if (input.checkoutPresence(stack.root) !== "deleted") continue;
+
+		const isLeft =
+			input.remainingRuns.some((run) => sameStack(run, stack)) ||
+			input.remainingContainers.some(({ project, root }) =>
+				sameStack({ projectName: project, root }, stack),
+			) ||
+			volumeProjects.has(claim.projectName);
+		if (isLeft) continue;
 
 		items.push({
 			key,
-			root,
+			root: stack.root,
 			projectName: claim.projectName,
 			offset: claim.offset,
 			reason: "checkout deleted",
@@ -117,25 +114,26 @@ export function staleDeletedClaims(input: {
  * then stale deleted-checkout port claims with nothing left on record.
  */
 export function planGc(input: GcPlanInput): GcPlan {
-	const groups = groupBuncargoContainers([...input.containers]);
-	const stacks: GcStackItem[] = [];
-	const downed = new Set<string>();
-	const stackKey = (projectName: string, root: string) =>
-		`${projectName}\t${root}`;
+	const { runs, alive, now } = input;
 	const isDeleted = (root: string) =>
 		input.checkoutPresence(root) === "deleted";
+	const stacks: GcStackItem[] = [];
+	const standing: ContainerGroup[] = [];
 
-	for (const group of groups) {
-		const owner = runFor(group, input.runs, input.alive);
+	for (const group of groupBuncargoContainers([...input.containers])) {
+		const owner = runFor(group, runs, alive);
 		const verdict = stackVerdict(group, owner, {
-			alive: input.alive,
+			alive,
 			claims: input.claims,
 			checkout: input.checkoutPresence(group.root),
 			lastActivityAt: () => input.lastActivityAt(group),
-			now: input.now,
+			now,
 			unownedIdleLimitMs: input.idleLimitMs,
 		});
-		if (verdict.kind !== "down") continue;
+		if (verdict.kind !== "down") {
+			standing.push(group);
+			continue;
+		}
 
 		stacks.push({
 			projectName: group.projectName,
@@ -143,18 +141,20 @@ export function planGc(input: GcPlanInput): GcPlan {
 			runtime: group.runtime,
 			reason: verdict.reason,
 		});
-		downed.add(stackKey(group.projectName, group.root));
 	}
 
-	const clearedIntegrationSessions = new Set<string>();
-	for (const run of input.runs) {
+	const keepsStacks = new Set<RunEntry>();
+	for (const run of runs) {
 		if (!run.stacks?.length) continue;
-		const { verdict } = integrationStackVerdict(run, input.runs, {
-			alive: input.alive,
+		const { verdict } = integrationStackVerdict(run, runs, {
+			alive,
 			checkout: input.checkoutPresence(run.root),
-			now: input.now,
+			now,
 		});
-		if (verdict.kind !== "down") continue;
+		if (verdict.kind !== "down") {
+			keepsStacks.add(run);
+			continue;
+		}
 
 		for (const stack of run.stacks) {
 			stacks.push({
@@ -164,26 +164,15 @@ export function planGc(input: GcPlanInput): GcPlan {
 				reason: verdict.reason,
 			});
 		}
-		clearedIntegrationSessions.add(run.sessionId);
 	}
 
-	const remainingContainers = input.containers.filter(
-		(container) => !downed.has(stackKey(container.project, container.root)),
+	const remainingRuns = runs.filter(
+		(run) =>
+			alive(run) ||
+			keepsStacks.has(run) ||
+			standing.some((group) => sameStack(group, run)),
 	);
-	const remainingRuns = input.runs.filter((run) => {
-		if (input.alive(run)) return true;
-		if (
-			(run.stacks?.length ?? 0) > 0 &&
-			!clearedIntegrationSessions.has(run.sessionId)
-		) {
-			return true;
-		}
-		return remainingContainers.some(
-			(container) =>
-				container.project === run.projectName && container.root === run.root,
-		);
-	});
-
+	const remainingContainers = standing.flatMap((group) => group.containers);
 	const volumeState = volumeStateOf(
 		{
 			containers: remainingContainers,
@@ -192,28 +181,24 @@ export function planGc(input: GcPlanInput): GcPlan {
 		},
 		isDeleted,
 	);
-
-	const volumes: GcVolumeItem[] = input.volumes.flatMap((volume) => {
+	const volumes: GcVolumeItem[] = [];
+	const remainingVolumes: BuncargoVolume[] = [];
+	for (const volume of input.volumes) {
 		const decision = decideVolume(volume, volumeState);
-		return decision.propose
-			? [
-					{
-						name: volume.name,
-						project: volume.project ?? "",
-						runtime: volume.runtime,
-						root: decision.root,
-						reason: decision.reason,
-					},
-				]
-			: [];
-	});
+		if (!decision.propose) {
+			remainingVolumes.push(volume);
+			continue;
+		}
 
-	const removedVolumeKeys = new Set(
-		volumes.map((volume) => `${volume.runtime}\t${volume.name}`),
-	);
-	const remainingVolumes = input.volumes.filter(
-		(volume) => !removedVolumeKeys.has(`${volume.runtime}\t${volume.name}`),
-	);
+		volumes.push({
+			name: volume.name,
+			project: volume.project ?? "",
+			runtime: volume.runtime,
+			root: decision.root,
+			reason: decision.reason,
+		});
+	}
+
 	const claims = staleDeletedClaims({
 		claims: input.claims,
 		checkoutPresence: input.checkoutPresence,

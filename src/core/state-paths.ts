@@ -150,11 +150,8 @@ export function getStateDir(home = resolveUserHome()): string {
 }
 
 /** A file directly inside {@link getStateDir}. */
-export function stateFilePath(
-	filename: string,
-	home = resolveUserHome(),
-): string {
-	return join(getStateDir(home), filename);
+export function stateFilePath(filename: string): string {
+	return join(getStateDir(), filename);
 }
 
 /** `~/.buncargo/configs`, user-level external configs matched by Git remote. */
@@ -163,8 +160,8 @@ export function getUserConfigsDir(home = resolveUserHome()): string {
 }
 
 /** `~/.buncargo/cache/node-compile`, shared Node 22+ V8 bytecode compile cache. */
-export function getNodeCompileCacheDir(home = resolveUserHome()): string {
-	return join(getStateDir(home), "cache", "node-compile");
+export function getNodeCompileCacheDir(): string {
+	return join(getStateDir(), "cache", "node-compile");
 }
 
 /** `~/.buncargo/external`, root for per-checkout state of external-config runs. */
@@ -224,12 +221,8 @@ function hasInRepoConfig(root: string): boolean {
 const externalCheckoutOverrides = new Map<string, boolean>();
 
 /** Record whether `root` is using an external config in this process. */
-export function markExternalCheckout(
-	root: string,
-	external: boolean,
-	home = resolveUserHome(),
-): void {
-	const key = `${home}\0${canonicalCheckoutPath(root)}`;
+export function markExternalCheckout(root: string, external: boolean): void {
+	const key = `${resolveUserHome()}\0${canonicalCheckoutPath(root)}`;
 	externalCheckoutOverrides.set(key, external);
 }
 
@@ -328,10 +321,8 @@ const reportedChownFailures = new Set<string>();
  * that points nowhere. Only reachable under `sudo`, where stderr is the
  * service log.
  */
-export function chownToInvokingUser(
-	path: string,
-	env: NodeJS.ProcessEnv = process.env,
-): void {
+export function chownToInvokingUser(path: string): void {
+	const { env } = process;
 	const uid = Number.parseInt(env.SUDO_UID ?? "", 10);
 	if (!Number.isInteger(uid) || process.getuid?.() !== 0) return;
 

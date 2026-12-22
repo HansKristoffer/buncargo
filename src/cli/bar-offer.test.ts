@@ -9,7 +9,7 @@ import {
 	claimFirstRunPrompt,
 	resetFirstRunPrompt,
 } from "../core/prompt";
-import { useTempHome } from "../core/test-env.testing";
+import { NOT_CI, useTempHome, withEnv } from "../core/test-env.testing";
 
 useTempHome();
 
@@ -48,12 +48,26 @@ describe("the menu bar offer's gates", () => {
 		expect(claimFirstRunPrompt()).toBe(true);
 	});
 
-	it("never prompts in CI even with a TTY", () => {
-		expect(canPromptFirstRun({ env: { CI: "true" } })).toBe(false);
-	});
+	it("prompts only at a terminal outside CI", async () => {
+		const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
+		const setTerminal = (stdin: boolean, stdout: boolean) => {
+			process.stdin.isTTY = stdin;
+			process.stdout.isTTY = stdout;
+		};
 
-	it("never prompts once declined", () => {
-		barDecline.persist();
-		expect(canPromptFirstRun({ marker: barDecline, env: {} })).toBe(false);
+		try {
+			await withEnv(NOT_CI, () => {
+				setTerminal(true, true);
+				expect(canPromptFirstRun()).toBe(true);
+				setTerminal(false, true);
+				expect(canPromptFirstRun()).toBe(false);
+			});
+			await withEnv({ ...NOT_CI, CI: "true" }, () => {
+				setTerminal(true, true);
+				expect(canPromptFirstRun()).toBe(false);
+			});
+		} finally {
+			setTerminal(tty.stdin, tty.stdout);
+		}
 	});
 });

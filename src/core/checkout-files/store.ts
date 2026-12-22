@@ -7,8 +7,9 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { isRecord, typedSwitch } from "hanzio";
+import { isString, typedSwitch } from "hanzio";
 import { pollUntil } from "../deadline";
+import { type Guarded, isFiniteNumber, object, refine } from "../json-shape";
 import { isProcessAlive } from "../process/lifecycle";
 import {
 	isMissingFile,
@@ -35,6 +36,12 @@ interface ManifestEntry {
 	updatedAt: string;
 	machine: boolean;
 }
+
+/** What an entry must have; `machine` is read apart, as anything but `true` is false. */
+const isManifestEntry = object({
+	sha256: refine(isString, (hash) => /^[0-9a-f]{64}$/.test(hash)),
+	updatedAt: isString,
+});
 
 export interface Manifest {
 	version: typeof STORE_VERSION;
@@ -64,7 +71,7 @@ export function readManifest(dir: string): StoreRead {
 		throw error;
 	}
 
-	let value: { version?: unknown; files?: unknown };
+	let value: { version?: unknown; files?: unknown } | null;
 	try {
 		value = JSON.parse(text);
 	} catch {
@@ -82,19 +89,10 @@ export function readManifest(dir: string): StoreRead {
 	const files: Record<string, ManifestEntry> = {};
 	if (typeof value.files === "object" && value.files !== null)
 		for (const [path, entry] of Object.entries(value.files)) {
-			const {
-				sha256: hash,
-				updatedAt,
-				machine,
-			} = (entry ?? {}) as Record<string, unknown>;
-			if (
-				checkoutPathError(path) ||
-				typeof hash !== "string" ||
-				!/^[0-9a-f]{64}$/.test(hash) ||
-				typeof updatedAt !== "string"
-			)
-				continue;
-			files[path] = { sha256: hash, updatedAt, machine: machine === true };
+			if (checkoutPathError(path) || !isManifestEntry(entry)) continue;
+			const { sha256, updatedAt } = entry;
+			const machine = "machine" in entry && entry.machine === true;
+			files[path] = { sha256, updatedAt, machine };
 		}
 
 	return { kind: "ok", manifest: { version: STORE_VERSION, files } };
@@ -189,11 +187,12 @@ export function writeStoreEntries(
 	return next;
 }
 
-interface LockOwner {
-	pid: number;
-	host: string;
-	createdAt: string;
-}
+const isLockOwner = object({
+	pid: isFiniteNumber,
+	host: isString,
+	createdAt: refine(isString, (at) => !Number.isNaN(Date.parse(at))),
+});
+type LockOwner = Guarded<typeof isLockOwner>;
 
 /**
  * Whether a lock someone else holds can be broken: its owner is dead on this
@@ -201,27 +200,19 @@ interface LockOwner {
  * owner is being created, unless its directory is that old.
  */
 export function isLockStale(
-	owner: unknown,
+	owner: LockOwner | undefined,
 	lockMtimeMs: number,
 	now: number,
 	host: string,
 	isAlive: (pid: number) => boolean,
 ): boolean {
-	const fields: Record<string, unknown> = isRecord(owner) ? owner : {};
-	const { pid, host: ownerHost, createdAt } = fields;
-	if (
-		typeof pid !== "number" ||
-		typeof ownerHost !== "string" ||
-		typeof createdAt !== "string" ||
-		Number.isNaN(Date.parse(createdAt))
-	)
-		return now - lockMtimeMs > LOCK_STALE_MS;
-	if (now - Date.parse(createdAt) > LOCK_STALE_MS) return true;
-	return ownerHost === host && !isAlive(pid);
+	if (!owner) return now - lockMtimeMs > LOCK_STALE_MS;
+	if (now - Date.parse(owner.createdAt) > LOCK_STALE_MS) return true;
+	return owner.host === host && !isAlive(owner.pid);
 }
 
-function readOwner(lockDir: string): unknown {
-	return readJsonDocumentSync(join(lockDir, "owner.json"), (value) => value);
+function readOwner(lockDir: string): LockOwner | undefined {
+	return readJsonDocumentSync(join(lockDir, "owner.json"), isLockOwner);
 }
 
 /**
@@ -274,9 +265,8 @@ export async function withStoreLock<T>(
 		}));
 	if (!taken) {
 		const holder = readOwner(lockDir);
-		const who: Record<string, unknown> = isRecord(holder) ? holder : {};
 		throw new Error(
-			`The file store ${dir} is locked by pid ${who.pid ?? "?"} on ${who.host ?? "?"} since ${who.createdAt ?? "?"}. If that process is gone, remove ${lockDir}.`,
+			`The file store ${dir} is locked by pid ${holder?.pid ?? "?"} on ${holder?.host ?? "?"} since ${holder?.createdAt ?? "?"}. If that process is gone, remove ${lockDir}.`,
 		);
 	}
 
@@ -294,11 +284,7 @@ export async function withStoreLock<T>(
 	} finally {
 		const current = readOwner(lockDir);
 		// Only our own lock: a slow body's lock may have been broken as stale.
-		if (
-			isRecord(current) &&
-			current.pid === owner.pid &&
-			current.createdAt === owner.createdAt
-		)
+		if (current?.pid === owner.pid && current.createdAt === owner.createdAt)
 			rmSync(lockDir, { recursive: true, force: true });
 	}
 }

@@ -1,40 +1,26 @@
 import { getErrorMessage } from "hanzio";
 import { canonicalCheckoutPath } from "../../core/canonical-path";
 import { unallocatedPortsMessage } from "../../core/port-exhaustion";
-import { findMonorepoRoot } from "../../core/ports";
-import { type RunEntry, readLiveRuns } from "../../core/run-registry";
+import { type RunEntry, readRunsAndLiveness } from "../../core/run-registry";
+import { groupRunsByCheckout } from "../../core/run-registry-read";
 import { portOffsetOverride } from "../../core/runtime-flags";
+import { requireConfigLocation } from "../../loader/find-config-file";
 import type { AnyDevEnvironment } from "../../types";
 import * as log from "../log";
 
-function matchingCheckoutRuns(
-	runs: readonly RunEntry[],
-	root: string,
-): RunEntry[] {
-	const target = canonicalCheckoutPath(root);
-	return runs
-		.filter(
-			(run) =>
-				run.suffix === undefined && canonicalCheckoutPath(run.root) === target,
-		)
-		.sort(
-			(a, b) =>
-				a.startedAt.localeCompare(b.startedAt) ||
-				a.updatedAt.localeCompare(b.updatedAt),
-		);
+/** This checkout's runs, oldest first, without throwaway ones (`buncargo ci`). */
+function checkoutRuns(runs: readonly RunEntry[], root: string): RunEntry[] {
+	const byRoot = groupRunsByCheckout(runs, canonicalCheckoutPath);
+	return byRoot.get(canonicalCheckoutPath(root)) ?? [];
 }
 
-/**
- * The active profile recorded on this checkout's newest live run, if any.
- * Ignores suffixed throwaway runs (`buncargo ci` / `withSuffix`).
- */
+/** The active profile recorded on this checkout's newest live run, if any. */
 export function selectActiveRunProfile(
 	runs: readonly RunEntry[],
 	root: string,
 ): string | undefined {
-	return matchingCheckoutRuns(runs, root).findLast(
-		(run) => run.profile !== undefined,
-	)?.profile;
+	return checkoutRuns(runs, root).findLast((run) => run.profile !== undefined)
+		?.profile;
 }
 
 /**
@@ -46,20 +32,10 @@ export function collectActiveRunPorts(
 	root: string,
 ): Record<string, number> {
 	const livePorts: Record<string, number> = {};
-	for (const run of matchingCheckoutRuns(runs, root)) {
-		for (const service of run.services) {
-			if (service.port !== undefined && service.status !== "stopped") {
-				livePorts[service.name] = service.port;
-			}
-		}
-		for (const app of run.apps) {
-			if (
-				app.port !== undefined &&
-				app.status !== "stopped" &&
-				app.status !== "failed"
-			) {
-				livePorts[app.name] = app.port;
-			}
+	for (const run of checkoutRuns(runs, root)) {
+		for (const { name, port, status } of [...run.services, ...run.apps]) {
+			const down = status === "stopped" || status === "failed";
+			if (port !== undefined && !down) livePorts[name] = port;
 		}
 	}
 	return livePorts;
@@ -67,87 +43,64 @@ export function collectActiveRunPorts(
 
 /**
  * Load this checkout's environment as an active run sees it: inherits the
- * active run's profile when `--profile` is omitted, adopts its live ports,
+ * active run's profile when `profile` is omitted, adopts its live ports,
  * active named hosts and captured values, and throws on config/profile errors.
  */
-export async function loadCommandEnv(options?: {
-	profile?: string;
-	cwd?: string;
-}): Promise<AnyDevEnvironment> {
+export async function loadCommandEnv(
+	profile?: string,
+): Promise<AnyDevEnvironment> {
+	const { root } = requireConfigLocation(process.cwd());
 	const [
-		{ findCheckoutRoot, loadDevEnv },
+		{ loadDevEnv },
 		{ readLiveNamedUrls },
 		{ adoptLiveCaptures },
 		{ internalsOf },
+		{ live: liveRuns },
 	] = await Promise.all([
 		import("../../loader"),
 		import("../../core/checkout-view"),
 		import("../../core/run-publish"),
 		import("../../environment"),
+		// An unreadable runs.json must not keep a command from the config's defaults.
+		readRunsAndLiveness().catch(() => ({ live: [] })),
 	]);
 
-	const cwd = options?.cwd ?? process.cwd();
-	let checkoutRoot: string;
-	try {
-		checkoutRoot = findCheckoutRoot(cwd) ?? findMonorepoRoot(cwd);
-	} catch {
-		checkoutRoot = findMonorepoRoot(cwd);
-	}
-
-	let liveRuns: RunEntry[] = [];
-	try {
-		liveRuns = await readLiveRuns();
-	} catch {
-		// An unreadable runs.json should not block commands from falling back to config defaults.
-	}
-
-	const inheritedProfile =
-		options?.profile === undefined
-			? selectActiveRunProfile(liveRuns, checkoutRoot)
-			: undefined;
-	const effectiveProfile = options?.profile ?? inheritedProfile;
-
-	let env: AnyDevEnvironment;
-	try {
-		env = await loadDevEnv({
-			cwd,
-			fresh: true,
-			...(effectiveProfile !== undefined ? { profile: effectiveProfile } : {}),
-		});
-	} catch (error) {
-		const isStaleInheritedProfile =
-			options?.profile === undefined &&
-			inheritedProfile !== undefined &&
+	const inherited =
+		profile === undefined ? selectActiveRunProfile(liveRuns, root) : undefined;
+	const load = (active: string | undefined): Promise<AnyDevEnvironment> =>
+		loadDevEnv({ fresh: true, profile: active });
+	const env = await load(profile ?? inherited).catch((error) => {
+		// The recorded profile was removed from dev.config.ts since the run started.
+		const isStale =
+			inherited !== undefined &&
 			/^Unknown profile "/.test(getErrorMessage(error));
-		if (!isStaleInheritedProfile) throw error;
-
-		// Recorded profile was removed from dev.config.ts since the run started.
-		env = await loadDevEnv({ cwd, fresh: true });
-	}
+		if (!isStale) throw error;
+		return load(undefined);
+	});
+	const internals = internalsOf(env);
 
 	if (portOffsetOverride() === undefined) {
-		const livePorts = collectActiveRunPorts(liveRuns, env.root);
-		const matchingPorts = Object.fromEntries(
-			Object.entries(livePorts).filter(([key]) =>
-				Object.hasOwn(env.ports, key),
+		const livePorts = collectActiveRunPorts(liveRuns, root);
+		internals.adoptLivePorts(
+			Object.fromEntries(
+				Object.entries(livePorts).filter(([key]) =>
+					Object.hasOwn(env.ports, key),
+				),
 			),
 		);
-		if (Object.keys(matchingPorts).length > 0) {
-			internalsOf(env).adoptLivePorts(matchingPorts);
-		}
 	}
 
-	const live = env.hosts
-		? readLiveNamedUrls(
-				env.root,
-				env.hosts.plan,
-				env.ports as Record<string, number>,
-				env.hosts.requireLocalHttps,
-			)
-		: undefined;
-	if (live) internalsOf(env).setNamedHostsActive(true, live);
+	const live =
+		env.hosts &&
+		readLiveNamedUrls(
+			root,
+			env.hosts.plan,
+			env.ports,
+			env.hosts.requireLocalHttps,
+		);
+	if (live) internals.setNamedHostsActive(true, live);
 
-	await adoptLiveCaptures(env, liveRuns);
+	adoptLiveCaptures(env, liveRuns);
 	return env;
 }
 
@@ -161,8 +114,10 @@ export async function loadEnv(): Promise<AnyDevEnvironment> {
  * The environment as this checkout's live run sees it: the active run's
  * profile and ports, the named URLs it serves, and what its apps printed.
  */
-export async function loadLiveEnv(options?: { profile?: string }) {
-	const env = await loadCommandEnv(options);
+export async function loadLiveEnv(
+	profile?: string,
+): Promise<AnyDevEnvironment> {
+	const env = await loadCommandEnv(profile);
 
 	// Answered all the same (`portOffsetProvenance: "unallocated"`): these
 	// commands are how an agent finds its way out of a full range.

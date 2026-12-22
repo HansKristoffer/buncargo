@@ -1,5 +1,6 @@
 import { getErrorMessage } from "hanzio";
 import { isContainerLive } from "../container-runtime/container-state";
+import { cliFailure } from "../container-runtime/runtime-cli";
 import type {
 	ComposeProjectResource,
 	ComposeProjectResourceKind,
@@ -85,8 +86,5 @@ export async function removeDockerComposeProjectResource(
 		timeoutMs: 30_000,
 	});
 	if (result.ok) return undefined;
-	return (
-		result.stderr.trim() ||
-		`docker ${REMOVE[kind].join(" ")} exited ${result.exitCode}`
-	);
+	return cliFailure(result, `docker ${REMOVE[kind].join(" ")}`);
 }

@@ -798,7 +798,7 @@ Exit codes:
   0  the app's process was replaced, or the start of a left-out app began (with --wait: it is ready, and a seed rerun after it succeeded)
   1  the replacement failed, the run did not answer or ended before its startup finished, several runs could start a left-out app, or bad arguments
   2  no run of this checkout started the app or can start it
-  3  refused: the run takes no requests (a script's start()), the app is not its own, or a left-out app needs a service the run did not start, a lease another run holds or a terminal for its preflight
+  3  refused: the run takes no requests (a script's start()), the app is not its own, or a left-out app cannot start (another run holds its lease or serves it, its port is taken, a service it needs did not come up, its preflight failed or needs a terminal)
   4  --wait: the app failed or stopped instead of becoming ready, or the run ended first
   5  --wait: the app (or its seed rerun) was not done within --timeout
   6  --wait: the app is ready, but the seed rerun after it failed
@@ -1529,7 +1529,7 @@ command that runs another passes its code on. Other codes, by command:
   stop             2  a named app or service matched nothing
   stop             3  refused: left running (needs a confirmation or --force, or its process could not be identified)
   restart          2  no run of this checkout started the app or can start it
-  restart          3  refused: the run takes no requests (a script's start()), the app is not its own, or a left-out app needs a service the run did not start, a lease another run holds or a terminal for its preflight
+  restart          3  refused: the run takes no requests (a script's start()), the app is not its own, or a left-out app cannot start (another run holds its lease or serves it, its port is taken, a service it needs did not come up, its preflight failed or needs a terminal)
   restart          4  --wait: the app failed or stopped instead of becoming ready, or the run ended first
   restart          5  --wait: the app (or its seed rerun) was not done within --timeout
   restart          6  --wait: the app is ready, but the seed rerun after it failed

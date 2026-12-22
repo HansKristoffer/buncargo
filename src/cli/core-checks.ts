@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { isRecord } from "hanzio";
+import { compact, isRecord } from "hanzio";
 import { containerRuntimeForEnv, isRuntimeUp } from "../container-runtime";
 import {
 	checkoutFileProblem,
@@ -80,6 +80,14 @@ function hasNodeModules(root: string): boolean {
 	}
 }
 
+/** A check's answer from what it found wrong: nothing passes, else `detail` of it. */
+function passesWithout<T>(
+	problems: readonly T[],
+	detail: (problems: readonly T[]) => string,
+): true | { ok: false; detail: string } {
+	return problems.length === 0 || { ok: false, detail: detail(problems) };
+}
+
 interface SecretsFailure {
 	/** `project/environment/path`. */
 	scope: string;
@@ -106,16 +114,12 @@ export function describeSecretsFailures(
 		byCause.set(key, [...(byCause.get(key) ?? []), failure]);
 	}
 
-	const groups = [...byCause];
-	const [first] = groups;
-	const only = first?.[1][0];
-	if (groups.length === 1 && first?.[1].length === 1 && only) {
-		return `${only.scope}: ${only.cause}`;
-	}
-	return groups
+	if (failures.length === 1)
+		return `${failures[0].scope}: ${failures[0].cause}`;
+	return [...byCause]
 		.flatMap(([key, group]) => [
 			// One scope keeps the folder its cause names.
-			group.length === 1 ? (group[0]?.cause ?? key) : key,
+			group.length === 1 ? group[0].cause : key,
 			`  for ${group.map((failure) => failure.scope).join(", ")}`,
 		])
 		.join("\n");
@@ -170,7 +174,7 @@ function projectNodeHint(root: string): string {
 
 function coreChecks(
 	env: AnyDevEnvironment,
-	options: CoreCheckOptions = {},
+	options: CoreCheckOptions,
 ): SetupCheck[] {
 	const checks: SetupCheck[] = [];
 	const pinned = pinnedBunVersion(env.root);
@@ -203,15 +207,11 @@ function coreChecks(
 				.join(" && ");
 			checks.push({
 				name: "App dependencies are installed",
-				check: ({ root }) => {
-					const missing = missingDirs(root);
-					return (
-						missing.length === 0 || {
-							ok: false,
-							detail: `no node_modules in ${missing.join(", ")}`,
-						}
-					);
-				},
+				check: ({ root }) =>
+					passesWithout(
+						missingDirs(root),
+						(missing) => `no node_modules in ${missing.join(", ")}`,
+					),
 				fix: async ({ root, env: checkEnv }) => {
 					for (const cwd of missingDirs(root)) {
 						const manager = detectPackageManager(resolve(root, cwd));
@@ -290,15 +290,11 @@ function coreChecks(
 		checks.push({
 			name: "watch.paths exist",
 			severity: "warning",
-			check: ({ root }) => {
-				const missing = missingWatchPaths(root, watchOwners);
-				return (
-					missing.length === 0 || {
-						ok: false,
-						detail: `${missing.join("; ")}. Changes there are never seen.`,
-					}
-				);
-			},
+			check: ({ root }) =>
+				passesWithout(
+					missingWatchPaths(root, watchOwners),
+					(missing) => `${missing.join("; ")}. Changes there are never seen.`,
+				),
 		});
 	}
 
@@ -339,8 +335,8 @@ function coreChecks(
 			fast: false,
 			check: async () => {
 				// All scopes at once: each is an `infisical export` of its own.
-				const outcomes = await Promise.all(
-					scopes.map(async (scope): Promise<SecretsFailure | undefined> => {
+				const failures: (SecretsFailure | undefined)[] = await Promise.all(
+					scopes.map(async (scope) => {
 						try {
 							await fetchScopeSecrets(scope);
 							return undefined;
@@ -354,15 +350,7 @@ function coreChecks(
 						}
 					}),
 				);
-				const failures = outcomes.filter(
-					(outcome): outcome is SecretsFailure => outcome !== undefined,
-				);
-				return (
-					failures.length === 0 || {
-						ok: false,
-						detail: describeSecretsFailures(failures),
-					}
-				);
+				return passesWithout(compact(failures), describeSecretsFailures);
 			},
 			fix: async (ctx) => {
 				if (!isInteractive() || isCI()) {
@@ -402,9 +390,7 @@ function coreChecks(
 					const problem = checkoutFileProblem(file);
 					return problem ? [`${file.path} ${problem}`] : [];
 				});
-				return (
-					problems.length === 0 || { ok: false, detail: problems.join("; ") }
-				);
+				return passesWithout(problems, (found) => found.join("; "));
 			},
 		});
 
@@ -412,14 +398,10 @@ function coreChecks(
 			name: "Checkout files are gitignored",
 			severity: "warning",
 			fast: false,
-			check: ({ root }) => {
-				const refused = [...gitignoreRefusals(root, paths)].map(
-					([path, reason]) => `${path} ${reason}`,
-				);
-				return (
-					refused.length === 0 || { ok: false, detail: refused.join("; ") }
-				);
-			},
+			check: ({ root }) =>
+				passesWithout([...gitignoreRefusals(root, paths)], (refused) =>
+					refused.map(([path, reason]) => `${path} ${reason}`).join("; "),
+				),
 			// Tracked files stay tracked; the detail says how to untrack them.
 			fix: ({ root }) =>
 				appendToGitignore(
@@ -447,12 +429,8 @@ function coreChecks(
 				env.portOffsetProvenance === "env";
 			if (!ownsBlock) return true;
 
-			const stray = strayLoopbackUrls(env);
-			return (
-				stray.length === 0 || {
-					ok: false,
-					detail: stray.map(describeStrayLoopbackUrl).join("\n"),
-				}
+			return passesWithout(strayLoopbackUrls(env), (stray) =>
+				stray.map(describeStrayLoopbackUrl).join("\n"),
 			);
 		},
 	});
@@ -470,15 +448,11 @@ function coreChecks(
 			name: "Generated files are gitignored",
 			severity: "warning",
 			fast: false,
-			check: ({ root }) => {
-				const missing = notIgnored(root);
-				return (
-					missing.length === 0 || {
-						ok: false,
-						detail: `not ignored: ${missing.join(", ")}`,
-					}
-				);
-			},
+			check: ({ root }) =>
+				passesWithout(
+					notIgnored(root),
+					(missing) => `not ignored: ${missing.join(", ")}`,
+				),
 			fix: ({ root }) => appendToGitignore(root, notIgnored(root)),
 			fixDescription: "add them to .gitignore",
 		});
@@ -522,37 +496,27 @@ function watchPathsOwners(
 	env: AnyDevEnvironment,
 	configured: CoreCheckOptions["tasks"],
 ): WatchPathsOwner[] {
-	const apps: WatchPathsOwner[] = Object.entries(env.apps).flatMap(
-		([name, app]) =>
-			app.watch
-				? [
-						{
-							field: `apps.${name}.watch.paths`,
-							paths: app.watch.paths,
-							cwd: app.cwd,
-							base: "the app's cwd",
-						},
-					]
-				: [],
-	);
-	const tasks: WatchPathsOwner[] = Object.entries(configured ?? {}).flatMap(
-		([name, task]) => {
-			if (!task.watch) return [];
-			const appCwd = task.app ? env.apps[task.app]?.cwd : undefined;
-			return [
-				{
-					field: `tasks.${name}.watch.paths`,
-					paths: task.watch.paths,
-					cwd: task.cwd ?? appCwd,
-					base:
-						task.cwd === undefined && task.app
-							? `app ${task.app}'s cwd`
-							: "the task's cwd",
-				},
-			];
-		},
-	);
-	return [...apps, ...tasks];
+	const owners: WatchPathsOwner[] = [];
+	for (const [name, app] of Object.entries(env.apps)) {
+		if (!app.watch) continue;
+		owners.push({
+			field: `apps.${name}.watch.paths`,
+			paths: app.watch.paths,
+			cwd: app.cwd,
+			base: "the app's cwd",
+		});
+	}
+	for (const [name, task] of Object.entries(configured ?? {})) {
+		if (!task.watch) continue;
+		const hostApp = task.cwd === undefined ? task.app : undefined;
+		owners.push({
+			field: `tasks.${name}.watch.paths`,
+			paths: task.watch.paths,
+			cwd: hostApp ? env.apps[hostApp]?.cwd : task.cwd,
+			base: hostApp ? `app ${hostApp}'s cwd` : "the task's cwd",
+		});
+	}
+	return owners;
 }
 
 interface CoreCheckOptions {
@@ -572,7 +536,7 @@ interface CoreCheckOptions {
 export function allChecks(
 	env: AnyDevEnvironment,
 	configured: readonly SetupCheck[] | undefined,
-	options: CoreCheckOptions = {},
+	options: CoreCheckOptions,
 ): SetupCheck[] {
 	return [...coreChecks(env, options), ...(configured ?? [])];
 }

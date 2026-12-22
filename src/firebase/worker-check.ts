@@ -54,8 +54,8 @@ export function functionsWorkersOutcome(
 export interface FunctionsWorkersDeps {
 	/** The app the integration starts the suite as. */
 	appName: string;
-	/** Whether the checkout's suite already runs one shared worker. */
-	inspecting: (root: string) => boolean;
+	/** Whether the suite already runs one shared worker. */
+	inspecting: boolean;
 }
 
 /**
@@ -93,7 +93,7 @@ export function functionsWorkersCheck(deps: FunctionsWorkersDeps): SetupCheck {
 		fast: false,
 		severity: "warning",
 		check: async ({ root }) => {
-			if (deps.inspecting(root)) return true;
+			if (deps.inspecting) return true;
 
 			// Loaded here, as `doctor` asks: the registry, the process table and
 			// the path helpers stay off `buncargo/firebase`'s config load.

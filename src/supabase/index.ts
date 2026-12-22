@@ -15,7 +15,6 @@ import { writeIfChanged } from "../environment/generated-files";
 import type {
 	AppConfig,
 	BuncargoIntegration,
-	EnvValues,
 	EnvVarsContext,
 	HostsOptionsLike,
 	IntegrationConfig,
@@ -101,14 +100,14 @@ export interface SupabaseIntegrationOptions {
 /** Every origin auth may redirect to: each app's current, loopback and public URL. */
 function redirectUrls(
 	appNames: readonly string[],
-	urls: Record<string, string>,
-	ctx: { loopbackUrls: unknown; publicUrls: unknown },
+	urls: Readonly<Record<string, string>>,
+	ctx: EnvVarsContext<Record<string, ServiceConfig>, Record<string, AppConfig>>,
 	configured: readonly string[],
 ): string[] {
-	const loopback = ctx.loopbackUrls as Record<string, string>;
-	const publicUrls = ctx.publicUrls as Record<string, string>;
 	const origins = appNames.flatMap((name) =>
-		[urls[name], loopback[name], publicUrls[name]].filter(isDefined),
+		[urls[name], ctx.loopbackUrls[name], ctx.publicUrls[name]].filter(
+			isDefined,
+		),
 	);
 
 	return [
@@ -127,20 +126,22 @@ function supabaseServices(
 	exclude: readonly string[],
 ): Record<string, ServiceConfig> {
 	const external = { stack: STACK };
-	const runs = (component: keyof typeof SERVICE_CONTAINERS) =>
-		project[component].enabled &&
-		!exclude.includes(SERVICE_CONTAINERS[component]);
+	const http = (
+		component: keyof typeof SERVICE_CONTAINERS,
+	): Record<string, ServiceConfig> => {
+		const { enabled, port } = project[component];
+		if (!enabled || exclude.includes(SERVICE_CONTAINERS[component])) return {};
+		return {
+			[SUPABASE_SERVICES[component]]: {
+				port,
+				external,
+				exposeProtocol: "http",
+			},
+		};
+	};
 
 	return {
-		...(runs("api")
-			? {
-					[SUPABASE_SERVICES.api]: {
-						port: project.api.port,
-						external,
-						exposeProtocol: "http",
-					},
-				}
-			: {}),
+		...http("api"),
 		[SUPABASE_SERVICES.db]: {
 			port: project.db.port,
 			external: { ...external, preset: "postgres" },
@@ -148,38 +149,25 @@ function supabaseServices(
 			urlTemplate: ({ host, port }) =>
 				`postgresql://postgres:postgres@${host}:${port}/postgres`,
 		},
-		...(runs("studio")
-			? {
-					[SUPABASE_SERVICES.studio]: {
-						port: project.studio.port,
-						external,
-						exposeProtocol: "http",
-					},
-				}
-			: {}),
-		...(runs("mail")
-			? {
-					[SUPABASE_SERVICES.mail]: {
-						port: project.mail.port,
-						external,
-						exposeProtocol: "http",
-					},
-				}
-			: {}),
+		...http("studio"),
+		...http("mail"),
 	};
 }
 
 /** Name Supabase's web UIs on `hosts`, unless the config lists its own. */
 function withNamedServices(
 	hosts: boolean | HostsOptionsLike | undefined,
-	names: readonly string[],
+	services: Readonly<Record<string, ServiceConfig>>,
 ): boolean | HostsOptionsLike | undefined {
 	if (!hosts) return hosts;
 
 	const base = hosts === true ? {} : hosts;
 	if (base.services) return hosts;
 
-	return { ...base, services: [...DEFAULT_HTTP_SERVICE_NAMES, ...names] };
+	const { api, studio, mail } = SUPABASE_SERVICES;
+	const named = [...DEFAULT_HTTP_SERVICE_NAMES, api, studio, mail];
+	// Only what the config runs: naming a service it lacks fails validation.
+	return { ...base, services: named.filter((name) => services[name]) };
 }
 
 /** Changes whenever the generated types could: migrations, schemas, options. */
@@ -260,8 +248,12 @@ export function supabase<TFunctions extends boolean = false>(
 			bin = supabaseCli.resolve([root]);
 			exclude = options.exclude ?? (isCI() ? CI_EXCLUDE : []);
 
-			const services = supabaseServices(toml, exclude);
-			const apps: Record<string, AppConfig> = { ...(config.apps ?? {}) };
+			// Anything the config defines itself wins.
+			const services = {
+				...supabaseServices(toml, exclude),
+				...config.services,
+			};
+			const apps: Record<string, AppConfig> = { ...config.apps };
 			const siteApp =
 				options.siteUrlApp === false
 					? undefined
@@ -287,16 +279,7 @@ export function supabase<TFunctions extends boolean = false>(
 			}
 
 			const keys = supabaseKeys(toml.auth.jwtSecret);
-			const userEnv = config.env;
-
-			const supabaseEnv = (
-				ports: Record<string, number>,
-				urls: Record<string, string>,
-				ctx: EnvVarsContext<
-					Record<string, ServiceConfig>,
-					Record<string, AppConfig>
-				>,
-			): EnvValues => {
+			const env: IntegrationConfig["env"] = (ports, urls, ctx) => {
 				const offset = ctx.portOffset;
 				const apiUrl = urls[SUPABASE_SERVICES.api];
 				const browser: Record<string, string> = apiUrl
@@ -338,13 +321,13 @@ export function supabase<TFunctions extends boolean = false>(
 					SUPABASE_SECRET_KEY: keys.secretKey,
 					SUPABASE_DB_URL: urls[SUPABASE_SERVICES.db],
 					...publicEnvCopies(browser, options.publicEnvPrefix),
+					...config.env?.(ports, urls, ctx),
 				};
 			};
 
 			return {
 				...config,
-				// Anything the config defines itself wins.
-				services: { ...services, ...config.services },
+				services,
 				apps,
 				migrations:
 					options.migrate === false
@@ -359,24 +342,10 @@ export function supabase<TFunctions extends boolean = false>(
 								},
 								...(config.migrations ?? []),
 							],
-				env: (ports, urls, ctx) => ({
-					...supabaseEnv(
-						ports as Record<string, number>,
-						urls as Record<string, string>,
-						ctx,
-					),
-					...userEnv?.(ports, urls, ctx),
-				}),
+				env,
 				options: {
 					...config.options,
-					hosts: withNamedServices(
-						config.options?.hosts,
-						[
-							SUPABASE_SERVICES.api,
-							SUPABASE_SERVICES.studio,
-							SUPABASE_SERVICES.mail,
-						].filter((name) => services[name]),
-					),
+					hosts: withNamedServices(config.options?.hosts, services),
 				},
 			} as IntegrationConfig;
 		},
@@ -450,10 +419,9 @@ export function supabase<TFunctions extends boolean = false>(
 		}),
 
 		describe: (ctx) => {
-			const urls = ctx.urls as Record<string, string>;
 			const rows: Record<string, string> = {};
-			const studio = urls[SUPABASE_SERVICES.studio];
-			const mail = urls[SUPABASE_SERVICES.mail];
+			const studio = ctx.urls[SUPABASE_SERVICES.studio];
+			const mail = ctx.urls[SUPABASE_SERVICES.mail];
 			if (studio) rows["Supabase Studio"] = studio;
 			if (mail) rows["Supabase mail"] = mail;
 			return rows;

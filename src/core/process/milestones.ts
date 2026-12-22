@@ -18,31 +18,25 @@ export function createMilestoneScanner(milestones: readonly AppMilestone[]): {
 } {
 	const lines = createStrippedLineFeed({ endLineAtCarriageReturn: true });
 	// Without `g` and `y`, which keep `lastIndex` from one line to the next.
-	const patterns = milestones.map(
-		(milestone) => new RegExp(milestone.pattern.source, flagsOf(milestone)),
-	);
+	const steps = milestones.map(({ pattern, ...milestone }) => ({
+		...milestone,
+		pattern: new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, "")),
+	}));
 
 	return {
 		push(chunk) {
 			const reached: ReachedMilestone[] = [];
 			for (const line of lines(chunk).split("\n").slice(0, -1)) {
-				for (const [index, milestone] of milestones.entries()) {
-					const match = patterns[index]?.exec(line);
+				for (const step of steps) {
+					const match = step.pattern.exec(line);
 					if (!match) continue;
 					const text =
-						typeof milestone.text === "string"
-							? milestone.text
-							: milestone.text(match);
-					if (text) {
-						reached.push(milestone.failed ? { text, failed: true } : { text });
-					}
+						typeof step.text === "string" ? step.text : step.text(match);
+					if (text)
+						reached.push(step.failed ? { text, failed: true } : { text });
 				}
 			}
 			return reached;
 		},
 	};
-}
-
-function flagsOf(milestone: AppMilestone): string {
-	return milestone.pattern.flags.replace(/[gy]/g, "");
 }

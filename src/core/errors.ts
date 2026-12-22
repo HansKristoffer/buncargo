@@ -1,16 +1,12 @@
 /**
- * Leaf error and outcome taxonomy for buncargo: zero imports, so CLI error
- * formatting, failure classification and resource scopes recognise structured
- * errors without pulling subsystem modules into the cold-start graph.
+ * What buncargo's structured errors share, with zero imports, so CLI error
+ * formatting and failure codes recognise them without pulling subsystem
+ * modules into the cold-start graph.
  *
- * Mirrors Effect's three-way `Cause` split (`Interrupt` | `Fail` | `Die`):
- * - `interrupted`: deliberate cancellation (`CancelledError`, `RunInterrupted`,
- *   `AppStopped`, `PromptInterruptedError`, `CommandSignalError`, `AbortError`).
- *   Timeouts (`DeadlineExceededError`, `CommandTimeoutError`, `TimeoutError`)
- *   are explicitly expected failures, never cancellations.
- * - `expected`: structured domain errors carrying `_tag` (and optional
- *   `failureCode`, `cliMessage`, `hints`), plus timeouts.
- * - `defect`: everything else (unexpected runtime exceptions and bugs).
+ * A deliberate cancellation (`CancelledError`, `RunInterrupted`, `AppStopped`,
+ * `PromptInterruptedError`, `CommandSignalError`, `AbortError`) is told apart
+ * from a timeout (`DeadlineExceededError`, `CommandTimeoutError`,
+ * `TimeoutError`), which is a failure.
  */
 
 /** Machine-readable failure classification values for JSON consumers. */
@@ -35,9 +31,6 @@ export interface TaggedError extends Error {
 	readonly cancelled?: true;
 	readonly timeout?: true;
 }
-
-/** Three-way error classification: cancellation, expected domain error, or defect. */
-export type ErrorOutcome = "interrupted" | "expected" | "defect";
 
 /** Deliberate cancellation of an operation or background task. */
 export class CancelledError extends Error implements TaggedError {
@@ -85,23 +78,7 @@ export function isCancellation(error: unknown, signal?: AbortSignal): boolean {
 	if (isTimeoutError(error)) return false;
 	if (isTaggedError(error)) return error.cancelled === true;
 	if (error instanceof Error && error.name === "AbortError") return true;
-	if (
-		signal?.aborted &&
-		error !== undefined &&
-		error === signal.reason &&
-		!isRuntimeDefect(error)
-	) {
-		return true;
-	}
-	return false;
-}
-
-/** Classify any thrown value into a three-way outcome: interrupted, expected, or defect. */
-export function classifyErrorOutcome(
-	error: unknown,
-	signal?: AbortSignal,
-): ErrorOutcome {
-	if (isCancellation(error, signal)) return "interrupted";
-	if (isTaggedError(error) || isTimeoutError(error)) return "expected";
-	return "defect";
+	const isAbortReason =
+		signal?.aborted === true && error !== undefined && error === signal.reason;
+	return isAbortReason && !isRuntimeDefect(error);
 }

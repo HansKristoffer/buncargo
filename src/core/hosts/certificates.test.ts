@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import {
 	mkdirSync,
 	readFileSync,
@@ -53,6 +53,13 @@ function installed(mkcertPath: string): MkcertSource {
 		installed: () => mkcertPath,
 		download: () => Promise.reject(new Error("downloaded an installed mkcert")),
 	};
+}
+
+/** The pair as a mint leaves it, with any contents. */
+function writePair(cert: string, key: string): void {
+	mkdirSync(dirname(getCertPath()), { recursive: true });
+	writeFileSync(getCertPath(), cert);
+	writeFileSync(getKeyPath(), key);
 }
 
 describe("syncCertificateForRoutes", () => {
@@ -116,6 +123,65 @@ describe("syncCertificateForRoutes", () => {
 		});
 		expect(released).toBe(true);
 		await otherRun;
+	});
+
+	// Giving up sooner puts the run on `localhost:port` though its names were
+	// about to be covered.
+	it("outlasts a mint that holds the lock for as long as one may", async () => {
+		const { mkcertPath } = sandbox();
+		const { promise: held, resolve: markHeld } = Promise.withResolvers<void>();
+		const { promise: minted, resolve: release } = Promise.withResolvers<void>();
+		const otherRun = withFileLock(getCertPath(), async () => {
+			markHeld();
+			await minted;
+		});
+		await held;
+
+		const now = performance.now.bind(performance);
+		const { promise: retried, resolve: markRetried } =
+			Promise.withResolvers<void>();
+		let mintedForMs = 0;
+		const clock = spyOn(performance, "now").mockImplementation(() => {
+			if (mintedForMs > 0) markRetried();
+			return now() + mintedForMs;
+		});
+		try {
+			const syncing = syncCertificateForRoutes(installed(mkcertPath), {
+				include: ["a.demo.localhost"],
+			});
+			mintedForMs = 30_000;
+			await retried;
+			release();
+			expect((await syncing).minted).toBe(true);
+		} finally {
+			clock.mockRestore();
+			release();
+			await otherRun;
+		}
+	});
+
+	it("stops waiting for the lock when the run is interrupted", async () => {
+		const { mkcertPath } = sandbox();
+		const { promise: held, resolve: markHeld } = Promise.withResolvers<void>();
+		const { promise: minted, resolve: release } = Promise.withResolvers<void>();
+		const otherRun = withFileLock(getCertPath(), async () => {
+			markHeld();
+			await minted;
+		});
+		await held;
+
+		const run = new AbortController();
+		const syncing = syncCertificateForRoutes(installed(mkcertPath), {
+			include: ["a.demo.localhost"],
+			signal: run.signal,
+		});
+		run.abort(new Error("Ctrl-C"));
+		try {
+			await expect(syncing).rejects.toThrow("Ctrl-C");
+		} finally {
+			release();
+			await otherRun;
+		}
 	});
 
 	it("mints for the registry plus the hostnames this run is about to add", async () => {
@@ -259,20 +325,16 @@ describe("hostnamesForCertificate", () => {
 
 describe("describeCertificateGap", () => {
 	it("names the missing file and the command that creates it", () => {
-		const dir = home();
-		const certPath = join(dir, "hosts.pem");
-		const message = describeCertificateGap(["app.localhost"], certPath);
-		expect(message).toContain(certPath);
+		const message = describeCertificateGap(["app.localhost"]);
+		expect(message).toContain(getCertPath());
 		expect(message).toContain("buncargo hosts install");
 	});
 
 	// The daemon runs as root under launchd and must not shell out to mkcert,
 	// so a bad certificate is reported rather than fixed in place.
 	it("reports a certificate it cannot read", () => {
-		const dir = home();
-		const certPath = join(dir, "hosts.pem");
-		writeFileSync(certPath, "not a certificate");
-		const message = describeCertificateGap(["app.localhost"], certPath);
+		writePair("not a certificate", "key");
+		const message = describeCertificateGap(["app.localhost"]);
 		expect(message).toContain("could not be read");
 		expect(message).toContain("buncargo hosts install");
 	});
@@ -315,57 +377,39 @@ describe("describeCertificateShortfall", () => {
 
 describe("certificateFingerprint", () => {
 	it("changes when the certificate is reminted, so the daemon rebinds", () => {
-		const dir = home();
-		const certPath = join(dir, "hosts.pem");
-		const keyPath = join(dir, "hosts-key.pem");
-		writeFileSync(certPath, "cert");
-		writeFileSync(keyPath, "key");
+		writePair("cert", "key");
+		const before = certificateFingerprint();
 
-		const before = certificateFingerprint(certPath, keyPath);
-		writeFileSync(certPath, "a wider cert");
+		writeFileSync(getCertPath(), "a wider cert");
 		const later = new Date(Date.now() + 5_000);
-		utimesSync(certPath, later, later);
+		utimesSync(getCertPath(), later, later);
 
-		expect(certificateFingerprint(certPath, keyPath)).not.toBe(before);
+		expect(certificateFingerprint()).not.toBe(before);
 	});
 
 	// A mint lands by rename. Two of one size inside the mtime granularity
 	// looked identical, and the daemon kept the previous leaf.
 	it("changes when a same-size certificate is renamed in at the same mtime", () => {
-		const dir = home();
-		const certPath = join(dir, "hosts.pem");
-		const keyPath = join(dir, "hosts-key.pem");
-		writeFileSync(certPath, "cert-a");
-		writeFileSync(keyPath, "key");
+		writePair("cert-a", "key");
 		const stamp = new Date(1_700_000_000_000);
-		utimesSync(certPath, stamp, stamp);
-		const before = certificateFingerprint(certPath, keyPath);
+		utimesSync(getCertPath(), stamp, stamp);
+		const before = certificateFingerprint();
 
-		const pending = join(dir, "hosts.pem.tmp");
+		const pending = `${getCertPath()}.tmp`;
 		writeFileSync(pending, "cert-b");
 		utimesSync(pending, stamp, stamp);
-		renameSync(pending, certPath);
+		renameSync(pending, getCertPath());
 
-		expect(certificateFingerprint(certPath, keyPath)).not.toBe(before);
+		expect(certificateFingerprint()).not.toBe(before);
 	});
 
 	it("is stable while nothing changes", () => {
-		const dir = home();
-		const certPath = join(dir, "hosts.pem");
-		const keyPath = join(dir, "hosts-key.pem");
-		writeFileSync(certPath, "cert");
-		writeFileSync(keyPath, "key");
-
-		expect(certificateFingerprint(certPath, keyPath)).toBe(
-			certificateFingerprint(certPath, keyPath),
-		);
+		writePair("cert", "key");
+		expect(certificateFingerprint()).toBe(certificateFingerprint());
 	});
 
 	it("reports missing files instead of throwing", () => {
-		const dir = home();
-		expect(
-			certificateFingerprint(join(dir, "none.pem"), join(dir, "none-key.pem")),
-		).toBe("missing|missing");
+		expect(certificateFingerprint()).toBe("missing|missing");
 	});
 });
 

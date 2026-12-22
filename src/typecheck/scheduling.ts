@@ -1,5 +1,5 @@
-import { availableParallelism, totalmem } from "node:os";
 import { basename } from "node:path";
+import { partition, sortBy } from "hanzio";
 import { isCI, typecheckConcurrencyOverride } from "../core/runtime-flags";
 
 export const LOCAL_TYPECHECK_CONCURRENCY_CAP = 4;
@@ -10,11 +10,6 @@ export const LOCAL_TYPECHECK_CONCURRENCY_CAP = 4;
  */
 const CI_TYPECHECK_BYTES_PER_PROCESS = 3.5 * 1024 ** 3;
 
-export interface RankedWorkspace {
-	path: string;
-	fileCount: number;
-}
-
 /**
  * Longest expected job first so the pool's last slot is a short leftover,
  * not the backend.
@@ -23,19 +18,17 @@ export interface RankedWorkspace {
  * timed one, then by descending file count among the untimed (the cold-CI
  * case, when the cache is empty).
  */
-export function sortWorkspacesByExpectedDuration<T extends RankedWorkspace>(
-	workspaces: readonly T[],
-	timings: Readonly<Record<string, number>>,
-): T[] {
-	return [...workspaces].sort((a, b) => {
-		const aTime = timings[a.path];
-		const bTime = timings[b.path];
-		const aTimed = aTime !== undefined;
-		const bTimed = bTime !== undefined;
-		if (aTimed && bTimed) return bTime - aTime;
-		if (aTimed !== bTimed) return aTimed ? -1 : 1;
-		return b.fileCount - a.fileCount;
-	});
+export function sortByExpectedDuration<
+	T extends { job: string; fileCount: number },
+>(jobs: readonly T[], timings: Readonly<Record<string, number>>): T[] {
+	const [timed, untimed] = partition(
+		jobs,
+		({ job }) => timings[job] !== undefined,
+	);
+	return [
+		...sortBy(timed, { by: ({ job }) => timings[job], order: "desc" }),
+		...sortBy(untimed, { by: "fileCount", order: "desc" }),
+	];
 }
 
 /**
@@ -63,9 +56,9 @@ export function orderForFirstFailure<T>(
  * runner and a large one is not left idle.
  */
 export function defaultTypecheckConcurrency(
-	env: NodeJS.ProcessEnv = process.env,
-	parallelism: number = availableParallelism(),
-	memoryBytes: number = totalmem(),
+	env: NodeJS.ProcessEnv,
+	parallelism: number,
+	memoryBytes: number,
 ): number {
 	const override = typecheckConcurrencyOverride(env);
 	if (override !== undefined) return override;
@@ -84,16 +77,19 @@ export function defaultTypecheckConcurrency(
 export function requestedTypecheckConcurrency(
 	flag: number | undefined,
 	configured: number | undefined,
-	env: NodeJS.ProcessEnv = process.env,
+	env: NodeJS.ProcessEnv,
 ): number | undefined {
 	return flag ?? typecheckConcurrencyOverride(env) ?? configured;
 }
 
+/** Whether one of `names` is this path (`apps/platform`) or its basename (`platform`). */
+export function isNamed(path: string, names: readonly string[]): boolean {
+	return names.includes(path) || names.includes(basename(path));
+}
+
 /**
- * `--only` matches a workspace path (`apps/platform`) or its basename
- * (`platform`). Unknown names are returned so the caller can fail loudly.
- *
- * Selected workspaces keep the incoming order (already longest-first).
+ * The workspaces `--only` names, in the incoming order. Unknown names are
+ * returned so the caller can fail loudly.
  */
 export function selectWorkspaces<T extends { path: string }>(
 	workspaces: readonly T[],
@@ -103,15 +99,9 @@ export function selectWorkspaces<T extends { path: string }>(
 	const wanted = new Set<string>();
 
 	for (const name of only) {
-		const match = workspaces.find(
-			(workspace) =>
-				workspace.path === name || basename(workspace.path) === name,
-		);
-		if (!match) {
-			unknown.push(name);
-			continue;
-		}
-		wanted.add(match.path);
+		const match = workspaces.find(({ path }) => isNamed(path, [name]));
+		if (match) wanted.add(match.path);
+		else unknown.push(name);
 	}
 
 	return {
@@ -129,13 +119,13 @@ export function selectWorkspaces<T extends { path: string }>(
 export async function runBounded(
 	jobs: readonly (() => Promise<void>)[],
 	concurrency: number,
-	signal?: AbortSignal,
+	signal: AbortSignal,
 ): Promise<void> {
 	const running = new Set<Promise<void>>();
 	const errors: unknown[] = [];
 	for (const job of jobs) {
 		while (running.size >= concurrency) await Promise.race(running);
-		if (signal?.aborted || errors.length > 0) break;
+		if (signal.aborted || errors.length > 0) break;
 		const settled: Promise<void> = Promise.resolve()
 			.then(job)
 			.catch((error: unknown) => {
@@ -146,6 +136,6 @@ export async function runBounded(
 	}
 
 	await Promise.all(running);
-	signal?.throwIfAborted();
+	signal.throwIfAborted();
 	if (errors.length > 0) throw errors[0];
 }

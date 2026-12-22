@@ -30,7 +30,9 @@ counts. A failure warns once and continues, except a login error (below).
   A token Infisical answers 401 to is refreshed once across concurrent callers (`inFlightRefreshes`);
   if the refreshed token equals the refused one, the redundant 2nd HTTP retry is skipped, the
   `(siteUrl, tokenHash)` pair is negative-cached for the run, and CLI session refusals raise
-  `InfisicalLoginError` (so `stopsTheRun` stops startup and `secrets check` exits 2).
+  `InfisicalLoginError` (so `stopsTheRun` stops startup and `secrets check` exits 2). A token
+  exchanged for an organization (below) expires on its own, under a session that still holds, so it
+  is exchanged again before the session counts as refused.
 - The Infisical CLI is only asked for `infisical user get token`, under a `withFileLock` on
   `~/.buncargo/infisical-cli`, because concurrent Infisical CLI processes hang. When
   `organizationId` differs from the token's claim, the token is exchanged with

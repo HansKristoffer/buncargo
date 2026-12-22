@@ -63,27 +63,20 @@ export function readFirebaseProject(
 	const path = join(workdir, configFile);
 	const configDir = dirname(path);
 	const rcDirs = configDir === workdir ? [workdir] : [configDir, workdir];
-	const defaultProject = readDefaultProject(rcDirs);
-
-	if (!existsSync(path)) {
-		return { path, exists: false, raw: {}, defaultProject };
-	}
+	const exists = existsSync(path);
+	const project = {
+		path,
+		exists,
+		raw: {},
+		defaultProject: readDefaultProject(rcDirs),
+	};
+	if (!exists) return project;
 
 	try {
-		return {
-			path,
-			exists: true,
-			raw: record(parseJsonc(readFileSync(path, "utf8"))),
-			defaultProject,
-		};
+		const raw = record(parseJsonc(readFileSync(path, "utf8")));
+		return { ...project, raw };
 	} catch (error) {
-		return {
-			path,
-			exists: true,
-			raw: {},
-			defaultProject,
-			error: getErrorMessage(error),
-		};
+		return { ...project, error: getErrorMessage(error) };
 	}
 }
 

@@ -15,9 +15,7 @@ import type { ResolvedApp, ResolvedService } from "../types";
  * the TUI's `r` on one, and `buncargo restart <app>`. It joins the run's
  * session as an `essential: false` app, since the run went on without it, so
  * its going down never ends the run. Its `requiredApps` the run has not
- * started come with it. Only on the run's own services: an app that needs a
- * service the run did not start is refused, because adding containers to a
- * running stack is a new start.
+ * started come with it, on the services they need, started first.
  */
 
 /**
@@ -53,7 +51,7 @@ export function leftOutApps(
 interface LateStartPlan {
 	/** It and the `requiredApps` the run has not started, in start order. */
 	apps: Record<string, ResolvedApp>;
-	/** Services it needs that the run did not start: none, or it cannot start there. */
+	/** Services it needs that the run did not start. */
 	missingServices: string[];
 }
 
@@ -71,23 +69,20 @@ export function planLateStart(
 ): LateStartPlan {
 	const plan = planStart(config.apps, config.services, { onlyApps: [name] });
 	return {
-		apps: Object.fromEntries(
-			Object.entries(startableApps(plan.apps, false)).filter(
-				([other]) => !run.running.has(other),
-			),
-		),
+		apps: without(startableApps(plan.apps, false), run.running),
 		missingServices: plan.requiredServiceKeys.filter(
 			(service) => !run.services.has(service),
 		),
 	};
 }
 
-/** The `dev` that starts a new run with these apps: one that needs services this run did not start. */
-export function devCommandWith(
-	running: Iterable<string>,
-	name: string,
-): string {
-	return `${cliName()} dev --apps=${[...running, name].join(",")}`;
+function without(
+	apps: Record<string, ResolvedApp>,
+	names: ReadonlySet<string>,
+): Record<string, ResolvedApp> {
+	return Object.fromEntries(
+		Object.entries(apps).filter(([name]) => !names.has(name)),
+	);
 }
 
 /**
@@ -120,15 +115,8 @@ export interface LateStartRun {
 		reused: readonly string[];
 		portOwners: PortOwnerSnapshot | undefined;
 	}>;
-	/**
-	 * Lazily start services (and their migrations / hooks) required by a late-started
-	 * app that the live run did not start initially. When omitted, missing services
-	 * are refused.
-	 */
-	prepareServices?(
-		services: readonly string[],
-		apps: readonly string[],
-	): Promise<void>;
+	/** Start services a late app needs and the run did not start, and migrate them. */
+	prepareServices(services: readonly string[]): Promise<void>;
 	/**
 	 * The `preflight` steps these apps bring, without a terminal; throws why
 	 * not. Returns `true` when at least one step ran (invalidating `portOwners`).
@@ -156,58 +144,17 @@ export async function startLeftOutApp(
 	if (running.has(name)) return { status: "started", apps: [] };
 
 	const plan = planLateStart(run, { running, services: run.runServices }, name);
-	let startedServices = false;
-	if (plan.missingServices.length > 0) {
-		if (!run.prepareServices) {
-			const needs = plan.missingServices.join(", ");
-			return {
-				status: "refused",
-				reason: `${name} needs ${needs}, which this run did not start. End the run and start it with them: ${devCommandWith(running, name)}`,
-			};
-		}
-		try {
-			await run.prepareServices(plan.missingServices, Object.keys(plan.apps));
-			startedServices = true;
-		} catch (error) {
-			return { status: "refused", reason: getErrorMessage(error) };
-		}
-	}
-
-	// Its own port answering elsewhere: starting it here would kill that one.
-	// A required app served elsewhere is used there, as at startup.
-	let elsewhere: readonly string[];
-	let portOwners: PortOwnerSnapshot | undefined;
+	let ready: Awaited<ReturnType<typeof readyLateStart>>;
 	try {
-		({ reused: elsewhere, portOwners } = await run.servedElsewhere(plan.apps));
-	} catch (error) {
-		return { status: "refused", reason: getErrorMessage(error) };
-	}
-	if (elsewhere.includes(name)) {
-		return {
-			status: "refused",
-			reason: `${name} already runs outside this run, on its port. Use it there, or stop it (${cliName()} stop ${name}) and start it again here.`,
-		};
-	}
-
-	// Spared like any `essential: false` app, its lease included: one held
-	// elsewhere is a refusal here, never a prompt over the TUI.
-	const toStart = mapValues(
-		Object.fromEntries(
-			Object.entries(plan.apps).filter(([other]) => !elsewhere.includes(other)),
-		),
-		(config) => ({ ...config, essential: false }),
-	);
-	let preflightRan = false;
-	try {
-		preflightRan = await run.preflight(Object.keys(toStart));
+		ready = await readyLateStart(run, plan, name);
 	} catch (error) {
 		return { status: "refused", reason: getErrorMessage(error) };
 	}
 
-	const outcome = await run.start(toStart, {
+	const outcome = await run.start(ready.apps, {
 		leasePolicy: run.leasePolicy,
 		signal: run.signal,
-		initialPortOwners: preflightRan || startedServices ? undefined : portOwners,
+		initialPortOwners: ready.portOwners,
 	});
 	if (outcome.status === "refused") {
 		const { skipped } = outcome;
@@ -222,6 +169,43 @@ export async function startLeftOutApp(
 	}
 
 	return { status: "started", apps: outcome.apps };
+}
+
+/**
+ * Everything `name`'s start waits on: its services up, its apps not already
+ * served elsewhere, their preflight steps run. Returns the apps to spawn, and
+ * the port snapshot to spawn from while nothing since can have aged it.
+ * Throws what stands in its way.
+ */
+async function readyLateStart(
+	run: LateStartRun,
+	plan: LateStartPlan,
+	name: string,
+): Promise<{
+	apps: Record<string, ResolvedApp>;
+	portOwners: PortOwnerSnapshot | undefined;
+}> {
+	const startsServices = plan.missingServices.length > 0;
+	if (startsServices) await run.prepareServices(plan.missingServices);
+
+	// Its own port answering elsewhere: starting it here would kill that one.
+	// A required app served elsewhere is used there, as at startup.
+	const { reused, portOwners } = await run.servedElsewhere(plan.apps);
+	if (reused.includes(name)) {
+		throw new Error(
+			`${name} already runs outside this run, on its port. Use it there, or stop it (${cliName()} stop ${name}) and start it again here.`,
+		);
+	}
+
+	// Spared like any `essential: false` app, its lease included: one held
+	// elsewhere is a refusal here, never a prompt over the TUI.
+	const apps = mapValues(without(plan.apps, new Set(reused)), (config) => ({
+		...config,
+		essential: false,
+	}));
+	const ranSteps = await run.preflight(Object.keys(apps));
+	const aged = startsServices || ranSteps;
+	return { apps, portOwners: aged ? undefined : portOwners };
 }
 
 /**

@@ -36,8 +36,6 @@ export function readLiveNamedHostsSync(
 		root,
 		plan,
 		routes,
-		ownerAlive: ownersAliveSync(
-			routes.flatMap((route) => (route.kind === "app" ? [route] : [])),
-		),
+		ownerAlive: ownersAliveSync(routes.filter((route) => route.kind === "app")),
 	});
 }

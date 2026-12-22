@@ -4,6 +4,7 @@ import { resolveApps } from "../config/resolve";
 import type { ContainerRuntimeAdapter } from "../container-runtime";
 import { RunOutput } from "../core/process/run-output";
 import type { RunSeedEntry } from "../core/run-registry";
+import { startBackgroundTask } from "../core/scope";
 import { until, useTempDirs } from "../core/test-env.testing";
 import type { ResolvedApp, SeedOutcome } from "../types";
 import { libraryLeasePolicy } from "./app-leases";
@@ -24,26 +25,35 @@ const vars = {
 	getHookContext: (signal?: AbortSignal) => ({ signal }),
 } as unknown as DevEnvVarsApi;
 
+/** What a pipeline without services, integrations or tasks is given. */
+const noIntegrations = {
+	ports: {},
+	portMode: () => "offset",
+	apps: {},
+	primeGuardedNodeVersion: async () => {},
+	runtime: () => ({}) as ContainerRuntimeAdapter,
+	appEnv: () => ({}),
+	buildTaskEnv: async () => ({}),
+	beforeApp: async () => {},
+	onAppReady: async () => {},
+} satisfies Partial<AppPipelineDeps>;
+
 /** A pipeline over a context that holds only what the test sets: its hooks and checkout. */
 function pipelineFor(
 	ctx: HookContext,
 	root = "/",
-	seed: Pick<AppPipelineDeps, "runSeed" | "seedCommand"> = {
+	seed: Pick<AppPipelineDeps, "runSeed" | "config"> = {
 		runSeed: async () => ({ status: "not-configured" }),
-		seedCommand: undefined,
+		config: {},
 	},
 	recordSeed: (seed: RunSeedEntry) => void = () => {},
 ) {
 	const deps: AppPipelineDeps = {
+		...noIntegrations,
 		root,
-		ports: {},
 		projectName: "test-hooks",
-		unsetEnv: undefined,
-		egressGuard: undefined,
+		egressProxy: () => undefined,
 		setEgressProxy: async () => {},
-		primeGuardedNodeVersion: async () => {},
-		runtime: () => ({}) as ContainerRuntimeAdapter,
-		appEnv: () => ({}),
 		runHook: createServerHookRunner(ctx, vars),
 		waitForHealth: async () => {},
 		recordCapture: async () => [],
@@ -179,7 +189,7 @@ it("cancels a seed a restart of its app interrupts, and reruns it once the app i
 		const pipeline = pipelineFor(
 			{ config: {} },
 			root,
-			{ runSeed, seedCommand: "pnpm -s seed" },
+			{ runSeed, config: { seed: { command: "pnpm -s seed" } } },
 			(seed) => recorded.push(`${seed.status} ${seed.rerunAfter ?? ""}`),
 		);
 		const claimed = await pipeline.claimApps({
@@ -230,6 +240,35 @@ it("cancels a seed a restart of its app interrupts, and reruns it once the app i
 	}
 });
 
+it("stops containers still coming up when the egress proxy does not start", async () => {
+	const servicesReady = startBackgroundTask(
+		(signal) =>
+			new Promise<void>((_, reject) => {
+				signal.addEventListener("abort", () => reject(signal.reason));
+			}),
+	);
+	const apps = resolveApps({ web: { port: 1, devCommand: "exit 0" } });
+	const egressGuard = {
+		enabled: true,
+		mode: "block",
+		allowHostsOf: [],
+		get allow(): never {
+			throw new Error("no egress proxy");
+		},
+	} as const;
+	const pipeline = pipelineFor({ config: {} }, "/", {
+		runSeed: async () => ({ status: "not-configured" }),
+		config: { egressGuard },
+	});
+	const claimed = await pipeline.claimApps({
+		...prepared(apps),
+		servicesReady,
+	});
+
+	await expect(pipeline.spawn(claimed)).rejects.toThrow("no egress proxy");
+	expect(servicesReady.signal.aborted).toBe(true);
+});
+
 it("closes an egress proxy started by a late-started app when the supervised session ends", async () => {
 	const root = tempDir("buncargo-late-egress-");
 	const apps = resolveApps({
@@ -245,18 +284,18 @@ it("closes an egress proxy started by a late-started app when the supervised ses
 	const proxyEvents: string[] = [];
 	let activeProxy: Awaited<Parameters<AppPipelineDeps["setEgressProxy"]>[0]>;
 	const pipeline = createAppPipeline({
+		...noIntegrations,
 		root,
-		ports: {},
 		projectName: "test-late-egress",
-		unsetEnv: undefined,
-		egressGuard: {
-			enabled: true,
-			mode: "block",
-			apps: ["guarded"],
-			allow: [],
-			allowHostsOf: [],
+		config: {
+			egressGuard: {
+				enabled: true,
+				mode: "block",
+				apps: ["guarded"],
+				allow: [],
+				allowHostsOf: [],
+			},
 		},
-		hasActiveEgressProxy: () => activeProxy !== undefined,
 		egressProxy: () => activeProxy,
 		setEgressProxy: async (proxy) => {
 			if (proxy) {
@@ -268,15 +307,11 @@ it("closes an egress proxy started by a late-started app when the supervised ses
 				activeProxy = undefined;
 			}
 		},
-		primeGuardedNodeVersion: async () => {},
-		runtime: () => ({}) as ContainerRuntimeAdapter,
-		appEnv: () => ({}),
 		runHook: createServerHookRunner({ config: {} }, vars),
 		waitForHealth: async () => {},
 		recordCapture: async () => [],
 		renderGeneratedFiles: () => [],
 		runSeed: async () => ({ status: "not-configured" }),
-		seedCommand: undefined,
 		claim: {
 			claimApps: async (selected) => ({ apps: selected, skipped: [] }),
 			appEvents: {},

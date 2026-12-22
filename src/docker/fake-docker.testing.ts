@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeTempDir } from "../core/test-env.testing";
+import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
 import { DOCKER_LIST_ARGS } from "./containers";
 
 /**
@@ -55,7 +56,8 @@ export function dockerListLine(container: {
  * A `docker` binary that answers from `replies` and records every argv it
  * was run with, for counting forks. A command with no reply exits 0 silently.
  * A `ps` without a more specific reply must be the listing's: its format is
- * checked, so a fake cannot drift from the parser.
+ * checked, so a fake cannot drift from the parser. One for a single project
+ * gets that project's lines, as from Docker.
  */
 export function fakeDocker(replies: Record<string, FakeDockerReply> = {}) {
 	const root = mkdtempSync(join(tmpdir(), "buncargo fake docker "));
@@ -88,12 +90,19 @@ try {
 	earlier = readFileSync(${JSON.stringify(log)}, "utf8").split("\\n").filter(Boolean).map((line) => JSON.parse(line));
 } catch {}
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, hashes, key, pid: process.pid }) + "\\n");
-const listArgs = ${JSON.stringify(DOCKER_LIST_ARGS)};
-if (args[0] === "ps" && (key ?? "ps") === "ps" && JSON.stringify(args) !== JSON.stringify(listArgs)) {
-	console.error("fake docker: unexpected ps " + JSON.stringify(args));
-	process.exit(64);
-}
 const reply = (key && replies[key]) ?? {};
+if (args[0] === "ps" && (key ?? "ps") === "ps") {
+	const listArgs = ${JSON.stringify(DOCKER_LIST_ARGS)};
+	const label = ${JSON.stringify(`label=${BUNCARGO_LABELS.project}=`)};
+	const [filter, project = label] = args.slice(listArgs.length);
+	const expected = filter ? [...listArgs, "--filter", project] : listArgs;
+	if (JSON.stringify(args) !== JSON.stringify(expected) || !project.startsWith(label)) {
+		console.error("fake docker: unexpected ps " + JSON.stringify(args));
+		process.exit(64);
+	}
+	const isListed = (line) => line.split("\\t")[7] === project.slice(label.length);
+	if (filter) reply.stdout = reply.stdout?.split("\\n").filter(isListed).join("\\n");
+}
 if (earlier.filter((record) => record.key === key).length < (reply.failFirst ?? 0)) process.exit(1);
 if (reply.delayMs) await Bun.sleep(reply.delayMs);
 if (reply.stdout) process.stdout.write(reply.stdout);

@@ -52,8 +52,14 @@ function requestFile(root: string, sessionId: string, kind: RequestKind) {
 	return join(getProjectStateDir(root), kind, sessionId);
 }
 
-/** Wake when one of `paths` is created, replaced or removed, or on the fallback. */
-function watchPaths(paths: readonly string[]): RegistryWaker {
+/**
+ * Wake when one of `paths` is created, replaced or removed, when `signal`
+ * aborts, or on the fallback.
+ */
+function watchPaths(
+	paths: readonly string[],
+	signal?: AbortSignal,
+): RegistryWaker {
 	// Watching makes the directory: one this wait made (a replies directory
 	// the run has not written to yet) goes again with the wait, if still
 	// empty, so a run that never answers leaves none behind.
@@ -64,9 +70,12 @@ function watchPaths(paths: readonly string[]): RegistryWaker {
 		paths.map((path) => ({ dir: dirname(path), name: basename(path) })),
 		{ fallbackMs: CLIENT_FALLBACK_MS },
 	);
+	const onAbort = () => waker.wake();
+	signal?.addEventListener("abort", onAbort, { once: true });
 	return {
 		...waker,
 		close() {
+			signal?.removeEventListener("abort", onAbort);
 			waker.close();
 			for (const dir of made) {
 				try {
@@ -181,9 +190,7 @@ export async function awaitRestartTaken(
 	const file = requestFile(root, sessionId, "restart");
 	const deadline = Date.now() + timeoutMs;
 	// Watching before the first look: the run renames the file away.
-	const waker = watchPaths([file]);
-	const onAbort = () => waker.wake();
-	signal?.addEventListener("abort", onAbort, { once: true });
+	const waker = watchPaths([file], signal);
 	try {
 		while (existsSync(file)) {
 			if (signal?.aborted || Date.now() >= deadline) return false;
@@ -191,7 +198,6 @@ export async function awaitRestartTaken(
 		}
 		return true;
 	} finally {
-		signal?.removeEventListener("abort", onAbort);
 		waker.close();
 	}
 }
@@ -340,15 +346,12 @@ export async function awaitRestartReply(
 			: { reply: undefined, queued, ended };
 	};
 
-	const waker = watchPaths([path, marker]);
-	const { signal } = options;
-	const onAbort = () => waker.wake();
-	signal?.addEventListener("abort", onAbort, { once: true });
+	const waker = watchPaths([path, marker], options.signal);
 	try {
 		for (;;) {
 			const reply = read();
 			if (reply) return { reply, queued, ended: "answered" };
-			if (signal?.aborted) return last("no-answer");
+			if (options.signal?.aborted) return last("no-answer");
 
 			if (!queued && existsSync(marker)) {
 				queued = true;
@@ -369,7 +372,6 @@ export async function awaitRestartReply(
 			await waker.next(wakeBy);
 		}
 	} finally {
-		signal?.removeEventListener("abort", onAbort);
 		waker.close();
 	}
 }

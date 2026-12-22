@@ -7,7 +7,7 @@ import { resolvePrismaConfig } from "../../prisma/config";
 import type { AnyDevConfig, TaskConfig } from "../../types";
 import { profileIntegrationOptionsError } from "../integrations";
 import { profileAppLimit } from "../resolve";
-import type { ValidationContext } from "./context";
+import { unknownNames, type ValidationContext } from "./context";
 
 type TaskRefConfig = Pick<AnyDevConfig, "apps" | "services">;
 
@@ -29,10 +29,8 @@ function validateTaskRefs(
 		errors.push(`${path}.app "${task.app}" must match a configured app key`);
 	}
 
-	for (const serviceName of task.requiredServices ?? []) {
-		if (!config.services[serviceName]) {
-			errors.push(`${path} requires unknown service "${serviceName}"`);
-		}
+	for (const name of unknownNames(task.requiredServices, config.services)) {
+		errors.push(`${path} requires unknown service "${name}"`);
 	}
 
 	if (task.egressGuard === true && !hasGuard) {
@@ -73,6 +71,11 @@ function validateTaskRefs(
 	}
 }
 
+/** The apps an `egressGuard` names, when it limits itself to some. */
+function guardedApps(guard: AnyDevConfig["egressGuard"]) {
+	return typeof guard === "object" ? guard.apps : undefined;
+}
+
 /** Whether a config-level `egressGuard`, or a profile's over it, is on. */
 function guardIsOn(
 	config: AnyDevConfig["egressGuard"],
@@ -94,23 +97,13 @@ export function validateProfileAppRefs(
 	errors: string[],
 ): void {
 	const { apps } = config;
-	for (const appName of profileAppLimit(profile) ?? []) {
-		if (!apps?.[appName]) {
-			errors.push(`profiles.${name} includes unknown app "${appName}"`);
-		}
+	for (const appName of unknownNames(profileAppLimit(profile), apps)) {
+		errors.push(`profiles.${name} includes unknown app "${appName}"`);
 	}
-	if (
-		profile.egressGuard &&
-		typeof profile.egressGuard === "object" &&
-		profile.egressGuard.apps
-	) {
-		for (const appName of profile.egressGuard.apps) {
-			if (!apps?.[appName]) {
-				errors.push(
-					`profiles.${name}.egressGuard.apps includes unknown app "${appName}"`,
-				);
-			}
-		}
+	for (const appName of unknownNames(guardedApps(profile.egressGuard), apps)) {
+		errors.push(
+			`profiles.${name}.egressGuard.apps includes unknown app "${appName}"`,
+		);
 	}
 
 	const hasGuard = guardIsOn(config.egressGuard, profile.egressGuard);
@@ -251,12 +244,10 @@ export function validateReferences(
 		}
 
 		if (Array.isArray(hosts.services)) {
-			for (const name of hosts.services) {
-				if (!config.services[name]) {
-					errors.push(
-						`options.hosts.services includes unknown service "${name}"`,
-					);
-				}
+			for (const name of unknownNames(hosts.services, config.services)) {
+				errors.push(
+					`options.hosts.services includes unknown service "${name}"`,
+				);
 			}
 		}
 	}
@@ -310,25 +301,15 @@ export function validateReferences(
 				if (error) errors.push(error);
 			}
 		}
-		for (const linkName of Object.keys(profile.links ?? {})) {
-			if (!config.links?.[linkName]) {
-				errors.push(
-					`profiles.${name}.links includes unknown link "${linkName}"`,
-				);
-			}
+		const linkNames = Object.keys(profile.links ?? {});
+		for (const linkName of unknownNames(linkNames, config.links)) {
+			errors.push(`profiles.${name}.links includes unknown link "${linkName}"`);
 		}
 	}
 
-	if (
-		config.egressGuard &&
-		typeof config.egressGuard === "object" &&
-		config.egressGuard.apps
-	) {
-		for (const appName of config.egressGuard.apps) {
-			if (!config.apps?.[appName]) {
-				errors.push(`egressGuard.apps includes unknown app "${appName}"`);
-			}
-		}
+	const guarded = guardedApps(config.egressGuard);
+	for (const appName of unknownNames(guarded, config.apps)) {
+		errors.push(`egressGuard.apps includes unknown app "${appName}"`);
 	}
 
 	if (config.exportEnv && config.exportEnv.length > 0) {
@@ -354,12 +335,10 @@ export function validateReferences(
 	// skip it without a word.
 	const configuredApps = Object.keys(config.apps ?? {}).join(", ") || "none";
 	for (const step of config.preflight ?? []) {
-		for (const appName of step.apps ?? []) {
-			if (!config.apps?.[appName]) {
-				errors.push(
-					`preflight "${step.name}" includes unknown app "${appName}" (configured apps: ${configuredApps})`,
-				);
-			}
+		for (const appName of unknownNames(step.apps, config.apps)) {
+			errors.push(
+				`preflight "${step.name}" includes unknown app "${appName}" (configured apps: ${configuredApps})`,
+			);
 		}
 	}
 }

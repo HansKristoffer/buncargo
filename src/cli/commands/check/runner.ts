@@ -54,9 +54,6 @@ export function stepRerun(step: Step): string {
 	return step.kind === "command" ? rerunCommand(step) : step.rerun;
 }
 
-/** What starts the verdict line of a failed `check`. */
-const FAIL_PREFIX = "FAIL: ";
-
 /**
  * The last lines `check` prints: each failed step with its exit code and the
  * command to rerun it, the steps a failure kept from running, the tests it
@@ -69,10 +66,6 @@ export function formatVerdict(
 	deferred?: DeferredTests,
 	notRun: readonly string[] = [],
 ): string[] {
-	const notRunTests = deferred
-		? `${plural(deferred.files.length, "test file")} not run`
-		: undefined;
-
 	const failed = new Set(failures.map((failure) => failure.name));
 	if (deferred?.strict) failed.add("tests");
 
@@ -86,11 +79,10 @@ export function formatVerdict(
 		);
 	}
 	if (deferred) {
-		lines.push(`  - ${notRunTests}, they need services: ${deferred.command}`);
+		const files = plural(deferred.files.length, "test file");
+		lines.push(`  - ${files} not run, they need services: ${deferred.command}`);
 	}
-	lines.push(
-		failed.size > 0 ? `${FAIL_PREFIX}${[...failed].join(", ")}` : "PASS",
-	);
+	lines.push(failed.size > 0 ? `FAIL: ${[...failed].join(", ")}` : "PASS");
 
 	return lines;
 }

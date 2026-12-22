@@ -2,7 +2,6 @@ import { anySignal, getErrorMessage, mapValues, startTimer } from "hanzio";
 import type { ContainerRuntimeAdapter } from "../container-runtime";
 import type { SkippedLeaseApp } from "../core/app-leases";
 import {
-	createBlockedEgressReporter,
 	type EgressGuardProxy,
 	guardsApp,
 	guardsTask,
@@ -11,33 +10,32 @@ import {
 import { watchLinks } from "../core/link-watch";
 import { appsToRestartForLinks, hasReactiveLinks } from "../core/links";
 import type { PortOwnerSnapshot } from "../core/process";
-import type {
-	SessionControls,
-	StartDevServersOptions,
-} from "../core/process/dev-servers";
+import type { SessionControls } from "../core/process/dev-servers";
 import { execAsync } from "../core/process/exec";
-import type { CapturedValue } from "../core/process/output-capture";
 import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import type { RunOutput } from "../core/process/run-output";
 import { type BackgroundTask, KeyedSerializer, withScope } from "../core/scope";
 import { loadAppSecrets } from "../core/secrets/index";
 import { formatDone, formatStep, formatWarn } from "../core/style";
+import { startableApps } from "../planning";
 import type {
-	AppReadyTools,
 	DevServerPids,
-	PortAllocationMode,
 	ResolvedApp,
-	ResolvedEgressGuardConfig,
-	ResolvedLinkConfig,
+	ResolvedDevConfig,
 	SeedOutcome,
 	SeedRunOptions,
 	TaskConfig,
 } from "../types";
 import { type LeasePolicy, libraryLeasePolicy } from "./app-leases";
 import type { StartSelection } from "./context";
+import { STEP_TIMEOUT_MS } from "./env-vars";
 import type { DevRunClaimApi } from "./run-claim";
 import { createSeedRuns, type SeedRuns, seedPrerequisites } from "./seed-runs";
-import { startServerSession } from "./server-session";
+import {
+	type ServerSessionOptions,
+	type ServerSessionSource,
+	startServerSession,
+} from "./server-session";
 import { assertAppWorkingDirectories } from "./servers";
 
 /**
@@ -111,13 +109,13 @@ interface ClaimAppsOptions {
 	signal?: AbortSignal;
 }
 
-/** What `spawn()` passes on to the supervisor; the rest it owns. */
+/** What `spawn()` passes on to the session; the rest it owns. */
 type SpawnOptions = Omit<
-	StartDevServersOptions,
-	| "onCapture"
-	| "afterAppsTask"
-	| "seedSettled"
+	ServerSessionOptions,
+	| "seed"
+	| "afterAppsSeed"
 	| "servicesReady"
+	| "waitForHealth"
 	| "verbose"
 	| "productionBuild"
 	| "projectName"
@@ -125,10 +123,11 @@ type SpawnOptions = Omit<
 	| "skipContainers"
 	| "onPhase"
 	| "unsetEnv"
+	| "onAppEnv"
+	| "reactiveTasks"
 > & {
-	onCapture?: (app: string, captured: CapturedValue) => void | Promise<void>;
-	/** Keep a session with no app to spawn open, for tunnels or sharing. */
-	stayOpen?: (signal: AbortSignal) => Promise<void>;
+	/** `false` leaves the config's reactive tasks out of this session. */
+	reactiveTasks?: false;
 	/** Work beside the seed before the apps spawn. */
 	prepare?: (signal: AbortSignal) => Promise<void>;
 	/** The apps and an overlapping seed are all ready. */
@@ -169,61 +168,36 @@ export type LateStart = (
 >;
 
 /** What the app phases read from their environment. */
-export interface AppPipelineDeps {
-	readonly root: string;
-	readonly ports: Readonly<Record<string, number>>;
-	readonly portMode?: () => PortAllocationMode;
+export interface AppPipelineDeps extends Pick<
+	ServerSessionSource,
+	"root" | "ports" | "runHook" | "beforeApp" | "onAppReady" | "recordCapture"
+> {
+	portMode(): ServerSessionSource["portMode"];
 	readonly projectName: string;
-	readonly unsetEnv: readonly string[] | undefined;
-	readonly egressGuard: ResolvedEgressGuardConfig | undefined;
-	readonly linksConfig?: Readonly<Record<string, ResolvedLinkConfig>>;
-	/** Full configured apps map so reactive tasks can resolve `task.app`'s `cwd` even when reused. */
-	readonly allApps?: Readonly<Record<string, Pick<ResolvedApp, "cwd">>>;
-	/** `seed.command`, recorded on the run's entry while the seed runs. */
-	readonly seedCommand: string | undefined;
-	readonly tasks?: Readonly<Record<string, TaskConfig>>;
-	readonly hasGeneratedFiles?: boolean;
-	readonly hasActiveEgressProxy?: () => boolean;
+	/** Every configured app, for the `cwd` of a reactive task's app this run reuses. */
+	readonly apps: Readonly<Record<string, Pick<ResolvedApp, "cwd">>>;
+	readonly config: Pick<
+		ResolvedDevConfig,
+		"egressGuard" | "generatedFiles" | "links" | "seed" | "tasks" | "unsetEnv"
+	>;
 	/** The run's active egress proxy, which learns `allowHostsOf` hosts per process. */
-	readonly egressProxy?: () => EgressGuardProxy | undefined;
+	egressProxy(): EgressGuardProxy | undefined;
 	setEgressProxy(proxy: EgressGuardProxy | undefined): Promise<void>;
 	/** The Node guarded processes run on, learned before they spawn (see `DevEnvVarsApi`). */
 	primeGuardedNodeVersion(): Promise<void>;
 	runtime(): ContainerRuntimeAdapter;
 	appEnv(name: string, production: boolean): Record<string, string>;
 	/** Build full env (active profile, live URLs, resolved secrets) for one reactive task run. */
-	buildTaskEnv?(
+	buildTaskEnv(
 		task: TaskConfig,
 		production: boolean,
 		signal: AbortSignal,
 	): Promise<Record<string, string>>;
-	/** `beforeServers`/`afterServers`/`afterServersStop`, told the prepared selection. Returns whether a hook ran. */
-	runHook(
-		phase: "before" | "after" | "afterStop",
-		signal?: AbortSignal,
-	): Promise<boolean>;
-	/** Integration per-app setup run right before an app spawns (first start or respawn). */
-	beforeApp?(
-		name: string,
-		signal?: AbortSignal,
-		options?: { readonly respawn?: boolean },
-	): Promise<void>;
-	/** Integration post-readiness hook for one app, before downstream waves proceed. */
-	onAppReady?(
-		name: string,
-		signal: AbortSignal | undefined,
-		watch: boolean,
-		tools: AppReadyTools,
-	): Promise<void>;
 	waitForHealth(
 		apps: Record<string, ResolvedApp>,
 		production: boolean,
 		signal?: AbortSignal,
 	): Promise<void>;
-	recordCapture(
-		app: string,
-		captured: CapturedValue,
-	): Promise<readonly string[]>;
 	/** The paths whose content changed. */
 	renderGeneratedFiles(): string[];
 	runSeed(options: SeedRunOptions): Promise<SeedOutcome>;
@@ -299,6 +273,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 		const { prepared, apps } = claimed;
 		const { productionBuild, onPhase } = prepared;
 		const { output } = options;
+		const { egressGuard: guard, links, seed } = deps.config;
 
 		// A run's output (the CLI's stream or TUI, and its logs) is where the
 		// session says what it does: spawns, reuse, the seed's lines. It shows
@@ -324,52 +299,31 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 		// Ends with the session: a rerun asked for after it never starts.
 		const session = new AbortController();
 		const seedRuns =
-			deps.seedCommand === undefined
-				? undefined
-				: createSeedRuns({
-						command: deps.seedCommand,
-						run: runSeedCommand,
-						record: (seed) => deps.claim.recordSeed(seed),
-						reseeding: new Set(options.reseedAfterRestart),
-						needs: new Set(seedPrerequisites(prepared.seed, prepared.apps)),
-						signal: anySignal(options.signal, session.signal),
-						announce: (text, level) => {
-							const raw = level ? formatWarn(text) : formatStep(text);
-							if (output) output.announce("seed", text, { raw, level });
-							else if (verbose) console.log(raw);
-						},
-					});
+			seed &&
+			createSeedRuns({
+				command: seed.command,
+				run: runSeedCommand,
+				record: (entry) => deps.claim.recordSeed(entry),
+				reseeding: new Set(options.reseedAfterRestart),
+				needs: new Set(seedPrerequisites(prepared.seed, prepared.apps)),
+				signal: anySignal(options.signal, session.signal),
+				announce: (text, level) => {
+					const raw = level ? formatWarn(text) : formatStep(text);
+					if (output) output.announce("seed", text, { raw, level });
+					else if (verbose) console.log(raw);
+				},
+			});
 		if (seedRuns) options.onSeedRuns?.(seedRuns);
-		const runSeed = (signal: AbortSignal, force = false) =>
-			seedRuns ? seedRuns.run(signal, force) : runSeedCommand(signal, force);
 		const afterAppsSeed =
 			prepared.seed.kind === "after-apps" ? prepared.seed : undefined;
-		const selectedAppSet = new Set([
-			...Object.entries(apps)
-				.filter(([, app]) => app.devCommand !== false)
-				.map(([name]) => name),
-			...Object.keys(claimed.reused),
-		]);
-		const selectedServiceSet = new Set(prepared.selection.requiredServiceKeys);
 		const reactiveTaskMap = selectReactiveTasks(
-			deps.tasks,
-			selectedAppSet,
-			selectedServiceSet,
+			deps.config.tasks,
+			new Set([
+				...Object.keys(startableApps(apps, false)),
+				...Object.keys(claimed.reused),
+			]),
+			new Set(prepared.selection.requiredServiceKeys),
 		);
-		const buildTaskEnv = deps.buildTaskEnv;
-		const reactiveTasks =
-			options.reactiveTasks === false
-				? false
-				: (options.reactiveTasks ??
-					(Object.keys(reactiveTaskMap).length > 0 && buildTaskEnv
-						? {
-								tasks: reactiveTaskMap,
-								apps: deps.allApps ?? apps,
-								buildEnv: (task: TaskConfig, taskSignal: AbortSignal) =>
-									buildTaskEnv(task, productionBuild, taskSignal),
-								initialReadyApps: Object.keys(claimed.reused),
-							}
-						: undefined));
 
 		const announceEgress = (text: string) => {
 			if (output) {
@@ -383,29 +337,19 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 		};
 
 		let startedProxy = false;
-		const guard = deps.egressGuard;
 		/** Start the egress proxy once; `spawnScope` closes it on failure or supervised exit. */
 		const ensureEgressProxy = async (
 			guarded: readonly string[],
 			tasks: readonly TaskConfig[],
 		) => {
-			const needsEgressProxy =
-				guard?.enabled === true &&
-				!deps.hasActiveEgressProxy?.() &&
-				(guarded.some((name) => guardsApp(guard, name)) ||
-					tasks.some((task) => guardsTask(guard, task)));
-			if (!needsEgressProxy || !guard) return;
+			if (!guard || deps.egressProxy()) return;
+			const guardsAny =
+				guarded.some((name) => guardsApp(guard, name)) ||
+				tasks.some((task) => guardsTask(guard, task));
+			if (!guardsAny) return;
 
-			const reporter = createBlockedEgressReporter(announceEgress);
 			const [proxy] = await Promise.all([
-				startEgressGuardProxy({
-					allow: guard.allow,
-					mode: guard.mode,
-					onBlocked: reporter.report,
-					onClose: reporter.flush,
-					allowHostsOf: guard.allowHostsOf,
-					onEnvWarning: announceEgress,
-				}),
+				startEgressGuardProxy(guard, announceEgress),
 				deps.primeGuardedNodeVersion(),
 			]);
 			startedProxy = true;
@@ -449,7 +393,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 
 					await ensureEgressProxy(Object.keys(late.apps), []);
 					if (lateOptions.runBeforeServers) {
-						await deps.runHook("before", signal);
+						await deps.runHook("beforeServers", signal);
 					}
 					const started = await controls.start(late.apps, {
 						initialPortOwners: lateOptions.initialPortOwners,
@@ -468,182 +412,186 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 			env: Readonly<Record<string, string>>,
 		) => {
 			if (!guard || !guardsApp(guard, name)) return;
-			deps.egressProxy?.()?.learnEnv(name, { ...process.env, ...env });
+			deps.egressProxy()?.learnEnv(name, { ...process.env, ...env });
 		};
 
-		return withScope(
-			async (spawnScope) => {
-				// A supervised session has ended: a seed rerun still running stops.
-				if (options.waitForExit) {
-					spawnScope.defer(async () => {
-						session.abort();
-						await seedRuns?.idle();
-					});
-				}
-				spawnScope.onFailure(() => deps.claim.abandonApps(apps));
-				// A supervised session (`buncargo dev`) owns any proxy started initially
-				// or by a late-started app for its duration; a handed-off library
-				// `start()` closes it in `env.stop()`, rolling back only on failure.
-				spawnScope.defer((exit) => {
-					if (startedProxy && (!exit.ok || options.waitForExit)) {
-						return deps.setEgressProxy(undefined);
-					}
+		return withScope(async (spawnScope) => {
+			// A supervised session has ended: a seed rerun still running stops.
+			if (options.waitForExit) {
+				spawnScope.defer(async () => {
+					session.abort();
+					await seedRuns?.idle();
 				});
-				// Before the apps it guards spawn: they read its address from their env.
-				await ensureEgressProxy(
-					Object.keys(apps),
-					Object.values(reactiveTaskMap),
-				);
+			}
+			spawnScope.onFailure(() => deps.claim.abandonApps(apps));
+			// A supervised session (`buncargo dev`) owns any proxy started initially
+			// or by a late-started app for its duration; a handed-off library
+			// `start()` closes it in `env.stop()`, rolling back only on failure.
+			spawnScope.defer((exit) => {
+				if (startedProxy && (!exit.ok || options.waitForExit)) {
+					return deps.setEgressProxy(undefined);
+				}
+			});
+			// A start that failed, its proxy included, stops containers still
+			// coming up beside the apps and waits for them to drain.
+			spawnScope.onFailure((error) => prepared.servicesReady?.interrupt(error));
+			// Before the apps it guards spawn: they read its address from their env.
+			await ensureEgressProxy(
+				Object.keys(apps),
+				Object.values(reactiveTaskMap),
+			);
 
-				const pids = await startServerSession(
-					{
-						root: deps.root,
-						ports: deps.ports,
-						portMode: deps.portMode?.(),
-						// Restarts rebuild env so captures and public URLs are current.
-						appEnv: (name) => deps.appEnv(name, productionBuild),
-						runHook: deps.runHook,
-						beforeApp: deps.beforeApp,
-						onAppReady: deps.onAppReady,
-						// One app at a time, quietly: the spawner reports readiness.
-						waitForHealth: (app, signal) =>
-							deps.waitForHealth(app, productionBuild, signal),
-						recordCapture: deps.recordCapture,
-						afterWave: () => {
-							for (const path of deps.renderGeneratedFiles()) {
-								if (verbose) console.log(formatDone(`Updated ${path}`));
-							}
-						},
-						prepare: async (signal) => {
-							if (productionBuild) await buildForProduction(apps, signal);
-							await options.prepare?.(signal);
-						},
-						onSeedReady: options.onSeedReady,
+			const pids = await startServerSession(
+				{
+					root: deps.root,
+					ports: deps.ports,
+					portMode: deps.portMode(),
+					// Restarts rebuild env so captures and public URLs are current.
+					appEnv: (name) => deps.appEnv(name, productionBuild),
+					runHook: deps.runHook,
+					beforeApp: deps.beforeApp,
+					onAppReady: deps.onAppReady,
+					// One app at a time, quietly: the spawner reports readiness.
+					waitForHealth: (app, signal) =>
+						deps.waitForHealth(app, productionBuild, signal),
+					recordCapture: deps.recordCapture,
+					afterWave: () => {
+						for (const path of deps.renderGeneratedFiles()) {
+							if (verbose) console.log(formatDone(`Updated ${path}`));
+						}
 					},
-					apps,
-					{
-						...options,
-						verbose,
-						productionBuild,
-						projectName: deps.projectName,
-						runtime: prepared.hasServices ? deps.runtime() : undefined,
-						skipContainers: !prepared.hasServices,
-						unsetEnv: deps.unsetEnv,
-						onPhase,
-						servicesReady: prepared.servicesReady,
-						seed: prepared.seed.kind === "overlap" ? runSeed : undefined,
-						afterAppsSeed: afterAppsSeed
+					prepare: async (signal) => {
+						if (productionBuild) await buildForProduction(apps, signal);
+						await options.prepare?.(signal);
+					},
+					onSeedReady: options.onSeedReady,
+				},
+				apps,
+				{
+					...options,
+					verbose,
+					productionBuild,
+					projectName: deps.projectName,
+					runtime: prepared.hasServices ? deps.runtime() : undefined,
+					skipContainers: !prepared.hasServices,
+					unsetEnv: deps.config.unsetEnv,
+					onPhase,
+					servicesReady: prepared.servicesReady,
+					seed:
+						prepared.seed.kind === "overlap" && seedRuns
+							? (signal) => seedRuns.run(signal, false)
+							: undefined,
+					afterAppsSeed:
+						afterAppsSeed && seedRuns
 							? {
-									apps: afterAppsSeed.apps,
-									beforeOtherApps: afterAppsSeed.beforeOtherApps,
-									requiresServices: afterAppsSeed.requiresServices,
-									run: (signal) => runSeed(signal, afterAppsSeed.force),
+									...afterAppsSeed,
+									run: (signal) => seedRuns.run(signal, afterAppsSeed.force),
 								}
 							: undefined,
-						reactiveTasks,
-						onAppEnv: learnEgressHosts,
-						deferPublicUrlApps: options.deferPublicUrlApps ?? false,
-						onAppPhase: (name, life, previous) => {
-							if (life.pid !== undefined) deps.ownedServerPids[name] = life.pid;
-							seedRuns?.onAppPhase(
-								name,
-								life.phase,
-								previous.phase,
-								life.phase === "down" && life.end?.verdict === "failed",
-							);
-							deps.claim.appEvents.onAppPhase?.(name, life, previous);
-							return options.onAppPhase?.(name, life, previous);
-						},
-						onMilestone: (name, pid, milestone) => {
-							deps.claim.appEvents.onMilestone?.(name, pid, milestone);
-							options.onMilestone?.(name, pid, milestone);
-						},
-						onReadyWatch: (controls, watchSignal) => {
-							// Every app of the start has its env: a key none resolved is said now.
-							deps.egressProxy?.()?.settleEnvs();
-							// The supervisor's: aborted as the run starts stopping its
-							// apps, so a seed rerun never outlives them.
-							watchSignal.addEventListener("abort", () => session.abort(), {
-								once: true,
-							});
-							options.onReadyWatch?.(controls, watchSignal);
-							options.onLateStart?.(startLate(controls, watchSignal));
-							const linksConfig = deps.linksConfig;
-							if (!linksConfig) return;
-							const activeLinks = Object.values(linksConfig).some(
-								(spec) => !spec.disabled,
-							);
-							if (!activeLinks) return;
-							const shouldWatch =
-								hasReactiveLinks(apps, linksConfig) ||
-								deps.hasGeneratedFiles === true;
-							if (!shouldWatch) return;
-
-							const linkQueue = new KeyedSerializer();
-							watchLinks({
-								root: deps.root,
-								linksConfig,
-								signal: watchSignal,
-								onChange: (changedAliases) => {
-									void linkQueue
-										.run("links", async () => {
-											if (watchSignal.aborted) return;
-											for (const path of deps.renderGeneratedFiles()) {
-												if (verbose) {
-													controls.announce("buncargo", `Updated ${path}`);
-												}
-											}
-
-											const ownedNames = new Set(controls.ownedApps());
-											const ownedApps = Object.fromEntries(
-												Object.entries(apps).filter(([name]) =>
-													ownedNames.has(name),
-												),
-											);
-											const toRestart = appsToRestartForLinks(
-												ownedApps,
-												linksConfig,
-												changedAliases,
-											);
-											for (const item of toRestart) {
-												if (watchSignal.aborted) return;
-												const label = item.links.join(", ");
-												await controls.restart(
-													item.app,
-													`link "${label}" changed`,
-												);
-											}
-										})
-										.catch((error: unknown) => {
-											if (watchSignal.aborted) return;
-											const message = getErrorMessage(error);
-											console.warn(
-												formatWarn(`Reactive link reload failed: ${message}`),
-											);
-										});
-								},
-							});
-						},
-						onReady: async (signal) => {
-							// A run without containers is in the registry for its apps,
-							// and the watchdog is what lists live runs to BuncargoBar on
-							// the tailnet. Once they are up, so startup pays nothing.
-							if (!prepared.hasServices && prepared.watchdog) {
-								deps.ensureWatchdog();
-							}
-							await options.onReady?.(signal);
-						},
+					reactiveTasks: options.reactiveTasks ?? {
+						tasks: reactiveTaskMap,
+						apps: deps.apps,
+						buildEnv: (task, taskSignal) =>
+							deps.buildTaskEnv(task, productionBuild, taskSignal),
+						initialReadyApps: Object.keys(claimed.reused),
 					},
-				);
-				Object.assign(deps.ownedServerPids, pids);
-				// Ensure queued `ready` patches reach `runs.json` before `start()` resolves,
-				// so a dependent script or linked checkout immediately observes ready apps.
-				await deps.claim.flushPatches();
+					onAppEnv: learnEgressHosts,
+					deferPublicUrlApps: options.deferPublicUrlApps ?? false,
+					onAppPhase: (name, life, previous) => {
+						if (life.pid !== undefined) deps.ownedServerPids[name] = life.pid;
+						seedRuns?.onAppPhase(
+							name,
+							life.phase,
+							previous.phase,
+							life.phase === "down" && life.end?.verdict === "failed",
+						);
+						deps.claim.appEvents.onAppPhase?.(name, life, previous);
+						return options.onAppPhase?.(name, life, previous);
+					},
+					onMilestone: (name, pid, milestone) => {
+						deps.claim.appEvents.onMilestone?.(name, pid, milestone);
+						options.onMilestone?.(name, pid, milestone);
+					},
+					onReadyWatch: (controls, watchSignal) => {
+						// Every app of the start has its env: a key none resolved is said now.
+						deps.egressProxy()?.settleEnvs();
+						// The supervisor's: aborted as the run starts stopping its
+						// apps, so a seed rerun never outlives them.
+						watchSignal.addEventListener("abort", () => session.abort(), {
+							once: true,
+						});
+						options.onReadyWatch?.(controls, watchSignal);
+						options.onLateStart?.(startLate(controls, watchSignal));
+						const hasActiveLinks = Object.values(links ?? {}).some(
+							(spec) => !spec.disabled,
+						);
+						if (!links || !hasActiveLinks) return;
+						const rendersFiles = (deps.config.generatedFiles?.length ?? 0) > 0;
+						if (!rendersFiles && !hasReactiveLinks(apps, links)) return;
 
-				return pids;
-			},
-			{ signal: options.signal },
-		);
+						const linkQueue = new KeyedSerializer();
+						watchLinks({
+							root: deps.root,
+							linksConfig: links,
+							signal: watchSignal,
+							onChange: (changedAliases) => {
+								void linkQueue
+									.run("links", async () => {
+										if (watchSignal.aborted) return;
+										for (const path of deps.renderGeneratedFiles()) {
+											if (verbose) {
+												controls.announce("buncargo", `Updated ${path}`);
+											}
+										}
+
+										const ownedNames = new Set(controls.ownedApps());
+										const ownedApps = Object.fromEntries(
+											Object.entries(apps).filter(([name]) =>
+												ownedNames.has(name),
+											),
+										);
+										const toRestart = appsToRestartForLinks(
+											ownedApps,
+											links,
+											changedAliases,
+										);
+										for (const item of toRestart) {
+											if (watchSignal.aborted) return;
+											const label = item.links.join(", ");
+											await controls.restart(
+												item.app,
+												`link "${label}" changed`,
+											);
+										}
+									})
+									.catch((error: unknown) => {
+										if (watchSignal.aborted) return;
+										const message = getErrorMessage(error);
+										console.warn(
+											formatWarn(`Reactive link reload failed: ${message}`),
+										);
+									});
+							},
+						});
+					},
+					onReady: async (signal) => {
+						// A run without containers is in the registry for its apps,
+						// and the watchdog is what lists live runs to BuncargoBar on
+						// the tailnet. Once they are up, so startup pays nothing.
+						if (!prepared.hasServices && prepared.watchdog) {
+							deps.ensureWatchdog();
+						}
+						await options.onReady?.(signal);
+					},
+				},
+			);
+			Object.assign(deps.ownedServerPids, pids);
+			// Ensure queued `ready` patches reach `runs.json` before `start()` resolves,
+			// so a dependent script or linked checkout immediately observes ready apps.
+			await deps.claim.flushPatches();
+
+			return pids;
+		});
 
 		/**
 		 * The spawn path gets its secrets inside `startDevServers`; a production
@@ -675,8 +623,8 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					cwd: app.cwd,
 					verbose,
 					signal,
-					timeoutMs: 600_000,
-					unsetEnv: deps.unsetEnv,
+					timeoutMs: STEP_TIMEOUT_MS,
+					unsetEnv: deps.config.unsetEnv,
 				});
 			}
 			if (verbose) console.log("✓ Build complete");

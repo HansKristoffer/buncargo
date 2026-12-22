@@ -38,15 +38,17 @@ const services = { db: { port: FULL_RANGE_BASE_PORT } };
 
 /** A claiming start's allocation, with every port free on the machine. */
 const allocate = () =>
-	allocateReclaiming(() =>
-		allocatePortBlock({
-			claim: true,
-			projectPrefix: "fresh",
-			projectName: "fresh-new",
-			root: newRoot,
-			services,
-			getOwner: () => null,
-		}),
+	allocateReclaiming(
+		() =>
+			allocatePortBlock({
+				claim: true,
+				projectPrefix: "fresh",
+				projectName: "fresh-new",
+				root: newRoot,
+				services,
+				getOwner: () => null,
+			}),
+		gcDeletedOffsetClaims,
 	);
 
 it("reclaims the least recently used block of stopped checkouts when every block is claimed", async () => {
@@ -274,8 +276,7 @@ it("retries allocation immediately after auto-GC drops stale claims, before recl
 			// Second pass after GC freed space succeeds without live reclaim.
 			return { offset: 9100 };
 		},
-		undefined,
-		{ gcDeleted: async () => [staleKey] },
+		async () => [staleKey],
 	);
 
 	expect(result).toEqual({ offset: 9100 });

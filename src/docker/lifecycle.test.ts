@@ -18,11 +18,15 @@ describe("stopContainers", () => {
 	it("tears a stack down by project name when its checkout and compose file are gone", async () => {
 		const { root: dir, binary, calls } = docker();
 		const gone = join(dir, "deleted-worktree");
-		await stopContainers(gone, "demo", {
+		await stopContainers(
+			{
+				root: gone,
+				projectName: "demo",
+				composeFile: join(gone, ".buncargo", "compose.yml"),
+				verbose: false,
+			},
 			binary,
-			composeFile: join(gone, ".buncargo", "compose.yml"),
-			verbose: false,
-		});
+		);
 		expect(calls().at(-1)).toEqual(["compose", "-p", "demo", "down"]);
 	});
 
@@ -34,12 +38,16 @@ describe("stopContainers", () => {
 		} = docker({
 			"volume ls": { stdout: "demo_postgres_data\ndemo_redis_data" },
 		});
-		await stopContainers(join(dir, "deleted-worktree"), "demo", {
+		await stopContainers(
+			{
+				root: join(dir, "deleted-worktree"),
+				projectName: "demo",
+				composeFile: ".buncargo/compose.yml",
+				removeVolumes: true,
+				verbose: false,
+			},
 			binary,
-			composeFile: ".buncargo/compose.yml",
-			removeVolumes: true,
-			verbose: false,
-		});
+		);
 		const recorded = calls();
 		expect(recorded.slice(0, 2)).toEqual([
 			["compose", "-p", "demo", "down"],
@@ -65,12 +73,16 @@ describe("stopContainers", () => {
 			"volume rm": fails("volume is in use"),
 		});
 		await expect(
-			stopContainers(join(dir, "deleted-worktree"), "demo", {
+			stopContainers(
+				{
+					root: join(dir, "deleted-worktree"),
+					projectName: "demo",
+					composeFile: ".buncargo/compose.yml",
+					removeVolumes: true,
+					verbose: false,
+				},
 				binary,
-				composeFile: ".buncargo/compose.yml",
-				removeVolumes: true,
-				verbose: false,
-			}),
+			),
 		).rejects.toThrow(
 			"Removed demo's containers but kept these volumes: demo_postgres_data (volume is in use)",
 		);
@@ -86,12 +98,16 @@ describe("stopContainers", () => {
 		const cwd = process.cwd();
 		process.chdir(elsewhere);
 		try {
-			await stopContainers(dir, "demo", {
+			await stopContainers(
+				{
+					root: dir,
+					projectName: "demo",
+					composeFile: ".buncargo/compose.yml",
+					removeVolumes: true,
+					verbose: false,
+				},
 				binary,
-				composeFile: ".buncargo/compose.yml",
-				removeVolumes: true,
-				verbose: false,
-			});
+			);
 		} finally {
 			process.chdir(cwd);
 		}
@@ -111,12 +127,16 @@ describe("stopContainers", () => {
 		const { root: dir, binary, calls } = docker();
 		const composeFile = join(dir, "compose.yml");
 		writeFileSync(composeFile, "services: {}\n");
-		await stopContainers(dir, "demo", {
+		await stopContainers(
+			{
+				root: dir,
+				projectName: "demo",
+				composeFile,
+				removeVolumes: true,
+				verbose: false,
+			},
 			binary,
-			composeFile,
-			removeVolumes: true,
-			verbose: false,
-		});
+		);
 		expect(calls().at(-1)).toEqual([
 			"compose",
 			"-f",
@@ -140,7 +160,10 @@ describe("stopContainers", () => {
 		});
 		// A daemon that is not there has already stopped everything, so this
 		// is success, not a failure to report.
-		await stopContainers(dir, "demo", { binary, verbose: false });
+		await stopContainers(
+			{ root: dir, projectName: "demo", verbose: false },
+			binary,
+		);
 		// One call: the `docker info` probe this used to pay on every teardown
 		// is gone, because the failure itself carried the answer.
 		expect(calls()).toEqual([["compose", "-p", "demo", "down"]]);
@@ -157,7 +180,7 @@ describe("stopContainers", () => {
 			),
 		});
 		await expect(
-			stopContainers(dir, "demo", { binary, verbose: true }),
+			stopContainers({ root: dir, projectName: "demo", verbose: true }, binary),
 		).rejects.toThrow(
 			/Could not stop demo's containers.*cannot open its socket/,
 		);
@@ -170,7 +193,10 @@ describe("stopContainers", () => {
 			"compose down": fails(down),
 			version: fails(down),
 		});
-		await stopContainers(dir, "demo", { binary, verbose: true });
+		await stopContainers(
+			{ root: dir, projectName: "demo", verbose: true },
+			binary,
+		);
 	});
 
 	it("refuses to report volumes removed while the daemon is stopped", async () => {
@@ -182,12 +208,16 @@ describe("stopContainers", () => {
 		const composeFile = join(dir, "compose.yml");
 		writeFileSync(composeFile, "services: {}\n");
 		await expect(
-			stopContainers(dir, "demo", {
+			stopContainers(
+				{
+					root: dir,
+					projectName: "demo",
+					composeFile,
+					removeVolumes: true,
+					verbose: false,
+				},
 				binary,
-				composeFile,
-				removeVolumes: true,
-				verbose: false,
-			}),
+			),
 		).rejects.toThrow(/volumes of demo were not removed/);
 	});
 
@@ -196,7 +226,10 @@ describe("stopContainers", () => {
 			"compose down": fails("docker: 'compose' is not a docker command."),
 		});
 		await expect(
-			stopContainers(dir, "demo", { binary, verbose: false }),
+			stopContainers(
+				{ root: dir, projectName: "demo", verbose: false },
+				binary,
+			),
 		).rejects.toThrow(/Docker Compose is not available to this process/);
 	});
 
@@ -207,7 +240,10 @@ describe("stopContainers", () => {
 			),
 		});
 		await expect(
-			stopContainers(dir, "demo", { binary, verbose: false }),
+			stopContainers(
+				{ root: dir, projectName: "demo", verbose: false },
+				binary,
+			),
 		).rejects.toThrow(/network demo_default has active endpoints/);
 	});
 
@@ -218,7 +254,10 @@ describe("stopContainers", () => {
 			),
 		});
 		await expect(
-			stopContainers(dir, "demo", { binary, verbose: false }),
+			stopContainers(
+				{ root: dir, projectName: "demo", verbose: false },
+				binary,
+			),
 		).rejects.toThrow(
 			/Could not stop demo's containers.*cannot open its socket/,
 		);
@@ -229,21 +268,33 @@ describe("stopContainers", () => {
 			"compose down": { delayMs: 60_000 },
 		});
 		await expect(
-			stopContainers(dir, "demo", { binary, verbose: false, timeoutMs: 300 }),
+			stopContainers(
+				{ root: dir, projectName: "demo", verbose: false, timeoutMs: 300 },
+				binary,
+			),
 		).rejects.toThrow(
 			/Could not stop demo's containers.*did not answer in time/,
 		);
 	});
 });
 
+/** A quiet `up` of nothing in particular, for what Compose answers it with. */
+const UP = {
+	projectName: "demo",
+	envVars: {},
+	model: { services: {} },
+	serviceNames: [],
+	verbose: false,
+};
+
 describe("startContainers", () => {
 	it("names the missing Compose plugin instead of passing Docker's words on", async () => {
 		const { root: dir, binary } = docker({
 			"compose up": fails("docker: 'compose' is not a docker command."),
 		});
-		await expect(
-			startContainers(dir, "demo", {}, { binary, verbose: false }),
-		).rejects.toThrow(/Docker Compose is not available to this process/);
+		await expect(startContainers({ ...UP, root: dir }, binary)).rejects.toThrow(
+			/Docker Compose is not available to this process/,
+		);
 	});
 
 	it("names the container holding a port, asking the same docker that failed", async () => {
@@ -261,9 +312,7 @@ describe("startContainers", () => {
 				}),
 			},
 		});
-		await expect(
-			startContainers(dir, "demo", {}, { binary, verbose: false }),
-		).rejects.toThrow(
+		await expect(startContainers({ ...UP, root: dir }, binary)).rejects.toThrow(
 			`port ${port} held by container other-postgres-1 (project other)`,
 		);
 	});

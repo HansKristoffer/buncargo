@@ -534,6 +534,86 @@ describe("functionsBuild", () => {
 		}
 	});
 
+	/** Make the suite ready under `exec` and edit the source until a rebuild settled. */
+	async function firstRebuild(
+		{ integration, env }: ReturnType<typeof setUp>,
+		exec: (cmd: string | readonly string[]) => Promise<ExecResult>,
+	) {
+		await integration.beforeApp?.("firebase", {
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: env.ports,
+			exec,
+		} as never);
+		const log = stepLog();
+		const running = new AbortController();
+		const warn = spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await integration.onAppReady?.({
+				...appContext(env, undefined),
+				ports: env.ports,
+				urls: env.urls,
+				loopbackUrls: env.loopbackUrls,
+				signal: running.signal,
+				restart: readyTools.restart,
+				step: log.step,
+			});
+			await editUntil(log, rebuilt(log));
+			return log;
+		} finally {
+			warn.mockRestore();
+			running.abort();
+		}
+	}
+
+	const watched = {
+		functionsBuild: {
+			command: "build",
+			watch: { paths: ["src"], command: "rebuild", debounceMs: 10 },
+		},
+	};
+
+	// The stamp was taken once the build had ended, edits made meanwhile included.
+	it("builds again at the next start after an edit the last rebuild did not read", async () => {
+		const build = emptyingBuild([]);
+		let rebuilds = 0;
+		await firstRebuild(setUp(watched), async (cmd) => {
+			if (cmd !== "rebuild") return build(cmd);
+			rebuilds++;
+			// Saved while the first rebuild runs; the one it queues fails.
+			writeFileSync(join(checkout, "src", "late.ts"), "export const x = (;");
+			return rebuilds === 1 ? build(cmd) : { ...ok, exitCode: 1 };
+		});
+
+		const builds: string[] = [];
+		const next = setUp(watched);
+		await next.integration.beforeApp?.("firebase", {
+			root: checkout,
+			selectedApps: ["firebase"],
+			ports: next.env.ports,
+			exec: emptyingBuild(builds),
+		} as never);
+		expect(builds).toEqual(["build"]);
+	});
+
+	// It escaped as an unhandled rejection, on which `dev` exits.
+	it("reports a .env it could not write after a rebuild as a failed step", async () => {
+		const withEnvFile = setUp({
+			...watched,
+			functionsEnv: { values: { A: "1" } },
+		});
+		const log = await firstRebuild(withEnvFile, async (cmd) => {
+			if (cmd !== "rebuild") return ok;
+			rmSync(functionsDir, { recursive: true, force: true });
+			writeFileSync(functionsDir, "a file where the folder was");
+			return ok;
+		});
+		expect(log.steps[1]).toMatchObject({
+			text: expect.stringContaining("functions rebuild failed (src/index.ts"),
+			failed: true,
+		});
+	});
+
 	it("reports a failed rebuild as a failed step, with how it failed", async () => {
 		const { integration, env } = setUp({
 			functionsBuild: {

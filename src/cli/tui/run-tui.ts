@@ -1,5 +1,4 @@
 import {
-	existsSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
@@ -9,7 +8,7 @@ import {
 import { join } from "node:path";
 import { format } from "node:util";
 import type { IBuffer, IMarker } from "@xterm/headless";
-import { clamp, getErrorMessage, typedSwitch } from "hanzio";
+import { clamp, getErrorMessage, mapValues, pick, typedSwitch } from "hanzio";
 import { pc } from "../../core/colors";
 import { openUrl } from "../../core/open-url";
 import type { AppScreen } from "../../core/process/app-screen";
@@ -30,13 +29,15 @@ import {
 	joinRows,
 	layoutOverview,
 	layoutSidebar,
-	type OverviewRowMap,
 	overviewPlainLine,
+	type RowMap,
 	renderFooter,
 	renderHeaderRule,
 	renderInfo,
 	renderScreenRow,
+	type SidebarEntry,
 	type SidebarNotice,
+	wholeRow,
 	wrapJoint,
 } from "./render";
 
@@ -67,29 +68,30 @@ interface RunTuiOptions {
 	output: RunOutput;
 	apps: readonly string[];
 	/** Subset of `apps` entries that are finite reactive tasks (shown with `r run` and no interact mode). */
-	taskNames?: ReadonlySet<string>;
+	taskNames: ReadonlySet<string>;
 	/**
 	 * Subset of `apps` the run left out: listed as not started until `r` or `s`
 	 * starts one (`RunOutput.startApp`), then shown like any other app.
 	 */
-	leftOut?: ReadonlySet<string>;
+	leftOut: ReadonlySet<string>;
 	/** Active profile name, shown subtly in the top-left header when set. */
 	profile?: string;
 	/** Live environment summary lines shown by the `i` / `?` info overlay. */
-	info?(): readonly string[];
+	info(): readonly string[];
 	/** The URL `o` opens and `y` copies for an app (what BuncargoBar's open does). */
 	urlFor(app: string): string | undefined;
-	actions?: readonly TuiAction[];
+	actions: readonly TuiAction[];
 	/** The log file of an app, or the run's log directory for the Overview. */
-	logPath?(app: string | undefined): string | undefined;
-	/** Optional pinned status box at the bottom of the sidebar (e.g. connected to an existing run). */
-	sidebarNotice?(): SidebarNotice | undefined;
-	/** Invoked when the user presses the notice's action key or clicks its action row. */
-	onNoticeAction?(): void;
+	logPath(app: string | undefined): string | undefined;
+	/**
+	 * A status box pinned to the bottom of the sidebar (connected to an existing
+	 * run), and what its action key, or a click on its action row, does.
+	 */
+	notice?: { box(): SidebarNotice; onAction(): void };
 	/** Quit the run (`q`). */
 	quit(): void;
-	stdin?: NodeJS.ReadStream;
-	stdout?: NodeJS.WriteStream;
+	stdin: NodeJS.ReadStream;
+	stdout: NodeJS.WriteStream;
 	/** Where a selection or URL copy goes. Default: the system clipboard. */
 	copy?(text: string): "clipboard" | "terminal";
 	/** Open a URL or file in a browser; false when nothing could. Default: `openUrl`. */
@@ -296,9 +298,10 @@ type InputMode =
 	| { kind: "interact" }
 	| { kind: "picker"; index: number; intent: "open" | "copy" }
 	| { kind: "search"; previousScroll: number }
-	| { kind: "info"; scroll: number };
+	/** `lines` are read as it opens and on `refresh()`: log chatter must never run sync disk I/O. */
+	| { kind: "info"; scroll: number; lines: readonly string[] };
 
-const DEFAULT_KEYBINDING_INFO: readonly string[] = [
+const KEYBINDING_INFO: readonly string[] = [
 	"",
 	pc.bold(" Keybindings"),
 	`  ${pc.bold("↑↓ / j k")}      Select Overview, app, or task`,
@@ -332,7 +335,8 @@ export class RunTui {
 	private searchSnapshot?: SearchSnapshot;
 	/** Text selected in a pane, in display columns. */
 	private selection?: {
-		pane: string;
+		/** The app whose pane it is in; undefined for the Overview. */
+		pane: string | undefined;
 		/** The app buffer it was made in: a switch to the other one ends it. */
 		buffer?: string;
 		anchor: SelectionEnd;
@@ -347,43 +351,45 @@ export class RunTui {
 	private message: string | undefined;
 	private messageTimer?: ReturnType<typeof setTimeout>;
 	private resizeTimer?: ReturnType<typeof setTimeout>;
-	/** How far each pane is scrolled back: the Overview's ("") in lines. */
-	private scroll = new Map<string, number>();
+	/** How far each pane is scrolled back, in lines; the Overview's key is `undefined`. */
+	private scroll = new Map<string | undefined, number>();
 	/**
 	 * An app pane scrolled back is held by a marker on its top row, so new
 	 * output (and a trimmed scrollback) does not move what it shows.
 	 */
-	private anchors = new Map<string, IMarker>();
+	private anchors = new Map<string | undefined, IMarker>();
 	private unread = new Set<string>();
 	private lines: OutputLine[] = [];
 	/** Per-app stateful block/stack filters so `e` keeps structured error blocks whole. */
 	private errorFilters = new Map<string, (line: OutputLine) => boolean>();
 	private errorMatched = new WeakSet<OutputLine>();
 	private filteredOverviewCache?: OutputLine[];
-	/** Cached snapshot of `i`/`?` info lines so log chatter never runs sync disk I/O. */
-	private cachedInfoLines?: readonly string[];
 	private frame: string[] = [];
 	private dirty = true;
 	private timer?: ReturnType<typeof setTimeout>;
 	private lastRender = 0;
 	private active = false;
-	private suspended = false;
+	/** Set while `$PAGER` has the terminal: nothing is drawn, no key is read. */
 	private pager?: Bun.Subprocess;
-	private pagerTempPath?: string;
-	/** Gives the run its own SIGINT listeners back once the pager is closed. */
-	private releaseInterrupts?: () => void;
-	private hooked = new WeakSet<object>();
+	/** Gives back what the pager held: the run's own SIGINT listeners, and the merged log. */
+	private releasePager?: () => void;
 	private writeDisposables: Array<{ dispose(): void }> = [];
 	private unsubscribe?: () => void;
 	private restoreOutput?: () => void;
 	private readonly stdin: NodeJS.ReadStream;
 	private readonly stdout: NodeJS.WriteStream;
-	private readonly appSet: ReadonlySet<string>;
-	private readonly taskSet: ReadonlySet<string>;
-	private readonly leftOut: ReadonlySet<string>;
 	private readonly onInput = (data: Buffer | string) =>
 		this.input(String(data));
-	private readonly onResize = () => this.layout(true);
+	private readonly onResize = () => {
+		// Debounce xterm buffer reflows and child SIGWINCH storms during window drags.
+		clearTimeout(this.resizeTimer);
+		this.resizeTimer = setTimeout(
+			() => this.resizeScreens(),
+			RESIZE_DEBOUNCE_MS,
+		);
+		this.resizeTimer.unref();
+		this.repaint();
+	};
 	/**
 	 * A crash gives the terminal back before Bun prints the error, or leaving
 	 * the alternate screen at exit would erase it. A rejection has no monitor
@@ -396,20 +402,30 @@ export class RunTui {
 	};
 
 	constructor(private readonly options: RunTuiOptions) {
-		this.stdin = options.stdin ?? process.stdin;
-		this.stdout = options.stdout ?? process.stdout;
-		this.appSet = new Set(options.apps);
-		this.taskSet = options.taskNames ?? new Set();
-		this.leftOut = options.leftOut ?? new Set();
+		this.stdin = options.stdin;
+		this.stdout = options.stdout;
 	}
 
 	/** Left out by the run, and not started since. */
-	private notStarted(app: string | undefined): boolean {
-		return (
-			app !== undefined &&
-			this.leftOut.has(app) &&
-			!this.options.output.states.has(app)
-		);
+	private notStarted(app: string): boolean {
+		const { leftOut, output } = this.options;
+		return leftOut.has(app) && !output.states.has(app);
+	}
+
+	/** A reactive task's pane, rather than an app's. */
+	private isTask(app: string): boolean {
+		return this.options.taskNames.has(app);
+	}
+
+	/** The app's URL; a task, or an app not started, has none. */
+	private urlOf(app: string): string | undefined {
+		if (this.isTask(app) || this.notStarted(app)) return undefined;
+		return this.options.urlFor(app);
+	}
+
+	/** Whether keys can go to `app`: it has a terminal, and is no task. */
+	private canInteract(app: string): boolean {
+		return !this.isTask(app) && this.options.output.screens.has(app);
 	}
 
 	private startLeftOut(app: string): void {
@@ -424,21 +440,19 @@ export class RunTui {
 		const started = startWhenBound(output, app, () => {});
 		void started.then(
 			(reply) => {
-				if (!this.active || !reply) return;
+				if (!reply) return;
 				// The rest of a refusal is in the Overview.
 				if (reply.status === "refused") {
 					const [firstLine] = reply.reason.split("\n", 1);
-					this.flash(firstLine ?? "");
+					this.flash(firstLine);
 				} else if (reply.apps.length === 0) {
 					this.flash(`${app} is already starting`);
 				} else if (reply.apps.length > 1) {
 					this.flash(`Starting ${reply.apps.join(", ")}…`);
 				}
 			},
-			(error: unknown) => {
-				if (!this.active) return;
-				this.flash(`${app} could not start: ${getErrorMessage(error)}`);
-			},
+			(error: unknown) =>
+				this.flash(`${app} could not start: ${getErrorMessage(error)}`),
 		);
 	}
 
@@ -454,7 +468,7 @@ export class RunTui {
 	/** Exact available main-pane area inside the current terminal frame. */
 	private renderPaneSize(): { cols: number; rows: number } {
 		const { cols, rows } = this.size();
-		const side = this.effectiveSidebarWidth();
+		const side = this.sidebarWidth();
 		const gutter = side > 0 ? 1 : 0;
 		return {
 			cols: Math.max(1, cols - side - gutter),
@@ -473,16 +487,12 @@ export class RunTui {
 	}
 
 	private hookScreen(name: string, screen: AppScreen): void {
-		if (this.hooked.has(screen)) return;
-		this.hooked.add(screen);
 		this.writeDisposables.push(
 			screen.term.onResize(() => this.forgetSearchRows(name)),
 			screen.term.buffer.onBufferChange(() => this.forgetSearchRows(name)),
 			screen.term.onWriteParsed(() => {
 				this.noteSearchOutput(name);
-				if (this.selectedApp() === name && this.mode.kind !== "info") {
-					this.invalidate();
-				}
+				this.invalidatePane(name);
 			}),
 		);
 	}
@@ -502,80 +512,50 @@ export class RunTui {
 				// Overview renders `line.text`, never `line.raw`: dropping `raw`
 				// roughly halves the memory the buffered lines hold.
 				const stored = line.raw ? { ...line, raw: "" } : line;
-				const isErrorOrWarn = this.classifyOverviewError(stored);
-				if (isErrorOrWarn) this.errorMatched.add(stored);
+				if (this.classifyOverviewError(stored)) this.errorMatched.add(stored);
+				const isShown = this.matchesOverviewFilter(stored);
 
 				this.lines.push(stored);
+				if (isShown) this.filteredOverviewCache?.push(stored);
 				if (this.lines.length >= OVERVIEW_LINES + OVERVIEW_TRIM_SLACK) {
 					this.lines = this.lines.slice(-OVERVIEW_LINES);
 					this.filteredOverviewCache = undefined;
-					const maxOverview = this.maxScrollFor(undefined);
-					const currentOverview = this.scroll.get("") ?? 0;
-					if (currentOverview > maxOverview) {
-						this.scroll.set("", maxOverview);
-					}
-				} else if (
-					this.filteredOverviewCache &&
-					this.matchesOverviewFilter(stored)
-				) {
-					this.filteredOverviewCache.push(stored);
+					const oldest = this.maxScrollFor(undefined);
+					if (this.scrollOf(undefined) > oldest)
+						this.scrollTo(undefined, oldest);
 				}
 
 				// Only an app has a sidebar row to mark; buncargo's own lines do not.
 				const selected = this.selectedApp();
-				const unread =
+				const newlyUnread =
 					line.level === "error" &&
 					selected !== line.app &&
-					this.appSet.has(line.app);
-				const unreadChanged = unread && !this.unread.has(line.app);
-				if (unreadChanged) this.unread.add(line.app);
+					this.options.apps.includes(line.app) &&
+					!this.unread.has(line.app);
+				if (newlyUnread) this.unread.add(line.app);
 
 				// Keep a scrolled-back Overview or non-PTY app pane where it is.
-				const overview = this.scroll.get("") ?? 0;
-				const isShown = this.matchesOverviewFilter(stored);
-				if (overview > 0 && isShown) this.scroll.set("", overview + 1);
-				const appScroll = this.scroll.get(line.app) ?? 0;
-				if (!line.event && appScroll > 0 && !output.screens.has(line.app)) {
+				const overview = this.scrollOf(undefined);
+				if (overview > 0 && isShown) this.scrollTo(undefined, overview + 1);
+				const onPipes = !output.screens.has(line.app);
+				const back = this.scrollOf(line.app);
+				if (onPipes && !line.event && back > 0) {
 					// Past the tail's cap, the oldest kept line is as far back as it goes.
-					this.scroll.set(
-						line.app,
-						Math.min(appScroll + 1, this.maxScrollFor(line.app)),
-					);
+					const oldest = this.maxScrollFor(line.app);
+					this.scrollTo(line.app, Math.min(back + 1, oldest));
 				}
 
-				if (this.mode.kind === "info") {
-					if (unreadChanged && this.effectiveSidebarWidth() > 0) {
-						this.invalidate();
-					}
-					return;
-				}
-
-				// Avoid redrawing an unrelated app's xterm pane when a background app prints.
-				const viewingOverview = selected === undefined;
-				const selectedScreen = selected
-					? output.screens.get(selected)
-					: undefined;
-				const viewingSelectedNeedsDraw =
-					selected === line.app &&
-					(!selectedScreen || !this.hooked.has(selectedScreen));
-				if (viewingOverview || viewingSelectedNeedsDraw || unreadChanged) {
-					this.invalidate();
-				}
+				// A pseudo-terminal's pane redraws once its screen has parsed the output.
+				this.invalidatePane(undefined);
+				if (onPipes) this.invalidatePane(line.app);
+				if (newlyUnread && this.sidebarWidth() > 0) this.invalidate();
 			},
-			state: () => {
-				if (this.mode.kind === "info") this.refreshInfoCache();
-				this.invalidate();
-			},
-			capture: () => {
-				if (this.mode.kind === "info") this.refreshInfoCache();
-				this.invalidate();
-			},
+			state: () => this.refresh(),
+			capture: () => this.refresh(),
 			screen: (name, screen) => {
 				this.forgetSearchRows(name);
 				this.hookScreen(name, screen);
-				if (this.selectedApp() === name && this.mode.kind !== "info") {
-					this.invalidate();
-				}
+				this.invalidatePane(name);
 			},
 		});
 		this.captureOutput();
@@ -599,8 +579,7 @@ export class RunTui {
 
 		// An open pager would hold the terminal past the run.
 		this.pager?.kill();
-		this.cleanupPagerTemp();
-		this.releaseInterrupts?.();
+		this.releasePager?.();
 		clearTimeout(this.timer);
 		this.timer = undefined;
 		clearTimeout(this.escTimer);
@@ -614,13 +593,11 @@ export class RunTui {
 		this.anchors.clear();
 		for (const disposable of this.writeDisposables) disposable.dispose();
 		this.writeDisposables = [];
-		this.hooked = new WeakSet();
 		this.forgetSearchRows();
 		this.clearSelection();
 		this.lines = [];
 		this.errorFilters.clear();
 		this.filteredOverviewCache = undefined;
-		this.cachedInfoLines = undefined;
 		this.frame = [];
 
 		this.stdin.off("data", this.onInput);
@@ -654,26 +631,23 @@ export class RunTui {
 		);
 	}
 
+	/** Show `text` in the footer. An answer that comes after `stop()` has none to go in. */
 	private flash(text: string, autoClear = true): void {
-		clearTimeout(this.messageTimer);
-		this.messageTimer = undefined;
+		if (!this.active) return;
+		this.clearMessage();
 		this.message = text;
 		if (autoClear) {
 			this.messageTimer = setTimeout(() => {
-				this.messageTimer = undefined;
-				if (this.message === text) {
-					this.message = undefined;
-					this.invalidate();
-				}
+				this.message = undefined;
+				this.invalidate();
 			}, MESSAGE_TTL_MS);
-			this.messageTimer.unref?.();
+			this.messageTimer.unref();
 		}
 		this.invalidate();
 	}
 
 	private clearMessage(): void {
 		clearTimeout(this.messageTimer);
-		this.messageTimer = undefined;
 		this.message = undefined;
 	}
 
@@ -699,23 +673,15 @@ export class RunTui {
 	 */
 	private captureOutput(): void {
 		const { output } = this.options;
-		const log = (text: string) => {
+		const print = (text: string) => {
 			for (const line of text.split("\n")) output.line("buncargo", line);
 		};
 		const saved = {
 			stdout: process.stdout.write,
 			stderr: process.stderr.write,
-			log: console.log,
-			info: console.info,
-			warn: console.warn,
-			error: console.error,
-			debug: console.debug,
+			console: pick(console, ["log", "info", "warn", "error", "debug"]),
 		};
-		const realWrite =
-			this.stdout === process.stdout
-				? saved.stdout.bind(process.stdout)
-				: this.stdout.write.bind(this.stdout);
-		this.write = (text) => realWrite(text);
+		this.write = this.stdout.write.bind(this.stdout);
 
 		// Both Writable overloads: a caller awaiting the callback must not hang.
 		const capture = ((
@@ -723,7 +689,7 @@ export class RunTui {
 			encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
 			callback?: (error?: Error | null) => void,
 		) => {
-			log(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString());
+			print(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString());
 			const done =
 				typeof encodingOrCallback === "function"
 					? encodingOrCallback
@@ -734,64 +700,81 @@ export class RunTui {
 
 		process.stdout.write = capture;
 		process.stderr.write = capture;
-		for (const method of ["log", "info", "warn", "error", "debug"] as const) {
-			console[method] = (...args: unknown[]) => log(format(...args));
-		}
+		const printArgs = (...args: unknown[]) => print(format(...args));
+		Object.assign(
+			console,
+			mapValues(saved.console, () => printArgs),
+		);
 
 		this.restoreOutput = () => {
 			process.stdout.write = saved.stdout;
 			process.stderr.write = saved.stderr;
-			for (const method of ["log", "info", "warn", "error", "debug"] as const) {
-				console[method] = saved[method];
-			}
+			Object.assign(console, saved.console);
 		};
 	}
 
+	/** The terminal's own write, taken before `captureOutput` replaces it. */
 	private write: (text: string) => void = (text) => this.stdout.write(text);
 
 	private size(): { cols: number; rows: number } {
 		return { cols: this.stdout.columns || 100, rows: this.stdout.rows || 30 };
 	}
 
+	/** Request a redraw (e.g. when the sidebar notice changes outside an output event). */
+	refresh(): void {
+		if (this.mode.kind === "info") {
+			this.mode = { ...this.mode, lines: this.infoLines() };
+		}
+		this.invalidate();
+	}
+
+	/** 0 while the sidebar is hidden: by the user, or so body rows never wrap on a very narrow terminal. */
 	private sidebarWidth(): number {
+		const { cols } = this.size();
+		if (this.sidebarHidden || cols < SIDEBAR_MIN + 21) return 0;
+
 		const longest = Math.max(
 			0,
 			...this.options.apps.map((name) => name.length),
 		);
-		const minWidth = this.options.sidebarNotice?.() ? 24 : SIDEBAR_MIN;
-		return clamp(Math.max(longest + 14, minWidth), SIDEBAR_MIN, SIDEBAR_MAX);
+		const min = this.options.notice ? 24 : SIDEBAR_MIN;
+		return Math.min(clamp(longest + 14, min, SIDEBAR_MAX), cols - 21);
 	}
 
-	/** A click on the sidebar leaves the info overlay or search, as a key press does. */
-	private leaveOverlayForClick(): void {
-		if (this.mode.kind === "info") this.closeInfo();
-		else if (this.mode.kind === "search") this.mode = { kind: "navigate" };
+	/** The sidebar as it is drawn, which is also what a click lands on. */
+	private layoutSidebar(width: number, height: number) {
+		return layoutSidebar(
+			this.sidebarEntries(),
+			this.selected,
+			width,
+			height,
+			this.sidebarOffset,
+			this.options.notice?.box(),
+		);
 	}
 
-	/** Request a redraw (e.g. when the sidebar notice changes outside an output event). */
-	refresh(): void {
-		if (this.mode.kind === "info") this.refreshInfoCache();
-		this.invalidate();
-	}
-
-	private effectiveSidebarWidth(): number {
-		if (this.sidebarHidden) return 0;
-		const desired = this.sidebarWidth();
-		const { cols } = this.size();
-		// Auto-hide sidebar on very narrow terminals so body rows never wrap/overflow.
-		if (cols < SIDEBAR_MIN + 21) return 0;
-		return Math.min(desired, cols - 21);
-	}
-
+	/** The app whose pane is shown; `undefined` while the Overview is. */
 	private selectedApp(): string | undefined {
 		return this.selected === 0
 			? undefined
 			: this.options.apps[this.selected - 1];
 	}
 
+	/** The app's own terminal; none for the Overview or an app on plain pipes. */
+	private screenOf(app: string | undefined): AppScreen | undefined {
+		return app === undefined ? undefined : this.options.output.screens.get(app);
+	}
+
+	/** Redraw if this pane is on screen: the info overlay covers every one. */
+	private invalidatePane(app: string | undefined): void {
+		if (this.selectedApp() === app && this.mode.kind !== "info") {
+			this.invalidate();
+		}
+	}
+
 	private invalidate(): void {
 		this.dirty = true;
-		if (!this.active || this.suspended || this.timer) return;
+		if (!this.active || this.pager || this.timer) return;
 
 		const wait = Math.max(0, FRAME_MS - (performance.now() - this.lastRender));
 		this.timer = setTimeout(() => {
@@ -800,35 +783,24 @@ export class RunTui {
 		}, wait);
 	}
 
+	/** Size every app's terminal to the pane now. */
 	private resizeScreens(): void {
+		clearTimeout(this.resizeTimer);
 		const pane = this.paneSize();
 		for (const screen of this.options.output.screens.values()) {
 			screen.resize(pane.cols, pane.rows);
 		}
+		this.repaint();
 	}
 
-	private layout(full: boolean, immediate = false): void {
-		clearTimeout(this.resizeTimer);
-		if (immediate) {
-			this.resizeScreens();
-		} else {
-			// Debounce xterm buffer reflows and child SIGWINCH storms during window drags.
-			this.resizeTimer = setTimeout(() => {
-				this.resizeTimer = undefined;
-				if (!this.active) return;
-				this.resizeScreens();
-				this.frame = [];
-				this.invalidate();
-			}, RESIZE_DEBOUNCE_MS);
-			this.resizeTimer.unref?.();
-		}
-
-		if (full) this.frame = [];
+	/** Draw every row again: what is on screen is not the last frame any more. */
+	private repaint(): void {
+		this.frame = [];
 		this.invalidate();
 	}
 
 	private input(data: string): void {
-		if (this.suspended) return;
+		if (this.pager) return;
 		clearTimeout(this.escTimer);
 
 		data = this.pending + data;
@@ -841,7 +813,7 @@ export class RunTui {
 			this.escTimer = setTimeout(() => {
 				const key = this.pending;
 				this.pending = "";
-				if (this.active && !this.suspended) this.keys([key]);
+				this.keys([key]);
 			}, ESC_WAIT_MS);
 		}
 	}
@@ -855,12 +827,12 @@ export class RunTui {
 				// Typing answers what is live: back to the bottom, where the
 				// app's cursor is.
 				this.scrollTo(app, 0);
-				this.options.output.screens.get(app)?.input(typed);
+				this.screenOf(app)?.input(typed);
 			}
 			typed = "";
 		};
 		for (const key of keys) {
-			if (this.suspended) break;
+			if (this.pager) break;
 			const mouse = MOUSE.exec(key);
 			// Mouse reports are ours (the wheel scrolls the pane): an app that
 			// never asked for them must not receive them as typed input.
@@ -873,7 +845,6 @@ export class RunTui {
 			this.clearSelection();
 			if (this.mode.kind !== "interact") {
 				this.key(key);
-				if (this.suspended) break;
 			} else if (key === ESC || key === LEAVE) {
 				send();
 				this.mode = { kind: "navigate" };
@@ -887,61 +858,55 @@ export class RunTui {
 	}
 
 	private openInfo(): void {
-		this.refreshInfoCache();
-		this.mode = { kind: "info", scroll: 0 };
+		this.mode = { kind: "info", scroll: 0, lines: this.infoLines() };
 	}
 
-	private closeInfo(): void {
-		this.cachedInfoLines = undefined;
-		this.mode = { kind: "navigate" };
+	private infoLines(): string[] {
+		const lines = [...this.options.info(), ...KEYBINDING_INFO];
+		const action = this.options.notice?.box().action;
+		if (action) {
+			lines.push(
+				`  ${pc.bold(action.key.padEnd(13))} ${action.label} (in this terminal)`,
+			);
+		}
+		return lines;
 	}
 
-	private refreshInfoCache(): void {
-		const envLines = this.options.info?.() ?? [];
-		const action = this.options.sidebarNotice?.()?.action;
-		const noticeKeyLine = action
-			? [
-					`  ${pc.bold(action.key.padEnd(13))} ${action.label} (in this terminal)`,
-				]
-			: [];
-		this.cachedInfoLines = [
-			...envLines,
-			...DEFAULT_KEYBINDING_INFO,
-			...noticeKeyLine,
-		];
+	/** Scroll the info overlay by `lines` from what it shows, which a resize can have moved. */
+	private scrollInfo(
+		info: Extract<InputMode, { kind: "info" }>,
+		lines: number,
+	): void {
+		const paneRows = Math.max(1, this.renderPaneSize().rows);
+		const max = Math.max(0, info.lines.length - paneRows);
+		const shown = Math.min(info.scroll, max);
+		this.mode = { ...info, scroll: clamp(shown + lines, 0, max) };
 	}
 
+	/** A key while buncargo has the keyboard: in interact mode `keys()` sends it to the app. */
 	private key(key: string): void {
 		const app = this.selectedApp();
-		const count = this.options.apps.length + 1;
 
-		const handled = typedSwitch(this.mode, "kind", {
-			interact: () => true,
+		typedSwitch(this.mode, "kind", {
+			interact: () => {},
+			navigate: () => this.navigate(key, app),
 			picker: ({ index, intent }) => {
 				const targets = this.urlTargets();
 				const motion = MOTION_KEYS.get(key);
-				if (motion === "up") {
+				if (motion === "up" || motion === "down") {
+					const to = motion === "up" ? index - 1 : index + 1;
 					this.mode = {
 						kind: "picker",
-						index: Math.max(0, index - 1),
+						index: clamp(to, 0, Math.max(0, targets.length - 1)),
 						intent,
 					};
-				} else if (motion === "down") {
-					this.mode = {
-						kind: "picker",
-						index: Math.min(targets.length - 1, index + 1),
-						intent,
-					};
-				} else {
-					// Enter acts on the highlighted app; any other key closes the list.
-					const target = key === "\r" ? targets[index] : undefined;
-					this.mode = { kind: "navigate" };
-					if (target) {
-						if (intent === "copy") this.copyUrl(target[0], target[1]);
-						else this.open(target[1]);
-					}
+					return;
 				}
-				return true;
+
+				// Enter acts on the highlighted app; any other key closes the list.
+				const target = key === "\r" ? targets[index] : undefined;
+				this.mode = { kind: "navigate" };
+				if (target) this.useUrl(intent, target);
 			},
 			search: ({ previousScroll }) => {
 				if (key === "\r") {
@@ -950,51 +915,45 @@ export class RunTui {
 					this.mode = { kind: "navigate" };
 					this.clearSearch();
 					const max = this.maxScrollFor(app);
-					this.scrollTo(app ?? "", clamp(previousScroll, 0, max));
+					this.scrollTo(app, clamp(previousScroll, 0, max));
 				} else if (key === "\u007f" || key === "\b") {
 					this.updateSearch(this.searchQuery.slice(0, -1), app);
 				} else if (key === "\u0015") {
 					this.updateSearch("", app);
-				} else if (key.length === 1 && key >= " " && key !== "\u007f") {
+				} else if (key.length === 1 && key >= " ") {
 					// Ignore escape sequences and control characters in search input.
 					this.updateSearch(this.searchQuery + key, app);
 				}
-				return true;
 			},
-			info: ({ scroll }) => {
-				const paneRows = Math.max(1, this.renderPaneSize().rows);
-				const maxScroll = Math.max(0, this.infoLines().length - paneRows);
-				const half = Math.max(1, Math.floor(paneRows / 2));
-				// A page is half the pane here; `g`/`G` go to either end.
+			info: (info) => {
 				const motion = MOTION_KEYS.get(key) ?? INFO_MOTION_KEYS.get(key);
 				if (key === ESC || key === "i" || key === "?" || key === "q") {
-					this.closeInfo();
+					this.mode = { kind: "navigate" };
 				} else if (key === "\u0003") {
 					this.options.quit();
-				} else if (
-					key === this.options.sidebarNotice?.()?.action?.key &&
-					this.options.onNoticeAction
-				) {
+				} else if (key === this.options.notice?.box().action.key) {
 					// The overlay names this key, so it works here too.
-					this.closeInfo();
-					this.options.onNoticeAction();
+					this.mode = { kind: "navigate" };
+					this.options.notice.onAction();
 				} else if (motion) {
-					const to = typedSwitch(motion, {
-						up: () => scroll - 1,
-						down: () => scroll + 1,
-						pgup: () => scroll - half,
-						pgdn: () => scroll + half,
-						home: () => 0,
-						end: () => maxScroll,
-					});
-					this.mode = { kind: "info", scroll: clamp(to, 0, maxScroll) };
+					// A page is half the pane here; `g`/`G` go to either end.
+					const half = Math.max(1, Math.floor(this.renderPaneSize().rows / 2));
+					const by: Record<Motion, number> = {
+						up: -1,
+						down: 1,
+						pgup: -half,
+						pgdn: half,
+						home: -Infinity,
+						end: Infinity,
+					};
+					this.scrollInfo(info, by[motion]);
 				}
-				return true;
 			},
-			navigate: () => false,
 		});
-		if (handled) return;
+	}
 
+	private navigate(key: string, app: string | undefined): void {
+		const count = this.options.apps.length + 1;
 		const visibleRows = Math.max(1, this.renderPaneSize().rows);
 		const halfPage = Math.max(1, Math.floor(visibleRows / 2));
 		const page = Math.max(1, visibleRows - 1);
@@ -1008,27 +967,19 @@ export class RunTui {
 				pgup: () => this.scrollBy(page),
 				pgdn: () => this.scrollBy(-page),
 				home: () => this.scrollBy(Number.MAX_SAFE_INTEGER),
-				end: () => this.scrollTo(app ?? "", 0),
+				end: () => this.scrollTo(app, 0),
 			});
 			return;
 		}
 
 		switch (key) {
-			case "\u001b":
-				if (this.searchQuery) {
-					this.clearSearch();
-				} else {
-					this.select(0);
-				}
+			case ESC:
+				if (this.searchQuery) this.clearSearch();
+				else this.select(0);
 				return;
-			case "\r": {
-				const canInteract =
-					app !== undefined &&
-					!this.taskSet.has(app) &&
-					this.options.output.screens.has(app);
-				if (canInteract) this.mode = { kind: "interact" };
+			case "\r":
+				if (app && this.canInteract(app)) this.mode = { kind: "interact" };
 				return;
-			}
 			case "\u0015": // Ctrl-U: half-page up
 				this.scrollBy(halfPage);
 				return;
@@ -1036,10 +987,7 @@ export class RunTui {
 				this.scrollBy(-halfPage);
 				return;
 			case "/":
-				this.mode = {
-					kind: "search",
-					previousScroll: this.scrollOf(app ?? ""),
-				};
+				this.mode = { kind: "search", previousScroll: this.scrollOf(app) };
 				return;
 			case "?":
 				this.openInfo();
@@ -1051,7 +999,7 @@ export class RunTui {
 				if (!app) {
 					this.errorsOnly = !this.errorsOnly;
 					this.filteredOverviewCache = undefined;
-					this.scroll.set("", 0);
+					this.scrollTo(undefined, 0);
 				}
 				return;
 			case "o":
@@ -1061,7 +1009,7 @@ export class RunTui {
 				if (app && this.notStarted(app)) {
 					this.startLeftOut(app);
 				} else if (app) {
-					this.triggerRestart(app);
+					this.triggerRestart(app, "Restarting");
 				}
 				return;
 			case "l":
@@ -1090,13 +1038,8 @@ export class RunTui {
 			return;
 		}
 
-		const noticeAction = this.options.sidebarNotice?.()?.action;
-		if (
-			noticeAction &&
-			key === noticeAction.key &&
-			this.options.onNoticeAction
-		) {
-			this.options.onNoticeAction();
+		if (key === this.options.notice?.box().action.key) {
+			this.options.notice.onAction();
 			return;
 		}
 
@@ -1126,7 +1069,7 @@ export class RunTui {
 				this.scrollBy(Number.MAX_SAFE_INTEGER);
 				return;
 			case "G":
-				this.scrollTo(app ?? "", 0);
+				this.scrollTo(app, 0);
 				return;
 			case "n":
 				if (app && this.searchQuery) this.stepAppSearch(app, -1);
@@ -1140,7 +1083,7 @@ export class RunTui {
 	private toggleSidebar(): void {
 		this.sidebarHidden = !this.sidebarHidden;
 		this.clearSelection();
-		this.layout(true, true);
+		this.resizeScreens();
 	}
 
 	private openOrPickUrl(
@@ -1152,31 +1095,25 @@ export class RunTui {
 				this.flash(`${app} is not started; r or s starts it`);
 				return;
 			}
-			const url = this.taskSet.has(app) ? undefined : this.options.urlFor(app);
-			if (!url) {
-				this.flash(`${app} has no URL`);
-				return;
-			}
-			if (intent === "copy") this.copyUrl(app, url);
-			else this.open(url);
+			const url = this.urlOf(app);
+			if (url) this.useUrl(intent, [app, url]);
+			else this.flash(`${app} has no URL`);
 			return;
 		}
 
 		const targets = this.urlTargets();
 		if (targets.length === 0) {
 			this.flash("No app has a URL yet");
-			return;
+		} else if (intent === "copy" && targets.length === 1) {
+			this.useUrl(intent, targets[0]);
+		} else {
+			this.mode = { kind: "picker", index: 0, intent };
 		}
-		const [onlyTarget] = targets;
-		if (intent === "copy" && targets.length === 1 && onlyTarget) {
-			this.copyUrl(onlyTarget[0], onlyTarget[1]);
-			return;
-		}
-		this.mode = { kind: "picker", index: 0, intent };
 	}
 
-	private copyUrl(app: string, url: string): void {
-		this.flash(`Copied ${app} URL: ${url}${this.copy(url)}`);
+	private useUrl(intent: "open" | "copy", [app, url]: [string, string]): void {
+		if (intent === "open") this.open(url);
+		else this.flash(`Copied ${app} URL: ${url}${this.copy(url)}`);
 	}
 
 	/** Copy `text`, returning how, for the message: "" or " (through the terminal)". */
@@ -1187,39 +1124,35 @@ export class RunTui {
 		return where === "terminal" ? " (through the terminal)" : "";
 	}
 
-	private triggerRestart(app: string, verbOverride?: string): void {
+	/** Restart an app or run a task; `verb` is what the footer calls the restart. */
+	private triggerRestart(app: string, verb: "Starting" | "Restarting"): void {
 		const restart = this.options.output.controls?.restart;
-		const isTask = this.taskSet.has(app);
-		const verb = verbOverride ?? (isTask ? "Running" : "Restarting");
+		const isTask = this.isTask(app);
 		const action = isTask ? "run" : "restart";
 		if (!restart) {
 			this.flash(`${app} cannot ${action} until the run has started its apps`);
 			return;
 		}
 
-		this.flash(`${verb} ${app}…`);
+		this.flash(`${isTask ? "Running" : verb} ${app}…`);
 		void restart(app).then(
 			(replaced) => {
-				if (!this.active) return;
-				if (!replaced) {
-					this.flash(
-						isTask
-							? `${app} cannot run right now`
-							: `${app} cannot ${action} (reused from another terminal)`,
-					);
-				}
+				if (replaced) return;
+				this.flash(
+					isTask
+						? `${app} cannot run right now`
+						: `${app} cannot restart (reused from another terminal)`,
+				);
 			},
-			(error: unknown) => {
-				if (!this.active) return;
-				this.flash(`${app} failed to ${action}: ${getErrorMessage(error)}`);
-			},
+			(error: unknown) =>
+				this.flash(`${app} failed to ${action}: ${getErrorMessage(error)}`),
 		);
 	}
 
 	/** A task not running, or an app stopped or failed: `s` starts it. */
 	private isStopped(app: string): boolean {
 		const state = this.options.output.states.get(app);
-		if (this.taskSet.has(app)) return state?.detail !== "running";
+		if (this.isTask(app)) return state?.detail !== "running";
 		return state?.state === "stopped" || state?.state === "failed";
 	}
 
@@ -1229,9 +1162,8 @@ export class RunTui {
 			return;
 		}
 
-		const isTask = this.taskSet.has(app);
 		if (this.isStopped(app)) {
-			this.triggerRestart(app, isTask ? "Running" : "Starting");
+			this.triggerRestart(app, "Starting");
 			return;
 		}
 
@@ -1244,13 +1176,10 @@ export class RunTui {
 		this.flash(`Stopping ${app}…`, false);
 		void stop(app).then(
 			(stopped) => {
-				if (!this.active) return;
+				const latest = this.options.output.states.get(app)?.state;
 				if (stopped) {
 					this.flash(`Stopped ${app}`);
-					return;
-				}
-				const latest = this.options.output.states.get(app)?.state;
-				if (isTask) {
+				} else if (this.isTask(app)) {
 					this.flash(`${app} is not running`);
 				} else if (latest === "starting") {
 					this.flash(`${app} cannot stop while starting`);
@@ -1260,10 +1189,8 @@ export class RunTui {
 					this.flash(`${app} cannot stop (reused from another terminal)`);
 				}
 			},
-			(error: unknown) => {
-				if (!this.active) return;
-				this.flash(`Could not stop ${app}: ${getErrorMessage(error)}`);
-			},
+			(error: unknown) =>
+				this.flash(`Could not stop ${app}: ${getErrorMessage(error)}`),
 		);
 	}
 
@@ -1273,7 +1200,7 @@ export class RunTui {
 			this.lines = [];
 			this.errorFilters.clear();
 			this.filteredOverviewCache = undefined;
-			this.scroll.set("", 0);
+			this.scrollTo(undefined, 0);
 			this.flash("Cleared Overview");
 			return;
 		}
@@ -1282,20 +1209,18 @@ export class RunTui {
 			return;
 		}
 
-		const screen = this.options.output.screens.get(app);
-		if (screen && screen.term.buffer.active.type !== "normal") {
-			this.flash(`${app} uses full-screen mode and cannot be cleared`);
+		const screen = this.screenOf(app);
+		const refusal = `${app} uses full-screen mode and cannot be cleared`;
+		if (screen?.term.buffer.active.type === "alternate") {
+			this.flash(refusal);
 			return;
 		}
 		this.scrollTo(app, 0);
 		if (screen) {
+			// Its pane redraws once the clear is parsed; the app can have gone
+			// full-screen by then.
 			void screen.clear().then((cleared) => {
-				if (!this.active) return;
-				if (!cleared) {
-					this.flash(`${app} uses full-screen mode and cannot be cleared`);
-				} else {
-					this.invalidate();
-				}
+				if (!cleared) this.flash(refusal);
 			});
 		} else {
 			this.options.output.clearTail(app);
@@ -1319,18 +1244,14 @@ export class RunTui {
 	private updateSearch(query: string, app: string | undefined): void {
 		this.searchQuery = query;
 		this.filteredOverviewCache = undefined;
-		if (!app) {
-			this.scroll.set("", 0);
-			return;
-		}
-		this.refreshAppSearch(app, true);
+		if (app) this.refreshAppSearch(app, true);
+		else this.scrollTo(undefined, 0);
 	}
 
 	private matchingAppRows(app: string): number[] {
-		const { output } = this.options;
-		const term = output.screens.get(app)?.term;
+		const term = this.screenOf(app)?.term;
 		const buffer = term?.buffer.active;
-		const source = buffer ?? output.tail(app);
+		const source = buffer ?? this.options.output.tail(app);
 		if (this.searchSnapshot?.source !== source || this.searchSnapshot.changes) {
 			const rows = survivingRows(this.searchSnapshot, source);
 			this.forgetSearchRows();
@@ -1375,12 +1296,9 @@ export class RunTui {
 		this.searchMatchRows = matches;
 		if (matches.length === 0) {
 			this.searchMatchCursor = -1;
-			return;
-		}
-		if (jumpToLatest || this.searchMatchCursor >= matches.length) {
+		} else if (jumpToLatest || this.searchMatchCursor >= matches.length) {
 			this.searchMatchCursor = matches.length - 1;
-			const targetRow = matches[this.searchMatchCursor];
-			if (targetRow !== undefined) this.scrollToAppRow(app, targetRow);
+			this.scrollToAppRow(app, matches[this.searchMatchCursor]);
 		}
 	}
 
@@ -1395,36 +1313,15 @@ export class RunTui {
 			this.searchMatchCursor < 0
 				? total - 1
 				: (this.searchMatchCursor + delta + total) % total;
-		const targetRow = this.searchMatchRows[this.searchMatchCursor];
-		if (targetRow !== undefined) this.scrollToAppRow(app, targetRow);
+		this.scrollToAppRow(app, this.searchMatchRows[this.searchMatchCursor]);
 	}
 
+	/** Bring content row `row` to the middle of `app`'s pane, as far as it scrolls. */
 	private scrollToAppRow(app: string, row: number): void {
-		const screen = this.options.output.screens.get(app);
 		const paneRows = Math.max(1, this.renderPaneSize().rows);
-		if (!screen) {
-			const tailLen = this.options.output.tail(app).length;
-			const maxScroll = Math.max(0, tailLen - paneRows);
-			if (maxScroll === 0) {
-				this.scrollTo(app, 0);
-				return;
-			}
-			const desiredEnd = clamp(
-				row + Math.ceil(paneRows / 2),
-				paneRows,
-				tailLen,
-			);
-			this.scrollTo(app, clamp(tailLen - desiredEnd, 0, maxScroll));
-			return;
-		}
-		const buffer = screen.term.buffer.active;
-		const desiredTop = clamp(row - Math.floor(paneRows / 2), 0, buffer.baseY);
-		this.scrollTo(app, Math.max(0, buffer.baseY - desiredTop));
-	}
-
-	private infoLines(): readonly string[] {
-		if (!this.cachedInfoLines) this.refreshInfoCache();
-		return this.cachedInfoLines ?? DEFAULT_KEYBINDING_INFO;
+		const max = this.maxScrollFor(app);
+		const top = clamp(row - Math.floor(paneRows / 2), 0, max);
+		this.scrollTo(app, max - top);
 	}
 
 	/**
@@ -1437,50 +1334,25 @@ export class RunTui {
 		const row = Number(match[3]);
 		const pressed = match[4] === "M";
 
-		if (button === 64) {
-			if (this.mode.kind === "info") {
-				this.mode = {
-					kind: "info",
-					scroll: Math.max(0, this.mode.scroll - WHEEL_LINES),
-				};
-			} else {
-				this.scrollBy(WHEEL_LINES);
-			}
-		} else if (button === 65) {
-			if (this.mode.kind === "info") {
-				const maxScroll = Math.max(
-					0,
-					this.infoLines().length - Math.max(1, this.renderPaneSize().rows),
-				);
-				this.mode = {
-					kind: "info",
-					scroll: Math.min(maxScroll, this.mode.scroll + WHEEL_LINES),
-				};
-			} else {
-				this.scrollBy(-WHEEL_LINES);
-			}
+		if (button === 64 || button === 65) {
+			const back = button === 64 ? WHEEL_LINES : -WHEEL_LINES;
+			if (this.mode.kind === "info") this.scrollInfo(this.mode, -back);
+			else this.scrollBy(back);
 		} else if (button === 0 && pressed) {
 			this.clearSelection();
 
-			const side = this.effectiveSidebarWidth();
+			const side = this.sidebarWidth();
 			if (side > 0 && column <= side) {
 				if (this.mode.kind === "interact") return;
-				const sidebar = layoutSidebar(
-					this.sidebarEntries(),
-					this.selected,
-					side,
-					this.renderPaneSize().rows,
-					this.sidebarOffset,
-					this.options.sidebarNotice?.(),
-				);
-				if (sidebar.hitAction(row - PANE_TOP) && this.options.onNoticeAction) {
-					this.leaveOverlayForClick();
-					this.options.onNoticeAction();
-					return;
-				}
+
+				// A hit leaves the info overlay or search, as a key press does.
+				const sidebar = this.layoutSidebar(side, this.renderPaneSize().rows);
 				const hit = sidebar.hitAt(row - PANE_TOP);
-				if (hit !== undefined) {
-					this.leaveOverlayForClick();
+				if (sidebar.hitAction(row - PANE_TOP)) {
+					this.mode = { kind: "navigate" };
+					this.options.notice?.onAction();
+				} else if (hit !== undefined) {
+					this.mode = { kind: "navigate" };
 					this.select(hit);
 				}
 				return;
@@ -1492,10 +1364,8 @@ export class RunTui {
 			const app = this.selectedApp();
 			if (end) {
 				this.selection = {
-					pane: app ?? "",
-					buffer: app
-						? this.options.output.screens.get(app)?.term.buffer.active.type
-						: undefined,
+					pane: app,
+					buffer: this.screenOf(app)?.term.buffer.active.type,
 					anchor: end,
 					head: end,
 					at: `${column};${row}`,
@@ -1520,11 +1390,10 @@ export class RunTui {
 
 			this.selection.dragging = false;
 			const range = this.orderedSelection();
-			const isEmpty =
-				range !== undefined &&
-				range.start.row === range.end.row &&
-				range.start.col === range.end.col;
-			if (!range || isEmpty) this.clearSelection();
+			if (!range) return;
+			const { start, end: last } = range;
+			const isEmpty = start.row === last.row && start.col === last.col;
+			if (isEmpty) this.clearSelection();
 			else this.copySelection(range);
 		}
 	}
@@ -1540,7 +1409,7 @@ export class RunTui {
 			return line && { col: point.col, line };
 		}
 
-		const term = this.options.output.screens.get(app)?.term;
+		const term = this.screenOf(app)?.term;
 		if (!term) return undefined;
 
 		const buffer = term.buffer.active;
@@ -1575,49 +1444,39 @@ export class RunTui {
 	): { row: number; col: number } | undefined {
 		const pane = this.renderPaneSize();
 		if (pane.rows === 0) return undefined;
-		const side = this.effectiveSidebarWidth();
+		const side = this.sidebarWidth();
 		const paneStartCol = side > 0 ? side + 2 : 1;
 		const x = clamp(column - paneStartCol, 0, pane.cols - 1);
 		const y = clamp(row - PANE_TOP, 0, pane.rows - 1);
-		if (!this.selectedApp()) {
-			const rowMap = this.overviewLayout(pane).rowMap;
-			const mapped = rowMap[y] ?? rowMap.find((entry) => entry !== undefined);
-			if (!mapped) return undefined;
-			const plainCol = mapped.plainStart + Math.max(0, x - mapped.visualIndent);
-			return {
-				row: mapped.lineIndex,
-				col:
-					mapped.plainEnd < Number.MAX_SAFE_INTEGER
-						? Math.min(
-								plainCol,
-								Math.max(mapped.plainStart, mapped.plainEnd - 1),
-							)
-						: plainCol,
-			};
-		}
-		const content = this.contentRow(y);
-		return content === undefined ? undefined : { row: content, col: x };
+
+		const rowMap = this.rowMap(pane);
+		const mapped = rowMap[y] ?? rowMap.find((entry) => entry !== undefined);
+		if (!mapped) return undefined;
+		const col = mapped.plainStart + Math.max(0, x - mapped.visualIndent);
+		const last = Math.max(mapped.plainStart, mapped.plainEnd - 1);
+		return { row: mapped.lineIndex, col: Math.min(col, last) };
 	}
 
 	private overviewLayout(pane: { cols: number; rows: number }) {
 		return layoutOverview(this.overviewLines(), {
 			width: pane.cols,
 			height: pane.rows,
-			scroll: this.scroll.get("") ?? 0,
+			scroll: this.scrollOf(undefined),
 			nameWidth: this.overviewNameWidth(),
 			wrap: this.wrapOverview,
-			query: this.searchQuery || undefined,
+			query: this.searchQuery,
 		});
 	}
 
-	/** Absolute buffer row on screen row `y` of the selected app pane. */
-	private contentRow(y: number): number | undefined {
+	/** The content each row of the shown pane draws: Overview lines, or rows of the app's buffer. */
+	private rowMap(pane: { cols: number; rows: number }) {
 		const app = this.selectedApp();
-		if (!app) return undefined;
-		const screen = this.options.output.screens.get(app);
-		if (!screen) return undefined;
-		const buffer = screen.term.buffer.active;
-		return Math.max(0, buffer.baseY - this.scrollOf(app)) + y;
+		if (!app) return this.overviewLayout(pane).rowMap;
+
+		const buffer = this.screenOf(app)?.term.buffer.active;
+		if (!buffer) return [];
+		const top = Math.max(0, buffer.baseY - this.scrollOf(app));
+		return Array.from({ length: pane.rows }, (_, y) => wholeRow(top + y));
 	}
 
 	/**
@@ -1628,10 +1487,7 @@ export class RunTui {
 	private orderedSelection() {
 		const selection = this.selection;
 		if (!selection) return undefined;
-		const app = this.selectedApp();
-		const buffer = app
-			? this.options.output.screens.get(app)?.term.buffer.active.type
-			: undefined;
+		const buffer = this.screenOf(this.selectedApp())?.term.buffer.active.type;
 
 		const anchor = this.resolve(selection.anchor);
 		const head = this.resolve(selection.head);
@@ -1658,12 +1514,14 @@ export class RunTui {
 		const app = this.selectedApp();
 		const nameWidth = this.overviewNameWidth();
 		const lines = this.overviewLines();
-		const buffer = app
-			? this.options.output.screens.get(app)?.term.buffer.active
-			: undefined;
+		const buffer = this.screenOf(app)?.term.buffer.active;
 
 		// The app's terminal is the pane's size: the width it wraps at.
 		const { cols } = this.paneSize();
+		// Ending at the pane's edge (where a cut-off line shows "…") means
+		// the rest of the line too; when Overview wrap is on, every column is visible.
+		const isCutOff = app !== undefined || !this.wrapOverview;
+		const toEdge = isCutOff && range.end.col >= cols - 1;
 
 		let text = "";
 		// How the row being added continues the one above, when the app
@@ -1671,19 +1529,11 @@ export class RunTui {
 		let joint: string | undefined;
 		for (let row = range.start.row; row <= range.end.row; row++) {
 			// Whole lines, not what fits on screen: a cut-off line copies in full.
-			const overviewLine = lines[row];
-			let full = "";
-			if (app) {
-				full = buffer?.getLine(row)?.translateToString(true) ?? "";
-			} else if (overviewLine) {
-				full = overviewPlainLine(overviewLine, nameWidth);
-			}
+			const full = app
+				? (buffer?.getLine(row)?.translateToString(true) ?? "")
+				: overviewPlainLine(lines[row], nameWidth);
 
 			const from = row === range.start.row ? range.start.col : 0;
-			// Ending at the pane's edge (where a cut-off line shows "…") means
-			// the rest of the line too; when Overview wrap is on, every column is visible.
-			const toEdge =
-				!app && this.wrapOverview ? false : range.end.col >= cols - 1;
 			const piece =
 				row === range.end.row && !toEdge
 					? Bun.sliceAnsi(full, from, range.end.col + 1)
@@ -1729,23 +1579,22 @@ export class RunTui {
 				? Math.max(0, count - 1)
 				: Math.max(0, count - visibleRows);
 		}
-		const screen = this.options.output.screens.get(app);
+		const screen = this.screenOf(app);
 		if (screen) return screen.term.buffer.active.baseY;
 		return Math.max(0, this.options.output.tail(app).length - visibleRows);
 	}
 
 	private scrollBy(lines: number): void {
 		const app = this.selectedApp();
-		const key = app ?? "";
 		const max = this.maxScrollFor(app);
-		this.scrollTo(key, clamp(this.scrollOf(key) + lines, 0, max));
+		this.scrollTo(app, clamp(this.scrollOf(app) + lines, 0, max));
 	}
 
-	/** How many lines pane `key` ("" the Overview) is scrolled back now. */
-	private scrollOf(key: string): number {
-		const anchor = this.anchors.get(key);
-		const buffer = this.options.output.screens.get(key)?.term.buffer.active;
-		if (!anchor || !buffer) return this.scroll.get(key) ?? 0;
+	/** How many lines `app`'s pane, or the Overview, is scrolled back now. */
+	private scrollOf(app: string | undefined): number {
+		const anchor = this.anchors.get(app);
+		const buffer = this.screenOf(app)?.term.buffer.active;
+		if (!anchor || !buffer) return this.scroll.get(app) ?? 0;
 
 		// Its row was trimmed away: the oldest one kept is the closest.
 		if (anchor.isDisposed) return buffer.baseY;
@@ -1753,22 +1602,23 @@ export class RunTui {
 	}
 
 	/**
-	 * Scroll pane `key` to `lines` back. An app's pane is held by a marker on
-	 * its top row, so it stays on the same text while the app prints; the
-	 * Overview's lines are counted as they arrive instead (`start()`).
+	 * Scroll `app`'s pane, or the Overview, to `lines` back. An app's pane is
+	 * held by a marker on its top row, so it stays on the same text while the
+	 * app prints; the Overview's lines are counted as they arrive instead
+	 * (`start()`).
 	 */
-	private scrollTo(key: string, lines: number): void {
-		this.anchors.get(key)?.dispose();
-		this.anchors.delete(key);
-		this.scroll.set(key, lines);
+	private scrollTo(app: string | undefined, lines: number): void {
+		this.anchors.get(app)?.dispose();
+		this.anchors.delete(app);
+		this.scroll.set(app, lines);
 
-		const term = this.options.output.screens.get(key)?.term;
+		const term = this.screenOf(app)?.term;
 		const buffer = term?.buffer.active;
 		if (!term || !buffer || lines === 0 || buffer.type === "alternate") return;
 
 		const top = buffer.baseY - lines;
 		const anchor = term.registerMarker(top - (buffer.baseY + buffer.cursorY));
-		if (anchor) this.anchors.set(key, anchor);
+		if (anchor) this.anchors.set(app, anchor);
 	}
 
 	/**
@@ -1786,110 +1636,84 @@ export class RunTui {
 		);
 	}
 
-	private buildMergedOverviewLog(dir: string): string | undefined {
-		if (!existsSync(dir)) return undefined;
-		let files: string[];
-		try {
-			files = readdirSync(dir)
-				.filter((name) => name.endsWith(".log"))
-				.sort();
-		} catch {
-			return undefined;
-		}
-		if (files.length === 0) return undefined;
-
+	/** Every app's log in `dir` as one temporary file, in time order; undefined when there is nothing to show. */
+	private mergeLogs(dir: string): string | undefined {
 		const entries: Array<{ time: string; line: string }> = [];
 		const nameWidth = this.overviewNameWidth();
-		for (const file of files) {
-			const appName = file.slice(0, -".log".length);
-			let content: string;
-			try {
-				content = readFileSync(join(dir, file), "utf8");
-			} catch {
-				continue;
-			}
-			for (const raw of content.split("\n")) {
-				if (!raw) continue;
-				const space = raw.indexOf(" ");
+		const readLog = (file: string) => {
+			const app = file.slice(0, -".log".length).padEnd(nameWidth);
+			for (const row of readFileSync(join(dir, file), "utf8").split("\n")) {
+				const space = row.indexOf(" ");
 				if (space <= 0) continue;
-				const iso = raw.slice(0, space);
-				const text = raw.slice(space + 1);
-				entries.push({
-					time: iso,
-					line: `${iso.slice(11, 19)} ${appName.padEnd(nameWidth)}  ${text}`,
-				});
+				const time = row.slice(0, space);
+				const line = `${time.slice(11, 19)} ${app}  ${row.slice(space + 1)}`;
+				entries.push({ time, line });
 			}
-		}
-		if (entries.length === 0) return undefined;
+		};
 
-		entries.sort((a, b) => a.time.localeCompare(b.time));
-		const tmpPath = join(dir, `.overview-${process.pid}.tmp`);
 		try {
-			writeFileSync(
-				tmpPath,
-				`${entries.map((entry) => entry.line).join("\n")}\n`,
-			);
-			return tmpPath;
+			for (const file of readdirSync(dir).sort()) {
+				if (!file.endsWith(".log")) continue;
+				try {
+					readLog(file);
+				} catch {
+					// Rotated since the listing: the others are still worth showing.
+				}
+			}
+			if (entries.length === 0) return undefined;
+
+			entries.sort((a, b) => a.time.localeCompare(b.time));
+			const merged = join(dir, `.overview-${process.pid}.tmp`);
+			const lines = entries.map((entry) => entry.line);
+			writeFileSync(merged, `${lines.join("\n")}\n`);
+			return merged;
 		} catch {
 			return undefined;
-		}
-	}
-
-	private cleanupPagerTemp(): void {
-		const path = this.pagerTempPath;
-		if (!path) return;
-		this.pagerTempPath = undefined;
-		try {
-			rmSync(path, { force: true });
-		} catch {
-			// Best-effort temp cleanup.
 		}
 	}
 
 	private async openLog(app: string | undefined): Promise<void> {
-		if (this.suspended) return;
-		const path = this.options.logPath?.(app);
+		const path = this.options.logPath(app);
 		if (!path) {
 			this.flash("No log file");
 			return;
 		}
 
 		this.options.output.logs?.flush();
-		let pagerPath = path;
-		if (!app) {
-			const merged = this.buildMergedOverviewLog(path);
-			if (!merged) {
-				this.open(path);
-				return;
-			}
-			pagerPath = merged;
-			this.pagerTempPath = merged;
+		const merged = app ? undefined : this.mergeLogs(path);
+		if (!app && !merged) {
+			this.open(path);
+			return;
 		}
 
 		// Hand the terminal to the pager, then take it back. The pager reads
 		// the keys meanwhile: this process stops reading stdin altogether.
-		this.suspended = true;
 		clearTimeout(this.escTimer);
 		this.pending = "";
 		this.stdin.off("data", this.onInput);
 		this.stdin.pause();
 		this.restoreTerminal();
 
-		const pager = splitCommandLine(process.env.PAGER || "less +G");
-		if (pager.length === 0) pager.push("less", "+G");
+		const releaseInterrupts = holdInterrupts(() => this.pager?.kill());
+		this.releasePager = () => {
+			releaseInterrupts();
+			try {
+				if (merged) rmSync(merged, { force: true });
+			} catch {
+				// Best-effort temp cleanup.
+			}
+		};
+		const command = splitCommandLine(process.env.PAGER?.trim() || "less +G");
 		try {
-			this.pager = Bun.spawn([...pager, pagerPath], {
+			this.pager = Bun.spawn([...command, merged ?? path], {
 				stdio: ["inherit", "inherit", "inherit"],
 			});
-			this.releaseInterrupts = holdInterrupts(() => this.pager?.kill());
 			await this.pager.exited;
 		} catch {
-			this.flash(`Could not run ${pager[0]}`);
+			this.flash(`Could not run ${command[0]}`);
 		} finally {
-			this.cleanupPagerTemp();
-			this.releaseInterrupts?.();
+			this.releasePager();
 			this.pager = undefined;
-			this.suspended = false;
 
 			// The run may have ended while the pager was open: then the
 			// terminal is the user's again and must stay restored.
@@ -1898,22 +1722,20 @@ export class RunTui {
 				this.stdin.setRawMode?.(true);
 				this.stdin.on("data", this.onInput);
 				this.stdin.resume();
-				this.frame = [];
-				this.invalidate();
+				this.repaint();
 			}
 		}
 	}
 
 	private urlTargets(): [string, string][] {
 		return this.options.apps.flatMap((app) => {
-			if (this.taskSet.has(app) || this.notStarted(app)) return [];
-			const url = this.options.urlFor(app);
-			return url ? [[app, url] as [string, string]] : [];
+			const url = this.urlOf(app);
+			return url ? [[app, url]] : [];
 		});
 	}
 
 	private liveActions(): (TuiAction & { url: string })[] {
-		return (this.options.actions ?? []).flatMap((action) => {
+		return this.options.actions.flatMap((action) => {
 			const url = this.options.output.captured
 				.get(action.app)
 				?.get(action.open);
@@ -1933,45 +1755,35 @@ export class RunTui {
 		return this.filteredOverviewCache;
 	}
 
-	private sidebarEntries() {
+	private sidebarEntries(): SidebarEntry[] {
 		return this.options.apps.map((name) => {
 			const state = this.options.output.states.get(name);
 			return {
 				name,
-				state: this.notStarted(name) ? ("off" as const) : state?.state,
+				state: this.notStarted(name) ? "off" : state?.state,
 				detail: state?.detail,
 				unread: this.unread.has(name),
-				kind: this.taskSet.has(name) ? ("task" as const) : ("app" as const),
+				kind: this.isTask(name) ? "task" : "app",
 			};
 		});
 	}
 
 	private render(): void {
-		if (!this.active || this.suspended || !this.dirty) return;
+		if (!this.active || this.pager || !this.dirty) return;
 
 		this.dirty = false;
 		this.lastRender = performance.now();
 
 		const { cols, rows } = this.size();
-		const side = this.effectiveSidebarWidth();
+		const side = this.sidebarWidth();
 		const pane = this.renderPaneSize();
 		const app = this.selectedApp();
-		const { output } = this.options;
-
-		for (const [name, screen] of output.screens) this.hookScreen(name, screen);
 
 		let body: string[];
 		if (pane.rows === 0) {
 			body = [];
 		} else if (side > 0) {
-			const sidebar = layoutSidebar(
-				this.sidebarEntries(),
-				this.selected,
-				side,
-				pane.rows,
-				this.sidebarOffset,
-				this.options.sidebarNotice?.(),
-			);
+			const sidebar = this.layoutSidebar(side, pane.rows);
 			this.sidebarOffset = sidebar.nextOffset;
 			const main = this.renderMain(app, pane);
 			body = sidebar.rows.map(
@@ -1993,13 +1805,9 @@ export class RunTui {
 		this.frame = next;
 
 		// The app's own cursor, where it is, while keys go to it.
-		const screen = app ? output.screens.get(app) : undefined;
-		const showAppCursor =
-			this.mode.kind === "interact" &&
-			screen?.cursorVisible &&
-			this.scrollOf(app ?? "") === 0 &&
-			pane.rows > 0;
-		if (showAppCursor && screen) {
+		const screen =
+			this.mode.kind === "interact" ? this.screenOf(app) : undefined;
+		if (screen?.cursorVisible && this.scrollOf(app) === 0 && pane.rows > 0) {
 			const buffer = screen.term.buffer.active;
 			const paneStartCol = side > 0 ? side + 2 : 1;
 			const cursorRow = Math.min(buffer.cursorY + PANE_TOP, rows - 1);
@@ -2016,240 +1824,172 @@ export class RunTui {
 		app: string | undefined,
 		pane: { cols: number; rows: number },
 	): string[] {
-		const { output } = this.options;
-
-		const overlay = typedSwitch(this.mode, "kind", {
-			info: ({ scroll }) =>
-				renderInfo(this.infoLines(), pane.cols, pane.rows, scroll),
-			picker: ({ index: picked, intent }) => {
-				const targets = this.urlTargets();
-				const prompt =
-					intent === "copy" ? " Copy which app URL?" : " Open which app?";
-				const rows = [
-					fit(pc.bold(prompt), pane.cols),
-					...targets.map(([name, url], index) => {
+		const overlay = typedSwitch(
+			this.mode,
+			"kind",
+			{
+				info: ({ lines, scroll }) =>
+					renderInfo(lines, pane.cols, pane.rows, scroll),
+				picker: ({ index: picked, intent }) => {
+					const prompt =
+						intent === "copy" ? " Copy which app URL?" : " Open which app?";
+					const choices = this.urlTargets().map(([name, url], index) => {
 						const label =
 							index === picked
 								? pc.inverse(` ${name} `)
 								: ` ${colorizeName(name)} `;
-						return fit(`${label} ${pc.dim(url)}`, pane.cols);
-					}),
-				];
-				while (rows.length < pane.rows) rows.push(" ".repeat(pane.cols));
-				return rows.slice(0, pane.rows);
+						return `${label} ${pc.dim(url)}`;
+					});
+					const lines = [pc.bold(prompt), ...choices];
+					return renderInfo(lines, pane.cols, pane.rows, 0);
+				},
 			},
-			navigate: () => undefined,
-			interact: () => undefined,
-			search: () => undefined,
-		});
+			() => undefined,
+		);
 		if (overlay) return overlay;
 
 		if (!app) {
-			const overview = this.overviewLayout(pane);
-			return this.highlight(overview.rows, pane.cols, overview.rowMap);
+			const { rows, rowMap } = this.overviewLayout(pane);
+			return this.highlight(rows, pane.cols, rowMap);
 		}
 
 		if (this.notStarted(app)) {
-			const rows = [
-				fit(` ${colorizeName(app)} is not part of this run yet.`, pane.cols),
-				fit(
-					pc.dim(` Press ${pc.bold("r")} or ${pc.bold("s")} to start it.`),
-					pane.cols,
-				),
+			const lines = [
+				` ${colorizeName(app)} is not part of this run yet.`,
+				pc.dim(` Press ${pc.bold("r")} or ${pc.bold("s")} to start it.`),
 			];
-			while (rows.length < pane.rows) rows.push(" ".repeat(pane.cols));
-			return rows.slice(0, pane.rows);
+			return renderInfo(lines, pane.cols, pane.rows, 0);
 		}
 
+		const marked = (row: string) =>
+			highlightMatches(row, this.searchQuery, pane.cols);
+
 		// No terminal for this app: show the lines it printed.
-		const screen = output.screens.get(app);
-		if (!screen) {
-			const tail = output.tail(app);
-			const end = Math.max(0, tail.length - (this.scroll.get(app) ?? 0));
+		const buffer = this.screenOf(app)?.term.buffer.active;
+		if (!buffer) {
+			const tail = this.options.output.tail(app);
+			const end = Math.max(0, tail.length - this.scrollOf(app));
 			const visible = tail.slice(Math.max(0, end - pane.rows), end);
-			const rows = visible.map((line) => {
-				const rendered = fit(line, pane.cols);
-				return this.searchQuery
-					? highlightMatches(rendered, this.searchQuery, pane.cols)
-					: rendered;
-			});
+			const rows = visible.map((line) => marked(fit(line, pane.cols)));
 			while (rows.length < pane.rows) rows.unshift(" ".repeat(pane.cols));
 			return rows;
 		}
 
-		const buffer = screen.term.buffer.active;
-		const start = Math.max(0, buffer.baseY - this.scrollOf(app));
+		const rowMap = this.rowMap(pane);
 		const cell = buffer.getNullCell();
-
-		return this.highlight(
-			Array.from({ length: pane.rows }, (_, y) => {
-				const rendered = renderScreenRow(
-					buffer.getLine(start + y),
-					pane.cols,
-					cell,
-				);
-				return this.searchQuery
-					? highlightMatches(rendered, this.searchQuery, pane.cols)
-					: rendered;
-			}),
-			pane.cols,
-		);
+		const rows = rowMap.map((mapped) => {
+			const line = mapped && buffer.getLine(mapped.lineIndex);
+			return marked(renderScreenRow(line, pane.cols, cell));
+		});
+		return this.highlight(rows, pane.cols, rowMap);
 	}
 
 	/** The pane's rows with the selection, if it is in this pane, reversed. */
 	private highlight(
 		rows: string[],
 		width: number,
-		overviewRowMap?: readonly (OverviewRowMap | undefined)[],
+		rowMap: readonly (RowMap | undefined)[],
 	): string[] {
-		if (this.selection?.pane !== (this.selectedApp() ?? "")) return rows;
+		if (this.selection?.pane !== this.selectedApp()) return rows;
 
 		const range = this.orderedSelection();
 		if (!range) return rows;
 
 		return rows.map((row, y) => {
-			if (overviewRowMap) {
-				const mapped = overviewRowMap[y];
-				const inRange =
-					mapped !== undefined &&
-					mapped.lineIndex >= range.start.row &&
-					mapped.lineIndex <= range.end.row;
-				if (!inRange) return row;
+			const mapped = rowMap[y];
+			const inRange =
+				mapped !== undefined &&
+				mapped.lineIndex >= range.start.row &&
+				mapped.lineIndex <= range.end.row;
+			if (!inRange) return row;
 
-				const selStart =
-					mapped.lineIndex === range.start.row ? range.start.col : 0;
-				const selEnd =
-					mapped.lineIndex === range.end.row
-						? range.end.col + 1
-						: Number.MAX_SAFE_INTEGER;
-				if (selEnd <= mapped.plainStart || selStart >= mapped.plainEnd) {
-					return row;
-				}
-				const from =
-					mapped.visualIndent + Math.max(0, selStart - mapped.plainStart);
-				const spanCap = Math.min(mapped.plainEnd, selEnd) - mapped.plainStart;
-				const to = Math.min(width, mapped.visualIndent + spanCap);
-				if (to <= from) return row;
-				return highlightColumns(row, Math.min(from, width), to, width);
-			}
-
-			const content = this.contentRow(y);
-			const isSelected =
-				content !== undefined &&
-				content >= range.start.row &&
-				content <= range.end.row;
-			if (!isSelected) return row;
-
-			const from = content === range.start.row ? range.start.col : 0;
-			const to = content === range.end.row ? range.end.col + 1 : width;
-			return highlightColumns(row, from, to, width);
+			const selStart =
+				mapped.lineIndex === range.start.row ? range.start.col : 0;
+			const selEnd =
+				mapped.lineIndex === range.end.row
+					? range.end.col + 1
+					: Number.MAX_SAFE_INTEGER;
+			const from =
+				mapped.visualIndent + Math.max(0, selStart - mapped.plainStart);
+			const spanCap = Math.min(mapped.plainEnd, selEnd) - mapped.plainStart;
+			const to = Math.min(width, mapped.visualIndent + spanCap);
+			return from < to ? highlightColumns(row, from, to, width) : row;
 		});
 	}
 
 	private header(app: string | undefined, side: number, cols: number): string {
-		const scrolledBack = (lines: number) =>
-			lines > 0 ? pc.yellow(`  ↑ ${lines} lines · End to follow`) : "";
+		const badge = pc.inverse(pc.bold(" buncargo "));
+		const title =
+			this.mode.kind === "info"
+				? ` ${pc.bold("Environment & Keys")}  ${pc.dim("↑↓ scroll · Esc close")}`
+				: this.paneTitle(app);
+		if (side === 0) return fit(`${badge}${title}`, cols);
 
-		const paneTitle = (): string => {
-			if (!app) {
-				const filter = this.errorsOnly
-					? pc.yellow("  errors and warnings only")
-					: "";
-				const wrap = this.wrapOverview ? pc.dim("  wrap") : "";
-				const search = this.searchQuery
-					? pc.cyan(
-							`  /${this.searchQuery} (${this.overviewLines().length} matches)`,
-						)
-					: "";
-				return ` Overview${filter}${wrap}${search}${scrolledBack(this.scroll.get("") ?? 0)}`;
-			}
-			const url =
-				this.taskSet.has(app) || this.notStarted(app)
-					? undefined
-					: this.options.urlFor(app);
+		const profileTag = this.options.profile
+			? ` ${pc.dim(this.options.profile)}`
+			: "";
+		const left = fit(`${badge}${profileTag}`, side);
+		return `${left}${pc.dim("│")}${fit(title, Math.max(0, cols - side - 1))}`;
+	}
+
+	private paneTitle(app: string | undefined): string {
+		let title: string;
+		let matches: string;
+		if (app) {
+			const url = this.urlOf(app);
 			// A link the terminal opens on its own machine, which is where the
 			// browser is when buncargo runs on a remote server.
 			const address = url
 				? `  ${formatHyperlink(url, pc.cyan(url), true)}`
 				: "";
-			let search = "";
-			if (this.searchQuery) {
-				const matchLabel =
-					this.searchMatchRows.length === 0
-						? "0 matches"
-						: `${this.searchMatchCursor + 1}/${this.searchMatchRows.length}`;
-				search = pc.cyan(`  /${this.searchQuery} (${matchLabel})`);
-			}
-			const interacting =
-				this.mode.kind === "interact"
-					? pc.green("  keys go to the app · Esc to leave")
-					: "";
-			return ` ${colorizeName(app)}${address}${search}${scrolledBack(this.scrollOf(app))}${interacting}`;
-		};
-
-		const title = typedSwitch(this.mode, "kind", {
-			info: () =>
-				` ${pc.bold("Environment & Keys")}  ${pc.dim("↑↓ scroll · Esc close")}`,
-			navigate: paneTitle,
-			interact: paneTitle,
-			picker: paneTitle,
-			search: paneTitle,
-		});
-
-		if (side === 0) {
-			const badge = pc.inverse(pc.bold(" buncargo "));
-			return fit(`${badge}${title}`, cols);
+			title = `${colorizeName(app)}${address}`;
+			const found = this.searchMatchRows.length;
+			matches =
+				found === 0 ? "0 matches" : `${this.searchMatchCursor + 1}/${found}`;
+		} else {
+			const filter = this.errorsOnly
+				? pc.yellow("  errors and warnings only")
+				: "";
+			const wrap = this.wrapOverview ? pc.dim("  wrap") : "";
+			title = `Overview${filter}${wrap}`;
+			matches = `${this.overviewLines().length} matches`;
 		}
 
-		const profileTag = this.options.profile
-			? ` ${pc.dim(this.options.profile)}`
+		const search = this.searchQuery
+			? pc.cyan(`  /${this.searchQuery} (${matches})`)
 			: "";
-		const left = fit(`${pc.inverse(pc.bold(" buncargo "))}${profileTag}`, side);
-		return `${left}${pc.dim("│")}${fit(title, Math.max(0, cols - side - 1))}`;
+		const back = this.scrollOf(app);
+		const scrolledBack =
+			back > 0 ? pc.yellow(`  ↑ ${back} lines · End to follow`) : "";
+		const interacting =
+			this.mode.kind === "interact"
+				? pc.green("  keys go to the app · Esc to leave")
+				: "";
+		return ` ${title}${search}${scrolledBack}${interacting}`;
 	}
 
 	private footer(app: string | undefined, cols: number): string {
-		const modeFooter = typedSwitch(this.mode, "kind", {
+		const text = typedSwitch(this.mode, "kind", {
 			search: () => {
-				const status = app
-					? `${this.searchMatchRows.length} matches`
-					: `${this.overviewLines().length} matches`;
-				const hint = pc.dim(`${status} · Enter apply · Esc cancel`);
-				return fit(
-					` ${pc.cyan("/")}${this.searchQuery}${pc.inverse(" ")}  ${hint}`,
-					cols,
-				);
+				const matches = (app ? this.searchMatchRows : this.overviewLines())
+					.length;
+				const hint = pc.dim(`${matches} matches · Enter apply · Esc cancel`);
+				return `${pc.cyan("/")}${this.searchQuery}${pc.inverse(" ")}  ${hint}`;
 			},
 			info: () =>
-				fit(
-					` ${pc.bold("↑↓ / Ctrl-U D")} scroll · ${pc.bold("i / Esc")} close`,
-					cols,
-				),
-			picker: ({ intent }) => {
-				const verb = intent === "copy" ? "copy" : "open";
-				return fit(
-					` ${pc.bold("↑↓")} choose · ${pc.bold("Enter")} ${verb} · ${pc.bold("Esc")} cancel`,
-					cols,
-				);
-			},
+				`${pc.bold("↑↓ / Ctrl-U D")} scroll · ${pc.bold("i / Esc")} close`,
+			picker: ({ intent }) =>
+				`${pc.bold("↑↓")} choose · ${pc.bold("Enter")} ${intent} · ${pc.bold("Esc")} cancel`,
 			interact: () =>
-				this.message
-					? fit(` ${this.message}`, cols)
-					: fit(
-							` ${pc.green("●")} interacting with ${app} · ${pc.bold("Esc")} back to buncargo`,
-							cols,
-						),
-			navigate: () =>
-				this.message ? fit(` ${this.message}`, cols) : undefined,
+				this.message ||
+				`${pc.green("●")} interacting with ${app} · ${pc.bold("Esc")} back to buncargo`,
+			navigate: () => this.message,
 		});
-		if (modeFooter !== undefined) return modeFooter;
+		if (text) return fit(` ${text}`, cols);
 
 		return renderFooter(
-			this.hints(app).map((hint) => {
-				const space = hint.indexOf(" ");
-				if (space < 0) return pc.bold(hint);
-				return `${pc.bold(hint.slice(0, space))} ${hint.slice(space + 1)}`;
-			}),
+			// Each hint starts with its key.
+			this.hints(app).map((hint) => hint.replace(/^\S+/, pc.bold)),
 			this.liveActions(),
 			cols,
 		);
@@ -2258,7 +1998,7 @@ export class RunTui {
 	/** The footer's keys for the selected app, or the Overview's. */
 	private hints(app: string | undefined): string[] {
 		// A declared app action on the same key wins it; the box stays clickable.
-		const noticeAction = this.options.sidebarNotice?.()?.action;
+		const noticeAction = this.options.notice?.box().action;
 		const noticeHint =
 			noticeAction &&
 			!this.liveActions().some((action) => action.key === noticeAction.key)
@@ -2288,22 +2028,16 @@ export class RunTui {
 			];
 		}
 
-		const isTask = this.taskSet.has(app);
+		const isTask = this.isTask(app);
 		const isStopped = this.isStopped(app);
-		const stopHint = isTask
-			? isStopped
-				? []
-				: ["s stop"]
-			: [isStopped ? "s start" : "s stop"];
 
 		return [
 			"↑↓ select",
-			...(!isTask && this.options.output.screens.has(app)
-				? ["enter interact"]
-				: []),
-			...(!isTask && this.options.urlFor(app) ? ["o open"] : []),
+			...(this.canInteract(app) ? ["enter interact"] : []),
+			...(this.urlOf(app) ? ["o open"] : []),
 			isTask ? "r run" : "r restart",
-			...stopHint,
+			// `r run` is what starts an idle task.
+			...(isTask && isStopped ? [] : [isStopped ? "s start" : "s stop"]),
 			...noticeHint,
 			"/ find",
 			...(this.searchQuery ? ["n/N match"] : []),

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
 	existsSync,
@@ -22,7 +22,7 @@ import {
 import {
 	type CheckoutFileSpec,
 	checkoutFileErrors,
-	checkoutFileSpecs,
+	declaredCheckoutFiles,
 } from "./spec";
 import {
 	MAX_FILE_BYTES,
@@ -57,11 +57,21 @@ interface Repo {
 	dir: string;
 	root: string;
 	store: string;
-	lines: string[];
 }
 
 useTempHome();
 const tempDir = useTempDirs();
+
+/** What was said on stderr. */
+const lines: string[] = [];
+let stderr: ReturnType<typeof spyOn>;
+beforeEach(() => {
+	lines.length = 0;
+	stderr = spyOn(console, "error").mockImplementation((line: string) => {
+		lines.push(line);
+	});
+});
+afterEach(() => stderr.mockRestore());
 
 function makeRepo(): Repo {
 	const dir = tempDir("buncargo-files-");
@@ -73,7 +83,7 @@ function makeRepo(): Repo {
 		join(root, ".gitignore"),
 		".env*\n!.env.example\n.buncargo/\napps/*/.env\n",
 	);
-	return { dir, root, store: storeDir(KEY), lines: [] };
+	return { dir, root, store: storeDir(KEY) };
 }
 
 const spec = (path = ENV, extra: Partial<CheckoutFileSpec> = {}) => [
@@ -85,10 +95,7 @@ function sync(
 	specs = spec(),
 	options: Parameters<typeof syncCheckoutFiles>[2] = {},
 ) {
-	return syncCheckoutFiles(repo.root, specs, {
-		log: (line) => repo.lines.push(line),
-		...options,
-	});
+	return syncCheckoutFiles(repo.root, specs, options);
 }
 
 function writeLocal(repo: Repo, text: string, path = ENV): void {
@@ -131,6 +138,15 @@ function readBase(repo: Repo, path = ENV): string | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/** The one copy backed up before it was replaced, if any was. */
+function readBackup(repo: Repo): string | undefined {
+	const backups = join(repo.root, ".buncargo", "files-backup");
+	if (!existsSync(backups)) return undefined;
+	const [stamp, ...more] = readdirSync(backups);
+	expect(more).toEqual([]);
+	return readFileSync(join(backups, stamp, ENV), "utf8");
 }
 
 const hash = (text: string) => sha256Hex(Buffer.from(text));
@@ -240,6 +256,25 @@ describe("syncCheckoutFiles", () => {
 		expect(report.files[0]?.state).toBe("in-sync");
 	});
 
+	it("forgets only the file whose recorded base is damaged", async () => {
+		const repo = makeRepo();
+		const other = ".env.other";
+		const specs = [...spec(), ...spec(other)];
+		seedStore(repo, "A=1\n");
+		seedStore(repo, "B=1\n", other);
+		await sync(repo, specs);
+
+		const statePath = join(repo.root, ".buncargo", "files.json");
+		const state = JSON.parse(readFileSync(statePath, "utf8"));
+		state.files[other] = { base: null };
+		writeFileSync(statePath, JSON.stringify(state));
+		seedStore(repo, "A=2\n");
+		await sync(repo, specs);
+
+		// Untouched here, so it still follows the store.
+		expect(readLocal(repo)).toBe("A=2\n");
+	});
+
 	it("leaves a file nobody has missing and writes nothing", async () => {
 		const repo = makeRepo();
 		const report = await sync(repo);
@@ -280,13 +315,13 @@ describe("syncCheckoutFiles", () => {
 		await sync(repo);
 		seedStore(repo, "A=new\n");
 		tearStoreData(repo);
-		repo.lines.length = 0;
+		lines.length = 0;
 
 		const report = await sync(repo);
 
 		expect(readLocal(repo)).toBe("A=old\n");
 		expect(report.files[0]?.state).toBe("store-newer");
-		expect(repo.lines.join("\n")).toContain(`buncargo files save ${ENV}`);
+		expect(lines.join("\n")).toContain(`buncargo files save ${ENV}`);
 	});
 
 	it("records the base of a copy that already matches the store", async () => {
@@ -302,13 +337,13 @@ describe("syncCheckoutFiles", () => {
 		seedStore(repo, "SECRET=old\n");
 		await sync(repo);
 		seedStore(repo, "SECRET=new\n");
-		repo.lines.length = 0;
+		lines.length = 0;
 		await sync(repo);
 		expect(readLocal(repo)).toBe("SECRET=new\n");
 		expect(readBase(repo)).toBe(hash("SECRET=new\n"));
-		expect(repo.lines).toHaveLength(1);
-		expect(repo.lines[0]).toContain(`Updated ${ENV} from the file store`);
-		expect(repo.lines.join("")).not.toContain("new");
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain(`Updated ${ENV} from the file store`);
+		expect(lines.join("")).not.toContain("new");
 	});
 
 	it("leaves a conflict and warns with the fix", async () => {
@@ -323,22 +358,22 @@ describe("syncCheckoutFiles", () => {
 			state: "conflict",
 			mergeable: true,
 		});
-		const warning = repo.lines.join("\n");
+		const warning = lines.join("\n");
 		expect(warning).toContain(`buncargo files merge ${ENV}`);
 		expect(warning).toContain(`buncargo files save ${ENV}`);
 		expect(warning).toContain(`buncargo files pull --force ${ENV}`);
 		expect(warning).not.toContain("mine");
 
 		// Not dotenv: merge cannot apply, so it is not offered.
-		repo.lines.length = 0;
+		lines.length = 0;
 		writeLocal(repo, '{"a": "mine"}\n');
 		const json = await sync(repo);
 		expect(json.files[0]).toMatchObject({
 			state: "conflict",
 			mergeable: false,
 		});
-		expect(repo.lines.join("\n")).not.toContain("files merge");
-		expect(repo.lines.join("\n")).toContain(`buncargo files save ${ENV}`);
+		expect(lines.join("\n")).not.toContain("files merge");
+		expect(lines.join("\n")).toContain(`buncargo files save ${ENV}`);
 	});
 
 	it("backs local edits up before --force replaces them", async () => {
@@ -350,11 +385,7 @@ describe("syncCheckoutFiles", () => {
 		const report = await sync(repo, spec(), { force: true });
 		expect(readLocal(repo)).toBe("A=theirs\n");
 		expect(report.files[0]?.state).toBe("in-sync");
-		const backups = join(repo.root, ".buncargo", "files-backup");
-		const [stamp] = readdirSync(backups);
-		expect(readFileSync(join(backups, stamp ?? "", ENV), "utf8")).toBe(
-			"A=mine\n",
-		);
+		expect(readBackup(repo)).toBe("A=mine\n");
 	});
 
 	it("only syncs in CI when a store exists", async () => {
@@ -413,7 +444,7 @@ describe("refusals", () => {
 		const report = await sync(repo, spec("config.env"));
 		expect(readManifest(repo.store).kind).toBe("absent");
 		expect(report.files[0]?.refusal).toBe("is not gitignored");
-		expect(repo.lines.join("\n")).toContain(
+		expect(lines.join("\n")).toContain(
 			"`buncargo setup` adds it to .gitignore",
 		);
 	});
@@ -476,7 +507,7 @@ describe("refusals", () => {
 			'options.checkoutFiles.6 ".env" is listed twice',
 		]);
 		expect(
-			checkoutFileSpecs([
+			declaredCheckoutFiles([
 				".env",
 				{ path: "b/.env", template: "b/.env.example" },
 			]),
@@ -505,9 +536,7 @@ describe("saveCheckoutFiles", () => {
 		seedStore(repo, "A=1\n");
 		await sync(repo);
 		writeLocal(repo, "A=2\n");
-		const { failed } = await saveCheckoutFiles(repo.root, spec(), {
-			log: () => {},
-		});
+		const { failed } = await saveCheckoutFiles(repo.root, spec(), []);
 		expect(failed).toEqual([]);
 		expect(readStore(repo)).toBe("A=2\n");
 		expect(readBase(repo)).toBe(hash("A=2\n"));
@@ -515,19 +544,14 @@ describe("saveCheckoutFiles", () => {
 
 	it("fails for a file the checkout does not have", async () => {
 		const repo = makeRepo();
-		const { failed } = await saveCheckoutFiles(repo.root, spec(), {
-			log: () => {},
-		});
+		const { failed } = await saveCheckoutFiles(repo.root, spec(), []);
 		expect(failed).toEqual([ENV]);
 	});
 });
 
 describe("mergeCheckoutFile", () => {
 	const merge = (repo: Repo, take = new Map<string, "checkout" | "store">()) =>
-		mergeCheckoutFile(repo.root, spec(), ENV, {
-			log: (line) => repo.lines.push(line),
-			take,
-		});
+		mergeCheckoutFile(repo.root, spec(), ENV, { take });
 
 	/** Synced at `base`, then edited in the checkout and in the store. */
 	async function diverged(base: string, mine: string, theirs: string) {
@@ -541,7 +565,7 @@ describe("mergeCheckoutFile", () => {
 
 	const answer = (repo: Repo, inputs: string, side: "checkout" | "store") =>
 		mergeCheckoutFile(repo.root, spec(), ENV, {
-			log: (line) => repo.lines.push(line),
+			take: new Map(),
 			answered: { take: new Map([["A", side]]), inputs },
 		});
 
@@ -578,9 +602,7 @@ describe("mergeCheckoutFile", () => {
 		expect(readLocal(repo)).toBe("A=mine\nB=theirs\nLOCAL=1\n");
 		expect(readStore(repo)).toBe("A=mine\nB=theirs\nLOCAL=1\n");
 		expect(readBase(repo)).toBe(hash("A=mine\nB=theirs\nLOCAL=1\n"));
-		expect(readFileSync(join(repo.root, result.backup ?? ""), "utf8")).toBe(
-			"A=mine\nB=1\nLOCAL=1\n",
-		);
+		expect(readBackup(repo)).toBe("A=mine\nB=1\nLOCAL=1\n");
 		expect((await sync(repo)).files[0]?.state).toBe("in-sync");
 	});
 
@@ -592,10 +614,10 @@ describe("mergeCheckoutFile", () => {
 			merged: false,
 			base: true,
 		});
-		expect(result).not.toHaveProperty("backup");
+		expect(readBackup(repo)).toBeUndefined();
 		expect(readLocal(repo)).toBe("A=mine\n");
 		expect(readStore(repo)).toBe("A=theirs\n");
-		expect(repo.lines.join("\n")).not.toMatch(/mine|theirs/);
+		expect(lines.join("\n")).not.toMatch(/mine|theirs/);
 
 		await merge(repo, new Map([["A", "store"]]));
 		expect(readLocal(repo)).toBe("A=theirs\n");

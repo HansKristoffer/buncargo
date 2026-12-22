@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineDevConfig, service } from "../src";
 import { createDevEnvironment } from "../src/api/index";
-import { observeStartupMetrics } from "../src/core/startup-metrics";
+import { withStartupMetrics } from "../src/core/startup-metrics";
 
 async function verifyContainerReuse(): Promise<void> {
 	const root = mkdtempSync(join(tmpdir(), "buncargo-docker-contract-"));
@@ -65,17 +65,21 @@ async function verifyContainerReuse(): Promise<void> {
 	}
 
 	const decisions: string[] = [];
-	const stopObserving = observeStartupMetrics((name) => {
+	const recordDecision = (name: string) => {
 		if (name.startsWith("container ")) decisions.push(name);
-	});
+	};
+	// Every start here opts out of the watchdog: a real one would sweep the
+	// runner's Docker behind these assertions and race them.
+	const start = (env: typeof first) =>
+		withStartupMetrics(recordDecision, () =>
+			env.start({ startServers: false, verbose: false, watchdog: false }),
+		);
 
 	try {
-		// Every start here opts out of the watchdog: a real one would sweep the
-		// runner's Docker behind these assertions and race them.
-		await first.start({ startServers: false, verbose: false, watchdog: false });
+		await start(first);
 		const original = containerId();
 
-		await first.start({ startServers: false, verbose: false, watchdog: false });
+		await start(first);
 		assert.equal(
 			containerId(),
 			original,
@@ -87,12 +91,7 @@ async function verifyContainerReuse(): Promise<void> {
 			"Warm start must skip the runtime up operation",
 		);
 
-		const changed = environment("two");
-		await changed.start({
-			startServers: false,
-			verbose: false,
-			watchdog: false,
-		});
+		await start(environment("two"));
 		assert.notEqual(
 			containerId(),
 			original,
@@ -101,8 +100,8 @@ async function verifyContainerReuse(): Promise<void> {
 
 		console.log("Docker start/reuse/change contract passed");
 	} finally {
-		stopObserving();
-		await first.stop({ verbose: false, removeVolumes: true });
+		// Forced: the changed environment above still claims the same container.
+		await first.stop({ verbose: false, removeVolumes: true, force: true });
 		rmSync(root, { recursive: true, force: true });
 	}
 }
@@ -262,7 +261,8 @@ async function verifyPreparation(): Promise<void> {
 			"Disposable monorepo jobs/bootstrap/restart/reset/exec contract passed",
 		);
 	} finally {
-		await env.stop({ removeVolumes: true, verbose: false });
+		// Forced: the failing environment still claims the same containers.
+		await env.stop({ removeVolumes: true, verbose: false, force: true });
 		rmSync(root, { recursive: true, force: true });
 	}
 }

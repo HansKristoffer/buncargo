@@ -31,14 +31,13 @@ export function resolvePrismaConfig(
 ): ResolvedPrismaConfig {
 	const named = prisma?.urlEnvVar ?? "DATABASE_URL";
 	const urlEnvVars = typeof named === "string" ? [named] : named;
-	const [urlEnvVar = "DATABASE_URL"] = urlEnvVars;
 
 	return {
 		cwd: prisma?.cwd ?? "packages/prisma",
 		migrations: prisma?.migrations ?? "prisma/migrations",
 		schema: prisma?.schema ?? "prisma/schema.prisma",
 		service: prisma?.service ?? "postgres",
-		urlEnvVar,
-		urlEnvVars: urlEnvVars.length > 0 ? urlEnvVars : [urlEnvVar],
+		urlEnvVar: urlEnvVars[0],
+		urlEnvVars,
 	};
 }

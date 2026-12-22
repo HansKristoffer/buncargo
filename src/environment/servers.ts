@@ -1,19 +1,17 @@
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { pick } from "hanzio";
-import { withDeadline } from "../core/deadline";
 import { waitForDevServers } from "../core/network";
 import {
-	resolveExposeTargets,
-	startPublicTunnels,
-	stopPublicTunnels,
-	withoutPublicUrls,
-} from "../core/tunnel";
-import { assertOnlyAppNames, resolveSelectedApps } from "../planning";
+	assertOnlyAppNames,
+	resolveSelectedApps,
+	startableApps,
+} from "../planning";
 import type { DevEnvironment, ResolvedApp } from "../types";
 import type { AnyApps, AnyServices, DevEnvContext } from "./context";
-import type { DevEnvVarsApi } from "./env-vars";
+import { type DevEnvVarsApi, runHook } from "./env-vars";
 import type { AppPipeline, Prepared } from "./pipeline";
+import type { ServerSessionSource } from "./server-session";
 
 /** Validate all selected working directories before any startup mutation. */
 export function assertAppWorkingDirectories(
@@ -21,13 +19,8 @@ export function assertAppWorkingDirectories(
 	root: string,
 	production = false,
 ): void {
-	for (const [name, app] of Object.entries(apps)) {
-		// An app without a command to run has no cwd to check.
-		const command = production
-			? (app.prodCommand ?? app.devCommand)
-			: app.devCommand;
-		if (typeof command !== "string") continue;
-
+	// An app without a command to run has no cwd to check.
+	for (const [name, app] of Object.entries(startableApps(apps, production))) {
 		const cwd = resolve(root, app.cwd ?? ".");
 		let directory = false;
 		try {
@@ -51,24 +44,12 @@ export function assertAppWorkingDirectories(
 export function createServerHookRunner(
 	ctx: { readonly config: Pick<DevEnvContext["config"], "hooks"> },
 	envVars: DevEnvVarsApi,
-): (
-	phase: "before" | "after" | "afterStop",
-	signal?: AbortSignal,
-) => Promise<boolean> {
-	return async (phase, signal) => {
-		const hook =
-			phase === "before"
-				? ctx.config.hooks?.beforeServers
-				: phase === "after"
-					? ctx.config.hooks?.afterServers
-					: ctx.config.hooks?.afterServersStop;
+): ServerSessionSource["runHook"] {
+	return async (name, signal) => {
+		const hook = ctx.config.hooks?.[name];
 		if (!hook) return false;
 
-		await withDeadline(
-			(hookSignal) => hook(envVars.getHookContext(hookSignal)),
-			600_000,
-			signal,
-		);
+		await runHook(envVars, hook, signal);
 		return true;
 	};
 }
@@ -98,7 +79,7 @@ export function createServersApi(
 					requiredServiceKeys: ctx.selectedServiceKeys,
 				},
 				apps: selected.apps,
-				hasServices: ctx.hasSelectedServices,
+				hasServices: ctx.selectedServiceKeys.length > 0,
 				productionBuild,
 				verbose,
 				watchdog: false,
@@ -134,6 +115,13 @@ export function createServersApi(
 		},
 
 		async openPublicTunnels(options = {}) {
+			// Loaded here: only a run that opens tunnels pays for them.
+			const {
+				resolveExposeTargets,
+				startPublicTunnels,
+				stopPublicTunnels,
+				withoutPublicUrls,
+			} = await import("../core/tunnel");
 			const { names, waitForHealthy } = options;
 			const exposeList = names?.length ? names.join(",") : undefined;
 

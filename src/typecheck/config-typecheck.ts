@@ -4,23 +4,48 @@ import { getErrorMessage, startTimer } from "hanzio";
 import type { RecordedPass } from "../core/check-passes";
 import { execAsync } from "../core/process";
 import { STATE_DIRNAME } from "../core/state-paths";
-import { findRootConfigFile } from "../loader/find-config-file";
 import { resolveProjectTsc } from "./project-tsc";
 
-/** Result of typechecking the root dev config. */
-export interface ConfigTypecheckResult {
-	/** Config file that was checked, relative to the root, or null if none exists */
-	configFile: string | null;
+/** What one check came to. */
+export interface CheckOutcome {
 	success: boolean;
+	/** Seconds, to the hundredth. */
 	duration: number;
+	/** What a failed check printed. */
 	errorOutput?: string;
 	/** Set when it did not run: the pass on the same tree it stands on. */
 	reused?: RecordedPass;
 }
 
-/** The result of a root config check that did not have to run. */
-export function passedRootConfig(root: string): ConfigTypecheckResult {
-	return { configFile: findRootConfigFile(root), success: true, duration: 0 };
+/** Result of typechecking the root dev config. */
+export interface ConfigTypecheckResult extends CheckOutcome {
+	/** Config file that was checked, relative to the root, or null if none exists */
+	configFile: string | null;
+}
+
+/** What a {@link startTimer} timer reads, in seconds to the hundredth. */
+export function secondsOf(elapsed: () => number): number {
+	return Number((elapsed() / 1000).toFixed(2));
+}
+
+/** Run one check's command to its end; `signal` terminates it. */
+export async function runCheck(
+	command: readonly string[],
+	cwd: string,
+	signal: AbortSignal,
+): Promise<CheckOutcome> {
+	const elapsed = startTimer();
+	const { exitCode, stdout, stderr } = await execAsync(
+		command,
+		cwd,
+		{},
+		{ throwOnError: false, signal },
+	);
+	const duration = secondsOf(elapsed);
+	if (exitCode === 0) return { success: true, duration };
+
+	const printed = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
+	return { success: false, duration, errorOutput: printed || undefined };
 }
 
 /**
@@ -60,9 +85,6 @@ const FALLBACK_COMPILER_OPTIONS = {
  * otherwise fail for reasons that have nothing to do with buncargo.
  */
 function writeGeneratedTsconfig(root: string, configFile: string): string {
-	const tsconfigPath = join(root, GENERATED_TSCONFIG);
-	mkdirSync(dirname(tsconfigPath), { recursive: true });
-
 	const hasRootTsconfig = existsSync(join(root, "tsconfig.json"));
 	const tsconfig = {
 		...(hasRootTsconfig ? { extends: "../tsconfig.json" } : {}),
@@ -77,7 +99,15 @@ function writeGeneratedTsconfig(root: string, configFile: string): string {
 		exclude: [],
 	};
 
-	writeFileSync(tsconfigPath, `${JSON.stringify(tsconfig, null, "\t")}\n`);
+	const tsconfigPath = join(root, GENERATED_TSCONFIG);
+	try {
+		mkdirSync(dirname(tsconfigPath), { recursive: true });
+		writeFileSync(tsconfigPath, `${JSON.stringify(tsconfig, null, "\t")}\n`);
+	} catch (error) {
+		throw new Error(
+			`Could not write ${GENERATED_TSCONFIG}: ${getErrorMessage(error)}`,
+		);
+	}
 	return tsconfigPath;
 }
 
@@ -88,62 +118,26 @@ function writeGeneratedTsconfig(root: string, configFile: string): string {
  * {@link runWorkspaceTypecheck} never reaches it. That blind spot is the reason
  * a config can lose its `defineDevConfig` inference, or stop matching the
  * installed buncargo entirely, without any check failing.
- *
- * Returns a passing result when the repo has no config file, so this is safe to
- * call unconditionally.
  */
-export async function typecheckRootConfig(options: {
-	root: string;
-	verbose?: boolean;
-	/** Terminates the check's `tsc`, which then reports a failed result. */
-	signal?: AbortSignal;
-}): Promise<ConfigTypecheckResult> {
-	const { root, verbose = true, signal } = options;
-	const configFile = findRootConfigFile(root);
-
-	if (!configFile) {
-		return { configFile: null, success: true, duration: 0 };
-	}
-
-	const elapsed = startTimer();
-	if (verbose) {
-		console.log(`Running typecheck on ${configFile}...`);
-	}
-
-	let tsconfigPath: string;
+export async function typecheckRootConfig(
+	root: string,
+	configFile: string,
+	signal: AbortSignal,
+): Promise<CheckOutcome> {
 	try {
-		tsconfigPath = writeGeneratedTsconfig(root, configFile);
+		const tsconfigPath = writeGeneratedTsconfig(root, configFile);
+		const command = [
+			process.execPath,
+			resolveProjectTsc(root),
+			"-p",
+			tsconfigPath,
+		];
+		return await runCheck(command, root, signal);
 	} catch (error) {
 		return {
-			configFile,
 			success: false,
 			duration: 0,
-			errorOutput: `Could not write ${GENERATED_TSCONFIG}: ${getErrorMessage(error)}`,
+			errorOutput: getErrorMessage(error),
 		};
 	}
-
-	let success = false;
-	let errorOutput: string | undefined;
-
-	try {
-		const tsc = await resolveProjectTsc(root);
-		const result = await execAsync(
-			[process.execPath, tsc, "-p", tsconfigPath],
-			root,
-			{},
-			{ throwOnError: false, signal },
-		);
-		success = result.exitCode === 0;
-		if (!success) {
-			const parts = [result.stdout.trim(), result.stderr.trim()].filter(
-				Boolean,
-			);
-			errorOutput = parts.length > 0 ? parts.join("\n") : undefined;
-		}
-	} catch (error) {
-		errorOutput = getErrorMessage(error);
-	}
-
-	const duration = Number((elapsed() / 1000).toFixed(2));
-	return { configFile, success, duration, errorOutput };
 }

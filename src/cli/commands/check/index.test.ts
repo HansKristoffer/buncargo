@@ -89,6 +89,16 @@ describe("check --list", () => {
 		]);
 	});
 
+	it("selects a gate by a staged file whose name git quotes", () => {
+		const root = repo({ gates }, { "locales/blåbær.json": "{}" });
+		git(root, "add", ".");
+
+		const result = check(root, ["--staged", "--list", "--json"]);
+
+		const plan = JSON.parse(result.stdout) as CheckPlanJson;
+		expect(plan.steps.map((step) => step.name)).toContain("i18n");
+	});
+
 	it("rejects a step name that is neither built in nor a gate", () => {
 		const root = repo({ gates }, { "src/a.ts": "" });
 		const result = check(root, ["--only=lint"]);
@@ -294,6 +304,13 @@ it("check says so and passes when nothing changed", () => {
 	const result = check(root, ["--base=HEAD"]);
 	expect(result.stdout).toBe("nothing changed\nPASS\n");
 	expect(result.exitCode).toBe(0);
+});
+
+it("check docs reads a doc whose name git quotes", () => {
+	const root = repo({}, { "docs/blåbær.md": "[x](gone.md)\n" });
+	const result = check(root, ["docs"]);
+	expect(result.stderr).toContain("docs/blåbær.md:1: broken link to gone.md");
+	expect(result.exitCode).toBe(1);
 });
 
 it("check docs says how many files it read", () => {

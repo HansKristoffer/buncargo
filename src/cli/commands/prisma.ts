@@ -11,7 +11,6 @@ import {
 	defineCommand,
 	formatCommandHelp,
 	type Parsed,
-	type ParseResult,
 	parseArgs,
 } from "../command-spec";
 import { CliError } from "../errors";
@@ -80,9 +79,9 @@ type Request =
 function subcommandArgs<const S extends Parameters<typeof parseArgs>[0]>(
 	spec: S,
 	argv: readonly string[],
-): Exclude<ParseResult<S>, { help: true }> | undefined {
+): Parsed<S> | undefined {
 	const parsed = parseArgs(spec, argv);
-	if (!parsed.help) return parsed as Exclude<ParseResult<S>, { help: true }>;
+	if (!parsed.help) return parsed;
 	console.log(formatCommandHelp({ spec, exits: BASE_EXITS }));
 	return undefined;
 }
@@ -200,13 +199,15 @@ async function runPrisma({
 
 	const args = request.kind === "prisma" ? request.args : [];
 	const { destructivePrismaAction } = await import("../../prisma");
-	refuseDestructivePrisma(destructivePrismaAction(args), args, {
-		yes: values.yes,
-		interactive: isInteractive(),
-		ci: isCI(),
-		// What a scratch database holds is the caller's own throwaway.
-		scratch: values.db?.startsWith(SCRATCH_PREFIX) ?? false,
-	});
+	const destructive = destructivePrismaAction(args);
+	// As `dev --reset` does: an agent "fixing" a migration with `migrate reset`
+	// wipes the developer's database. A CI or scratch database is disposable.
+	const isDisposable = isCI() || values.db?.startsWith(SCRATCH_PREFIX);
+	if (destructive && !values.yes && !isDisposable && !isInteractive()) {
+		throw new CliError(`${destructive}. Refusing without a terminal.`, [
+			`Pass --yes if that is really what you want: buncargo prisma ${args.join(" ")} --yes`,
+		]);
+	}
 
 	const env = await loadEnv();
 
@@ -314,30 +315,6 @@ async function checkMigrationChain(
 		"   Rename the folder with a timestamp after the newest on the base branch (prisma migration new picks one).",
 	);
 	return 1;
-}
-
-/**
- * Refuse a destructive Prisma action without a terminal unless `--yes`, as
- * `dev --reset` does: an agent "fixing" a migration with `migrate reset` wipes
- * the developer's database. CI is exempt; its databases are disposable.
- */
-function refuseDestructivePrisma(
-	action: string | undefined,
-	args: readonly string[],
-	context: {
-		yes: boolean;
-		interactive: boolean;
-		ci: boolean;
-		scratch: boolean;
-	},
-): void {
-	const asked =
-		context.yes || context.interactive || context.ci || context.scratch;
-	if (action === undefined || asked) return;
-
-	throw new CliError(`${action}. Refusing without a terminal.`, [
-		`Pass --yes if that is really what you want: buncargo prisma ${args.join(" ")} --yes`,
-	]);
 }
 
 /**

@@ -78,6 +78,7 @@ for (const scenario of [
 				return { exitCode: 0, stdout: "", stderr: "" };
 			},
 			async () => (await appliedMigrationCount(input, read)) !== undefined,
+			console.error,
 		);
 		expect(spawns).toEqual(scenario === "applied" ? [] : ["deploy"]);
 		if (scenario === "applied") {
@@ -96,7 +97,7 @@ it("bounds a real SQL connection failure and honours cancellation", async () => 
 	const port = probe.port;
 	probe.stop(true);
 	input.url = `postgresql://postgres:postgres@127.0.0.1:${port}/dev`;
-	expect(await appliedMigrationCount(input)).toBeUndefined();
+	expect(await appliedMigrationCount(input, readMigrationRows)).toBeUndefined();
 	const controller = new AbortController();
 	controller.abort(new Error("cancelled"));
 	await expect(readMigrationRows(input.url, controller.signal)).rejects.toThrow(

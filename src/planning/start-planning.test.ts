@@ -1,9 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { resolveApps, resolveServices } from "../config/resolve";
 import {
-	buildServicePlan,
-	buildStartPlan,
 	getComposeServiceName,
+	planStart,
 	resolveSelectedApps,
 } from "./start-planning";
 
@@ -50,7 +49,7 @@ describe("resolveSelectedApps", () => {
 	});
 });
 
-describe("buildStartPlan", () => {
+describe("planStart", () => {
 	it("resolves transitive apps and unique compose services", () => {
 		const apps = resolveApps({
 			api: {
@@ -75,7 +74,7 @@ describe("buildStartPlan", () => {
 			},
 		});
 
-		const plan = buildStartPlan(apps, services, ["expo"]);
+		const plan = planStart(apps, services, { onlyApps: ["expo"] });
 
 		expect(plan.appNames).toEqual(["api", "expo"]);
 		expect(plan.requiredServiceKeys).toEqual(["postgres", "redis"]);
@@ -95,7 +94,7 @@ describe("buildStartPlan", () => {
 		});
 
 		expect(
-			buildStartPlan(apps, services, ["expo"]).requiredServiceKeys,
+			planStart(apps, services, { onlyApps: ["expo"] }).requiredServiceKeys,
 		).toEqual([]);
 	});
 });
@@ -107,16 +106,16 @@ describe("a config with services and no apps", () => {
 			redis: { port: 6379 },
 		});
 		expect(
-			buildStartPlan(resolveApps({}), services, undefined).requiredServiceKeys,
+			planStart(resolveApps({}), services, {}).requiredServiceKeys,
 		).toEqual(["postgres", "redis"]);
 	});
 
 	it("still starts nothing for apps that require nothing", () => {
 		expect(
-			buildStartPlan(
+			planStart(
 				resolveApps({ web: { port: 3000, devCommand: "bun dev" } }),
 				resolveServices({ postgres: { port: 5432 } }),
-				undefined,
+				{},
 			).requiredServiceKeys,
 		).toEqual([]);
 	});
@@ -138,7 +137,7 @@ describe("getComposeServiceName", () => {
 	});
 });
 
-describe("buildServicePlan", () => {
+describe("planStart with onlyServices", () => {
 	it("selects the services and their Compose dependencies, and no apps", () => {
 		const services = resolveServices({
 			postgres: { port: 5432 },
@@ -148,13 +147,13 @@ describe("buildServicePlan", () => {
 			},
 			redis: { port: 6379 },
 		});
-		const plan = buildServicePlan(services, ["api"]);
+		const plan = planStart({}, services, { onlyServices: ["api"] });
 		expect(plan.appNames).toEqual([]);
 		expect(plan.requiredServiceKeys).toEqual(["api", "postgres"]);
 	});
 
 	it("rejects unknown services", () => {
-		expect(() => buildServicePlan({}, ["nats"])).toThrow(
+		expect(() => planStart({}, {}, { onlyServices: ["nats"] })).toThrow(
 			"Unknown service name(s): nats",
 		);
 	});

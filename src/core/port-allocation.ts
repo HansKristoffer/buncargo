@@ -10,11 +10,11 @@ import {
 	claimCheckoutExists,
 	claimOffset,
 	existingCheckoutClaims,
+	filterClaims,
 	heldOffsetClaims,
 	indexOffsetClaims,
 	type OffsetClaim,
 	type OffsetClaimIndex,
-	offsetClaimConflict,
 	offsetClaimHoldsBlock,
 	offsetClaimKey,
 	projectNameClaimant,
@@ -84,20 +84,12 @@ export function slabSlotMap(
 	apps: Readonly<Record<string, PortedApp>> | undefined,
 ): { slots: Record<string, number>; totalSlots: number } {
 	const slots: Record<string, number> = {};
-	let nextSlot = 0;
-	for (const [name, config] of Object.entries(services)) {
-		if (config.port !== undefined) slots[name] = nextSlot++;
-		if (config.secondaryPort) slots[`${name}Secondary`] = nextSlot++;
+	let totalSlots = 0;
+	for (const name of Object.keys(buildPortMap(services, apps))) {
+		slots[name] = totalSlots++;
+		totalSlots += apps?.[name]?.extraPorts?.length ?? 0;
 	}
-	if (apps) {
-		for (const [name, config] of Object.entries(apps)) {
-			if (config.port !== undefined) {
-				slots[name] = nextSlot++;
-				nextSlot += config.extraPorts?.length ?? 0;
-			}
-		}
-	}
-	return { slots, totalSlots: nextSlot };
+	return { slots, totalSlots };
 }
 
 /** Stride for a slab holding `totalSlots` ports (always a multiple of {@link SLAB_STRIDE_BASE}). */
@@ -179,29 +171,23 @@ export interface PortedApp {
 }
 
 /**
- * Build the full `name -> port` map for a config, with `offset` applied.
+ * A config's base ports by name.
  *
  * Services contribute their `port` plus a `<name>Secondary` entry when they
  * declare a `secondaryPort`; apps contribute their `port`. This is the single
- * place port numbers are derived, so base ports (offset 0) and shifted ports
- * always agree on key naming.
+ * place the names are derived: shifted ports and slab slots take theirs.
  */
 export function buildPortMap(
 	services: Readonly<Record<string, PortedService>>,
 	apps: Readonly<Record<string, PortedApp>> | undefined,
-	offset = 0,
 ): Record<string, number> {
 	const ports: Record<string, number> = {};
 	for (const [name, config] of Object.entries(services)) {
-		if (config.port !== undefined) ports[name] = config.port + offset;
-		if (config.secondaryPort) {
-			ports[`${name}Secondary`] = config.secondaryPort + offset;
-		}
+		if (config.port !== undefined) ports[name] = config.port;
+		if (config.secondaryPort) ports[`${name}Secondary`] = config.secondaryPort;
 	}
-	if (apps) {
-		for (const [name, config] of Object.entries(apps)) {
-			if (config.port !== undefined) ports[name] = config.port + offset;
-		}
+	for (const [name, config] of Object.entries(apps ?? {})) {
+		if (config.port !== undefined) ports[name] = config.port;
 	}
 	return ports;
 }
@@ -246,60 +232,38 @@ function portOwnerName(key: string): string {
 	return key.split("#")[0] ?? key;
 }
 
-function shiftPorts(
-	basePorts: Record<string, number>,
-	offset: number,
-): Record<string, number> {
-	return mapValues(basePorts, (port) => port + offset);
-}
-
 /**
  * A clause naming who holds `port`, to embed in a sentence. `runtime` is the
  * selected backend, so a container on the other one says how to stop it.
  */
 export function describePortConflict(
 	port: number,
-	owner: PortOwner | null,
+	owner: PortOwner,
 	runtime?: ContainerRuntimeName,
 	checkout?: CheckoutStacks,
 ): string {
-	if (!owner) return `port ${port} is in use`;
 	return formatPortOwner(port, owner, { runtime, checkout }).replace(/\.$/, "");
 }
 
-function findForeignConflict(
-	ports: Record<string, number>,
+/** Who holds one of `ports` and is not this project's, as such a clause. */
+function foreignHolder(
+	ports: readonly number[],
 	options: {
 		root: string;
 		projectName: string;
 		runtime?: ContainerRuntimeName;
+		checkout?: CheckoutStacks;
 		getOwner: (port: number) => PortOwner | null;
 	},
-): { name: string; port: number; owner: PortOwner } | null {
-	for (const [name, port] of Object.entries(ports)) {
+): string | undefined {
+	for (const port of ports) {
 		const owner = options.getOwner(port);
-		const action = classifyPortOccupant(owner, options);
-		if (action === "fail" && owner) {
-			return { name, port, owner };
+		if (owner && classifyPortOccupant(owner, options) === "fail") {
+			const { runtime, checkout } = options;
+			return describePortConflict(port, owner, runtime, checkout);
 		}
 	}
-	return null;
-}
-
-/**
- * A port-ownership lookup backed by one reading of the system.
- *
- * The shifted blocks this allocator may fall through to are not known up
- * front, so only the base ports are pre-batched for the working-directory
- * lookup; a shifted block that turns out to be occupied costs one extra call.
- */
-function snapshotOwnerLookup(
-	cwdPorts: Record<string, number>,
-): (port: number) => PortOwner | null {
-	const snapshot = createPortOwnerSnapshot({
-		cwdPorts: Object.values(cwdPorts),
-	});
-	return (port) => snapshot.owner(port);
+	return undefined;
 }
 
 /** What decides an environment's block: its checkout, its config and its suffix. */
@@ -422,43 +386,38 @@ function portLayout(input: PortPlanInput) {
 		mode === "slab" ? slabSlotMap(input.services, input.apps) : undefined;
 	const step = slab ? slabStride(slab.totalSlots) : PORT_OFFSET_STEP;
 	const minOffset = slab ? SLAB_PORT_MIN : PORT_OFFSET_MIN;
-	const withExtras = (ports: Record<string, number>) => ({
-		...ports,
-		...extraPortMap(input.apps, ports, mode),
-	});
-	const at = (offset: number) =>
-		slab
-			? mapValues(slab.slots, (slot) => offset + slot)
-			: shiftPorts(basePorts, offset);
-	const overflows = (offset: number) =>
-		Object.values(withExtras(at(offset))).some((port) => port > 65535);
-	const candidate = (offset: number): BlockCandidate => {
+	const at = (offset: number): Record<string, number> =>
+		mapValues(slab?.slots ?? basePorts, (port) => port + offset);
+	/** The ports a process could hold: the config's and its apps' extra ones. */
+	const probed = (offset: number): Record<string, number> => {
 		const ports = at(offset);
-		return {
-			offset,
-			ports: [
-				...Object.values(withExtras(ports)),
-				...(input.companionPorts?.(ports) ?? []),
-			],
-		};
+		return { ...ports, ...extraPortMap(input.apps, ports, mode) };
 	};
+	const overflows = (offset: number) =>
+		Object.values(probed(offset)).some((port) => port > 65535);
+	const candidate = (offset: number): BlockCandidate => ({
+		offset,
+		ports: [
+			...Object.values(probed(offset)),
+			...(input.companionPorts?.(at(offset)) ?? []),
+		],
+	});
 	const hashed = slab
 		? computeBaseSlab({ ...input, stride: step })
 		: computeBaseOffset(input);
 	const maxOffset = slab
 		? SLAB_PORT_MIN + (slabBucketCount(step) - 1) * step
-		: maxPortOffset(Object.values(withExtras(basePorts)));
-	const matchesOwnClaim = (claim: OffsetClaim): boolean => {
-		if (claim.ports.length === 0) {
-			return mode === "slab" ? claim.offset >= SLAB_PORT_MIN : true;
-		}
-		return mode === "slab" ? isSlabClaim(claim) : !isSlabClaim(claim);
-	};
+		: maxPortOffset(Object.values(probed(0)));
+	/** Whether the environment's own claim was allocated in this mode. */
+	const matchesOwnClaim = (claim: OffsetClaim): boolean =>
+		claim.ports.length === 0
+			? mode === "offset" || claim.offset >= SLAB_PORT_MIN
+			: isSlabClaim(claim) === (mode === "slab");
 	return {
 		mode,
 		basePorts,
-		withExtras,
 		at,
+		probed,
 		overflows,
 		candidate,
 		hashed,
@@ -467,6 +426,12 @@ function portLayout(input: PortPlanInput) {
 		step,
 		matchesOwnClaim,
 		claimKey: offsetClaimKey(input.root, input.suffix),
+		plan: (offset: number, provenance: PortOffsetProvenance): PortPlan => ({
+			offset,
+			ports: at(offset),
+			provenance,
+			portMode: mode,
+		}),
 		provenance: (offset: number): "hash" | "shifted" =>
 			offset === hashed ? "hash" : "shifted",
 		*search(): Generator<BlockCandidate> {
@@ -482,21 +447,13 @@ function portLayout(input: PortPlanInput) {
 type PortLayout = ReturnType<typeof portLayout>;
 
 /** `BUNCARGO_PORT_OFFSET`'s block, which nothing probes or claims. */
-function overridePlan(
-	input: PortPlanInput,
-	layout: PortLayout,
-	offset: number,
-): PortPlan {
-	const ports = shiftPorts(layout.basePorts, offset);
+function overridePlan(layout: PortLayout, offset: number): PortPlan {
 	assertPortsInRange(
-		{
-			...ports,
-			...extraPortMap(input.apps, ports, "offset"),
-		},
+		layout.probed(offset),
 		(name, port) =>
 			`Effective port for ${name} is ${port}; BUNCARGO_PORT_OFFSET must keep every port in 1..65535.`,
 	);
-	return { offset, ports, provenance: "env", portMode: "offset" };
+	return layout.plan(offset, "env");
 }
 
 /** The claims that hold a block, without the asker's own (`key`). */
@@ -504,9 +461,7 @@ function otherClaims(
 	claims: Record<string, OffsetClaim>,
 	key: string,
 ): Record<string, OffsetClaim> {
-	return Object.fromEntries(
-		Object.entries(claims).filter(([other]) => other !== key),
-	);
+	return filterClaims(claims, (other) => other !== key);
 }
 
 /**
@@ -520,7 +475,7 @@ function otherClaims(
 export function readPortPlan(input: PortPlanInput): PortPlan {
 	const layout = portLayout(input);
 	const envOffset = portOffsetOverride();
-	if (envOffset !== undefined) return overridePlan(input, layout, envOffset);
+	if (envOffset !== undefined) return overridePlan(layout, envOffset);
 
 	// A held claim is authoritative even if another claim overlaps it.
 	// Only a search or a reclaimed block needs to stat the other checkouts.
@@ -544,19 +499,8 @@ export function readPortPlan(input: PortPlanInput): PortPlan {
 	// it is not this checkout's. `status`, `env`, `url` and `ports` must work
 	// in exactly the state they are needed to get out of, and `ports pin`
 	// with them.
-	if (!("offset" in choice))
-		return {
-			offset: layout.hashed,
-			ports: layout.at(layout.hashed),
-			provenance: "unallocated",
-			portMode: layout.mode,
-		};
-	return {
-		offset: choice.offset,
-		ports: layout.at(choice.offset),
-		provenance: layout.provenance(choice.offset),
-		portMode: layout.mode,
-	};
+	if (!("offset" in choice)) return layout.plan(layout.hashed, "unallocated");
+	return layout.plan(choice.offset, layout.provenance(choice.offset));
 }
 
 /** The claim's block, with the config's current ports. */
@@ -567,12 +511,7 @@ function claimPlan(layout: PortLayout, offset: number): PortPlan {
 		);
 	}
 
-	return {
-		offset,
-		ports: layout.at(offset),
-		provenance: "claim",
-		portMode: layout.mode,
-	};
+	return layout.plan(offset, "claim");
 }
 
 /**
@@ -590,12 +529,14 @@ export function allocatePortBlock(input: AllocatePortBlockInput): PortPlan {
 	// probing per port costs an `lsof` and a `docker ps` each, on the first
 	// thing a dev run does. It is taken before the claims lock: a slow runtime
 	// would otherwise hold every other checkout's allocation past the lock's
-	// timeout.
+	// timeout. Which shifted blocks it may fall through to is not known yet, so
+	// only the hashed one is batched for the working-directory lookup.
+	const cwdPorts = Object.values(layout.at(layout.hashed));
 	const getOwner =
 		portOffsetOverride() !== undefined
 			? () => null
 			: (input.getOwner ??
-				withBindProbe(snapshotOwnerLookup(layout.at(layout.hashed))));
+				withBindProbe(createPortOwnerSnapshot({ cwdPorts }).owner));
 	const allocate = () => allocateBlock(input, layout, getOwner);
 	return input.claim ? withOffsetClaimsLock(allocate) : allocate();
 }
@@ -605,43 +546,27 @@ function allocateBlock(
 	layout: PortLayout,
 	getOwner: (port: number) => PortOwner | null,
 ): PortPlan {
-	const { projectName, root, suffix, claim, runtime } = input;
-	const runtimeName = runtime?.name;
+	const { projectName, root, claim, probeNames } = input;
+	const project = { root, projectName, runtime: input.runtime?.name };
+	const checkout = { root, projectPrefix: input.projectPrefix };
 
 	// Claims of checkouts that still exist. Under `claim`, read once strictly
 	// under the lock and reuse the map when writing the claim back.
-	const allClaims = claim
-		? readAllOffsetClaims({ strict: true })
-		: readAllOffsetClaims();
+	const allClaims = readAllOffsetClaims({ strict: claim });
 	const existingClaims = existingCheckoutClaims(allClaims);
-	if (claim && (input.worktreeIsolation ?? true)) {
-		const refused = sharedProjectNameRefusal(existingClaims, {
-			root,
-			projectName,
-		});
-		if (refused) throw new Error(refused);
-	}
+	const refused = claim && sharedProjectNameRefusal(existingClaims, input);
+	if (refused) throw new Error(refused);
 
 	const envOffset = portOffsetOverride();
-	if (envOffset !== undefined) return overridePlan(input, layout, envOffset);
+	if (envOffset !== undefined) return overridePlan(layout, envOffset);
 
 	// Other claims are skipped whether or not their runs are running; only a
 	// claiming run writes its own.
 	const claims = heldOffsetClaims(existingClaims);
 	const others = indexOffsetClaims(otherClaims(claims, layout.claimKey));
-	const conflictAt = (offset: number) =>
-		findForeignConflict(
-			probedPorts(layout.withExtras(layout.at(offset)), input.probeNames),
-			{ root, projectName, runtime: runtimeName, getOwner },
-		);
 	const busy = (offset: number) => {
-		const conflict = conflictAt(offset);
-		return conflict
-			? describePortConflict(conflict.port, conflict.owner, runtimeName, {
-					root,
-					projectPrefix: input.projectPrefix,
-				})
-			: undefined;
+		const ports = probedPorts(layout.probed(offset), probeNames);
+		return foreignHolder(ports, { ...project, checkout, getOwner });
 	};
 	const settle = (offset: number, provenance: PortOffsetProvenance) => {
 		if (claim)
@@ -650,49 +575,39 @@ function allocateBlock(
 				offset,
 				ports: layout.candidate(offset).ports,
 				projectName,
-				suffix,
+				suffix: input.suffix,
 				throwaway: input.throwaway,
 				mode: layout.mode,
 				existingClaims: allClaims,
 			});
-		return {
-			offset,
-			ports: layout.at(offset),
-			provenance,
-			portMode: layout.mode,
-		};
+		return layout.plan(offset, provenance);
 	};
 
 	// The claim's offset, applied to whatever ports the config has now: an
 	// added service keeps the block. One that gave its block up takes it back
-	// when it is still free. Claims from another portMode trigger a guarded
-	// transition so mode switches never orphan an active run on the old block.
+	// when it is still free. A claim from another portMode is left behind, but
+	// never while something of this checkout still runs on its block.
 	const own = existingClaims[layout.claimKey];
 	const usableOwn = own && layout.matchesOwnClaim(own) ? own : undefined;
-	const previousMode: PortAllocationMode | undefined =
-		own && !usableOwn ? (isSlabClaim(own) ? "slab" : "offset") : undefined;
-	const modeTransition =
-		own && previousMode ? { previousMode, claim: own } : undefined;
-	if (claim && modeTransition && offsetClaimHoldsBlock(modeTransition.claim)) {
-		for (const port of modeTransition.claim.ports) {
+	const leftBehind = claim && !usableOwn ? own : undefined;
+	const previousMode =
+		leftBehind && isSlabClaim(leftBehind) ? "slab" : "offset";
+	if (leftBehind && offsetClaimHoldsBlock(leftBehind)) {
+		for (const port of leftBehind.ports) {
 			const owner = getOwner(port);
-			if (!owner) continue;
-			const action = classifyPortOccupant(owner, {
-				root,
-				projectName,
-				runtime: runtimeName,
-			});
-			if (action === "reuse" || action === "kill") {
-				const holder = describePortConflict(port, owner, runtimeName, {
-					root,
-					projectPrefix: input.projectPrefix,
-				});
-				throw new Error(
-					`Cannot switch portMode from "${modeTransition.previousMode}" to "${layout.mode}" while this checkout is still running on its old port block (${holder}). Stop it first with \`${cliName()} stop\` (or \`${cliName()} dev --down\`).`,
-				);
-			}
+			if (!owner || classifyPortOccupant(owner, project) === "fail") continue;
+			const holder = describePortConflict(
+				port,
+				owner,
+				project.runtime,
+				checkout,
+			);
+			throw new Error(
+				`Cannot switch portMode from "${previousMode}" to "${layout.mode}" while this checkout is still running on its old port block (${holder}). Stop it first with \`${cliName()} stop\` (or \`${cliName()} dev --down\`).`,
+			);
 		}
 	}
+
 	let ignored: string | undefined;
 	if (usableOwn) {
 		const choice = chooseBlock(
@@ -702,16 +617,13 @@ function allocateBlock(
 		);
 		if ("offset" in choice) return settle(choice.offset, "claim");
 		const [blocked] = choice.blocked;
-		ignored = blocked?.problem;
+		ignored = blocked.problem;
 		// A partial start must not move the block: the containers and apps it
 		// did not select still publish the claimed ports.
 		const partial =
-			input.probeNames &&
-			Object.keys(layout.basePorts).some(
-				(name) => !input.probeNames?.includes(name),
-			);
+			probeNames !== undefined &&
+			Object.keys(layout.basePorts).some((name) => !probeNames.includes(name));
 		if (
-			blocked &&
 			partial &&
 			!layout.overflows(usableOwn.offset) &&
 			offsetClaimHoldsBlock(usableOwn)
@@ -728,25 +640,16 @@ function allocateBlock(
 
 	const choice = chooseBlock(layout.search(), others, busy);
 	if ("offset" in choice) {
-		if (claim && modeTransition && !modeTransition.claim.throwaway) {
-			const oldLabel =
-				modeTransition.previousMode === "slab"
-					? `slab ${modeTransition.claim.offset}`
-					: `offset ${modeTransition.claim.offset}`;
-			const newLabel =
-				layout.mode === "slab"
-					? `slab ${choice.offset}`
-					: `offset ${choice.offset}`;
+		if (leftBehind && !leftBehind.throwaway) {
 			console.warn(
 				formatWarn(
-					`Switching port allocation from "${modeTransition.previousMode}" (${oldLabel}) to "${layout.mode}" (${newLabel}); checkout ports and URLs have moved.`,
+					`Switching port allocation from "${previousMode}" (${previousMode} ${leftBehind.offset}) to "${layout.mode}" (${layout.mode} ${choice.offset}); checkout ports and URLs have moved.`,
 				),
 			);
 		} else if (
 			// Moving off a developer's block changes every URL of the checkout:
 			// say why. A throwaway environment's ports are nobody's bookmark.
 			usableOwn &&
-			ignored &&
 			!usableOwn.throwaway &&
 			usableOwn.offset !== choice.offset
 		)
@@ -758,19 +661,13 @@ function allocateBlock(
 		return settle(choice.offset, layout.provenance(choice.offset));
 	}
 
-	if (!claim)
-		return {
-			offset: layout.hashed,
-			ports: layout.at(layout.hashed),
-			provenance: "unallocated",
-			portMode: layout.mode,
-		};
+	if (!claim) return layout.plan(layout.hashed, "unallocated");
 
 	// Only now, with nothing free, does a claimed block pay for a probe: one a
 	// process holds stays taken when its claim goes, so it is not worth
 	// reclaiming.
 	for (const block of choice.blocked)
-		if (!block.unusable && conflictAt(block.offset)) block.unusable = true;
+		block.unusable ||= busy(block.offset) !== undefined;
 	throw new PortBlockExhaustedError({
 		root,
 		range: {
@@ -788,14 +685,10 @@ function allocateBlock(
 function probedPorts(
 	ports: Record<string, number>,
 	probeNames: readonly string[] | undefined,
-): Record<string, number> {
-	return probeNames
-		? Object.fromEntries(
-				Object.entries(ports).filter(([name]) =>
-					probeNames.includes(portOwnerName(name)),
-				),
-			)
-		: ports;
+): number[] {
+	return Object.entries(ports).flatMap(([name, port]) =>
+		!probeNames || probeNames.includes(portOwnerName(name)) ? [port] : [],
+	);
 }
 
 /**
@@ -803,11 +696,13 @@ function probedPorts(
  * another existing checkout's claim carries the name, so both would run one
  * stack, sharing containers and the database, and one's teardown takes the
  * other's down. A run and `ports pin` both ask it under the claims lock.
+ * `worktreeIsolation: false` shares one name on purpose.
  */
 function sharedProjectNameRefusal(
 	claims: Record<string, OffsetClaim>,
-	input: { root: string; projectName: string },
+	input: Pick<PortPlanInput, "root" | "projectName" | "worktreeIsolation">,
 ): string | undefined {
+	if (input.worktreeIsolation === false) return undefined;
 	const { root, projectName } = input;
 	const claimant = projectNameClaimant(claims, input);
 	if (!claimant) return undefined;
@@ -863,39 +758,35 @@ export function pinOffset(
 	// run refuse.
 	const claimedBy = (): PinResult | undefined => {
 		const claims = readOffsetClaims();
-		const shared =
-			input.worktreeIsolation === false
-				? undefined
-				: sharedProjectNameRefusal(claims, { root, projectName });
+		const shared = sharedProjectNameRefusal(claims, input);
 		if (shared) return { refused: shared, claimed: false };
-		const claimed = offsetClaimConflict(heldOffsetClaims(claims), block, root);
-		return claimed
-			? { refused: `Offset ${offset} is not free: ${claimed}.`, claimed: true }
+		const others = otherClaims(heldOffsetClaims(claims), root);
+		const [conflict] = indexOffsetClaims(others).conflicts(block);
+		return conflict
+			? {
+					refused: `Offset ${offset} is not free: ${conflict.reason}.`,
+					claimed: true,
+				}
 			: undefined;
 	};
 
 	const claimed = claimedBy();
 	if (claimed) return claimed;
-	const probed = layout.withExtras(ports);
-	const overflow = Object.values(probed).find((port) => port > 65535);
+	const probed = Object.values(layout.probed(offset));
+	const overflow = probed.find((port) => port > 65535);
 	if (overflow !== undefined)
 		return {
 			refused: `Offset ${offset} puts port ${overflow} above 65535.`,
 			claimed: false,
 		};
-	const conflict = findForeignConflict(probed, {
-		root,
-		projectName,
-		runtime,
-		getOwner: input.getOwner,
-	});
-	if (conflict) {
-		const holder = describePortConflict(conflict.port, conflict.owner, runtime);
+	const { getOwner } = input;
+	const project = { root, projectName, runtime };
+	const holder = foreignHolder(probed, { ...project, getOwner });
+	if (holder)
 		return {
 			refused: `Offset ${offset} is not free: ${holder}.`,
 			claimed: false,
 		};
-	}
 
 	return withOffsetClaimsLock((): PinResult => {
 		const claimedMeanwhile = claimedBy();

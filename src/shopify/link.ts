@@ -125,7 +125,7 @@ export function mergeLinkedConfig(input: {
 export function linkShopifyApp(
 	root: string,
 	config: string,
-): { path: string; before: string | undefined; after: string } {
+): { path: string; before: string | undefined } {
 	const scratchName = `buncargo-link-${process.pid}`;
 	const scratch = join(root, shopifyConfigFile(scratchName));
 	try {
@@ -170,7 +170,7 @@ export function linkShopifyApp(
 		// Atomically: a half-written toml is worse than the old one.
 		writeFileAtomicSync(path, after);
 
-		return { path, before, after };
+		return { path, before };
 	} finally {
 		rmSync(scratch, { force: true });
 	}

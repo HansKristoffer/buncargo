@@ -3,10 +3,16 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectServiceStates } from "../container-runtime/containers";
+import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
 import { ContainerRuntimeUnavailableError } from "../container-runtime/types";
-import { until, useTempDirs } from "../core/test-env.testing";
+import {
+	fakeBinary,
+	until,
+	useTempDirs,
+	withEnv,
+} from "../core/test-env.testing";
 import { dockerRuntimeAdapter } from "./adapter";
-import { type DockerRunResult, runDocker, runDockerAsync } from "./binary";
+import { runDocker, runDockerAsync } from "./binary";
 import { type FakeDockerReply, useFakeDocker } from "./fake-docker.testing";
 import {
 	assertDockerRunning,
@@ -168,7 +174,7 @@ describe("Docker daemon preflight", () => {
 	it("reads only Docker's own 'cannot connect' as a daemon that is down", () => {
 		const failed = (
 			stderr: string,
-			status: DockerRunResult["status"] = "exit",
+			status: RuntimeCliResult["status"] = "exit",
 		) =>
 			dockerDaemonStateFrom({
 				status,
@@ -356,6 +362,61 @@ describe("Docker Desktop hang detection", () => {
 		expect(isDockerDesktopHung(65_000)).toBe(false);
 		expect(isDockerDesktopHung(DESKTOP_COLD_START_MS)).toBe(true);
 	});
+});
+
+describe("force-restarting a hung Docker Desktop", () => {
+	/** A Mac whose Docker Desktop is `pid`, and whose daemon answers once `open` has run. */
+	function hungDesktop(pid: number) {
+		const bin = tempDir("buncargo-desktop-");
+		const opened = join(bin, "opened");
+		// 50 ms an answer, about what the real CLI takes.
+		const docker = fakeBinary(
+			bin,
+			"docker",
+			`case "$1" in
+context) echo desktop-linux ;;
+version) sleep 0.05; test -e '${opened}' && echo 27.5.1 ;;
+esac
+`,
+		);
+		fakeBinary(
+			bin,
+			"ps",
+			`case "$*" in
+*etime*) echo 10:00:00 ;;
+*) echo "${pid} $(id -u) /Applications/Docker.app/Contents/MacOS/com.docker.backend" ;;
+esac
+`,
+		);
+		fakeBinary(bin, "open", `touch '${opened}'\n`);
+		return { bin, docker };
+	}
+
+	it("waits for the restarted daemon on a budget of its own", async () => {
+		// The probes kept the first wait's deadline, which had passed: each was
+		// killed as it started, and a Desktop that came back read as down.
+		const desktop = Bun.spawn(["sleep", "60"]);
+		const { bin, docker } = hungDesktop(desktop.pid);
+		const real = Object.getOwnPropertyDescriptor(process, "platform") ?? {};
+		Object.defineProperty(process, "platform", { ...real, value: "darwin" });
+		try {
+			await withEnv({ PATH: `${bin}:${process.env.PATH}` }, () =>
+				ensureDockerRunning({
+					binary: docker,
+					ci: false,
+					verbose: false,
+					timeoutMs: 300,
+					forceRestartUnresponsive: true,
+					signal: AbortSignal.timeout(10_000),
+				}),
+			);
+			await desktop.exited;
+			expect(desktop.signalCode).toBe("SIGTERM");
+		} finally {
+			desktop.kill("SIGKILL");
+			Object.defineProperty(process, "platform", real);
+		}
+	}, 15_000);
 });
 
 describe("a Docker project's service states", () => {

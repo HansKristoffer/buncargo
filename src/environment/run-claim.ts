@@ -9,7 +9,6 @@ import {
 	patchCurrentRun,
 	publishCurrentRun,
 	type RunSource,
-	recordRunSeed,
 } from "../core/run-publish";
 import {
 	buildRunEntryAsync,
@@ -24,8 +23,8 @@ import {
 	releaseRun,
 	retireProjectRuns,
 } from "../core/run-registry";
-import { ensureWatchdog as ensureWatchdogFn } from "../core/watchdog";
-import type { ResolvedApp, ResolvedService } from "../types";
+import { ensureWatchdog } from "../core/watchdog";
+import type { ResolvedApp } from "../types";
 import { acquireStartLeases, type LeasePolicy } from "./app-leases";
 import type { DevEnvContext } from "./context";
 import { stacksForServices } from "./stacks";
@@ -112,8 +111,6 @@ export interface DevRunClaimApi {
 	recordSeed(seed: RunSeedEntry): Promise<void>;
 }
 
-type ClaimState = { kind: "unclaimed" } | { kind: "claimed"; at: number };
-
 interface AppClaimOptions {
 	policy: LeasePolicy;
 	/** The services the entry lists, with the apps. */
@@ -123,9 +120,9 @@ interface AppClaimOptions {
 	/** The app that owns the terminal, when one does. */
 	attached?: string;
 	/** Whether the run builds/runs apps in production mode. */
-	production?: boolean;
+	production: boolean;
 	/** See `RunEntry.seedPlanned`. */
-	seedPlanned?: boolean;
+	seedPlanned: boolean;
 	signal?: AbortSignal;
 }
 
@@ -174,7 +171,6 @@ export type RunClaimContext = Pick<
 	| "urls"
 	| "loopbackUrls"
 	| "selectedServiceKeys"
-	| "hasSelectedServices"
 	| "runtimeBinary"
 > & {
 	readonly projectSuffix?: string;
@@ -196,10 +192,9 @@ export function createRunClaimApi(
 ): DevRunClaimApi {
 	const sessionId = crypto.randomUUID();
 	const session = { sessionId };
-	// The containers' claim. Released and retired alike end it: a later
-	// `claimRun` claims afresh, and `claimedAt` is the current claim's.
-	let claim: ClaimState = { kind: "unclaimed" };
-	const claimed = () => claim.kind === "claimed";
+	// When the containers' claim was published, while there is one. Released
+	// and retired alike end it: a later `claimRun` claims afresh.
+	let claimedAt: number | undefined;
 	// The services this claim has reported `ready`.
 	const reportedReady = new Set<string>();
 	// Leases this session holds.
@@ -224,7 +219,7 @@ export function createRunClaimApi(
 	 */
 	async function withdrawAppOnlyEntry(): Promise<void> {
 		await flushRunPatches(session);
-		if (claimed() || listsApps()) return;
+		if (claimedAt !== undefined || listsApps()) return;
 		await releaseRun(sessionId);
 	}
 
@@ -234,17 +229,18 @@ export function createRunClaimApi(
 	let lastHold: RunHold | undefined;
 	let lastProduction = false;
 
-	/** Best-effort export read: a throwing `config.env` never aborts a claim or patch. */
-	function safeExports(selection: {
-		apps: readonly string[];
-		services: readonly string[];
-		production: boolean;
-	}): Record<string, string> | undefined {
+	/** What the entry exports, best-effort: a throwing `config.env` never aborts a claim or patch. */
+	function claimExports(): { exports?: Record<string, string> } {
 		try {
-			const values = extras.exportedEnv?.(selection) ?? {};
-			return Object.keys(values).length > 0 ? values : undefined;
+			const exports =
+				extras.exportedEnv?.({
+					apps: Object.keys(listedApps),
+					services: ctx.selectedServiceKeys,
+					production: lastProduction,
+				}) ?? {};
+			return Object.keys(exports).length > 0 ? { exports } : {};
 		} catch {
-			return undefined;
+			return {};
 		}
 	}
 
@@ -266,37 +262,34 @@ export function createRunClaimApi(
 	}
 
 	function serviceEndpointFields(name: string) {
-		const port = (ctx.ports as Record<string, number | undefined>)[name];
+		// A job or a portless service has no port, and so no URL.
+		const port = ctx.ports[name];
 		if (port === undefined) return {};
-		const loopbackUrl =
-			(ctx.loopbackUrls as Record<string, string | undefined>)[name] ??
-			`http://localhost:${port}`;
-		const url =
-			(ctx.urls as Record<string, string | undefined>)[name] ?? loopbackUrl;
-		return { port, url, loopbackUrl };
+		const loopbackUrl = ctx.loopbackUrls[name] ?? `http://localhost:${port}`;
+		return { port, url: ctx.urls[name] ?? loopbackUrl, loopbackUrl };
 	}
 
 	function serviceEntries(): RunServiceEntry[] {
 		return ctx.selectedServiceKeys.map((name) => {
-			const service = ctx.services[name] as ResolvedService | undefined;
-			const composeName = service?.serviceName ?? name;
+			const service = ctx.services[name];
 			return {
 				name,
-				kind: service?.kind === "job" ? ("job" as const) : undefined,
+				kind: service.kind === "job" ? ("job" as const) : undefined,
 				...serviceEndpointFields(name),
 				status: "starting" as const,
 				// A stack's own CLI names its containers; `stop` cannot reach one.
-				...(service?.kind === "external"
+				...(service.kind === "external"
 					? { stack: service.stack }
 					: {
 							container: {
 								runtime: ctx.runtime.name,
 								binary: ctx.runtimeBinary,
-								service: composeName,
-								name: serviceContainerName(ctx.runtime.name, ctx.projectName, {
-									serviceName: composeName,
-									docker: service?.docker,
-								}),
+								service: service.serviceName,
+								name: serviceContainerName(
+									ctx.runtime.name,
+									ctx.projectName,
+									service,
+								),
 							},
 						}),
 			};
@@ -322,11 +315,11 @@ export function createRunClaimApi(
 	return {
 		sessionId,
 		get claimedAt() {
-			return claim.kind === "claimed" ? claim.at : undefined;
+			return claimedAt;
 		},
 
 		async claimRun(options = {}) {
-			if (claimed()) {
+			if (claimedAt !== undefined) {
 				// Another `start()` under this claim ensures its services again:
 				// `starting` first, so a service `buncargo stop` stopped meanwhile
 				// can read `ready` again (the registry never lets `ready` undo
@@ -343,18 +336,13 @@ export function createRunClaimApi(
 				return;
 			}
 
-			if (!ctx.hasSelectedServices) return;
+			if (ctx.selectedServiceKeys.length === 0) return;
 
 			const hold = await claimHold(options);
 			lastHold = hold;
 			lastProduction = options.production ?? false;
 
 			const stacks = stackEntries();
-			const exports = safeExports({
-				apps: Object.keys(listedApps),
-				services: ctx.selectedServiceKeys,
-				production: lastProduction,
-			});
 			const at = Date.now();
 			await publishRun({
 				...(await buildRunEntryAsync(
@@ -371,13 +359,13 @@ export function createRunClaimApi(
 				)),
 				hold,
 				services: serviceEntries(),
-				...(exports ? { exports } : {}),
+				...claimExports(),
 				...(stacks.length > 0 ? { stacks } : {}),
 			});
 			// Only once the entry is on disk: a claim that failed to publish
 			// (aborted, a lock timeout, a newer registry) is retried by the next
 			// start, which would otherwise create containers nobody claimed.
-			claim = { kind: "claimed", at };
+			claimedAt = at;
 		},
 
 		async releaseRun() {
@@ -385,13 +373,13 @@ export function createRunClaimApi(
 			// library never claimed, and those entries have to be withdrawn by
 			// the same call. The registry decides which of the two this is, from
 			// whether the entry owns services.
-			claim = { kind: "unclaimed" };
+			claimedAt = undefined;
 			reportedReady.clear();
 			await releaseRun(sessionId);
 		},
 
 		async retireRun({ containersDown }) {
-			claim = { kind: "unclaimed" };
+			claimedAt = undefined;
 			reportedReady.clear();
 			await retireProjectRuns({
 				projectName: ctx.projectName,
@@ -407,24 +395,17 @@ export function createRunClaimApi(
 			if (serviceKeys.length === 0) return;
 			for (const key of serviceKeys) reportedReady.add(key);
 
-			const exports = safeExports({
-				apps: Object.keys(listedApps),
-				services: ctx.selectedServiceKeys,
-				production: lastProduction,
-			});
 			void patchCurrentRun(session, {
 				services: serviceKeys.map((name) => ({
 					name,
 					...serviceEndpointFields(name),
 					status: "ready" as const,
 				})),
-				...(exports ? { exports } : {}),
+				...claimExports(),
 			});
 		},
 
-		ensureWatchdog() {
-			return ensureWatchdogFn();
-		},
+		ensureWatchdog,
 
 		async claimApps(apps, options) {
 			const reused = options.reused ?? {};
@@ -454,7 +435,7 @@ export function createRunClaimApi(
 				Object.keys(listed).length === 0 && options.serviceNames.length === 0;
 			if (describesNothing) return claimedApps;
 
-			if (options.production !== undefined) lastProduction = options.production;
+			lastProduction = options.production;
 			// Over the claim, if there is one: its services, as `dev` lists them.
 			// The describe keeps each listed row's process and state.
 			await flushRunPatches(session);
@@ -504,7 +485,7 @@ export function createRunClaimApi(
 		},
 
 		recordSeed(seed) {
-			return recordRunSeed(session, seed);
+			return patchCurrentRun(session, { seed });
 		},
 	};
 }

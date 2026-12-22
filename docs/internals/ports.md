@@ -25,10 +25,11 @@ per port.
   again would move a live run's block under it). Claims are per user, so only the container listing
   keeps users sharing one daemon apart. An app-only allocation never probes the database's port.
 - `prepareStartAsync` fast-paths allocation on local runtimes by bind-probing this checkout's own
-  claimed/hashed candidate ports first (~1 ms); when every candidate port binds cleanly and no
-  other checkout claims the block in `offsets.json`, it skips the full `docker ps` + `/proc`/`lsof`
-  snapshot (falling back to the full snapshot whenever any port is busy, a custom Docker binary or
-  remote `DOCKER_HOST` is configured, or the runtime cannot host-probe ports).
+  claimed/hashed candidate ports first (~1 ms); when every candidate port binds cleanly, or this
+  project's own containers hold the rest (a warm start, one narrow `docker ps`), and no other
+  checkout claims the block in `offsets.json`, it skips the full `docker ps` + `/proc`/`lsof`
+  snapshot. It falls back to that when anything else holds a port, a custom Docker binary or remote
+  `DOCKER_HOST` is configured, or the runtime cannot host-probe ports.
 - Every probing allocation skips a block another existing checkout claims by its offset **or any
   of its ports** (offsets alone miss collisions between configs: api 3000 at offset 1100 and admin
   4000 at offset 100 are both 4100). `ports` and `usedAt` are required; a claim without them reads as
@@ -80,9 +81,8 @@ A developer's dev claim lives as long as its directory; that is what tells "stop
   (`releaseSuffixedClaimsOf`); `stop` releases nothing when it removed nothing or another entry of
   the project still holds containers.
 - A throwaway run killed before its teardown records `throwaway: true`, and the sweep frees it once
-  the run left nothing (`abandonedThrowawayClaims`). A throwaway claim holding no block is retired
-  once nothing of its project is left (`spentThrowawayClaims`), because each `ci` run claims under a
-  new suffix.
+  the run left nothing (`throwawayClaimsDue`). A throwaway claim holding no block is retired
+  once nothing of its project is left, because each `ci` run claims under a new suffix.
 - Every release decided from an earlier read is compare-and-set (`markOffsetClaimsReclaimed`,
   `retireOffsetClaimsIfUnchanged` compare offset, name, `updatedAt` and `usedAt`; not
   `deletedSeenAt`, which the sweep stamps on its own). A teardown releases only claims last used
@@ -98,9 +98,8 @@ A developer's dev claim lives as long as its directory; that is what tells "stop
   recently used), logging whose, and allocating again (up to 5 reclaim attempts). Idle means no live
   run and no finished run with services on record, no running container of the claim's project (a
   runtime that fails to list makes every claim unreadable, not idle), and not used in the last hour
-  (a start allocates before it records its run). A block a process holds is never reclaimed. The
-  synchronous `prepareStart` does not reclaim: it has no liveness to read. All of this is paid only
-  on a full range. The report reads each holder's last use once for both sorting and display.
+  (a start allocates before it records its run). A block a process holds is never reclaimed. All of
+  this is paid only on a full range. The report reads each holder's last use once for both sorting and display.
   Reclamation checks activity independently.
 - `ports release --idle` marks the same idle claims on request; `ports release --root` deletes
   (freeing the name is its purpose), confirming first and refusing while that checkout has a live

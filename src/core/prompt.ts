@@ -174,13 +174,6 @@ export function declineMarker(filename: string): DeclineMarker {
  * has to be distinguishable from "they said no": the caller usually reports
  * something different in each case.
  */
-export function canPromptFirstRun(
-	options: { marker?: DeclineMarker; env?: NodeJS.ProcessEnv } = {},
-): boolean {
-	const { marker, env = process.env } = options;
-
-	if (isCI(env)) return false;
-	if (!isInteractive()) return false;
-	if (marker?.has()) return false;
-	return true;
+export function canPromptFirstRun(): boolean {
+	return !isCI() && isInteractive();
 }

@@ -271,14 +271,14 @@ export function detachedReportPath(root: string, pid: number): string {
 	return join(logsRoot(root), `detached-report-${pid}.json`);
 }
 
+const RUN_LOG_FILE = /^detached-(\d+)\.log$/;
 /** The detached files, each with the pid whose liveness keeps it. */
 const DETACHED_FILES = [
 	/^detached-report-(\d+)\.json$/,
-	/^detached-(\d+)\.log$/,
+	RUN_LOG_FILE,
 	// Left by a `dev --detach` that died before its run started.
 	/^detached-starting-(\d+)\.log$/,
 ];
-const RUN_LOG_FILE = /^detached-(\d+)\.log$/;
 
 /**
  * How long a run's report and log outlive the run: its parent reads both

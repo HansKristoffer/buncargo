@@ -4,9 +4,9 @@ import { useTempHome } from "../test-env.testing";
 import {
 	doctorFixHosts,
 	type HostsInstallDeps,
+	hostsDecline,
 	hostsServiceFix,
 	installHosts,
-	persistHostsDecline,
 	promptFirstRun,
 	repairStaleService,
 	setupNeedsConsent,
@@ -180,8 +180,8 @@ describe("doctorFixHosts", () => {
 	// It installed and trusted for a machine that had declined, and every run
 	// then ignored the result: the decline is checked before anything else.
 	it("leaves a machine that declined named hosts alone", async () => {
-		persistHostsDecline();
-		expect(await doctorFixHosts({ interactive: false })).toEqual({
+		hostsDecline.persist();
+		expect(await doctorFixHosts()).toEqual({
 			fixed: [],
 			issues: [],
 		});

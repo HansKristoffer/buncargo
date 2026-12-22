@@ -18,12 +18,8 @@ export function buildCheckContext(
 	return {
 		root: env.root,
 		env,
-		...(internals.activeApps !== undefined
-			? { activeApps: internals.activeApps }
-			: {}),
-		...(internals.config.egressGuard
-			? { egressGuard: internals.config.egressGuard }
-			: {}),
+		activeApps: internals.activeApps,
+		egressGuard: internals.config.egressGuard,
 	};
 }
 

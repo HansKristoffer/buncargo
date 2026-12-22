@@ -30,20 +30,15 @@ export function toCliError(error: unknown): CliError {
 			? new ArgumentsError(cli.message, [...cli.hints, ...extraHints])
 			: new CliError(cli.message, [...cli.hints, ...extraHints]);
 	}
-	if (error instanceof CliError) {
-		if (cliName() === "buncargo") return error;
-		const message = interpolateCliName(error.message);
-		const hints = error.hints.map((hint) => interpolateCliName(hint));
-		return error instanceof ArgumentsError
-			? new ArgumentsError(message, hints)
-			: new CliError(message, hints);
-	}
-	if (isTaggedError(error)) {
-		const message = interpolateCliName(error.cliMessage ?? error.message);
-		const hints = (error.hints ?? []).map((hint) => interpolateCliName(hint));
-		return new CliError(message, hints);
-	}
-	return new CliError(interpolateCliName(getErrorMessage(error)));
+
+	const tagged = isTaggedError(error) ? error : undefined;
+	const message = interpolateCliName(
+		tagged?.cliMessage ?? getErrorMessage(error),
+	);
+	const hints = (tagged?.hints ?? []).map((hint) => interpolateCliName(hint));
+	return error instanceof ArgumentsError
+		? new ArgumentsError(message, hints)
+		: new CliError(message, hints);
 }
 
 /** An argv problem: `runCommand` prints it and exits 1. */

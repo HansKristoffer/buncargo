@@ -1,9 +1,15 @@
-import { promiseTimeout } from "hanzio";
+import { type Clock, MONOTONIC_CLOCK } from "../clock";
+import { pollUntil, pollWith } from "../deadline";
 import { isTcpPortOpen } from "../tcp-probe";
-import { RELOAD_STALL_MS } from "./daemon";
 import { readDaemonPid } from "./daemon-pid";
-import { HOSTS_HTTPS_PORT, MIN_HOSTS_PROTOCOL } from "./protocol";
-import { loopbackAuthority, type ProxyHealth, readProxyHealth } from "./proxy";
+import {
+	HOSTS_HTTPS_PORT,
+	loopbackAuthority,
+	MIN_HOSTS_PROTOCOL,
+	type ProxyHealth,
+	RELOAD_STALL_MS,
+	readProxyHealth,
+} from "./protocol";
 import { describeStaleHostsService, isHostsServiceInstalled } from "./service";
 import { hostsServiceLogHint } from "./service-files";
 import { describePortSquatter } from "./squatter";
@@ -16,21 +22,13 @@ import { describePortSquatter } from "./squatter";
  * none of which belongs in the single file a root launchd job executes.
  */
 
-/**
- * What the running daemon reports it is serving, if it answers at all.
- *
- * `port` is for tests, which bind a proxy of their own: the daemon only ever
- * binds {@link HOSTS_HTTPS_PORT}.
- */
-export async function readHostsDaemonHealth(
-	options: { port?: number; refresh?: boolean; timeoutMs?: number } = {},
-): Promise<ProxyHealth | undefined> {
-	const { port = HOSTS_HTTPS_PORT, ...probe } = options;
-	return readProxyHealth(port, "127.0.0.1", probe);
+/** What the running daemon reports it is serving, if it answers at all. */
+export function readHostsDaemonHealth(): Promise<ProxyHealth | undefined> {
+	return readProxyHealth(HOSTS_HTTPS_PORT);
 }
 
-export async function isHostsDaemonHealthy(port?: number): Promise<boolean> {
-	return (await readHostsDaemonHealth({ port })) !== undefined;
+export async function isHostsDaemonHealthy(): Promise<boolean> {
+	return (await readHostsDaemonHealth()) !== undefined;
 }
 
 /**
@@ -127,6 +125,9 @@ const REFRESH_PROBE_TIMEOUT_MS = 1000;
 export type DaemonRouteCheck =
 	{ ok: true; protocol?: number } | { ok: false; reason: string };
 
+/** What a daemon this CLI can work with answered. */
+type CurrentHealth = Exclude<ProxyHealth, { outdated: true }>;
+
 /**
  * Wait until the daemon is actually serving `hostnames`.
  *
@@ -144,61 +145,53 @@ export type DaemonRouteCheck =
  */
 export async function waitForDaemonRoutes(
 	hostnames: string[],
-	options: { timeoutMs?: number; port?: number } = {},
+	options: {
+		timeoutMs?: number;
+		/** For tests, which bind a proxy of their own. */
+		port?: number;
+	} = {},
 ): Promise<DaemonRouteCheck> {
 	if (hostnames.length === 0) return { ok: true };
 
-	const deadline = Date.now() + (options.timeoutMs ?? ROUTE_PICKUP_TIMEOUT_MS);
-	let missing: string[] = [...hostnames];
-	let everAnswered = false;
-	let bindError: string | undefined;
+	const { port = HOSTS_HTTPS_PORT, timeoutMs = ROUTE_PICKUP_TIMEOUT_MS } =
+		options;
+	let lastAnswer: CurrentHealth | undefined;
 
 	// Run the `::1` hijack check in parallel with the initial `?refresh` probe.
 	// If it flags a hijack (rare, or transient during a cert rebind), re-check
 	// once after `?refresh` settles before reporting.
-	const initialHijack = describeLoopbackHijack(options.port);
+	const initialHijack = describeLoopbackHijack(port);
 
-	for (;;) {
-		const health = await readHostsDaemonHealth({
-			port: options.port,
-			refresh: true,
-			timeoutMs: REFRESH_PROBE_TIMEOUT_MS,
-		});
-		if (health !== undefined) {
-			everAnswered = true;
+	const settled = await pollUntil<DaemonRouteCheck>(
+		async () => {
+			const health = await readProxyHealth(port, "127.0.0.1", {
+				refresh: true,
+				timeoutMs: REFRESH_PROBE_TIMEOUT_MS,
+			});
+			if (!health) return undefined;
 			if (health.outdated) {
-				await initialHijack;
 				return { ok: false, reason: OUTDATED_DAEMON_MESSAGE };
 			}
-			bindError = health.bindError;
-			const served = new Set(health.hostnames);
-			missing = hostnames.filter((hostname) => !served.has(hostname));
-			if (missing.length === 0) {
-				const firstHijack = await initialHijack;
-				const hijack = firstHijack
-					? await describeLoopbackHijack(options.port)
-					: undefined;
-				return hijack
-					? { ok: false, reason: hijack }
-					: { ok: true, protocol: health.protocol };
-			}
-		}
 
-		const remaining = deadline - Date.now();
-		if (remaining <= 0) break;
-		await promiseTimeout(Math.min(ROUTE_RETRY_MS, remaining));
-	}
+			lastAnswer = health;
+			if (unservedHostnames(health, hostnames).length > 0) return undefined;
 
+			const hijack =
+				(await initialHijack) && (await describeLoopbackHijack(port));
+			return hijack
+				? { ok: false, reason: hijack }
+				: { ok: true, protocol: health.protocol };
+		},
+		{ timeoutMs, intervalMs: ROUTE_RETRY_MS },
+	);
 	await initialHijack;
-	return {
-		ok: false,
-		reason: describeRouteGap({
-			missing,
-			everAnswered,
-			bindError,
-			port: options.port ?? HOSTS_HTTPS_PORT,
-		}),
-	};
+
+	return (
+		settled ?? {
+			ok: false,
+			reason: describeRouteGap(hostnames, lastAnswer, port),
+		}
+	);
 }
 
 /**
@@ -207,20 +200,18 @@ export async function waitForDaemonRoutes(
  * serving the previous one, and one that answered without them has a registry
  * it is not picking up.
  */
-function describeRouteGap(input: {
-	missing: string[];
-	everAnswered: boolean;
-	bindError: string | undefined;
-	port: number;
-}): string {
-	const names = input.missing.join(", ");
-
-	if (!input.everAnswered) {
-		return `the daemon on :${input.port} stopped answering. Run \`buncargo hosts install\`.`;
+function describeRouteGap(
+	hostnames: string[],
+	health: CurrentHealth | undefined,
+	port: number,
+): string {
+	if (!health) {
+		return `the daemon on :${port} stopped answering. Run \`buncargo hosts install\`.`;
 	}
 
-	if (input.bindError !== undefined) {
-		return `the daemon could not load the certificate covering ${names} (${input.bindError}). Check ${hostsServiceLogHint()}, then run \`buncargo hosts install\`.`;
+	const names = unservedHostnames(health, hostnames).join(", ");
+	if (health.bindError !== undefined) {
+		return `the daemon could not load the certificate covering ${names} (${health.bindError}). Check ${hostsServiceLogHint(process.platform)}, then run \`buncargo hosts install\`.`;
 	}
 
 	return `the daemon is not serving ${names}. Run \`buncargo hosts install\`.`;
@@ -247,33 +238,18 @@ export interface HostsDaemonProbe {
 	staleService: () => string | undefined;
 	/** Whatever else holds the daemon's port, named. */
 	squatter: () => string | undefined;
-	now: () => number;
-	sleep: (ms: number) => Promise<void>;
+	clock: Clock;
 }
 
 /** The machine behind {@link ensureHostsDaemonRunning}: the daemon on :443. */
 export function hostsDaemonProbe(): HostsDaemonProbe {
 	return {
-		healthy: () => isHostsDaemonHealthy(),
+		healthy: isHostsDaemonHealthy,
 		serviceInstalled: isHostsServiceInstalled,
 		staleService: describeStaleHostsService,
 		squatter: () => describePortSquatter(HOSTS_HTTPS_PORT),
-		now: Date.now,
-		sleep: (ms) => promiseTimeout(ms),
+		clock: MONOTONIC_CLOCK,
 	};
-}
-
-async function pollHealthy(
-	probe: Pick<HostsDaemonProbe, "healthy" | "now" | "sleep">,
-	timeoutMs: number,
-): Promise<boolean> {
-	const deadline = probe.now() + timeoutMs;
-	for (;;) {
-		if (await probe.healthy()) return true;
-		const remaining = deadline - probe.now();
-		if (remaining <= 0) return false;
-		await probe.sleep(Math.min(HEALTH_POLL_MS, remaining));
-	}
 }
 
 /** Whether the daemon answers, and if not, what to do about it. */
@@ -316,13 +292,14 @@ export async function ensureHostsDaemonRunning(
 		return { ok: false, message: stale };
 	}
 
-	const waitMs = options.timeoutMs ?? DAEMON_RESTART_GRACE_MS;
-	if (await pollHealthy(probe, waitMs)) {
-		return { ok: true };
-	}
+	const answers = await pollWith(probe.clock, probe.healthy, {
+		timeoutMs: options.timeoutMs ?? DAEMON_RESTART_GRACE_MS,
+		intervalMs: HEALTH_POLL_MS,
+	});
+	if (answers) return { ok: true };
 
 	return {
 		ok: false,
-		message: `Named-hosts service is installed but did not answer on :${HOSTS_HTTPS_PORT}. Check ${hostsServiceLogHint()}, then run \`buncargo hosts install\`.`,
+		message: `Named-hosts service is installed but did not answer on :${HOSTS_HTTPS_PORT}. Check ${hostsServiceLogHint(process.platform)}, then run \`buncargo hosts install\`.`,
 	};
 }

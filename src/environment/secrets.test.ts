@@ -120,6 +120,8 @@ it("runs app startup, seed, migrations and exec offline without fetching disable
 		await runMigrationsSequentially(
 			[{ name: "isolated", command: "bun read.ts", secrets: scope }],
 			env.exec,
+			async () => false,
+			console.error,
 		);
 		expect(infisical.requests).toEqual([]);
 		expect(infisical.cliCalls()).toEqual([]);

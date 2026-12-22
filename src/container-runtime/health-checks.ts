@@ -5,7 +5,7 @@ import type { BuiltInHealthCheck, HealthCheckFn } from "../types";
 import { probeContainerPort } from "./containers";
 import type { ContainerRuntimeAdapter } from "./types";
 
-export interface HealthCheckContext {
+interface HealthCheckContext {
 	runtime: Pick<
 		ContainerRuntimeAdapter,
 		"containers" | "exec" | "capabilities"
@@ -89,85 +89,64 @@ export function parseRedisPingReply(buf: Uint8Array): boolean | undefined {
 	return line === "+PONG" || line.startsWith("-NOAUTH");
 }
 
-async function probeWireProtocol(options: {
+/** Send `request` to the published port, and read until `parse` can tell. */
+function probeWireProtocol(options: {
 	port: number;
 	request: Uint8Array;
 	parse: (buf: Uint8Array) => boolean | undefined;
 	terminate?: Uint8Array;
-	timeoutMs: number;
 	signal?: AbortSignal;
 }): Promise<boolean> {
-	const { port, request, parse, terminate, timeoutMs, signal } = options;
-	if (signal?.aborted) return false;
+	const { port, request, parse, terminate, signal } = options;
 
-	return new Promise<boolean>((resolve) => {
+	return new Promise((resolve) => {
+		if (signal?.aborted) return resolve(false);
+
 		let settled = false;
-		let received: Uint8Array = new Uint8Array(0);
-		let activeSocket:
-			{ write(data: Uint8Array): number; end(): void } | undefined;
+		let received = Buffer.alloc(0);
+		let connection: Bun.Socket | undefined;
 
 		const finish = (ready: boolean) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
-			signal?.removeEventListener("abort", onAbort);
-			if (activeSocket) {
-				try {
-					if (ready && terminate) activeSocket.write(terminate);
-					activeSocket.end();
-				} catch {
-					// Socket may already be closed.
-				}
+			signal?.removeEventListener("abort", fail);
+			try {
+				if (ready && terminate) connection?.write(terminate);
+				connection?.end();
+			} catch {
+				// Socket may already be closed.
 			}
 			resolve(ready);
 		};
+		const fail = () => finish(false);
+		const timer = setTimeout(fail, PROBE_TIMEOUT_MS);
+		signal?.addEventListener("abort", fail, { once: true });
 
-		const onAbort = () => finish(false);
-		const timer = setTimeout(() => finish(false), timeoutMs);
-		signal?.addEventListener("abort", onAbort, { once: true });
-
-		void Bun.connect({
+		Bun.connect({
 			hostname: "127.0.0.1",
 			port,
 			socket: {
 				open(socket) {
+					// Given up on while it was still connecting.
 					if (settled) {
 						socket.end();
 						return;
 					}
-					activeSocket = socket;
+					connection = socket;
 					socket.write(request);
 				},
-				data(socket, chunk) {
-					if (settled) return;
-					activeSocket = socket;
-					const next = new Uint8Array(received.length + chunk.length);
-					next.set(received);
-					next.set(chunk, received.length);
-					received = next;
+				data(_socket, chunk) {
+					received = Buffer.concat([received, chunk]);
 					const verdict = parse(received);
 					if (verdict !== undefined) finish(verdict);
 				},
-				close() {
-					finish(false);
-				},
-				end() {
-					finish(false);
-				},
-				error() {
-					finish(false);
-				},
-				connectError() {
-					finish(false);
-				},
+				close: fail,
+				end: fail,
+				error: fail,
+				connectError: fail,
 			},
-		}).then(
-			(socket) => {
-				activeSocket = socket;
-				if (settled) socket.end();
-			},
-			() => finish(false),
-		);
+		}).catch(fail);
 	});
 }
 
@@ -186,20 +165,15 @@ export function createBuiltInHealthCheck(
 ): HealthCheckFn {
 	const { runtime, projectName, root, credentials } = context;
 
-	async function execInService(
-		command: string[],
-		signal?: AbortSignal,
-	): Promise<boolean> {
-		const request = {
+	const execInService = (command: string[], signal?: AbortSignal) =>
+		runtime.exec({
 			signal,
 			timeoutMs: PROBE_TIMEOUT_MS,
 			projectName,
 			serviceName,
 			command,
 			root,
-		};
-		return runtime.exec(request);
-	}
+		});
 
 	return typedSwitch(type, {
 		// Ignore the socket-only bootstrap server used while the image initializes.
@@ -214,7 +188,6 @@ export function createBuiltInHealthCheck(
 							request: startup,
 							parse: parsePgStartupReply,
 							terminate: PG_TERMINATE,
-							timeoutMs: PROBE_TIMEOUT_MS,
 							signal,
 						})
 					: execInService(
@@ -229,7 +202,6 @@ export function createBuiltInHealthCheck(
 						port,
 						request: REDIS_PING,
 						parse: parseRedisPingReply,
-						timeoutMs: PROBE_TIMEOUT_MS,
 						signal,
 					})
 				: execInService(["redis-cli", "ping"], signal),

@@ -21,7 +21,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Asking git something | `git` in `src/core/git.ts` |
 | Waiting until a condition holds, with a deadline and backoff policy | `pollUntil` / `pollWith` / `exponentialBackoff` in `src/core/deadline.ts` (tests: `until` and `createTestClock` in `src/core/test-env.testing.ts`) |
 | Monotonic and wall clocks for deadlines, timers and watchers | `Clock` (`MONOTONIC_CLOCK`, `WALL_CLOCK`) in `src/core/clock.ts` |
-| Structured domain error tags, failure codes and cancellation classification | `TaggedError`, `CancelledError`, `isCancellation`, `isTimeoutError`, `classifyErrorOutcome` and `RUN_FAILURE_CODES` in `src/core/errors.ts` |
+| Structured domain error tags, failure codes and cancellation classification | `TaggedError`, `CancelledError`, `isCancellation`, `isTimeoutError` and `RUN_FAILURE_CODES` in `src/core/errors.ts` |
 | LIFO resource scopes, backpressured background tasks and per-key async serialization | `ResourceScope`, `withScope`, `startBackgroundTask`, `acquireChecked` and `KeyedSerializer` in `src/core/scope.ts` |
 | A count with its noun in output (`2 apps`) | `plural` in `src/core/style.ts` |
 | Terminal colors and whether stdout gets them | `pc` and `colorEnabled` in `src/core/colors.ts` |
@@ -29,6 +29,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Replacing a file other processes may read | `writeFileAtomicSync` / `writeFileAtomic` in `src/core/registry-file.ts` |
 | Asking the user | `src/core/prompt.ts` |
 | The `docker` binary | `src/docker/binary.ts`, over the runner both runtimes share (`src/container-runtime/runtime-cli.ts`) |
+| Asking the Docker Engine without the `docker` binary | `askDockerEngine` in `src/docker/engine.ts`, on the socket `dockerUnixSocketPath` names |
 | The `tailscale` binary | `src/core/hosts/tailscale-cli.ts` |
 | The Tailscale Serve entries buncargo adds | `src/core/hosts/tailscale-serve.ts` |
 | buncargo's package root and version | `src/core/version.ts` |

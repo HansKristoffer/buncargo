@@ -1,8 +1,12 @@
-import { existsSync, type FSWatcher, mkdirSync, watch } from "node:fs";
+import { type FSWatcher, mkdirSync, watch } from "node:fs";
 import { debounce, getErrorMessage } from "hanzio";
 import type { ResolvedLinkConfig } from "../types";
-import { linkReadyFingerprint, resolveLiveLinksSync } from "./links";
-import { RUNS_FILENAME } from "./run-registry-read";
+import {
+	LINKS_FILENAME,
+	linkReadyFingerprint,
+	resolveLiveLinksSync,
+} from "./links";
+import { RUNS_FILENAME } from "./run-registry";
 import { getProjectStateDir, getStateDir } from "./state-paths";
 import { formatWarn } from "./style";
 
@@ -14,15 +18,13 @@ import { formatWarn } from "./style";
  * temp-file + rename, which replaces the inode on every update.
  */
 
-const LINKS_FILENAME = "links.json";
-const DEFAULT_DEBOUNCE_MS = 150;
+/** Coalesces rapid registry writes, such as several apps becoming ready. */
+const DEBOUNCE_MS = 150;
 
 export interface WatchLinksOptions {
 	readonly root: string;
 	readonly linksConfig: Readonly<Record<string, ResolvedLinkConfig>>;
 	readonly signal: AbortSignal;
-	/** Coalesce rapid registry writes (such as multiple apps becoming ready). Default: 150ms. */
-	readonly debounceMs?: number;
 	readonly onChange: (changedAliases: readonly string[]) => void;
 }
 
@@ -37,7 +39,6 @@ export function watchLinks(options: WatchLinksOptions): void {
 	const activeSpecs = Object.entries(linksConfig).filter(
 		([, spec]) => !spec.disabled,
 	);
-	if (activeSpecs.length === 0) return;
 
 	const fingerprints = new Map<string, string>();
 	const initial = resolveLiveLinksSync(root, linksConfig);
@@ -65,16 +66,12 @@ export function watchLinks(options: WatchLinksOptions): void {
 		}
 	};
 
-	const fire = debounce(evaluate, options.debounceMs ?? DEFAULT_DEBOUNCE_MS);
+	const fire = debounce(evaluate, DEBOUNCE_MS);
 	const watchers: FSWatcher[] = [];
 
-	const watchFileInDir = (dir: string, targetFile: string, create: boolean) => {
+	const watchFileInDir = (dir: string, targetFile: string) => {
 		try {
-			if (create && !existsSync(dir)) {
-				mkdirSync(dir, { recursive: true });
-			}
-			if (!existsSync(dir)) return;
-
+			mkdirSync(dir, { recursive: true });
 			const watcher = watch(dir, { persistent: false }, (_event, filename) => {
 				if (signal.aborted) return;
 				if (filename && String(filename) !== targetFile) return;
@@ -95,8 +92,8 @@ export function watchLinks(options: WatchLinksOptions): void {
 		}
 	};
 
-	watchFileInDir(getStateDir(), RUNS_FILENAME, true);
-	watchFileInDir(getProjectStateDir(root), LINKS_FILENAME, true);
+	watchFileInDir(getStateDir(), RUNS_FILENAME);
+	watchFileInDir(getProjectStateDir(root), LINKS_FILENAME);
 
 	signal.addEventListener(
 		"abort",

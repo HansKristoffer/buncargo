@@ -16,6 +16,7 @@
  * stop a run someone is using.
  */
 
+import { isRecord, isString } from "hanzio";
 import { withFileLock } from "../file-lock";
 import { readJsonDocumentSync, writeJsonDocument } from "../registry-file";
 import { chownToInvokingUser, stateFilePath } from "../state-paths";
@@ -44,23 +45,22 @@ interface ProxyActivityDocument {
 	roots: Map<string, number>;
 }
 
-function validate(value: unknown): ProxyActivityDocument | undefined {
-	if (typeof value !== "object" || value === null) return undefined;
+/** Epoch ms of an ISO time, or `undefined` for anything else. */
+function parseTime(value: unknown): number | undefined {
+	const time = isString(value) ? Date.parse(value) : Number.NaN;
+	return Number.isNaN(time) ? undefined : time;
+}
 
-	const document = value as { roots?: unknown; updatedAt?: unknown };
-	const updatedAt =
-		typeof document.updatedAt === "string"
-			? Date.parse(document.updatedAt)
-			: Number.NaN;
-	if (Number.isNaN(updatedAt)) return undefined;
-	if (typeof document.roots !== "object" || document.roots === null)
-		return undefined;
+function validate(value: unknown): ProxyActivityDocument | undefined {
+	if (!isRecord(value) || !isRecord(value.roots)) return undefined;
+	const updatedAt = parseTime(value.updatedAt);
+	if (updatedAt === undefined) return undefined;
 
 	// An entry with an unreadable time is dropped, not the whole file.
 	const roots = new Map<string, number>();
-	for (const [root, at] of Object.entries(document.roots)) {
-		const time = typeof at === "string" ? Date.parse(at) : Number.NaN;
-		if (!Number.isNaN(time)) roots.set(root, time);
+	for (const [root, at] of Object.entries(value.roots)) {
+		const time = parseTime(at);
+		if (time !== undefined) roots.set(root, time);
 	}
 
 	return { updatedAt, roots };
@@ -118,8 +118,8 @@ export function createProxyActivityRecorder(deps: {
 	write: (seen: ProxyActivity, now: number) => Promise<void>;
 	now: () => number;
 }): ProxyActivityRecorder {
+	/** Request times not written yet. */
 	const seen = new Map<string, number>();
-	let dirty = false;
 	// Never written: the first flush is a heartbeat, which creates the file.
 	let lastWrite = Number.NEGATIVE_INFINITY;
 	// Throttles the request path's attempts, which a failing write would
@@ -130,7 +130,7 @@ export function createProxyActivityRecorder(deps: {
 	async function flush(): Promise<void> {
 		const now = deps.now();
 		const sinceWrite = now - lastWrite;
-		const changed = dirty && sinceWrite >= PROXY_ACTIVITY_WRITE_MS;
+		const changed = seen.size > 0 && sinceWrite >= PROXY_ACTIVITY_WRITE_MS;
 		const beat = sinceWrite >= PROXY_ACTIVITY_HEARTBEAT_MS;
 		if (!changed && !beat) return;
 
@@ -148,7 +148,6 @@ export function createProxyActivityRecorder(deps: {
 		lastWrite = now;
 		for (const [root, at] of batch)
 			if (seen.get(root) === at) seen.delete(root);
-		dirty = seen.size > 0;
 	}
 
 	// The reload loop and the request path share one write at a time.
@@ -162,7 +161,6 @@ export function createProxyActivityRecorder(deps: {
 	return {
 		note: (root) => {
 			seen.set(root, deps.now());
-			dirty = true;
 			// From the request path too: the reload loop is the other caller,
 			// and a loop that stalls would otherwise lose every request it saw
 			// and let the file go stale, which readers take as no daemon.

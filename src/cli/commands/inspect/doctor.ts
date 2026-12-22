@@ -1,4 +1,4 @@
-import { getErrorMessage, typedSwitch } from "hanzio";
+import { getErrorMessage, pMap, typedSwitch } from "hanzio";
 import { describeUnknownProfile } from "../../../config";
 import {
 	buncargoContainersOf,
@@ -30,12 +30,11 @@ import {
 } from "../../../core/hosts";
 import { browserTrustWarnings } from "../../../core/hosts/browser-trust";
 import { getCaPath, isCaTrusted } from "../../../core/hosts/mkcert";
-import { hasDeclinedHosts } from "../../../core/hosts/onboarding";
+import { hostsDecline } from "../../../core/hosts/onboarding";
 import { describeStaleHostsService } from "../../../core/hosts/service";
 import {
 	diagnoseTailscaleHosts,
 	sweepTailscaleServe,
-	type TailscaleServeDeps,
 	tailscaleServeDeps,
 } from "../../../core/hosts/tailscale-serve";
 import { linkStartupIssues, resolveLinksFromRuns } from "../../../core/links";
@@ -69,7 +68,10 @@ import {
 	type RunEntry,
 	readRunsAndLiveness,
 } from "../../../core/run-registry";
-import { type HostsMode, profileHostsMode } from "../../../core/runtime-flags";
+import {
+	interpolateCliName,
+	profileHostsMode,
+} from "../../../core/runtime-flags";
 import { invokingUserIdentity } from "../../../core/state-paths";
 import { plural } from "../../../core/style";
 import { describeSwept } from "../../../core/watchdog-loop";
@@ -100,22 +102,19 @@ import {
 	readTopFileHolders,
 } from "./file-table";
 
-type DevEnv = Awaited<ReturnType<typeof loadDevEnv>>;
-
 /** Every setup check, core, config and integrations; `setup` fixes what fails. */
 async function checkSetupChecks(
 	report: DoctorReport,
-	env: DevEnv,
+	env: AnyDevEnvironment,
 	reachable: Reachable,
 ): Promise<CheckResult[]> {
-	const anyEnv = env as AnyDevEnvironment;
-	const internals = internalsOf(anyEnv);
-	const checks = allChecks(anyEnv, internals.config.setupChecks, {
+	const internals = internalsOf(env);
+	const checks = allChecks(env, internals.config.setupChecks, {
 		egressGuardEnabled: internals.config.egressGuard?.enabled,
 		tasks: internals.config.tasks,
 		runtimeUp: () => reachable.has(env.containerRuntime),
 	});
-	const results = await runChecks(checks, buildCheckContext(anyEnv, internals));
+	const results = await runChecks(checks, buildCheckContext(env, internals));
 
 	for (const result of results) {
 		const [line] = describeCheckFailures([result]);
@@ -187,7 +186,7 @@ function changedIntegrationChecks(
  */
 async function checkOtherProfiles(
 	report: DoctorReport,
-	env: DevEnv,
+	env: AnyDevEnvironment,
 	selected: readonly CheckResult[],
 ): Promise<void> {
 	const internals = internalsOf(env);
@@ -289,7 +288,7 @@ function afterSweep(
  * config or an integration's stack, `dev` never reaches the runtime, so
  * doctor and status leave it out.
  */
-function usesContainers(env: DevEnv | undefined): boolean {
+function usesContainers(env: AnyDevEnvironment | undefined): boolean {
 	return env === undefined || Object.keys(env.services).length > 0;
 }
 
@@ -358,7 +357,7 @@ export function doctorReportLines(report: {
 	for (const warning of report.warnings) lines.push(`  ⚠ warning: ${warning}`);
 	for (const issue of report.issues) lines.push(`  ✗ ${issue}`);
 	if (report.issues.length === 0) lines.push("", "No issues found.");
-	return lines;
+	return lines.map((line) => interpolateCliName(line));
 }
 
 /** Collects the doctor report so each check stays a small pure-ish function. */
@@ -443,7 +442,7 @@ function reachablePortOwners(
 
 async function checkPortOwnership(
 	report: DoctorReport,
-	env: DevEnv,
+	env: AnyDevEnvironment,
 	runtime: ContainerRuntimeAdapter,
 	reachable: Reachable,
 	liveRuns: readonly RunEntry[],
@@ -547,7 +546,7 @@ function checkOffsetClaims(report: DoctorReport): void {
 /** The sweep's result, or undefined when the runtime is down or it failed. */
 async function checkOrphanedContainers(
 	report: DoctorReport,
-	env: DevEnv,
+	env: AnyDevEnvironment,
 	runtime: ContainerRuntimeAdapter,
 	reachable: Reachable,
 ): Promise<SweepResult | undefined> {
@@ -718,67 +717,47 @@ async function checkPrunableVolumes(
 	}
 }
 
-/**
- * What doctor says about named hosts outside loopback mode, where the daemon
- * and its CA are not in use and so not a fault: off says so, and tailscale
- * mode checks what it needs instead. Undefined in loopback mode.
- */
-async function namedHostsModeReport(
-	mode: HostsMode,
-	deps: TailscaleServeDeps,
-	user: { name: string; uid: number; platform: NodeJS.Platform },
-): Promise<
-	{ notes: string[]; warnings: string[]; issues: string[] } | undefined
-> {
-	return typedSwitch(mode, {
-		loopback: () => undefined,
-		off: () => ({
-			notes: [
-				"Named hosts are off (BUNCARGO_HOSTS=0 or CI): apps use http://localhost:port",
-			],
-			warnings: [],
-			issues: [],
-		}),
-		tailscale: async () => {
-			const sweep = await sweepTailscaleServe(deps);
-			const diagnosis = await diagnoseTailscaleHosts(deps, user);
-			return {
-				notes: [...sweep.removed, ...diagnosis.notes],
-				warnings: diagnosis.warnings,
-				issues: [...sweep.failures, ...diagnosis.issues],
-			};
-		},
+async function checkTailscaleHosts(report: DoctorReport): Promise<void> {
+	const deps = tailscaleServeDeps();
+	const sweep = await sweepTailscaleServe(deps);
+	const { user, uid } = invokingUserIdentity();
+	const diagnosis = await diagnoseTailscaleHosts(deps, {
+		name: user,
+		uid,
+		platform: process.platform,
 	});
+	report.notes.push(...sweep.removed, ...diagnosis.notes);
+	report.warnings.push(...diagnosis.warnings);
+	report.issues.push(...sweep.failures, ...diagnosis.issues);
 }
 
 async function checkNamedHosts(
 	report: DoctorReport,
-	env: DevEnv,
+	env: AnyDevEnvironment,
 	fixed: { issues: HostsFixIssue[] } | undefined,
 ): Promise<void> {
 	if (!env.hosts) return;
 	for (const warning of env.hosts.warnings ?? []) report.warn(warning);
 	// What a fix just tried and reported is not said a second time.
 	const reported = new Set(fixed?.issues.map((issue) => issue.kind));
-	const identity = invokingUserIdentity();
 	const hasOverlay = env.hosts.plan.some((entry) => entry.overlay?.length);
 	const mode = profileHostsMode(env.hosts.requireLocalHttps);
-	if (env.hosts.requireLocalHttps && mode === "off") {
-		report.issue(
-			"This profile requires local HTTPS. Unset BUNCARGO_HOSTS=0 and run outside CI.",
-		);
+	// Outside loopback mode the daemon and its CA are not in use, so not a fault.
+	if (mode === "off") {
+		if (env.hosts.requireLocalHttps) {
+			report.issue(
+				"This profile requires local HTTPS. Unset BUNCARGO_HOSTS=0 and run outside CI.",
+			);
+		} else {
+			report.note(
+				"Named hosts are off (BUNCARGO_HOSTS=0 or CI): apps use http://localhost:port",
+			);
+		}
 		return;
 	}
-	const other = await namedHostsModeReport(mode, tailscaleServeDeps(), {
-		name: identity.user,
-		uid: identity.uid,
-		platform: process.platform,
-	});
-	if (other) {
-		for (const note of other.notes) report.note(note);
-		for (const warning of other.warnings) report.warn(warning);
-		for (const issue of other.issues) report.issue(issue);
-		if (hasOverlay && mode === "tailscale") {
+	if (mode === "tailscale") {
+		await checkTailscaleHosts(report);
+		if (hasOverlay) {
 			report.warn(
 				"app.overlay only injects scripts through the local hostsd proxy and is ignored in Tailscale mode.",
 			);
@@ -786,7 +765,7 @@ async function checkNamedHosts(
 		return;
 	}
 	// Every run checks this before anything else, so nothing below reaches it.
-	if (hasDeclinedHosts()) {
+	if (hostsDecline.has()) {
 		if (env.hosts.requireLocalHttps) {
 			report.issue(
 				"This profile requires local HTTPS. Run `buncargo hosts install` to enable it.",
@@ -914,11 +893,11 @@ async function checkSelectedRuntime(
  * only hold their containers for reuse. A report, not a cleanup: the sweep
  * retires what is finished.
  */
-async function checkRunRegistry(
+function checkRunRegistry(
 	report: DoctorReport,
 	root: string | undefined,
 	registry: Registry,
-): Promise<void> {
+): void {
 	try {
 		if (registry.error) throw new Error(registry.error);
 		const { runs } = registry;
@@ -984,7 +963,7 @@ function checkMenuBarApp(report: DoctorReport): void {
 
 function checkLinks(
 	report: DoctorReport,
-	env: DevEnv,
+	env: AnyDevEnvironment,
 	registry: Registry,
 ): void {
 	const linksConfig = internalsOf(env).config.links;
@@ -1035,7 +1014,9 @@ function checkLinks(
 }
 
 /** The environment doctor checks: the config's, or `--profile`'s. */
-async function loadDoctorEnv(profile: string | undefined): Promise<DevEnv> {
+async function loadDoctorEnv(
+	profile: string | undefined,
+): Promise<AnyDevEnvironment> {
 	// Inspect-only: the checkout files check reports their state instead.
 	const env = await loadDevEnv({ syncCheckoutFiles: false });
 	if (profile === undefined) return env;
@@ -1059,7 +1040,7 @@ async function doctor(
 
 	// The config is read first because it can point either runtime at a binary
 	// off `PATH`, which the probe below has to use or it reports a false "down".
-	let env: DevEnv | undefined;
+	let env: AnyDevEnvironment | undefined;
 	try {
 		env = await loadDoctorEnv(profile);
 	} catch (error) {
@@ -1112,68 +1093,54 @@ async function doctor(
 			`Port offset ${env.portOffset} from ${env.portOffsetProvenance}`,
 		);
 
-		const runPortAndContainerChecks = async (target: DoctorReport) => {
-			// Its ports are another checkout's: their owners say nothing about it.
-			if (env.portOffsetProvenance === "unallocated") {
-				target.warn(unallocatedPortsMessage(env.root));
-			} else {
-				const { root } = env;
-				const liveRuns = registry.runs
-					.filter(registry.alive)
-					.filter((run) => sameCheckoutPath(run.root, root));
-				await checkPortOwnership(
-					target,
-					env,
-					selected,
-					reachable,
-					liveRuns,
-					fix,
-				);
-			}
-			// Also without services: these cover the machine (another project's
-			// container on a port of ours, stacks no run owns), and say nothing
-			// when the runtime is down; only the runtime's own checks need services.
-			return checkOrphanedContainers(target, env, selected, reachable);
-		};
-
-		const runSetupAndProfileChecks = async (target: DoctorReport) => {
-			const results = await checkSetupChecks(target, env, reachable);
-			if (profile === undefined) await checkOtherProfiles(target, env, results);
-		};
-
-		if (fix) {
-			swept = await runPortAndContainerChecks(report);
-			await checkNamedHosts(report, env, hostsFix);
-			checkLinks(report, env, registry);
-			await runSetupAndProfileChecks(report);
-		} else {
-			// Read-only checks are independent; buffer each phase and merge in
-			// original order so output stays deterministic while probes overlap.
-			const portsReport = new DoctorReport();
-			const hostsReport = new DoctorReport();
-			const setupReport = new DoctorReport();
-			const [sweptResult] = await Promise.all([
-				runPortAndContainerChecks(portsReport),
-				checkNamedHosts(hostsReport, env, hostsFix),
-				runSetupAndProfileChecks(setupReport),
-			]);
-			swept = sweptResult;
-			report.merge(portsReport);
-			report.merge(hostsReport);
-			checkLinks(report, env, registry);
-			report.merge(setupReport);
-		}
+		const checks: ((target: DoctorReport) => Promise<void> | void)[] = [
+			async (target) => {
+				// Its ports are another checkout's: their owners say nothing about it.
+				if (env.portOffsetProvenance === "unallocated") {
+					target.warn(unallocatedPortsMessage(env.root));
+				} else {
+					const liveRuns = registry.runs
+						.filter(registry.alive)
+						.filter((run) => sameCheckoutPath(run.root, env.root));
+					await checkPortOwnership(
+						target,
+						env,
+						selected,
+						reachable,
+						liveRuns,
+						fix,
+					);
+				}
+				// Also without services: these cover the machine (another project's
+				// container on a port of ours, stacks no run owns), and say nothing
+				// when the runtime is down; only the runtime's own checks need services.
+				swept = await checkOrphanedContainers(target, env, selected, reachable);
+			},
+			(target) => checkNamedHosts(target, env, hostsFix),
+			(target) => checkLinks(target, env, registry),
+			async (target) => {
+				const results = await checkSetupChecks(target, env, reachable);
+				if (profile === undefined)
+					await checkOtherProfiles(target, env, results);
+			},
+		];
+		// Read-only checks are independent: they overlap, each into a report of
+		// its own, merged in this order. A fix changes what the next one reads.
+		const reports = await pMap(
+			checks,
+			async (check) => {
+				const own = new DoctorReport();
+				await check(own);
+				return own;
+			},
+			{ concurrency: fix ? 1 : checks.length },
+		);
+		for (const own of reports) report.merge(own);
 	}
 
 	const current = afterSweep(registry, swept);
-	const registryReport = new DoctorReport();
-	const volumesReport = new DoctorReport();
-	await Promise.all([
-		checkRunRegistry(registryReport, env?.root, current),
-		checkPrunableVolumes(volumesReport, reachable, swept, current.runs),
-	]);
-	report.merge(registryReport);
-	report.merge(volumesReport);
+	checkRunRegistry(report, env?.root, current);
+	await checkPrunableVolumes(report, reachable, swept, current.runs);
 	checkMenuBarApp(report);
 	checkFileTable(report);
 	checkOffsetClaims(report);

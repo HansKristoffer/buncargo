@@ -7,31 +7,38 @@ const DURATION_UNIT_MS: Record<string, number> = {
 };
 
 /**
- * `30s`, `5m`, `2h`: positive duration in milliseconds for `--since`.
- * Undefined for anything else, zero included.
+ * The number and unit `pattern` captures, in milliseconds. Undefined when it
+ * does not match, and for zero.
  */
-export function parseSinceDuration(value: string): number | undefined {
-	const match = /^(\d+)(s|m|h)$/.exec(value.trim());
+function parseDuration(value: string, pattern: RegExp): number | undefined {
+	const match = pattern.exec(value.trim());
 	if (!match) return undefined;
 
 	const ms = Number(match[1]) * DURATION_UNIT_MS[match[2]];
 	return ms > 0 ? ms : undefined;
 }
 
+/** `30s`, `5m`, `2h`: how far back `--since` reaches. */
+export function parseSinceDuration(value: string): number | undefined {
+	return parseDuration(value, /^(\d+)(s|m|h)$/);
+}
+
+/** `7d`, `12h`, `30m`: how long ago, for `prune --older-than`. */
+export function parseAge(value: string): number | undefined {
+	return parseDuration(value, /^(\d+)(m|h|d)$/);
+}
+
 /**
  * `7d`, `12h`, `30m`, or a bare number of days: in milliseconds, and as the
- * messages spell it. Undefined for anything else, zero included.
+ * messages spell it.
  */
 export function parseIdleDuration(
 	value: string,
 ): { ms: number; label: string } | undefined {
-	const match = /^(\d+(?:\.\d+)?)(d|h|m)?$/.exec(value.trim());
-	if (!match) return undefined;
-
-	const unit = match[2] ?? "d";
-	const ms = Number(match[1]) * DURATION_UNIT_MS[unit];
-
-	return ms > 0 ? { ms, label: `${match[1]}${unit}` } : undefined;
+	const trimmed = value.trim();
+	const label = /\d$/.test(trimmed) ? `${trimmed}d` : trimmed;
+	const ms = parseDuration(label, /^(\d+(?:\.\d+)?)(d|h|m)$/);
+	return ms === undefined ? undefined : { ms, label };
 }
 
 /** "45s", "2m 5s": a step's duration as `status` shows it. */

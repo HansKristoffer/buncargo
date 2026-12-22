@@ -21,6 +21,7 @@ import { chownToInvokingUser } from "../state-paths";
 import { plural } from "../style";
 import { getTailscaleServePath } from "./paths";
 import {
+	commandOutput,
 	describeServePermission,
 	failureLine,
 	isPermissionDenied,
@@ -29,7 +30,6 @@ import {
 	runCli,
 	runServeChange,
 	type ServeConfig,
-	type ServedPort,
 	type TailscaleCli,
 	tailscaleCli,
 } from "./tailscale-cli";
@@ -162,10 +162,12 @@ function serveTarget(appPort: number): string {
 	return `http://127.0.0.1:${appPort}`;
 }
 
-function matchesConfig(
+/** Whether Tailscale serves `entry` exactly as buncargo recorded it. */
+function servedAsRecorded(
 	entry: TailscaleServeEntry,
-	served: ServedPort | undefined,
+	config: ServeConfig,
 ): boolean {
+	const served = config.get(entry.httpsPort);
 	return (
 		served !== undefined &&
 		served !== "other" &&
@@ -252,26 +254,6 @@ export interface ServePlan {
 }
 
 /**
- * Whether a recorded entry that has to go is still there to take out:
- * `"off"` when the live config is exactly what was recorded, `"forget"` when
- * it is gone or has changed, which makes it someone else's.
- */
-function decideRemoval(
-	entry: TailscaleServeEntry,
-	config: ServeConfig,
-): "off" | "forget" {
-	return matchesConfig(entry, config.get(entry.httpsPort)) ? "off" : "forget";
-}
-
-function wantedAs(entry: TailscaleServeEntry, want: ServeWant): boolean {
-	return (
-		entry.app === want.app &&
-		entry.httpsPort === want.httpsPort &&
-		entry.target === want.target
-	);
-}
-
-/**
  * What a run's activation changes, from the record, the live config and the
  * apps it wants served. Pure: every ownership rule is tested here.
  *
@@ -282,6 +264,8 @@ function wantedAs(entry: TailscaleServeEntry, want: ServeWant): boolean {
  *   owner, as a second `buncargo dev` reusing its servers does with named
  *   routes; `takeover` moves it to this run, whose exit must then remove it.
  * - This run's own entry for an app that is now on another port goes.
+ * - An entry that has to go is taken out only while the live config is exactly
+ *   what was recorded; one that is gone or changed is someone else's.
  * - A port whose live config buncargo did not record is never touched.
  */
 export function planServeChanges(input: {
@@ -298,12 +282,7 @@ export function planServeChanges(input: {
 }): ServePlan {
 	const { root, pid, hostname, config } = input;
 
-	const ownedHere = {
-		pid,
-		...(input.processIdentity === undefined
-			? {}
-			: { processIdentity: input.processIdentity }),
-	};
+	const ownedHere = { pid, processIdentity: input.processIdentity };
 	const wantByApp = new Map(input.wants.map((want) => [want.app, want]));
 	const records: TailscaleServeEntry[] = [];
 	const off: TailscaleServeEntry[] = [];
@@ -318,36 +297,31 @@ export function planServeChanges(input: {
 			want !== undefined &&
 			!handled.has(want.app) &&
 			entry.hostname === hostname &&
-			wantedAs(entry, want);
+			entry.httpsPort === want.httpsPort &&
+			entry.target === want.target;
 		const alive = input.isAlive(entry);
+		const intact = servedAsRecorded(entry, config);
 
 		if (!wanted) {
 			// Dead, or this run's own entry for a port the app no longer has.
 			const stale = !alive || (want !== undefined && entry.pid === pid);
-			if (!stale) {
-				records.push(entry);
-			} else if (decideRemoval(entry, config) === "off") {
-				off.push(entry);
-			}
+			if (!stale) records.push(entry);
+			else if (intact) off.push(entry);
 			continue;
 		}
 
 		handled.add(want.app);
 
-		const takenOver = input.takeover.has(entry.app);
-		const ours = !alive || entry.pid === pid || takenOver;
+		const heldByOther =
+			alive && entry.pid !== pid && !input.takeover.has(entry.app);
 		// What answered for a run that ended says nothing about this one.
 		const servedAt = alive ? entry.servedAt : undefined;
-		const { processIdentity: _previous, ...recorded } = entry;
-		const kept = ours
-			? { ...recorded, ...ownedHere, servedAt }
-			: { ...entry, servedAt };
+		const kept = heldByOther ? entry : { ...entry, ...ownedHere, servedAt };
 
-		const served = config.get(entry.httpsPort);
-		if (matchesConfig(entry, served)) {
+		if (intact) {
 			records.push(kept);
 			serving.push(kept);
-		} else if (served === undefined) {
+		} else if (!config.has(entry.httpsPort)) {
 			// Recorded but gone from Tailscale (a `tailscale serve reset`): add it again.
 			const again = { ...kept, servedAt: undefined };
 			register.push(again);
@@ -495,9 +469,7 @@ async function takeOut(
 	]);
 	if (result.exitCode === 0) return undefined;
 
-	const alreadyGone = /does not exist|not found/i.test(
-		`${result.stderr}\n${result.stdout}`,
-	);
+	const alreadyGone = /does not exist|not found/i.test(commandOutput(result));
 	if (alreadyGone) return undefined;
 
 	return `Could not remove ${tailscaleServeUrl(entry)} (${entry.app}, ${entry.root}) from Tailscale Serve: ${failureLine(result)}. Remove it with \`tailscale serve --https=${entry.httpsPort} off\`.`;
@@ -739,17 +711,16 @@ async function removeMatching(
 
 		const read = await readServeConfig(cli);
 		if ("reason" in read) {
+			const roots = [...new Set(doomed.map((entry) => entry.root))].join(", ");
 			return {
 				removed: [],
 				failures: [
-					`Tailscale Serve entries of ${describeOwners(doomed)} are still there: ${read.reason}; \`buncargo hosts prune\` tries again.`,
+					`Tailscale Serve entries of ${roots} are still there: ${read.reason}; \`buncargo hosts prune\` tries again.`,
 				],
 			};
 		}
 
-		const off = doomed.filter(
-			(entry) => decideRemoval(entry, read.config) === "off",
-		);
+		const off = doomed.filter((entry) => servedAsRecorded(entry, read.config));
 		const removal = await takeOutAll(cli, off);
 		const stays = new Set(removal.kept);
 
@@ -763,10 +734,6 @@ async function removeMatching(
 			failures: removal.failures,
 		};
 	});
-}
-
-function describeOwners(entries: readonly TailscaleServeEntry[]): string {
-	return [...new Set(entries.map((entry) => entry.root))].join(", ");
 }
 
 /** Take out the entries this run owns in `root`, as it ends. Warnings, never a throw. */
@@ -850,14 +817,12 @@ export async function diagnoseTailscaleHosts(
 	}
 	notes.push(`Tailscale is up as ${self.hostname}, with an HTTPS certificate`);
 
-	const prefs =
-		user.platform === "linux"
-			? await runCli(deps.cli, ["debug", "prefs"])
-			: undefined;
-	const permission = describeServePermission(prefs, user);
-	if (permission) {
+	// Macs ask the app, which allows the signed-in user: nothing to check.
+	if (user.platform === "linux") {
+		const prefs = await runCli(deps.cli, ["debug", "prefs"]);
+		const { level, message } = describeServePermission(prefs, user);
 		const into = { ok: notes, warning: warnings, issue: issues };
-		into[permission.level].push(permission.message);
+		into[level].push(message);
 	}
 
 	const read = await readServeConfig(deps.cli);
@@ -874,7 +839,7 @@ export async function diagnoseTailscaleHosts(
 
 	for (const entry of live) {
 		const url = tailscaleServeUrl(entry);
-		if (!matchesConfig(entry, read.config.get(entry.httpsPort))) {
+		if (!servedAsRecorded(entry, read.config)) {
 			issues.push(
 				`Tailscale is not serving ${url} (${entry.app}, ${entry.root}), which run pid ${entry.pid} added. Restart that run.`,
 			);
@@ -906,8 +871,7 @@ export async function describeTailscaleServeEntries(
 	const alive = deps.ownersAlive(entries);
 	const read = await readServeConfig(deps.cli);
 	const missing = (entry: TailscaleServeEntry) =>
-		!("reason" in read) &&
-		!matchesConfig(entry, read.config.get(entry.httpsPort));
+		!("reason" in read) && !servedAsRecorded(entry, read.config);
 	return entries.map((entry) => {
 		const ended = alive(entry) ? "" : ", ended";
 		const state = missing(entry) ? "  ← not in the Tailscale Serve config" : "";

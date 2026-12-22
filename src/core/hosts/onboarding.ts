@@ -1,6 +1,5 @@
 import { rmSync } from "node:fs";
 import { getErrorMessage, typedSwitch } from "hanzio";
-import type { HostsOptions } from "../../types";
 import {
 	askChoice,
 	claimFirstRunPrompt,
@@ -29,7 +28,6 @@ import {
 	getCaPath,
 	installTrust,
 	isCaTrusted,
-	resolvedMkcertPath,
 	uninstallTrust,
 } from "./mkcert";
 import { DECLINE_FILENAME } from "./paths";
@@ -61,28 +59,17 @@ export type HostsEnableResult =
 			message: string;
 	  };
 
-const hostsDecline = declineMarker(DECLINE_FILENAME);
-
-export function hasDeclinedHosts(): boolean {
-	return hostsDecline.has();
-}
-
-export function persistHostsDecline(): void {
-	hostsDecline.persist();
-}
-
-function clearHostsDecline(): void {
-	hostsDecline.clear();
-}
+/** Whether named hosts were declined on this machine. */
+export const hostsDecline = declineMarker(DECLINE_FILENAME);
 
 type FirstRunChoice = "setup" | "skip" | "decline";
 
 /**
  * The first-run setup question, unless another one was asked this run: that
- * is a skip, not a decline. `ask` is a test seam.
+ * is a skip, not a decline.
  */
 export async function promptFirstRun(
-	ask: () => Promise<FirstRunChoice> = askFirstRunSetup,
+	ask: () => Promise<FirstRunChoice>,
 ): Promise<FirstRunChoice> {
 	if (!claimFirstRunPrompt()) return "skip";
 	return ask();
@@ -227,7 +214,7 @@ export function runHostsInstall(
 ): Promise<string[]> {
 	return installHosts(
 		{
-			clearDecline: clearHostsDecline,
+			clearDecline: hostsDecline.clear,
 			ensureMkcert,
 			installTrust,
 			mintCertificate: async () => {
@@ -292,9 +279,9 @@ export function runHostsUninstall(): Promise<string[]> {
 	const runner = systemPrivilegedRunner();
 	return uninstallHosts({
 		removeService: () => uninstallHostsService(runner),
-		removeTrust: () => uninstallTrust(),
-		cleanHostsFile: () => cleanHostsFileAsRoot(runner),
-		clearRoutes: () => clearHostRoutes(),
+		removeTrust: uninstallTrust,
+		cleanHostsFile: () => cleanHostsFileAsRoot(runner, DEFAULT_HOSTS_FILE),
+		clearRoutes: clearHostRoutes,
 		removeCertNames: () => {
 			try {
 				rmSync(getCertNamesPath(), { force: true });
@@ -302,7 +289,7 @@ export function runHostsUninstall(): Promise<string[]> {
 				// best-effort: an orphaned name list only widens a certificate
 			}
 		},
-		persistDecline: persistHostsDecline,
+		persistDecline: hostsDecline.persist,
 	});
 }
 
@@ -323,25 +310,15 @@ export function setupNeedsConsent(input: {
 	return !input.serviceInstalled && !input.everInstalled;
 }
 
-export async function ensureHostsReady(input: {
-	hosts: boolean | HostsOptions | undefined;
-	requireLocalHttps?: boolean;
-	interactive?: boolean;
-}): Promise<HostsEnableResult> {
-	if (!input.hosts) {
-		return {
-			ok: false,
-			reason: "disabled",
-			message: "Named hosts are not enabled in config.",
-		};
-	}
-
+export async function ensureHostsReady(
+	requireLocalHttps: boolean,
+): Promise<HostsEnableResult> {
 	// Tailscale mode never reaches here, but must never install the daemon.
-	if (profileHostsMode(input.requireLocalHttps) !== "loopback") {
+	if (profileHostsMode(requireLocalHttps) !== "loopback") {
 		return {
 			ok: false,
 			reason: "disabled",
-			message: input.requireLocalHttps
+			message: requireLocalHttps
 				? "Unset BUNCARGO_HOSTS=0 and run outside CI."
 				: "Loopback named hosts are off (CI, BUNCARGO_HOSTS=0 or BUNCARGO_HOSTS=tailscale).",
 		};
@@ -355,7 +332,7 @@ export async function ensureHostsReady(input: {
 		};
 	}
 
-	if (hasDeclinedHosts()) {
+	if (hostsDecline.has()) {
 		return {
 			ok: false,
 			reason: "declined",
@@ -364,19 +341,17 @@ export async function ensureHostsReady(input: {
 		};
 	}
 
-	const interactive = input.interactive ?? isInteractive();
-
 	if (await isHostsDaemonHealthy()) {
 		// Healthy is not the same as usable: a daemon below this CLI's protocol
 		// answers health checks, and only a reinstall can move it.
 		const stale = describeStaleHostsService();
 		return stale
 			? await repairStaleService(stale, {
-					prompt: interactive ? promptStaleService : undefined,
+					prompt: isInteractive() ? promptStaleService : undefined,
 					reinstall: () => runHostsInstall({ reinstallService: true }),
-					caPath: () => getCaPath(resolvedMkcertPath()),
+					caPath: getCaPath,
 				})
-			: { ok: true, caPath: getCaPath(resolvedMkcertPath()) };
+			: { ok: true, caPath: getCaPath() };
 	}
 
 	const staleService = describeStaleHostsService();
@@ -394,7 +369,7 @@ export async function ensureHostsReady(input: {
 		// The squatter lookup lists containers; only pay for it here, where the
 		// message has to name whatever else is holding :443.
 		const squatter = describePortSquatter(HOSTS_HTTPS_PORT);
-		if (!interactive) {
+		if (!isInteractive()) {
 			return {
 				ok: false,
 				reason: "failed",
@@ -408,7 +383,7 @@ export async function ensureHostsReady(input: {
 		if (firstRun) {
 			// Undefined when the developer chose to set up now.
 			const notNow: HostsEnableResult | undefined = typedSwitch(
-				await promptFirstRun(),
+				await promptFirstRun(askFirstRunSetup),
 				{
 					setup: () => undefined,
 					skip: () => ({
@@ -417,7 +392,7 @@ export async function ensureHostsReady(input: {
 						message: "Skipped named-hosts setup for this run.",
 					}),
 					decline: () => {
-						persistHostsDecline();
+						hostsDecline.persist();
 						return {
 							ok: false,
 							reason: "declined",
@@ -434,7 +409,7 @@ export async function ensureHostsReady(input: {
 			const notes = await runHostsInstall();
 			return {
 				ok: true,
-				caPath: getCaPath(resolvedMkcertPath()),
+				caPath: getCaPath(),
 				...(notes.length === 0 ? {} : { notes }),
 			};
 		} catch (error) {
@@ -451,7 +426,7 @@ export async function ensureHostsReady(input: {
 		return { ok: false, reason: "failed", message: ready.message };
 	}
 
-	return { ok: true, caPath: getCaPath(resolvedMkcertPath()) };
+	return { ok: true, caPath: getCaPath() };
 }
 
 /**
@@ -503,21 +478,22 @@ export interface HostsFixIssue {
  * What `doctor --fix` repaired (`fixed`), and what it could not (`issues`):
  * typed, so doctor's own checks do not say the same thing a second time.
  */
-export async function doctorFixHosts(
-	options: { interactive?: boolean } = {},
-): Promise<{ fixed: string[]; issues: HostsFixIssue[] }> {
+export async function doctorFixHosts(): Promise<{
+	fixed: string[];
+	issues: HostsFixIssue[];
+}> {
 	const fixed: string[] = [];
 	const issues: HostsFixIssue[] = [];
-	const interactive = options.interactive ?? isInteractive();
 
 	// A choice, not a fault: `buncargo hosts install` is how it is undone, and
 	// doctor says so rather than asking for a password to set up something
 	// every run would go on ignoring.
-	if (hasDeclinedHosts()) return { fixed, issues };
+	if (hostsDecline.has()) return { fixed, issues };
 
+	const interactive = isInteractive();
 	try {
 		const mkcertPath = await ensureMkcert();
-		if (!isCaTrusted(mkcertPath)) {
+		if (!isCaTrusted()) {
 			if (!interactive) {
 				issues.push({
 					kind: "ca",
