@@ -134,8 +134,10 @@ and `run-tui.ts` is the controller.
 ## Selection
 
 The terminal cannot select while it reports the mouse, so the TUI selects itself, like tmux. Each
-end of a drag is held by what it points at: the Overview `OutputLine`, or an xterm marker on the
-app's buffer row (a plain row on the alternate screen, which takes no markers). So it survives
+end of a drag is held by what it points at: the Overview `OutputLine`, an xterm marker on the
+app's buffer row (a plain row on the alternate screen, which takes no markers), or, for an app
+without a terminal (every pane while connected to a background run), the line's number counted from
+the app's first line (`RunOutput.tailStart`), since a tail repeats equal strings. So it survives
 scrolling and trimming, and ends rather than attaching to other text once its line is dropped,
 cleared, or the app switches screens. It is drawn reversed over the row's own styles (concealed
 text stays concealed) and copies whole lines (`overviewPlainLine`, not the cut-off row) through
