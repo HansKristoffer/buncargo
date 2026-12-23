@@ -126,6 +126,7 @@
     "verify:package": "bun scripts/verify-package.ts",
     "ci:local": "bun scripts/ci-local.ts",
     "test:integration-frp": "BUNCARGO_TEST_FRP=1 bun test src/core/connect/frp.integration.test.ts",
+    "test:integration-prisma": "bun scripts/test-prisma8.ts",
     "test:integration-shopify-cli": "BUNCARGO_TEST_SHOPIFY_CLI=1 bun test src/shopify/cli-contract.test.ts",
     "benchmark:startup": "bun scripts/benchmark-startup-matrix.ts",
     "test:stress-sessions": "bun scripts/stress-library-sessions.ts"

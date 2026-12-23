@@ -46,6 +46,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Per-route `hostsd` HTML script overlays (`app.overlay`) | `src/core/hosts/overlay.ts` |
 | Reactive one-shot codegen tasks (`onAppReady` / `watch`) | `src/core/process/reactive-tasks.ts` |
 | Package manager detection (`bun` / `pnpm` / `yarn` / `npm`) and lockfile/install commands | `src/core/package-manager.ts` |
+| Which Prisma major is installed, and the command that applies its migrations | `src/prisma/version.ts`, `prismaApplyCommand` in `src/prisma/migrations-for.ts` |
 | Which Node a checkout asks for, where it is installed (`node: "project"`, nvm/fnm/Volta/mise/asdf) and which `node` is on `PATH` | `src/core/node-installs.ts` |
 | Reads one command shares between its checks (`doctor`: `runs.json` and liveness, the process table, Node installs) | `shareReads` / `sharedRead` in `src/core/read-scope.ts` |
 | Local deny-by-default outbound HTTP/CONNECT egress proxy (`egressGuard`) | `src/core/egress-guard/index.ts` |

@@ -36,8 +36,9 @@ export interface StartOptions<
 	seed?: "auto" | "force" | "skip";
 	/**
 	 * How the Prisma schema reaches the database: `"migrate"` (default) runs
-	 * `prisma migrate deploy`, `"push"` runs `prisma db push` in its place, for
-	 * a throwaway database (`buncargo ci --schema=push`). The other
+	 * `prisma migrate deploy`, `"push"` runs `prisma db push` in its place
+	 * (Prisma 8: `prisma db update` in place of `prisma db migrate`), for a throwaway
+	 * database (`buncargo ci --schema=push`). The other
 	 * `migrations` and the hooks run either way.
 	 */
 	schema?: "migrate" | "push";

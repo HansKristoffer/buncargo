@@ -104,6 +104,8 @@ export interface StartSelection {
  * this as their only shared state, so `createDevEnvironment` stays a composer.
  */
 export interface DevEnvContext {
+	/** Set on a throwaway stack beside the checkout's own (`withSuffix`, `buncargo ci`). */
+	readonly suffix: string | undefined;
 	getStartPlan(
 		onlyApps?: string[],
 		onlyServices?: readonly string[],
@@ -624,6 +626,7 @@ export function createDevEnvContext(
 		root,
 		projectName,
 		projectSuffix,
+		suffix,
 		worktree,
 		localIp,
 		services,

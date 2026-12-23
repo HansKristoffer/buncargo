@@ -398,7 +398,8 @@ export interface PredeployFailure {
 	message: string;
 	/**
 	 * The migration Prisma recorded as failed (P3009, P3018). Every later
-	 * deploy stops at it until `prisma migrate resolve` runs.
+	 * deploy stops at it until `prisma migrate resolve` runs. Never set with
+	 * Prisma 8: its failed migration changes nothing and blocks no later one.
 	 */
 	failedPrismaMigration?: string;
 }

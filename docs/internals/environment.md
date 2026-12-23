@@ -129,7 +129,22 @@ unchanged content.
 
 ## Prisma
 
-- `src/prisma/migrations-applied.ts` skips the automatic deploy only when a bounded, cancellable
+- `src/prisma/version.ts` reads the installed major, and everything that differs asks it at the
+  moment it runs, never once per process: an install may replace Prisma under a live
+  environment. `prismaApplyCommand` (`migrations-for.ts`) is the one place that picks the command
+  a start or a deploy runs.
+- `src/prisma/prisma8.ts` is what Prisma 8 answers differently. It drives the CLI through an
+  injected `RunPrisma`, reads its `--json` documents, and maps `db verify`'s exit codes (2 could
+  not run, 4 drift) onto `migrate diff`'s (1 and 2), which `ci --migrate-check` promises. An
+  answer it does not recognise is a failure, never a pass.
+- Prisma 8 starts are not skipped: whether `db migrate` has work depends on the emitted contract
+  too, whose path only `prisma.config.ts` knows. The `_prisma_migrations` checks do not run
+  there either: a database Prisma 7 made keeps that table, and it says nothing any more. It
+  only tells `prisma8Advice` who made an unsigned database.
+- `db migrate` and `db update` move the `db` ref in the checkout, where a plain `prisma migration
+  plan` starts. Only `dev`'s own migrations may: a pushed contract there would make the next
+  plan find nothing.
+- `src/prisma/migrations-applied.ts` skips the automatic Prisma 7 deploy only when a bounded, cancellable
   query against the loopback Postgres shows every local migration applied and no failed or
   rolled-back attempt. Uncertainty runs deploy. An overridden database URL never skips based on
   the local service.

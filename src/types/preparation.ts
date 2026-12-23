@@ -14,11 +14,15 @@ export interface PrismaConfig<
 > {
 	/** Working directory where prisma schema lives (relative to monorepo root). Default: 'packages/prisma' */
 	cwd?: string;
-	/** Migration directory relative to prisma.cwd. Default: prisma/migrations. */
+	/**
+	 * Migration directory relative to prisma.cwd. Default: prisma/migrations, or
+	 * `migrations` with Prisma 8, where it must be `orm.migrations.dir`.
+	 */
 	migrations?: string;
 	/**
 	 * Schema file or folder relative to prisma.cwd, for `migrate-check` and
-	 * `prisma migration new`. Default: prisma/schema.prisma.
+	 * `prisma migration new`. Default: prisma/schema.prisma. With Prisma 8 both
+	 * read `orm.contract` from prisma.config.ts instead.
 	 */
 	schema?: string;
 	/** Configured service key for the database. Default: 'postgres' */
@@ -40,7 +44,9 @@ export interface PrismaConfig<
 		| readonly [ConfigEnvVarNames<TServices, TApps>, ...string[]];
 	/**
 	 * Command to run after migrations (e.g. Prisma 7 `prisma generate --sql`).
-	 * Skipped when unset.
+	 * Skipped when unset. A Prisma 8 project commits what `prisma contract
+	 * emit` writes, so it needs none, unless a script of its own wraps the
+	 * emit: `prisma migration new` runs this first.
 	 */
 	generate?: string;
 	/**
@@ -55,14 +61,25 @@ export interface PrismaConfig<
 
 /** `env.prisma`, when `prisma` is configured. */
 export interface PrismaRunner {
+	/** The major version of Prisma installed for `prisma.cwd`; 7 when none is. */
+	readonly major: number;
 	/**
 	 * Run a prisma command with the correct environment. Returns exit code:
 	 * Prisma's, 1 when a destructive command is refused because a variable
 	 * points at another database server, or 4 when `migrate deploy`, `dev` or
 	 * `status` would meet a database that applied migrations the checkout no
 	 * longer has (a squashed chain: only a reset of the data gets past it).
+	 * With Prisma 8, 4 is Prisma's own: drift, or a broken migration.
 	 */
 	run(args: string[], options?: PrismaRunOptions): Promise<number>;
+	/**
+	 * Run a Prisma command that needs no database (Prisma 8's `migration
+	 * list`, `contract emit`) without starting one.
+	 */
+	runOffline(
+		args: readonly string[],
+		options: { captureStdout: boolean },
+	): Promise<{ exitCode: number; stdout: string }>;
 	/** Get the database URL from the dev environment */
 	getDatabaseUrl(): string;
 	/** Ensure the database container is running and healthy */
@@ -71,13 +88,17 @@ export interface PrismaRunner {
 	 * Fail when the migrations do not produce the schema: `prisma migrate diff
 	 * --from-migrations … --to-schema … --exit-code`, against a shadow database
 	 * created in the configured Postgres service. Returns Prisma's exit code:
-	 * 0 in sync, 2 drifted, 1 error.
+	 * 0 in sync, 2 drifted, 1 error. Prisma 8 has no `migrate diff`: there the
+	 * migrations are applied to an empty database created for it, and `prisma
+	 * db verify --strict` compares, with the same exit codes.
 	 */
 	migrateCheck(options?: PrismaMigrateCheckOptions): Promise<number>;
 	/**
 	 * Write a migration with what the schema has and the migrations lack, by
 	 * `prisma migrate diff` against a database created for it and dropped
-	 * after. Needs no terminal, unlike `migrate dev --create-only`.
+	 * after. Needs no terminal, unlike `migrate dev --create-only`. With
+	 * Prisma 8: emits the contract, then `prisma migration plan` from where the
+	 * migrations on disk end; no database.
 	 */
 	newMigration(
 		name: string,
@@ -93,11 +114,14 @@ export interface PrismaRunner {
 	readonly service: string;
 	/** `prisma.generate`, when configured. */
 	readonly generateCommand?: string;
-	/** Run `prisma.generate` (or `prisma generate`) and record the schema it saw. */
+	/** Run `prisma.generate` (or `prisma generate`; Prisma 8: `prisma contract emit`) and record the schema it saw. */
 	generate(): Promise<number>;
 }
 
-/** Options for {@link PrismaRunner.migrateCheck}; paths relative to `prisma.cwd`. */
+/**
+ * Options for {@link PrismaRunner.migrateCheck}; paths relative to
+ * `prisma.cwd`. Rejected with Prisma 8, which reads them from prisma.config.ts.
+ */
 export interface PrismaMigrateCheckOptions {
 	/** Default: prisma.migrations, then `prisma/migrations` */
 	migrations?: string;
@@ -118,9 +142,13 @@ export interface PrismaRunOptions {
 
 /** Options for {@link PrismaRunner.newMigration}. */
 export interface PrismaNewMigrationOptions {
-	/** Write an empty `migration.sql` when the schema has nothing new. */
+	/**
+	 * Write an empty `migration.sql` when the schema has nothing new. With
+	 * Prisma 8, scaffold a `migration.ts` to write by hand (`prisma migration
+	 * new`), whether or not it has.
+	 */
 	empty?: boolean;
-	/** When the migration is created, for its folder's timestamp. Default: now. */
+	/** When the migration is created, for its folder's timestamp. Default: now. Prisma 8 names it itself. */
 	now?: Date;
 }
 
