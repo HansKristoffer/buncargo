@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.17.0](https://github.com/HansKristoffer/buncargo/compare/v17.16.2...v17.17.0) (2026-12-23)
+
+
+### Features
+
+* **prisma:** support Prisma 8 beside Prisma 7 ([#225](https://github.com/HansKristoffer/buncargo/issues/225)) ([f9431fa](https://github.com/HansKristoffer/buncargo/commit/f9431fa585c53e3152dca88aa70d9a5707426a62))
+
 ## [17.16.2](https://github.com/HansKristoffer/buncargo/compare/v17.16.1...v17.16.2) (2026-12-23)
 
 
