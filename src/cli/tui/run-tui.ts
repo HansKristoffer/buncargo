@@ -180,14 +180,16 @@ const MOUSE = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/;
 
 /**
  * One end of a selection, held by what it points at rather than where that
- * is now: an Overview line, or a marker on the app's buffer row (the alternate
- * screen has no scrollback and takes no markers, so there it is the row).
+ * is now: an Overview line, a marker on the app's buffer row (the alternate
+ * screen has no scrollback and takes no markers, so there it is the row), or
+ * for an app without a terminal the line's number (`RunOutput.tailStart`).
  */
 interface SelectionEnd {
 	col: number;
 	line?: OutputLine;
 	marker?: IMarker;
 	row?: number;
+	tailLine?: number;
 }
 
 interface SearchSnapshot {
@@ -1410,7 +1412,10 @@ export class RunTui {
 		}
 
 		const term = this.screenOf(app)?.term;
-		if (!term) return undefined;
+		if (!term) {
+			const tailLine = this.options.output.tailStart(app) + point.row;
+			return { col: point.col, tailLine };
+		}
 
 		const buffer = term.buffer.active;
 		if (buffer.type === "alternate") return { col: point.col, row: point.row };
@@ -1428,6 +1433,12 @@ export class RunTui {
 			return index < 0 ? undefined : index;
 		}
 		if (end.marker) return end.marker.isDisposed ? undefined : end.marker.line;
+
+		const app = this.selectedApp();
+		if (end.tailLine !== undefined && app) {
+			const index = end.tailLine - this.options.output.tailStart(app);
+			return index < 0 ? undefined : index;
+		}
 		return end.row;
 	}
 
@@ -1468,13 +1479,24 @@ export class RunTui {
 		});
 	}
 
-	/** The content each row of the shown pane draws: Overview lines, or rows of the app's buffer. */
+	/**
+	 * The content each row of the shown pane draws: Overview lines, rows of the
+	 * app's buffer, or without a terminal the lines it printed, at the bottom.
+	 */
 	private rowMap(pane: { cols: number; rows: number }) {
 		const app = this.selectedApp();
 		if (!app) return this.overviewLayout(pane).rowMap;
+		// Its pane says how to start it, which is no content of the app.
+		if (this.notStarted(app)) return [];
 
 		const buffer = this.screenOf(app)?.term.buffer.active;
-		if (!buffer) return [];
+		if (!buffer) {
+			const { length } = this.options.output.tail(app);
+			const top = Math.max(0, length - this.scrollOf(app)) - pane.rows;
+			return Array.from({ length: pane.rows }, (_, y) =>
+				top + y < 0 ? undefined : wholeRow(top + y),
+			);
+		}
 		const top = Math.max(0, buffer.baseY - this.scrollOf(app));
 		return Array.from({ length: pane.rows }, (_, y) => wholeRow(top + y));
 	}
@@ -1515,6 +1537,13 @@ export class RunTui {
 		const nameWidth = this.overviewNameWidth();
 		const lines = this.overviewLines();
 		const buffer = this.screenOf(app)?.term.buffer.active;
+		const tail = app ? this.options.output.tail(app) : [];
+		// Whole lines, not what fits on screen: a cut-off line copies in full.
+		const fullRow = (row: number): string => {
+			if (!app) return overviewPlainLine(lines[row], nameWidth);
+			if (!buffer) return tail[row];
+			return buffer.getLine(row)?.translateToString(true) ?? "";
+		};
 
 		// The app's terminal is the pane's size: the width it wraps at.
 		const { cols } = this.paneSize();
@@ -1528,11 +1557,7 @@ export class RunTui {
 		// wrapped it there with a real newline.
 		let joint: string | undefined;
 		for (let row = range.start.row; row <= range.end.row; row++) {
-			// Whole lines, not what fits on screen: a cut-off line copies in full.
-			const full = app
-				? (buffer?.getLine(row)?.translateToString(true) ?? "")
-				: overviewPlainLine(lines[row], nameWidth);
-
+			const full = fullRow(row);
 			const from = row === range.start.row ? range.start.col : 0;
 			const piece =
 				row === range.end.row && !toEdge
@@ -1864,18 +1889,19 @@ export class RunTui {
 		const marked = (row: string) =>
 			highlightMatches(row, this.searchQuery, pane.cols);
 
+		const rowMap = this.rowMap(pane);
 		// No terminal for this app: show the lines it printed.
 		const buffer = this.screenOf(app)?.term.buffer.active;
 		if (!buffer) {
 			const tail = this.options.output.tail(app);
-			const end = Math.max(0, tail.length - this.scrollOf(app));
-			const visible = tail.slice(Math.max(0, end - pane.rows), end);
-			const rows = visible.map((line) => marked(fit(line, pane.cols)));
-			while (rows.length < pane.rows) rows.unshift(" ".repeat(pane.cols));
-			return rows;
+			const rows = rowMap.map((mapped) =>
+				mapped
+					? marked(fit(tail[mapped.lineIndex], pane.cols))
+					: " ".repeat(pane.cols),
+			);
+			return this.highlight(rows, pane.cols, rowMap);
 		}
 
-		const rowMap = this.rowMap(pane);
 		const cell = buffer.getNullCell();
 		const rows = rowMap.map((mapped) => {
 			const line = mapped && buffer.getLine(mapped.lineIndex);

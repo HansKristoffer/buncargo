@@ -308,6 +308,7 @@ export class RunOutput {
 	readonly captured = new Map<string, Map<string, string>>();
 	private listeners = new Set<RunOutputListener>();
 	private tails = new Map<string, string[]>();
+	private droppedTailLines = new Map<string, number>();
 
 	readonly logs?: AppLogs;
 	private readonly tailLimit: number;
@@ -410,9 +411,22 @@ export class RunOutput {
 		return this.tails.get(app) ?? [];
 	}
 
+	/**
+	 * How many of the app's lines were dropped before the first of `tail`. Added
+	 * to an index in `tail`, it numbers a line for good, also once others drop.
+	 */
+	tailStart(app: string): number {
+		return this.droppedTailLines.get(app) ?? 0;
+	}
+
 	/** Drop buffered tail lines for `app` (used when clearing a non-PTY pane). */
 	clearTail(app: string): void {
+		this.countDropped(app, this.tail(app).length);
 		this.tails.delete(app);
+	}
+
+	private countDropped(app: string, lines: number): void {
+		this.droppedTailLines.set(app, this.tailStart(app) + lines);
 	}
 
 	/** The virtual screen of an app run under a pseudo-terminal. */
@@ -473,7 +487,10 @@ export class RunOutput {
 		if (!line.event) {
 			const tail = this.tails.get(line.app) ?? [];
 			tail.push(line.text);
-			if (tail.length > this.tailLimit) tail.shift();
+			if (tail.length > this.tailLimit) {
+				tail.shift();
+				this.countDropped(line.app, 1);
+			}
 			this.tails.set(line.app, tail);
 		}
 

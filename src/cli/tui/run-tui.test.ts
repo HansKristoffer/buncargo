@@ -440,10 +440,10 @@ describe("RunTui selection", () => {
 	const release = (col: number, row: number) => `\u001b[<0;${col};${row}m`;
 
 	/** A TUI on a fake terminal whose copies are collected in `copied`. */
-	function selectionHarness() {
+	function selectionHarness(tailLines?: number) {
 		const copied: string[] = [];
 		const terminal = fakeTerminal();
-		const output = new RunOutput({ terminals: "pipe" });
+		const output = new RunOutput({ terminals: "pipe", tailLines });
 		const tui = new RunTui({
 			...bare,
 			output,
@@ -498,6 +498,69 @@ describe("RunTui selection", () => {
 			type(tui, press(3, 5) + release(3, 5)); // select api
 			type(tui, press(26, 3) + drag(24, 4) + release(24, 4));
 			expect(copied).toEqual(["beta\ngamma"]);
+		} finally {
+			tui.stop();
+		}
+	});
+
+	// The panes of `dev` connected to a background run: log lines, no terminal.
+	it("copies a drag in the pane of an app without a terminal, and highlights it", async () => {
+		const { copied, terminal, output, tui } = selectionHarness();
+		try {
+			tui.start();
+			output.line("api", "alpha beta");
+			output.line("api", `gamma ${"x".repeat(200)} end`);
+			type(tui, press(3, 5) + release(3, 5)); // select api
+			// The two lines sit on the last two pane rows.
+			type(tui, press(26, 18) + drag(24, 19) + release(24, 19));
+			expect(copied).toEqual(["beta\ngamma"]);
+			await until(() => drawn(terminal).includes("Copied 2 lines"));
+			expect(terminal.writes.join("")).toContain("\u001b[7mbeta");
+
+			// From the empty rows above, to the edge: every line in full.
+			type(tui, press(20, 5) + drag(80, 19) + release(80, 19));
+			expect(copied[1]).toBe(`alpha beta\ngamma ${"x".repeat(200)} end`);
+		} finally {
+			tui.stop();
+		}
+	});
+
+	it("copies the lines shown in a scrolled-back pane without a terminal", async () => {
+		const { copied, output, tui } = selectionHarness();
+		try {
+			tui.start();
+			for (let i = 0; i < 40; i++) output.line("api", `line-${i}`);
+			type(tui, press(3, 5) + release(3, 5)); // select api
+			type(tui, "g"); // the oldest line kept
+			type(tui, press(20, 3) + drag(80, 4) + release(80, 4));
+			expect(copied).toEqual(["line-0\nline-1"]);
+		} finally {
+			tui.stop();
+		}
+	});
+
+	it("keeps a selection on its lines while an app without a terminal prints", async () => {
+		const { copied, output, tui } = selectionHarness(20);
+		try {
+			tui.start();
+			// Identical lines around it: only the position tells them apart.
+			for (let i = 0; i < 19; i++) output.line("api", "same");
+			output.line("api", "target");
+			type(tui, press(3, 5) + release(3, 5)); // select api
+			type(tui, press(20, 18) + drag(80, 19));
+			for (let i = 0; i < 5; i++) output.line("api", "same");
+			type(tui, release(80, 19));
+			expect(copied).toEqual(["same\ntarget"]);
+
+			// Its lines dropped or cleared under a drag: nothing is copied.
+			type(tui, press(20, 18) + drag(80, 19));
+			for (let i = 0; i < 20; i++) output.line("api", "newer");
+			type(tui, release(80, 19));
+			type(tui, press(20, 18) + drag(80, 19));
+			output.clearTail("api");
+			for (let i = 0; i < 20; i++) output.line("api", "after");
+			type(tui, release(80, 19));
+			expect(copied).toHaveLength(1);
 		} finally {
 			tui.stop();
 		}
