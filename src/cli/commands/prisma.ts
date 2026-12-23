@@ -1,9 +1,11 @@
+import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { CommandSignalError, shellExitCode } from "../../core/process/exec";
 import { isInteractive } from "../../core/prompt";
 import { isCI } from "../../core/runtime-flags";
 import { plural } from "../../core/style";
 import { WATCHDOG_IDLE_TIMEOUT_MS } from "../../core/watchdog-constants";
+import { postgresUrl } from "../../prisma/foreign-urls";
 import type { AnyDevEnvironment, PrismaRunner } from "../../types";
 import {
 	BASE_EXITS,
@@ -25,7 +27,7 @@ import { loadEnv } from "./load-env";
 const MIGRATION_NEW_SPEC = {
 	name: "prisma migration new",
 	summary:
-		"Write a migration from schema.prisma, after the newest one, and print its path",
+		"Write a migration from the schema, after the newest one, and print its path",
 	flags: {
 		empty: {
 			kind: "boolean",
@@ -40,7 +42,7 @@ const MIGRATION_NEW_SPEC = {
 const MIGRATION_CHECK_SPEC = {
 	name: "prisma migration check",
 	summary:
-		"Fail when a migration's timestamp collides or sorts before the base branch's newest",
+		"Fail when a migration's timestamp collides or sorts before the base branch's newest (Prisma 8: when migrations are broken or fork)",
 	flags: {
 		base: {
 			kind: "string",
@@ -52,20 +54,26 @@ const MIGRATION_CHECK_SPEC = {
 
 const MIGRATE_CHECK_SPEC = {
 	name: "prisma migrate-check",
-	summary: "Fail when migrations and schema.prisma differ",
+	summary: "Fail when the migrations and the schema differ",
 	flags: {
 		migrations: {
 			kind: "string",
 			value: "<dir>",
-			description: "The migrations directory",
+			description: "The migrations directory (not on Prisma 8)",
 		},
-		schema: { kind: "string", value: "<path>", description: "The schema file" },
+		schema: {
+			kind: "string",
+			value: "<path>",
+			description: "The schema file (not on Prisma 8)",
+		},
 	},
-	passthrough: "Arguments for prisma migrate diff",
+	passthrough: "Arguments for prisma migrate diff (not on Prisma 8)",
 } as const;
 
 type Request =
 	| { kind: "prisma"; args: string[] }
+	/** `migration <args>` that is not buncargo's: Prisma 8 has more of them. */
+	| { kind: "prisma 8"; args: string[] }
 	| { kind: "migration new"; name: string; empty: boolean }
 	| { kind: "migration check"; base: string | undefined }
 	| {
@@ -108,7 +116,9 @@ function prismaRequest(args: readonly string[]): Request | undefined {
 
 	if (first !== "migration") return { kind: "prisma", args: [...args] };
 
-	if (second === "new") {
+	// Prisma 8's own `migration new` takes its name as a flag.
+	const isPrismaNew = rest.some((arg) => /^--(name|from)(=|$)/.test(arg));
+	if (second === "new" && !isPrismaNew) {
 		const parsed = subcommandArgs(MIGRATION_NEW_SPEC, rest);
 		return (
 			parsed && {
@@ -124,9 +134,15 @@ function prismaRequest(args: readonly string[]): Request | undefined {
 		return parsed && { kind: "migration check", base: parsed.values.base };
 	}
 
-	throw new CliError(
-		second === undefined
-			? "prisma migration needs new or check."
+	return { kind: "prisma 8", args: [...args] };
+}
+
+/** `prisma migration <args>` on Prisma 7, which has no such command. */
+function unknownMigrationCommand([, second]: readonly string[]): CliError {
+	const isOwn = second === undefined || second === "new";
+	return new CliError(
+		isOwn
+			? "prisma migration needs new <name> or check."
 			: `Unknown prisma migration command: ${second}`,
 		[
 			"Usage: buncargo prisma migration new <name> [--empty]",
@@ -143,13 +159,13 @@ const PRISMA_SPEC = {
 		yes: {
 			kind: "boolean",
 			description:
-				"Run a destructive action (migrate reset, db push --force-reset) without a terminal",
+				"Run a destructive action (migrate reset, db push --force-reset; Prisma 8: db update --delete) without a terminal",
 		},
 		db: {
 			kind: "string",
 			value: "<name>",
 			description:
-				"Point Prisma at another database of this checkout's Postgres, e.g. scratch_<name>",
+				"Point Prisma at another database of this checkout's Postgres, e.g. scratch_<name> (Prisma 8 also takes its own --db <url>)",
 		},
 	},
 	forwardUnknown: true,
@@ -179,7 +195,7 @@ export const prismaCommand = defineCommand({
 	exits: {
 		...BASE_EXITS,
 		1: "Prisma failed, a check failed, or bad arguments; Prisma's own code otherwise",
-		4: "the database applied migrations this branch lacks (a squashed chain)",
+		4: "the database applied migrations this branch lacks (a squashed chain); on Prisma 8, its own drift code",
 	},
 	// Exits as soon as Prisma does: the claimed database is released by then,
 	// and nothing else of this process is left to finish.
@@ -197,18 +213,10 @@ async function runPrisma({
 		throw new CliError("--db cannot be combined with prisma migration.");
 	}
 
-	const args = request.kind === "prisma" ? request.args : [];
-	const { destructivePrismaAction } = await import("../../prisma");
-	const destructive = destructivePrismaAction(args);
-	// As `dev --reset` does: an agent "fixing" a migration with `migrate reset`
-	// wipes the developer's database. A CI or scratch database is disposable.
-	const isDisposable = isCI() || values.db?.startsWith(SCRATCH_PREFIX);
-	if (destructive && !values.yes && !isDisposable && !isInteractive()) {
-		throw new CliError(`${destructive}. Refusing without a terminal.`, [
-			`Pass --yes if that is really what you want: buncargo prisma ${args.join(" ")} --yes`,
-		]);
-	}
-
+	const args =
+		request.kind === "prisma" || request.kind === "prisma 8"
+			? request.args
+			: [];
 	const env = await loadEnv();
 
 	if (!env.prisma) {
@@ -223,9 +231,30 @@ async function runPrisma({
 	}
 
 	const { prisma } = env;
+	if (request.kind === "prisma 8" && prisma.major < 8) {
+		throw unknownMigrationCommand(args);
+	}
+
+	const { destructivePrismaAction } = await import("../../prisma");
+	const destructive = destructivePrismaAction(args, prisma.major);
+	// As `dev --reset` does: an agent "fixing" a migration with `migrate reset`
+	// wipes the developer's database. A CI or scratch database is disposable.
+	const isDisposable = isCI() || values.db?.startsWith(SCRATCH_PREFIX);
+	if (destructive && !values.yes && !isDisposable && !isInteractive()) {
+		throw new CliError(`${destructive}. Refusing without a terminal.`, [
+			`Pass --yes if that is really what you want: buncargo prisma ${args.join(" ")} --yes`,
+		]);
+	}
+
 	if (request.kind === "prisma" && args.length === 0) return prisma.run(args);
 	if (request.kind === "migration check") {
-		return checkMigrationChain(env.root, prisma, request.base);
+		return prisma.major >= 8
+			? checkPrisma8Migrations(env.root, prisma, request.base)
+			: checkMigrationChain(env.root, prisma, request.base);
+	}
+	// It plans from the files alone.
+	if (request.kind === "migration new" && prisma.major >= 8) {
+		return createMigration(prisma, request.name, request.empty);
 	}
 
 	return withClaimedDatabase(env, prisma.service, async () => {
@@ -239,10 +268,16 @@ async function runPrisma({
 		if (request.kind === "migration new") {
 			return createMigration(prisma, request.name, request.empty);
 		}
-		if (values.db === undefined) return prisma.run(args);
+		// Prisma 8 has a `--yes` of its own, and a `--db <url>`.
+		const isPrisma8 = prisma.major >= 8;
+		const forwarded = isPrisma8 && values.yes ? [...args, "--yes"] : args;
+		if (values.db === undefined) return prisma.run(forwarded);
+		if (isPrisma8 && postgresUrl(values.db)) {
+			return prisma.run([...forwarded, "--db", values.db]);
+		}
 
 		const overrides = await databaseOverrides(env, undefined, values.db);
-		return prisma.run(args, { env: overrides });
+		return prisma.run(forwarded, { env: overrides });
 	});
 }
 
@@ -280,7 +315,6 @@ async function checkMigrationChain(
 		migrationChainProblems,
 		migrationFoldersAtRef,
 	} = await import("../../prisma");
-	const { defaultBaseRef } = await import("../../core/git");
 	const dir = join(root, prisma.cwd, prisma.migrations);
 	const local = await listMigrationFolders(dir);
 	if (local.length === 0) {
@@ -288,19 +322,9 @@ async function checkMigrationChain(
 		return 0;
 	}
 
-	const base = requestedBase ?? defaultBaseRef(dir);
-	if (base === undefined) {
-		throw new CliError("Found no base branch to compare the migrations with.", [
-			"Name one: buncargo prisma migration check --base=<ref>",
-		]);
-	}
-
+	const base = await baseRef(dir, requestedBase);
 	const onBase = migrationFoldersAtRef(dir, base);
-	if (onBase === undefined) {
-		throw new CliError(`git cannot read ${base}.`, [
-			"Fetch it, or name another: buncargo prisma migration check --base=<ref>",
-		]);
-	}
+	if (onBase === undefined) throw unreadableRef(base);
 
 	const problems = migrationChainProblems(local, onBase, base);
 	if (problems.length === 0) {
@@ -315,6 +339,70 @@ async function checkMigrationChain(
 		"   Rename the folder with a timestamp after the newest on the base branch (prisma migration new picks one).",
 	);
 	return 1;
+}
+
+/** The branch to compare the migrations in `dir` with. */
+async function baseRef(
+	dir: string,
+	requested: string | undefined,
+): Promise<string> {
+	const { defaultBaseRef } = await import("../../core/git");
+	const base = requested ?? defaultBaseRef(dir);
+	if (base !== undefined) return base;
+
+	throw new CliError("Found no base branch to compare the migrations with.", [
+		"Name one: buncargo prisma migration check --base=<ref>",
+	]);
+}
+
+function unreadableRef(base: string): CliError {
+	return new CliError(`git cannot read ${base}.`, [
+		"Fetch it, or name another: buncargo prisma migration check --base=<ref>",
+	]);
+}
+
+/**
+ * Prisma 8 orders migrations by the contracts they lead from and to, not by
+ * timestamp: fail when one is broken, or when this branch's and the base's
+ * end at different contracts, which no `db migrate` gets past once merged.
+ */
+async function checkPrisma8Migrations(
+	root: string,
+	prisma: PrismaRunner,
+	requestedBase: string | undefined,
+): Promise<number> {
+	const { checkMigrationGraph, MIGRATION_FORK_FIX, migrationEdgesAtRef } =
+		await import("../../prisma");
+	const prismaDir = join(root, prisma.cwd);
+	const appDir = join(prismaDir, prisma.migrations, "app");
+	const hasFolder = existsSync(appDir);
+	const base = await baseRef(prismaDir, requestedBase);
+
+	const { count, exitCode, problem } = await checkMigrationGraph(
+		(args, options) => prisma.runOffline(args, options),
+		(local) => {
+			if (local.length > 0 && !hasFolder) {
+				throw new CliError(
+					`Prisma has migrations, but ${relative(root, appDir)} does not exist.`,
+					[
+						"Set prisma.migrations in dev.config.ts to orm.migrations.dir of prisma.config.ts.",
+					],
+				);
+			}
+			if (!hasFolder) return [];
+
+			const known = new Set(local.map(({ dirName }) => dirName));
+			const onBase = migrationEdgesAtRef(appDir, base, known);
+			if (onBase === undefined) throw unreadableRef(base);
+			return onBase;
+		},
+	);
+	if (problem) {
+		console.error(`❌ ${problem}\n   ${MIGRATION_FORK_FIX}`);
+	} else if (exitCode === 0) {
+		console.error(`✅ ${plural(count, "migration")} in line with ${base}.`);
+	}
+	return exitCode;
 }
 
 /**

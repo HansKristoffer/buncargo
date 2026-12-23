@@ -123,6 +123,17 @@ function failedPrismaMigration(output: string): string | undefined {
 	return named?.[1];
 }
 
+/**
+ * Whether `output` is Prisma 8 creating what is already there: a database it
+ * has no signature for gets every migration from the first.
+ */
+function needsPrisma8Signature(output: string): boolean {
+	return (
+		output.includes("MIGRATION.EXECUTION_FAILED") &&
+		output.includes("already exists")
+	);
+}
+
 /** What predeploy reads from the root config, checked as it loads. */
 interface PredeployInputs {
 	predeploy?: PredeployConfig;
@@ -236,7 +247,11 @@ export async function runPredeploy(
 		io.log(`environment "${environment}" (production: ${production})`);
 		await config.beforeMigrate?.(ctx);
 
-		for (const migration of migrationsFor(inputs)) {
+		const migrations = migrationsFor(inputs, root, {
+			schema: "migrate",
+			devDatabase: false,
+		});
+		for (const migration of migrations) {
 			step = { step: "migrate", migration: migration.name };
 			const failed = await migrate(migration, root, config, io);
 			if (failed) {
@@ -307,6 +322,12 @@ async function migrate(
 				];
 			} else if (failedPrisma) {
 				hints = resolveHints(failedPrisma, migration.cwd);
+			} else if (needsPrisma8Signature(result.output)) {
+				hints = [
+					"If Prisma 7 made this database, Prisma 8 has no record of it. The failed migration changed nothing.",
+					`Record it once, against the deploy's database from ${migration.cwd ?? "."}: bunx prisma db sign --no-advance-ref`,
+					"With newer migrations on top of the first, name the one the database matches: bunx prisma db sign <migration folder> --no-advance-ref",
+				];
 			}
 
 			return {

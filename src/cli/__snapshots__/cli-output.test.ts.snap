@@ -596,8 +596,8 @@ Start services in CI, prepare them, run a command, tear down
 Options:
   --migrate                      Run migrations (and Prisma generate) after services start
   --seed                         Run migrations, then the seed command
-  --schema=<migrate|push>        How the Prisma schema is applied: its migrations, or \`prisma db push\` (implies --migrate)
-  --migrate-check                Fail (exit 2) when the Prisma schema has changes no migration contains, checked against a shadow database in this stack
+  --schema=<migrate|push>        How the Prisma schema is applied: its migrations, or \`prisma db push\` (Prisma 8: \`db update\`) without them (implies --migrate)
+  --migrate-check                Fail (exit 2) when the Prisma schema has changes no migration contains, checked against a database of its own in this stack
   --slot                         Hold one of the machine's check slots from before the services start until teardown
   --services=<names>             Start only these services (default: every configured one)
   --apps=<names>                 Start these apps (and their requiredApps) after preparation and wait until they are healthy
@@ -1116,18 +1116,18 @@ Usage: buncargo prisma <args>
 Run Prisma CLI with correct DATABASE_URL
 
 Options:
-  --yes                 Run a destructive action (migrate reset, db push --force-reset) without a terminal
-  --db=<name>           Point Prisma at another database of this checkout's Postgres, e.g. scratch_<name>
+  --yes                 Run a destructive action (migrate reset, db push --force-reset; Prisma 8: db update --delete) without a terminal
+  --db=<name>           Point Prisma at another database of this checkout's Postgres, e.g. scratch_<name> (Prisma 8 also takes its own --db <url>)
   --help, -h            Show this help message
   <args>                Prisma's own arguments, unchanged
-  migration new <name>  Write a migration from schema.prisma, after the newest one, and print its path
-  migration check       Fail when a migration's timestamp collides or sorts before the base branch's newest
-  migrate-check         Fail when migrations and schema.prisma differ
+  migration new <name>  Write a migration from the schema, after the newest one, and print its path
+  migration check       Fail when a migration's timestamp collides or sorts before the base branch's newest (Prisma 8: when migrations are broken or fork)
+  migrate-check         Fail when the migrations and the schema differ
 
 Exit codes:
   0  success
   1  Prisma failed, a check failed, or bad arguments; Prisma's own code otherwise
-  4  the database applied migrations this branch lacks (a squashed chain)
+  4  the database applied migrations this branch lacks (a squashed chain); on Prisma 8, its own drift code
 
 Examples:
   bunx buncargo prisma studio                   Open Prisma Studio
@@ -1522,7 +1522,7 @@ command that runs another passes its code on. Other codes, by command:
   start            4  with --wait: an app failed, stopped or failed to warm
   start            5  with --wait: an app was not ready/warmed in time
   start            6  with --wait: a seed rerun after starting failed
-  prisma           4  the database applied migrations this branch lacks (a squashed chain)
+  prisma           4  the database applied migrations this branch lacks (a squashed chain); on Prisma 8, its own drift code
   secrets check    2  no usable session on a site: run the printed infisical login
   secrets check    3  signed in, but a scope could not be read (project, environment, access, network)
   ci               2  --migrate-check: the schema has changes no migration contains (before any command runs)

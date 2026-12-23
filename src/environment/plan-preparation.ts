@@ -3,7 +3,6 @@ import { selectReactiveTasks } from "../core/process/reactive-tasks";
 import { cliName } from "../core/runtime-flags";
 import { startableApps } from "../planning";
 import { resolvePrismaConfig } from "../prisma/config";
-import { migrationsFor } from "../prisma/migrations-for";
 import type {
 	AnyDevConfig,
 	MigrationConfig,
@@ -12,9 +11,6 @@ import type {
 	StartOptions,
 } from "../types";
 import type { StartSecretsSelection } from "./prefetch-secrets";
-
-/** `prisma db push` in place of `migrate deploy`, for a throwaway database. */
-export const PRISMA_DB_PUSH = "bunx --no-install prisma db push";
 
 /** What a start's preparation does for one selection, decided before any of it runs. */
 export interface PreparationPlan {
@@ -61,7 +57,6 @@ export interface PreparationInput {
 export interface PreparationOptions {
 	readonly prepare: NonNullable<StartOptions["prepare"]>;
 	readonly seed: NonNullable<StartOptions["seed"]>;
-	readonly schema: NonNullable<StartOptions["schema"]>;
 	/** Apps are spawned once preparation is done. */
 	readonly spawn: boolean;
 }
@@ -74,16 +69,12 @@ export interface PreparationOptions {
 export function planPreparation(
 	config: Pick<
 		AnyDevConfig,
-		| "prisma"
-		| "migrations"
-		| "seed"
-		| "hooks"
-		| "secrets"
-		| "integrations"
-		| "tasks"
+		"prisma" | "seed" | "hooks" | "secrets" | "integrations" | "tasks"
 	>,
 	services: Readonly<Record<string, ResolvedService>>,
 	input: PreparationInput,
+	/** Every one the config declares, Prisma's first (`migrationsFor`). */
+	declaredMigrations: readonly MigrationConfig[],
 	options: PreparationOptions,
 ): PreparationPlan {
 	const selected = input.requiredServiceKeys;
@@ -99,14 +90,9 @@ export function planPreparation(
 		config.prisma !== undefined &&
 		selected.includes(resolvePrismaConfig(config.prisma).service);
 
-	const push = options.schema === "push";
-	const migrations = migrationsFor(config)
-		.filter((migration) => prepared(migration.requiredServices))
-		.map((migration) =>
-			push && migration.name === "prisma"
-				? { ...migration, command: PRISMA_DB_PUSH }
-				: migration,
-		);
+	const migrations = declaredMigrations.filter((migration) =>
+		prepared(migration.requiredServices),
+	);
 
 	const { seed } = config;
 	const spawnsApps = options.spawn && Object.keys(input.apps).length > 0;

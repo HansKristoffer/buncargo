@@ -81,13 +81,13 @@ const CI_SPEC = {
 			kind: "string",
 			value: "<migrate|push>",
 			description:
-				"How the Prisma schema is applied: its migrations, or `prisma db push` (implies --migrate)",
+				"How the Prisma schema is applied: its migrations, or `prisma db push` (Prisma 8: `db update`) without them (implies --migrate)",
 			validate: enumValidator("--schema", SCHEMA_MODES),
 		},
 		"migrate-check": {
 			kind: "boolean",
 			description:
-				"Fail (exit 2) when the Prisma schema has changes no migration contains, checked against a shadow database in this stack",
+				"Fail (exit 2) when the Prisma schema has changes no migration contains, checked against a database of its own in this stack",
 		},
 		slot: {
 			kind: "boolean",

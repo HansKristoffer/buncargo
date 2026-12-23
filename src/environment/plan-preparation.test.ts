@@ -1,10 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { resolveApps, resolveServices } from "../config/resolve";
-import { PRISMA_MIGRATE_DEPLOY } from "../prisma/migrations-for";
+import { migrationsFor } from "../prisma/migrations-for";
 import {
-	PRISMA_DB_PUSH,
 	type PreparationOptions,
-	planPreparation,
+	planPreparation as planWithMigrations,
 	seedSkippedLine,
 } from "./plan-preparation";
 
@@ -29,9 +28,26 @@ const config = {
 const all: PreparationOptions = {
 	prepare: "all",
 	seed: "auto",
-	schema: "migrate",
 	spawn: true,
 };
+
+/** The plan with the config's own migrations, as a start in a checkout without Prisma makes it. */
+function planPreparation(
+	planned: Parameters<typeof planWithMigrations>[0] &
+		Parameters<typeof migrationsFor>[0],
+	...[services, input, options, schema = "migrate"]: [
+		Parameters<typeof planWithMigrations>[1],
+		Parameters<typeof planWithMigrations>[2],
+		PreparationOptions,
+		("migrate" | "push")?,
+	]
+) {
+	const declared = migrationsFor(planned, "/nowhere", {
+		schema,
+		devDatabase: true,
+	});
+	return planWithMigrations(planned, services, input, declared, options);
+}
 
 describe("planPreparation", () => {
 	it("runs Prisma first, then each migration whose services are selected", () => {
@@ -43,7 +59,7 @@ describe("planPreparation", () => {
 		);
 		expect(plan.migrations.map(({ name, command }) => [name, command])).toEqual(
 			[
-				["prisma", PRISMA_MIGRATE_DEPLOY],
+				["prisma", "bunx --no-install prisma migrate deploy"],
 				["everything", "migrate-all"],
 			],
 		);
@@ -55,10 +71,11 @@ describe("planPreparation", () => {
 			config,
 			services,
 			{ requiredServiceKeys: ["db", "cache"], apps },
-			{ ...all, schema: "push" },
+			all,
+			"push",
 		);
 		expect(plan.migrations.map(({ command }) => command)).toEqual([
-			PRISMA_DB_PUSH,
+			"bunx --no-install prisma db push",
 			"migrate-cache",
 			"migrate-all",
 		]);

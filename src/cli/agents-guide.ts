@@ -387,19 +387,33 @@ const TOPICS: readonly Topic[] = [
   \`bunx buncargo prisma migrate diff --script > migration.sql\` is only SQL.
   \`migrate reset\` and \`db push --force-reset\`/\`--accept-data-loss\` drop data
   and exit 1 without \`--yes\`: do not pass it to fix a migration, ask first.
+- The project's installed Prisma decides the commands. Prisma 8 has no
+  \`migrate deploy\`, \`db push\`, \`migrate reset\` or \`generate\`: use \`db
+  migrate\`, \`db update\`, \`bunx buncargo dev --reset --yes\` (drops data: ask
+  first) and \`contract emit\`. Its \`db update --delete\` needs \`--yes\` the
+  same way. \`migration new\`, \`migration check\` and \`migrate-check\` below work
+  on both.
 - New migration: \`bunx buncargo prisma migration new <name>\`. It needs no
   terminal, prints only the new folder's path on stdout, and exits 1 when the
   schema has nothing new. Do not use \`migrate dev --create-only\` or pick a
   timestamp by hand. Before you push, \`bunx buncargo prisma migration check\`
   exits 1 when a migration's timestamp collides or sorts before the newest one
-  on the base branch; recreate it with \`migration new\`.
+  on the base branch; recreate it with \`migration new\`. On Prisma 8,
+  \`migration new\` also emits the contract: commit \`contract.json\`,
+  \`contract.d.ts\` and the \`migrations\` folder with it. When Prisma asks what
+  a change that loses data means, it exits 2 with the question: ask the user.
 - \`bunx buncargo prisma --db=scratch_<name> <args>\` runs Prisma against a
   scratch database (create it with \`sql --create-scratch\`); destructive
-  commands need no \`--yes\` there.
+  commands need no \`--yes\` there. On Prisma 8 add \`--no-advance-ref\` to \`db
+  migrate\` and \`db update\` there: they record the database's state in
+  \`refs/db.json\`, which is about the dev database.
 - A "points at <host>, not this checkout's database" warning names an
   inherited variable Prisma may read instead: unset it before any write. With
   one set, destructive commands exit 1 even with \`--yes\`.
-- Exit 4 from \`buncargo prisma\`: the database applied migrations this
+- A Prisma 8 start that fails with "changes no migration contains" needs
+  \`migration new\`. One that names \`prisma db sign\` met a database Prisma 7
+  made: run that once, it changes no table.
+- Exit 4 from \`buncargo prisma\` on Prisma 7: the database applied migrations this
   checkout no longer has (a squashed chain). Only \`bunx buncargo dev --reset
   --yes\` fixes it, and it drops the data: stop and ask the user.
 - Do not \`docker exec\` into a database by name or read credentials from the

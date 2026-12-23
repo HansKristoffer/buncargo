@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useTempDirs } from "../../core/test-env.testing";
 import type { PredeployContext } from "../../types";
@@ -261,6 +261,30 @@ describe("predeploy", () => {
 		});
 
 	const tempDir = useTempDirs();
+
+	it("applies Prisma 8's migrations without moving the checkout's db ref, and names db sign for a Prisma 7 database", async () => {
+		const root = tempDir("buncargo-predeploy-");
+		const installed = join(root, "packages/prisma/node_modules/prisma");
+		mkdirSync(installed, { recursive: true });
+		writeFileSync(
+			join(installed, "package.json"),
+			JSON.stringify({ name: "prisma", version: "8.0.1" }),
+		);
+		const command = "bunx --no-install prisma db migrate --no-advance-ref";
+		const output = `[MIGRATION.EXECUTION_FAILED] Operation failed\n  why: type "Role" already exists.`;
+		const run = io({}, { [command]: [{ exitCode: 2, output }] });
+
+		const error = await runPredeploy(
+			root,
+			{ prisma: config.prisma },
+			run.io,
+		).catch((thrown: unknown) => thrown);
+
+		expect(run.ran.map((ran) => ran.command)).toEqual([command]);
+		expect((error as CliError).hints.join("\n")).toContain(
+			"bunx prisma db sign",
+		);
+	});
 
 	it("refuses a root config whose migrations are malformed, before running anything", () => {
 		const root = tempDir("buncargo-predeploy-");

@@ -1,14 +1,11 @@
 import { expect, it } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveService } from "../config/resolve";
 import { useTempDirs } from "../core/test-env.testing";
 import type { ServiceConfig } from "../types";
-import {
-	databaseHealthCheck,
-	destructivePrismaAction,
-	installedPrismaMajor,
-} from "./prisma";
+import { databaseHealthCheck, destructivePrismaAction } from "./prisma";
+import { installedPrismaMajor } from "./version";
 
 const tempDir = useTempDirs();
 
@@ -30,6 +27,26 @@ it("reads the installed prisma major version", () => {
 	expect(installedPrismaMajor(dir)).toBe(6);
 });
 
+// Bun and pnpm link each package to its version's directory.
+it("sees an upgrade that swaps the package's symlink", () => {
+	const dir = project();
+	const link = join(dir, "node_modules/prisma");
+	for (const version of ["7.4.0", "8.0.1"]) {
+		const store = join(dir, `store-${version}`);
+		mkdirSync(store);
+		writeFileSync(
+			join(store, "package.json"),
+			JSON.stringify({ name: "prisma", version }),
+		);
+		mkdirSync(join(dir, "node_modules"), { recursive: true });
+		rmSync(link, { force: true });
+		symlinkSync(store, link);
+		expect(installedPrismaMajor(join(dir, "packages/prisma"))).toBe(
+			Number(version[0]),
+		);
+	}
+});
+
 it("is undefined when prisma is not installed", () => {
 	expect(installedPrismaMajor(project())).toBeUndefined();
 });
@@ -48,16 +65,26 @@ it("waits for the database by its preset, whatever the service is keyed", () => 
 });
 
 it("names the Prisma commands that can lose data", () => {
-	expect(destructivePrismaAction(["migrate", "reset", "--force"])).toContain(
-		"migrate reset",
+	const on7 = (...args: string[]) => destructivePrismaAction(args, 7);
+	expect(on7("migrate", "reset", "--force")).toContain("migrate reset");
+	expect(on7("db", "push", "--accept-data-loss")).toContain(
+		"--accept-data-loss",
 	);
-	expect(
-		destructivePrismaAction(["db", "push", "--accept-data-loss"]),
-	).toContain("--accept-data-loss");
-	expect(destructivePrismaAction(["db", "push", "--force-reset"])).toContain(
-		"--force-reset",
+	expect(on7("db", "push", "--force-reset")).toContain("--force-reset");
+	expect(on7("db", "push")).toBeUndefined();
+	expect(on7("migrate", "dev")).toBeUndefined();
+	expect(on7("studio")).toBeUndefined();
+});
+
+it("names Prisma 8's own destructive command, and leaves 7's to its refusal", () => {
+	const on8 = (...args: string[]) => destructivePrismaAction(args, 8);
+	expect(on8("db", "update", "--delete", "User")).toContain("--delete");
+	expect(on8("--verbose", "db", "update", "--delete=User")).toContain(
+		"--delete",
 	);
-	for (const safe of [["db", "push"], ["migrate", "dev"], ["studio"]]) {
-		expect(destructivePrismaAction(safe)).toBeUndefined();
-	}
+	expect(on8("db", "update")).toBeUndefined();
+	// Offline: it writes the drop into a migration to review.
+	expect(on8("migration", "plan", "--delete", "User")).toBeUndefined();
+	// Prisma 8 answers it with the command that replaced it.
+	expect(on8("migrate", "reset")).toBeUndefined();
 });

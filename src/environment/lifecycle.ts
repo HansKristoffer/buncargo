@@ -23,7 +23,10 @@ import {
 	missingAppliedMigrations,
 	readMigrationRows,
 } from "../prisma/migrations-applied";
+import { migrationsFor } from "../prisma/migrations-for";
+import { PRISMA8_STATUS, prisma8Advice } from "../prisma/prisma8";
 import { generatePrismaClient, prismaClientStale } from "../prisma/schema-hash";
+import { usesPrisma8 } from "../prisma/version";
 import type {
 	DevServerPids,
 	MigrationConfig,
@@ -158,6 +161,7 @@ export type LifecycleContext = Pick<
 	| "getStartPlan"
 	| "prepareStartAsync"
 	| "captureThrowawayClaim"
+	| "suffix"
 	| "composeFile"
 	| "composeModel"
 	| "ensureComposeFile"
@@ -291,7 +295,7 @@ export function createLifecycleApi(
 					(line) => (background ? ctx.output.log(line) : console.error(line)),
 				);
 			} catch (error) {
-				await explainSquashedChain(migrations, signal);
+				await explainFailedDeploy(migrations, signal);
 				throw error;
 			} finally {
 				onPhase?.("migrations", elapsed());
@@ -346,9 +350,14 @@ export function createLifecycleApi(
 	): Promise<boolean> {
 		if (!config.prisma) return false;
 
-		const { service: serviceKey, urlEnvVar } = resolvePrismaConfig(
-			config.prisma,
-		);
+		const {
+			cwd,
+			service: serviceKey,
+			urlEnvVar,
+		} = resolvePrismaConfig(config.prisma);
+		// Whether Prisma 8 has anything to do depends on its emitted contract
+		// too, which only its CLI can find.
+		if (usesPrisma8(join(ctx.root, cwd))) return false;
 		const service = services[serviceKey];
 		const url = toUrlMap(ctx.loopbackUrls)[serviceKey];
 		const computed: Record<string, string> = envVars.buildEnvVars();
@@ -367,9 +376,10 @@ export function createLifecycleApi(
 	/**
 	 * After a failed deploy only, so a healthy start pays nothing: a database
 	 * that applied migrations this checkout no longer has fails `migrate
-	 * deploy` with a message that does not say so.
+	 * deploy` with a message that does not say so, and Prisma 8's messages
+	 * name none of buncargo's commands.
 	 */
-	async function explainSquashedChain(
+	async function explainFailedDeploy(
 		migrations: readonly MigrationConfig[],
 		signal?: AbortSignal,
 	): Promise<void> {
@@ -380,6 +390,31 @@ export function createLifecycleApi(
 		const url = toUrlMap(ctx.loopbackUrls)[prisma.service];
 		if (!url) return;
 
+		const bin = cliName();
+		const cli = bin === "buncargo" ? "bunx buncargo" : bin;
+
+		if (usesPrisma8(join(ctx.root, prisma.cwd))) {
+			const [status, madeByPrisma7] = await Promise.all([
+				envVars.exec(PRISMA8_STATUS, {
+					cwd: prisma.cwd,
+					throwOnError: false,
+					timeoutMs: STEP_TIMEOUT_MS,
+					signal,
+				}),
+				readMigrationRows(url, signal).then(
+					() => true,
+					() => false,
+				),
+			]);
+			const advice = prisma8Advice({
+				status: status.stdout,
+				madeByPrisma7,
+				cli,
+			});
+			if (advice) console.error(formatWarn(advice));
+			return;
+		}
+
 		const missing = await missingAppliedMigrations(
 			url,
 			join(ctx.root, prisma.cwd, prisma.migrations),
@@ -388,14 +423,9 @@ export function createLifecycleApi(
 		if (!missing?.length) return;
 
 		const migrationCount = plural(missing.length, "migration");
-		const bin = cliName();
-		const resetCommand =
-			bin === "buncargo"
-				? "bunx buncargo dev --reset --yes"
-				: `${bin} dev --reset --yes`;
 		console.error(
 			formatWarn(
-				`The database applied ${migrationCount} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten. Only recreating the database gets past it, and that drops its data: ${resetCommand}. Ask before running it.`,
+				`The database applied ${migrationCount} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten. Only recreating the database gets past it, and that drops its data: ${cli} dev --reset --yes. Ask before running it.`,
 			),
 		);
 	}
@@ -588,10 +618,13 @@ export function createLifecycleApi(
 			config,
 			services,
 			{ requiredServiceKeys, apps, root: ctx.root },
+			migrationsFor(config, ctx.root, {
+				schema: options.schema,
+				devDatabase: ctx.suffix === undefined,
+			}),
 			{
 				prepare: options.prepare,
 				seed: options.seed,
-				schema: options.schema,
 				spawn: options.startServers,
 			},
 		);

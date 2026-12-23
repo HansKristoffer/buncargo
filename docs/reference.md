@@ -98,7 +98,7 @@ bunx buncargo prisma migrate-check  # Fail when migrations and schema differ
 bunx buncargo prisma migrate reset --yes  # Destructive: needs --yes without a terminal
 bunx buncargo prisma migration new add_orders  # Write a migration and print its path, no terminal needed
 bunx buncargo prisma migration check  # Fail on migration timestamps out of order with the base branch
-bunx buncargo prisma --db=scratch_migcheck migrate deploy  # Against a scratch database
+bunx buncargo prisma --db=scratch_migcheck migrate deploy  # Against a scratch database (Prisma 8: `db migrate --no-advance-ref`)
 bunx buncargo wait --app=api --hold   # Block until an app is healthy (and stay)
 bunx buncargo wait --app=firebase --step="functions reloaded"  # Until an app records a step
 bunx buncargo wait --app=admin --warmed       # Until every path of an app's warm list is warmed
@@ -326,7 +326,7 @@ export default defineDevConfig({
 });
 ```
 
-**Setup checks** (`setupChecks`) are preconditions of the checkout. `buncargo dev` runs the fast ones before it starts anything and stops with each failing check's fix, instead of failing deep inside whichever app imports the missing file first. `buncargo setup` runs all of them: core checks (Bun matches `.bun-version`, the container runtime is up, `.buncargo/` and `gitignore: true` generated files are ignored, Infisical is readable, the Prisma client matches the schema), then the config's, then the integrations' (Shopify: CLI version, login, link, `web_directories`, tomls agreeing). It offers each fix in turn, runs them all with `--yes` or in CI, and checks again. It is idempotent. `buncargo doctor` lists them too. A check returns `true`, `false` or `{ ok, detail }`; `fix` is a command or a function; `fast: false` keeps an expensive check out of `dev`; `severity: "warning"` reports without failing (`doctor` marks it `⚠ warning:`, not `✓`). A check that throws counts as failed. `exists(path)` resolves against the monorepo root, whatever directory `dev` was started from.
+**Setup checks** (`setupChecks`) are preconditions of the checkout. `buncargo dev` runs the fast ones before it starts anything and stops with each failing check's fix, instead of failing deep inside whichever app imports the missing file first. `buncargo setup` runs all of them: core checks (Bun matches `.bun-version`, the container runtime is up, `.buncargo/` and `gitignore: true` generated files are ignored, Infisical is readable, the Prisma client matches the schema; not on Prisma 8, whose contract is committed), then the config's, then the integrations' (Shopify: CLI version, login, link, `web_directories`, tomls agreeing). It offers each fix in turn, runs them all with `--yes` or in CI, and checks again. It is idempotent. `buncargo doctor` lists them too. A check returns `true`, `false` or `{ ok, detail }`; `fix` is a command or a function; `fast: false` keeps an expensive check out of `dev`; `severity: "warning"` reports without failing (`doctor` marks it `⚠ warning:`, not `✓`). A check that throws counts as failed. `exists(path)` resolves against the monorepo root, whatever directory `dev` was started from.
 
 **Tasks** are the finite commands a project runs on demand or reactively during `buncargo dev`. `buncargo run shop:seed` is `exec` with that app's env, secrets and working directory, after starting `requiredServices` (and their Compose dependencies) if they are down. Set `secrets: false` on a task to skip Infisical (faster startup and offline execution for local-only tasks), or pass a `SecretsScopeInput` to override the task's Infisical scope. When `--profile` is omitted and this checkout has an active run in `~/.buncargo/runs.json`, `buncargo run` inherits the active run's profile, live ports, named URLs, and captures (pass `--profile=<name>` to override). Services a task starts are held on the same idle timer as a `dev` run's. Arguments after `--` are appended to the command without being re-parsed by the shell (passing an unknown flag after the task name suggests inserting `--`). `buncargo run` alone lists the tasks, `buncargo help` shows them too, and BuncargoBar puts a run button next to each one. A task runs behind the [egress guard](#egress-guard) when it sets `egressGuard: true`, or when it borrows a guarded app's env with `app` and does not set `egressGuard: false`; `buncargo run` starts a proxy of its own for it with the config's rules, since a run's proxy belongs to that run's process.
 
@@ -498,9 +498,9 @@ check: {
 },
 ```
 
-`buncargo predeploy` is the one-off step a host runs before each deploy (Railway's `preDeployCommand`). It applies the migrations a dev run applies (`prisma migrate deploy` in `prisma.cwd`, then `migrations`), then seeds only when `predeploy.seed` says so: a command runs from the root, and `true` runs the dev `seed.command` (and fails before migrating when there is none). Without `predeploy.seed` nothing is seeded, and predeploy says so. It reads the config module only, and runs everything with the deploy's own environment: no ports, containers or buncargo secrets. The environment is the first of `SECRETS_ENV` and `NODE_ENV` that is set. With neither set it is `dev` and is not seeded, and predeploy says so; `prod` and `production` are never seeded, and with `predeploy.seedIn` only the environments it lists are. It never installs dependencies first, even when `bun.lock` is newer than `node_modules`.
+`buncargo predeploy` is the one-off step a host runs before each deploy (Railway's `preDeployCommand`). It applies the migrations a dev run applies (`prisma migrate deploy` in `prisma.cwd`, or `prisma db migrate --no-advance-ref` [on Prisma 8](#prisma-7-and-prisma-8), then `migrations`), then seeds only when `predeploy.seed` says so: a command runs from the root, and `true` runs the dev `seed.command` (and fails before migrating when there is none). Without `predeploy.seed` nothing is seeded, and predeploy says so. It reads the config module only, and runs everything with the deploy's own environment: no ports, containers or buncargo secrets. The environment is the first of `SECRETS_ENV` and `NODE_ENV` that is set. With neither set it is `dev` and is not seeded, and predeploy says so; `prod` and `production` are never seeded, and with `predeploy.seedIn` only the environments it lists are. It never installs dependencies first, even when `bun.lock` is newer than `node_modules`.
 
-When Prisma reports a migration it recorded as failed (P3009, or P3018 as it fails), predeploy names it and prints the command that unblocks later deploys, which otherwise all stop at the same migration: `bunx prisma migrate resolve --rolled-back <name>` once what it applied is undone, or `--applied <name>` if it was finished by hand. `predeploy.onFailure` runs when any step fails, before the deploy exits nonzero; it gets the context and `{ step, migration?, message, failedPrismaMigration? }`. A migration refused with Postgres's "remaining connection slots are reserved" is retried every 15 s, up to 20 times: on a small instance the previous deploy's pool and a sibling service's pre-deploy can hold every slot for a few minutes.
+When Prisma reports a migration it recorded as failed (P3009, or P3018 as it fails), predeploy names it and prints the command that unblocks later deploys, which otherwise all stop at the same migration: `bunx prisma migrate resolve --rolled-back <name>` once what it applied is undone, or `--applied <name>` if it was finished by hand. A migration that fails on Prisma 8 changes nothing and blocks no later one, so there is nothing to resolve; predeploy names `prisma db sign` when the database has what the first migration creates, as one Prisma 7 made does. `predeploy.onFailure` runs when any step fails, before the deploy exits nonzero; it gets the context and `{ step, migration?, message, failedPrismaMigration? }`. A migration refused with Postgres's "remaining connection slots are reserved" is retried every 15 s, up to 20 times: on a small instance the previous deploy's pool and a sibling service's pre-deploy can hold every slot for a few minutes.
 
 ```typescript
 predeploy: {
@@ -533,9 +533,9 @@ predeploy: {
 
 Every run is a stack of its own: `<project>-ci-<id>`, with a new id each run, and on a self-hosted GitHub Actions runner (`RUNNER_ENVIRONMENT=self-hosted`) the runner's name after it, `<project>-ci-<id>-<runner>`. It has its own ports and compose file, so two runs in one checkout never share a container or a database, and running it on a laptop never touches the checkout's dev database. On Docker each service publishes on a port Docker picks (`127.0.0.1::5432`), and the URLs, migrations, the seed and the command get the ports read back once the containers are up. Apple `container` cannot pick one, so there the run keeps the ports of its own claimed block. A port the config spells out in a raw service's `ports` stays as written. Services keep their data in memory (tmpfs) instead of volumes, so a run leaves no database behind however it ends. Bind mounts and `external` volumes stay as configured.
 
-`--schema=push` applies the Prisma schema with `prisma db push` instead of replaying the migrations, for a test shard that needs the tables and not their history. It implies `--migrate`: the push takes the place of `migrate deploy`, and the other `migrations` entries, `prisma.generate` and the `beforeMigrations` and `afterContainersReady` hooks run as they do with `--migrate`. A failed push fails the run with exit 1. Keep `--migrate` in the job that checks the migrations apply.
+`--schema=push` applies the Prisma schema with `prisma db push` (Prisma 8: `prisma db update --no-advance-ref`, from the emitted contract) instead of replaying the migrations, for a test shard that needs the tables and not their history. It implies `--migrate`: the push takes the place of `migrate deploy`, and the other `migrations` entries, `prisma.generate` and the `beforeMigrations` and `afterContainersReady` hooks run as they do with `--migrate`. A failed push fails the run with exit 1. Keep `--migrate` in the job that checks the migrations apply.
 
-`--migrate-check` runs `buncargo prisma migrate-check` (below) inside the run's own stack, after the services start and before the command: the shadow database lives in that stack and goes with it, and the checkout's dev database is never started. It exits 2, without running the command, when the schema has changes no migration contains, and 1 when the check itself fails.
+`--migrate-check` runs `buncargo prisma migrate-check` (below) inside the run's own stack, after the services start and before the command: the database it checks against lives in that stack and goes with it, and the checkout's dev database is never started. It exits 2, without running the command, when the schema has changes no migration contains, and 1 when the check itself fails.
 
 `--apps=api,web` starts those apps (and their `requiredApps`) once the services are prepared, waits until each passes its health check, then runs the command; the apps stop with the stack. With `--build`, each app's `buildCommand` runs first and the app starts with its `prodCommand` (its `devCommand` when it has none) and the production env, which is what an E2E job tests against. A build that fails, or an app that exits or misses its health check, fails the run with exit 1 before the command runs. `--build` needs `--apps`.
 
@@ -543,11 +543,44 @@ Every run is a stack of its own: `<project>-ci-<id>`, with a new id each run, an
 
 The teardown runs however the run ends: the command failing, the services failing to start, or `SIGINT`/`SIGTERM`/`SIGHUP` at any point, including one that arrives while the stack is already coming down. An interrupted run exits `130`/`143`/`129`. Only a run killed outright (`SIGKILL`) leaves its stack: the sweep (the watchdog, `ls`, `doctor`) removes its containers once it has seen the run gone for 15 seconds. `ci` starts no watchdog of its own: on a machine where no other run started one, the next `ls` or `doctor` sweeps.
 
-`buncargo prisma migrate-check` wraps `prisma migrate diff --from-migrations prisma/migrations --to-schema prisma/schema.prisma --exit-code` against a shadow database. The shadow database (`<database>_shadow`) is created inside the configured Postgres service, so no host `psql` is needed. Prisma 6 and older get it as `--shadow-database-url` (and `--to-schema-datamodel`, their name for the flag). Prisma 7 removed that flag and reads the shadow URL from `prisma.config.ts`, so point `datasource.shadowDatabaseUrl` at `env("SHADOW_DATABASE_URL")`, which buncargo sets. `--migrations=<dir>` and `--schema=<path>` override the paths (relative to `prisma.cwd`), and arguments after `--` go to `migrate diff`. Exit code 2 means the schema has changes no migration contains.
+On Prisma 6 and 7 (for 8, see [below](#prisma-7-and-prisma-8)), `buncargo prisma migrate-check` wraps `prisma migrate diff --from-migrations prisma/migrations --to-schema prisma/schema.prisma --exit-code` against a shadow database. The shadow database (`<database>_shadow`) is created inside the configured Postgres service, so no host `psql` is needed. Prisma 6 and older get it as `--shadow-database-url` (and `--to-schema-datamodel`, their name for the flag). Prisma 7 removed that flag and reads the shadow URL from `prisma.config.ts`, so point `datasource.shadowDatabaseUrl` at `env("SHADOW_DATABASE_URL")`, which buncargo sets. `--migrations=<dir>` and `--schema=<path>` override the paths (relative to `prisma.cwd`), and arguments after `--` go to `migrate diff`. Exit code 2 means the schema has changes no migration contains.
 
 `buncargo prisma migration new <name>` writes the migration `migrate dev --create-only` would, without a terminal: it diffs the migrations against `prisma.schema` on a database it creates in the Postgres service and drops afterwards, writes `<timestamp>_<name>/migration.sql` with a timestamp after every existing migration, and prints the folder's path, alone on stdout. When the schema has nothing new it writes nothing and exits 1; `--empty` writes an empty migration to fill in by hand. Prisma 7 reads the shadow database from `prisma.config.ts`, as for `migrate-check`.
 
 `buncargo prisma migration check` fails (exit 1) when two migrations share a timestamp, or when a migration the base branch lacks sorts before the newest migration on it: branches that each added a migration in parallel produce both, and a database already at the base's tip applies them out of order. The base is the remote's default branch (else `origin/main`, else `main`); `--base=<ref>` names another. It reads only git and the migration folders: nothing starts.
+
+#### Prisma 7 and Prisma 8
+
+The `prisma` option works with both. buncargo reads the major installed for `prisma.cwd` and needs no setting for it. A Prisma 8 project whose `prisma.config.ts` reads `DATABASE_URL` and sits in `packages/prisma` needs only:
+
+```typescript
+prisma: {},
+```
+
+`cwd`, `service` and `urlEnvVar` mean the same on both. Set `prisma.migrations` when `orm.migrations.dir` is not `migrations`; only `migration check` reads it. `prisma.schema` is not read: `orm.contract` in `prisma.config.ts` names it.
+
+| | Prisma 7 | Prisma 8 |
+| --- | --- | --- |
+| `dev` | `migrate deploy` | `db migrate` |
+| `ci --migrate`, `predeploy` | `migrate deploy` | `db migrate --no-advance-ref` |
+| `ci --schema=push` | `db push` | `db update --no-advance-ref`, which refuses to lose data |
+| `migrate-check`, `ci --migrate-check` | `migrate diff` against a shadow database | Applies the migrations to an empty database, then `db verify --strict` |
+| `migration new <name>` | Writes `migration.sql` from `migrate diff` | `contract emit`, then `migration plan` |
+| `migration check` | Timestamps against the base branch | `migration check`, then forks against the base branch |
+| Skipping applied migrations at start | Yes, without the CLI | No: `db migrate` runs each time (about 1.5 s) |
+| Destructive commands that need `--yes` | `migrate reset`, `db push --force-reset`, `db push --accept-data-loss` | `db update --delete` |
+| A squashed chain | Exit 4 before Prisma runs | Prisma names it; exit 4 is Prisma's own code for drift |
+| `prisma.generate` | Usually `prisma generate` | Leave it out: `contract.json` and `contract.d.ts` are committed |
+
+- **`migrate-check`** also exits 2 when the committed `contract.json` is not what the schema emits now, so a schema edited without `prisma contract emit` never passes. `--migrations`, `--schema` and arguments after `--` are refused. The database it uses is created in the Postgres service and dropped after.
+- **`migration new`** starts from where the migrations on disk end, not from Prisma's default, the contract the dev database last reached: that one forks the chain when the newest migration is not applied yet. When the migrations already end at two contracts it refuses and names both. A change that could lose data is written only once you say what it means: it prints Prisma's question and the `prisma migration plan` command to answer it with. `--empty` scaffolds a `migration.ts` to write by hand and prints the command that turns it into the `ops.json` Prisma applies. When `prisma.generate` is set it runs in place of `contract emit`, for a project whose own script wraps it. No database starts.
+- **`migration check`** fails when this branch and the base branch each planned a migration from the same contract. Prisma's own check passes that, and `db migrate` refuses it once both are merged.
+- **Every other `prisma migration <command>`** (`plan`, `status`, `list`, …), and `migration new --name`, goes to Prisma. So do its own `--db <url>` and `--yes`; `--db=<name>` still names a database of this checkout.
+- **`refs/db.json`**: `dev` lets `db migrate` record the contract it reached there, as running it yourself does, so a start may change that file; commit it with the migration. `ci`, `predeploy` and other throwaway databases leave it alone.
+- **A start whose contract is ahead of the migrations fails**, where Prisma 7 started without the change. buncargo names the two ways on: `prisma migration new <name>`, or `prisma db update` to try it without a migration.
+- **A database Prisma 7 made** can stop the first `db migrate` at "already exists", with nothing changed. Run `buncargo prisma db sign` once per database; it changes no table. `dev` and `predeploy` say so when they meet one.
+- **While Prisma 7 still owns the migrations** beside an installed Prisma 8 (the `prisma7` command), leave `prisma` out and use `migrations: [{ name: "prisma7", command: "bunx prisma7 migrate deploy", cwd: "packages/prisma", requiredServices: ["postgres"] }]`.
+- There is no `prisma migrate reset`: `buncargo dev --reset --yes` recreates the databases.
 
 The `actions/setup` composite action installs Bun from `.bun-version` (or `bun-version`), restores a cache keyed on `bun.lock` and the Bun version, and runs `bun install --frozen-lockfile`. The cache covers the Bun store and every workspace's `node_modules` (`apps/*`, `packages/*`, `extensions/*` by default; set `node-modules` to change it), because the isolated linker puts links in each workspace and a root-only cache never skips the install.
 
@@ -1054,7 +1087,8 @@ see it) and releases it into the usual idle hold when Prisma exits. Its stdout i
 alone, so `buncargo prisma migrate diff --script > migration.sql` writes only SQL; its own
 lines go to stderr. `unsetEnv` does not apply to the Prisma CLI, which reads those variables
 to guard destructive actions in an agent's shell. Without a terminal, `migrate reset`,
-`db push --force-reset` and `db push --accept-data-loss` refuse unless `--yes` is passed
+`db push --force-reset`, `db push --accept-data-loss` and Prisma 8's `db update --delete`
+refuse unless `--yes` is passed
 (CI and `--db=scratch_<name>` are exempt).
 Every name in `prisma.urlEnvVar` is set to the checkout's database URL. Before Prisma
 starts, any other inherited variable holding a Postgres URL on another host or port is
@@ -1064,7 +1098,7 @@ the variable or add it to `prisma.urlEnvVar`.
 `--db=<database>` runs Prisma against another database of the same Postgres (one
 `buncargo sql --create-scratch` made), pointing every variable that names the checkout's
 database at it, as `exec --db` does.
-Before `migrate deploy`, `migrate dev` and `migrate status`, buncargo compares the database's
+On Prisma 7, before `migrate deploy`, `migrate dev` and `migrate status`, buncargo compares the database's
 `_prisma_migrations` with the migration folders. When the database applied migrations the
 checkout no longer has (a squashed or rewritten chain), it names them and exits 4 without
 running Prisma: only recreating the database, `buncargo dev --reset --yes`, gets past it, and
@@ -2237,18 +2271,18 @@ Use `kind: "worker"` for a long-running process without a listener. Workers requ
 
 Generated compose includes `name: ${COMPOSE_PROJECT_NAME}` and labels `buncargo.project`, `buncargo.root`, `buncargo.worktree`, `buncargo.service`.
 
-The automatic Prisma migration step checks migration folders containing `migration.sql` against `_prisma_migrations` using Bun SQL and the local Postgres service. If every migration is successfully applied, it prints `Migrations up to date (N)` and skips the CLI. This is only a startup shortcut: missing tables/directories, failed or rolled-back rows, connection errors, other service presets, and overridden database URLs all run `migrate deploy` as usual. The migrations timing phase includes the check. For a custom directory, set e.g. `prisma.migrations: "schema/migrations"`.
+On Prisma 7 the automatic migration step checks migration folders containing `migration.sql` against `_prisma_migrations` using Bun SQL and the local Postgres service. If every migration is successfully applied, it prints `Migrations up to date (N)` and skips the CLI. This is only a startup shortcut: missing tables/directories, failed or rolled-back rows, connection errors, other service presets, and overridden database URLs all run `migrate deploy` as usual. The migrations timing phase includes the check. For a custom directory, set e.g. `prisma.migrations: "schema/migrations"`.
 
 ### `PrismaConfig`
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `cwd` | `string` | `packages/prisma` | Schema directory |
-| `migrations` | `string` | `prisma/migrations` | Migration directory relative to `prisma.cwd`; also the default for `migrate-check` |
-| `schema` | `string` | `prisma/schema.prisma` | Schema file or folder relative to `prisma.cwd`, for `migrate-check` and `migration new` |
+| `migrations` | `string` | `prisma/migrations`; Prisma 8: `migrations` | Migration directory relative to `prisma.cwd`; also the default for `migrate-check` |
+| `schema` | `string` | `prisma/schema.prisma` | Schema file or folder relative to `prisma.cwd`, for `migrate-check` and `migration new`; not read on Prisma 8 |
 | `service` | `string` | `postgres` | Service key for `DATABASE_URL` |
 | `urlEnvVar` | `string \| string[]` | `DATABASE_URL` | Env var name. A list sets each name to the database URL (`["DATABASE_URL", "DATABASE_URL_DIRECT"]`); buncargo reads the URL from the first |
-| `generate` | `string` | skipped | Command after migrations (e.g. `bunx prisma generate --schema ./schema --sql`) |
+| `generate` | `string` | skipped | Command after migrations (e.g. `bunx prisma generate --schema ./schema --sql`). [Prisma 8](#prisma-7-and-prisma-8) needs none |
 | `generateCheck` | `"schema-hash" \| (ctx) => boolean \| Promise<boolean>` | always generate | `"schema-hash"` generates only when the `.prisma` files under `prisma.cwd` changed since buncargo last generated. A function returns `true` when generation is needed, and must verify all inputs and outputs itself |
 
 ### `MigrationConfig`
@@ -2307,7 +2341,7 @@ When loaded from outside the active checkout, `root` resolves from the active ch
 
 `start({ verbose, wait, startServers, productionBuild, seed, schema, claim, onlyApps, onlyServices, autoStartDocker, replaceStaleStacks, watchdog, signal, prepare, onPhase })` resolves to the apps' process IDs by app name (`DevServerPids<TApps>`), or `null` when it spawned none.
 
-`seed` is `"auto"` (default: when `seed.check` says so, beside the apps with `seed.beforeApps: false`), `"force"` (before the apps, whatever `seed.check` says) or `"skip"`. `schema: "push"` runs `prisma db push` in place of `prisma migrate deploy`, for a throwaway database; the other `migrations` and the hooks run as usual. `claim: { idleTimeoutMs }` is the hold the run claims its containers with, as `claimRun()` sets it.
+`seed` is `"auto"` (default: when `seed.check` says so, beside the apps with `seed.beforeApps: false`), `"force"` (before the apps, whatever `seed.check` says) or `"skip"`. `schema: "push"` runs `prisma db push` in place of `prisma migrate deploy` (Prisma 8: `db update` in place of `db migrate`), for a throwaway database; the other `migrations` and the hooks run as usual. `claim: { idleTimeoutMs }` is the hold the run claims its containers with, as `claimRun()` sets it.
 
 `replaceStaleStacks` is `dev --replace-stale`: before the ports are allocated, it removes the containers and networks of stacks this checkout left under a project name it no longer uses and that hold this run's ports. That happens after `projectPrefix` changes: the old stack keeps running under the old name. Its volumes are kept. A stack with containers of another checkout, or one a live run still uses, is never touched. A checkout with two configs of different `projectPrefix` would see each other's stacks as stale; give each its own directory.
 
@@ -2459,7 +2493,7 @@ Closing the terminal sends `SIGHUP`; cleanup is awaited and idempotent.
 | `port … is held by an unidentified process` | A process this user cannot list (often a macOS service) holds it, checked again just before it is reported | Run `dev` again: allocation moves to a free block |
 | `… listens on :8022, not its assigned :8021` | The app moved to the next port because its own was taken | Run `dev` again; set `strictPort` (Vite, Astro's `vite.server`) so it fails instead of moving |
 | `--reset removes …'s volumes … Refusing without a terminal` | `--reset` / `--down --all` from a script or agent | Pass `--yes` if that is really meant |
-| `prisma migrate reset drops the database … Refusing without a terminal` | `buncargo prisma migrate reset` or `db push --force-reset`/`--accept-data-loss` from a script or agent | Pass `--yes` if that is really meant |
+| `prisma migrate reset drops the database … Refusing without a terminal` | `buncargo prisma migrate reset`, `db push --force-reset`/`--accept-data-loss` or Prisma 8's `db update --delete` from a script or agent | Pass `--yes` if that is really meant |
 | `… Refusing while DATABASE_URL_DIRECT points at another server` | A destructive Prisma command while an inherited variable holds a Postgres URL on another host or port | Unset the variable, or add it to `prisma.urlEnvVar` |
 | `… applied N migrations this checkout no longer has` (exit 4) | The database ran migrations a squash or rewrite removed from the chain | `buncargo dev --reset --yes` recreates the database and drops its data; ask first |
 | `Dependencies are installed (no node_modules)` | Fresh worktree | Run the checkout's install command (`bun install`, `pnpm install`, …), or `buncargo setup --yes` |

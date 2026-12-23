@@ -104,6 +104,7 @@ function fixture(
 		runtime,
 		root: tmpdir(),
 		projectName: "test",
+		suffix: undefined,
 		ownedServerPids: {},
 		ports: {},
 		urls: {},
@@ -977,6 +978,61 @@ it("skips a seed whose afterApps the selection leaves out, and says so", async (
 	} finally {
 		console.log = log;
 	}
+});
+
+// A database Prisma 7 made keeps `_prisma_migrations`, all applied: read as
+// today's state it would skip Prisma 8's migrations, or call the chain squashed.
+it("runs Prisma 8's migrations whatever Prisma 7 recorded, and names db sign when they fail", async () => {
+	const { Database } = await import("bun:sqlite");
+	const root = tempDir("buncargo-prisma8-");
+	const prismaDir = join(root, "packages/prisma");
+	mkdirSync(join(prismaDir, "node_modules/prisma"), { recursive: true });
+	writeFileSync(
+		join(prismaDir, "node_modules/prisma/package.json"),
+		JSON.stringify({ name: "prisma", version: "8.0.1" }),
+	);
+	const file = join(root, "db.sqlite");
+	const db = new Database(file);
+	db.run(
+		"CREATE TABLE _prisma_migrations (migration_name TEXT, finished_at TEXT, rolled_back_at TEXT)",
+	);
+	db.run(
+		"INSERT INTO _prisma_migrations VALUES ('20240101000000_init', '2025-01-01', NULL)",
+	);
+	db.close();
+	const { envVars, lifecycle } = fixture({
+		root,
+		loopbackUrls: { db: `sqlite://${file}` },
+	});
+	const status = {
+		result: {
+			spaces: [{ spaceId: "app", origin: "unsigned", state: "pending" }],
+		},
+	};
+	const ran: string[] = [];
+	envVars.exec = async (command: string) => {
+		ran.push(command);
+		return {
+			exitCode: command.includes("db migrate") ? 2 : 0,
+			stdout: command.includes("migration status")
+				? JSON.stringify(status)
+				: "",
+			stderr: "",
+		};
+	};
+	const error = console.error;
+	const messages: string[] = [];
+	console.error = (message) => messages.push(String(message));
+	try {
+		await expect(
+			lifecycle.start({ startServers: false, wait: false, verbose: false }),
+		).rejects.toThrow();
+	} finally {
+		console.error = error;
+	}
+	expect(ran[0]).toBe("bunx --no-install prisma db migrate");
+	expect(messages.join("\n")).toContain("bunx buncargo prisma db sign");
+	expect(messages.join("\n")).not.toContain("--reset");
 });
 
 // `migrate deploy` against a database that applied migrations the checkout

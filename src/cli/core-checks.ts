@@ -458,8 +458,10 @@ function coreChecks(
 		});
 	}
 
+	// A Prisma 8 checkout has its contract committed: nothing to generate, and
+	// this record says nothing about it.
 	const prisma = env.prisma;
-	if (prisma?.generateCommand) {
+	if (prisma?.generateCommand && prisma.major < 8) {
 		const dir = join(env.root, prisma.cwd);
 		checks.push({
 			name: "Prisma client is generated",

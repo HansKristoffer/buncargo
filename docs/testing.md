@@ -65,6 +65,7 @@ the real `HOME`.
 | `bun run test:integration-hosts-soak`    | `BUNCARGO_TEST_HOSTS_SOAK=1`               | Several worktrees activate in parallel, repeatedly, and every hostname attaches every time. See below.               |
 | `bun run test:integration-apple`         | `BUNCARGO_TEST_APPLE_CONTAINER=1`          | The live Apple `container` runtime (macOS 26+, Apple silicon).                                                       |
 | `bun run test:integration-frp`           | `BUNCARGO_TEST_FRP=1`                      | frp publishing end to end.                                                                                           |
+| `bun run test:integration-prisma`        | `BUNCARGO_TEST_PRISMA=1`                   | What the Prisma 8 CLI answers against a real Postgres. The script starts the container (Docker) and passes its URL; run it when `prisma8.ts` or the Prisma version changes. |
 | `bun run test:integration-shopify-cli`   | `BUNCARGO_TEST_SHOPIFY_CLI=1`              | The Shopify CLI bundle strings buncargo depends on, in 3.x and 4.x.                                                  |
 | `bun scripts/verify-docker.ts`           |                                            | Disposable Docker contracts (container reuse), run by the dedicated CI job.                                          |
 | `bun run verify:package`                 |                                            | The release tarball installs and works in a clean consumer.                                                          |
