@@ -1,5 +1,12 @@
 # Changelog
 
+## [17.16.2](https://github.com/HansKristoffer/buncargo/compare/v17.16.1...v17.16.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **tui:** copy text by dragging in every app pane ([#223](https://github.com/HansKristoffer/buncargo/issues/223)) ([383c51f](https://github.com/HansKristoffer/buncargo/commit/383c51f49a31e8c606c6c6803ba581ff07d2cd69))
+
 ## [17.16.1](https://github.com/HansKristoffer/buncargo/compare/v17.16.0...v17.16.1) (2026-12-22)
 
 
