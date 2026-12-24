@@ -47,9 +47,10 @@ containers and writes port claims to `~/.buncargo`, `--job=frp` downloads frp an
 `--job=lint,unit` runs a subset and `--list` prints the commands. The last line is `PASS` or `FAIL:
 <jobs>`. It cannot run the macOS legs of a matrix, and says which jobs have one. CI splits the suite
 into two shards on each system, and the `test (…)` checks branch protection requires only report
-whether `unit` and `package` passed. The macOS shards run with `--timeout 20000`: hosted macOS
-runners stall for seconds at a time, so a 5 s default fails whichever test is spawning or stopping
-processes then.
+whether `unit` and `package` passed. The macOS shards run with `--timeout 20000 --retry 1`: hosted
+macOS runners stall for seconds at a time, so a 5 s default fails whichever test is spawning or
+stopping processes then, and one that still fails is tried once more. Look for a flaky test in the
+macOS log, where the first error stays, before calling a pass clean.
 
 ## Opt-in suites
 
