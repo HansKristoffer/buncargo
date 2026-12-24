@@ -41,13 +41,15 @@ already takes; the two test seams it allows are listed there with their reasons.
 
 `bun run ci:local` runs the jobs of `.github/workflows/ci.yml` on this machine, reading their
 commands from the workflow, with `CI=true` and `GITHUB_ACTIONS=true` set and the shell's
-`BUNCARGO_*` flags removed. By default that is `lint`, `test` and `startup` (about two minutes);
-a job that reaches outside the checkout runs only when named: `--job=docker` creates real
+`BUNCARGO_*` flags removed. By default that is `lint`, `unit`, `package` and `startup` (about two
+minutes); a job that reaches outside the checkout runs only when named: `--job=docker` creates real
 containers and writes port claims to `~/.buncargo`, `--job=frp` downloads frp and needs Go.
-`--job=lint,test` runs a subset and `--list` prints the commands. The last line is `PASS` or
-`FAIL: <jobs>`. It cannot run the macOS legs of a matrix, and says which jobs have one. CI's macOS
-test leg runs with `--timeout 20000`: hosted macOS runners stall for seconds at a time, so a 5 s
-default fails whichever test is spawning or stopping processes then.
+`--job=lint,unit` runs a subset and `--list` prints the commands. The last line is `PASS` or `FAIL:
+<jobs>`. It cannot run the macOS legs of a matrix, and says which jobs have one. CI splits the suite
+into two shards on each system, and the `test (…)` checks branch protection requires only report
+whether `unit` and `package` passed. The macOS shards run with `--timeout 20000`: hosted macOS
+runners stall for seconds at a time, so a 5 s default fails whichever test is spawning or stopping
+processes then.
 
 ## Opt-in suites
 
