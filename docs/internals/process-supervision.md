@@ -1,29 +1,13 @@
 # Process supervision
 
-`src/core/process/` holds, by concern:
+Owners in `src/core/process/`: `exec.ts` runs a command to completion; `dev-servers.ts` starts, restarts
+and late-starts apps, spawning each through `app-process.ts`; `app-supervision.ts` owns a running app's
+process and life; `run-output.ts` carries output; `terminate.ts` stops; `port-owner.ts` says who holds
+a port. Interactive, streaming and config-load children (`gitignore.ts`) spawn directly, past `exec.ts`.
 
-- **Commands run to completion:** `exec.ts` (`runSync`, `execAsync`) is how a command is run and
-  read. Both count toward `--timing`'s subprocesses. A failed launch defaults to exit 1.
-  The Git helper asks `runSync` for 127 there because `check-ignore` uses 1 for a valid
-  negative answer. The exceptions spawn directly on purpose:
-  interactive `stdio: "inherit"` children, streaming children, and leaf modules every config load
-  imports (`gitignore.ts`), where `exec.ts`'s graph would cost each load.
-- **Starting apps:** `dev-servers.ts` (waves, port preparation, readiness, captures, restarts, late
-  starts) drives `app-process.ts` (one spawn: the `$SHELL`, pipes or `pty-app.ts`), with
-  `start-order.ts`, `worker-ownership.ts` and `reactive-tasks.ts`.
-- **Owning apps:** `app-supervision.ts` applies the lifecycle value of `app-lifecycle.ts`;
-  `find-detached-app.ts` and `detached-app.ts` adopt a daemonizing server; `app-watch.ts`,
-  `port-drift.ts`.
-- **Output:** `run-output.ts` (one feed for stream mode, the TUI and the log files) and the
-  scanners (`output-capture.ts`, `milestones.ts`, `stop-again.ts`, `warm-up.ts`).
-- **Stopping:** `terminate.ts`, `descendants.ts`, `child-guard.ts`; **ports:** `port-owner.ts` over
-  `port-snapshot.ts`, with bind probes and the wait for released ports in `port-probe.ts`;
-  **liveness:** `lifecycle.ts`.
-
-`signal-tree.ts` and `find-detached-app.ts` stay apart from `port-owner.ts` and `detached-app.ts`
-so `terminate.ts` and `exec.ts` never pull container runtimes into the config-authoring entry
-(`src/index.ts`). `port-probe.ts` stays apart for the same reason: `stop`, `status` and the core
-checks probe a port without loading `port-owner.ts` and the container runtimes behind it.
+`signal-tree.ts`, `find-detached-app.ts` and `port-probe.ts` stay apart from `port-owner.ts` and
+`detached-app.ts`, which load the container runtimes: the config-authoring entry (`src/index.ts`),
+`stop`, `status` and the core checks must not.
 
 ## Liveness and adoption
 
@@ -56,12 +40,9 @@ while service-free apps start immediately. A blocking `AfterAppsTask` (`seed.aft
   URL. For the same reason it joins rows an app wrapped itself (Ink at a narrow pane) back onto a
   line ending in a URL, holds a trailing `\r` for its `\n`, never takes an incomplete `publicUrl`
   (`looksLikeCompleteUrl`), and lets a URL ending the newest line wait for the row that may
-  continue it. A new labelled link such as `Preview URL: https://…` starts its own row,
-  even after a cut-off host. Otherwise the label can become part of a false public URL.
-  Even a scheme split across two rows contains `:/` or `//`. Chunks with neither
-  bypass the wrap check. Otherwise `urlWrapPoint` finds the last word and its frame padding
-  once, then looks for the scheme in that word. Searching for a URL from every
-  character of a long JSON line can delay `readyWhen` even when the app is already serving.
+  continue it. A new labelled link such as `Preview URL: https://…` starts its own row, or its label
+  would join a cut-off host as a false public URL. Keep the scan cheap: searching for a URL from
+  every character of a long JSON line delays `readyWhen` while the app is already serving.
 - Scanners read the raw text, not `AppScreen`'s lines, because `AppScreen` holds a redrawn footer
   back until the app exits, which is where Shopify CLI prints its tunnel URL.
   `createStrippedLineFeed` is their one feed: an escape still open at a chunk's end waits for the
@@ -93,7 +74,8 @@ must read the same value, or one exit can be `failed` in the registry and `stopp
 
 - An exit's verdict is decided by `transition` at the exit: `failed` for an app gone before its
   readiness check passed (unless the run is ending), else by the exit code; a spared (`optional`,
-  `parked`) worker exiting 0 is only stopped. An app with no check (a worker, `healthEndpoint: false`
+  `parked`) worker exiting 0 is only stopped, but an essential worker exiting 0 fails the run: a
+  worker is meant to run until it is stopped. Any other app with no check (`healthEndpoint: false`
   without `readyWhen`) is read by its code, so a one-shot that exits 0 has stopped.
 - Errors that end a run over one app are `AppFailure { app, kind }`, which `run-failure.ts` reads
   instead of searching the message.
@@ -142,8 +124,8 @@ before it counts as an unidentified holder, because an app that binds its port a
 
 ## Restarts and stops of one app
 
-- Restarts of one app run one after another, and `stopApp` shares that chain (`serialize`): two at
-  once would both retire the same child and the second replacement fails on the port.
+- Restarts and stops of one app run one after another (`KeyedSerializer`): two at once would both
+  retire the same child and the second replacement fails on the port.
 - `stopApp` parks the app without ending the run, and refuses an essential app still gating an
   initial wave, so `startAfter` dependents are never bypassed. Automatic restarts (`watch`,
   `restartOn`, reactive links) skip an intentionally stopped app so file edits do not resurrect it;
@@ -176,8 +158,9 @@ refused.
 - `cli/dev-late-start.ts` handles one request at a time (`bindLateStarts`), so a second `r` during a
   first start's claim answers that the app is already starting. All late apps are `essential: false`
   (a held lease skips rather than throws). A service the app needs and the run did not start comes
-  up first (`prepareServices`). It refuses an app whose service will not start, and one whose
-  `preflight` fails without a terminal (a login cannot be asked for over the TUI).
+  up first (`prepareServices`), keeping the run's idle hold and its ready services. It refuses an app
+  whose service will not start, and one whose `preflight` fails without a terminal (a login cannot be
+  asked for over the TUI).
 - Late apps' ports are classified first, like startup's (`servedElsewhere`): `prepareAppPort` kills
   a holder under the checkout, so without it a late start kills the same app running in another run
   of the checkout. The app itself answering elsewhere is refused; a required app answering
@@ -224,11 +207,6 @@ refused.
   spawn reads only the ones its wave's snapshot lists as busy, a restart all of them, always
   afresh. A start whose snapshot names a foreign holder reads the port again for up to
   a second before refusing it: the holder may have exited since.
-- Late-starting an app in a live supervisor (`dev-late-start.ts`, driven by `buncargo start` /
-  `restart` / TUI `r`) lazily prepares any `missingServices` (containers + migrations + scoped
-  `beforeApp` / `beforeServers` hooks, preserving the live run's idle-hold claim and already-ready
-  services) before spawning the app, rather than refusing apps whose services were not in the
-  initial profile.
 - The row's `exit` ("exit 1", "signal SIGKILL") is dropped on a new pid and when the row was already
   `stopped`, and `stop <app>` clears it, since its signal reached the run as an unasked exit.
 

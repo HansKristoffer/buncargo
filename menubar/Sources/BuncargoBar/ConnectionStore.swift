@@ -23,11 +23,8 @@ final class ConnectionStore: ObservableObject {
     private var timer: Timer?
     private var generation = 0
 
-    init(deps: ConnectionDependencies = ConnectionDependencies(), startTimer: Bool = true) {
+    init(deps: ConnectionDependencies = ConnectionDependencies()) {
         self.deps = deps
-        if startTimer {
-            setPolling(true)
-        }
     }
 
     func setPolling(_ active: Bool) {
@@ -85,14 +82,6 @@ final class ConnectionStore: ObservableObject {
     func canUse(_ target: RemoteTarget) -> Bool { available && target.ready }
 
     func waitForRefresh() async { await task?.value }
-
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-        generation += 1
-        task?.cancel()
-        task = nil
-    }
 
     func copyToken(rotate: Bool = false) {
         Task {

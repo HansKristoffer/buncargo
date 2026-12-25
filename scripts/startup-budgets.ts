@@ -130,16 +130,6 @@ export const startupFixtures: StartupFixture[] = [
 		budget: { warmP95Ms: 500, coldP95Ms: 1000 },
 	},
 	{
-		scenario: "preparation",
-		parallel: 1,
-		apps: 1,
-		contract: {
-			phases: withMigrations,
-			subprocesses: { linux: 11, darwin: 15 },
-		},
-		budget: { warmP95Ms: 750, coldP95Ms: 1700 },
-	},
-	{
 		scenario: "reuse",
 		parallel: 4,
 		apps: 1,

@@ -915,7 +915,7 @@ export function firebase(
 				heap: setsJavaHeap(process.env) ? undefined : javaHeapPlan,
 				flags: tunesJvm ? javaFlags : [],
 			};
-			// Built per spawn: no hook runs when a respawn finds the proxy moved.
+			// Built per spawn: a respawn may find the proxy moved.
 			// The app's own `PATH` goes beneath the shims, because the `node` shim
 			// wraps the Node `node: "project"` chose.
 			const shims = firebaseShimPath(

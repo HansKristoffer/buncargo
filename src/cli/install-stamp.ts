@@ -49,8 +49,7 @@ export function stampMatchesLockfile(
 	lockPath: string,
 	lockStat: { mtimeMs: number; size: number },
 ): boolean {
-	// An older buncargo recorded the hash alone.
-	const [mtimeMs, size, hash = stamp] = stamp.split(":");
+	const [mtimeMs, size, hash] = stamp.split(":");
 	const sameStat =
 		mtimeMs === String(lockStat.mtimeMs) && size === String(lockStat.size);
 	const settled = Date.now() - lockStat.mtimeMs > RACY_STAT_WINDOW_MS;

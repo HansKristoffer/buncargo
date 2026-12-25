@@ -28,16 +28,6 @@ Expected behavior:
 
 Stop with `Ctrl+C`, or `bun ../../src/cli/bin.ts stop` from another terminal.
 
-## Run the built package
-
-The `bun run dev`, `dev:up` (containers only) and `dev:down` scripts use `bunx buncargo`, the `buncargo` dependency declared as `file:../..`: the built `dist/`, as a consumer would get it. Run `bun run build` from the repository root first, and `bun install` here again after every rebuild: Bun snapshots the `file:` package, and its hashed `dist/` chunks go stale otherwise (`Cannot find module '../index-….js'`).
-
-A copy outside this repository imports `buncargo` instead of `../../src`:
-
-```ts
-import { defineDevConfig, service } from "buncargo";
-```
-
 ## Public tunnels (optional)
 
 The `api` app sets `expose: true`, so you can try Cloudflare Quick Tunnels.

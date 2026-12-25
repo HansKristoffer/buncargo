@@ -57,58 +57,36 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
 - `commands/registry.ts` lists top-level commands as lazy loaders: `bin.ts` loads only the one it
   runs (all of them cost about 70 ms). Only the first argument is the command, so `--help dev` is
   help and `--json runs` is an unknown command.
-- `cli-output.test.ts` pins every `--help`. A changed or removed snapshot line is a breaking
-  change; an added command or flag only adds lines.
+- `cli-output.test.ts` pins the `--help` of the commands in its `HELP_COMMANDS`; add a new command
+  there. A changed or removed snapshot line is a breaking change; an added command or flag only adds
+  lines.
 - Each `--json` document has a type in `json-documents.ts`, built with `satisfies`, and a test that
-  pins its keys: scripts and agents parse them. A key may be added, never dropped. `start` (alias
-  `up`), `logs`, `ls` (and its hidden `ps` alias), `url`, `stop`, and `wait` (both `--seed` and
-  `--app`) all support `--json`, and `dispatchCommand` wraps `--json` runs in `log.withJsonOutput`
-  so progress and warning lines route to stderr while stdout carries one JSON document. `logs --json`
-  emits structured error envelopes on failure, `wait --app` fails fast with exit 5 when no live run
-  exists, and `status --fast` skips container listing, port probing and log error scanning while
-  still marking ports owned by live runs. `dev --detach` supports `--wait-warmed`, validates
-  `--profile` / `<app>` synchronously before daemonizing, and merges compatible additive requests
-  into an active live supervisor (`profile-compat.ts`) instead of spawning a second one (returning
-  exit 2 with `PROFILE_CONFLICT` when profile runtime config differs). User-facing command hints,
-  help text, and error footers interpolate `cliName()` (`BUNCARGO_CLI_NAME`, defaulting to
-  `buncargo`) so repo wrappers surface their own binary name. On passthrough commands (`run`, etc.),
-  an unknown flag after a positional appends a hint showing where to insert `--`.
+  pins its keys: scripts and agents parse them. A key may be added, never dropped. Under `--json`,
+  `dispatchCommand` sends progress and warnings to stderr (`log.withJsonOutput`), so stdout is one
+  document.
+- Hints, help and error footers name the CLI with `cliName()` (`BUNCARGO_CLI_NAME`), so a repo's
+  wrapper shows its own name.
 - Failures inside a command flow throw `CliError` (`errors.ts`) so the flow can release tunnels,
   host routes and the terminal before exiting 1. Argv problems are an `ArgumentsError`.
   `stop-all.ts` is not a command: it backs `dev --down --all`.
 
 ## The dev flow
 
-- **Takeover and live attach** (`takeover.ts`, `dev-attach.ts`): when every selected app is
-  already running, an interactive TUI `dev` looks for the live run of this stack (same
-  `projectName`) that runs every one of them itself (`selectAttachableRun`) and opens the TUI
-  connected to it (`attachToExistingRun`): its log files replayed and followed through
-  `readLogLines` (`app-logs.ts`), its rows mirrored from `runs.json`, `r` sent as a restart
-  request and `s` as `stopTarget` without force, so a reused row or the other terminal's attached
-  app is refused. The TUI starts before the history replays: `RunOutput` keeps no Overview
-  backlog for a late subscriber. Watching is not running: the viewer releases its claim, so
-  readers that take a checkout's newest live run (`wait --seed`, `env`) read the run doing the
-  work. It claims again the moment the watched run ends, before the idle hold could take the
-  containers; claiming again resumes the service watch the release suspended. `t` (or a click on
-  the sidebar box) first runs a containers-only `prepare`, since a `buncargo stop` downs the
-  services once no claim is left, then the takeover below. `q` returns with the other run
-  untouched and prints this run's hosts warnings, which the Overview showed. The registry's
-  `captures` back the apps' actions; reactive tasks get no pane, since the registry keeps no state
-  of them. Every restart wait ends with the viewer, so `q` never waits out its timers. A seed or `--with-links` still to run, `--no-tui`, or no single
-  run serving every app keeps the prompt instead, since attaching would skip that work. An
-  after-apps seed is not left to run when the run serving its apps took it on (`runTookOnSeed`:
-  its `seed` or `seedPlanned`, and the seed did not fail); `seed.check` never runs for the viewer.
-- **Takeover prompt** (`takeover.ts`): `y` (or `--takeover`) stops those ports' owners and
-  spawns them here. Reuse stays the default and a bare Enter declines, because taking over kills
-  servers in a terminal the developer may not be looking at. Only apps with a `devCommand` are
-  candidates: stopping one buncargo does not spawn would leave it down. The decision is made
-  before the selection summary and banner, so both describe the run that happens. `run-cli.ts`
-  then calls `activateNamedHosts` again with the taken-over apps: the first attempt left the
-  other run as the routes' owner, and that `buncargo dev` is still alive after its server is
-  killed, so its exit would delete the routes and the new run's URLs would 404. The `takeover`
-  option moves those routes, and only those, to this run's pid. The other run tears down safely:
-  `releaseNamedHosts` drops only routes carrying its own pid, and `env.releaseRun()` hands
-  containers to the watchdog's idle hold.
+- **Live attach** (`dev-attach.ts`): when one live run of this stack runs every selected app itself
+  (`selectAttachableRun`), an interactive TUI `dev` shows that run instead of prompting. `r` is a
+  restart request and `s` a `stopTarget` without force, so a reused row is refused. Watching is not
+  running: the viewer releases its claim, so readers of a checkout's newest live run (`wait --seed`,
+  `env`) read the run doing the work, and claims again the moment that run ends, before the idle hold
+  could take the containers. `t` first runs a containers-only `prepare`, since a `buncargo stop` downs
+  the services once no claim is left, then the takeover below. A seed or `--with-links` still to run,
+  `--no-tui`, or apps split across runs keep the prompt, since attaching would skip that work; an
+  after-apps seed the other run took on (`runTookOnSeed`) does not.
+- **Takeover prompt** (`takeover.ts`): `y` (or `--takeover`) stops those ports' owners and spawns them
+  here. A bare Enter declines, because taking over kills servers in a terminal the developer may not
+  be looking at. Only apps with a `devCommand` are candidates: stopping one buncargo does not spawn
+  would leave it down. `run-cli.ts` then calls `activateNamedHosts` again with the taken-over apps:
+  the other `buncargo dev` outlives its server and owns the routes, so its exit would delete them and
+  the new run's URLs would 404. The `takeover` option moves those routes, and only those, to this pid.
 - **Unhealthy port** (`port-reuse.ts`): an app whose port is busy but fails its health check is
   never reused, or one broken server blocks every later `dev`. A leftover of this checkout no live
   run lists is stopped (the spawner would kill it anyway). A live sibling run's server goes to
@@ -213,10 +191,8 @@ another terminal is refused (exit 3) when there is no terminal to ask in. `down`
   never warm. A selection that cannot run it is refused before anything starts, over the same
   `planStart` closure preparation uses.
 - **`help agents`** (`agents-guide.ts`) is the one copy of the agent guide and of the `AGENTS.md`
-  block `setup --agents` keeps between `<!-- buncargo:start/end -->` markers. It lives in code so
-  the guide matches the installed version. The core stays under 40 lines with the never-rules and
-  failure recipes first; the rest is `help agents <topic>`, because agents read it through
-  `| head -60` or a grep and never see what a long single page puts lower down.
+  block `setup --agents` writes. The core stays under 40 lines with the never-rules and failure
+  recipes first; the rest is `help agents <topic>`.
 - **`ports pin`** checks every port of the block (`withBindProbe`) and the claims before writing;
   `release` drops another checkout's claims under the claims lock, refusing while it has a live or
   held run.
@@ -322,25 +298,12 @@ no row says it still runs, so the run publishes `RunEntry.seed`.
 (`runner.ts`).
 
 - `check` is read-only unless `--fix` (alias `--write`), which `--staged` refuses.
-- With `check.docs.paths`, `check docs` sends the distinct missing paths across all Markdown
-  files to one `git check-ignore`, keeping trailing slashes for directory rules.
-  For groups of 64 to 1,024 plain names that fit in 16 KiB, passing them after `--` lets
-  Git scan the index once. Other groups use NUL-delimited input and output via `--stdin -z`,
-  including paths Git might quote.
-  If Git rejects a batch, Buncargo separates paths beyond symlinks and retries the rest
-  together. If the batch still fails, `git ls-files --stage -z` identifies submodules
-  even when they have no checkout. Paths inside them get individual checks too.
-  When Git cannot list the index or too few paths remain to group, an empty ignore
-  query tests whether retries can work at all. Outside a repository this avoids
-  a failed process per file. Other unresolved paths each get a separate check.
-  Only successful Git queries determine which files are ignored. Setup uses the same
-  recovery for generated files. Checkout file sync refuses the whole batch on failure.
+- Many paths go to one `git check-ignore` (`core/git.ts`). `check docs` and generated-file setup
+  recover from a batch Git rejects and ask about what is left separately; checkout file sync refuses
+  the whole batch.
 - Step names are the filter's contract: a chunked step (`biome (200 files)`) keeps one name, and a
   gate named like a built-in step or an earlier gate is refused.
-- The same `--only` and `--skip` filter that selects plan steps decides whether to look
-  for tests at all. `testsFor` lists each changed folder once: `a.b.c.test.ts` belongs to a
-  changed source named `a.b.c`, `a.b` or `a` before its extension. Changed tests and
-  `testAlso` join the same set before `testExclude`, existence checks and sorting.
+- `a.b.c.test.ts` belongs to a changed source named `a.b.c`, `a.b` or `a` before its extension.
 - Deferred tests (`check.testDeferred`) count as a pass with a count, not a skip that reads
   `PASS` when every database test was skipped, and not a failure in every repo with database tests.
 - Steps run one at a time, output buffered: one line per step and the failure's tail. The first
@@ -389,8 +352,5 @@ entry with nothing to check is a failure, not a skip. `project-tsc.ts` finds the
 start first in all but one slot, which takes the rest shortest-first, so a quick workspace's error
 is not held behind every long job.
 
-`--changed` checks for root-wide filenames before matching individual workspaces.
-`src/typecheck/changed.ts` builds a set of workspace and included paths once per diff.
-It walks each changed file's parent directories from nearest to farthest. An included
-root (`.`) is the fallback. It follows dependents through packages without a typecheck
-script and keeps every selected job in the original order.
+`--changed` (`changed.ts`) gives a file to its nearest workspace or included path, and follows
+dependents through packages without a typecheck script.

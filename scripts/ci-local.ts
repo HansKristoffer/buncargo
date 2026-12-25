@@ -36,8 +36,6 @@ export interface CiStep {
 export interface CiJob {
 	name: string;
 	steps: CiStep[];
-	/** Steps this machine cannot run: an action, or a `${{ }}` expression. */
-	skipped: string[];
 	/** The other operating systems of the job's matrix, which only CI covers. */
 	otherPlatforms: string[];
 }
@@ -45,7 +43,6 @@ export interface CiJob {
 interface WorkflowStep {
 	name?: string;
 	run?: string;
-	uses?: string;
 }
 
 interface Workflow {
@@ -60,7 +57,11 @@ function runsHere(os: string, platform: NodeJS.Platform): boolean {
 	return os.startsWith(platform === "darwin" ? "macos" : "ubuntu");
 }
 
-/** The jobs of a workflow and the commands each runs, in order. */
+/**
+ * The jobs of a workflow and the commands each runs, in order. Throws on a
+ * command with a `${{ }}` expression: only a runner can evaluate one, and
+ * skipping it would pass a job this machine never ran.
+ */
 export function readCiJobs(
 	workflow: string,
 	platform: NodeJS.Platform,
@@ -68,21 +69,21 @@ export function readCiJobs(
 	const { jobs } = Bun.YAML.parse(workflow) as Workflow;
 	return Object.entries(jobs).map(([name, job]) => {
 		const steps: CiStep[] = [];
-		const skipped: string[] = [];
-
-		for (const step of job.steps ?? []) {
-			const label = step.name ?? step.run?.split("\n")[0] ?? step.uses ?? "";
-			if (step.run === undefined) skipped.push(label);
-			// Only a runner can evaluate an expression.
-			else if (step.run.includes("${{")) skipped.push(label);
-			else steps.push({ name: label, run: step.run });
+		for (const { name: label, run } of job.steps ?? []) {
+			if (run === undefined) continue;
+			if (run.includes("${{")) {
+				throw new Error(
+					`${WORKFLOW} job ${name} runs an expression only CI can evaluate; pass it through \`env\`: ${run}`,
+				);
+			}
+			steps.push({ name: label ?? run.split("\n")[0], run });
 		}
 
 		const otherPlatforms = (job.strategy?.matrix?.os ?? []).filter(
 			(os) => !runsHere(os, platform),
 		);
 
-		return { name, steps, skipped, otherPlatforms };
+		return { name, steps, otherPlatforms };
 	});
 }
 

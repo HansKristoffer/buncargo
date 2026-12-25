@@ -159,7 +159,7 @@ async function pinPorts(value: string): Promise<number> {
 	const running = (await findRunsByRoot(env.root).catch(() => [])).length > 0;
 	log.hint(
 		running
-			? "The run in this checkout still uses the old ports: restart it (`buncargo stop --all`, then `buncargo dev`)."
+			? "The run in this checkout still uses the old ports: restart it (`buncargo stop`, then `buncargo dev`)."
 			: "The next `buncargo dev` starts on the new ports.",
 	);
 
@@ -205,7 +205,7 @@ async function releaseClaims(root: string, yes: boolean): Promise<number> {
 	}
 
 	const { live, held } = await findCheckoutRuns(root);
-	const stop = `Stop it first: \`buncargo stop --all --root ${root}\`.`;
+	const stop = `Stop it first: \`buncargo stop --root ${root}\`.`;
 	if (live.length > 0) {
 		throw new CliError(
 			`${root} is running (pid ${live.map((run) => run.pid).join(", ")}), so its claims are in use.`,

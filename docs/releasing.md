@@ -12,7 +12,7 @@ Merging the release PR triggers `.github/workflows/release.yml`:
 2. `deploy-connect.yml` builds a checksummed Linux relay artifact, uploads it for inspection, and deploys it to Hetzner. It validates HTTP health, relay TLS, and authenticated transport before allowing clients to ship. A bar-only release verifies the running server and skips rebuilding it.
 3. `publish.yml` builds and verifies the npm tarball, runs the suite in three serial shards and checks the Docker contracts, as parallel jobs (`stage: candidate`), while the relay deploys, so the deploy and the candidate overlap. Its upload (`stage: publish`) and the bar workflow wait for the server gate, and the upload also waits for the candidate.
 
-The workflow explicitly invokes downstream jobs; no workflow listens for the tags it creates. Release Please uses the `RELEASE_PLEASE_TOKEN` secret when it exists, so its release PR starts CI; without it, close and reopen the release PR to start CI. A deployment failure blocks client publication. The initial server launch fails closed; subsequent failed activations restore the previous release directory.
+The workflow explicitly invokes downstream jobs; no workflow listens for the tags it creates. A deployment failure blocks client publication. The initial server launch fails closed; subsequent failed activations restore the previous release directory.
 
 ## Credentials and state
 
@@ -30,7 +30,7 @@ Manual publication workflows remain operator escape hatches; use the normal rele
 
 ## PR checks and npm identity
 
-The release PR needs its required checks before merging. Without `RELEASE_PLEASE_TOKEN` it is created with the built-in token, whose events start no workflows: close and reopen the PR, or select **Approve workflows to run** when GitHub asks. Manual dispatch runs do not satisfy branch protection. Publication consumes the verified tarball and uses npm trusted publishing: package `buncargo`, owner `HansKristoffer`, repository `buncargo`, calling workflow `release.yml`, no environment, publish permission.
+The release PR needs its required checks before merging. With the `RELEASE_PLEASE_TOKEN` secret set, it starts CI itself. Without it, it is created with the built-in token, whose events start no workflows: close and reopen the PR, or select **Approve workflows to run** when GitHub asks. Manual dispatch runs do not satisfy branch protection. Publication consumes the verified tarball and uses npm trusted publishing: package `buncargo`, owner `HansKristoffer`, repository `buncargo`, calling workflow `release.yml`, no environment, publish permission.
 
 Release workflows run in order; do not auto-merge release PRs. The GitHub release can exist before its npm publication or downloadable bar assets complete. Check the Release run before announcing availability.
 

@@ -555,7 +555,7 @@ describe("dev --detach and the seed after the apps", () => {
 	);
 
 	it(
-		"exits 1 as wait --seed does when the seed failed, the apps left running",
+		"exits 1 as wait --seed does when the seed failed, naming only the seed",
 		async () => {
 			const { code, document } = await detachJson(seeded("failed"), {
 				waitSeed: true,
@@ -565,9 +565,7 @@ describe("dev --detach and the seed after the apps", () => {
 				outcome: "failed",
 				apps: [{ name: "api", status: "ready" }],
 				seed: { status: "failed" },
-				failures: [
-					{ step: "seed", cause: expect.stringContaining("pnpm seed") },
-				],
+				failures: [{ step: "seed", cause: "The seed failed: `pnpm seed`." }],
 			});
 		},
 		SPAWNS_MS,

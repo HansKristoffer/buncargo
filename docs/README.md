@@ -12,7 +12,7 @@
 
 Start with [AGENTS.md](../AGENTS.md); its context pointers index the internal notes in
 [`internals/`](./internals/overview.md). Those record architectural decisions, constraints that span
-modules, and traps the source alone does not explain, so most changes do not need one.
+modules, and traps the source alone does not explain.
 
 - [Testing](./testing.md)
 - [Releasing](./releasing.md)

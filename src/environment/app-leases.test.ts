@@ -65,7 +65,7 @@ it("refuses an essential exclusive app whose lease another run holds, naming the
 		);
 		expect(refusal).toContain(`${KEY} is in use by another run.`);
 		expect(refusal).toContain(`Checkout: ${first.root}`);
-		expect(refusal).toContain(`buncargo stop --all --root ${first.root}`);
+		expect(refusal).toContain(`buncargo stop --root ${first.root}`);
 		expect(existsSync(join(second.root, "shopify"))).toBe(false);
 		expect((await readLeases()).map((lease) => lease.root)).toEqual([
 			first.root,
@@ -106,7 +106,7 @@ it("starts the rest without an optional exclusive app whose lease another run ho
 		expect(said).toContain(
 			`Not starting shopify: ${KEY} is held by another run.`,
 		);
-		expect(said).toContain(`buncargo stop --all --root ${first.root}`);
+		expect(said).toContain(`buncargo stop --root ${first.root}`);
 		expect((await readLeases()).map((lease) => lease.root)).toEqual([
 			first.root,
 		]);

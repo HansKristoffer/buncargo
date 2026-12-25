@@ -69,11 +69,9 @@ function stubRuntimeCommands() {
 	}
 
 	process.env.PATH = `${directory}${delimiter}${basePath}`;
-	// The stubs go when the run ends, but a watchdog a test's run
-	// started may outlive it, with an isolated HOME whose registry names no
-	// stack, and then find the real `docker` further down PATH. A dead
-	// DOCKER_HOST outlives the stubs; with the tailnet directory off, such a
-	// watchdog has nothing to serve and exits.
+	// A watchdog may outlive the stubs, with an empty registry, and then find the
+	// real `docker` further down PATH: a dead DOCKER_HOST still stops it. With the
+	// tailnet directory off it has nothing to serve and exits.
 	process.env.DOCKER_HOST = "unix:///nonexistent/buncargo-test.sock";
 	delete process.env.DOCKER_CONTEXT;
 	process.env.BUNCARGO_TAILNET_DIRECTORY = "0";
@@ -81,12 +79,9 @@ function stubRuntimeCommands() {
 }
 
 function isolate() {
-	// A test's `gc` looks for checkouts' temp folders in an empty folder of its
-	// own, never the real `/tmp`, where a deleted real checkout's would go; and
-	// the Firebase integration makes its `bcfb-*` folder there too, which the
-	// run removes.
-	// Under `/tmp`, not macOS's long `/var/folders/…/T`: a Functions emulator
-	// socket inside must stay under 104 bytes.
+	// A folder of its own, or a test's `gc` would remove deleted real checkouts'
+	// temp folders. Under `/tmp`, not macOS's long `/var/folders/…/T`: a Functions
+	// emulator socket inside must stay under 104 bytes.
 	const tempParents = mkdtempSync("/tmp/bc-test-tmp-");
 	process.env.BUNCARGO_TEMP_PARENTS = tempParents;
 	const home = realHome

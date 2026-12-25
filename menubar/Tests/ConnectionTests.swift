@@ -41,9 +41,7 @@ private func fixture() throws -> Data {
             command: { args in
                 #expect(args == ["status"])
                 return data
-            }, now: { now }, open: { opened.append($0) }, copy: { copied.append($0) }),
-        startTimer: false)
-    defer { store.stop() }
+            }, now: { now }, open: { opened.append($0) }, copy: { copied.append($0) }))
     store.refresh()
     await store.waitForRefresh()
     let run = try #require(store.runs.first)
@@ -79,9 +77,7 @@ private actor Probe {
     let data = try fixture()
     let probe = Probe()
     let store = ConnectionStore(
-        deps: ConnectionDependencies(command: { _ in try await probe.read(data) }, now: { now }),
-        startTimer: false)
-    defer { store.stop() }
+        deps: ConnectionDependencies(command: { _ in try await probe.read(data) }, now: { now }))
     store.refresh()
     await store.waitForRefresh()
     let run = try #require(store.runs.first)

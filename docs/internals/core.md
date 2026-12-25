@@ -89,10 +89,7 @@ well-known such key (`ELASTIC_CLOUD_ID`).
   callback can mutate the list. A repair saves the original bytes before replacing the file.
 - `file-lock.ts` uses kernel flock on a persistent `.lock.v2` inode. Never unlink that inode or steal
   a live holder: death releases the lock, and acquisition times out with an error, never running
-  unlocked. Both entry points retry contention after 1–2 ms, then double the delay with jitter
-  up to 20–40 ms, bounded by the remaining time. On closing a held async lock, one local
-  waiter for the same path retries immediately. It still has to acquire the kernel lock.
-  Bun FFI loads lazily. Windows needs WSL.
+  unlocked. Bun FFI loads lazily, since Node consumers import this module too.
 
 ## Tools and startup cost
 
@@ -100,10 +97,8 @@ well-known such key (`ELASTIC_CLOUD_ID`).
   vanished `mkcert` takes named hosts down on the next certificate widening). `lookupOnPath` scans
   `PATH` with `access`: `command -v` is a builtin but still a fork and exec, paid before a run starts
   anything.
-- Import hanzio's `promiseTimeout` from `hanzio` directly, never through `utils.ts`: that module holds
-  `getEnvVar` and imports the checkout view, which would pull port allocation and the host plan into
-  the single file a root launchd job executes. `promiseTimeout` rejects a negative or non-finite
-  `ms`, so a deadline loop returns on `remaining <= 0` before it sleeps.
+- hanzio's `promiseTimeout` rejects a negative or non-finite `ms`, so a deadline loop returns on
+  `remaining <= 0` before it sleeps.
 - `timing.ts` measures CLI entry through app readiness. Keep diagnostics free of commands, secrets
   and environment values; counters stay dormant when unobserved, and `timer.run()` isolates
   counters and nested `withPhase` parents per async context. A detached run's parent prints the
@@ -111,17 +106,11 @@ well-known such key (`ELASTIC_CLOUD_ID`).
 
 ## Shared answers
 
-- `prompt.ts` exists for `claimFirstRunPrompt`: "at most one first-run question per run" cannot be
-  enforced while each prompt gates itself, and a fresh machine would otherwise get both the
-  named-hosts setup and the menu bar offer in one `dev`. Ctrl-C and Ctrl-D never pick the fallback
-  (the hosts offer's is the password-asking setup): raw mode swallows the signal, so `askChoice`
-  rejects with `PromptInterruptedError` and re-raises SIGINT. `confirm` is the one yes/no shape (the
-  question, then what `y` and a bare Enter do).
+- `prompt.ts` allows at most one first-run question per run (`claimFirstRunPrompt`), and Ctrl-C or
+  Ctrl-D never picks the fallback.
 - `primary-app.ts`: `resolvePrimaryApp` infers from the dependency graph; named hosts read
   `options.primaryApp` instead, which never infers.
-- `config/resolve.ts` resolves services and apps once, every default filled, and the environment
-  holds only that, so no reader applies its own defaults (they disagreed on `healthEndpoint` and
-  `healthTimeout`). A service's preset is its only identity, never its key: `db: service.postgres()`
-  is Postgres. `service-identity.ts` builds its TablePlus link from the preset's credentials.
+- `config/resolve.ts` fills every default once, so no reader applies its own. A service's preset is
+  its only identity, never its key: `db: service.postgres()` is Postgres.
 - Validation keeps one key table per section (`config/validation/key-tables.ts`), pinned to its type
   with `satisfies`, so a field added to a type without its check fails to compile.

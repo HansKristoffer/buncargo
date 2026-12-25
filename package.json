@@ -3,7 +3,6 @@
   "version": "17.17.0",
   "description": "Bun-first dev environments for many checkouts at once: isolated ports, containers, databases and https://*.localhost hosts per worktree, with supervised dev servers",
   "type": "module",
-  "module": "./dist/index.js",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "license": "MIT",
@@ -42,59 +41,46 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
     "./api": {
       "types": "./dist/api/index.d.ts",
-      "import": "./dist/api/index.js",
       "default": "./dist/api/index.js"
     },
     "./client": {
       "types": "./dist/client/index.d.ts",
-      "react-native": "./dist/client/index.js",
-      "browser": "./dist/client/index.js",
-      "import": "./dist/client/index.js",
       "default": "./dist/client/index.js"
     },
     "./runtime": {
       "types": "./dist/runtime/index.d.ts",
-      "import": "./dist/runtime/index.js",
       "default": "./dist/runtime/index.js"
     },
     "./vite": {
       "types": "./dist/vite/index.d.ts",
-      "import": "./dist/vite/index.js",
       "default": "./dist/vite/index.js"
     },
     "./next": {
       "types": "./dist/next/index.d.ts",
-      "import": "./dist/next/index.js",
       "default": "./dist/next/index.js"
     },
     "./expo": {
       "types": "./dist/expo/index.d.ts",
-      "import": "./dist/expo/index.js",
       "default": "./dist/expo/index.js"
     },
     "./shopify": {
       "types": "./dist/shopify/index.d.ts",
-      "import": "./dist/shopify/index.js",
       "default": "./dist/shopify/index.js"
     },
     "./supabase": {
       "types": "./dist/supabase/index.d.ts",
-      "import": "./dist/supabase/index.js",
       "default": "./dist/supabase/index.js"
     },
     "./firebase": {
       "types": "./dist/firebase/index.d.ts",
-      "import": "./dist/firebase/index.js",
       "default": "./dist/firebase/index.js"
     },
     "./engine-checks": {
       "types": "./dist/engine-checks/index.d.ts",
-      "import": "./dist/engine-checks/index.js",
       "default": "./dist/engine-checks/index.js"
     }
   },

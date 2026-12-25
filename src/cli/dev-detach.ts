@@ -452,7 +452,7 @@ export function warmWaitState(apps: readonly RunAppEntry[]): {
 
 export function seedFailure(command: string): RunFailure {
 	return describeSeedFailure(
-		`The seed failed: \`${command}\`. The apps keep running.`,
+		`The seed failed: \`${command}\`.`,
 		[],
 		[],
 		[`\`${cliName()} logs seed\` has its whole output`],
@@ -729,8 +729,13 @@ function printOutcome(outcome: DetachedOutcome, timeoutMs: number): void {
 		return;
 	}
 
-	const down = outcome.apps.filter((app) => isAppDown(app.status));
-	const downNames = down.map((app) => app.name).join(", ");
-	log.line(`  ${downNames} did not come up; the other apps keep running.`);
+	// None when the seed or a warm-up failed.
+	const downNames = outcome.apps
+		.filter((app) => isAppDown(app.status))
+		.map((app) => app.name)
+		.join(", ");
+	if (downNames) {
+		log.line(`  ${downNames} did not come up; the other apps keep running.`);
+	}
 	for (const failure of outcome.failures) printFailure(failure);
 }

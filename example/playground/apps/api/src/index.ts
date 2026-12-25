@@ -11,17 +11,6 @@ Bun.serve({
 	fetch(req) {
 		const url = new URL(req.url);
 
-		if (req.method === "OPTIONS") {
-			return new Response(null, {
-				status: 204,
-				headers: {
-					...corsHeaders,
-					"access-control-allow-methods": "GET, POST, OPTIONS",
-					"access-control-allow-headers": "content-type",
-				},
-			});
-		}
-
 		if (url.pathname === "/health") {
 			return Response.json({ ok: true }, { headers: corsHeaders });
 		}

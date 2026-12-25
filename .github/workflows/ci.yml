@@ -34,10 +34,9 @@ jobs:
       - name: Typecheck and lint
         run: bun run lint
 
-  # Split over runners, not over more workers: with twice as many workers as
-  # cores, more process-spawning tests failed on the macOS runners. The account
-  # gets five macOS jobs at once, and a pull request can fill them: two here,
-  # package, startup and the menubar build. A third shard would queue.
+  # More workers per runner made process-spawning tests fail on macOS, so the
+  # suite is split over runners. The account gets five macOS jobs at once and a
+  # pull request already uses them all: a third shard would queue.
   unit:
     strategy:
       fail-fast: false
@@ -55,15 +54,9 @@ jobs:
         with:
           node-version: "22"
       - run: bun install --frozen-lockfile
-      # The hosted macOS runners stall for seconds at a time, which fails
-      # whichever process-spawning test or cleanup hook is running against the
-      # 5 s default (main's own commit failed this way). The longer default
-      # applies to tests and hooks without a timeout of their own, and a failed
-      # test gets one more try: a stall fails a different test each time, a
-      # broken one fails twice. Linux never retries, so a flaky test still
-      # shows there, and the macOS log keeps the first error. An env
-      # value, not an expression in `run`, so `bun run ci:local` still runs
-      # the step (the whole suite, with the default).
+      # Hosted macOS runners stall for seconds at a time (docs/testing.md). Linux
+      # never retries, so a flaky test still shows there. An env value, not an
+      # expression in `run`, so `bun run ci:local` can run the step.
       - name: Test
         env:
           TEST_ARGS: --shard=${{ matrix.shard }} ${{ matrix.os == 'macos-15' && '--timeout 20000 --retry 1' || '' }}
@@ -167,10 +160,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Verify frp TLS, HTTP streaming, WebSockets and private TCP
         run: bun run test:integration-frp
-      # build.sh pins xcaddy, Caddy and every plugin, so its hash and the Go
-      # version name the binary it compiles. An unchanged one is restored in a
-      # second; Go and its 500 MB cache are needed only to compile a new one.
-      # The deploy never reads this cache and always compiles its own.
+      # build.sh's hash and the Go version name the binary. The deploy never
+      # reads this cache and compiles its own.
       - id: caddy
         uses: actions/cache@v4
         with:

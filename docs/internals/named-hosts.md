@@ -12,10 +12,8 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
   direction is one-way: the daemon must never import the client, which reaches for the service
   manifest and the container runtimes. That split keeps `dist/hostsd.js` small;
   `src/architecture.test.ts` enforces it.
-- The service executes one root-owned file, `/usr/local/libexec/buncargo/hostsd-<version>.js`
-  (`daemon-bundle.ts`), never `dist/cli/bin.js`: that is code-split across sibling chunks, vanishes
-  when a project reinstalls dependencies, and macOS denies a root daemon any path under
-  `~/Documents`. A root-owned copy also stops root executing a user-writable file.
+- The service runs one root-owned file, `/usr/local/libexec/buncargo/hostsd-<version>.js`, never the
+  code-split CLI in a project's `node_modules` (`daemon-bundle.ts` says why).
 - The daemon runs as root under launchd/systemd with a minimal `PATH` and no `HOME`;
   `privilegedDaemonEnv` injects `HOME` and `SUDO_*` so it reads the installing user's `~/.buncargo`
   and chowns what it writes back to them.
@@ -154,9 +152,8 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
 
 ## Health
 
-- A run that finds an installed, current unit not answering polls health for 2s before falling
-  back: the daemon is briefly down after its own stall exit, another project's reinstall, and at
-  login, and a run cannot attach later because its apps' environments are fixed at spawn.
+- A run polls an installed but silent daemon for 2s before falling back, because it cannot attach
+  later: its apps' environments are fixed at spawn.
 - `readProxyHealth` validates the health body over HTTPS, not just the status: an early return on
   any 200 would hand the flow to whatever else listens on `:443`. Never gate it on `routes > 0`;
   the daemon binds before any route exists.

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { readProcessIdentity } from "../process-identity";
+import { freePorts } from "../test-env.testing";
 import { request } from "./client";
 import {
 	type CoordinatorState,
@@ -112,18 +113,6 @@ function serve(fetch: (request: Request) => Response): number {
 	return Number(server.port);
 }
 
-/** A port nothing listens on: the coordinator that just exited idle. */
-function goneCoordinatorPort(): number {
-	const server = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		fetch: () => new Response(),
-	});
-	const port = Number(server.port);
-	server.stop(true);
-	return port;
-}
-
 /** Each `ensure` adopts or starts the next coordinator in line. */
 function coordinators(...states: (CoordinatorState | undefined)[]) {
 	let current: CoordinatorState | undefined;
@@ -147,7 +136,7 @@ test("a coordinator that exited after it was adopted is started again and asked 
 		Response.json({ host: "127.0.0.1", port: 4100 }),
 	);
 	const line = coordinators(
-		coordinatorAt(goneCoordinatorPort()),
+		coordinatorAt(freePorts(1)[0]),
 		coordinatorAt(replacement),
 	);
 
@@ -181,8 +170,8 @@ test("an error the coordinator answered with is not retried", async () => {
 
 test("a coordinator that is gone twice fails with the second error", async () => {
 	const line = coordinators(
-		coordinatorAt(goneCoordinatorPort()),
-		coordinatorAt(goneCoordinatorPort()),
+		coordinatorAt(freePorts(1)[0]),
+		coordinatorAt(freePorts(1)[0]),
 	);
 
 	await expect(

@@ -256,7 +256,7 @@ export function decideRunLimit(input: {
 }
 
 /**
- * End a run's process the way `stop --all` does: only while it is still the
+ * End a run's process the way `stop` does: only while it is still the
  * recorded process. False when there is no identity to match or it is gone.
  */
 export async function terminateRun(run: RunEntry): Promise<boolean> {

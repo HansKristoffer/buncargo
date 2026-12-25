@@ -80,16 +80,12 @@ const STOP_SPEC = {
 		{
 			command: "bunx buncargo stop",
 			description:
-				"Same as --all: stop this checkout's run (one in another terminal asks first)",
+				"Stop this checkout's run (one in another terminal asks first)",
 		},
 		{ command: "bunx buncargo stop api", description: "Stop one dev server" },
 		{
 			command: "bunx buncargo stop postgres",
 			description: "Stop one service's container",
-		},
-		{
-			command: "bunx buncargo stop --all",
-			description: "Stop this checkout's whole run",
 		},
 	],
 } as const;
@@ -529,7 +525,7 @@ async function stopService(
 		return sink.refused(
 			service.name,
 			`${run.projectName}'s entry records no container for ${service.name}; nothing was stopped.`,
-			[`Stop the whole run with \`${cliName()} stop --all\`.`],
+			[`Stop the whole run with \`${cliName()} stop\`.`],
 		);
 	}
 
@@ -770,7 +766,7 @@ async function tearDown(
 		sink.failed(
 			projectName,
 			`Could not remove ${projectName}'s containers: ${getErrorMessage(error)}`,
-			[`Fix the runtime and run \`${cliName()} stop --all\` again.`],
+			[`Fix the runtime and run \`${cliName()} stop\` again.`],
 		);
 		return false;
 	} finally {

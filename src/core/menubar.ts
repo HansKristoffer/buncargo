@@ -457,11 +457,11 @@ export async function installBarFromSource(
 ): Promise<BarInstallResult> {
 	return withFileLock(getBarManifestPath(), async () => {
 		const discoveryScript = installConnectBundle();
-		const script = join(repoRoot, "menubar", "scripts", "install.sh");
+		const script = join(repoRoot, "menubar", "scripts", "package.sh");
 		if (!existsSync(script)) {
 			throw new Error(`No menubar sources at ${script}.`);
 		}
-		const build = spawnSync("bash", [script], {
+		const build = spawnSync("bash", [script, "--install", "--open"], {
 			env: childProcessEnv(),
 			stdio: "inherit",
 		});

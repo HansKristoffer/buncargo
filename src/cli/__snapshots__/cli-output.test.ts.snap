@@ -764,10 +764,9 @@ Exit codes:
 JSON output: StopJson (--json)
 
 Examples:
-  bunx buncargo stop           Same as --all: stop this checkout's run (one in another terminal asks first)
+  bunx buncargo stop           Stop this checkout's run (one in another terminal asks first)
   bunx buncargo stop api       Stop one dev server
   bunx buncargo stop postgres  Stop one service's container
-  bunx buncargo stop --all     Stop this checkout's whole run
 
 
 --- stderr
@@ -966,7 +965,7 @@ Options:
   --dry-run           List what would be removed and stop
   --yes               Skip the confirmation (for scripts)
   --older-than=<age>  Only volumes of checkouts deleted at least this long ago, e.g. 7d, 12h, 30m
-  --project           Only this project's leftovers: every checkout's ci stack and every stack of a deleted worktree (containers, volumes, networks)
+  --project           Only this project's leftovers: every stack of a deleted worktree and ci stacks from before 16.0 (containers, volumes, networks)
   --help, -h          Show this help message
 
 Exit codes:
@@ -1090,10 +1089,10 @@ exports[`buncargo CLI output doctor --help 1`] = `
 
 Usage: buncargo doctor [options]
 
-Check Docker, port owners, lockfile, hosts, and orphans
+Check Docker, port owners, hosts, and orphans
 
 Options:
-  --fix             Repair what it can: the named-hosts daemon, CA trust, stale routes, port owners
+  --fix             Repair what it can: a stopped container runtime, the named-hosts daemon, CA trust, stale routes, port owners
   --profile=<name>  Check that profile's apps, integrations and secrets scopes (default: the profile named default)
   --help, -h        Show this help message
 
@@ -1179,7 +1178,7 @@ COMMANDS:
   status [options]                          Show this project's containers, ports, and tunnels
   prune [options]                           Remove deleted checkouts' volumes that no container, run or other checkout uses (destroys their data)
   gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
-  doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
+  doctor [options]                          Check Docker, port owners, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)
   bar <command>                             The BuncargoBar menu bar app (install | update | status | open | uninstall | reset)
   help [agents] [<topic>]                   Show this help message, or the guide for AI agents

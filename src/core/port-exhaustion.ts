@@ -278,7 +278,7 @@ export function describePortExhaustion(
 			? ["Claims in the way, least recently used first:", ...holderLines]
 			: []),
 		...unclaimedLine,
-		"Free one: stop a checkout you no longer need (`buncargo stop --all --root <path>`) and drop its claims (`buncargo ports release --root <path>`), or free the blocks of checkouts idle for a week (`buncargo ports release --idle=7d`)." +
+		"Free one: stop a checkout you no longer need (`buncargo stop --root <path>`) and drop its claims (`buncargo ports release --root <path>`), or free the blocks of checkouts idle for a week (`buncargo ports release --idle=7d`)." +
 			selfReclaim,
 		...pin,
 	].join("\n");

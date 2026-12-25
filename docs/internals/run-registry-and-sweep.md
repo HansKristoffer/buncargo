@@ -25,11 +25,9 @@ config: `run`, `exec` and `env` (the active run's profile and ports), sibling lo
   `kill(pid, 0)` alone, because a start publishes a dozen times and must not fork `ps` each time. A
   reused pid keeps its entry until the sweep, which compares identities; the prune never drops an
   entry that might be live.
-- Waiters (`dev --detach`, `start --wait`, `restart --wait`, `wait`) watch the state directory
-  through `core/run-registry-watch.ts`. A fallback tick every `REGISTRY_FALLBACK_MS` takes
-  precedence over queued writes. Its read covers those writes and asks liveness again, so even
-  a busy registry exposes a run killed without writing. Between ticks only an identity or
-  lifecycle change calls for a new liveness check.
+- Waiters (`dev --detach`, `start --wait`, `restart --wait`, `wait`) use
+  `core/run-registry-watch.ts`. Its fallback tick runs even while the registry is busy, because only a
+  fresh liveness check exposes a run killed without writing.
 - An app row's `milestones` belong to its current pid (a new pid starts the list over). `exit`
   records an exit nothing asked for; a new pid drops it, a `stopped` row never takes it, and
   `stop <app>` clears it, since its own signal reaches the run as an unasked exit. `extraPorts` and
@@ -178,7 +176,7 @@ the target, because BuncargoBar calls it from any checkout.
   only when the compose file still exists and never requires the checkout as `cwd`: a deleted
   worktree's stack must still come down. Only `removeVolumes` needs the model.
 - `buncargo gc` (`container-runtime/gc.ts`) composes `decideSweep`, the volume decision
-  (`volumeStateOf` and `decideVolume` in `container-runtime/prune.ts`) and `staleDeletedClaims`,
+  (`volumeStateOf` in `prune.ts`, `decideVolume` in `volume-decision.ts`) and `staleDeletedClaims`,
   then the temp folders below; it adds no rule of its own.
 
 Running the sweep outside unit-test stubs needs both `HOME` and the container runtime isolated; see
@@ -349,7 +347,7 @@ database. A suffixed claim (`ci`, E2E) of an existing checkout keeps its volume 
 ## BuncargoBar
 
 `menubar/` is the macOS menu bar app (SwiftPM, no Xcode project), released on its own `bar-v*` tags,
-not in the npm package. See [its README](../../menubar/README.md) for building and layout.
+not in the npm package. See [its README](../../menubar/README.md) for building.
 
 - It is a **reader** of `runs.json`. Its only mutations are CLI calls through the program the entry
   records (`cli`), so a worktree on another version acts with its own build: `stop … --force`

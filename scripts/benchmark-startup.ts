@@ -15,11 +15,13 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { isOneOf, promiseTimeout, startTimer } from "hanzio";
+import { pollUntil } from "../src/core/deadline";
 import { computeBaseOffset } from "../src/core/port-allocation";
 import { forEachLine } from "../src/core/process/line-splitter";
 import { terminateOwnedProcess } from "../src/core/process/terminate";
 import { readProcessIdentity } from "../src/core/process-identity";
 import { startFakeInfisical } from "../src/core/secrets/fake-infisical.testing";
+import { shellQuote } from "../src/core/shell-quote";
 import { buncargoVersion } from "../src/core/version";
 
 const option = (name: string, fallback: string) =>
@@ -39,13 +41,6 @@ if (sameCheckout && scenario !== "reuse") {
 }
 
 const appCount = Number(option("apps", "1"));
-const maxColdP95 = Number(option("max-cold-p95", "Infinity"));
-const maxP95 = Number(option("max-p95", "Infinity"));
-const maxSubprocesses = Number(option("max-subprocesses", "Infinity"));
-for (const budget of [maxP95, maxColdP95, maxSubprocesses]) {
-	if (!(budget > 0)) throw new Error("Performance budgets must be positive");
-}
-
 const knownScenario = isOneOf(
 	[
 		"services",
@@ -53,7 +48,6 @@ const knownScenario = isOneOf(
 		"output",
 		"allocation",
 		"workers",
-		"preparation",
 		"secrets",
 		"seed-serial",
 		"seed-parallel",
@@ -63,6 +57,7 @@ const knownScenario = isOneOf(
 	scenario,
 );
 if (!knownScenario) throw new Error(`Unknown scenario: ${scenario}`);
+const isSeed = scenario.startsWith("seed-");
 const isAppOnly = ["apps", "output", "workers", "reuse"].includes(scenario);
 
 for (const [name, value] of Object.entries({
@@ -77,7 +72,6 @@ for (const [name, value] of Object.entries({
 }
 
 const root = mkdtempSync(join(tmpdir(), "buncargo startup benchmark "));
-const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const children = new Set<ChildProcess>();
 const cold: Result[] = [];
 const cleanups: (() => void)[] = [];
@@ -182,7 +176,7 @@ console.log((listing?['bench1','postgres','running','Up (healthy)','',project,'F
 	);
 	writeFileSync(
 		binary,
-		`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fake)} "$@"\n`,
+		`#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fake)} "$@"\n`,
 	);
 	chmodSync(binary, 0o700);
 
@@ -205,9 +199,13 @@ for (let i = 0; i < 8; i++) console.log(JSON.stringify({ name: "sync", files, i 
 setTimeout(() => console.log("application ready"), ${delay});
 `
 			: "";
+	let readyAfterMs = delay;
+	// Never ready before the interrupt.
+	if (scenario === "cancel") readyAfterMs = 60_000;
+	if (isSeed) readyAfterMs = 200;
 	writeFileSync(
 		app,
-		`const began=performance.now(); Bun.serve({port:Number(process.env.PORT), hostname:'127.0.0.1', fetch(){return new Response('ready',{status:performance.now()-began>=${scenario === "cancel" ? 60000 : scenario.startsWith("seed-") ? 200 : delay}?200:503});}});${buildOutput}`,
+		`const began=performance.now(); Bun.serve({port:Number(process.env.PORT), hostname:'127.0.0.1', fetch(){return new Response('ready',{status:performance.now()-began>=${readyAfterMs}?200:503});}});${buildOutput}`,
 	);
 	writeFileSync(
 		join(project, "package.json"),
@@ -227,12 +225,12 @@ setTimeout(() => console.log("application ready"), ${delay});
 			scenario === "workers"
 				? {
 						kind: "worker",
-						devCommand: `${quote(process.execPath)} -e 'setInterval(() => {}, 1000)'`,
+						devCommand: `${shellQuote(process.execPath)} -e 'setInterval(() => {}, 1000)'`,
 						requiredServices: [],
 					}
 				: {
 						port: appPort - offset,
-						devCommand: `${quote(process.execPath)} ${quote(app)}`,
+						devCommand: `${shellQuote(process.execPath)} ${shellQuote(app)}`,
 						requiredServices: isAppOnly ? [] : ["postgres"],
 						healthEndpoint: "/ready",
 						...(infisical
@@ -258,19 +256,17 @@ setTimeout(() => console.log("application ready"), ${delay});
 			services: { postgres: { port: servicePort, healthCheck: false } },
 			apps,
 			docker: { runtime: "docker", binary },
-			...(scenario === "preparation" ||
-			scenario === "secrets" ||
-			scenario.startsWith("seed-")
+			...(scenario === "secrets" || isSeed
 				? {
 						migrations: [
 							{
 								name: "migrate",
-								command: `${quote(process.execPath)} -e 'void 0'`,
+								command: `${shellQuote(process.execPath)} -e 'void 0'`,
 								requiredServices: ["postgres"],
 							},
 						],
 						seed: {
-							command: `${quote(process.execPath)} -e ${quote(scenario.startsWith("seed-") ? "await Bun.sleep(200)" : "void 0")}`,
+							command: `${shellQuote(process.execPath)} -e ${shellQuote(isSeed ? "await Bun.sleep(200)" : "void 0")}`,
 							beforeApps: scenario !== "seed-parallel",
 							...(infisical
 								? {
@@ -309,21 +305,15 @@ export default config;`,
 			children.add(reused);
 		}
 
-		const deadline = performance.now() + 5000;
-		while (true) {
-			interruption.signal.throwIfAborted();
-
-			try {
-				if ((await fetch(`http://127.0.0.1:${port}/ready`)).ok) break;
-			} catch {
-				// The fixture app is not listening yet.
-			}
-
-			if (performance.now() > deadline) {
-				throw new Error("Reuse fixture never started");
-			}
-			await promiseTimeout(10);
-		}
+		const answered = await pollUntil(
+			() =>
+				fetch(`http://127.0.0.1:${port}/ready`).then(
+					(response) => response.ok,
+					() => false,
+				),
+			{ timeoutMs: 5000, intervalMs: 10, signal: interruption.signal },
+		);
+		if (!answered) throw new Error("Reuse fixture never started");
 	}
 
 	return async (workerIndex) => {
@@ -562,20 +552,9 @@ try {
 
 	const cliReady = quantiles(values.map((value) => value.cli.totalMs));
 	const coldReady = quantiles(cold.map((value) => value.cli.totalMs));
-	if (coldReady.p95 > maxColdP95) {
-		throw new Error(
-			`Cold startup budget exceeded: ${coldReady.p95}ms (max ${maxColdP95})`,
-		);
-	}
-
 	const subprocesses = Math.max(
 		...values.map((value) => value.cli.counters?.subprocesses ?? 0),
 	);
-	if (cliReady.p95 > maxP95 || subprocesses > maxSubprocesses) {
-		throw new Error(
-			`Startup budget exceeded: p95=${cliReady.p95}ms (max ${maxP95}); subprocesses=${subprocesses} (max ${maxSubprocesses})`,
-		);
-	}
 
 	console.log(
 		JSON.stringify(

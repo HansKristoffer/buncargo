@@ -11,56 +11,7 @@ enum BuncargoBarMain {
             printStatus()
             return
         }
-        if CommandLine.arguments.contains("--selftest") {
-            selfTest()
-            return
-        }
         BuncargoBarApp.main()
-    }
-
-    /// Checks the notification diff against the registry it will see in
-    /// production. Runs in CI, where the fixture is the whole world.
-    static func selfTest() {
-        let runs = (try? RunRegistry.load()) ?? []
-        let startedRuns = runs.filter { $0.primary?.state.isUp == true }
-        var announced: Set<String> = []
-
-        var failures: [String] = []
-        let first = Notifier.newlyStarted(runs: runs, announced: &announced)
-        if first.count != startedRuns.count {
-            failures.append("first pass announced \(first.count), expected \(startedRuns.count)")
-        }
-        if !Notifier.newlyStarted(runs: runs, announced: &announced).isEmpty {
-            failures.append("second pass announced the same runs again")
-        }
-        // A run that goes away and comes back is news again.
-        if Notifier.newlyStarted(runs: [], announced: &announced).isEmpty,
-            Notifier.newlyStarted(runs: runs, announced: &announced).count != startedRuns.count
-        {
-            failures.append("a restarted run did not announce")
-        }
-
-        // Sessions can start in the same checkout at the same timestamp.
-        // Each session announces once, independently of the other session.
-        if var firstSession = startedRuns.first {
-            var secondSession = firstSession
-            firstSession.sessionId = "notification-session-1"
-            secondSession.sessionId = "notification-session-2"
-            let sessions = [firstSession, secondSession]
-            var sessionAnnouncements: Set<String> = []
-            if Notifier.newlyStarted(runs: sessions, announced: &sessionAnnouncements).count != 2 {
-                failures.append("sessions in the same checkout did not each announce")
-            }
-            if !Notifier.newlyStarted(runs: sessions, announced: &sessionAnnouncements).isEmpty {
-                failures.append("sessions announced more than once")
-            }
-        }
-
-        for failure in failures {
-            FileHandle.standardError.write(Data("FAIL: \(failure)\n".utf8))
-        }
-        print(failures.isEmpty ? "OK selftest (\(startedRuns.count) started runs)" : "FAILED")
-        exit(failures.isEmpty ? 0 : 1)
     }
 
     static func printStatus() {
@@ -73,7 +24,7 @@ enum BuncargoBarMain {
             }
             for run in runs {
                 let apps = run.apps
-                    .map { "\($0.name)=\($0.state.rawValue)" }
+                    .map { "\($0.name)=\($0.status.rawValue)" }
                     .joined(separator: " ")
                 let tasks = (run.tasks ?? []).map(\.name).joined(separator: ",")
                 let details = (run.details ?? []).count
@@ -116,16 +67,13 @@ struct BuncargoBarApp: App {
     }
 }
 
-/// Owns the store and the stop coordinator for the lifetime of the app.
-///
-/// The popover's content view is created and destroyed every time the menu
-/// opens and closes, so nothing that has to outlive a click can live there.
+/// Owns what has to outlive the popover, whose view is recreated on every open.
 @MainActor
 final class AppModel: ObservableObject {
     let store: RunStore
     let stopper: StopCoordinator
-    let remote = ConnectionStore(startTimer: false)
-    let tailnet = TailnetStore(startTimer: false)
+    let remote = ConnectionStore()
+    let tailnet = TailnetStore()
 
     init() {
         let store = RunStore()
@@ -149,7 +97,7 @@ private struct MenuBarLabel: View {
 
 struct MenuContentView: View {
     @ObservedObject var store: RunStore
-    @ObservedObject var stopper: StopCoordinator
+    let stopper: StopCoordinator
     @ObservedObject var tailnet: TailnetStore
     @ObservedObject var remote: ConnectionStore
 
@@ -175,13 +123,7 @@ struct MenuContentView: View {
                         ProjectHeading(name: group.name)
 
                         ForEach(group.runs) { run in
-                            RunRow(
-                                run: run,
-                                onStop: { target in stopper.request(run: run, target: target) },
-                                onSimulator: { app in stopper.openSimulator(run: run, app: app) },
-                                onRunTask: { task in stopper.runTask(run: run, task: task) },
-                                isRunningTask: { task in stopper.isRunningTask(run, task) }
-                            )
+                            RunRow(run: run, stopper: stopper)
                         }
                     }
                 }
@@ -190,14 +132,6 @@ struct MenuContentView: View {
 
                 Divider().padding(.top, 8)
                 RemoteMachinesView(store: remote)
-
-                if let notice = stopper.notice {
-                    Text(notice)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
-                }
 
                 Divider().padding(.top, 8)
 

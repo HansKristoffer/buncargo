@@ -369,7 +369,7 @@ function recordedPortMessage(
 	holder: TailscaleServeEntry,
 ): string {
 	const url = tailscaleServeUrl(holder);
-	return `${want.app} is not served on port ${want.httpsPort}: ${url} serves ${holder.app} of ${holder.root} for run pid ${holder.pid}. Stop that run (\`buncargo stop --all\` in ${holder.root}) and restart this one.`;
+	return `${want.app} is not served on port ${want.httpsPort}: ${url} serves ${holder.app} of ${holder.root} for run pid ${holder.pid}. Stop that run (\`buncargo stop\` in ${holder.root}) and restart this one.`;
 }
 
 /** Where a probe connects: the machine's Tailscale address, asking for the name. */

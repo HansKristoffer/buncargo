@@ -17,12 +17,9 @@ const option = (name: string) =>
 	process.argv
 		.find((arg) => arg.startsWith(`--${name}=`))
 		?.slice(name.length + 3);
-function positiveOption(name: string, fallback: number): number;
-function positiveOption(name: string): number | undefined;
-function positiveOption(name: string, fallback?: number): number | undefined {
-	const raw = option(name);
-	const value = raw === undefined ? fallback : Number(raw);
-	if (value !== undefined && (!Number.isFinite(value) || value <= 0)) {
+function positiveOption(name: string, fallback: number): number {
+	const value = Number(option(name) ?? fallback);
+	if (!Number.isFinite(value) || value <= 0) {
 		throw new Error(`--${name} must be a positive finite number`);
 	}
 	return value;
@@ -33,9 +30,6 @@ if (!Number.isInteger(samples)) throw new Error("--samples must be an integer");
 
 const output = resolve(option("output") ?? ".buncargo/benchmarks/startup.json");
 const scale = positiveOption("budget-scale", 1);
-const maxColdP95 = positiveOption("max-cold-p95");
-const maxP95 = positiveOption("max-p95");
-const maxSubprocesses = positiveOption("max-subprocesses");
 const maxRegressionPercent = positiveOption("max-regression-percent", 25);
 const baselinePath = option("baseline");
 const baseline = baselinePath
@@ -96,8 +90,8 @@ try {
 		if (interruptCode !== undefined) break;
 
 		const budget = {
-			warmP95Ms: maxP95 ?? Math.round(fixture.budget.warmP95Ms * scale),
-			coldP95Ms: maxColdP95 ?? Math.round(fixture.budget.coldP95Ms * scale),
+			warmP95Ms: Math.round(fixture.budget.warmP95Ms * scale),
+			coldP95Ms: Math.round(fixture.budget.coldP95Ms * scale),
 			cleanupP95Ms: Math.round((fixture.budget.cleanupP95Ms ?? 300) * scale),
 		};
 
@@ -134,14 +128,7 @@ try {
 		}
 
 		const result = JSON.parse(stdout) as StartupResult;
-		const contract =
-			maxSubprocesses === undefined
-				? fixture.contract
-				: {
-						...fixture.contract,
-						subprocesses: { linux: maxSubprocesses, darwin: maxSubprocesses },
-					};
-
+		const { contract } = fixture;
 		const violations = contractViolations(result, contract, process.platform);
 		const slow = timingWarnings(result, budget);
 

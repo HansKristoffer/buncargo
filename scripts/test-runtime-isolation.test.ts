@@ -7,7 +7,7 @@ import { envWith, useTempDirs } from "../src/core/test-env.testing";
 const tempDir = useTempDirs();
 
 // A child that saw the developer's HOME or a reachable Docker would run the
-// sweep against the real machine (AGENTS.md, "Guardrails").
+// sweep against the real machine (AGENTS.md, "Guardrails (live machine state)").
 it("hands a spawned child the run's isolated environment", async () => {
 	const script = 'printf "%s\\n%s" "$HOME" "$DOCKER_HOST"';
 	const expected = `${process.env.HOME}\n${process.env.DOCKER_HOST}`;

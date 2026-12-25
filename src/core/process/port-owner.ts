@@ -455,7 +455,7 @@ export async function killPortOwnerFoundBy(
 		throw new Error(
 			`Port ${port} is held by container ${owner.container.name}${
 				project ? ` (project ${project})` : ""
-			}, which buncargo does not kill. Stop the run that owns it (\`${cliName()} stop --all\` in its checkout), or stop the container itself.`,
+			}, which buncargo does not kill. Stop the run that owns it (\`${cliName()} stop\` in its checkout), or stop the container itself.`,
 		);
 	}
 

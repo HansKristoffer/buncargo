@@ -64,8 +64,6 @@ if [[ "$OUTPUT" == *"t3code-crashed"* ]]; then
   exit 1
 fi
 
-HOME="$FAKE_HOME" "$BINARY" --selftest
-
 # A registry from a newer CLI must fail loudly rather than read as "nothing
 # running", and that message is the only thing telling the user to update the app.
 sed "s/\"version\": $FIXTURE_VERSION/\"version\": 99/" "$FIXTURE" > "$FAKE_HOME/.buncargo/runs.json"

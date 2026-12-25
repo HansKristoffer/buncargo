@@ -29,7 +29,7 @@ function withShape<G extends Guard<unknown>>(guard: G, parts: ShapeParts): G {
 	return guard;
 }
 
-/** Every property name an {@link object} inside `guard` names, at any depth. */
+/** @internal Every property name an {@link object} inside `guard` names, at any depth, for the `runs.json` fixture test. */
 export function shapeKeys(guard: Guard<unknown>): Set<string> {
 	const keys = new Set<string>();
 	const visit = (inner: Guard<unknown>) => {

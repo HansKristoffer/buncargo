@@ -1,6 +1,4 @@
-// In this repository we import local source for accurate in-progress types.
-// In a project: import { defineDevConfig } from "buncargo" and
-// import { shopify } from "buncargo/shopify".
+// In a project, import from "buncargo" and "buncargo/shopify".
 import { defineDevConfig } from "../../src";
 import { shopify } from "../../src/shopify";
 

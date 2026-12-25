@@ -6,7 +6,7 @@ struct RemoteMachinesView: View {
     private var groups: [(name: String, projects: [(name: String, runs: [RemoteRun])])] {
         Dictionary(grouping: store.runs, by: \.name).map { name, runs in
             let projects = Dictionary(grouping: runs, by: \.project)
-                .map { (name: $0.key, runs: $0.value.sorted { $0.id < $1.id }) }
+                .map { (name: $0.key, runs: $0.value) }
                 .sorted { $0.name < $1.name }
             return (name: name, projects: projects)
         }.sorted { $0.name < $1.name }
@@ -56,7 +56,6 @@ struct RemoteMachinesView: View {
                 }
             }
         }
-        .onAppear { store.refresh() }
     }
 }
 

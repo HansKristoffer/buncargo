@@ -61,10 +61,8 @@ The CLI and bar validate addresses independently. Remote metadata never selects 
 Needs the Xcode command line tools (Swift 6, macOS 14+).
 
 ```bash
-bash menubar/scripts/install.sh     # build, install to /Applications, open
-bash menubar/scripts/package.sh     # build the .app bundle only
-swift test --package-path menubar   # remote store and shared directory contract tests (from repo root)
-bash menubar/scripts/launch.sh      # open an installed copy
+bash menubar/scripts/package.sh     # build the .app bundle (--install --open to run it)
+swift test --package-path menubar   # tests (from repo root)
 ```
 
 To install from a source checkout with remote discovery, run `bun run build`
@@ -84,39 +82,11 @@ Prints one line per run and exits. If this says `no active runs` while
 | Problem | Fix |
 | --- | --- |
 | Menu is empty | Run `buncargo runs`. If that is empty too, no run has published itself yet. |
-| App will not open from Finder | `bash menubar/scripts/launch.sh` clears the quarantine flag. |
+| App will not open from Finder | `bunx buncargo bar install` clears the quarantine flag. |
 | No start notifications | System Settings → Notifications → BuncargoBar. Only the *first* run of a workspace notifies; restarting it notifies again. |
 | No TablePlus button | Only shown when TablePlus is installed, and only for database services. |
 | An app shows a named `https://` URL that 404s | The hosts daemon is not serving it; `buncargo hosts status`. |
 | Menu says the app is too old | `buncargo bar update`. The registry schema moved past this build; `buncargo bar status` prints both versions. |
-
-## Layout
-
-```
-Sources/BuncargoBar/
-  App.swift          # MenuBarExtra scene, --status mode
-  RunRegistry.swift  # runs.json v2 model, supported version, liveness, grouping
-  RunStore.swift     # directory watch + 5s poll, published state
-  Views.swift        # rows, hover detail panel, status dots
-  TargetViews.swift  # the app and service rows local and remote runs share
-  Actions.swift      # open/copy/TablePlus, and the `stop`, `expo sim` and `run` invocations
-  StopCoordinator.swift # a running `buncargo stop`, owned by the app rather than a view
-  Notifications.swift # "workspace started" notifications, Open/Copy actions
-  ConnectionCommand.swift   # which local CLI `connect … --json` runs
-  ConnectionDirectory.swift # the `connect status` document and TCP connections
-  ConnectionStore.swift     # discovery refresh and connect actions
-  RemoteViews.swift  # shared runs from other computers
-  TailnetStore.swift # peers from `tailscale status` and the runs they answer with
-  TailnetViews.swift # runs on other machines of the tailnet
-fixtures/
-  runs.v2.json       # schema contract, checked by Swift and TypeScript tests
-  runs.v2.lossy.json # entries a reader drops one at a time
-scripts/
-  package.sh         # build + bundle (VERSION/BUILD_NUMBER from the env)
-  install.sh         # package --install --open
-  launch.sh          # open, clearing quarantine
-  smoke-test.sh      # --status and --selftest against the fixture; runs in CI
-```
 
 ## Releasing
 

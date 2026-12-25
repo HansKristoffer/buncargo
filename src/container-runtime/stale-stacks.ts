@@ -72,7 +72,7 @@ export function decideStaleStack(input: {
 	if (live) {
 		return {
 			remove: false,
-			reason: `a live run (pid ${live.pid}, ${live.root}) still uses it. Stop that run (\`buncargo stop --all --root ${live.root}\`), then start again`,
+			reason: `a live run (pid ${live.pid}, ${live.root}) still uses it. Stop that run (\`buncargo stop --root ${live.root}\`), then start again`,
 		};
 	}
 

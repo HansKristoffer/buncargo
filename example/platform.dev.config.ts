@@ -1,17 +1,16 @@
-// In this repository we import local source for accurate in-progress types.
-// In external projects, use: import { defineDevConfig, service } from "buncargo";
+// In a project: import { defineDevConfig, service } from "buncargo";
 import { defineDevConfig, service } from "../src";
 import { expo } from "../src/expo";
 
 export default defineDevConfig({
-	projectPrefix: "gey",
+	projectPrefix: "myapp",
 	// Gives each worktree's Metro its own port instead of 8081.
 	integrations: [expo()],
 
 	services: {
-		postgres: service.postgres({ database: "geysier" }),
+		postgres: service.postgres({ database: "myapp" }),
 		redis: service.redis(),
-		clickhouse: service.clickhouse({ database: "geysier" }),
+		clickhouse: service.clickhouse({ database: "myapp" }),
 	},
 
 	apps: {
@@ -51,9 +50,7 @@ export default defineDevConfig({
 			// simulator and on a phone on the same network.
 			envVars: (ports, _urls, { localIp, publicUrls }) => ({
 				EXPO_PUBLIC_API_URL: `http://${localIp}:${ports.api}`,
-				...(publicUrls.expoApp
-					? { EXPO_PACKAGER_PROXY_URL: publicUrls.expoApp }
-					: {}),
+				EXPO_PACKAGER_PROXY_URL: publicUrls.expoApp,
 			}),
 		},
 	},

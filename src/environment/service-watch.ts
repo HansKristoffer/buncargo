@@ -75,7 +75,7 @@ export function createServiceWatch(
 			const sentence = detail.endsWith(".") ? detail : `${detail}.`;
 			report(
 				lost
-					? `${sentence} Apps that use it fail until it is back: restart the run (\`buncargo stop --all\`, then \`buncargo dev\`).`
+					? `${sentence} Apps that use it fail until it is back: restart the run (\`buncargo stop\`, then \`buncargo dev\`).`
 					: detail,
 				!isUp,
 			);

@@ -130,7 +130,7 @@ export async function fetchScopeSecrets(
 	}
 }
 
-/** Forget every fetched scope. Tests only: a run wants exactly one fetch. */
+/** @internal A test forgets every fetched scope; a run wants exactly one fetch. */
 export function clearScopeSecretsCache(): void {
 	cache.clear();
 	clearAuthCache();

@@ -24,21 +24,18 @@ jobs:
       - run: |
           bun run build
           bun run verify:package
-      - name: Tag
-        run: echo \${{ github.sha }}
   docker:
     steps:
       - run: bun scripts/verify-docker.ts
 `;
 
 describe("readCiJobs", () => {
-	it("reads each job's commands in order and names what only a runner can do", () => {
+	it("reads each job's commands in order, without its actions", () => {
 		const [title, test] = readCiJobs(WORKFLOW, "linux");
 
 		expect(title).toEqual({
 			name: "title",
 			steps: [],
-			skipped: ["actions/github-script@v8"],
 			otherPlatforms: [],
 		});
 		expect(test).toEqual({
@@ -50,12 +47,18 @@ describe("readCiJobs", () => {
 					run: "bun run build\nbun run verify:package\n",
 				},
 			],
-			skipped: ["actions/checkout@v5", "Tag"],
 			otherPlatforms: ["macos-15"],
 		});
 		expect(readCiJobs(WORKFLOW, "darwin")[1]?.otherPlatforms).toEqual([
 			"ubuntu-latest",
 		]);
+	});
+
+	it("refuses a command only a runner can evaluate", () => {
+		const step = `\n      - run: echo \${{ github.sha }}\n`;
+		expect(() => readCiJobs(WORKFLOW.trimEnd() + step, "linux")).toThrow(
+			"job docker runs an expression only CI can evaluate",
+		);
 	});
 });
 
@@ -110,10 +113,4 @@ it("covers this repository's workflow", () => {
 	for (const name of Object.keys(OPT_IN_JOBS)) {
 		expect(jobs.map((job) => job.name)).toContain(name);
 	}
-
-	// No command is left out for an expression this script cannot evaluate.
-	const unrunnable = jobs.flatMap((job) =>
-		job.skipped.filter((step) => !step.includes("@")),
-	);
-	expect(unrunnable).toEqual([]);
 });

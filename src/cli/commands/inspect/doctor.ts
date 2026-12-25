@@ -814,10 +814,8 @@ function reportDaemonRouteGap(
 }
 
 /**
- * Bring the project's runtime up rather than only reporting that it is down,
- * with the same preflight `dev` runs, so a failure carries that runtime's own
- * remediation instead of a copy that could drift. Auto-start is off in CI,
- * where it degrades to the message.
+ * Report the project's runtime when it is down; `fix` starts it with the
+ * preflight `dev` runs, except in CI.
  */
 async function checkSelectedRuntime(
 	report: DoctorReport,
@@ -1106,12 +1104,12 @@ async function doctor(
 export const doctorCommand = defineCommand({
 	spec: {
 		name: "doctor",
-		summary: "Check Docker, port owners, lockfile, hosts, and orphans",
+		summary: "Check Docker, port owners, hosts, and orphans",
 		flags: {
 			fix: {
 				kind: "boolean",
 				description:
-					"Repair what it can: the named-hosts daemon, CA trust, stale routes, port owners",
+					"Repair what it can: a stopped container runtime, the named-hosts daemon, CA trust, stale routes, port owners",
 			},
 			profile: {
 				kind: "string",

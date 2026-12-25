@@ -8,9 +8,8 @@ Three layers, kept apart:
   [run registry and sweep](./run-registry-and-sweep.md).
 - `src/docker/` and `src/apple-container/` are the backends.
 
-Every removal of a volume by name (`prune`, `gc`, the sweep's opt-in settling) goes through
-`removeVolumesOf` in `prune.ts`, the only caller of the adapter's `removeVolumes`, so each one is
-recorded in `~/.buncargo/events.json`.
+Volumes are removed only through `removeVolumesOf` in `prune.ts`, which records each in
+`~/.buncargo/events.json`.
 
 ## Compose generation
 
@@ -113,10 +112,8 @@ recorded in `~/.buncargo/events.json`.
   Each `readServiceContainer` call keeps its own deadline. The group cancels the listing on
   shutdown or failure, and calls adapter methods on the original instance. Apple drops
   `restart`, so only Docker loops.
-- When `capabilities.hostPortProbe` is true, `pg_isready` and `redis-cli` speak the Postgres v3
-  `StartupMessage` (rejecting SQLSTATE `57P01`/`57P02`/`57P03`) and Redis RESP `PING` (`+PONG` or
-  `-NOAUTH`) wire protocols directly over `127.0.0.1:<port>` with zero subprocesses; backends
-  without trustworthy host-port probes fall back to `runtime.exec`.
+- When `capabilities.hostPortProbe` is true, Postgres and Redis readiness speak the wire protocol to
+  `127.0.0.1:<port>` with no subprocess (`health-checks.ts`); other backends use `runtime.exec`.
 - `tcp` probes hit the published host port unless `capabilities.hostPortProbe` is false: Apple's
   port forwarder accepts and holds a host connection whether or not anything listens inside, so a
   host connect passes the moment the VM boots. There it connects to the container's own address and

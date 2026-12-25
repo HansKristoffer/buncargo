@@ -68,7 +68,7 @@ export const pruneCommand = defineCommand({
 			project: {
 				kind: "boolean",
 				description:
-					"Only this project's leftovers: every checkout's ci stack and every stack of a deleted worktree (containers, volumes, networks)",
+					"Only this project's leftovers: every stack of a deleted worktree and ci stacks from before 16.0 (containers, volumes, networks)",
 			},
 		},
 		examples: [

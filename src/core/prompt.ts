@@ -18,7 +18,7 @@ export function claimFirstRunPrompt(): boolean {
 	return true;
 }
 
-/** Test seam: forget that a prompt was claimed. */
+/** @internal A test forgets that a prompt was claimed. */
 export function resetFirstRunPrompt(): void {
 	firstRunPromptClaimed = false;
 }

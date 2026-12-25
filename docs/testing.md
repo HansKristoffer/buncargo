@@ -35,7 +35,7 @@ One way for each recurring piece of a test, so a fix to it lands everywhere:
 incremental state in `.buncargo/tsc.tsbuildinfo`, so a repeat takes seconds. It also runs
 `knip --production` with `knip.production.jsonc`, which leaves tests and `*.testing.ts` out:
 production code that only a test reaches fails it. A test reaches a module through the seams it
-already takes; the two test seams it allows are listed there with their reasons.
+already takes; a seam kept only for tests is tagged `@internal`.
 
 ## What CI runs
 
@@ -47,10 +47,9 @@ containers and writes port claims to `~/.buncargo`, `--job=frp` downloads frp an
 `--job=lint,unit` runs a subset and `--list` prints the commands. The last line is `PASS` or `FAIL:
 <jobs>`. It cannot run the macOS legs of a matrix, and says which jobs have one. CI splits the suite
 into two shards on each system, and the `test (…)` checks branch protection requires only report
-whether `unit` and `package` passed. The macOS shards run with `--timeout 20000 --retry 1`: hosted
-macOS runners stall for seconds at a time, so a 5 s default fails whichever test is spawning or
-stopping processes then, and one that still fails is tried once more. Look for a flaky test in the
-macOS log, where the first error stays, before calling a pass clean.
+whether `unit` and `package` passed. The macOS shards run with `--timeout 20000 --retry 1`, because
+hosted macOS runners stall for seconds at a time. Look for a flaky test in the macOS log, where the
+first error stays, before calling a pass clean.
 
 ## Opt-in suites
 
@@ -77,14 +76,11 @@ runs against a real reloader, real file locking and a real mint. Reverting eithe
 route wait or the bind-before-stop rebind makes it fail (3 of 20 activations fell back), which is
 what makes it a regression test rather than one that always passes.
 
-`.github/workflows/integration-cloudflared.yml` runs the cloudflared suite on manual dispatch
-only.
-
 ## Startup benchmarks
 
-Run `bun run benchmark:startup` for the regression matrix: cold and warm service starts, four concurrent runs, app-only selections, port allocation, workers, preparation, shared-checkout reuse, and cancellation. Results, violations and warnings are saved to `.buncargo/benchmarks/startup.json`, including failed runs. Each scenario in `scripts/startup-budgets.ts` has a contract and a timing budget. The contract fails the run: the phases every sample reports, and a per-platform ceiling on the subprocesses one run forks. Timings over budget only warn, since they move with the load on the machine; the budgets are the numbers in that file. CI takes five samples per worker and applies `--budget-scale=1.5` to the timing budgets. Counters include process identity subprocesses. These measure orchestration overhead with simulated containers; they do not include image pulls or external network providers. The fixture owns its watchdog sentinel and isolates both container binaries.
+Run `bun run benchmark:startup` for the regression matrix: cold and warm service starts, four concurrent runs, app-only selections, port allocation, workers, seeding, shared-checkout reuse, and cancellation. Results, violations and warnings are saved to `.buncargo/benchmarks/startup.json`, including failed runs. Each scenario in `scripts/startup-budgets.ts` has a contract and a timing budget. The contract fails the run: the phases every sample reports, and a per-platform ceiling on the subprocesses one run forks. Timings over budget only warn, since they move with the load on the machine; the budgets are the numbers in that file. CI takes five samples per worker and applies `--budget-scale=1.5` to the timing budgets. Counters include process identity subprocesses. These measure orchestration overhead with simulated containers; they do not include image pulls or external network providers. The fixture owns its watchdog sentinel and isolates both container binaries.
 
-For smaller regressions, compare with a saved successful run on the same platform and Bun version using `--baseline=path/to/startup.json`. A timing past the default allowance of 25% or 50ms, whichever is larger, warns; `--max-regression-percent` changes the percentage. Explicit `--max-p95` and `--max-cold-p95` override the timing budgets, and `--max-subprocesses` the subprocess ceiling. Capture a baseline on the same machine under similar load.
+For smaller regressions, compare with a saved successful run on the same platform and Bun version using `--baseline=path/to/startup.json`. A timing past the default allowance of 25% or 50ms, whichever is larger, warns; `--max-regression-percent` changes the percentage. Capture a baseline on the same machine under similar load.
 
 ```sh
 bun scripts/benchmark-startup.ts --scenario=allocation --parallel=4 --apps=2
@@ -103,16 +99,10 @@ For reproducible overhead measurements, run `bun run build` followed by `bun scr
 
 ## Library session stress
 
-Run `bun run test:stress-sessions` to exercise 200 sessions across four projects in one process. It checks live HTTP apps, workers, startup and ready-session cancellation, process and signal-listener cleanup, file descriptors, worker locks, registry claims, and bounded memory growth after warmup. `--sessions=1000 --concurrency=8` increases the workload; `--max-heap-growth-mib` and `--max-rss-growth-mib` set memory ceilings. The harness isolates its home directory and container binaries, and CI runs it on macOS and Linux.
+Run `bun run test:stress-sessions` to exercise 200 sessions across four projects in one process. It checks live HTTP apps, workers, startup and ready-session cancellation, process and signal-listener cleanup, file descriptors, worker locks, registry claims, and bounded memory growth after warmup. `--sessions=1000 --concurrency=8` increases the workload. The harness isolates its home directory and container binaries, and CI runs it on macOS and Linux.
 
 ## Never
 
-- Run the sweep, the watchdog or `dev --down --all` against an isolated `HOME` while the real
-  container runtime is reachable. Every real stack on the machine then looks unowned. Stub the
-  adapters, or point `DOCKER_HOST` at nothing as well.
-- Write to the real `~/.buncargo`, `/etc/hosts`, the clipboard or the installed hosts service.
-  `bun test` gives the run a temporary `HOME` unless an opt-in suite's flag is set; those suites
-  keep the real one and must move `HOME` themselves before writing state. Inject the seams
-  (`copy`, `privileged`, the reloader's edges) the modules already take.
-- Wait on `sleep` for a state change. Await the event, poll the condition with a deadline, or
-  inject the clock.
+The guardrails in [AGENTS.md](../AGENTS.md) hold for tests too. The preload's temporary `HOME` does
+not cover opt-in suites: they keep the real one and must move `HOME` themselves before writing
+state. Never touch the clipboard; inject the seams (`copy`, `privileged`, the reloader's edges).

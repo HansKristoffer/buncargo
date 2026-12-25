@@ -64,12 +64,12 @@ counts. A failure warns once and continues, except a login error (below).
   (`INFISICAL_TOKEN` / `INFISICAL_UNIVERSAL_AUTH_ACCESS_TOKEN`), which apps' loaders use, keeps
   warning. `setup`'s Infisical fix throws it instead of running `infisical login` without a
   terminal or in CI. `loadAppSecrets` and `resolveSecrets` rethrow it.
-- `preflightStartSecrets` (`environment/prefetch-secrets.ts`) fires full scope fetches (both CLI
-  and Machine Identity) and validates auth + `required` keys before any port claim, Docker network,
-  volume, container, or migration starts; `dev` triggers it right after selection and awaits it
-  before named hosts, and `prepare()` reuses the cached scope promises. If boot fails after
-  containers have already started, `teardownFailedBoot` removes those containers without touching
-  volumes or any other live run's services.
+- `preflightStartSecrets` (`environment/prefetch-secrets.ts`) awaits every scope's fetch, so expired
+  auth or a missing `required` key stops the run before its claim and first container. `start()`
+  does so before the port block too; `dev` starts it right after the selection, overlaps the checks,
+  preflight and port allocation, and awaits it before named hosts (before removing a stack under
+  `--replace-stale`, which no retry undoes). If boot fails after containers started,
+  `teardownFailedBoot` removes those containers, never a volume or another live run's services.
 - `toCliError` turns any `SecretsError` into its message and `Fix:` line, which is why `errors.ts`
   imports nothing.
 - Secrets are listed over HTTP (v4, imports beneath the folder's own values). A universal-auth
