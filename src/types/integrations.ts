@@ -1,10 +1,10 @@
-import type { AppConfig, SecretsScopeInput } from "./app";
+import type { AnyApps, SecretsScopeInput } from "./app";
 import type { PreflightStep, SetupCheck } from "./commands";
 import type { DevConfig } from "./config";
 import type { AnyDevEnvironment } from "./environment";
 import type { DevHooks, HookContext } from "./hooks";
 import type { ResolvedApp } from "./resolved";
-import type { ServiceConfig } from "./service";
+import type { AnyServices } from "./service";
 
 /**
  * The app and service keys an integration adds to a config, as string literal
@@ -84,10 +84,7 @@ export type ProfileIntegrationOptions<TOptions extends object> = [
 		};
 
 /** A config as an integration sees it: keys are only known as strings. */
-export type IntegrationConfig = DevConfig<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->;
+export type IntegrationConfig = DevConfig<AnyServices, AnyApps>;
 
 /** What {@link BuncargoIntegration.config} is told besides the config. */
 export interface IntegrationConfigContext {
@@ -224,7 +221,7 @@ export interface BuncargoIntegration<
 		ctx?: IntegrationConfigContext,
 	): IntegrationConfig;
 	/** Run beside the config's own hooks, after them. */
-	hooks?: DevHooks<Record<string, ServiceConfig>, Record<string, AppConfig>>;
+	hooks?: DevHooks<AnyServices, AnyApps>;
 	/** Shown by `buncargo doctor`, run by `buncargo setup`; fast ones by `dev`. */
 	setupChecks?: readonly SetupCheck[];
 	/** Run by `dev` with the terminal, before anything starts (a login). */
@@ -232,16 +229,14 @@ export interface BuncargoIntegration<
 	/** `buncargo <name> <command>` */
 	commands?: Readonly<Record<string, IntegrationCommand>>;
 	/** Labelled values for `buncargo env`, the run registry and BuncargoBar. */
-	describe?(
-		ctx: HookContext<Record<string, ServiceConfig>, Record<string, AppConfig>>,
-	): Record<string, string>;
+	describe?(ctx: HookContext<AnyServices, AnyApps>): Record<string, string>;
 	/**
 	 * Non-secret env vars exported to linked checkouts (`runs.json` `exports`).
 	 * Called with the active run's selection, so an integration only exports
 	 * endpoints whose app or service is actually running.
 	 */
 	exportEnv?(
-		ctx: HookContext<Record<string, ServiceConfig>, Record<string, AppConfig>>,
+		ctx: HookContext<AnyServices, AnyApps>,
 	): Record<string, string> | undefined;
 	/** Env this integration adds to one app's process, beneath the app's own `envVars`. */
 	appEnv?(app: IntegrationAppContext): Record<string, string> | undefined;
@@ -252,7 +247,7 @@ export interface BuncargoIntegration<
 	 */
 	beforeApp?(
 		app: string,
-		ctx: HookContext<Record<string, ServiceConfig>, Record<string, AppConfig>>,
+		ctx: HookContext<AnyServices, AnyApps>,
 		options?: { readonly respawn?: boolean },
 	): void | Promise<void>;
 	/**
@@ -290,9 +285,7 @@ export interface IntegrationStack {
 	 * services, beside `compose up`, and expected to return once it is ready.
 	 * `ctx.exec` runs commands in the checkout's env.
 	 */
-	up(
-		ctx: HookContext<Record<string, ServiceConfig>, Record<string, AppConfig>>,
-	): Promise<void>;
+	up(ctx: HookContext<AnyServices, AnyApps>): Promise<void>;
 	/**
 	 * The command that stops it, run from the checkout (or the home directory
 	 * once the checkout is gone). Recorded in the run registry, so the sweep can

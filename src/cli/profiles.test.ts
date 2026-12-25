@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useTempDirs } from "../core/test-env.testing";
-import { requireConfigLocation } from "../loader";
+import { requireConfigLocation } from "../loader/find-config-file";
 import { CliError } from "./errors";
 import { loadStartPlan } from "./profile-compat";
 import { selectProfileApps } from "./run-cli";

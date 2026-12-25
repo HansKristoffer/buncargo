@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import type { ResolvedService } from "../types";
+import { findRootConfigFile } from "./git-remote";
 import { readPackageJson } from "./package-manager";
 import { sha256Hex } from "./sha256";
 
@@ -47,13 +48,7 @@ export function findMonorepoRoot(startDir?: string): string {
 	let gitDir: string | undefined;
 	for (;;) {
 		if (readPackageJson(dir)?.workspaces) return dir;
-		if (
-			configDir === undefined &&
-			(existsSync(resolve(dir, "dev.config.ts")) ||
-				existsSync(resolve(dir, "dev.config.js")))
-		) {
-			configDir = dir;
-		}
+		if (configDir === undefined && findRootConfigFile(dir)) configDir = dir;
 		if (
 			pnpmDir === undefined &&
 			existsSync(resolve(dir, "pnpm-workspace.yaml"))

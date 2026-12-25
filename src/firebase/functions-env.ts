@@ -18,11 +18,11 @@ import {
 } from "../core/secrets/scope";
 import { sha256Hex } from "../core/sha256";
 import type {
-	AppConfig,
+	AnyApps,
+	AnyServices,
 	EnvValues,
 	HookContext,
 	SecretsScopeInput,
-	ServiceConfig,
 } from "../types";
 import { functionsSourceDirs } from "./project";
 
@@ -255,10 +255,7 @@ export function writeFunctionsEnvFile(
 }
 
 /** The `beforeApp` context `functionsEnv.values` is computed from. */
-type FunctionsEnvContext = HookContext<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->;
+type FunctionsEnvContext = HookContext<AnyServices, AnyApps>;
 
 /** Options for rendering a Cloud Functions `.env` file before emulators start. */
 export interface FirebaseFunctionsEnvOptions {
@@ -327,8 +324,8 @@ export async function loadFunctionsEnvValues(
 	if (secrets) {
 		const { describeSecretsError, fetchEachScope } =
 			await import("../core/secrets/index");
-		// Fetched, not `loadScopeSecrets`: a key overridden in the developer's
-		// shell is kept in `functions/.env` with the shell's value, not dropped.
+		// Without `withoutExported`: a key overridden in the developer's shell is
+		// kept in `functions/.env` with the shell's value, not dropped.
 		const layers = await fetchEachScope(
 			resolveScopes(secrets, secretDefaults),
 			{ signal: ctx.signal, warning: describeSecretsError },

@@ -12,7 +12,7 @@ const COMMAND_FILE = "last-command";
 
 /**
  * Mark that a buncargo command ran in a checkout, given as its run records
- * it (`findCheckoutRoot`). Never throws.
+ * it (`resolveConfigLocation`). Never throws.
  */
 export function noteCheckoutCommand(root: string): void {
 	try {

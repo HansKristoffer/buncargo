@@ -1,4 +1,6 @@
 import type {
+	AnyApps,
+	AnyServices,
 	AppConfig,
 	AppOptions,
 	AppOverlayConfig,
@@ -187,10 +189,7 @@ export const SEED_KEYS = {
 	secrets: "shape",
 	check: "function",
 	forceExit: "boolean",
-} as const satisfies Record<
-	keyof SeedConfig<Record<string, ServiceConfig>, Record<string, AppConfig>>,
-	FieldCheck
->;
+} as const satisfies Record<keyof SeedConfig<AnyServices, AnyApps>, FieldCheck>;
 
 export const SECRETS_KEYS = {
 	projectId: "string",

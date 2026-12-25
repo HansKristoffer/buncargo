@@ -1,4 +1,6 @@
 import { resolve } from "node:path";
+import { interpolateCliName } from "../core/runtime-flags";
+import { plural } from "../core/style";
 import type { PrismaConfig, ResolvedService } from "../types";
 import { resolvePrismaConfig } from "./config";
 import { LOOPBACK_HOSTNAMES } from "./foreign-urls";
@@ -85,4 +87,18 @@ export async function missingAppliedMigrations(
 	} catch {
 		return undefined;
 	}
+}
+
+/** What is wrong with a database {@link missingAppliedMigrations} found, then the way past it. */
+export function squashedChainLines(
+	database: string,
+	missing: readonly string[],
+): string[] {
+	const count = plural(missing.length, "migration");
+	return [
+		`${database} applied ${count} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten.`,
+		interpolateCliName(
+			"Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes. Ask before running it.",
+		),
+	];
 }

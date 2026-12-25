@@ -11,10 +11,9 @@ import {
 	applyInfisicalProjectConfig,
 	describeSecretsError,
 	ensureSecretsSession,
+	fetchScopeSecrets,
 	type InfisicalScope,
 	loadAppSecrets,
-	loadScopeSecrets,
-	missingRequiredSecrets,
 	readInfisicalProjectId,
 	requiredSecretKeys,
 	resolveScopes,
@@ -22,6 +21,7 @@ import {
 import {
 	applySecretDefaults,
 	mergeSecretsConfig,
+	missingRequiredSecrets,
 	secretMatcher,
 } from "./scope";
 
@@ -103,7 +103,7 @@ describe("shared request cancellation", () => {
 			const infisical = start({ holdRequests: true });
 			const controllers = [new AbortController(), new AbortController()];
 			const pending = controllers.map((controller) =>
-				loadScopeSecrets(scopeOf("p1"), {
+				fetchScopeSecrets(scopeOf("p1"), {
 					signal: controller.signal,
 				}),
 			);
@@ -131,14 +131,14 @@ describe("shared request cancellation", () => {
 		const infisical = start({ holdCli: true });
 		infisical.projects.p2 = { secrets: { KEY: "second" } };
 		const controller = new AbortController();
-		const first = loadScopeSecrets(scopeOf("p1"), {
+		const first = fetchScopeSecrets(scopeOf("p1"), {
 			signal: controller.signal,
 		});
 		const cancelled = first.then(
 			() => "fulfilled",
 			(error) => error,
 		);
-		const second = loadScopeSecrets(scopeOf("p2"));
+		const second = fetchScopeSecrets(scopeOf("p2"));
 		void second.catch(() => {});
 		await until(() => infisical.cliCalls().length > 0, {
 			what: "the held CLI run",
@@ -249,7 +249,7 @@ describe("loadAppSecrets", () => {
 		});
 		infisical.projects.p2 = { secrets: { B: "2" } };
 
-		expect(await loadScopeSecrets(scopeOf("p2"))).toEqual({ B: "2" });
+		expect(await fetchScopeSecrets(scopeOf("p2"))).toEqual({ B: "2" });
 		expect(infisical.requests).toEqual([
 			"GET /api/v4/secrets",
 			"GET /api/v1/organization",
@@ -261,7 +261,7 @@ describe("loadAppSecrets", () => {
 
 		// The project's next scope goes to org-c straight away, reusing its exchanged token.
 		infisical.requests.length = 0;
-		expect(await loadScopeSecrets(scopeOf("p2", { path: "/other" }))).toEqual({
+		expect(await fetchScopeSecrets(scopeOf("p2", { path: "/other" }))).toEqual({
 			B: "2",
 		});
 		expect(infisical.requests).toEqual(["GET /api/v4/secrets"]);
@@ -332,7 +332,7 @@ describe("loadAppSecrets", () => {
 			api: { OPENAI_API_KEY: "sk-project" },
 			web: { OPENAI_API_KEY: "sk-project" },
 		});
-		await loadScopeSecrets(scopeOf("p1"));
+		await fetchScopeSecrets(scopeOf("p1"));
 		expect(infisical.cliCalls()).toEqual([]);
 		expect(infisical.requests).toEqual([
 			"POST /api/v1/auth/universal-auth/login",
@@ -377,16 +377,16 @@ describe("loadAppSecrets", () => {
 	it("reports MFA instead of guessing", async () => {
 		start({ mfaOrganizations: ["org-mfa"] });
 		await expect(
-			loadScopeSecrets(scopeOf("p1", { organizationId: "org-mfa" })),
+			fetchScopeSecrets(scopeOf("p1", { organizationId: "org-mfa" })),
 		).rejects.toThrow("requires MFA");
 	});
 });
 
-describe("loadScopeSecrets with a machine identity", () => {
+describe("fetchScopeSecrets with a machine identity", () => {
 	it("reads the machine identity file in the home, for its own instance only", async () => {
 		const infisical = start();
 		writeIdentityFile(infisical.siteUrl);
-		expect(await loadScopeSecrets(scopeOf("p1"))).toEqual({
+		expect(await fetchScopeSecrets(scopeOf("p1"))).toEqual({
 			OPENAI_API_KEY: "sk-project",
 		});
 		expect(infisical.cliCalls()).toEqual([]);
@@ -394,13 +394,13 @@ describe("loadScopeSecrets with a machine identity", () => {
 		// Another instance's identity is never sent here: the CLI session is used.
 		clearScopeSecretsCache();
 		writeIdentityFile("https://other.example.com");
-		await loadScopeSecrets(scopeOf("p1")).catch(() => {});
+		await fetchScopeSecrets(scopeOf("p1")).catch(() => {});
 		expect(infisical.cliCalls().length).toBeGreaterThan(0);
 	});
 
 	it("names the scope when Infisical has no such project", async () => {
 		start();
-		const error = await loadScopeSecrets(scopeOf("nope")).catch(
+		const error = await fetchScopeSecrets(scopeOf("nope")).catch(
 			(caught: unknown) => caught,
 		);
 		expect(describeSecretsError(error)).toBe(
@@ -934,14 +934,16 @@ describe("layered scopes", () => {
 it("retries a rejected session token after login and clears settled tokens", async () => {
 	const infisical = start({ cliFails: true });
 	const scope = scopeOf("p1");
-	await expect(loadScopeSecrets(scope)).rejects.toThrow("No Infisical session");
+	await expect(fetchScopeSecrets(scope)).rejects.toThrow(
+		"No Infisical session",
+	);
 	infisical.signIn();
-	expect(await loadScopeSecrets(scope)).toEqual({
+	expect(await fetchScopeSecrets(scope)).toEqual({
 		OPENAI_API_KEY: "sk-project",
 	});
 	expect(infisical.cliCalls()).toHaveLength(2);
 	clearScopeSecretsCache();
-	await loadScopeSecrets(scope);
+	await fetchScopeSecrets(scope);
 	expect(infisical.cliCalls()).toHaveLength(3);
 });
 
@@ -949,21 +951,21 @@ describe("a session token Infisical stopped accepting", () => {
 	it("is asked for again once, for the next scope of a long run", async () => {
 		const infisical = start();
 		infisical.projects.p2 = { secrets: { B: "2" } };
-		await loadScopeSecrets(scopeOf("p1"));
+		await fetchScopeSecrets(scopeOf("p1"));
 		infisical.rotateSession();
 
-		expect(await loadScopeSecrets(scopeOf("p2"))).toEqual({ B: "2" });
+		expect(await fetchScopeSecrets(scopeOf("p2"))).toEqual({ B: "2" });
 		expect(infisical.cliCalls()).toHaveLength(2);
 	});
 
 	it("is asked for again when the organization exchange refuses it", async () => {
 		const infisical = start({ cliOrganization: "org-a" });
 		infisical.projects.p2 = { secrets: { B: "2" } };
-		await loadScopeSecrets(scopeOf("p1"));
+		await fetchScopeSecrets(scopeOf("p1"));
 		infisical.rotateSession();
 
 		expect(
-			await loadScopeSecrets(scopeOf("p2", { organizationId: "org-b" })),
+			await fetchScopeSecrets(scopeOf("p2", { organizationId: "org-b" })),
 		).toEqual({ B: "2" });
 		expect(infisical.cliCalls()).toHaveLength(2);
 	});
@@ -973,7 +975,7 @@ describe("a session token Infisical stopped accepting", () => {
 		const load = (project: string, organizationId: string) => {
 			infisical.projects[project] = { secrets: { KEY: project } };
 			const scope = scopeOf(project, { organizationId });
-			return loadScopeSecrets(scope);
+			return fetchScopeSecrets(scope);
 		};
 		await Promise.all([load("p1", "org-b"), load("p2", "org-c")]);
 
@@ -989,7 +991,7 @@ describe("a session token Infisical stopped accepting", () => {
 		// had ended in another error.
 		infisical.expireExchanges();
 		const missing = scopeOf("gone", { organizationId: "org-b" });
-		await expect(loadScopeSecrets(missing)).rejects.toThrow("HTTP 404");
+		await expect(fetchScopeSecrets(missing)).rejects.toThrow("HTTP 404");
 		infisical.expireExchanges();
 		infisical.rotateSession();
 		expect(await load("p6", "org-b")).toEqual({ KEY: "p6" });
@@ -1003,7 +1005,7 @@ describe("a session token Infisical stopped accepting", () => {
 		});
 		const load = (project: string) => {
 			infisical.projects[project] = { secrets: { KEY: project } };
-			return loadScopeSecrets(scopeOf(project));
+			return fetchScopeSecrets(scopeOf(project));
 		};
 		// Each finds the owner by itself: both still hold the exchanged token.
 		await Promise.all([load("p1"), load("p2")]);
@@ -1016,11 +1018,11 @@ describe("a session token Infisical stopped accepting", () => {
 		const infisical = start();
 		infisical.projects.p2 = { secrets: { B: "2" } };
 		infisical.projects.p3 = { secrets: { C: "3" } };
-		await loadScopeSecrets(scopeOf("p1"));
+		await fetchScopeSecrets(scopeOf("p1"));
 		infisical.requests.length = 0;
 		infisical.revokeSession();
 
-		const error = await loadScopeSecrets(scopeOf("p2")).catch(
+		const error = await fetchScopeSecrets(scopeOf("p2")).catch(
 			(caught: unknown) => caught,
 		);
 
@@ -1032,7 +1034,7 @@ describe("a session token Infisical stopped accepting", () => {
 		expect(infisical.requests).toEqual(["GET /api/v4/secrets"]);
 
 		// Subsequent scope in the same run hits the negative cache with zero HTTP or CLI calls.
-		const nextError = await loadScopeSecrets(scopeOf("p3")).catch(
+		const nextError = await fetchScopeSecrets(scopeOf("p3")).catch(
 			(caught: unknown) => caught,
 		);
 		expect(nextError).toBeInstanceOf(InfisicalLoginError);
@@ -1045,13 +1047,13 @@ describe("a session token Infisical stopped accepting", () => {
 		infisical.projects.p2 = { secrets: { B: "2" } };
 		infisical.projects.p3 = { secrets: { C: "3" } };
 		infisical.projects.p4 = { secrets: { D: "4" } };
-		await loadScopeSecrets(scopeOf("p1"));
+		await fetchScopeSecrets(scopeOf("p1"));
 		infisical.revokeSession();
 
 		const results = await Promise.allSettled([
-			loadScopeSecrets(scopeOf("p2")),
-			loadScopeSecrets(scopeOf("p3")),
-			loadScopeSecrets(scopeOf("p4")),
+			fetchScopeSecrets(scopeOf("p2")),
+			fetchScopeSecrets(scopeOf("p3")),
+			fetchScopeSecrets(scopeOf("p4")),
 		]);
 
 		for (const result of results) {
@@ -1091,10 +1093,10 @@ it("does not reuse a machine-auth scope after credentials change", async () => {
 	const infisical = start();
 	const scope = scopeOf("p1");
 	exportIdentity("right");
-	await loadScopeSecrets(scope);
+	await fetchScopeSecrets(scope);
 
 	exportIdentity("wrong");
-	await expect(loadScopeSecrets(scope)).rejects.toThrow(
+	await expect(fetchScopeSecrets(scope)).rejects.toThrow(
 		"universal-auth login failed (HTTP 401)",
 	);
 	expect(infisical.cliCalls()).toEqual([]);
@@ -1110,7 +1112,7 @@ describe("an expired session", () => {
 		const infisical = start({ cliLogin: "prompt" });
 
 		const startedAt = performance.now();
-		const failure = await loadScopeSecrets(scopeOf("p1")).catch(
+		const failure = await fetchScopeSecrets(scopeOf("p1")).catch(
 			(error: unknown) => error,
 		);
 		const elapsedMs = performance.now() - startedAt;
@@ -1128,7 +1130,7 @@ describe("an expired session", () => {
 	it("bounds a CLI that waits on a login without a word", async () => {
 		const infisical = start({ cliLogin: "hang" });
 
-		const failure = await loadScopeSecrets(scopeOf("p1")).catch(
+		const failure = await fetchScopeSecrets(scopeOf("p1")).catch(
 			(error: unknown) => error,
 		);
 
@@ -1189,7 +1191,7 @@ describe("ensureSecretsSession", () => {
 		const scope = scopeOf("p1");
 
 		await ensureSecretsSession([scope, scopeOf("p2")]);
-		await loadScopeSecrets(scope);
+		await fetchScopeSecrets(scope);
 
 		expect(infisical.cliCalls()).toHaveLength(1);
 	});
@@ -1215,7 +1217,7 @@ describe("ensureSecretsSession", () => {
 		process.env.BUNCARGO_INFISICAL_PATH = notExecutable;
 
 		await ensureSecretsSession([scopeOf("p1")]);
-		await expect(loadScopeSecrets(scopeOf("p1"))).rejects.toThrow(
+		await expect(fetchScopeSecrets(scopeOf("p1"))).rejects.toThrow(
 			"The Infisical CLI is not installed.",
 		);
 	});

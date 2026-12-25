@@ -1,13 +1,13 @@
-import type { AppConfig, AppOptions } from "./app";
+import type { AnyApps, AppOptions } from "./app";
 import type { DevConfig, EnvValues } from "./config";
-import type { LinkConfig, ResolvedLinkConfig } from "./links";
+import type { AnyLinks, ResolvedLinkConfig } from "./links";
 import type {
+	AnyServices,
 	BuiltInHealthCheck,
 	DockerComposeServiceRaw,
 	DockerPresetName,
 	HealthCheckFn,
 	ResolvedMinioBucket,
-	ServiceConfig,
 	ServiceEnvValueSource,
 	UrlBuilderFn,
 } from "./service";
@@ -224,13 +224,10 @@ export interface ResolvedFields<TServices, TApps> {
  * the declared ones, for the computed key types.
  */
 export type ResolvedDevConfig<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
 	TEnv extends EnvValues = EnvValues,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TLinks extends AnyLinks = AnyLinks,
 > = Omit<
 	DevConfig<TServices, TApps, TEnv, TLinks>,
 	"services" | "apps" | "links" | "egressGuard"

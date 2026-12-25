@@ -1,4 +1,4 @@
-import type { AppConfig, SecretsScopeInput } from "./app";
+import type { AnyApps, SecretsScopeInput } from "./app";
 import type { PortOffsetProvenance } from "./cli";
 import type { GeneratedFileConfig } from "./commands";
 import type {
@@ -24,23 +24,24 @@ import type {
 import type { ExecOptions, ExecResult } from "./hooks";
 import type { BuncargoIntegration } from "./integrations";
 import type {
+	ClaimHoldOptions,
 	ServicesStarted,
 	StartOptions,
 	StopOptions,
 	WithServicesOptions,
 } from "./lifecycle";
-import type { LinkConfig, ResolvedLink, ResolvedLinks } from "./links";
+import type { AnyLinks, ResolvedLink, ResolvedLinks } from "./links";
 import type { PrismaRunner, SeedOutcome, SeedRunOptions } from "./preparation";
 import type { ResolvedApps, ResolvedServices } from "./resolved";
-import type { ContainerRuntimeName, ServiceConfig } from "./service";
+import type { AnyServices, ContainerRuntimeName } from "./service";
 
 /**
  * Process IDs of the dev servers a start spawned, by app. An app it did not
  * spawn (reused, left out, or with no `devCommand`) has none.
  */
-export type DevServerPids<
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
-> = { [TName in Extract<keyof TApps, string>]?: number };
+export type DevServerPids<TApps extends AnyApps = AnyApps> = {
+	[TName in Extract<keyof TApps, string>]?: number;
+};
 
 /** Tunnel rows passed to `logInfo` for public URL lines (matches `PublicTunnel` without `close`) */
 export interface DevEnvironmentTunnelLog {
@@ -63,11 +64,8 @@ export type PublicTunnelHandle = DevEnvironmentTunnelLog & {
 
 /** Options for {@link DevEnvironment.openPublicTunnels}. */
 export interface OpenPublicTunnelsOptions<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
 > {
 	signal?: AbortSignal;
 	/** Subset of expose targets by name; omit for all `expose: true` services/apps. */
@@ -81,8 +79,8 @@ export interface OpenPublicTunnelsOptions<
 
 /** Result of {@link DevEnvironment.openPublicTunnels}. */
 export interface OpenPublicTunnelsResult<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 > {
 	publicUrls: ComputedPublicUrls<TServices, TApps>;
 	tunnels: PublicTunnelHandle[];
@@ -91,10 +89,10 @@ export interface OpenPublicTunnelsResult<
 
 /** The dev environment `createDevEnvironment()` returns. */
 export interface DevEnvironment<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TEnv extends EnvValues = EnvValues,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TLinks extends AnyLinks = AnyLinks,
 > {
 	/** Container project name (includes the suffix, if set) */
 	readonly projectName: string;
@@ -299,12 +297,9 @@ export interface DevEnvironment<
 	 * `start()` does this itself; call it first to set the idle hold, where
 	 * `false` keeps the containers as long as the checkout exists. Idempotent.
 	 */
-	claimRun(options?: {
-		signal?: AbortSignal;
-		idleTimeoutMs?: number | false;
-		/** The hold when `idleTimeoutMs` gives none; `options.autoShutdown` overrides it. */
-		defaultIdleTimeoutMs?: number | false;
-	}): Promise<void>;
+	claimRun(
+		options?: ClaimHoldOptions & { signal?: AbortSignal },
+	): Promise<void>;
 	/** Release the claim: containers are held for the idle timeout, then removed. */
 	releaseRun(): Promise<void>;
 	/** Start the machine-wide watchdog unless it is already running. */
@@ -345,24 +340,14 @@ export interface SuffixedEnvironmentOptions {
 // Names in option types are widened to `string`: app keys in a parameter
 // position would keep a concrete environment from being assignable to this one.
 export interface AnyDevEnvironment extends Omit<
-	DevEnvironment<
-		Record<string, ServiceConfig>,
-		Record<string, AppConfig>,
-		EnvValues,
-		Record<string, LinkConfig>
-	>,
+	DevEnvironment<AnyServices, AnyApps, EnvValues, AnyLinks>,
 	"openPublicTunnels" | "withSuffix" | "links"
 > {
 	readonly links: Readonly<Record<string, ResolvedLink | undefined>>;
 	openPublicTunnels(options?: {
 		names?: string[];
 		waitForHealthy?: string[];
-	}): Promise<
-		OpenPublicTunnelsResult<
-			Record<string, ServiceConfig>,
-			Record<string, AppConfig>
-		>
-	>;
+	}): Promise<OpenPublicTunnelsResult<AnyServices, AnyApps>>;
 	withSuffix(
 		suffix: string,
 		options?: SuffixedEnvironmentOptions,

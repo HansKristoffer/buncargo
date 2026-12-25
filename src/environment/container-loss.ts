@@ -1,3 +1,4 @@
+import { pick } from "hanzio";
 import {
 	buncargoContainersOn,
 	type ContainerRuntimeAdapter,
@@ -9,7 +10,6 @@ import {
 	removalActor,
 } from "../core/removal-log";
 import { formatWarn } from "../core/style";
-import { resolveComposeServiceNames } from "../planning";
 import type { ResolvedService } from "../types";
 import { composeServicesOf } from "./stacks";
 
@@ -25,26 +25,18 @@ interface LossTarget extends TeardownTarget {
 }
 
 /**
- * Why this run's containers are gone, or `undefined` while they are all
- * there (or the runtime cannot say).
- *
- * For failure paths only: it lists the runtime's containers, and a run that
- * is working has no reason to pay for that. `since` is when the run claimed
- * them, so a removal from before this run is not blamed for its failure.
+ * Why this run's containers are gone, or `undefined` while they are all there
+ * or the runtime cannot say. Lists the runtime's containers, so for failure
+ * paths only. `since` is when the run claimed them: no earlier removal is blamed.
  */
 export async function explainMissingContainers(
 	target: LossTarget,
 	since: number,
 ): Promise<string | undefined> {
-	const selected = Object.fromEntries(
-		target.selectedServiceKeys.flatMap((key) => {
-			const service = target.services[key];
-			return service ? [[key, service]] : [];
-		}),
+	const compose = composeServicesOf(
+		pick(target.services, target.selectedServiceKeys),
 	);
-
-	const compose = composeServicesOf(selected);
-	const expected = resolveComposeServiceNames(compose, Object.keys(compose));
+	const expected = Object.values(compose).map((service) => service.serviceName);
 	if (expected.length === 0) return undefined;
 
 	let present: Set<string>;
@@ -94,12 +86,8 @@ export function recordTeardown(
 }
 
 /**
- * Run `work`, and when it fails while the containers it depends on are
- * gone, say who removed them before the error goes on.
- *
- * The error itself is usually a refused connection, which says nothing about
- * the cause. The explanation is printed rather than folded into the error, so
- * a caller that matches on the error still sees the original.
+ * Run `work`, and when it fails while its containers are gone, print who
+ * removed them. The error is rethrown untouched, for callers that match on it.
  */
 export async function withLossNotice<T>(
 	explain: () => Promise<string | undefined>,

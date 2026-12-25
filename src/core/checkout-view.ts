@@ -1,7 +1,8 @@
 import { isDefined } from "hanzio";
 import type {
+	AnyApps,
 	AnyDevOptions,
-	AppConfig,
+	AnyServices,
 	EnvValues,
 	EnvVarsBuilder,
 	EnvVarsContext,
@@ -15,7 +16,6 @@ import type {
 	ResolvedLinkConfig,
 	ResolvedService,
 	ResolvedServices,
-	ServiceConfig,
 } from "../types";
 import { capturedEnv, secretCaptureEnvKeys } from "./captured-values";
 import { buildSharedEnvValues } from "./env";
@@ -41,8 +41,6 @@ import {
 import { hostsMode, profileHostsMode, profileUrlHost } from "./runtime-flags";
 import { workspaceId } from "./workspace-identity";
 
-type AnyServices = Record<string, ServiceConfig>;
-type AnyApps = Record<string, AppConfig>;
 /** A config's `env`, written for its own keys, which nothing here knows. */
 type ConfigEnvBuilder = (...args: never[]) => EnvValues;
 

@@ -3,7 +3,7 @@ import { loadRuns, publishRun, retireRuns } from "../core/run-registry";
 import { ownRunEntry } from "../core/run-registry.testing";
 import { useTempDirs } from "../core/test-env.testing";
 import type { PublicTunnel } from "../core/tunnel";
-import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
+import type { AnyApps, AnyServices, DevEnvironment } from "../types";
 import { createTunnelCoordinator } from "./dev-tunnels";
 
 const tempDir = useTempDirs();
@@ -20,10 +20,7 @@ function dbEnvironment(overrides: object = {}) {
 		clearPublicUrls: () => {},
 		logInfo: () => {},
 		...overrides,
-	} as unknown as DevEnvironment<
-		Record<string, ServiceConfig>,
-		Record<string, AppConfig>
-	>;
+	} as unknown as DevEnvironment<AnyServices, AnyApps>;
 }
 
 function planDbExpose(coordinator: ReturnType<typeof createTunnelCoordinator>) {
@@ -131,10 +128,7 @@ it("inherits a reused app's tunnel URL from the live run serving it, on its port
 		},
 		clearPublicUrls: () => {},
 		logInfo: () => {},
-	} as unknown as DevEnvironment<
-		Record<string, ServiceConfig>,
-		Record<string, AppConfig>
-	>;
+	} as unknown as DevEnvironment<AnyServices, AnyApps>;
 	const row = (name: string, port: number, urls: object = {}) => ({
 		name,
 		port,

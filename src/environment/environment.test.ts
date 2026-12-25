@@ -11,15 +11,12 @@ import {
 	useTempDirs,
 	withEnv,
 } from "../core/test-env.testing";
-import type { DevConfig, ServiceConfig } from "../types";
+import type { AnyServices, DevConfig } from "../types";
 import { createDevEnvironment, internalsOf } from ".";
 
 function createBaseConfig(
-	options?: DevConfig<
-		Record<string, ServiceConfig>,
-		Record<string, never>
-	>["options"],
-): DevConfig<Record<string, ServiceConfig>, Record<string, never>> {
+	options?: DevConfig<AnyServices, Record<string, never>>["options"],
+): DevConfig<AnyServices, Record<string, never>> {
 	return {
 		projectPrefix: "myapp",
 		services: {
@@ -270,9 +267,6 @@ describe("createDevEnvironment env builders", () => {
 	});
 
 	it("rewrites app URLs when named hosts are activated", () => {
-		// This one does not depend on the CI gate today, since the plan is built
-		// from config and activated explicitly. But clearing `CI` alone reads as
-		// if it did, which is the half-measure that broke the sibling test.
 		withEnv({ BUNCARGO_HOSTS: undefined }, () => {
 			const env = createDevEnvironment(
 				defineDevConfig({
@@ -429,8 +423,6 @@ describe("suffixed environments", () => {
 		);
 	});
 
-	// Sharing a configured file, `ci` overwrote the dev stack's model with
-	// its tmpfs one, and threw with `writeStrategy: "if-missing"`.
 	it("puts its compose file beside an explicitly configured one", () => {
 		const root = createWorktreeRoot("explicit");
 		const config = {
@@ -519,8 +511,6 @@ describe("createDevEnvironment integrations", () => {
 	});
 });
 
-// `unsetEnv` was module state: the environment built last decided for every
-// environment in the process.
 it("keeps each environment's own unsetEnv from the commands it runs", async () => {
 	const root = createWorktreeRoot("unset-env");
 	const environment = (unsetEnv: string[]) =>

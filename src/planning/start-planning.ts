@@ -1,27 +1,10 @@
-import { must, pick } from "hanzio";
+import { isRecord, pick } from "hanzio";
 import type { DockerComposeNode, ResolvedApp, ResolvedService } from "../types";
 
 export interface StartPlan {
 	appNames: string[];
 	apps: Record<string, ResolvedApp>;
 	requiredServiceKeys: string[];
-}
-
-export function getComposeServiceName(
-	services: Readonly<Record<string, ResolvedService>>,
-	serviceKey: string,
-): string {
-	return must(services[serviceKey], `Unknown service key "${serviceKey}"`)
-		.serviceName;
-}
-
-export function resolveComposeServiceNames(
-	services: Readonly<Record<string, ResolvedService>>,
-	serviceKeys: string[],
-): string[] {
-	return serviceKeys.map((serviceKey) =>
-		getComposeServiceName(services, serviceKey),
-	);
 }
 
 /** Throws for a name in `onlyApps` that is not one of `apps`' keys. */
@@ -67,22 +50,13 @@ export function appDependents<TApp>(
 	seed: (app: TApp) => boolean,
 	edges: (app: TApp) => readonly string[] | undefined,
 ): Set<string> {
-	const entries = Object.entries(apps);
-	const reached = new Set(
-		entries.filter(([, app]) => seed(app)).map(([name]) => name),
+	const picked = (name: string) =>
+		Object.hasOwn(apps, name) && seed(apps[name]);
+	return new Set(
+		Object.keys(apps).filter((name) =>
+			appClosure(apps, [name], edges).some(picked),
+		),
 	);
-	let grew = reached.size > 0;
-	while (grew) {
-		grew = false;
-		for (const [name, app] of entries) {
-			if (reached.has(name)) continue;
-			if (edges(app)?.some((dependency) => reached.has(dependency))) {
-				reached.add(name);
-				grew = true;
-			}
-		}
-	}
-	return reached;
 }
 
 /**
@@ -130,29 +104,19 @@ function readServiceDependencies(
 		return [];
 	}
 
-	if (Array.isArray(dependencies)) {
-		if (dependencies.some((name) => typeof name !== "string")) {
-			throw new Error(
-				`Service "${serviceName}" has malformed Compose depends_on`,
-			);
-		}
+	const isNameList =
+		Array.isArray(dependencies) &&
+		dependencies.every((name) => typeof name === "string");
+	if (isNameList) return dependencies.map((name) => [name, undefined]);
 
-		return dependencies.map((name) => [name, undefined]);
-	}
-
-	if (dependencies === null || typeof dependencies !== "object") {
+	if (!isRecord(dependencies)) {
 		throw new Error(
 			`Service "${serviceName}" has malformed Compose depends_on`,
 		);
 	}
 
 	return Object.entries(dependencies).map(([name, definition]) => {
-		if (
-			definition !== undefined &&
-			(definition === null ||
-				typeof definition !== "object" ||
-				Array.isArray(definition))
-		) {
+		if (definition !== undefined && !isRecord(definition)) {
 			throw new Error(
 				`Service "${serviceName}" has malformed dependency on "${name}"`,
 			);

@@ -9,7 +9,7 @@ import {
 	detachedRunMode,
 	interpolateCliName,
 } from "../core/runtime-flags";
-import { findCheckoutRoot } from "../loader/find-config-file";
+import { resolveConfigLocation } from "../loader/find-config-file";
 import { runCommand } from "./command-spec";
 import {
 	hasCommand,
@@ -109,7 +109,7 @@ async function main(): Promise<void> {
 	let root: string | undefined;
 	if (usesCheckout) {
 		try {
-			root = findCheckoutRoot(process.cwd());
+			root = resolveConfigLocation(process.cwd())?.root;
 		} catch {
 			// A missing BUNCARGO_CONFIG is reported by the command itself; `--help` still prints.
 		}

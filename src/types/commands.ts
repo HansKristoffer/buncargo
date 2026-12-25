@@ -1,4 +1,4 @@
-import type { AppConfig, AppWatchConfig, SecretsScopeInput } from "./app";
+import type { AnyApps, AppWatchConfig, SecretsScopeInput } from "./app";
 import type { EgressGuardOption, EnvValues, EnvVarsBuilder } from "./config";
 import type { AnyDevEnvironment } from "./environment";
 import type {
@@ -6,9 +6,9 @@ import type {
 	IntegrationAdds,
 	ProfileIntegrationOptions,
 } from "./integrations";
-import type { LinkConfig, ProfileLinkOverride, ResolvedLink } from "./links";
+import type { AnyLinks, ProfileLinkOverride, ResolvedLink } from "./links";
 import type { ResolvedEgressGuardConfig } from "./resolved";
-import type { ServiceConfig } from "./service";
+import type { AnyServices } from "./service";
 
 /** What a {@link SetupCheck} is handed. */
 export interface CheckContext {
@@ -338,9 +338,9 @@ export interface PredeployFailure {
 
 /** Shared fields of {@link ProfileConfig}. */
 interface ProfileConfigBase<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
-	TLinks extends Record<string, LinkConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
+	TLinks extends AnyLinks,
 	TServiceKey extends string,
 	TAppKey extends string,
 > {
@@ -364,12 +364,9 @@ interface ProfileConfigBase<
 /** A named profile for `buncargo dev --profile=<name>` (app selection, env, secrets, egressGuard, tasks, integrations and link overrides). */
 export type ProfileConfig<
 	TAppKey extends string = string,
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
+	TLinks extends AnyLinks = AnyLinks,
 	TServiceKey extends string = Extract<keyof TServices, string>,
 	TIntegrationOptions extends object = Record<string, object>,
 > = ProfileConfigBase<TServices, TApps, TLinks, TServiceKey, TAppKey> &

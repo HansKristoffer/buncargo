@@ -2,13 +2,13 @@ import { markExternalCheckout } from "../core/state-paths";
 import { sameEnv } from "../core/utils";
 import { createDevEnvironment } from "../environment";
 import type {
+	AnyApps,
 	AnyDevConfig,
 	AnyDevEnvironment,
-	AppConfig,
+	AnyServices,
 	DevConfig,
 	DevConfigLike,
 	DevEnvironmentFor,
-	ServiceConfig,
 } from "../types";
 import {
 	getCachedDevEnv,
@@ -215,10 +215,7 @@ async function importAndBuild(
 	// placeholder signatures so every concrete config stays assignable to it,
 	// which also means it cannot be handed to something that calls them.
 	const env = createDevEnvironment(
-		loaded as unknown as DevConfig<
-			Record<string, ServiceConfig>,
-			Record<string, AppConfig>
-		>,
+		loaded as unknown as DevConfig<AnyServices, AnyApps>,
 		{
 			containerRuntime: options.containerRuntime,
 			root,

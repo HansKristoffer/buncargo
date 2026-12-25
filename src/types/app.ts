@@ -1,7 +1,7 @@
 import type { ComputedPorts, ComputedUrls } from "./computed";
 import type { EnvValues, EnvVarsContext } from "./config";
-import type { LinkConfig } from "./links";
-import type { ServiceConfig } from "./service";
+import type { AnyLinks } from "./links";
+import type { AnyServices } from "./service";
 
 /** Configuration for an application (e.g., api, web). */
 export interface AppOptions<TStatic extends EnvValues = EnvValues> {
@@ -364,14 +364,14 @@ type NoUnknownAppKeys<T> = {
 /** `TApps` with every service and app name narrowed to the keys the config and its integrations declare. */
 // `envVars` is spelled out with `NoInfer`: a builder reading `ports.web` would
 // otherwise make `TApps` an inference target inside itself, and every app key
-// is lost to the `Record<string, AppConfig>` constraint. The `never` branch
-// keeps the no-apps instantiation assignable to `Record<string, AppConfig>`.
+// is lost to the `AnyApps` constraint. The `never` branch keeps the no-apps
+// instantiation assignable to `AnyApps`.
 export type TypedAppDefinitions<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TAddedServices extends string = never,
 	TAddedApps extends string = never,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TLinks extends AnyLinks = AnyLinks,
 > = {
 	[K in keyof TApps]: [TApps[K]] extends [never]
 		? TApps[K]
@@ -399,3 +399,6 @@ export type TypedAppDefinitions<
 					) => DeclaredAppEnvVars<TApps[K]>;
 				};
 };
+
+/** A config's apps with their keys unknown. */
+export type AnyApps = Record<string, AppConfig>;

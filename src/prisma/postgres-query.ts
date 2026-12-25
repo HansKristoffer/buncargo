@@ -42,8 +42,9 @@ export function queryPostgres<T>(
 				return await withSignal(sql.unsafe<T[]>(query).execute(), querySignal);
 			} finally {
 				// Ends an unanswered query too. `query.cancel()` would also raise an
-				// error nothing can catch, which ends a dev run.
-				await sql.close({ timeout: 0 });
+				// error nothing can catch, which ends a dev run. A failing close
+				// replaces neither the rows nor the query's own error.
+				await sql.close({ timeout: 0 }).catch(() => {});
 			}
 		},
 		timeoutMs,

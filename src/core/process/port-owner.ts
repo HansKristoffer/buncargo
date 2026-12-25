@@ -9,10 +9,10 @@ import {
 	dockerContainerPortOwners,
 	dockerListing,
 } from "../../docker/port-lookup";
-import { CONFIG_FILES } from "../../loader/find-config-file";
 import type { ContainerRuntimeName, PortContainerOwner } from "../../types";
 import { type Clock, MONOTONIC_CLOCK } from "../clock";
 import { pollWith } from "../deadline";
+import { CONFIG_FILENAMES } from "../git-remote";
 import { externalStackProjectName, getProjectName } from "../ports";
 import {
 	matchesProcessIdentityAsync,
@@ -521,7 +521,9 @@ export type PortOccupantAction = "reuse" | "kill" | "fail" | "free";
 
 /** A directory that is a checkout of its own: a Git clone or worktree, or a buncargo project. */
 function isCheckoutRoot(dir: string): boolean {
-	return [".git", ...CONFIG_FILES].some((name) => existsSync(join(dir, name)));
+	return [".git", ...CONFIG_FILENAMES].some((name) =>
+		existsSync(join(dir, name)),
+	);
 }
 
 export function classifyPortOccupant(

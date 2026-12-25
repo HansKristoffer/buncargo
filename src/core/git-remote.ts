@@ -20,7 +20,15 @@ export interface GitRemoteRepo {
 
 const CONFIG_EXTENSIONS = [".ts", ".js"] as const;
 /** Standard dev config filenames, in precedence order. */
-export const CONFIG_FILENAMES = ["dev.config.ts", "dev.config.js"] as const;
+export const CONFIG_FILENAMES: readonly string[] = [
+	"dev.config.ts",
+	"dev.config.js",
+];
+
+/** The config file's name directly in `root`, without walking up. */
+export function findRootConfigFile(root: string): string | null {
+	return CONFIG_FILENAMES.find((file) => existsSync(join(root, file))) ?? null;
+}
 
 /**
  * Parse a Git remote URL (HTTPS, SSH URL, git://, or SCP-like `git@host:org/repo.git`)

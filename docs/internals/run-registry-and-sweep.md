@@ -275,7 +275,7 @@ container or volume.
   `~/.buncargo/proxy-activity.json` at most once a minute (`hosts/proxy-activity.ts`), rewriting it
   every five minutes as a heartbeat; a missing or stale file means no daemon counts requests.
 - Commands: `bin.ts` touches `<root>/.buncargo/last-command` (`run-activity.ts`, root by
-  `findCheckoutRoot`) with one `utimes`, no fork or lock, since every command pays it.
+  `resolveConfigLocation`) with one `utimes`, no fork or lock, since every command pays it.
   `childProcessEnv` drops `BUNCARGO_DETACHED`, so a `buncargo dev` an app starts is not detached.
 - Each stop is recorded as `run-stopped` because the entry is gone soon after; `recentRunStops` is
   what `stop` and `ls` print.

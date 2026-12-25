@@ -1,5 +1,7 @@
 import type {
-	AppConfig,
+	AnyApps,
+	AnyLinks,
+	AnyServices,
 	BuncargoIntegration,
 	ComputedPorts,
 	ComputedUrls,
@@ -12,11 +14,9 @@ import type {
 	IntegrationAppKeys,
 	IntegrationOptions,
 	IntegrationServiceKeys,
-	LinkConfig,
 	MigrationConfig,
 	ProfileConfig,
 	SeedConfig,
-	ServiceConfig,
 	TaskConfig,
 	TypedAppDefinitions,
 } from "../types";
@@ -31,11 +31,11 @@ type AnyIntegrations = readonly BuncargoIntegration<IntegrationAdds>[];
  * integrations add.
  */
 type DefineDevConfigArg<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TEnv extends EnvValues,
 	TIntegrations extends AnyIntegrations,
-	TLinks extends Record<string, LinkConfig>,
+	TLinks extends AnyLinks,
 	TServiceKey extends string = Extract<keyof TServices, string>,
 	TAppKey extends string = Extract<keyof TApps, string>,
 	TAddedServices extends string = IntegrationServiceKeys<TIntegrations>,
@@ -101,11 +101,11 @@ type DefineDevConfigArg<
  * `ReturnType<typeof createMyDevConfig>`.
  */
 export function defineDevConfig<
-	const TServices extends Record<string, ServiceConfig>,
+	const TServices extends AnyServices,
 	const TEnv extends EnvValues,
 	const TIntegrations extends AnyIntegrations,
-	const TApps extends Record<string, AppConfig> = Record<never, never>,
-	const TLinks extends Record<string, LinkConfig> = Record<never, never>,
+	const TApps extends AnyApps = Record<never, never>,
+	const TLinks extends AnyLinks = Record<never, never>,
 	// Single-signature union (not overloads) keeps `tsc` elaborating property
 	// errors on the inner field instead of the call site. `TFactory` is only
 	// inferred when `config` is callable, so object literals stay `never`.

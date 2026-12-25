@@ -7,7 +7,7 @@ import {
 } from "../config/resolve";
 import { buildComposeModel } from "../docker-compose";
 import { planStart } from "../planning";
-import type { ServiceConfig } from "../types";
+import type { AnyServices, ServiceConfig } from "../types";
 import { ensureServicesRunning } from "./ensure-services";
 import {
 	fakeAppleRuntime,
@@ -173,7 +173,7 @@ describe("dependencies of unselected infrastructure", () => {
 	const db = (depends_on: unknown) =>
 		({ docker: { image: "postgres", depends_on } }) as ServiceConfig;
 
-	it.each<[string, Record<string, ServiceConfig>]>([
+	it.each<[string, AnyServices]>([
 		[
 			'Service "db" requires completion of "init", which must declare kind: "job"',
 			{

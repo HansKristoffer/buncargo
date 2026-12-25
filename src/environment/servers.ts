@@ -7,8 +7,13 @@ import {
 	resolveSelectedApps,
 	startableApps,
 } from "../planning";
-import type { DevEnvironment, ResolvedApp } from "../types";
-import type { AnyApps, AnyServices, DevEnvContext } from "./context";
+import type {
+	AnyApps,
+	AnyServices,
+	DevEnvironment,
+	ResolvedApp,
+} from "../types";
+import type { DevEnvContext } from "./context";
 import { type DevEnvVarsApi, runHook } from "./env-vars";
 import type { AppPipeline, Prepared } from "./pipeline";
 import type { ServerSessionSource } from "./server-session";

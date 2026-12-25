@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
+import type { AnyApps, AnyServices, DevEnvironment } from "../types";
 import { until } from "./test-env.testing";
 import {
 	resolveExposeTargets,
@@ -9,10 +9,7 @@ import {
 } from "./tunnel";
 import { type FakeCloudflared, fakeCloudflared } from "./tunnel.testing";
 
-function createEnv(): DevEnvironment<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
-> {
+function createEnv(): DevEnvironment<AnyServices, AnyApps> {
 	return {
 		services: {
 			postgres: { port: 5432, expose: true },
@@ -28,10 +25,7 @@ function createEnv(): DevEnvironment<
 			api: 3000,
 			web: 5173,
 		},
-	} as unknown as DevEnvironment<
-		Record<string, ServiceConfig>,
-		Record<string, AppConfig>
-	>;
+	} as unknown as DevEnvironment<AnyServices, AnyApps>;
 }
 
 describe("resolveExposeTargets", () => {

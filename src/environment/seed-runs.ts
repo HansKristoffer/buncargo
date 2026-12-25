@@ -9,21 +9,6 @@ import type { PreparedSeed } from "./pipeline";
 type AppPhase = AppLife["phase"];
 
 /**
- * A supervised run's seed after its apps (`seed.afterApps`): the run's own
- * seed, and a rerun each time an app in `seed.afterApps` whose data lives
- * only in memory (`ephemeralData`) comes back from a restart, since the
- * restart emptied it. One seed at a time; a rerun asked for while one runs
- * runs once after it.
- *
- * An app the seed needs (`seed.afterApps` and what they start after) that
- * goes down under a running seed (a restart, `buncargo stop <app>`)
- * interrupts it: buncargo stops that seed, which never counts as failed, and
- * runs it again, forced, once those apps are all ready again. One that
- * failed (crashed, or its restart never came up) fails the seed instead, as
- * running it against that app would.
- */
-
-/**
  * The apps whose restart reruns the seed: in `seed.afterApps` and
  * `ephemeralData`. None for a run that does not seed after its apps
  * (`--no-seed`, no `afterApps`, or their apps not selected).
@@ -48,20 +33,6 @@ export function seedPrerequisites(
 	return appClosure(apps, seed.apps, (app) => app.startAfter);
 }
 
-/**
- * Whether this step of an app's life is a restart of it becoming ready: ready
- * again after the run already saw it ready once. Its first readiness is the
- * run's own seed's to follow.
- */
-export function isReadyAgain(step: {
-	phase: AppPhase;
-	previous: AppPhase;
-	readyBefore: boolean;
-}): boolean {
-	const becameReady = step.phase === "ready" && step.previous !== "ready";
-	return becameReady && step.readyBefore;
-}
-
 export interface SeedRunsOptions {
 	/** `seed.command`, as `status` shows it. */
 	command: string;
@@ -73,10 +44,7 @@ export interface SeedRunsOptions {
 	reseeding: ReadonlySet<string>;
 	/** See {@link seedPrerequisites}. */
 	needs: ReadonlySet<string>;
-	/**
-	 * Aborted as the session's teardown begins: a rerun asked for after it
-	 * does not run, and one running stops without counting as failed.
-	 */
+	/** Aborted as the session's teardown begins: no rerun after it, and none it stops counts as failed. */
 	signal: AbortSignal;
 	/** Say a rerun began, waits or failed, in the run's output. */
 	announce(text: string, level?: "warn"): void;
@@ -86,9 +54,9 @@ export interface SeedRuns {
 	/** The run's own seed: recorded, and in line with the reruns. */
 	run(signal: AbortSignal, force: boolean): Promise<SeedOutcome>;
 	/**
-	 * Follow each app's life (`failed`: down with a failed verdict): stop a
-	 * running seed an app it needs went down under, and rerun the seed after
-	 * a restart of a reseeding app.
+	 * Follow each app's life (`failed`: down with a failed verdict): stop a seed
+	 * an app it needs went down under, and rerun it once that app, or a
+	 * restarted reseeding one, is ready.
 	 */
 	onAppPhase(
 		name: string,
@@ -96,12 +64,7 @@ export interface SeedRuns {
 		previous: AppPhase,
 		failed: boolean,
 	): void;
-	/**
-	 * Whether the seed runs (again) after the restart of `app` that just
-	 * began: a reseeding app, one that stopped a running seed, or one the
-	 * run's own seed, not yet begun, waits on. Asked once the restart
-	 * replaced its process.
-	 */
+	/** Whether the seed runs (again) after the restart of `app`. Asked once the restart replaced its process. */
 	rerunsAfterRestart(app: string): boolean;
 	/** Settles once every seed asked for so far has ended. */
 	idle(): Promise<void>;
@@ -121,8 +84,6 @@ interface Flight {
 export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 	const { needs } = options;
 	const queue = new KeyedSerializer();
-	// A rerun that has not begun yet: another restart joins it.
-	let queued: { apps: Set<string> } | undefined;
 	const readyOnce = new Set<string>();
 	// Apps the seed needs that were ready once and are not now, and of
 	// those the ones that failed rather than stopped or restarting.
@@ -265,7 +226,7 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 			}
 			throw error;
 		} finally {
-			if (current === flight) current = undefined;
+			current = undefined;
 		}
 	}
 
@@ -274,36 +235,26 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 	}
 
 	function rerun(app: string): void {
-		if (queued) {
-			queued.apps.add(app);
-			return;
-		}
-
-		const next = { apps: new Set([app]) };
-		queued = next;
 		void enqueue(async () => {
-			queued = undefined;
 			if (options.signal.aborted) return;
 
-			const apps = [...next.apps];
-			const restarted = apps.join(", ");
 			options.announce(
-				`Rerunning the seed (${options.command}): ${restarted} restarted and keeps its data only in memory`,
+				`Rerunning the seed (${options.command}): ${app} restarted and keeps its data only in memory`,
 			);
 			try {
-				const outcome = await runToEnd(options.signal, true, apps);
+				const outcome = await runToEnd(options.signal, true, [app]);
 				// Stopped by the run's end, which kills the seed: not a failure.
 				if (options.signal.aborted) return;
 				if (outcome.status === "failed") {
 					options.announce(
-						`The seed rerun after ${restarted} restarted failed; its output is in the seed log (buncargo logs seed)`,
+						`The seed rerun after ${app} restarted failed; its output is in the seed log (buncargo logs seed)`,
 						"warn",
 					);
 				}
 			} catch (error) {
 				if (options.signal.aborted) return;
 				options.announce(
-					`The seed rerun after ${restarted} restarted failed: ${getErrorMessage(error)}`,
+					`The seed rerun after ${app} restarted failed: ${getErrorMessage(error)}`,
 					"warn",
 				);
 			}
@@ -354,8 +305,9 @@ export function createSeedRuns(options: SeedRunsOptions): SeedRuns {
 			const readyBefore = readyOnce.has(name);
 			if (phase === "ready") readyOnce.add(name);
 			if (needs.has(name)) trackNeeded(name, phase, readyBefore, hasFailed);
-			if (!options.reseeding.has(name)) return;
-			if (!isReadyAgain({ phase, previous, readyBefore })) return;
+			const readyAgain =
+				readyBefore && phase === "ready" && previous !== "ready";
+			if (!readyAgain || !options.reseeding.has(name)) return;
 			// The seed running again after it, or the run's own seed still to
 			// come, covers this restart.
 			if (current?.stoppedBy.has(name) || !ownSeedBegan) return;

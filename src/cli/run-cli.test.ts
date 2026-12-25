@@ -35,10 +35,11 @@ import { createRunClaimApi } from "../environment/run-claim";
 import { SeedFailedError } from "../environment/seed-startup";
 import { planStart } from "../planning";
 import type {
+	AnyApps,
+	AnyServices,
 	AppConfig,
 	DevConfig,
 	DevEnvironment,
-	ServiceConfig,
 } from "../types";
 import * as devAttach from "./dev-attach";
 import { type DetachedReport, readDetachedReport } from "./dev-detach";
@@ -81,10 +82,7 @@ async function withProcessExitTrap(fn: () => Promise<void>): Promise<number> {
 	}
 }
 
-type StubEnv = DevEnvironment<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->;
+type StubEnv = DevEnvironment<AnyServices, AnyApps>;
 
 /**
  * Stands in for the environment's preparation; `notify` is where the run
@@ -97,8 +95,8 @@ type StubPrepare = (
 
 function createStubEnv(
 	options: {
-		apps?: Record<string, AppConfig>;
-		services?: Record<string, ServiceConfig>;
+		apps?: AnyApps;
+		services?: AnyServices;
 		ports?: Record<string, number>;
 		root?: string;
 		prepare?: StubPrepare;
@@ -1222,9 +1220,7 @@ setInterval(() => {}, 60_000);
  */
 async function startLongRunningApp(
 	prefix: string,
-	overrides: Partial<
-		DevEnvironment<Record<string, ServiceConfig>, Record<string, AppConfig>>
-	> = {},
+	overrides: Partial<DevEnvironment<AnyServices, AnyApps>> = {},
 ) {
 	const root = tempDir(prefix);
 	const env = createStubEnv({

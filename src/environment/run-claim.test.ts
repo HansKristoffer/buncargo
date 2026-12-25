@@ -21,11 +21,7 @@ import {
 import { until, useTempHome } from "../core/test-env.testing";
 import { libraryLeasePolicy } from "./app-leases";
 import { createDevEnvironment } from "./create-dev-environment";
-import {
-	createRunClaimApi,
-	type RunClaimContext,
-	resolveClaimHold,
-} from "./run-claim";
+import { createRunClaimApi, type RunClaimContext } from "./run-claim";
 
 /** How a library start claims its apps: no reused ones, no services listed. */
 const appsOnly = {
@@ -36,9 +32,6 @@ const appsOnly = {
 };
 
 const home = useTempHome();
-
-/** The one service the claims below select. */
-const postgres = resolveServices({ postgres: { port: 5432 } });
 
 /** Walk an app through its lifecycle as the spawner does, reporting each step. */
 function stepper(
@@ -60,109 +53,122 @@ function stepper(
 	};
 }
 
-describe("resolveClaimHold", () => {
-	it("keeps a library run's containers unless something asks for a hold", () => {
-		// A script that brings a stack up and exits looks like a crash to the
-		// sweep; with a hold it would lose its containers seconds later.
-		expect(resolveClaimHold({}, undefined)).toBeUndefined();
+/** The claim of an environment at `root` that selected its one service. */
+function claimApi(
+	projectName: string,
+	root: string,
+	options?: RunClaimContext["config"]["options"],
+) {
+	const url = "postgresql://postgres:postgres@localhost:5432/demo";
+	const env = {
+		projectName,
+		root,
+		services: resolveServices({ postgres: { port: 5432 } }),
+		ports: { postgres: 5432 },
+		urls: { postgres: url },
+		loopbackUrls: { postgres: url },
+	};
+	const source = (): RunSource => ({
+		...env,
+		sessionId: api.sessionId,
+		projectPrefix: "demo",
+		isWorktree: false,
+		portMode: "offset",
+		workspaceId: "",
+		details: () => ({}),
+		publicUrls: {},
+		hosts: null,
+		containerRuntime: "docker",
+		resolvePrimaryApp: () => undefined,
 	});
-
-	it("ignores `options.autoShutdown` for a library run, which is the CLI's", () => {
-		// The configured hold is `buncargo dev`'s. Applied to a script that
-		// exits normally, it is the crash path: containers gone in seconds.
-		expect(resolveClaimHold({}, 60_000)).toBeUndefined();
-		expect(
-			resolveClaimHold({ defaultIdleTimeoutMs: 180_000 }, false),
-		).toBeUndefined();
-	});
-
-	it("uses the caller's default only when neither the flag nor the config says", () => {
-		// The CLI's three minutes.
-		expect(resolveClaimHold({ defaultIdleTimeoutMs: 180_000 }, undefined)).toBe(
-			180_000,
-		);
-		expect(resolveClaimHold({ defaultIdleTimeoutMs: 180_000 }, 60_000)).toBe(
-			60_000,
-		);
-	});
-
-	it("puts an explicit request above everything, `false` included", () => {
-		expect(resolveClaimHold({ idleTimeoutMs: 5_000 }, 60_000)).toBe(5_000);
-		expect(
-			resolveClaimHold(
-				{ idleTimeoutMs: false, defaultIdleTimeoutMs: 180_000 },
-				60_000,
-			),
-		).toBeUndefined();
-	});
-});
-
-const NO_EXPORTS = { exportedEnv: () => ({}) };
+	const api = createRunClaimApi(
+		{
+			...env,
+			config: { projectPrefix: "demo", services: {}, options },
+			worktree: false,
+			selectedServiceKeys: ["postgres"],
+			runtime: { name: "docker" },
+			runtimeBinary: "docker",
+		},
+		{ exportedEnv: () => ({}) },
+		source,
+	);
+	return api;
+}
 
 describe("createRunClaimApi", () => {
-	function claimApi() {
-		return createRunClaimApi(
-			{
-				config: { projectPrefix: "demo", services: {} },
-				projectName: "demo-claim",
-				root: home(),
-				worktree: false,
-				services: postgres,
-				ports: { postgres: 5432 },
-				urls: {
-					postgres: "postgresql://postgres:postgres@localhost:5432/demo",
-				},
-				loopbackUrls: {
-					postgres: "postgresql://postgres:postgres@localhost:5432/demo",
-				},
-				selectedServiceKeys: ["postgres"],
-				runtime: { name: "docker" },
-				runtimeBinary: "docker",
-			},
-			NO_EXPORTS,
-			() => {
-				throw new Error("a services claim builds no app rows");
-			},
-		);
-	}
+	const demoClaim = (options?: RunClaimContext["config"]["options"]) =>
+		claimApi("demo-claim", home(), options);
 
-	async function holdOf(sessionId: string) {
+	async function entryOf(sessionId: string) {
 		const entry = (await loadRuns()).find((run) => run.sessionId === sessionId);
 		expect(entry).toBeDefined();
-		return entry?.hold;
+		return entry;
 	}
+
+	const holdOf = async (sessionId: string) => (await entryOf(sessionId))?.hold;
 
 	// The claim is the entry `docker exec` reads while services start, before the
 	// run publishes.
 	it("records the container name Compose gives the service", async () => {
-		const claim = claimApi();
+		const claim = demoClaim();
 		await claim.claimRun();
-		const entry = (await loadRuns()).find(
-			(run) => run.sessionId === claim.sessionId,
-		);
-		expect(entry?.services[0]?.container?.name).toBe("demo-claim-postgres-1");
+		const [service] = (await entryOf(claim.sessionId))?.services ?? [];
+		expect(service?.container?.name).toBe("demo-claim-postgres-1");
 		await claim.retireRun({ containersDown: true });
 	});
 
 	it("claims again after a claim that never reached the registry", async () => {
 		// A start that skips an aborted claim creates containers no entry owns.
-		const claim = claimApi();
+		const claim = demoClaim();
 		await expect(
 			claim.claimRun({ signal: AbortSignal.abort() }),
 		).rejects.toThrow();
 		expect(claim.claimedAt).toBeUndefined();
 
 		await claim.claimRun();
-		expect(
-			(await loadRuns()).some((run) => run.sessionId === claim.sessionId),
-		).toBe(true);
+		await entryOf(claim.sessionId);
+		await claim.retireRun({ containersDown: true });
+	});
+
+	const cliDefault = { defaultIdleTimeoutMs: 180_000 };
+	it.each([
+		[
+			"a library start keeps, whatever autoShutdown says",
+			{},
+			60_000,
+			undefined,
+		],
+		["the caller's default", cliDefault, undefined, 180_000],
+		["autoShutdown over the default", cliDefault, 60_000, 60_000],
+		["autoShutdown: false over the default", cliDefault, false, undefined],
+		[
+			"an explicit hold over everything",
+			{ idleTimeoutMs: 5_000 },
+			60_000,
+			5_000,
+		],
+		[
+			"an explicit false over everything",
+			{ idleTimeoutMs: false, ...cliDefault },
+			60_000,
+			undefined,
+		],
+	] as const)("holds: %s", async (_name, options, autoShutdown, ms) => {
+		const claim = demoClaim({ autoShutdown });
+		await claim.claimRun(options);
+		expect(await holdOf(claim.sessionId)).toEqual(
+			ms === undefined
+				? { kind: "checkout" }
+				: { kind: "timed", ms, inherited: false },
+		);
 		await claim.retireRun({ containersDown: true });
 	});
 
 	it("keeps the hold it was first claimed with when `restart()` claims again", async () => {
 		// `restart()` retires the claim and claims again with only a signal: a lost
 		// hold keeps the containers forever.
-		const claim = claimApi();
+		const claim = demoClaim();
 		const fiveSeconds: RunHold = { kind: "timed", ms: 5_000, inherited: false };
 		await claim.claimRun({ idleTimeoutMs: 5_000 });
 		expect(await holdOf(claim.sessionId)).toEqual(fiveSeconds);
@@ -180,11 +186,11 @@ describe("createRunClaimApi", () => {
 	it("takes over the hold of a stack another run left in its hold, unless it asked for a hold itself", async () => {
 		// A library `start()` that reuses its containers is the newest entry, whose
 		// "keep forever" would pin the stack.
-		const cli = claimApi();
+		const cli = demoClaim();
 		await cli.claimRun({ defaultIdleTimeoutMs: 180_000 });
 		await cli.releaseRun();
 
-		const script = claimApi();
+		const script = demoClaim();
 		await script.claimRun();
 		expect(await holdOf(script.sessionId)).toEqual({
 			kind: "timed",
@@ -193,7 +199,7 @@ describe("createRunClaimApi", () => {
 		});
 
 		// `--keep-containers` asks for no hold on purpose: nothing to inherit.
-		const kept = claimApi();
+		const kept = demoClaim();
 		await kept.claimRun({ idleTimeoutMs: false });
 		expect(await holdOf(kept.sessionId)).toEqual({ kind: "checkout" });
 
@@ -202,13 +208,10 @@ describe("createRunClaimApi", () => {
 	});
 
 	it("marks the claimed services ready once they were waited for", async () => {
-		// A library `start()` with no apps describes nothing, and the claim
-		// lists its services as `starting`: they read so for the whole run.
-		const claim = claimApi();
+		const claim = demoClaim();
 		await claim.claimRun();
 		const status = async () =>
-			(await loadRuns()).find((run) => run.sessionId === claim.sessionId)
-				?.services[0]?.status;
+			(await entryOf(claim.sessionId))?.services[0]?.status;
 		expect(await status()).toBe("starting");
 
 		claim.servicesReady(["postgres"]);
@@ -220,43 +223,7 @@ describe("createRunClaimApi", () => {
 });
 
 describe("a claim's lifecycle and its apps", () => {
-	function appClaimApi(root: string, services: RunSource["services"] = {}) {
-		const ctx: RunClaimContext = {
-			config: { projectPrefix: "demo", services: {} },
-			projectName: "demo-apps",
-			root,
-			worktree: false,
-			services: postgres,
-			ports: { postgres: 5432 },
-			urls: { postgres: "postgresql://postgres:postgres@localhost:5432/demo" },
-			loopbackUrls: {
-				postgres: "postgresql://postgres:postgres@localhost:5432/demo",
-			},
-			selectedServiceKeys: ["postgres"],
-			runtime: { name: "docker" },
-			runtimeBinary: "docker",
-		};
-		const source = (): RunSource => ({
-			sessionId: api.sessionId,
-			projectPrefix: "demo",
-			projectName: "demo-apps",
-			root,
-			isWorktree: false,
-			portMode: "offset",
-			workspaceId: "",
-			details: () => ({}),
-			ports: {},
-			urls: {},
-			loopbackUrls: {},
-			publicUrls: {},
-			services,
-			hosts: null,
-			containerRuntime: "docker",
-			resolvePrimaryApp: () => undefined,
-		});
-		const api = createRunClaimApi(ctx, NO_EXPORTS, source);
-		return api;
-	}
+	const appClaimApi = (root: string) => claimApi("demo-apps", root);
 	const worker = (exclusive?: string) =>
 		resolveApp({
 			kind: "worker",
@@ -319,7 +286,7 @@ describe("a claim's lifecycle and its apps", () => {
 		// A library `claimApps` describes every service `ready`, and the readiness
 		// report is queued: either can land after the stop.
 		const root = mkdtempSync(join(home(), "stopped-service-"));
-		const claim = appClaimApi(root, resolveServices({ postgres: {} }));
+		const claim = appClaimApi(root);
 		const session = { sessionId: claim.sessionId };
 		const status = async () =>
 			(await loadRuns()).find((run) => run.sessionId === claim.sessionId)

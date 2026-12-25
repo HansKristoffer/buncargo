@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { resolveApps, resolveServices } from "../config/resolve";
-import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
+import type { AnyApps, AnyServices, DevEnvironment } from "../types";
 import { parseArgs } from "./command-spec";
 import { assertDevArgs, DEV_SPEC, type DevArgs } from "./dev-flags";
 import { assertConfiguredApps, validateDevStart } from "./validate-dev-start";
@@ -20,10 +20,7 @@ const env = {
 		api: { port: 3001, devCommand: "bun dev", expose: true },
 	}),
 	services: resolveServices({ db: { port: 5432, expose: true } }),
-} as unknown as DevEnvironment<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->;
+} as unknown as DevEnvironment<AnyServices, AnyApps>;
 
 it("rejects missing app working directories before startup", () => {
 	expect(() =>

@@ -14,10 +14,9 @@ import {
 import { agentAwareProcessEnv } from "../core/child-env";
 import { toPortMap } from "../core/ports";
 import { shellExitCode } from "../core/process/exec";
-import { plural } from "../core/style";
-import { getComposeServiceName } from "../planning";
 import type {
-	AppConfig,
+	AnyApps,
+	AnyServices,
 	ComposeDocument,
 	DevEnvironment,
 	EnvValues,
@@ -28,7 +27,6 @@ import type {
 	PrismaRunner,
 	PrismaRunOptions,
 	ResolvedService,
-	ServiceConfig,
 } from "../types";
 import { resolvePrismaConfig } from "./config";
 import {
@@ -44,6 +42,7 @@ import {
 import {
 	missingAppliedMigrations,
 	readMigrationRows,
+	squashedChainLines,
 } from "./migrations-applied";
 import { checkMigrations, planMigration } from "./prisma8";
 import { generatePrismaClient } from "./schema-hash";
@@ -117,8 +116,8 @@ Examples:
 
 /** The `dev.prisma` runner `createDevEnvironment` attaches. */
 export function createPrismaRunner<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TEnv extends EnvValues = EnvValues,
 >(
 	env: DevEnvironment<TServices, TApps, TEnv>,
@@ -313,13 +312,8 @@ export function createPrismaRunner<
 		);
 		if (!missing?.length) return false;
 
-		const count = plural(missing.length, "migration");
-		console.error(
-			`❌ ${describeDatabaseUrl(url)} applied ${count} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten.`,
-		);
-		console.error(
-			"   Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes. Ask before running it.",
-		);
+		const lines = squashedChainLines(describeDatabaseUrl(url), missing);
+		console.error(`❌ ${lines.join("\n   ")}`);
 		return true;
 	}
 
@@ -396,7 +390,7 @@ Examples:
 	): Promise<boolean> {
 		return containerRuntimeForEnv(env).exec({
 			projectName: env.projectName,
-			serviceName: getComposeServiceName(env.services, service),
+			serviceName: env.services[service].serviceName,
 			root: env.root,
 			timeoutMs: 30_000,
 			command: ["sh", "-c", script, "sh", ...params],

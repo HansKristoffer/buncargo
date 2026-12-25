@@ -279,3 +279,6 @@ export type ServiceConfig<
 				urlTemplate?: never;
 		  }
 	);
+
+/** A config's services with their keys unknown. */
+export type AnyServices = Record<string, ServiceConfig>;

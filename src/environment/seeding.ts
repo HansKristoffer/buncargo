@@ -11,18 +11,15 @@ import { resolvePrismaConfig } from "../prisma/config";
 import { postgresUrl } from "../prisma/foreign-urls";
 import { clientUrl, queryPostgres } from "../prisma/postgres-query";
 import type {
+	AnyApps,
+	AnyServices,
 	ExecOptions,
 	ExecResult,
 	SeedCheckContext,
 	SeedOutcome,
 	SeedRunOptions,
 } from "../types";
-import type {
-	AnyApps,
-	AnyServices,
-	DevEnvContext,
-	StartSelection,
-} from "./context";
+import type { DevEnvContext, StartSelection } from "./context";
 import type { DevEnvVarsApi } from "./env-vars";
 
 const BUN_SCRIPT_COMMAND =

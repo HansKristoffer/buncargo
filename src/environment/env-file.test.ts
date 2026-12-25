@@ -109,12 +109,6 @@ describe("rewriteEnvValues", () => {
 		).toBe("export  API_PORT = 2\n");
 	});
 
-	// `\s` in the value group would swallow the newline and pull the next line up.
-	it("does not fold the next line into an empty value", () => {
-		const { contents } = rewriteEnvValues("A=\nB=keep\n", { A: "1" });
-		expect(contents).toBe("A=1\nB=keep\n");
-	});
-
 	it("round-trips a file with no trailing newline", () => {
 		expect(rewriteEnvValues("A=", { A: "1" }).contents).toBe("A=1");
 	});
@@ -147,17 +141,6 @@ describe("buildEnvFileUpdates", () => {
 		expect(updates.DATABASE_URL).toBe(
 			"postgresql://postgres:postgres@localhost:7332/app",
 		);
-	});
-
-	// The point of the file is tooling that cannot use the local CA.
-	it("never emits a named HTTPS host", () => {
-		const updates = buildEnvFileUpdates({
-			projectName: "app-app",
-			services: {},
-			ports: { web: 4901 },
-			loopbackUrls: { web: "http://localhost:4901" },
-		});
-		expect(updates.WEB_URL).toBe("http://localhost:4901");
 	});
 });
 

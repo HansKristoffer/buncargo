@@ -4,14 +4,14 @@ import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
 import { freePorts } from "../core/test-env.testing";
 import { buildComposeModel } from "../docker-compose";
 import { BUNCARGO_LABELS } from "../docker-compose/interpolate";
-import type { ComposeDocument, ServiceConfig } from "../types";
+import type { AnyServices, ComposeDocument } from "../types";
 import type { AppleContainerCli } from "./cli";
 import { appleDown, appleUp } from "./lifecycle";
 import { buildAppleRunPlan } from "./run-plan";
 
 const IDENTITY = { projectName: "gey-main", root: "/repo", worktree: null };
 
-function modelFor(services: Record<string, ServiceConfig>): ComposeDocument {
+function modelFor(services: AnyServices): ComposeDocument {
 	return buildComposeModel(resolveServices(services), undefined, IDENTITY);
 }
 

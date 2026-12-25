@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { useTempDirs } from "../core/test-env.testing";
 import type { ExecOptions } from "../types";
 import type { DevEnvVarsApi } from "./env-vars";
@@ -121,8 +121,6 @@ describe("runSeedIfNeeded", () => {
 		});
 	});
 
-	// An agent re-ran a 200-second `dev` twice with `grep -B5 -A25` to find
-	// which seeder failed: the failure now carries the seed's last lines.
 	it("keeps the last lines of a failed seed, in order", async () => {
 		const { ctx, envVars } = stubSeedContext({
 			root: tmpdir(),
@@ -317,58 +315,38 @@ describe("a Bun seed script", () => {
 		expect(await Bun.file(join(root, "ok.txt")).text()).toBe("ok");
 	});
 
-	it("runs in a relative seed.cwd with the checkout's full environment", async () => {
-		const root = tempDir("buncargo-seed-rel-cwd-");
-		const seedDir = join(root, "packages", "seeder");
-		mkdirSync(seedDir, { recursive: true });
-		const reportPath = join(root, "report.json");
-		writeFileSync(
-			join(seedDir, "seed.ts"),
-			`await Bun.write(${JSON.stringify(reportPath)}, JSON.stringify({ cwd: process.cwd(), gcloud: process.env.GCLOUD_PROJECT, api: process.env.API_LOOPBACK_URL }));\n`,
-		);
+	it.each([
+		["relative", () => "packages/seeder"],
+		["absolute external", () => tempDir("buncargo-seed-external-")],
+	])(
+		"runs in a %s seed.cwd with the checkout's environment",
+		async (_, cwdOf) => {
+			const root = tempDir("buncargo-seed-cwd-");
+			const cwd = cwdOf();
+			const seedDir = resolve(root, cwd);
+			mkdirSync(seedDir, { recursive: true });
+			const reportPath = join(root, "report.json");
+			writeFileSync(
+				join(seedDir, "seed.ts"),
+				`await Bun.write(${JSON.stringify(reportPath)}, JSON.stringify({ cwd: process.cwd(), gcloud: process.env.GCLOUD_PROJECT, api: process.env.API_LOOPBACK_URL }));\n`,
+			);
 
-		const { ctx, envVars } = stubSeedContext({
-			root,
-			cwd: "packages/seeder",
-			command: "bun run ./seed.ts",
-			env: {
-				GCLOUD_PROJECT: "demo-kanpla",
-				API_LOOPBACK_URL: "http://127.0.0.1:4100",
-			},
-		});
-		const outcome = await runSeedIfNeeded(ctx, envVars, { verbose: false });
+			const { ctx, envVars } = stubSeedContext({
+				root,
+				cwd,
+				command: "bun run ./seed.ts",
+				env: {
+					GCLOUD_PROJECT: "demo-kanpla",
+					API_LOOPBACK_URL: "http://127.0.0.1:4100",
+				},
+			});
+			const outcome = await runSeedIfNeeded(ctx, envVars, { verbose: false });
 
-		expect(outcome.status).toBe("succeeded");
-		const report = JSON.parse(await Bun.file(reportPath).text());
-		expect(realpathSync(report.cwd)).toBe(realpathSync(seedDir));
-		expect(report.gcloud).toBe("demo-kanpla");
-		expect(report.api).toBe("http://127.0.0.1:4100");
-	});
-
-	it("runs in an absolute external seed.cwd while still injecting the active checkout's env", async () => {
-		const root = tempDir("buncargo-seed-root-");
-		const externalSeedDir = tempDir("buncargo-seed-external-");
-		const reportPath = join(externalSeedDir, "report.json");
-		writeFileSync(
-			join(externalSeedDir, "seed.ts"),
-			`await Bun.write(${JSON.stringify(reportPath)}, JSON.stringify({ cwd: process.cwd(), firestore: process.env.FIRESTORE_EMULATOR_HOST, gcloud: process.env.GCLOUD_PROJECT }));\n`,
-		);
-
-		const { ctx, envVars } = stubSeedContext({
-			root,
-			cwd: externalSeedDir,
-			command: "bun run ./seed.ts",
-			env: {
-				FIRESTORE_EMULATOR_HOST: "127.0.0.1:8180",
-				GCLOUD_PROJECT: "demo-kanpla",
-			},
-		});
-		const outcome = await runSeedIfNeeded(ctx, envVars, { verbose: false });
-
-		expect(outcome.status).toBe("succeeded");
-		const report = JSON.parse(await Bun.file(reportPath).text());
-		expect(realpathSync(report.cwd)).toBe(realpathSync(externalSeedDir));
-		expect(report.firestore).toBe("127.0.0.1:8180");
-		expect(report.gcloud).toBe("demo-kanpla");
-	});
+			expect(outcome.status).toBe("succeeded");
+			const report = JSON.parse(await Bun.file(reportPath).text());
+			expect(realpathSync(report.cwd)).toBe(realpathSync(seedDir));
+			expect(report.gcloud).toBe("demo-kanpla");
+			expect(report.api).toBe("http://127.0.0.1:4100");
+		},
+	);
 });

@@ -94,7 +94,7 @@ run's entry (`RunEntry.seed`), because with `beforeApps: false` every app reads 
 `status` while the seed still fills them.
 
 - **Rerun after restart** (`buncargo dev` only): for the `after-apps` seed's apps with
-  `ephemeralData` (`reseedingApps`), readiness after an app was ready once (`isReadyAgain`) queues
+  `ephemeralData` (`reseedingApps`), readiness after an app was ready once queues
   a rerun, forced past `seed.check`, which would read services that kept their data. A failed rerun
   is announced, never the run's end. A library `start()` passes no apps, so it never reruns.
 - **Interrupted seed**: every seed is interruptible, because `dev --detach` returns before an

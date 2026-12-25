@@ -63,14 +63,14 @@ import {
 import { assertSeedSucceeded } from "../environment/seed-startup";
 import { planStart, startableApps } from "../planning";
 import type {
+	AnyApps,
 	AnyDevEnvironment,
-	AppConfig,
+	AnyServices,
 	CliOptions,
 	DevEnvironment,
 	LinkInspection,
 	ResolvedApp,
 	SeedOutcome,
-	ServiceConfig,
 } from "../types";
 import { checkMenuBarAppUpdate, offerMenuBarApp } from "./bar-offer";
 import {
@@ -241,8 +241,8 @@ interface DevRunState {
  * once it ends, unless it ended because its apps did.
  */
 export async function runCli<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 >(
 	env: DevEnvironment<TServices, TApps>,
 	options: RunCliOptions = {},
@@ -1240,7 +1240,9 @@ async function runDevFlow(
 						});
 					}
 				},
-				stayOpen: holds ? untilAborted : undefined,
+				stayOpen: holds
+					? { output: view.output, until: untilAborted }
+					: undefined,
 				onReady: async (readySignal) => {
 					run.reachedReady = true;
 					if (!holds) timer.record("app readiness", appsElapsed());

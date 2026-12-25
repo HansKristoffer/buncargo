@@ -45,10 +45,8 @@ function fixture() {
 
 it("starts an HTTP app without containers or database preparation", async () => {
 	const { root, env } = fixture();
-	const controller = new AbortController();
-	const pids = await env.start({
+	await env.start({
 		onlyApps: ["marketing"],
-		signal: controller.signal,
 		productionBuild: false,
 		watchdog: false,
 	});
@@ -58,13 +56,7 @@ it("starts an HTTP app without containers or database preparation", async () => 
 		await env.stop();
 		await expect(fetch(env.urls.marketing)).rejects.toThrow();
 	} finally {
-		for (const pid of Object.values(pids ?? {})) {
-			try {
-				process.kill(pid, "SIGTERM");
-			} catch {
-				// `stop()` already ended it.
-			}
-		}
+		await env.stop();
 	}
 });
 

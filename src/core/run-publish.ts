@@ -198,13 +198,11 @@ function appEntries(
 	});
 }
 
-/**
- * The rows of the selected services. They read `ready`: a run publishes itself
- * after `env.start({ wait: true })` has waited for every container.
- */
-function serviceEntries(
+/** The rows of the named services. */
+export function serviceEntries(
 	env: RunSource,
 	serviceNames: readonly string[],
+	status: RunServiceEntry["status"],
 ): RunServiceEntry[] {
 	const endpointOf = endpointReader(env);
 
@@ -242,7 +240,7 @@ function serviceEntries(
 							},
 				...endpoint,
 				tablePlusUrl,
-				status: "ready",
+				status,
 			};
 		});
 }
@@ -318,7 +316,8 @@ export async function publishCurrentRun(
 				attached: input.attached,
 				statusFor: (name) => (reused.has(name) ? "reused" : "starting"),
 			}),
-			services: serviceEntries(env, input.serviceNames),
+			// A run describes itself after its start waited for every container.
+			services: serviceEntries(env, input.serviceNames, "ready"),
 			...runExports(input.exportedEnv),
 			...runDetails(env),
 			tasks: tasks.length > 0 ? tasks : undefined,

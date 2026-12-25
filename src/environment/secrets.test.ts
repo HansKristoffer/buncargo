@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useFakeInfisical } from "../core/secrets/fake-infisical.testing";
-import { useTempDirs, useTempHome } from "../core/test-env.testing";
+import { useTempDirs, useTempHome, withEnv } from "../core/test-env.testing";
 import type { AnyDevEnvironment } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
 import { runMigrationsSequentially } from "./migrations";
@@ -12,10 +12,6 @@ useTempHome();
 const fakeInfisical = useFakeInfisical();
 const tempDir = useTempDirs();
 
-/**
- * Secrets used to reach app processes only: migrations, the seed, `exec` and
- * hooks ran without them, which is why projects copied secrets into `.env`.
- */
 it("gives exec the app's scope, else the config's, beneath the computed env", async () => {
 	const infisical = fakeInfisical();
 	infisical.projects.shared = {
@@ -60,6 +56,9 @@ it("gives exec the app's scope, else the config's, beneath the computed env", as
 	expect(plain.db).toStartWith("postgresql://");
 	expect(await read({ app: "api" })).toMatchObject({ a: "api-scope", s: null });
 	expect(await read({ secrets: false })).toMatchObject({ s: null, a: null });
+	await withEnv({ SHARED: "from-shell" }, async () => {
+		expect((await read()).s).toBe("from-shell");
+	});
 });
 
 it("runs app startup, seed, migrations and exec offline without fetching disabled scopes", async () => {

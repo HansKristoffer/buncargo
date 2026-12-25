@@ -16,7 +16,8 @@ import {
 	withEnv,
 } from "../core/test-env.testing";
 import { service } from "../docker-compose/services";
-import { clearDevEnvCache, findConfigFile, loadDevEnv } from ".";
+import { clearDevEnvCache, loadDevEnv } from ".";
+import { findConfigFile } from "./find-config-file";
 
 const tempDir = useTempDirs();
 

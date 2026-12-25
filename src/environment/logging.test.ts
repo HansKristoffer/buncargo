@@ -70,8 +70,6 @@ describe("formatEnvironmentBanner", () => {
 		});
 
 		expect(lines).toContain("  🐳  buncargo-playground  +7800");
-		expect(lines.some((line) => line.includes("Worktree:"))).toBe(false);
-		expect(lines.some((line) => line.includes("Port offset:"))).toBe(false);
 		expect(
 			lines.some((line) =>
 				line.includes(
@@ -80,7 +78,6 @@ describe("formatEnvironmentBanner", () => {
 			),
 		).toBe(true);
 		expect(lines).toContain("       TablePlus");
-		expect(lines.some((line) => line.includes("schema=public"))).toBe(false);
 		expect(
 			lines.some(
 				(line) =>

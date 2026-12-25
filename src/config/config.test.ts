@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { service } from "../docker-compose/services";
-import type { AppConfig, DevConfig, ServiceConfig } from "../types";
+import type { AnyApps, AnyServices, DevConfig, ServiceConfig } from "../types";
 import { assertValidConfig, validateConfig } from ".";
 import { defineDevConfig } from "./define-config";
 import { mergeConfigs } from "./merge-configs";
@@ -1153,10 +1153,7 @@ describe("mergeConfigs", () => {
 	it("merges each group key by key, the override winning a key both set", () => {
 		const hook1 = async () => {};
 		const hook2 = async () => {};
-		const base: DevConfig<
-			Record<string, ServiceConfig>,
-			Record<string, AppConfig>
-		> = {
+		const base: DevConfig<AnyServices, AnyApps> = {
 			projectPrefix: "deps",
 			services: { postgres: { port: 5432 }, redis: { port: 6379 } },
 			apps: {

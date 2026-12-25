@@ -233,17 +233,20 @@ describe("getWorktreeProjectSuffix", () => {
 });
 
 describe("computeDevIdentity", () => {
-	it("includes worktree suffix in project name by default", () => {
+	it.each([
+		[undefined, "feature-a"],
+		["test", "test-feature-a"],
+	])("puts suffix %s before the worktree's: %s", (suffix, projectSuffix) => {
 		const root = worktreeCheckout("Feature_A");
 
-		const identity = computeDevIdentity({ projectPrefix: "myapp", root });
-
-		expect(identity.worktree).toBe(true);
-		expect(identity.worktreeSuffix).toBe("feature-a");
-		expect(identity.projectSuffix).toBe("feature-a");
-		expect(identity.projectName).toBe(
-			getProjectName("myapp", "feature-a", root),
-		);
+		expect(
+			computeDevIdentity({ projectPrefix: "myapp", root, suffix }),
+		).toMatchObject({
+			worktree: true,
+			worktreeSuffix: "feature-a",
+			projectSuffix,
+			projectName: getProjectName("myapp", projectSuffix, root),
+		});
 	});
 
 	it("does not repeat a worktree name its directory already carries", () => {
@@ -274,21 +277,6 @@ describe("computeDevIdentity", () => {
 		expect(identity.worktreeSuffix).toBeNull();
 		expect(identity.projectSuffix).toBeUndefined();
 		expect(identity.projectName).toBe(getProjectName("myapp", undefined, root));
-	});
-
-	it("composes explicit suffix with worktree suffix in stable order", () => {
-		const root = worktreeCheckout("Feature_A");
-
-		const identity = computeDevIdentity({
-			projectPrefix: "myapp",
-			root,
-			suffix: "test",
-		});
-
-		expect(identity.projectSuffix).toBe("test-feature-a");
-		expect(identity.projectName).toBe(
-			getProjectName("myapp", "test-feature-a", root),
-		);
 	});
 });
 

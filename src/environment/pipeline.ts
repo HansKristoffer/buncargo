@@ -78,7 +78,7 @@ export interface Prepared {
 	readonly watchdog: boolean;
 	readonly seed: PreparedSeed;
 	readonly onPhase?: (name: string, durationMs: number) => void;
-	/** Set when containers and migrations overlap service-free apps (`seed.beforeApps === false`). */
+	/** Set when containers and migrations overlap service-free apps. */
 	readonly servicesReady?: BackgroundServices;
 }
 
@@ -279,6 +279,14 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 		// them whatever `verbose` says, which is about the terminal.
 		const verbose = output !== undefined || prepared.verbose;
 
+		/** Through the run's output when it has one, else to the terminal. */
+		const say = (source: string, text: string, level?: "warn") => {
+			const raw = level ? formatWarn(text) : formatStep(text);
+			if (output) output.announce(source, text, { raw, level });
+			else if (verbose && level) console.warn(raw);
+			else if (verbose) console.log(raw);
+		};
+
 		const runSeedCommand = (signal: AbortSignal, force: boolean) => {
 			const elapsed = startTimer();
 			return deps
@@ -306,11 +314,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 				reseeding: new Set(options.reseedAfterRestart),
 				needs: new Set(seedPrerequisites(prepared.seed, prepared.apps)),
 				signal: anySignal(options.signal, session.signal),
-				announce: (text, level) => {
-					const raw = level ? formatWarn(text) : formatStep(text);
-					if (output) output.announce("seed", text, { raw, level });
-					else if (verbose) console.log(raw);
-				},
+				announce: (text, level) => say("seed", text, level),
 			});
 		if (seedRuns) options.onSeedRuns?.(seedRuns);
 		const afterAppsSeed =
@@ -323,17 +327,6 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 			]),
 			new Set(prepared.selection.requiredServiceKeys),
 		);
-
-		const announceEgress = (text: string) => {
-			if (output) {
-				output.announce("egress", text, {
-					raw: formatWarn(text),
-					level: "warn",
-				});
-			} else if (verbose) {
-				console.warn(formatWarn(text));
-			}
-		};
 
 		let startedProxy = false;
 		/** Start the egress proxy once; `spawnScope` closes it on failure or supervised exit. */
@@ -348,7 +341,7 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 			if (!guardsAny) return;
 
 			const [proxy] = await Promise.all([
-				startEgressGuardProxy(guard, announceEgress),
+				startEgressGuardProxy(guard, (text) => say("egress", text, "warn")),
 				deps.primeGuardedNodeVersion(),
 			]);
 			startedProxy = true;
@@ -494,7 +487,6 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 						initialReadyApps: Object.keys(claimed.reused),
 					},
 					onAppEnv: learnEgressHosts,
-					deferPublicUrlApps: options.deferPublicUrlApps ?? false,
 					onAppPhase: (name, life, previous) => {
 						if (life.pid !== undefined) deps.ownedServerPids[name] = life.pid;
 						seedRuns?.onAppPhase(
@@ -583,7 +575,6 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					},
 				},
 			);
-			Object.assign(deps.ownedServerPids, pids);
 			// Ensure queued `ready` patches reach `runs.json` before `start()` resolves,
 			// so a dependent script or linked checkout immediately observes ready apps.
 			await deps.claim.flushPatches();
@@ -591,11 +582,6 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 			return pids;
 		});
 
-		/**
-		 * The spawn path gets its secrets inside `startDevServers`; a production
-		 * build is the other process that needs them, and it runs before that.
-		 * Both share one fetch per scope through the module's cache.
-		 */
 		async function buildForProduction(
 			apps: Record<string, ResolvedApp>,
 			signal: AbortSignal,

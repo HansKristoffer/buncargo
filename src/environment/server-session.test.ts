@@ -48,8 +48,11 @@ it("joins seed readiness before keeping an empty tunnel session open", async () 
 			onReady: () => {
 				events.push("ready");
 			},
-			stayOpen: async () => {
-				events.push("stay open");
+			stayOpen: {
+				output: new RunOutput({ terminals: "pipe" }),
+				until: async () => {
+					events.push("stay open");
+				},
 			},
 		},
 	);
@@ -63,23 +66,20 @@ it("joins seed readiness before keeping an empty tunnel session open", async () 
 });
 
 it("cancels and drains the seed when preparation fails", async () => {
-	let begin!: () => void;
-	const began = new Promise<void>((resolve) => {
-		begin = resolve;
-	});
+	const began = Promise.withResolvers<void>();
 	let drained = false;
 	await expect(
 		startServerSession(
 			source({
 				prepare: async () => {
-					await began;
+					await began.promise;
 					throw new Error("build failed");
 				},
 			}),
 			resolveApps({}),
 			{
 				seed: async (signal) => {
-					begin();
+					began.resolve();
 					try {
 						await abortableSleep(60_000, signal);
 						return { status: "not-needed" };
@@ -95,17 +95,14 @@ it("cancels and drains the seed when preparation fails", async () => {
 });
 
 it("cancels preparation when the seed fails and never reports ready", async () => {
-	let begin!: () => void;
-	const began = new Promise<void>((resolve) => {
-		begin = resolve;
-	});
+	const began = Promise.withResolvers<void>();
 	let cancelled = false;
 	let ready = false;
 	await expect(
 		startServerSession(
 			source({
 				prepare: async (signal) => {
-					begin();
+					began.resolve();
 					try {
 						await abortableSleep(60_000, signal);
 					} finally {
@@ -116,7 +113,7 @@ it("cancels preparation when the seed fails and never reports ready", async () =
 			resolveApps({}),
 			{
 				seed: async () => {
-					await began;
+					await began.promise;
 					throw new Error("seed failed");
 				},
 				onReady: () => {
@@ -199,25 +196,23 @@ it("marks each app ready as its health check passes, not with its wave", async (
 });
 
 it("keeps propagating caller abort to stayOpen after an overlapping seed finishes", async () => {
+	expect.assertions(1);
 	const controller = new AbortController();
-	let stayedOpenAborted = false;
+	const aborted = Promise.withResolvers<void>();
 
 	await startServerSession(source(), resolveApps({}), {
 		signal: controller.signal,
 		seed: async () => ({ status: "not-needed" }),
-		stayOpen: (signal) =>
-			new Promise<void>((resolve) => {
-				signal.addEventListener(
-					"abort",
-					() => {
-						stayedOpenAborted = true;
-						resolve();
-					},
-					{ once: true },
-				);
+		stayOpen: {
+			output: new RunOutput({ terminals: "pipe" }),
+			until: async (signal) => {
+				signal.addEventListener("abort", () => aborted.resolve(), {
+					once: true,
+				});
 				queueMicrotask(() => controller.abort());
-			}),
+				await aborted.promise;
+				expect(signal.aborted).toBe(true);
+			},
+		},
 	});
-
-	expect(stayedOpenAborted).toBe(true);
 });

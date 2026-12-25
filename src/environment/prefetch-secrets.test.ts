@@ -20,18 +20,8 @@ it("prefetches distinct app, seed and migration scopes that consumers share", as
 	const fake = fakeInfisical({ holdRequests: true });
 	for (const project of ["app", "seed", "migration"])
 		fake.projects[project] = { secrets: { KEY: project } };
-	const apps = {
-		web: {
-			port: 3000,
-			devCommand: "true",
-			secrets: { projectId: "app", siteUrl: fake.siteUrl },
-		},
-		duplicate: {
-			port: 3001,
-			devCommand: "true",
-			secrets: { projectId: "app", siteUrl: fake.siteUrl },
-		},
-	};
+	const app = { secrets: { projectId: "app", siteUrl: fake.siteUrl } };
+	const apps = { web: app, duplicate: app };
 	const listRequests = () =>
 		fake.requests.filter((request) => request === "GET /api/v4/secrets");
 	const pending = preflightStartSecrets({
@@ -107,11 +97,7 @@ it("reports a failed prefetched scope only once when consumers retry", async () 
 	const warnings: string[] = [];
 	console.warn = (message) => warnings.push(String(message));
 	const apps = {
-		web: {
-			port: 3000,
-			devCommand: "true",
-			secrets: { projectId: "p1", siteUrl: fake.siteUrl },
-		},
+		web: { secrets: { projectId: "p1", siteUrl: fake.siteUrl } },
 	};
 	try {
 		await preflightStartSecrets({
@@ -132,11 +118,10 @@ it("reports a failed prefetched scope only once when consumers retry", async () 
 it("does not prefetch disabled apps, commands or environments", async () => {
 	const fake = fakeInfisical();
 	const scope = { projectId: "must-not-fetch", siteUrl: fake.siteUrl };
-	const disabled = { port: 3000, devCommand: "true", secrets: false as const };
 
 	await preflightStartSecrets({
 		...nothingRequired,
-		apps: { disabled },
+		apps: { disabled: { secrets: false } },
 		defaults: scope,
 		includeSeed: true,
 		seed: false,
@@ -144,7 +129,7 @@ it("does not prefetch disabled apps, commands or environments", async () => {
 	});
 	await preflightStartSecrets({
 		...nothingRequired,
-		apps: { api: { ...disabled, secrets: scope } },
+		apps: { api: { secrets: scope } },
 		defaults: false,
 		includeSeed: true,
 		seed: scope,

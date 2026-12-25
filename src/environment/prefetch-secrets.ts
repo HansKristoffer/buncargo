@@ -1,10 +1,9 @@
 import {
+	assertRequiredSecrets,
 	collectScopes,
 	ensureSecretsSession,
 	fetchScopeSecrets,
-	formatMissingRequiredSecrets,
 	type InfisicalScope,
-	missingRequiredSecrets,
 	resolveScopes,
 	scopeKey,
 	stopsTheRun,
@@ -43,12 +42,8 @@ function startSecretScopes(input: StartSecretsSelection): InfisicalScope[] {
 }
 
 /**
- * Prefetch every selected scope (CLI and Machine Identity alike) and validate
- * auth + `required` secrets before any Docker network, volume, container, or
- * migration is created.
- *
- * Consumers (`loadAppSecrets`, `loadScopeSecrets`, `functionsEnv`) reuse the
- * cached scope promises at zero extra network or CLI cost.
+ * Prefetch every selected scope and validate auth and `required` secrets
+ * before any container or migration. Consumers reuse the cached fetches.
  */
 export async function preflightStartSecrets(
 	input: StartSecretsSelection & {
@@ -63,8 +58,6 @@ export async function preflightStartSecrets(
 	const scopes = startSecretScopes(input);
 	if (scopes.length === 0) return;
 
-	// Every scope at once: `fetchScopeSecrets` shares the token and session
-	// underneath, for CLI and Machine Identity alike.
 	const fetches = Promise.allSettled(
 		scopes.map((scope) => fetchScopeSecrets(scope, { signal })),
 	);
@@ -90,12 +83,5 @@ export async function preflightStartSecrets(
 		);
 		return Object.assign({}, ...layers);
 	};
-	const missing = missingRequiredSecrets(input.requiredApps, (name) => ({
-		...process.env,
-		...secretsOf(name),
-		...input.appEnv(name),
-	}));
-	if (Object.keys(missing).length > 0) {
-		throw new Error(formatMissingRequiredSecrets(missing));
-	}
+	assertRequiredSecrets(input.requiredApps, secretsOf, input.appEnv);
 }

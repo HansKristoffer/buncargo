@@ -12,15 +12,16 @@ import { withdrawHostRoutes } from "../core/hosts/registry";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import { describeNodeInstall } from "../core/node-installs";
 import { stopDevServers } from "../core/process/dev-servers";
-import { cliName, isCI } from "../core/runtime-flags";
+import { cliName, interpolateCliName, isCI } from "../core/runtime-flags";
 import { type BackgroundTask, startBackgroundTask } from "../core/scope";
 import { formatDone, formatStep, formatWarn, plural } from "../core/style";
-import { resolveComposeServiceNames, startableApps } from "../planning";
+import { startableApps } from "../planning";
 import { resolvePrismaConfig } from "../prisma/config";
 import {
 	appliedMigrationCount,
 	missingAppliedMigrations,
 	readMigrationRows,
+	squashedChainLines,
 } from "../prisma/migrations-applied";
 import { migrationsFor } from "../prisma/migrations-for";
 import { PRISMA8_STATUS, prisma8Advice } from "../prisma/prisma8";
@@ -128,11 +129,7 @@ export interface DevLifecycleApi {
 	 * What `start()` does before it spawns; `buncargo dev` spawns itself.
 	 */
 	prepare(options?: PrepareOptions): Promise<Prepared>;
-	/**
-	 * The Infisical session `prepare()` with these options needs, checked
-	 * now: `buncargo dev` fires it before its checks and named hosts, and
-	 * `prepare()` then reuses the token.
-	 */
+	/** Check the Infisical session `prepare()` with these options needs, which then reuses the token. */
 	secretsSession(options: PrepareOptions): Promise<void>;
 	/** Tear down containers started during an incomplete boot (preserving volumes and other live runs). */
 	teardownFailedBoot(): Promise<void>;
@@ -167,7 +164,7 @@ export type LifecycleContext = Pick<
 	| "logInfo"
 	| "onSecretsWait"
 	| "ownedServerPids"
-	| "closeEgressProxy"
+	| "setEgressProxy"
 	| "output"
 	| "assignedPortTargets"
 	| "adoptAssignedPorts"
@@ -190,33 +187,21 @@ export function createLifecycleApi(
 	/** What the latest preparation planned, for `runSeed` and the hooks. */
 	let latest: PlannedStart | undefined;
 	/**
-	 * What this environment's starts have brought up since its last teardown,
-	 * whatever the latest one selected. `unknown` until a start gets that far:
-	 * a stop then means the whole environment (`dev --down`). `none`: only
-	 * starts that selected no service, whose stop leaves the containers to
-	 * the run using them. `services`: a start claimed the run for containers,
-	 * which stop tears down.
+	 * What starts have brought up since the last teardown. `unknown`: none got
+	 * that far, so a stop means the whole environment (`dev --down`). `none`:
+	 * only app-only starts, whose stop leaves the containers to other runs.
 	 */
 	let broughtUp: "unknown" | "none" | "services" = "unknown";
-	/**
-	 * The stacks those starts brought up. A stack has no state to ask its CLI
-	 * for, so this is what `isRunning` knows of it.
-	 */
+	/** The stacks those starts brought up, whose own CLI reports no state. */
 	const stacksUp = new Set<string>();
-	/** The services of the `withServices` commands running now, each started and waited for. */
-	const commandServices = new Map<string, number>();
+	/** The services of each `withServices` command running now, started and waited for. */
+	const commandServices = new Set<readonly string[]>();
 	/** Background containers + migrations overlapping service-free apps, if active. */
 	let pendingBackgroundServices: BackgroundServices | undefined;
 	/** True once `ensureSubset` has started containers during the active boot. */
 	let containersStartedInCurrentBoot = false;
 
 	let watchdogFailureSaid = false;
-	/**
-	 * Not awaited: confirming the watchdog came up is no reason to delay a
-	 * start. A failure is said once, where the run's service changes are (the
-	 * run's log in the CLI): without the watchdog nothing removes a crashed
-	 * run's containers until a `ls` or `doctor` sweeps.
-	 */
 	function ensureWatchdog(): void {
 		void runClaim.ensureWatchdog().catch((error: unknown) => {
 			if (watchdogFailureSaid) return;
@@ -373,12 +358,7 @@ export function createLifecycleApi(
 		return true;
 	}
 
-	/**
-	 * After a failed deploy only, so a healthy start pays nothing: a database
-	 * that applied migrations this checkout no longer has fails `migrate
-	 * deploy` with a message that does not say so, and Prisma 8's messages
-	 * name none of buncargo's commands.
-	 */
+	/** Say what Prisma's message leaves out. After a failed deploy only, so a healthy start pays nothing. */
 	async function explainFailedDeploy(
 		migrations: readonly MigrationConfig[],
 		signal?: AbortSignal,
@@ -389,9 +369,6 @@ export function createLifecycleApi(
 		const prisma = resolvePrismaConfig(config.prisma);
 		const url = ctx.loopbackUrls[prisma.service];
 		if (!url) return;
-
-		const bin = cliName();
-		const cli = bin === "buncargo" ? "bunx buncargo" : bin;
 
 		if (usesPrisma8(join(ctx.root, prisma.cwd))) {
 			const [status, madeByPrisma7] = await Promise.all([
@@ -409,9 +386,8 @@ export function createLifecycleApi(
 			const advice = prisma8Advice({
 				status: status.stdout,
 				madeByPrisma7,
-				cli,
 			});
-			if (advice) console.error(formatWarn(advice));
+			if (advice) console.error(formatWarn(interpolateCliName(advice)));
 			return;
 		}
 
@@ -422,12 +398,8 @@ export function createLifecycleApi(
 		);
 		if (!missing?.length) return;
 
-		const migrationCount = plural(missing.length, "migration");
-		console.error(
-			formatWarn(
-				`The database applied ${migrationCount} this checkout no longer has (${missing.join(", ")}): the chain was squashed or rewritten. Only recreating the database gets past it, and that drops its data: ${cli} dev --reset --yes. Ask before running it.`,
-			),
-		);
+		const lines = squashedChainLines("The database", missing);
+		console.error(formatWarn(lines.join(" ")));
 	}
 
 	function runSeed(options: SeedRunOptions = {}): Promise<SeedOutcome> {
@@ -471,8 +443,7 @@ export function createLifecycleApi(
 		startOptions: StartOptions = {},
 	): Promise<DevServerPids | null> {
 		return coordinator.start(
-			async (startSignal) => {
-				const signal = anySignal(startSignal, startOptions.signal);
+			async (signal) => {
 				const options = withDefaults({ ...startOptions, signal }, config);
 				const prepared = await prepareEnvironment({
 					...options,
@@ -648,27 +619,25 @@ export function createLifecycleApi(
 	function prepare(options: PrepareOptions = {}): Promise<Prepared> {
 		return coordinator.start(
 			(signal) =>
-				prepareEnvironment({
-					...options,
-					signal: anySignal(signal, options.signal),
-				}),
+				prepareEnvironment(
+					withDefaults(
+						{ ...options, signal: anySignal(signal, options.signal) },
+						config,
+					),
+				),
 			options.signal,
 			() => false,
 		);
 	}
 
-	async function prepareEnvironment(
-		requested: PrepareOptions,
-	): Promise<Prepared> {
+	async function prepareEnvironment(options: StartSettings): Promise<Prepared> {
 		if (config.requireLocalHttps && !ctx.hosts?.active) {
 			throw new Error(
 				"This profile requires local HTTPS. Start it with buncargo dev --profile=<name> so the hosts daemon can serve its routes.",
 			);
 		}
-		const options = withDefaults(requested, config);
 		const { signal, onPhase, verbose, wait, productionBuild } = options;
 		const mode = options.prepare;
-		signal?.throwIfAborted();
 
 		async function phase<T>(
 			name: string,
@@ -761,10 +730,8 @@ export function createLifecycleApi(
 			selection.requiredServiceKeys.flatMap((key) => [key, `${key}Secondary`]),
 		);
 
-		// Claimed before anything is created, so the sweep never sees a fresh
-		// container as unowned. The claim outlives this process: `stop()`
-		// retires it, `releaseRun()` releases it, and the sweep reads an
-		// owner that died without either as a crash.
+		// Before anything is created, so the sweep never sees a fresh container
+		// as unowned. It reads an owner that died without releasing as a crash.
 		if (hasServices) {
 			await runClaim.claimRun({
 				...options.claim,
@@ -828,11 +795,9 @@ export function createLifecycleApi(
 				ctx.adoptAssignedPorts(assignedHostPorts);
 			}
 
-			// One hold over Compose and the stacks: the sweep and `stop` take the
-			// same lock, so neither can tear a stack down while it comes up. The
-			// lock is not reentrant; nothing inside may take it again. Every
-			// step settles before it is released: one failing must not free the
-			// lock while `compose up` or another stack is still coming up.
+			// The sweep and `stop` take the same lock, so neither can tear a stack
+			// down while it comes up. It is not reentrant. Every step settles before
+			// it is released: one failing must not free it under the others.
 			await phase(
 				"containers",
 				() =>
@@ -971,10 +936,6 @@ export function createLifecycleApi(
 					} catch (error) {
 						await teardownFailedBoot();
 						throw error;
-					} finally {
-						if (pendingBackgroundServices === servicesReady) {
-							pendingBackgroundServices = undefined;
-						}
 					}
 				},
 				{ parent: signal },
@@ -1078,21 +1039,15 @@ export function createLifecycleApi(
 				seed: options.seed ?? (mode === "all" ? "auto" : "skip"),
 			});
 
-			for (const name of names) {
-				commandServices.set(name, (commandServices.get(name) ?? 0) + 1);
-			}
-
+			const started = [...names];
+			commandServices.add(started);
 			try {
 				return await command({
 					seed:
 						prepared.seed.kind === "ran" ? prepared.seed.outcome : undefined,
 				});
 			} finally {
-				for (const name of names) {
-					const count = (commandServices.get(name) ?? 1) - 1;
-					if (count > 0) commandServices.set(name, count);
-					else commandServices.delete(name);
-				}
+				commandServices.delete(started);
 			}
 		} finally {
 			if (after === "release") {
@@ -1127,7 +1082,6 @@ export function createLifecycleApi(
 			force = false,
 			signal,
 		} = stopOptions;
-		signal?.throwIfAborted();
 
 		const errors: unknown[] = [];
 		/** What `work` resolved with; undefined when it failed. */
@@ -1160,7 +1114,7 @@ export function createLifecycleApi(
 			delete ctx.ownedServerPids[name];
 		}
 		if (afterServersStop) await step(() => callHook(afterServersStop, signal));
-		await step(() => ctx.closeEgressProxy());
+		await step(() => ctx.setEgressProxy(undefined));
 		await step(() => runClaim.releaseApps());
 
 		if (appOnlyRun()) {
@@ -1231,12 +1185,9 @@ export function createLifecycleApi(
 		if (!stacks.every(({ name }) => stacksUp.has(name))) return false;
 
 		// A job's container has exited once it did its work.
-		const compose = Object.fromEntries(
-			Object.entries(composeServicesOf(services)).filter(
-				([, service]) => service.kind !== "job",
-			),
-		);
-		const names = resolveComposeServiceNames(services, Object.keys(compose));
+		const names = Object.values(composeServicesOf(services))
+			.filter((service) => service.kind !== "job")
+			.map((service) => service.serviceName);
 		if (names.length === 0) return stacks.length > 0;
 
 		// Throws when the runtime cannot answer, which is not running either.
@@ -1260,17 +1211,15 @@ export function createLifecycleApi(
 		withServices,
 		isRunning,
 		runSeed,
-		readied: (service) => commandServices.has(service),
+		readied: (service) =>
+			[...commandServices].some((names) => names.includes(service)),
 		ensureWatchdog,
 	};
 }
 
 /**
- * Whether containers + migrations can overlap with service-free apps: no
- * synchronous pre-app seed is required before apps start (no seed configured,
- * `seed.beforeApps: false`, or a service-free `seed.afterApps`), no user
- * `beforeServers` hook expects containers up first, and at least one startable
- * app declares no `requiredServices`.
+ * Whether containers and migrations can overlap with service-free apps: there
+ * is one, and neither the seed nor a `beforeServers` hook needs them up first.
  */
 function canOverlapServicesWithApps(
 	{ seed, hooks }: LifecycleContext["config"],

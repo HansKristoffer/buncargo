@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { resolveApps } from "../config/resolve";
 import type { ContainerRuntimeAdapter } from "../container-runtime";
 import { RunOutput } from "../core/process/run-output";
-import type { RunSeedEntry } from "../core/run-registry";
 import { startBackgroundTask } from "../core/scope";
 import { until, useTempDirs } from "../core/test-env.testing";
 import type { ResolvedApp, SeedOutcome } from "../types";
@@ -17,62 +16,47 @@ import {
 } from "./pipeline";
 import { createServerHookRunner } from "./servers";
 
-type HookContext = Parameters<typeof createServerHookRunner>[0];
-
 const tempDir = useTempDirs();
 
 const vars = {
 	getHookContext: (signal?: AbortSignal) => ({ signal }),
 } as unknown as DevEnvVarsApi;
 
-/** What a pipeline without services, integrations or tasks is given. */
-const noIntegrations = {
-	ports: {},
-	portMode: () => "offset",
-	apps: {},
-	primeGuardedNodeVersion: async () => {},
-	runtime: () => ({}) as ContainerRuntimeAdapter,
-	appEnv: () => ({}),
-	buildTaskEnv: async () => ({}),
-	beforeApp: async () => {},
-	onAppReady: async () => {},
-} satisfies Partial<AppPipelineDeps>;
+const claim: AppPipelineDeps["claim"] = {
+	claimApps: async (apps) => ({ apps, skipped: [] }),
+	appEvents: {},
+	abandonApps: async () => {},
+	flushPatches: async () => {},
+	recordSeed: async () => {},
+};
 
-/** A pipeline over a context that holds only what the test sets: its hooks and checkout. */
-function pipelineFor(
-	ctx: HookContext,
-	root = "/",
-	seed: Pick<AppPipelineDeps, "runSeed" | "config"> = {
-		runSeed: async () => ({ status: "not-configured" }),
-		config: {},
-	},
-	recordSeed: (seed: RunSeedEntry) => void = () => {},
-) {
-	const deps: AppPipelineDeps = {
-		...noIntegrations,
-		root,
+/** A pipeline that holds only what the test sets: no services, integrations or tasks. */
+function pipelineFor(overrides: Partial<AppPipelineDeps>) {
+	return createAppPipeline({
+		ports: {},
+		portMode: () => "offset",
+		apps: {},
+		primeGuardedNodeVersion: async () => {},
+		runtime: () => ({}) as ContainerRuntimeAdapter,
+		appEnv: () => ({}),
+		buildTaskEnv: async () => ({}),
+		beforeApp: async () => {},
+		onAppReady: async () => {},
+		root: "/",
 		projectName: "test-hooks",
 		egressProxy: () => undefined,
 		setEgressProxy: async () => {},
-		runHook: createServerHookRunner(ctx, vars),
+		runHook: createServerHookRunner({ config: {} }, vars),
 		waitForHealth: async () => {},
 		recordCapture: async () => [],
 		renderGeneratedFiles: () => [],
-		...seed,
-		claim: {
-			claimApps: async (apps: Record<string, ResolvedApp>) => ({
-				apps,
-				skipped: [],
-			}),
-			appEvents: {},
-			abandonApps: async () => {},
-			flushPatches: async () => {},
-			recordSeed: async (seed) => recordSeed(seed),
-		},
+		runSeed: async () => ({ status: "not-configured" }),
+		config: {},
+		claim,
 		ensureWatchdog: () => {},
 		ownedServerPids: {},
-	};
-	return createAppPipeline(deps);
+		...overrides,
+	});
 }
 
 function prepared(apps: Record<string, ResolvedApp>): Prepared {
@@ -101,7 +85,7 @@ it("cancels an uncooperative beforeServers hook before spawning", async () => {
 			},
 		},
 	};
-	const pipeline = pipelineFor(ctx);
+	const pipeline = pipelineFor({ runHook: createServerHookRunner(ctx, vars) });
 	const claimed = await pipeline.claimApps(prepared(resolveApps({})), {});
 	await expect(
 		pipeline.spawn(claimed, { signal: controller.signal }),
@@ -132,16 +116,14 @@ it("cleans up spawned servers when the afterServers hook fails", async () => {
 			},
 		},
 	};
-	const pipeline = pipelineFor(ctx, root);
+	const runHook = createServerHookRunner(ctx, vars);
+	const pipeline = pipelineFor({ root, runHook });
 	const claimed = await pipeline.claimApps(prepared(apps), {});
 	await expect(pipeline.spawn(claimed)).rejects.toThrow("after hook failed");
 	const pid = Number(await Bun.file(marker).text());
 	expect(() => process.kill(pid, 0)).toThrow();
 });
 
-// Kanpla: `dev --detach` returned before its `seed.afterApps` seed, and a
-// `restart firebase` right after took the emulators down under it. The seed
-// failed, and a failed first seed ended the run.
 it("cancels a seed a restart of its app interrupts, and reruns it once the app is ready", async () => {
 	const root = tempDir("buncargo-reseed-race-");
 	const apps = resolveApps({
@@ -186,12 +168,17 @@ it("cancels a seed a restart of its app interrupts, and reruns it once the app i
 	const controller = new AbortController();
 	const output = new RunOutput({ terminals: "pipe" });
 	try {
-		const pipeline = pipelineFor(
-			{ config: {} },
+		const pipeline = pipelineFor({
 			root,
-			{ runSeed, config: { seed: { command: "pnpm -s seed" } } },
-			(seed) => recorded.push(`${seed.status} ${seed.rerunAfter ?? ""}`),
-		);
+			runSeed,
+			config: { seed: { command: "pnpm -s seed" } },
+			claim: {
+				...claim,
+				recordSeed: async (seed) => {
+					recorded.push(`${seed.status} ${seed.rerunAfter ?? ""}`);
+				},
+			},
+		});
 		const claimed = await pipeline.claimApps(
 			{
 				...prepared(apps),
@@ -259,10 +246,7 @@ it("stops containers still coming up when the egress proxy does not start", asyn
 			throw new Error("no egress proxy");
 		},
 	} as const;
-	const pipeline = pipelineFor({ config: {} }, "/", {
-		runSeed: async () => ({ status: "not-configured" }),
-		config: { egressGuard },
-	});
+	const pipeline = pipelineFor({ config: { egressGuard } });
 	const claimed = await pipeline.claimApps(
 		{ ...prepared(apps), servicesReady },
 		{},
@@ -286,10 +270,8 @@ it("closes an egress proxy started by a late-started app when the supervised ses
 	});
 	const proxyEvents: string[] = [];
 	let activeProxy: Awaited<Parameters<AppPipelineDeps["setEgressProxy"]>[0]>;
-	const pipeline = createAppPipeline({
-		...noIntegrations,
+	const pipeline = pipelineFor({
 		root,
-		projectName: "test-late-egress",
 		config: {
 			egressGuard: {
 				enabled: true,
@@ -310,20 +292,6 @@ it("closes an egress proxy started by a late-started app when the supervised ses
 				activeProxy = undefined;
 			}
 		},
-		runHook: createServerHookRunner({ config: {} }, vars),
-		waitForHealth: async () => {},
-		recordCapture: async () => [],
-		renderGeneratedFiles: () => [],
-		runSeed: async () => ({ status: "not-configured" }),
-		claim: {
-			claimApps: async (selected) => ({ apps: selected, skipped: [] }),
-			appEvents: {},
-			abandonApps: async () => {},
-			flushPatches: async () => {},
-			recordSeed: async () => {},
-		},
-		ensureWatchdog: () => {},
-		ownedServerPids: {},
 	});
 
 	const claimed = await pipeline.claimApps(prepared({ open: apps.open }), {});

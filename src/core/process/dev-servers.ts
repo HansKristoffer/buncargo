@@ -21,11 +21,7 @@ import { isCancellation, isTimeoutError } from "../errors";
 import { allocatedExtraPorts } from "../port-allocation";
 import { appDialAuthority, appPorts } from "../ports";
 import { ResourceScope } from "../scope";
-import {
-	formatMissingRequiredSecrets,
-	loadAppSecrets,
-	missingRequiredSecrets,
-} from "../secrets/index";
+import { assertRequiredSecrets, loadAppSecrets } from "../secrets/index";
 import {
 	formatPidLine,
 	formatStep,
@@ -407,27 +403,14 @@ async function preparePort(
 	});
 }
 
-/**
- * The apps' Infisical secrets, refusing with one error that names every missing
- * required key per app. A key `appEnv` sets counts as present.
- */
+/** The apps' Infisical secrets, refusing a missing required one. */
 export async function loadStartSecrets(
 	apps: Record<string, ResolvedApp>,
 	appEnv: (name: string) => Record<string, string>,
 	options: { signal: AbortSignal | undefined; onWait?: (ms: number) => void },
 ): Promise<Record<string, Record<string, string>>> {
 	const secrets = await loadAppSecrets(apps, options);
-
-	const missing = missingRequiredSecrets(apps, (name) => ({
-		...process.env,
-		...secrets[name],
-		...appEnv(name),
-	}));
-
-	if (Object.keys(missing).length > 0) {
-		throw new Error(formatMissingRequiredSecrets(missing));
-	}
-
+	assertRequiredSecrets(apps, (name) => secrets[name], appEnv);
 	return secrets;
 }
 

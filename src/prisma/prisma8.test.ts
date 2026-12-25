@@ -239,7 +239,6 @@ describe("prisma8Advice", () => {
 				result: { spaces: [{ spaceId: "app", origin, state }] },
 			}),
 			madeByPrisma7,
-			cli: "bunx buncargo",
 		});
 
 	it("names the command for each state a deploy stops in", () => {
@@ -260,7 +259,7 @@ describe("prisma8Advice", () => {
 		// An empty database, not one Prisma 7 made.
 		expect(advice("unsigned", "pending")).toBeUndefined();
 		expect(
-			prisma8Advice({ status: "boom", madeByPrisma7: true, cli: "x" }),
+			prisma8Advice({ status: "boom", madeByPrisma7: true }),
 		).toBeUndefined();
 	});
 });

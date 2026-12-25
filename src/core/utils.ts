@@ -1,13 +1,13 @@
 import { applyProfileIntegrations } from "../config/integrations";
 import { resolveConfig } from "../config/resolve";
 import type {
+	AnyApps,
+	AnyLinks,
 	AnyProfileConfig,
-	AppConfig,
+	AnyServices,
 	ConfigEnvVarNames,
 	EnvValues,
 	GetEnvVarValue,
-	LinkConfig,
-	ServiceConfig,
 } from "../types";
 import {
 	type CheckoutConfig,
@@ -36,23 +36,14 @@ import { readLiveRunsSync } from "./run-registry";
  *
  * @example
  * ```typescript
- * // In vite.config.ts
  * import { getEnvVar } from 'buncargo/api'
  * import config from '../../dev.config'
  *
- * export default defineConfig(async ({ command }) => {
- *   const isDev = command === 'serve'
- *   const webPort = isDev ? getEnvVar(config, 'WEB_PORT') : undefined
- *   const apiUrl = getEnvVar(config, 'API_URL')
- *   const vitePort = getEnvVar(config, 'VITE_PORT')
- *   return {
- *     server: { port: webPort ?? vitePort, strictPort: true }
- *   }
- * })
+ * const webPort = getEnvVar(config, 'WEB_PORT')
  * ```
  */
 export function getEnvVar<
-	TServices extends Record<string, ServiceConfig>,
+	TServices extends AnyServices,
 	TApps extends object,
 	TEnv extends EnvValues,
 	TName extends ConfigEnvVarNames<TServices, TApps, TEnv> & string,
@@ -61,7 +52,7 @@ export function getEnvVar<
 		projectPrefix: string;
 		services: TServices;
 		apps?: TApps;
-		links?: Readonly<Record<string, LinkConfig>>;
+		links?: Readonly<AnyLinks>;
 		env?: (...args: never[]) => TEnv;
 		profiles?: Readonly<Record<string, AnyProfileConfig>>;
 		options?: CheckoutConfig["options"];
@@ -113,8 +104,8 @@ export function getEnvVar<
 }
 
 type AnyConfig = Omit<CheckoutConfig, "services" | "apps"> & {
-	services: Record<string, ServiceConfig>;
-	apps?: Record<string, AppConfig>;
+	services: AnyServices;
+	apps?: AnyApps;
 };
 
 type EnvSnapshot = Readonly<Record<string, string | undefined>>;

@@ -1,6 +1,6 @@
 import { isRecord } from "hanzio";
 import { git } from "../core/git";
-import { CONFIG_FILES } from "../loader/find-config-file";
+import { CONFIG_FILENAMES } from "../core/git-remote";
 import type { WorkspaceManifest } from "./workspaces";
 
 /**
@@ -26,7 +26,7 @@ const ROOT_WIDE_FILE =
 
 /** A root file that shapes every program: a manifest, lockfile, root tsconfig or the dev config. */
 export function isRootWideFile(file: string): boolean {
-	return ROOT_WIDE_FILE.test(file) || CONFIG_FILES.includes(file);
+	return ROOT_WIDE_FILE.test(file) || CONFIG_FILENAMES.includes(file);
 }
 
 function containingPath(file: string, paths: ReadonlySet<string>) {

@@ -4,7 +4,7 @@ import { isRecord, trimTrailingSlash } from "hanzio";
 import { readPackageJson } from "../core/package-manager";
 import { findMonorepoRoot } from "../core/ports";
 import { shellQuote } from "../core/shell-quote";
-import type { AppConfig } from "../types";
+import type { AnyApps, AppConfig } from "../types";
 
 /**
  * Marks an app `discoverApps` produced, for `buncargo build --discovered`.
@@ -149,9 +149,7 @@ function appName(dir: string): string {
  * App keys are directory names; two workspaces with the same name are an
  * error rather than one silently replacing the other.
  */
-export function discoverApps(
-	options: DiscoverAppsOptions,
-): Record<string, AppConfig> {
+export function discoverApps(options: DiscoverAppsOptions): AnyApps {
 	const root = options.root ?? findMonorepoRoot();
 	const script = options.script ?? "dev";
 	const runScript = (name: string) =>
@@ -161,7 +159,7 @@ export function discoverApps(
 		throw new Error("discoverApps: servers need a base `port`");
 	}
 
-	const apps: Record<string, AppConfig> = {};
+	const apps: AnyApps = {};
 	const dirs = new Map<string, string>();
 	let nextPort = options.port ?? 0;
 

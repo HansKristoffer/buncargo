@@ -8,7 +8,7 @@ import {
 	serviceFingerprint,
 	serviceHashEnv,
 } from "../docker-compose/interpolate";
-import type { ComposeDocument, ServiceConfig } from "../types";
+import type { AnyServices, ComposeDocument } from "../types";
 import {
 	buildAppleRunPlan,
 	orderServices,
@@ -22,7 +22,7 @@ const IDENTITY = {
 	worktree: null,
 };
 
-function modelFor(services: Record<string, ServiceConfig>): ComposeDocument {
+function modelFor(services: AnyServices): ComposeDocument {
 	return buildComposeModel(resolveServices(services), undefined, IDENTITY);
 }
 
@@ -37,10 +37,7 @@ function planOf(model: ComposeDocument, env: Record<string, string> = {}) {
 	});
 }
 
-function planFor(
-	services: Record<string, ServiceConfig>,
-	env: Record<string, string> = {},
-) {
+function planFor(services: AnyServices, env: Record<string, string> = {}) {
 	return planOf(modelFor(services), env);
 }
 

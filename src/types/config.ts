@@ -1,5 +1,5 @@
 import type {
-	AppConfig,
+	AnyApps,
 	AppOverlayConfig,
 	SecretsScopeInput,
 	TypedAppDefinitions,
@@ -23,9 +23,9 @@ import type {
 import type { DevEnvironment } from "./environment";
 import type { DevHooks } from "./hooks";
 import type { BuncargoIntegration, IntegrationAdds } from "./integrations";
-import type { LinkConfig, ProfileLinkOverride, ResolvedLinks } from "./links";
+import type { AnyLinks, ProfileLinkOverride, ResolvedLinks } from "./links";
 import type { MigrationConfig, PrismaConfig, SeedConfig } from "./preparation";
-import type { DockerComposeGenerationOptions, ServiceConfig } from "./service";
+import type { AnyServices, DockerComposeGenerationOptions } from "./service";
 import type { ConcreteStringKeys } from "./type-utils";
 
 /**
@@ -37,11 +37,8 @@ export type PortAllocationMode = "offset" | "slab";
 
 /** Options for the dev environment. */
 export interface DevOptions<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
 > {
 	/**
 	 * Give each worktree its own ports and Docker Compose project (containers,
@@ -119,12 +116,7 @@ export interface EnvFileOptions {
 }
 
 /** Options for named local HTTPS URLs. */
-export interface HostsOptions<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-> {
+export interface HostsOptions<TServices extends AnyServices = AnyServices> {
 	/** DNS suffix. Default: `localhost`. Multi-label values like `dev.example.com` are allowed. */
 	tld?: string;
 	/**
@@ -203,9 +195,9 @@ export type EnvValues = Record<string, string | number | undefined>;
 
 /** Third argument to {@link EnvVarsBuilder}. */
 export type EnvVarsContext<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
+	TLinks extends AnyLinks = AnyLinks,
 > = {
 	projectName: string;
 	localIp: string;
@@ -226,10 +218,10 @@ export type EnvVarsContext<
 
 /** Builds the `env` overlay. The keys it returns are what `getEnvVar` accepts beyond the computed names. */
 export type EnvVarsBuilder<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TEnv extends EnvValues = EnvValues,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TLinks extends AnyLinks = AnyLinks,
 > = (
 	ports: ComputedPorts<TServices, TApps>,
 	urls: ComputedUrls<TServices, TApps>,
@@ -266,13 +258,10 @@ export type EgressGuardOption = boolean | EgressGuardConfig;
 
 /** Main configuration for the dev environment. */
 export interface DevConfig<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
 	TEnv extends EnvValues = EnvValues,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TLinks extends AnyLinks = AnyLinks,
 > {
 	/** Prefix for Docker project name (e.g., 'myapp' -> 'myapp-main') */
 	projectPrefix: string;
@@ -362,10 +351,10 @@ export interface DevConfig<
 
 /** A {@link DevConfig} whose apps may only name the config's own services and apps: what `defineDevConfig` takes and returns. */
 export type DevConfigInput<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TEnv extends EnvValues = EnvValues,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TLinks extends AnyLinks = AnyLinks,
 > = DevConfig<
 	TServices,
 	TypedAppDefinitions<TServices, TApps, never, never, TLinks>,
@@ -393,17 +382,14 @@ type AnyPrismaConfig = Omit<
 
 /** {@link DevHooks} with the hook names kept but their context erased. */
 type AnyDevHooks = {
-	[
-		K in keyof DevHooks<
-			Record<string, ServiceConfig>,
-			Record<string, AppConfig>
-		>
-	]?: (...args: never[]) => void | Promise<void>;
+	[K in keyof DevHooks<AnyServices, AnyApps>]?: (
+		...args: never[]
+	) => void | Promise<void>;
 };
 
 /** {@link SeedConfig} with `check`'s context erased and key arrays widened. */
 type AnyDevSeedConfig = Omit<
-	SeedConfig<Record<string, ServiceConfig>, Record<string, AppConfig>>,
+	SeedConfig<AnyServices, AnyApps>,
 	"check" | "requiredServices" | "afterApps"
 > & {
 	requiredServices?: readonly string[];
@@ -427,7 +413,7 @@ export type AnyDevConfig = Omit<
 	DevConfig,
 	"env" | "hooks" | "seed" | "options" | "prisma" | "profiles" | "links"
 > & {
-	links?: Readonly<Record<string, LinkConfig>>;
+	links?: Readonly<AnyLinks>;
 	env?: (...args: never[]) => EnvValues;
 	hooks?: AnyDevHooks;
 	seed?: AnyDevSeedConfig;
@@ -448,20 +434,17 @@ export interface DevConfigContext {
 
 /** A config factory returning a {@link DevConfigInput}. */
 export type DevConfigFactory<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
 	TEnv extends EnvValues = EnvValues,
-	TLinks extends Record<string, LinkConfig> = Record<string, LinkConfig>,
+	TLinks extends AnyLinks = AnyLinks,
 > = (ctx: DevConfigContext) => DevConfigInput<TServices, TApps, TEnv, TLinks>;
 
 type DevConfigObjectLike = {
 	projectPrefix: string;
-	services: Record<string, ServiceConfig>;
-	apps?: Record<string, AppConfig>;
-	links?: Readonly<Record<string, LinkConfig>>;
+	services: AnyServices;
+	apps?: AnyApps;
+	links?: Readonly<AnyLinks>;
 	// Lets `DevEnvironmentFor` recover the overlay type. Parameters are
 	// contravariant: `never[]` keeps any concrete builder assignable.
 	env?: (...args: never[]) => EnvValues;

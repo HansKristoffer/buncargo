@@ -10,7 +10,9 @@ import {
 } from "./fetch";
 import {
 	collectScopes,
+	formatMissingRequiredSecrets,
 	type InfisicalScope,
+	missingRequiredSecrets,
 	resolveScopes,
 	scopeKey,
 } from "./scope";
@@ -65,6 +67,25 @@ export async function loadAppSecrets(
 		values[name] = Object.assign({}, ...inOrder);
 	}
 	return values;
+}
+
+/**
+ * Refuse with one error that names every missing required key per app. A key
+ * the shell or `appEnv` sets counts as present.
+ */
+export function assertRequiredSecrets(
+	apps: Record<string, SecretsHolder>,
+	secretsOf: (name: string) => Record<string, string> | undefined,
+	appEnv: (name: string) => Record<string, string>,
+): void {
+	const missing = missingRequiredSecrets(apps, (name) => ({
+		...process.env,
+		...secretsOf(name),
+		...appEnv(name),
+	}));
+	if (Object.keys(missing).length > 0) {
+		throw new Error(formatMissingRequiredSecrets(missing));
+	}
 }
 
 /**
@@ -125,31 +146,10 @@ function reportInjected(
 }
 
 /** The developer's own exports outrank the project's. */
-function withoutExported(
+export function withoutExported(
 	values: Record<string, string>,
 ): Record<string, string> {
 	return Object.fromEntries(
 		Object.entries(values).filter(([name]) => process.env[name] === undefined),
 	);
-}
-
-/**
- * Every secret in one scope, for something that runs one command with one
- * scope (migrations, seed, `exec`, tasks). Throws when the fetch fails.
- */
-export async function loadScopeSecrets(
-	scope: InfisicalScope,
-	options: {
-		signal?: AbortSignal;
-		onWait?: (ms: number) => void;
-	} = {},
-): Promise<Record<string, string>> {
-	const elapsed = startTimer();
-	try {
-		return withoutExported(
-			await fetchScopeSecrets(scope, { signal: options.signal }),
-		);
-	} finally {
-		options.onWait?.(elapsed());
-	}
 }

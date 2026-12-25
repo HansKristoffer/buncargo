@@ -1,12 +1,14 @@
-import type { AppConfig, DeclaredAppEnvVars, DeclaredStaticEnv } from "./app";
+import type { AnyApps, DeclaredAppEnvVars, DeclaredStaticEnv } from "./app";
 import type { EnvValues, OverlayEnvVarNames } from "./config";
-import type { BuiltInServiceEnvVarMap, ServiceConfig } from "./service";
+import type {
+	AnyServices,
+	BuiltInServiceEnvVarMap,
+	ServiceConfig,
+} from "./service";
 import type { ConcreteStringKeys } from "./type-utils";
 
 /** `<service>Secondary` ports, for the services that declare a `secondaryPort`. */
-type ServicesWithSecondaryPort<
-	TServices extends Record<string, ServiceConfig>,
-> = {
+type ServicesWithSecondaryPort<TServices extends AnyServices> = {
 	[
 		K in keyof TServices as TServices[K] extends { secondaryPort: number }
 			? `${K & string}Secondary`
@@ -33,8 +35,8 @@ type ForServerApp<TApp, TValue> = [TApp] extends [never]
 // is an open record, and dropping that would leave the `envVars` callbacks
 // inside `apps` with no `ports.<app>`.
 export type ComputedPorts<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 > = {
 	[K in keyof TServices as WithServicePort<TServices[K], K>]: number;
 } & {
@@ -43,8 +45,8 @@ export type ComputedPorts<
 
 /** URLs for every service and app, plus a `<app>Local` LAN URL per app. */
 export type ComputedUrls<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 > = ComputedLoopbackUrls<TServices, TApps> & {
 	[K in keyof TApps as ForServerApp<TApps[K], `${K & string}Local`>]: string;
 };
@@ -55,8 +57,8 @@ export type ComputedUrls<
  * CLI, GUI database clients.
  */
 export type ComputedLoopbackUrls<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 > = {
 	[K in keyof TServices as WithServicePort<TServices[K], K>]: string;
 } & {
@@ -82,8 +84,8 @@ export type ExposedKeys<TServices extends object, TApps extends object> =
 
 /** Public tunnel URLs of the exposed services/apps; unset while no tunnel is open. */
 export type ComputedPublicUrls<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 > = Partial<{
 	[K in ExposedKeys<TServices, TApps>]: string;
 }>;
@@ -109,9 +111,7 @@ type PresetEnvVarNames<TKey extends string, TService> =
 			: never
 		: never;
 
-export type ServiceEnvVarNames<
-	TServices extends Record<string, ServiceConfig>,
-> = {
+export type ServiceEnvVarNames<TServices extends AnyServices> = {
 	[K in keyof TServices]:
 		| ExplicitServiceEnvVarNames<TServices[K]>
 		| WithServicePort<
@@ -127,8 +127,8 @@ type EnvNameOf<K extends string> = Uppercase<
 >;
 
 export type SharedEnvVarNames<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 > =
 	| "COMPOSE_PROJECT_NAME"
 	| "NODE_ENV"
@@ -161,16 +161,14 @@ type OptionalEnvVarNames<TApps> =
 	HostOnlyEnvVarNames | CaptureEnvVarNames<TApps> | "BUNCARGO_WORKSPACE_ID";
 
 export type ConfigEnvVarNames<
-	TServices extends Record<string, ServiceConfig>,
+	TServices extends AnyServices,
 	TApps extends object,
 	TEnv = EnvValues,
 > =
 	| OptionalEnvVarNames<TApps>
 	| SharedEnvVarNames<
 			TServices,
-			[TApps] extends [Record<string, AppConfig>]
-				? TApps
-				: Record<string, never>
+			[TApps] extends [AnyApps] ? TApps : Record<string, never>
 	  >
 	| ServiceEnvVarNames<TServices>
 	| OverlayEnvVarNames<TEnv>;
@@ -193,8 +191,8 @@ export type HostOnlyEnvVarNames =
 
 /** A built shared environment: every computed name, plus whatever `config.env` declared. An unknown name is a type error. */
 export type ComputedEnvVars<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TEnv = EnvValues,
 > = Record<
 	Exclude<
@@ -218,8 +216,8 @@ export type AppHostOnlyEnvVarNames = "BUNCARGO_APP_HOSTNAME";
  * an app that is not a worker).
  */
 export type AppEnvVars<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TEnv extends EnvValues,
 	TName extends keyof TApps,
 > = ComputedEnvVars<TServices, TApps, TEnv> &

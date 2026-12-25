@@ -42,7 +42,7 @@ import {
 import { formatWarn } from "../core/style";
 import { isTcpPortOpen } from "../core/tcp-probe";
 import type {
-	AppConfig,
+	AnyApps,
 	BuncargoIntegration,
 	EnvValues,
 	IntegrationConfig,
@@ -775,7 +775,7 @@ export function firebase(
 					: []),
 			].join(" ");
 
-			const apps: Record<string, AppConfig> = { ...config.apps };
+			const apps: AnyApps = { ...config.apps };
 			apps[FIREBASE_APP] ??= {
 				port: base,
 				// Where the UI listens, so its URLs never name an address it refuses.

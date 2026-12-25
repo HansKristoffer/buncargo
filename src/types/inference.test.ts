@@ -7,8 +7,10 @@ import { firebase } from "../firebase";
 import { shopify } from "../shopify";
 import { supabase } from "../supabase";
 import type {
+	AnyApps,
 	AnyDevConfig,
 	AnyDevEnvironment,
+	AnyServices,
 	AppConfig,
 	ComputedEnvVars,
 	ComputedPorts,
@@ -179,18 +181,10 @@ type _PrismaServiceIsKeyed = Expect<
 // The service and app records widen on their own, which is what lets the
 // planning and docker modules keep `Record<string, …>` signatures cast-free.
 type _ServicesWiden = Expect<
-	Equal<
-		typeof config.services extends Record<string, ServiceConfig> ? true : false,
-		true
-	>
+	Equal<typeof config.services extends AnyServices ? true : false, true>
 >;
 type _AppsWiden = Expect<
-	Equal<
-		NonNullable<typeof config.apps> extends Record<string, AppConfig>
-			? true
-			: false,
-		true
-	>
+	Equal<NonNullable<typeof config.apps> extends AnyApps ? true : false, true>
 >;
 
 // A start's options and result are keyed by the config's apps, and its

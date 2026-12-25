@@ -541,11 +541,14 @@ writeFileSync(${JSON.stringify(generatedFile)}, yaml + "|" + process.env.MODE);
 		const running = internals.spawn(claimed, {
 			signal: stayCtrl.signal,
 			output,
-			stayOpen: (sig) =>
-				new Promise<void>((resolve) => {
-					if (sig.aborted) return resolve();
-					sig.addEventListener("abort", () => resolve(), { once: true });
-				}),
+			stayOpen: {
+				output,
+				until: (sig) =>
+					new Promise<void>((resolve) => {
+						if (sig.aborted) return resolve();
+						sig.addEventListener("abort", () => resolve(), { once: true });
+					}),
+			},
 		});
 		cleanups.push(async () => {
 			stayCtrl.abort();

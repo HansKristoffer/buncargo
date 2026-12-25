@@ -13,13 +13,13 @@ import { projectStateFilePath } from "../core/state-paths";
 import { formatDone, formatStep } from "../core/style";
 import { writeIfChanged } from "../environment/generated-files";
 import type {
-	AppConfig,
+	AnyApps,
+	AnyServices,
 	BuncargoIntegration,
 	EnvVarsContext,
 	HostsOptionsLike,
 	IntegrationConfig,
 	IntegrationConfigContext,
-	ServiceConfig,
 } from "../types";
 import { supabaseChecks } from "./checks";
 import { supabaseCli } from "./cli";
@@ -101,7 +101,7 @@ export interface SupabaseIntegrationOptions {
 function redirectUrls(
 	appNames: readonly string[],
 	urls: Readonly<Record<string, string>>,
-	ctx: EnvVarsContext<Record<string, ServiceConfig>, Record<string, AppConfig>>,
+	ctx: EnvVarsContext<AnyServices, AnyApps>,
 	configured: readonly string[],
 ): string[] {
 	const origins = appNames.flatMap((name) =>
@@ -124,11 +124,9 @@ const SERVICE_CONTAINERS = { api: "kong", studio: "studio", mail: "mailpit" };
 function supabaseServices(
 	project: SupabaseProject,
 	exclude: readonly string[],
-): Record<string, ServiceConfig> {
+): AnyServices {
 	const external = { stack: STACK };
-	const http = (
-		component: keyof typeof SERVICE_CONTAINERS,
-	): Record<string, ServiceConfig> => {
+	const http = (component: keyof typeof SERVICE_CONTAINERS): AnyServices => {
 		const { enabled, port } = project[component];
 		if (!enabled || exclude.includes(SERVICE_CONTAINERS[component])) return {};
 		return {
@@ -157,7 +155,7 @@ function supabaseServices(
 /** Name Supabase's web UIs on `hosts`, unless the config lists its own. */
 function withNamedServices(
 	hosts: boolean | HostsOptionsLike | undefined,
-	services: Readonly<Record<string, ServiceConfig>>,
+	services: Readonly<AnyServices>,
 ): boolean | HostsOptionsLike | undefined {
 	if (!hosts) return hosts;
 
@@ -253,7 +251,7 @@ export function supabase<TFunctions extends boolean = false>(
 				...supabaseServices(toml, exclude),
 				...config.services,
 			};
-			const apps: Record<string, AppConfig> = { ...config.apps };
+			const apps: AnyApps = { ...config.apps };
 			const siteApp =
 				options.siteUrlApp === false
 					? undefined

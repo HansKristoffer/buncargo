@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { readLeases } from "../core/leases";
 import { useTempDirs, useTempHome } from "../core/test-env.testing";
-import type { AppConfig } from "../types";
+import type { AnyApps, AppConfig } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
 
 useTempHome();
@@ -30,7 +30,7 @@ function worker(
 /** One checkout's library environment, as a script in that worktree builds it. */
 function checkout(
 	name: string,
-	apps: Record<string, AppConfig>,
+	apps: AnyApps,
 	hooks: { afterServers?: () => Promise<void> } = {},
 ) {
 	const root = join(scratch, name);

@@ -1,16 +1,13 @@
-import type { AppConfig, SecretsScopeInput } from "./app";
+import type { AnyApps, SecretsScopeInput } from "./app";
 import type { ConfigEnvVarNames } from "./computed";
 import type { DevEnvironment } from "./environment";
 import type { ExecResult, HookContext } from "./hooks";
-import type { ServiceConfig } from "./service";
+import type { AnyServices } from "./service";
 
 /** Prisma settings (`prisma`). */
 export interface PrismaConfig<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
 > {
 	/** Working directory where prisma schema lives (relative to monorepo root). Default: 'packages/prisma' */
 	cwd?: string;
@@ -155,11 +152,8 @@ export type PrismaNewMigrationResult =
 
 /** A migration command, run once the containers are ready. */
 export interface MigrationConfig<
-	TServices extends Record<string, ServiceConfig> = Record<
-		string,
-		ServiceConfig
-	>,
-	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
+	TServices extends AnyServices = AnyServices,
+	TApps extends AnyApps = AnyApps,
 > {
 	/** Run only when all prerequisites are selected. Unset runs with any selected service. */
 	requiredServices?: readonly string[];
@@ -181,9 +175,7 @@ export interface MigrationConfig<
 }
 
 /** Helpers `seed.check` receives. */
-export interface SeedCheckHelpers<
-	TServices extends Record<string, ServiceConfig>,
-> {
+export interface SeedCheckHelpers<TServices extends AnyServices> {
 	/**
 	 * Whether a table has 0 rows, so it needs seeding. `service` defaults to
 	 * `prisma.service`, else 'postgres'. Fails the seed when Postgres gives no
@@ -196,14 +188,14 @@ export interface SeedCheckHelpers<
 
 /** What `seed.check` receives. */
 export type SeedCheckContext<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 > = HookContext<TServices, TApps> & SeedCheckHelpers<TServices>;
 
 /** Database seeding (`seed`). */
 export interface SeedConfig<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
+	TServices extends AnyServices,
+	TApps extends AnyApps,
 	TAddedServices extends string = never,
 	TAddedApps extends string = never,
 > {

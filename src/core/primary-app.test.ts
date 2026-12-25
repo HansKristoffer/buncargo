@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import type { AppConfig } from "../types";
+import type { AnyApps } from "../types";
 import { resolvePrimaryApp } from "./primary-app";
 
-const apps: Record<string, AppConfig> = {
+const apps: AnyApps = {
 	api: { port: 3000, devCommand: "bun dev" },
 	web: { port: 5173, devCommand: "bun dev", requiredApps: ["api"] },
 	admin: { port: 5174, devCommand: "bun dev", requiredApps: ["api"] },

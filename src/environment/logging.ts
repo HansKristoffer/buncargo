@@ -55,10 +55,8 @@ export function formatBannerHeader(input: {
 	if (input.worktreeSuffix) {
 		bits.push(colorizeName(input.worktreeSuffix));
 		bits.push(pc.dim("·"));
-		bits.push(pc.white(input.projectPrefix));
-	} else {
-		bits.push(pc.white(input.projectPrefix));
 	}
+	bits.push(pc.white(input.projectPrefix));
 
 	if (/production/i.test(input.label)) {
 		bits.push(pc.dim("production"));
@@ -148,13 +146,10 @@ export function formatEnvironmentBanner(
 		for (const name of appNames) {
 			const port = ports[name];
 			const named = urls?.[name];
+			const baseUrl =
+				named ?? (port === undefined ? undefined : `http://localhost:${port}`);
 			const localUrl =
-				port === undefined && !named
-					? "worker"
-					: (withEntryPath(
-							named ?? `http://localhost:${port}`,
-							appEntryPath(apps[name]),
-						) ?? "worker");
+				withEntryPath(baseUrl, appEntryPath(apps[name])) ?? "worker";
 
 			const extras: string[] = [];
 			if (named && port !== undefined && !named.includes(`:${port}`)) {

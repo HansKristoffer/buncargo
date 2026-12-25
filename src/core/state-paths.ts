@@ -7,7 +7,7 @@ import {
 	canonicalCheckoutPath,
 	realpathThroughAncestor,
 } from "./canonical-path";
-import { CONFIG_FILENAMES, findMatchingUserConfig } from "./git-remote";
+import { findMatchingUserConfig, findRootConfigFile } from "./git-remote";
 import { configPathOverride } from "./runtime-flags";
 import { workspaceId } from "./workspace-identity";
 
@@ -183,10 +183,6 @@ export function isUnderExternalStateDir(
 	return isPathInside(getExternalStateRoot(home), path);
 }
 
-function hasInRepoConfig(root: string): boolean {
-	return CONFIG_FILENAMES.some((file) => existsSync(join(root, file)));
-}
-
 /**
  * In-process external-config overrides set when `loadDevEnv` loads a config
  * with an explicit `configPath` (so library callers that never set
@@ -226,7 +222,7 @@ export function usesExternalProjectState(
 		// their own in-repo state.
 		const inActiveCheckout = isPathInside(canonicalRoot, process.cwd());
 		const hasLocalRepoState =
-			hasInRepoConfig(canonicalRoot) ||
+			findRootConfigFile(canonicalRoot) !== null ||
 			existsSync(join(canonicalRoot, STATE_DIRNAME));
 		if (inActiveCheckout || !hasLocalRepoState) {
 			const resolvedConfig = resolve(envConfig);
@@ -234,7 +230,7 @@ export function usesExternalProjectState(
 		}
 	}
 
-	if (hasInRepoConfig(canonicalRoot)) return false;
+	if (findRootConfigFile(canonicalRoot)) return false;
 
 	// So `stop`, `logs`, `gc` and the watchdog find the state without `--config`.
 	const externalDir = getExternalProjectStateDir(canonicalRoot, home);

@@ -1,19 +1,16 @@
 import { getErrorMessage, isDefined, recordFromKeys } from "hanzio";
 import { findMonorepoRoot } from "../core/ports";
 import type {
-	AppConfig,
+	AnyApps,
+	AnyServices,
 	BuncargoIntegration,
 	DevHooks,
 	IntegrationConfig,
-	ServiceConfig,
 } from "../types";
 import { activeProfileName } from "./resolve";
 import { assertNoConfigErrors } from "./validation/context";
 
-type AnyHooks = DevHooks<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->;
+type AnyHooks = DevHooks<AnyServices, AnyApps>;
 
 /**
  * Marks a config whose integrations have been applied, so applying is

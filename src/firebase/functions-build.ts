@@ -16,11 +16,11 @@ import {
 } from "../core/registry-file";
 import { formatWarn } from "../core/style";
 import type {
-	AppConfig,
+	AnyApps,
+	AnyServices,
 	ExecResult,
 	HookContext,
 	IntegrationAppReadyContext,
-	ServiceConfig,
 } from "../types";
 import type { FunctionsReloadTracker } from "./reload-tracker";
 
@@ -28,10 +28,7 @@ import type { FunctionsReloadTracker } from "./reload-tracker";
 type Command = string | readonly string[];
 
 /** What runs a functions build: the `beforeApp` context's `exec`. */
-type FunctionsBuildExec = HookContext<
-	Record<string, ServiceConfig>,
-	Record<string, AppConfig>
->["exec"];
+type FunctionsBuildExec = HookContext<AnyServices, AnyApps>["exec"];
 
 /** How the Cloud Functions bundle the emulator loads gets built. */
 export interface FirebaseFunctionsBuildOptions {

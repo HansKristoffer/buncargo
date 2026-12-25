@@ -127,7 +127,7 @@ export function acceptsHtml(acceptHeader: string | null): boolean {
 
 export function isHtmlContentType(contentType: string | null): boolean {
 	if (!contentType) return false;
-	const mime = contentType.split(";", 1)[0]?.trim().toLowerCase();
+	const mime = contentType.split(";", 1)[0].trim().toLowerCase();
 	return mime === "text/html";
 }
 

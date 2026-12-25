@@ -5,7 +5,7 @@ import { resolveServices } from "../../config/resolve";
 import { buildSharedEnvValues, stringifyEnvValues } from "../../core/env";
 import { computeUrls } from "../../core/ports";
 import { DOCKER_PRESET_NAMES } from "../../core/service-presets";
-import type { ServiceConfig } from "../../types";
+import type { AnyServices } from "../../types";
 import {
 	canProveServiceInputs,
 	interpolate,
@@ -19,7 +19,7 @@ const IDENTITY = { projectName: "app-main", root: "/repo", worktree: null };
 const PG18_DATA = "/var/lib/postgresql/data/pgdata";
 
 /** The model and the environment a run hands the backend for these services. */
-function render(declared: Record<string, ServiceConfig>) {
+function render(declared: AnyServices) {
 	const services = resolveServices(declared);
 	const ports: Record<string, number> = {};
 	for (const [key, config] of Object.entries(services)) {
