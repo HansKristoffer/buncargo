@@ -47,19 +47,6 @@ export function primaryScope(
 	return isScopeList(input) ? input[0] : input;
 }
 
-/** Whether a scope entry sets any field beyond `required`. */
-function hasScopeFields(scope: SecretsScopeConfig): boolean {
-	return (
-		scope.projectId !== undefined ||
-		scope.organizationId !== undefined ||
-		scope.environment !== undefined ||
-		scope.siteUrl !== undefined ||
-		scope.path !== undefined ||
-		scope.only !== undefined ||
-		scope.exclude !== undefined
-	);
-}
-
 /** The folder a scope reads; scopes that differ only in their filters share one fetch. */
 export function folderKey(scope: InfisicalScope): string {
 	return `${scope.siteUrl}|${scope.organizationId ?? ""}|${scope.projectId}|${scope.environment}|${scope.path}`;
@@ -91,48 +78,30 @@ function connectionDefaultsOf(
 	return isScopeList(input) ? connectionFields(primary) : primary;
 }
 
-/**
- * Resolve one scope entry against config-level defaults and optional sibling
- * connection fields (`projectId`, `organizationId`, `environment`, `siteUrl`).
- *
- * `inheritFilters` is true only for single-object scopes inheriting a
- * single-object config default; layered arrays keep `only`/`exclude` strictly
- * per-layer so config filters never leak into an overlay layer.
- */
+/** One scope entry, every field it omits taken from `defaults`. */
 function resolveSingleScope(
-	scope: SecretsScopeConfig | undefined,
+	scope: SecretsScopeConfig,
 	defaults: SecretsScopeConfig | undefined,
-	connectionFallback: SecretsScopeConfig | undefined,
 	env: NodeJS.ProcessEnv,
-	inheritFilters: boolean,
 ): InfisicalScope | undefined {
-	const projectId =
-		scope?.projectId ?? connectionFallback?.projectId ?? defaults?.projectId;
+	const projectId = scope.projectId ?? defaults?.projectId;
 	if (!projectId) return undefined;
-	const organizationId =
-		scope?.organizationId ??
-		connectionFallback?.organizationId ??
-		defaults?.organizationId;
+	const organizationId = scope.organizationId ?? defaults?.organizationId;
 	const siteUrl =
-		scope?.siteUrl ??
-		connectionFallback?.siteUrl ??
-		defaults?.siteUrl ??
-		DEFAULT_INFISICAL_SITE_URL;
+		scope.siteUrl ?? defaults?.siteUrl ?? DEFAULT_INFISICAL_SITE_URL;
 	const environment =
-		scope?.environment ??
-		connectionFallback?.environment ??
+		scope.environment ??
 		defaults?.environment ??
 		secretsEnvironment(env) ??
 		"dev";
-	const only = scope?.only ?? (inheritFilters ? defaults?.only : undefined);
-	const exclude =
-		scope?.exclude ?? (inheritFilters ? defaults?.exclude : undefined);
+	const only = scope.only ?? defaults?.only;
+	const exclude = scope.exclude ?? defaults?.exclude;
 	return {
 		projectId,
 		...(organizationId ? { organizationId } : {}),
 		environment,
 		siteUrl: trimTrailingSlash(siteUrl),
-		path: scope?.path ?? defaults?.path ?? "/",
+		path: scope.path ?? defaults?.path ?? "/",
 		...(only ? { only } : {}),
 		...(exclude ? { exclude } : {}),
 	};
@@ -150,17 +119,13 @@ function listLayers(
 	defaults: SecretsScopeConfig | undefined,
 	env: NodeJS.ProcessEnv,
 ): ScopeLayer[] {
-	const [first] = entries;
-	return entries.map((entry, index) => ({
-		entry,
-		scope: resolveSingleScope(
-			entry,
-			defaults,
-			index > 0 ? first : undefined,
-			env,
-			false,
-		),
-	}));
+	// Filters stay on the layer that names them.
+	const shared = { ...defaults, only: undefined, exclude: undefined };
+	return entries.map((entry, index) => {
+		const inherited =
+			index > 0 ? { ...shared, ...connectionFields(entries[0]) } : shared;
+		return { entry, scope: resolveSingleScope(entry, inherited, env) };
+	});
 }
 
 /**
@@ -194,16 +159,14 @@ function resolveLayers(
 	// Nothing of its own (undeclared, `{}` or `{ required }`) inherits every
 	// layer. One declaring its own fields (e.g. `{ path: "/frontend" }`)
 	// resolves against the first and keeps the overlays on top.
-	const hasOwnFields = scope !== undefined && hasScopeFields(scope);
-	if (inherited.length > 0 && !hasOwnFields) return inherited;
-	const primary = resolveSingleScope(
-		scope,
-		primaryScope(defaults),
-		undefined,
-		env,
-		true,
+	const entry = scope ?? {};
+	const { required: _, ...ownFields } = entry;
+	const hasOwnFields = Object.values(ownFields).some(
+		(value) => value !== undefined,
 	);
-	return [{ entry: scope ?? {}, scope: primary }, ...overlays];
+	if (inherited.length > 0 && !hasOwnFields) return inherited;
+	const primary = resolveSingleScope(entry, primaryScope(defaults), env);
+	return [{ entry, scope: primary }, ...overlays];
 }
 
 function resolvedLayers(
@@ -215,17 +178,9 @@ function resolvedLayers(
 }
 
 /**
- * Resolve a single or layered scope input against config-level defaults into an
- * ordered list of concrete scopes (later scopes override earlier ones).
- *
- * A scope with no project id in reach is left out, so something that declared
- * nothing gets no secrets. Without an environment in the config, `SECRETS_ENV`
- * in `env` names it, else `dev`.
- *
- * When a layered array omits `projectId`, `organizationId`, `environment` or
- * `siteUrl` on later entries, those connection fields fall back to the first
- * entry and then to `defaults`; `path`, `only` and `exclude` never leak across
- * layers.
+ * The concrete scopes a single or layered input reads against the config-level
+ * defaults, in order: later ones override earlier ones. One with no project id
+ * in reach is left out.
  */
 export function resolveScopes(
 	scope: SecretsScopeInput | false | undefined,
@@ -276,11 +231,8 @@ export function requiredSecretKeys(
 }
 
 /**
- * Bake the config-level defaults into every opted-in app's own scope(s).
- *
- * The spawners read the scope off `app.secrets` and nothing else, so the
- * defaults have to be resolved before the apps leave the config. Passing them
- * alongside instead would be one more argument every spawner must remember.
+ * Bake the config-level defaults into every opted-in app's own scope(s): the
+ * spawners read `app.secrets` and nothing else.
  */
 export function applySecretDefaults<
 	TApps extends Record<string, SecretsHolder>,
@@ -357,11 +309,10 @@ export function collectScopes(
 		readonly [user: string, scope: SecretsScopeInput | false | undefined]
 	>,
 	defaults: SecretsScopeInput | false | undefined,
-	env: NodeJS.ProcessEnv = process.env,
 ): CollectedScope[] {
 	const scopes = new Map<string, CollectedScope>();
 	for (const [user, config] of readers) {
-		for (const scope of resolveScopes(config, defaults, env)) {
+		for (const scope of resolveScopes(config, defaults)) {
 			const key = scopeKey(scope);
 			const known = scopes.get(key);
 			if (known) {
@@ -374,10 +325,6 @@ export function collectScopes(
 	return [...scopes.values()];
 }
 
-function isSecretGlob(pattern: string): boolean {
-	return pattern.includes("*") || pattern.includes("?");
-}
-
 function secretGlobRegExp(pattern: string): RegExp {
 	const escaped = pattern
 		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
@@ -387,19 +334,14 @@ function secretGlobRegExp(pattern: string): RegExp {
 }
 
 /**
- * Match a secret key against an exact name or glob pattern (`*` matches any
- * characters, `?` matches one character).
+ * Whether a secret key matches one of `patterns`: an exact name or a glob (`*`
+ * any characters, `?` one).
  */
-export function matchesSecretPattern(key: string, pattern: string): boolean {
-	return compileSecretMatcher([pattern])(key);
-}
-
-function compileSecretMatcher(
+export function secretMatcher(
 	patterns: readonly string[],
 ): (key: string) => boolean {
-	const exact = new Set(patterns.filter((pattern) => !isSecretGlob(pattern)));
-	const globs = patterns.filter(isSecretGlob).map(secretGlobRegExp);
-	return (key) => exact.has(key) || globs.some((glob) => glob.test(key));
+	const globs = patterns.map(secretGlobRegExp);
+	return (key) => globs.some((glob) => glob.test(key));
 }
 
 /** The keys of `values` the scope lets through (`only`, then `exclude`). */
@@ -408,8 +350,8 @@ export function filterScopeKeys(
 	values: Record<string, string>,
 ): Record<string, string> {
 	if (!scope.only && !scope.exclude) return values;
-	const isWanted = scope.only ? compileSecretMatcher(scope.only) : () => true;
-	const isExcluded = compileSecretMatcher(scope.exclude ?? []);
+	const isWanted = scope.only ? secretMatcher(scope.only) : () => true;
+	const isExcluded = secretMatcher(scope.exclude ?? []);
 	return Object.fromEntries(
 		Object.entries(values).filter(([key]) => isWanted(key) && !isExcluded(key)),
 	);

@@ -1,10 +1,6 @@
 /**
- * Real cloudflared quick tunnel (same file as this module). Requires network; may download
- * cloudflared on first run if missing.
- *
- * Smoke and E2E are **opt-in** (Cloudflare may rate-limit `api.trycloudflare.com`; default
- * `bun test` stays offline-friendly). Run `bun run test:integration-cloudflared` or set
- * `BUNCARGO_TEST_CLOUDFLARED_SMOKE=1`. E2E also needs `BUNCARGO_TEST_CLOUDFLARED_E2E=1`.
+ * A real cloudflared quick tunnel, opt-in because Cloudflare rate-limits
+ * `api.trycloudflare.com`: `bun run test:integration-cloudflared`.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -42,67 +38,27 @@ async function curlPublicUrlWhenReady(publicUrl: string): Promise<string> {
 	);
 }
 
-async function startLocalServerAndTunnel(): Promise<{
-	server: ReturnType<typeof Bun.serve>;
-	localUrl: string;
-	tunnel: Awaited<ReturnType<typeof startQuickTunnel>>;
-	publicUrl: string;
-}> {
-	const server = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		fetch() {
-			return new Response("ok", { status: 200 });
-		},
-	});
-	const port = server.port;
-	const localUrl = `http://127.0.0.1:${port}`;
-	const localCheck = await fetch(localUrl);
-	expect(localCheck.ok).toBe(true);
-
-	const tunnel = await startQuickTunnel({ url: localUrl });
-
-	const publicUrl = tunnel.url;
-	expect(publicUrl).toMatch(/^https:\/\//);
-	expect(publicUrl).toMatch(/cloudflare/i);
-
-	return { server, localUrl, tunnel, publicUrl };
-}
-
 describe("startQuickTunnel (real cloudflared)", () => {
-	it.skipIf(!optedIn("BUNCARGO_TEST_CLOUDFLARED_SMOKE"))(
-		"returns a public https URL (smoke, no request through tunnel)",
+	it.skipIf(!optedIn("BUNCARGO_TEST_CLOUDFLARED"))(
+		"routes HTTPS traffic from its public URL to Bun.serve",
 		async () => {
-			let server: ReturnType<typeof Bun.serve> | undefined;
+			const server = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				fetch: () => new Response("ok"),
+			});
+			let tunnel: Awaited<ReturnType<typeof startQuickTunnel>> | undefined;
 			try {
-				const ctx = await startLocalServerAndTunnel();
-				server = ctx.server;
-				await ctx.tunnel.close();
-			} finally {
-				server?.stop();
-			}
-		},
-		{ timeout: 180_000 },
-	);
+				tunnel = await startQuickTunnel({
+					url: `http://127.0.0.1:${server.port}`,
+				});
+				expect(tunnel.url).toMatch(/^https:\/\/.*cloudflare/i);
 
-	it.skipIf(
-		!optedIn(
-			"BUNCARGO_TEST_CLOUDFLARED_SMOKE",
-			"BUNCARGO_TEST_CLOUDFLARED_E2E",
-		),
-	)(
-		"routes HTTPS traffic to Bun.serve (e2e)",
-		async () => {
-			let server: ReturnType<typeof Bun.serve> | undefined;
-			try {
-				const ctx = await startLocalServerAndTunnel();
-				server = ctx.server;
-				await Bun.sleep(1500);
-				const body = (await curlPublicUrlWhenReady(ctx.publicUrl)).trim();
-				expect(body).toBe("ok");
-				await ctx.tunnel.close();
+				const body = await curlPublicUrlWhenReady(tunnel.url);
+				expect(body.trim()).toBe("ok");
 			} finally {
-				server?.stop();
+				await tunnel?.close();
+				server.stop();
 			}
 		},
 		{ timeout: 240_000 },

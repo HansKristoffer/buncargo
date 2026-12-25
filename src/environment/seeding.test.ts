@@ -115,10 +115,10 @@ describe("runSeedIfNeeded", () => {
 		});
 
 		const outcome = await runSeedIfNeeded(ctx, envVars, { verbose: false });
-		expect(outcome.status).toBe("failed");
-		if (outcome.status === "failed") {
-			expect(outcome.result.exitCode).toBe(3);
-		}
+		expect(outcome).toMatchObject({
+			status: "failed",
+			result: { exitCode: 3 },
+		});
 	});
 
 	// An agent re-ran a 200-second `dev` twice with `grep -B5 -A25` to find

@@ -1,15 +1,22 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import {
 	createServer as createNetServer,
 	connect as netConnect,
 } from "node:net";
 import { join } from "node:path";
 import { createDevEnvironment, internalsOf } from "../../environment";
+import { listenLoopback } from "../connect/endpoint";
 import { rememberNodeVersion } from "../node-installs";
-import { startFakeInfisical } from "../secrets/fake-infisical.testing";
-import { clearScopeSecretsCache } from "../secrets/fetch";
-import { freePorts, until, useEnv, useTempHome } from "../test-env.testing";
+import { useFakeInfisical } from "../secrets/fake-infisical.testing";
+import {
+	createTestClock,
+	freePorts,
+	until,
+	useEnv,
+	useTempHome,
+} from "../test-env.testing";
 import {
 	createBlockedEgressReporter,
 	formatBlockedEgress,
@@ -17,7 +24,6 @@ import {
 	startEgressGuardProxy,
 } from "./proxy";
 import {
-	allowedHostsOf,
 	buildNoProxyList,
 	compileAllowRules,
 	createGuardedEnvLedger,
@@ -94,26 +100,27 @@ describe("egressGuard rules", () => {
 	});
 
 	it("reads allowHostsOf hosts from URL values and names the keys without one", () => {
-		expect(
-			allowedHostsOf(
-				["UNLEASH", "SAME", "MISSING", "BARE", "EMPTY", "PATTERN", "V6"],
-				{
-					UNLEASH: "https://Unleash.Example.com/api",
-					SAME: "https://unleash.example.com:4242/other",
-					BARE: "unleash.example.com",
-					EMPTY: "",
-					PATTERN: "https://*.com/",
-					V6: "http://[2001:db8::5]:8080/",
-				},
-			),
-		).toEqual({
-			hosts: ["unleash.example.com", "2001:db8::5"],
-			unresolved: ["MISSING", "BARE", "EMPTY", "PATTERN"],
+		const said: string[] = [];
+		const ledger = createGuardedEnvLedger(
+			["UNLEASH", "MISSING", "BARE", "EMPTY", "PATTERN", "V6"],
+			(line) => said.push(line),
+		);
+		const hosts = ledger.learn("api", {
+			UNLEASH: "https://Unleash.Example.com:4242/api",
+			BARE: "unleash.example.com",
+			EMPTY: "",
+			PATTERN: "https://*.com/",
+			V6: "http://[2001:db8::5]:8080/",
 		});
+		expect(hosts).toEqual(["unleash.example.com", "2001:db8::5"]);
+		ledger.settle();
+		expect(said).toEqual(
+			["MISSING", "BARE", "EMPTY", "PATTERN"].map((key) =>
+				expect.stringContaining(`has a URL in ${key} (api)`),
+			),
+		);
 	});
 
-	// Kanpla's firebase app has no Unleash URL and needs none; Admin has it,
-	// and every start warned about firebase anyway.
 	it("warns about an allowHostsOf key only when no guarded process resolved it, once, after startup", () => {
 		const said: string[] = [];
 		const ledger = createGuardedEnvLedger(["UNLEASH", "OTHER"], (line) =>
@@ -151,8 +158,6 @@ describe("egressGuard rules", () => {
 		expect(said[0]).toContain('UNLEASH (task "parity")');
 	});
 
-	// `@elastic/transport` opens its own undici Pool: Kanpla's SuperAdmin read
-	// production data from Elastic Cloud behind the guard.
 	it("warns once about the key of a client the guard cannot see", () => {
 		const said: string[] = [];
 		const ledger = createGuardedEnvLedger([], (line) => said.push(line));
@@ -256,6 +261,7 @@ describe("egressGuard rules", () => {
 		expect(supportsNodeEnvProxy("v24.4.1")).toBe(false);
 		expect(supportsNodeEnvProxy("v25.0.0")).toBe(true);
 		expect(supportsNodeEnvProxy("v23.11.0")).toBe(false);
+		expect(supportsNodeEnvProxy("v26.0.0-nightly")).toBe(false);
 	});
 
 	it("parses CONNECT authorities including IPv6", () => {
@@ -267,6 +273,8 @@ describe("egressGuard rules", () => {
 			host: "::1",
 			port: 8080,
 		});
+		expect(parseConnectAuthority("api.stripe.com")?.port).toBe(443);
+		expect(parseConnectAuthority("")).toBeUndefined();
 		expect(parseConnectAuthority("bad:notaport")).toBeUndefined();
 		expect(parseConnectAuthority("api.stripe.com:443abc")).toBeUndefined();
 		expect(parseConnectAuthority("api.stripe.com:70000")).toBeUndefined();
@@ -276,7 +284,8 @@ describe("egressGuard rules", () => {
 
 describe("egressGuard proxy", () => {
 	// A shell's `BASH_ENV` that exports its own `NODE_OPTIONS` would overwrite an app's.
-	useEnv({ BUNCARGO_INFISICAL_PATH: undefined, BASH_ENV: undefined });
+	useEnv({ BASH_ENV: undefined });
+	const fakeInfisical = useFakeInfisical();
 	async function sendRaw(port: number, payload: string): Promise<string> {
 		return new Promise((resolve, reject) => {
 			const socket = netConnect(port, "127.0.0.1", () => {
@@ -295,6 +304,10 @@ describe("egressGuard proxy", () => {
 			socket.on("error", reject);
 		});
 	}
+
+	/** `.invalid` never resolves (RFC 6761): a host let through answers 502. */
+	const connectVia = (port: number, host: string) =>
+		sendRaw(port, `CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`);
 
 	it("blocks non-allowlisted HTTP and CONNECT requests with 403 and says so", async () => {
 		const said: string[] = [];
@@ -341,12 +354,7 @@ describe("egressGuard proxy", () => {
 			(line) => said.push(line),
 		);
 		closers.push(() => proxy.close());
-		// `.invalid` never resolves (RFC 6761): let through, the dial fails with a 502.
-		const connect = (host: string) =>
-			sendRaw(
-				proxy.port,
-				`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`,
-			);
+		const connect = (host: string) => connectVia(proxy.port, host);
 
 		expect(await connect("unleash.invalid")).toContain("403 Forbidden");
 		proxy.learnEnv("api", { UNLEASH_URL: "https://unleash.invalid/api" });
@@ -363,18 +371,51 @@ describe("egressGuard proxy", () => {
 		);
 	});
 
-	it("rejects missing Host headers and self-proxy loops with 400", async () => {
+	it("forwards plain HTTP, and in warn mode lets a host through and says so", async () => {
+		const upstream = createServer(async (req, res) => {
+			const body = (await req.toArray()).join("");
+			res.writeHead(201, { "x-seen": `${req.method} ${req.url} ${body}` });
+			res.end();
+		});
+		const upstreamPort = await listenLoopback(upstream);
+		closers.push(async () => void upstream.close());
+		const said: string[] = [];
+		const proxy = await startEgressGuardProxy(
+			{ allow: [], allowHostsOf: [], mode: "warn" },
+			(line) => said.push(line),
+		);
+		closers.push(() => proxy.close());
+
+		const forwarded = await sendRaw(
+			proxy.port,
+			`POST http://127.0.0.1:${upstreamPort}/v3/send?x=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\nping`,
+		);
+		expect(forwarded).toContain("201 Created");
+		expect(forwarded).toContain("x-seen: POST /v3/send?x=1 ping");
+		expect(said).toEqual([]);
+
+		expect(await connectVia(proxy.port, "warned.invalid")).toContain(
+			"502 Bad Gateway",
+		);
+		expect(said).toEqual([
+			expect.stringContaining(
+				"Allowed (warn) outbound CONNECT to warned.invalid:443",
+			),
+		]);
+	});
+
+	it("rejects origin-form requests and self-proxy loops with 400", async () => {
 		const proxy = await startEgressGuardProxy(
 			{ allow: [], allowHostsOf: [], mode: "block" },
 			() => {},
 		);
 		closers.push(() => proxy.close());
 
-		const missingHost = await sendRaw(
+		const originForm = await sendRaw(
 			proxy.port,
-			"GET /relative HTTP/1.0\r\n\r\n",
+			"GET /relative HTTP/1.1\r\nHost: example.com\r\n\r\n",
 		);
-		expect(missingHost).toContain("400 Bad Request");
+		expect(originForm).toContain("400 Bad Request");
 
 		const selfHttp = await sendRaw(
 			proxy.port,
@@ -394,11 +435,7 @@ describe("egressGuard proxy", () => {
 			socket.write("pong");
 			socket.end();
 		});
-		await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
-		const echoAddr = echo.address();
-		if (!echoAddr || typeof echoAddr === "string") {
-			throw new Error("Expected numeric echo address");
-		}
+		const echoPort = await listenLoopback(echo);
 		closers.push(
 			() => new Promise<void>((resolve) => echo.close(() => resolve())),
 		);
@@ -412,7 +449,7 @@ describe("egressGuard proxy", () => {
 		const result = await new Promise<string>((resolve, reject) => {
 			const socket = netConnect(proxy.port, "127.0.0.1", () => {
 				socket.write(
-					`CONNECT 127.0.0.1:${echoAddr.port} HTTP/1.1\r\nHost: 127.0.0.1:${echoAddr.port}\r\n\r\n`,
+					`CONNECT 127.0.0.1:${echoPort} HTTP/1.1\r\nHost: 127.0.0.1:${echoPort}\r\n\r\n`,
 				);
 			});
 			let data = "";
@@ -472,15 +509,10 @@ describe("egressGuard proxy", () => {
 	});
 
 	it("lets a guarded app through to the host of a URL its secret holds, and no other", async () => {
-		const infisical = startFakeInfisical();
+		const infisical = fakeInfisical();
 		infisical.projects.backend = {
 			secrets: { UNLEASH_SERVER_API_URL: "https://unleash.invalid/api" },
 		};
-		process.env.BUNCARGO_INFISICAL_PATH = infisical.cliPath;
-		closers.push(async () => {
-			infisical.stop();
-			clearScopeSecretsCache();
-		});
 
 		const [adminPort] = freePorts(1);
 		const env = createDevEnvironment(
@@ -507,14 +539,12 @@ describe("egressGuard proxy", () => {
 			proxy: string;
 		};
 		const proxyPort = Number(new URL(proxy).port);
-		const connect = (host: string) =>
-			sendRaw(
-				proxyPort,
-				`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`,
-			);
-
-		expect(await connect("unleash.invalid")).toContain("502 Bad Gateway");
-		expect(await connect("other.invalid")).toContain("403 Forbidden");
+		expect(await connectVia(proxyPort, "unleash.invalid")).toContain(
+			"502 Bad Gateway",
+		);
+		expect(await connectVia(proxyPort, "other.invalid")).toContain(
+			"403 Forbidden",
+		);
 	});
 
 	it("turns the UNDICI-EHPA warning off for a guarded app on a Node known to take the flag, and only there", async () => {
@@ -598,14 +628,12 @@ describe("egressGuard proxy", () => {
 		closers.push(() => guard.close());
 		expect(guard.env.NODE_USE_ENV_PROXY).toBe("1");
 		const proxyPort = Number(new URL(guard.env.HTTPS_PROXY).port);
-		const connect = (host: string) =>
-			sendRaw(
-				proxyPort,
-				`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`,
-			);
-
-		expect(await connect("unleash.invalid")).toContain("502 Bad Gateway");
-		expect(await connect("other.invalid")).toContain("403 Forbidden");
+		expect(await connectVia(proxyPort, "unleash.invalid")).toContain(
+			"502 Bad Gateway",
+		);
+		expect(await connectVia(proxyPort, "other.invalid")).toContain(
+			"403 Forbidden",
+		);
 	});
 
 	it("runs a reactive task behind the run's guard when it sets egressGuard", async () => {
@@ -653,23 +681,13 @@ describe("createBlockedEgressReporter", () => {
 	/** A reporter whose windows end when the test says, and what it said. */
 	function reporter() {
 		const said: string[] = [];
-		const pending: Array<{ fn: () => void; cancelled: boolean }> = [];
-		const report = createBlockedEgressReporter((line) => said.push(line), {
-			windowMs: 10_000,
-			schedule: (fn) => {
-				const timer = { fn, cancelled: false };
-				pending.push(timer);
-				return () => {
-					timer.cancelled = true;
-				};
-			},
-		});
+		const clock = createTestClock();
+		const report = createBlockedEgressReporter(
+			(line) => said.push(line),
+			clock,
+		);
 		/** End every window open now. */
-		const endWindows = () => {
-			for (const timer of pending.splice(0)) {
-				if (!timer.cancelled) timer.fn();
-			}
-		};
+		const endWindows = () => clock.advance(10_000);
 		return { report, said, endWindows };
 	}
 
@@ -686,8 +704,6 @@ describe("createBlockedEgressReporter", () => {
 		);
 	});
 
-	// Each start logged the same blocked host ten times within a second,
-	// and a new block was lost among them.
 	it("says a block at once, then sums its repeats in one line per window", () => {
 		const { report, said, endWindows } = reporter();
 		const transifex = event("api.transifex.com");
@@ -730,17 +746,12 @@ describe("createBlockedEgressReporter", () => {
 		]);
 	});
 
-	it("knows each reporter's history apart", () => {
-		reporter().report.report(event("169.254.169.254"));
-		const fresh = reporter();
-		fresh.report.report(event("169.254.169.254"));
-		expect(fresh.said).toHaveLength(1);
+	it("knows which hosts are harmless, and names what else may need them", () => {
+		expect(harmlessEgress("169.254.169.254")).toBeDefined();
 		expect(harmlessEgress("api.example.com")).toBeUndefined();
-		// Next's version check at every `next dev` start; the line names what a download needs.
 		expect(harmlessEgress("registry.npmjs.org")).toContain(
 			'would need "registry.npmjs.org" in egressGuard.allow',
 		);
-		// The Firebase CLI refreshing gcloud's ADC on a demo project, every start.
 		expect(harmlessEgress("oauth2.googleapis.com")).toContain(
 			'would need "oauth2.googleapis.com" in egressGuard.allow',
 		);

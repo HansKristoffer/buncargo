@@ -232,8 +232,7 @@ export function fakeBinary(dir: string, name: string, body: string): string {
  */
 export const REAL_MACHINE_SUITES = [
 	"BUNCARGO_TEST_APPLE_CONTAINER",
-	"BUNCARGO_TEST_CLOUDFLARED_SMOKE",
-	"BUNCARGO_TEST_CLOUDFLARED_E2E",
+	"BUNCARGO_TEST_CLOUDFLARED",
 	"BUNCARGO_TEST_FRP",
 	"BUNCARGO_TEST_HOSTS",
 	"BUNCARGO_TEST_HOSTS_SOAK",
@@ -243,13 +242,11 @@ export const REAL_MACHINE_SUITES = [
 ] as const;
 
 /**
- * Whether every one of `suites` is switched on (`=1`): the one gate for an
- * opt-in suite, as `describe.skipIf(!optedIn("BUNCARGO_TEST_…"))`.
+ * Whether `suite` is switched on (`=1`): the one gate for an opt-in suite, as
+ * `describe.skipIf(!optedIn("BUNCARGO_TEST_…"))`.
  */
-export function optedIn(
-	...suites: (typeof REAL_MACHINE_SUITES)[number][]
-): boolean {
-	return suites.every((name) => process.env[name] === "1");
+export function optedIn(suite: (typeof REAL_MACHINE_SUITES)[number]): boolean {
+	return process.env[suite] === "1";
 }
 
 /**

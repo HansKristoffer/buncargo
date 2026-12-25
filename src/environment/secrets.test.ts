@@ -1,38 +1,29 @@
-import { afterEach, expect, it } from "bun:test";
+import { expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
-import { clearScopeSecretsCache } from "../core/secrets/fetch";
-import { useEnv, useTempDirs, useTempHome } from "../core/test-env.testing";
+import { useFakeInfisical } from "../core/secrets/fake-infisical.testing";
+import { useTempDirs, useTempHome } from "../core/test-env.testing";
 import type { AnyDevEnvironment } from "../types";
 import { createDevEnvironment } from "./create-dev-environment";
 import { runMigrationsSequentially } from "./migrations";
 
 // Sessions and caches go under HOME: each test's own.
 useTempHome();
-// Each test points it at its own fake Infisical.
-useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
+const fakeInfisical = useFakeInfisical();
 const tempDir = useTempDirs();
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-	clearScopeSecretsCache();
-	for (const cleanup of cleanups.splice(0)) cleanup();
-});
 
 /**
  * Secrets used to reach app processes only: migrations, the seed, `exec` and
  * hooks ran without them, which is why projects copied secrets into `.env`.
  */
 it("gives exec the app's scope, else the config's, beneath the computed env", async () => {
-	const infisical = startFakeInfisical();
+	const infisical = fakeInfisical();
 	infisical.projects.shared = {
 		secrets: { SHARED: "config-scope", DATABASE_URL: "wrong" },
 	};
 	infisical.projects.api = { secrets: { API_ONLY: "api-scope" } };
-	process.env.BUNCARGO_INFISICAL_PATH = infisical.cliPath;
 	const root = tempDir("buncargo-exec-secrets-");
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
-	cleanups.push(() => infisical.stop());
 
 	const env = createDevEnvironment(
 		{
@@ -72,10 +63,8 @@ it("gives exec the app's scope, else the config's, beneath the computed env", as
 });
 
 it("runs app startup, seed, migrations and exec offline without fetching disabled scopes", async () => {
-	const infisical = startFakeInfisical({ cliFails: true });
-	process.env.BUNCARGO_INFISICAL_PATH = infisical.cliPath;
+	const infisical = fakeInfisical({ cliFails: true });
 	const root = tempDir("buncargo-offline-secrets-");
-	cleanups.push(() => infisical.stop());
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
 	writeFileSync(
 		join(root, "read.ts"),
@@ -131,7 +120,7 @@ it("runs app startup, seed, migrations and exec offline without fetching disable
 });
 
 it("layers multiple Infisical scopes in order for apps, exec, seed, and profile overrides", async () => {
-	const infisical = startFakeInfisical();
+	const infisical = fakeInfisical();
 	infisical.folders["kanpla:local:/backend"] = {
 		secrets: { APP_KEY: "local-key", SHARED: "from-local" },
 	};
@@ -145,10 +134,8 @@ it("layers multiple Infisical scopes in order for apps, exec, seed, and profile 
 			PROD_ADMIN: "never-injected",
 		},
 	};
-	process.env.BUNCARGO_INFISICAL_PATH = infisical.cliPath;
 	const root = tempDir("buncargo-layered-profiles-");
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
-	cleanups.push(() => infisical.stop());
 
 	const config = {
 		projectPrefix: "kanpla",

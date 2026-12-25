@@ -25,12 +25,8 @@ export class SecretsError extends Error implements TaggedError {
 
 /**
  * No usable Infisical CLI session: none, an expired one, or a CLI that went
- * for an interactive login. Every fetch on that site fails the same way, so a
- * run stops on it instead of starting apps whose own loaders would hang on the
- * same login.
- *
- * The login command is in the message itself, for a library caller that
- * prints only that; the CLI shows `reason` and `login` on two lines.
+ * for an interactive login. The login command is in the message too, for a
+ * library caller that prints only that.
  */
 export class InfisicalLoginError extends SecretsError {
 	override readonly _tag = "InfisicalLogin";

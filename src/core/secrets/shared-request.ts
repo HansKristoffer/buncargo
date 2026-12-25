@@ -1,4 +1,6 @@
+import { timeoutSignal } from "hanzio";
 import { abortError } from "../deadline";
+import { LOAD_TIMEOUT_MS } from "./http";
 
 interface SharedRequest<T> {
 	controller: AbortController;
@@ -9,20 +11,25 @@ interface SharedRequest<T> {
 	value?: T;
 }
 
-/** Successful requests are cached; each caller owns only its wait. */
+/**
+ * Successful requests are cached; each caller owns only its wait. A load has a
+ * ceiling of its own, so a caller that stops waiting never ends it for another.
+ */
 export class SharedRequestCache<T> {
 	private entries = new Map<string, SharedRequest<T>>();
 
 	get(
 		key: string,
 		load: (signal: AbortSignal) => Promise<T>,
-		signal?: AbortSignal,
+		signal: AbortSignal,
 	): Promise<T> {
-		signal?.throwIfAborted();
+		signal.throwIfAborted();
 		let entry = this.entries.get(key);
 		if (!entry) {
 			const controller = new AbortController();
-			const pending = Promise.resolve().then(() => load(controller.signal));
+			const pending = Promise.resolve().then(() =>
+				load(timeoutSignal(LOAD_TIMEOUT_MS, controller.signal)),
+			);
 			entry = { controller, pending, waiters: 0, settled: false };
 			this.entries.set(key, entry);
 			const created = entry;
@@ -45,10 +52,9 @@ export class SharedRequestCache<T> {
 			const leave = () => {
 				finished = true;
 				request.waiters--;
-				signal?.removeEventListener("abort", onAbort);
+				signal.removeEventListener("abort", onAbort);
 			};
 			const onAbort = () => {
-				if (finished) return;
 				leave();
 				if (!request.settled && request.waiters === 0) {
 					// Evict before aborting so a new caller can retry immediately.
@@ -62,7 +68,7 @@ export class SharedRequestCache<T> {
 					reject(abortError(signal));
 				}
 			};
-			signal?.addEventListener("abort", onAbort, { once: true });
+			signal.addEventListener("abort", onAbort, { once: true });
 			void request.pending.then(
 				(value) => {
 					if (finished) return;
@@ -76,11 +82,6 @@ export class SharedRequestCache<T> {
 				},
 			);
 		});
-	}
-
-	/** Return the already-settled cached value without creating signals or timers. */
-	peek(key: string): T | undefined {
-		return this.entries.get(key)?.value;
 	}
 
 	/**

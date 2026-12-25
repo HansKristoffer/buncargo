@@ -8,16 +8,15 @@ describe("planJsonQuery", () => {
 			statement:
 				"select coalesce(json_agg(_buncargo_rows.*), '[]'::json) from (\nselect id from users\n) _buncargo_rows",
 		});
-		const withQuery = planJsonQuery(
-			"WITH t AS (select 1 as q) SELECT q FROM t -- the q column",
-		);
-		expect(withQuery.wrap).toBe(true);
 		// A trailing comment cannot swallow the closing parenthesis.
-		if (withQuery.wrap) {
-			expect(withQuery.statement).toEndWith(
-				"-- the q column\n) _buncargo_rows",
-			);
-		}
+		expect(
+			planJsonQuery(
+				"WITH t AS (select 1 as q) SELECT q FROM t -- the q column",
+			),
+		).toEqual({
+			wrap: true,
+			statement: expect.stringMatching(/-- the q column\n\) _buncargo_rows$/),
+		});
 	});
 
 	it("runs anything else plain", () => {

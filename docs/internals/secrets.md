@@ -23,13 +23,13 @@ counts. A failure warns once and continues, except a login error (below).
 
 - `shared-request.ts` caches successful requests and gives each caller its own cancellation and
   timeout; the last waiter cancels and drains the work before rejecting.
-- The CLI session token is cached per site and binary, a universal-auth token per site and
-  identity, both cleared by `clearScopeSecretsCache`: N scopes cost one sign-in and N lists.
-  `only`/`exclude` apply after the cache, so scopes differing only in them share a fetch. A failed
-  `user get token` is not cached. Per-request HTTP calls time out at 10 s (`REQUEST_TIMEOUT_MS`).
-  A token Infisical answers 401 to is refreshed once across concurrent callers (`inFlightRefreshes`);
-  if the refreshed token equals the refused one, the redundant 2nd HTTP retry is skipped, the
-  `(siteUrl, tokenHash)` pair is negative-cached for the run, and CLI session refusals raise
+- The CLI session token is cached per site, a universal-auth token per site and identity, both
+  cleared by `clearScopeSecretsCache`: N scopes cost one sign-in and N lists. `only`/`exclude`
+  apply after the cache, so scopes differing only in them share a fetch. A failed `user get token`
+  is not cached. Per-request HTTP calls time out at 10 s (`REQUEST_TIMEOUT_MS`).
+  A token Infisical answers 401 to is refreshed once across concurrent callers; if the refreshed
+  token equals the refused one, the redundant 2nd HTTP retry is skipped, the `(siteUrl, tokenHash)`
+  pair is negative-cached for the run, and CLI session refusals raise
   `InfisicalLoginError` (so `stopsTheRun` stops startup and `secrets check` exits 2). A token
   exchanged for an organization (below) expires on its own, under a session that still holds, so it
   is exchanged again before the session counts as refused.

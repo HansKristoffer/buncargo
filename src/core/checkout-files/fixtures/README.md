@@ -1,8 +1,8 @@
 # Checkout file store fixtures
 
-Shared with agentgate, which reads and writes the same stores. Each directory under `stores/` is a
-store root (what `~/.buncargo/files` holds) containing one repository's store. The contract is
-`docs/internals/checkout-files.md`.
+Cases every implementation of the contract in `docs/internals/checkout-files.md` must pass. Each
+directory under `stores/` is a store root (what `~/.buncargo/files` holds) containing one
+repository's store.
 
 - `stores/basic`: `.env.local` and `apps/mobile/.env`, plus `.env.machine` with `machine: true`,
   which must never be exported or synced.

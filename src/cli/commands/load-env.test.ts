@@ -284,8 +284,6 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 		const { vars, portOffset } = JSON.parse(shown.stdout) as EnvJson;
 		expect(vars.PROFILE_NAME).toBe("default");
 		expect(vars.CORE_PORT).toBe(String(livePort));
-		if (livePort >= 8080) {
-			expect(portOffset).toBe(livePort - 8080);
-		}
+		expect(portOffset).toBe(livePort - 8080);
 	});
 });

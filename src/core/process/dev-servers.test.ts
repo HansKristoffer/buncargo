@@ -10,8 +10,7 @@ import {
 } from "../../container-runtime/fake-runtime.testing";
 import type { AppReadyTools, ResolvedApp } from "../../types";
 import { waitForDevServers } from "../network";
-import { startFakeInfisical } from "../secrets/fake-infisical.testing";
-import { clearScopeSecretsCache } from "../secrets/fetch";
+import { useFakeInfisical } from "../secrets/fake-infisical.testing";
 import {
 	fakeBinary,
 	freePorts,
@@ -175,72 +174,66 @@ describe("startDevServers", () => {
 describe("startDevServers secret injection", () => {
 	// Secrets and sessions are cached under HOME.
 	useTempHome();
-	useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
+	const fakeInfisical = useFakeInfisical();
 
 	it("injects an app's Infisical secrets under its computed env", async () => {
 		const root = tempDir("buncargo-secrets-spawn-");
-		const infisical = startFakeInfisical();
+		const infisical = fakeInfisical();
 		infisical.projects.p1 = {
 			secrets: { OPENAI_API_KEY: "sk-project", PORT: "9999", BLANK: "" },
 		};
-		process.env.BUNCARGO_INFISICAL_PATH = infisical.cliPath;
 		const marker = join(root, "env.json");
 		const [port] = freePorts(1);
 		const secrets = { projectId: "p1", siteUrl: infisical.siteUrl };
 
-		try {
-			await startDevServers(
+		await startDevServers(
+			resolveApps({
+				api: {
+					port,
+					healthEndpoint: false,
+					devCommand: `bun -e ${JSON.stringify(
+						`await Bun.write(${JSON.stringify(marker)}, JSON.stringify({ secret: process.env.OPENAI_API_KEY ?? null, port: process.env.PORT ?? null, blank: process.env.BLANK ?? null }))`,
+					)}`,
+					secrets,
+				},
+			}),
+			root,
+			() => ({ PORT: String(port) }),
+			{ api: port },
+			{
+				verbose: false,
+				waitForExit: true,
+				waitForHealth: async () => {},
+			},
+		);
+
+		expect(JSON.parse(await Bun.file(marker).text())).toEqual({
+			secret: "sk-project",
+			// The computed env wins over a key of the same name.
+			port: String(port),
+			// An empty export is left out, so the app's own loader still fetches.
+			blank: null,
+		});
+
+		// A required key nobody provides stops the run before anything spawns.
+		await expect(
+			startServers(
 				resolveApps({
 					api: {
 						port,
 						healthEndpoint: false,
-						devCommand: `bun -e ${JSON.stringify(
-							`await Bun.write(${JSON.stringify(marker)}, JSON.stringify({ secret: process.env.OPENAI_API_KEY ?? null, port: process.env.PORT ?? null, blank: process.env.BLANK ?? null }))`,
-						)}`,
-						secrets,
+						devCommand: "exit 0",
+						secrets: {
+							...secrets,
+							required: ["OPENAI_API_KEY", "STRIPE_KEY"],
+						},
 					},
 				}),
 				root,
-				() => ({ PORT: String(port) }),
 				{ api: port },
-				{
-					verbose: false,
-					waitForExit: true,
-					waitForHealth: async () => {},
-				},
-			);
-
-			expect(JSON.parse(await Bun.file(marker).text())).toEqual({
-				secret: "sk-project",
-				// The computed env wins over a key of the same name.
-				port: String(port),
-				// An empty export is left out, so the app's own loader still fetches.
-				blank: null,
-			});
-
-			// A required key nobody provides stops the run before anything spawns.
-			await expect(
-				startServers(
-					resolveApps({
-						api: {
-							port,
-							healthEndpoint: false,
-							devCommand: "exit 0",
-							secrets: {
-								...secrets,
-								required: ["OPENAI_API_KEY", "STRIPE_KEY"],
-							},
-						},
-					}),
-					root,
-					{ api: port },
-					{ waitForExit: true, waitForHealth: async () => {} },
-				),
-			).rejects.toThrow("api: STRIPE_KEY");
-		} finally {
-			clearScopeSecretsCache();
-			infisical.stop();
-		}
+				{ waitForExit: true, waitForHealth: async () => {} },
+			),
+		).rejects.toThrow("api: STRIPE_KEY");
 	});
 });
 

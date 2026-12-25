@@ -11,10 +11,10 @@ import { mapValues } from "hanzio";
 import { writeFileAtomicSync } from "../core/registry-file";
 import { readInfisicalProjectId } from "../core/secrets/project-config";
 import {
-	matchesSecretPattern,
 	missingKeys,
 	requiredSecretKeys,
 	resolveScopes,
+	secretMatcher,
 } from "../core/secrets/scope";
 import { sha256Hex } from "../core/sha256";
 import type {
@@ -110,10 +110,10 @@ export function renderFunctionsEnvFile(
 	values: Readonly<Record<string, string | number | undefined>>,
 	options: RenderFunctionsEnvOptions = {},
 ): RenderedFunctionsEnv {
-	const exclude = [
+	const isExcluded = secretMatcher([
 		...(options.exclude ?? []),
 		...(options.isolateCredentials ? ["GOOGLE_APPLICATION_CREDENTIALS"] : []),
-	];
+	]);
 	const writtenKeys: string[] = [];
 	const skippedKeys: string[] = [];
 	const lines: string[] = [BUNCARGO_FUNCTIONS_ENV_HEADER];
@@ -123,11 +123,8 @@ export function renderFunctionsEnvFile(
 	const guard = functionsEgressEnv(options.egressEnv ?? {});
 	for (const [key, raw] of Object.entries(values).sort(byKey)) {
 		if (raw === undefined || Object.hasOwn(guard, key)) continue;
-		const excluded = exclude.some((pattern) =>
-			matchesSecretPattern(key, pattern),
-		);
 		if (
-			excluded ||
+			isExcluded(key) ||
 			isReservedFunctionsEnvKey(key) ||
 			!isValidFunctionsEnvKey(key)
 		) {

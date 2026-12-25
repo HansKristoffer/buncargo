@@ -7,7 +7,8 @@ current and never overwrites local edits. The code is `src/core/checkout-files/`
 
 agentgate syncs file stores between machines without buncargo's code. Everything under
 [Contract](#contract) is shared with it: change both programs or neither, and say so in the PR.
-`src/core/checkout-files/fixtures/` holds stores and repository-key cases both test against.
+`src/core/checkout-files/fixtures/` holds stores and repository-key cases every
+implementation of it must pass.
 
 ## Decisions
 

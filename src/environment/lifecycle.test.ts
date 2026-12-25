@@ -17,14 +17,13 @@ import { waitForDevServers } from "../core/network";
 import { readRemovals } from "../core/removal-log";
 import { buildRunEntry, publishRun, retireRuns } from "../core/run-registry";
 import { InfisicalLoginError } from "../core/secrets/errors";
-import { startFakeInfisical } from "../core/secrets/fake-infisical.testing";
+import { useFakeInfisical } from "../core/secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../core/secrets/fetch";
 import { loadScopeSecrets, resolveScopes } from "../core/secrets/index";
 import {
 	freePorts,
 	NOT_CI,
 	until,
-	useEnv,
 	useTempDirs,
 	useTempHome,
 	withEnv,
@@ -762,13 +761,10 @@ it("onlyServices starts just those services, with no app selecting them", async 
 describe("Infisical secrets at start", () => {
 	// Sessions and secrets are cached under HOME: each test starts with none.
 	useTempHome();
-	// Each test points it at its own fake Infisical.
-	useEnv({ BUNCARGO_INFISICAL_PATH: undefined });
+	const fakeInfisical = useFakeInfisical();
 
 	it("starts selected scope fetches before container preparation and skips containers-only", async () => {
-		const fake = startFakeInfisical();
-		process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
-		clearScopeSecretsCache();
+		const fake = fakeInfisical();
 		fake.projects.app = { secrets: { KEY: "app" } };
 		fake.projects.preparation = { secrets: { KEY: "preparation" } };
 		const { ctx, lifecycle } = fixture();
@@ -808,44 +804,33 @@ describe("Infisical secrets at start", () => {
 			expect(fake.cliCalls()).toHaveLength(1);
 		} finally {
 			ctx.runtime.ensureRunning = runtimeStart;
-			clearScopeSecretsCache();
-			fake.stop();
 		}
 	});
 
 	it("stops on an expired Infisical session before the claim or any container", async () => {
-		const fake = startFakeInfisical({ cliLogin: "prompt" });
-		process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
-		clearScopeSecretsCache();
+		const fake = fakeInfisical({ cliLogin: "prompt" });
 		const { ctx, events, lifecycle } = fixture();
 		ctx.config.secrets = { projectId: "p1", siteUrl: fake.siteUrl };
-		try {
-			// A developer's machine: CI and an exported token only warn.
-			const failure = await withEnv(
-				{ ...NOT_CI, INFISICAL_TOKEN: undefined },
-				() =>
-					lifecycle
-						.start({ startServers: false, verbose: false, watchdog: false })
-						.catch((error: unknown) => error),
-			);
+		// A developer's machine: CI and an exported token only warn.
+		const failure = await withEnv(
+			{ ...NOT_CI, INFISICAL_TOKEN: undefined },
+			() =>
+				lifecycle
+					.start({ startServers: false, verbose: false, watchdog: false })
+					.catch((error: unknown) => error),
+		);
 
-			expect(failure).toBeInstanceOf(InfisicalLoginError);
-			expect((failure as InfisicalLoginError).message).toContain(
-				`infisical login --domain=${fake.siteUrl}`,
-			);
-			expect(events).not.toContain("claim");
-			expect(events).not.toContain("runtime");
-		} finally {
-			clearScopeSecretsCache();
-			fake.stop();
-		}
+		expect(failure).toBeInstanceOf(InfisicalLoginError);
+		expect((failure as InfisicalLoginError).message).toContain(
+			`infisical login --domain=${fake.siteUrl}`,
+		);
+		expect(events).not.toContain("claim");
+		expect(events).not.toContain("runtime");
 	});
 
 	it("fails fast on HTTP 401 and missing required secrets before claiming or starting any container", async () => {
-		const fake = startFakeInfisical();
+		const fake = fakeInfisical();
 		fake.projects.p1 = { secrets: { PRESENT: "ok" } };
-		process.env.BUNCARGO_INFISICAL_PATH = fake.cliPath;
-		clearScopeSecretsCache();
 		const { ctx, events, lifecycle } = fixture();
 		const web = ctx.apps.web;
 		if (!web) throw new Error("fixture needs web");
@@ -856,29 +841,24 @@ describe("Infisical secrets at start", () => {
 			siteUrl: fake.siteUrl,
 			required: ["MISSING_KEY"],
 		};
-		try {
-			await withEnv({ ...NOT_CI, INFISICAL_TOKEN: undefined }, async () => {
-				await expect(
-					lifecycle.start({ verbose: false, watchdog: false }),
-				).rejects.toThrow(/Required secrets are missing:\n\s+web: MISSING_KEY/);
-				expect(events).not.toContain("claim");
-				expect(events).not.toContain("runtime");
+		await withEnv({ ...NOT_CI, INFISICAL_TOKEN: undefined }, async () => {
+			await expect(
+				lifecycle.start({ verbose: false, watchdog: false }),
+			).rejects.toThrow(/Required secrets are missing:\n\s+web: MISSING_KEY/);
+			expect(events).not.toContain("claim");
+			expect(events).not.toContain("runtime");
 
-				// Revoked CLI token returning HTTP 401 also stops before containers.
-				clearScopeSecretsCache();
-				fake.revokeSession();
-				const failure = await lifecycle
-					.start({ verbose: false, watchdog: false })
-					.catch((error: unknown) => error);
-				expect(failure).toBeInstanceOf(InfisicalLoginError);
-				expect((failure as InfisicalLoginError).message).toContain("HTTP 401");
-				expect(events).not.toContain("claim");
-				expect(events).not.toContain("runtime");
-			});
-		} finally {
+			// Revoked CLI token returning HTTP 401 also stops before containers.
 			clearScopeSecretsCache();
-			fake.stop();
-		}
+			fake.revokeSession();
+			const failure = await lifecycle
+				.start({ verbose: false, watchdog: false })
+				.catch((error: unknown) => error);
+			expect(failure).toBeInstanceOf(InfisicalLoginError);
+			expect((failure as InfisicalLoginError).message).toContain("HTTP 401");
+			expect(events).not.toContain("claim");
+			expect(events).not.toContain("runtime");
+		});
 	});
 
 	it("tears down freshly started containers without removing volumes when boot fails during preparation", async () => {
