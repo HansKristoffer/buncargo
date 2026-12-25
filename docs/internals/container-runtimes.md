@@ -134,6 +134,11 @@ recorded in `~/.buncargo/events.json`.
   project/service/replica labels, never `docker compose exec`: Compose's startup can exceed the
   two-second probe budget while Postgres is healthy, timing out a new worktree. Lookup and exec
   share one deadline; never cache the container id across polls or guess it from a name.
+- Presets probe through `start_interval`: a healthcheck starts a process in the container for as
+  long as it lives, so the fast pace is for startup only. Compose refuses the whole `up` when the
+  engine's API is below 1.44, so `start-interval.ts` asks for it (over the socket where it can, only
+  when `up` runs) and hands Compose a copy of the file without the key. The generated file and the
+  service hash stay the same on every engine.
 - `preflight.ts` auto-starts Docker where it can. The plain Linux engine has no start command
   (buncargo never runs `sudo`); a VM without a service manager names its own in
   `docker.startCommand`, used only where no built-in applies and only from the dev start, not from

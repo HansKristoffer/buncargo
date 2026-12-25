@@ -7,10 +7,18 @@ import type {
 	ResolvedComposeService,
 } from "../../types";
 
-const DEFAULT_HEALTHCHECK_SETTINGS = {
-	interval: "250ms",
+/**
+ * Fast while the container starts, so a job waiting on `service_healthy` goes
+ * on at once, and slow after the first pass: every probe starts a process in
+ * the container, for as long as it lives. An engine that knows no
+ * `start_interval` gets `docker/start-interval.ts`'s version of these.
+ */
+export const DEFAULT_HEALTHCHECK_SETTINGS = {
+	interval: "10s",
 	timeout: "5s",
-	retries: 20,
+	retries: 3,
+	start_period: "30s",
+	start_interval: "250ms",
 } as const;
 
 /**

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ComposeDocument } from "../docker-compose";
 import { dockerRuntimeAdapter } from "./adapter";
 import {
 	dockerListLine,
@@ -337,5 +338,63 @@ describe("startContainers", () => {
 			"-d",
 			"postgres",
 		]);
+	});
+
+	describe("on an engine", () => {
+		const healthcheck = {
+			test: ["CMD", "redis-cli", "ping"],
+			interval: "10s",
+			retries: 3,
+			start_period: "30s",
+			start_interval: "250ms",
+		};
+
+		/** The file `up` was given, by an engine answering with `apiVersion`. */
+		async function upFileOn(apiVersion: string, model: ComposeDocument) {
+			const fake = docker({ version: { stdout: `${apiVersion}\n` } });
+			await startContainers(
+				{ ...UP, root: fake.root, model, composeFile: "compose.yml" },
+				fake.binary,
+			);
+			const file = fake.calls().at(-1)?.[2] ?? "";
+			return { file, root: fake.root, calls: fake.calls() };
+		}
+
+		it("with start_interval hands compose the generated file", async () => {
+			const model = { services: { redis: { healthcheck } } };
+			for (const apiVersion of ["1.44", "1.56", "2.0", ""]) {
+				expect((await upFileOn(apiVersion, model)).file).toBe("compose.yml");
+			}
+		});
+
+		// Compose refuses the whole `up` there, so the check keeps its fast pace.
+		it("older than start_interval hands compose a copy without it", async () => {
+			const { file, root } = await upFileOn("1.41", {
+				services: { redis: { healthcheck }, web: { image: "web" } },
+			});
+			expect(file).toBe("compose.no-start-interval.yml");
+
+			const written = await Bun.file(join(root, file)).text();
+			expect(Bun.YAML.parse(written)).toEqual({
+				services: {
+					redis: {
+						healthcheck: {
+							test: ["CMD", "redis-cli", "ping"],
+							interval: "250ms",
+							retries: 20,
+							start_period: "30s",
+						},
+					},
+					web: { image: "web" },
+				},
+			});
+		});
+
+		it("is not asked its version for services without start_interval", async () => {
+			const { calls } = await upFileOn("1.41", {
+				services: { web: { image: "web" } },
+			});
+			expect(calls.map(([command]) => command)).toEqual(["compose"]);
+		});
 	});
 });

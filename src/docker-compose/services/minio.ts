@@ -3,7 +3,7 @@ import {
 	defineDockerService,
 	type PresetServiceSharedOptions,
 } from "./define-docker-service";
-import { composeLiteral } from "./shared";
+import { composeLiteral, DEFAULT_HEALTHCHECK_SETTINGS } from "./shared";
 
 export type MinioServiceOptions = PresetServiceSharedOptions & {
 	/** Root user, the S3 access key (default: `minioadmin`) */
@@ -41,9 +41,7 @@ const MINIO_IMAGE =
  */
 const MINIO_HEALTHCHECK = {
 	test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000"],
-	interval: "250ms",
-	timeout: "5s",
-	retries: 120,
+	...DEFAULT_HEALTHCHECK_SETTINGS,
 };
 
 export const minioDockerService = defineDockerService<
