@@ -116,7 +116,7 @@
     "typecheck": "bun run --parallel --no-exit-on-error typecheck:bun typecheck:tsc",
     "typecheck:bun": "bun check",
     "typecheck:tsc": "tsc --noEmit -p tsconfig.json --incremental --tsBuildInfoFile .buncargo/tsc.tsbuildinfo",
-    "test": "bun test --parallel",
+    "test": "bun scripts/test.ts",
     "test:integration-cloudflared": "BUNCARGO_TEST_CLOUDFLARED_SMOKE=1 bun test src/core/quick-tunnel/quick-tunnel.test.ts",
     "test:integration-cloudflared-e2e": "BUNCARGO_TEST_CLOUDFLARED_SMOKE=1 BUNCARGO_TEST_CLOUDFLARED_E2E=1 bun test src/core/quick-tunnel/quick-tunnel.test.ts",
     "test:integration-hosts": "BUNCARGO_TEST_HOSTS=1 bun test src/core/hosts/hosts.integration.test.ts",

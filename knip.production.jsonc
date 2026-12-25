@@ -24,6 +24,7 @@
 		"scripts/**/*.{ts,js,cjs}!",
 		"!scripts/**/*.test.ts!",
 		"server/connect/**/*.ts!",
+		"!server/connect/**/*.test.ts!",
 		"example/**/*.ts!"
 	],
 	"ignoreIssues": {

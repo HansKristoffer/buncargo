@@ -1,7 +1,9 @@
 # Testing
 
-`bun run test` runs the hermetic suite with its files in parallel (`bun test --parallel`, about 15
-s); plain `bun test` runs the same suite one file after another. `bunfig.toml` preloads
+`bun run test` runs the hermetic suite with its files in parallel; plain `bun test` runs the same
+suite one file after another. `scripts/test.ts` starts one worker per CPU up to 8, or as many as
+`TEST_WORKERS` says, and holds one of the machine's check slots while it runs, so suites in several
+worktrees queue instead of filling the machine. CI takes no slot. `bunfig.toml` preloads
 `scripts/test-runtime-isolation.ts`, which keeps unit tests off the developer's machine: failing
 `docker`, `container` and `tailscale` stubs first on `PATH`, `DOCKER_HOST` pointed at nothing, a temporary `HOME`
 for the run, `BUNCARGO_WATCHDOG_PARENT`, so every watchdog a test starts ends with the run, and

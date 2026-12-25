@@ -9,6 +9,7 @@
 		"src/cli/connectd.ts",
 		"src/core/watchdog-runner.ts",
 		"src/**/*.testing.ts",
+		"{src,scripts,server/connect}/**/*.test.{ts,js}",
 		"scripts/*.{ts,js,cjs}",
 		"server/connect/main.ts",
 		"example/**/*.ts"
