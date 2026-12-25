@@ -14,7 +14,38 @@ permissions:
   contents: read
 
 jobs:
+  # The app builds from menubar/ alone, and most pull requests never touch it.
+  # `verify` stays a required check: GitHub counts a skipped job as passed.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      menubar: ${{ steps.detect.outputs.menubar }}
+    steps:
+      - id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: |
+          # Only a complete list that names no menubar file skips the build. A
+          # dispatch, a failed request or a cut-off list (GitHub stops at 3000
+          # files) builds. A rename counts under both its names.
+          if [[ -n "$PR" ]] &&
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --jq '.[] | [.filename, .previous_filename // empty] | @tsv') &&
+            [[ $(wc -l <<<"$files") -eq "$CHANGED_FILES" ]] &&
+            ! tr '\t' '\n' <<<"$files" | grep -E '^(menubar/|\.github/workflows/menubar-ci\.yml$)'; then
+            echo "menubar=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "menubar=true" >>"$GITHUB_OUTPUT"
+          fi
+
   verify:
+    needs: changes
+    # Fails open: if `changes` itself breaks, the build still runs.
+    if: ${{ !cancelled() && needs.changes.outputs.menubar != 'false' }}
     # macos-15 ships Xcode 16 (Swift 6); macos-14 only has Swift 5.10.
     runs-on: macos-15
     timeout-minutes: 20
