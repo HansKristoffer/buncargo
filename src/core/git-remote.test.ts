@@ -41,10 +41,9 @@ describe("parseGitRemoteRepo", () => {
 		});
 	});
 
-	it("rejects malformed or path-traversal remotes", () => {
+	it("rejects malformed remotes", () => {
 		expect(parseGitRemoteRepo("")).toBeUndefined();
 		expect(parseGitRemoteRepo("not-a-remote")).toBeUndefined();
-		expect(parseGitRemoteRepo("git@github.com:../etc/passwd")).toBeUndefined();
 		expect(parseGitRemoteRepo("https://github.com/onlyone")).toBeUndefined();
 	});
 });
@@ -139,13 +138,12 @@ describe("readGitRemoteRepo & findMatchingUserConfig", () => {
 		expect(findMatchingUserConfig(repo, configsDir)).toBe(hostDir);
 	});
 
-	it("handles uppercase URL keys, inline comments, NUL bytes, and ignores directories named dev.config.ts", () => {
+	it("handles uppercase URL keys, inline comments, and ignores directories named dev.config.ts", () => {
 		expect(
 			parseRemoteUrlFromGitConfig(
 				'[remote "origin"]\n\tURL = https://github.com/Kanpla/kanpla.git # comment\n',
 			),
 		).toBe("https://github.com/Kanpla/kanpla.git");
-		expect(parseGitRemoteRepo("git@github.com:org/repo\0.git")).toBeUndefined();
 
 		const base = tempDir("buncargo-user-configs-dir-");
 		const repo = join(base, "repo");

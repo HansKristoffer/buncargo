@@ -1,11 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import type {
-	AppConfig,
-	ComputedUrls,
-	ResolvedService,
-	ServiceConfig,
-} from "../types";
+import type { ResolvedService } from "../types";
 import { readPackageJson } from "./package-manager";
 import { sha256Hex } from "./sha256";
 
@@ -21,10 +16,9 @@ export function appPorts(app: {
 }
 
 /**
- * Ports and URLs under an unknown set of names. `ComputedPorts` and
- * `ComputedUrls` have no index signature, which makes `ports.typo` an error and
- * keeps them out of helpers that work over any key: the casts below are the only
- * crossings.
+ * Ports and URLs under an unknown set of names. `ComputedPorts` has no index
+ * signature, which makes `ports.typo` an error and keeps it out of helpers that
+ * work over any key: {@link toPortMap} is the crossing.
  */
 export type PortMap = Record<string, number>;
 export type UrlMap = Record<string, string>;
@@ -34,17 +28,6 @@ export function toPortMap<T extends Record<keyof T, number>>(
 	ports: T,
 ): PortMap {
 	return ports as PortMap;
-}
-
-export function toUrlMap<T extends Record<keyof T, string>>(urls: T): UrlMap {
-	return urls as UrlMap;
-}
-
-export function asComputedUrls<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
->(urls: UrlMap): ComputedUrls<TServices, TApps> {
-	return urls as ComputedUrls<TServices, TApps>;
 }
 
 /**

@@ -17,12 +17,8 @@ import type {
 	ResolvedServices,
 	ServiceConfig,
 } from "../types";
-import {
-	capturedEnv,
-	publicCapturedEnv,
-	secretCaptureEnvKeys,
-} from "./captured-values";
-import { buildSharedEnvValues, mergeSharedEnvWithOverlay } from "./env";
+import { capturedEnv, secretCaptureEnvKeys } from "./captured-values";
+import { buildSharedEnvValues } from "./env";
 import { type EnvInput, loadEnvInput } from "./env-input";
 import { applyEnvOverrides, readEnvOverrides } from "./env-overrides";
 import { getCaPath } from "./hosts/mkcert";
@@ -69,17 +65,14 @@ export interface CheckoutConfig {
  * the port plan as on disk, URLs, the named-host plan and the env input.
  * The run and `getEnvVar` both start from it, so they cannot drift.
  */
-export interface CheckoutView<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
-> {
+export interface CheckoutView {
 	readonly root: string;
 	readonly projectName: string;
 	readonly projectSuffix: string | undefined;
 	readonly worktree: boolean;
 	readonly worktreeSuffix: string | null;
-	readonly services: ResolvedServices<TServices>;
-	readonly apps: ResolvedApps<TApps>;
+	readonly services: ResolvedServices<AnyServices>;
+	readonly apps: ResolvedApps<AnyApps>;
 	readonly localIp: string;
 	readonly workspaceId: string;
 	readonly portPlan: PortPlan;
@@ -105,7 +98,7 @@ export function resolveCheckoutView(
 	config: CheckoutConfig,
 	root: string,
 	{ suffix }: { suffix?: string } = {},
-): CheckoutView<AnyServices, AnyApps> {
+): CheckoutView {
 	const identity = computeDevIdentity({
 		projectPrefix: config.projectPrefix,
 		suffix,
@@ -188,7 +181,7 @@ export function readLiveNamedUrls(
 	root: string,
 	plan: readonly NamedHost[],
 	ports: Readonly<Record<string, number>>,
-	requireLocalHttps?: boolean,
+	requireLocalHttps: boolean | undefined,
 ): NamedHostsActivation | undefined {
 	if (plan.length === 0 || hostsMode() === "off") return undefined;
 	// A live Serve owner takes precedence over service routes that can outlive
@@ -216,8 +209,8 @@ export function namedHostsRuntime(
 	hosts: boolean | HostsOptionsLike | undefined,
 	plan: NamedHost[],
 	live: NamedHostsActivation | undefined,
-	warnings?: readonly string[],
-	requireLocalHttps?: boolean,
+	warnings: readonly string[],
+	requireLocalHttps: boolean | undefined,
 ): HostsRuntime | null {
 	if (!hosts) return null;
 	return {
@@ -232,7 +225,7 @@ export function namedHostsRuntime(
 				: "loopback",
 		caPath: live?.caPath,
 		tailscaleUrls: live?.tailscaleUrls ?? {},
-		...(warnings?.length ? { warnings } : {}),
+		...(warnings.length > 0 ? { warnings } : {}),
 	};
 }
 
@@ -283,7 +276,7 @@ export interface SharedEnvExtras {
 	publicUrls: Readonly<Record<string, string>>;
 	captured: Readonly<Record<string, string>>;
 	hosts: HostsRuntime | null;
-	links?: Readonly<Record<string, ResolvedLink | undefined>>;
+	links: Readonly<Record<string, ResolvedLink | undefined>>;
 }
 
 /** The context `env` and `envVars` callbacks receive. */
@@ -301,7 +294,7 @@ export function envOverlayContext(
 		publicUrls: extras.publicUrls,
 		loopbackUrls: source.loopbackUrls,
 		captured: extras.captured,
-		links: extras.links ?? {},
+		links: extras.links,
 		...(activeApps !== undefined ? { activeApps } : {}),
 	};
 }
@@ -322,7 +315,6 @@ function namedAllowedHosts(hosts: HostsRuntime | null): string[] {
 function buildBaseSharedEnv(
 	source: SharedEnvSource,
 	extras: SharedEnvExtras,
-	captured: Record<string, string>,
 ): EnvValues {
 	const shared = buildSharedEnvValues({
 		projectName: source.projectName,
@@ -333,7 +325,7 @@ function buildBaseSharedEnv(
 		loopbackUrls: source.loopbackUrls,
 		publicUrls: extras.publicUrls,
 	});
-	Object.assign(shared, captured);
+	Object.assign(shared, capturedEnv(source.apps, extras.captured));
 	shared.BUNCARGO_WORKSPACE_ID = source.workspaceId;
 	if (extras.hosts?.active && extras.hosts.caPath) {
 		shared.NODE_EXTRA_CA_CERTS = extras.hosts.caPath;
@@ -347,13 +339,12 @@ function withConfigEnv(
 	source: SharedEnvSource,
 	extras: SharedEnvExtras,
 ): EnvValues {
-	return mergeSharedEnvWithOverlay(
-		shared,
-		source.config.env as EnvVarsBuilder<AnyServices, AnyApps> | undefined,
-		source.ports,
-		source.urls,
-		envOverlayContext(source, extras),
-	);
+	const overlay = source.config.env as
+		EnvVarsBuilder<AnyServices, AnyApps> | undefined;
+	if (!overlay) return shared;
+
+	const context = envOverlayContext(source, extras);
+	return { ...shared, ...overlay(source.ports, source.urls, context) };
 }
 
 /**
@@ -365,11 +356,7 @@ export function sharedEnv(
 	source: SharedEnvSource,
 	extras: SharedEnvExtras,
 ): EnvValues {
-	const shared = buildBaseSharedEnv(
-		source,
-		extras,
-		capturedEnv(source.apps, extras.captured),
-	);
+	const shared = buildBaseSharedEnv(source, extras);
 
 	// Vite answers 403 to a Host it does not know. Comma-separated: the
 	// buncargo Vite plugin splits the list.
@@ -406,13 +393,11 @@ export function exportableSharedEnv(
 	source: SharedEnvSource,
 	extras: SharedEnvExtras,
 ): EnvValues {
-	const shared = buildBaseSharedEnv(
+	const merged = withConfigEnv(
+		buildBaseSharedEnv(source, extras),
 		source,
 		extras,
-		publicCapturedEnv(source.apps, extras.captured),
 	);
-
-	const merged = withConfigEnv(shared, source, extras);
 	for (const secretKey of secretCaptureEnvKeys(source.apps)) {
 		delete merged[secretKey];
 	}

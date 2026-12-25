@@ -45,7 +45,7 @@ import {
 	missingAppliedMigrations,
 	readMigrationRows,
 } from "./migrations-applied";
-import { checkMigrations, planMigration, type RunPrisma } from "./prisma8";
+import { checkMigrations, planMigration } from "./prisma8";
 import { generatePrismaClient } from "./schema-hash";
 import { installedPrismaMajor } from "./version";
 
@@ -480,8 +480,6 @@ Examples:
 		return code;
 	}
 
-	const runPrisma: RunPrisma = (args, options) => spawnPrisma(args, options);
-
 	/** Prisma 8 has no shadow database: the migrations run on an empty one, dropped after. */
 	async function migrateCheckOnPrisma8(
 		options: PrismaMigrateCheckOptions,
@@ -502,7 +500,7 @@ Examples:
 		await dropServiceDatabase(scratch);
 		const url = await createServiceDatabase(scratch, "migrate-check");
 		try {
-			return reportMigrateCheck(await checkMigrations(runPrisma, url));
+			return reportMigrateCheck(await checkMigrations(spawnPrisma, url));
 		} finally {
 			await dropServiceDatabase(scratch);
 		}
@@ -531,7 +529,12 @@ Examples:
 			// Prisma plans from contract.json, which the schema may be ahead of.
 			const emitted = await emitContract();
 			if (emitted !== 0) return { status: "failed", exitCode: emitted };
-			return planMigration(runPrisma, prismaDir, name, options.empty ?? false);
+			return planMigration(
+				spawnPrisma,
+				prismaDir,
+				name,
+				options.empty ?? false,
+			);
 		}
 
 		await ensureDatabase();
@@ -617,7 +620,7 @@ Examples:
 			return prismaMajor();
 		},
 		run,
-		runOffline: runPrisma,
+		runOffline: spawnPrisma,
 		getDatabaseUrl,
 		ensureDatabase,
 		migrateCheck,

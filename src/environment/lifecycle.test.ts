@@ -137,7 +137,6 @@ function fixture(
 	const envVars = {
 		getHookContext: () => ({}),
 		buildEnvVars: () => ({}),
-		buildAppEnvVarsMap: () => ({ web: {} }),
 		buildAppEnvVars: () => ({}),
 		buildPreflightAppEnv: () => ({}),
 		exec: async (command: string) => {

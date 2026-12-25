@@ -186,7 +186,12 @@ it("keeps a secret capture in the run's environment and out of the registry", as
 	});
 	// The preload's HOME is shared by the whole suite; leave no run behind.
 	onTestFinished(() => rmSync(getRunsPath(), { force: true }));
-	const { exportedEnv } = internalsOf(env);
+	const exportedEnv = () =>
+		internalsOf(env).exportedEnv({
+			apps: Object.keys(env.apps),
+			services: [],
+			production: false,
+		});
 	await publishCurrentRun(env, {
 		apps: env.apps,
 		serviceNames: [],

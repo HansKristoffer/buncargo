@@ -8,7 +8,7 @@ import { interpolateCliName } from "../core/runtime-flags";
  * command can still release ports, tunnels and host routes on the way out.
  */
 export class CliError extends Error implements TaggedError {
-	readonly _tag: string = "CliError";
+	readonly _tag = "CliError";
 	readonly hints: string[];
 
 	constructor(message: string, hints: string[] = []) {
@@ -42,9 +42,7 @@ export function toCliError(error: unknown): CliError {
 }
 
 /** An argv problem: `runCommand` prints it and exits 1. */
-export class ArgumentsError extends CliError {
-	override readonly _tag = "ArgumentsError";
-}
+export class ArgumentsError extends CliError {}
 
 /** Argv problems: the first as the message, the rest as hints, then where help is. */
 export function argumentsError(

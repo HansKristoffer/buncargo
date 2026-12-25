@@ -1,29 +1,19 @@
 import { isRecord, isString } from "hanzio";
-import { object, optional } from "./json-shape";
-import {
-	BAR_SOURCE_VERSION,
-	type BarRelease,
-	type InstalledBarInfo,
-} from "./menubar";
+import type { InstalledBarInfo } from "./menubar";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
 import { chownToInvokingUser, stateFilePath } from "./state-paths";
 import { compareVersions } from "./version";
 
 /**
  * Whether the installed BuncargoBar is too old. The CLI is its only updater
- * (see `core/menubar.ts`), in two tiers:
- *
- * - **Required.** The app cannot decode the `runs.json` this CLI writes, so its
- *   menu is empty and the user has no way to know why. Updated without asking.
- * - **Optional.** The app works, a newer release exists. One hint line, once
- *   per release, never a download.
- *
- * Everything network lives behind a cache file: `dev` runs far more often than
+ * (see `core/menubar.ts`): it updates an app that cannot decode this CLI's
+ * `runs.json` (its menu is empty) without asking, and only hints at a newer
+ * release otherwise. The answer is cached: `dev` runs far more often than
  * GitHub's 60 anonymous requests per hour per IP allow.
  */
 
 const BAR_CHECK_FILENAME = "bar-check.json";
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 
 /** Normal cadence. The app being one release behind is not urgent. */
 const HINT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -33,17 +23,11 @@ const REQUIRED_TTL_MS = 60 * 60 * 1000;
 export interface BarCheckCache {
 	version: number;
 	checkedAt: string;
-	latest?: BarRelease;
+	/** The newest published release. */
+	latestVersion?: string;
 	/** The version whose hint has already been printed. */
 	hintedVersion?: string;
 }
-
-const isBarRelease = object({
-	tag: isString,
-	version: isString,
-	zipUrl: isString,
-	checksumUrl: optional(isString),
-});
 
 function parseBarCheckCache(value: unknown): BarCheckCache | undefined {
 	if (!isRecord(value)) return undefined;
@@ -53,7 +37,9 @@ function parseBarCheckCache(value: unknown): BarCheckCache | undefined {
 	return {
 		version: value.version,
 		checkedAt: value.checkedAt,
-		...(isBarRelease(value.latest) && { latest: value.latest }),
+		...(isString(value.latestVersion) && {
+			latestVersion: value.latestVersion,
+		}),
 		...(isString(value.hintedVersion) && {
 			hintedVersion: value.hintedVersion,
 		}),
@@ -106,25 +92,15 @@ export function decideBarUpdate(input: BarUpdateInput): BarUpdateDecision {
 		return { action: "update" };
 	}
 
-	// A source build has no release version to compare, and comparing anyway
-	// would nag forever about a build that is usually ahead of every release.
 	const current = installed.version;
-	if (!current || current === BAR_SOURCE_VERSION) return { action: "none" };
-
-	if (!latestVersion) return { action: "none" };
+	if (!current || !latestVersion) return { action: "none" };
 	if (compareVersions(latestVersion, current) <= 0) return { action: "none" };
 	// Once per release: a hint that reappears on every `dev` is noise.
 	if (hintedVersion === latestVersion) return { action: "none" };
 	return { action: "hint", version: latestVersion };
 }
 
-/**
- * Is the cached answer still good enough to skip the network?
- *
- * The required tier gets the short TTL: an app that cannot read the registry is
- * broken right now, and waiting up to a day for a cache to expire before even
- * looking for the fix is the wrong trade.
- */
+/** Whether the cached answer is still good enough to skip the network. */
 export function isCacheFresh(
 	cache: BarCheckCache | undefined,
 	options: { required: boolean; now?: number },

@@ -42,7 +42,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Cross-repo links, pins (`.buncargo/links.json`), link readiness fingerprints and non-secret `exportEnv` | `src/core/links.ts` |
 | Reactive cross-repo link watching (`runs.json` + `.buncargo/links.json`) | `src/core/link-watch.ts` |
 | Ad-hoc sibling-project run lookup (`lookupRunningApp` / `lookupRunningService`) | `src/core/sibling-lookup.ts` |
-| Reading the current Git branch from `.git/HEAD` | `src/core/git-branch.ts` |
+| A checkout's git directories and current branch, read without forking git | `src/core/git-branch.ts` |
 | Parsing Git remote URLs and matching `~/.buncargo/configs/` | `src/core/git-remote.ts` |
 | Per-route `hostsd` HTML script overlays (`app.overlay`) | `src/core/hosts/overlay.ts` |
 | Reactive one-shot codegen tasks (`onAppReady` / `watch`) | `src/core/process/reactive-tasks.ts` |

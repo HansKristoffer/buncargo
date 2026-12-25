@@ -2126,6 +2126,7 @@ describe("firebase checks", () => {
 		const exported = internalsOf(env).exportedEnv({
 			apps: ["firebase"],
 			services: [],
+			production: false,
 		});
 		expect(exported.GOOGLE_CLOUD_PROJECT).toBe("demo-fbheap");
 		expect(exported.FIREBASE_WEB_CONFIG).toBeDefined();

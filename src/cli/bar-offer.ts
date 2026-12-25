@@ -69,7 +69,7 @@ export async function offerMenuBarApp(signal: AbortSignal): Promise<void> {
 			// app and the dev run behind it is already starting.
 			try {
 				log.info(`Downloading ${BAR_APP_NAME}…`);
-				const result = await installBar({ signal });
+				const result = await installBar(signal);
 				openBar(result.path);
 				log.done(`Installed ${BAR_APP_NAME} ${result.version}`);
 			} catch (error) {
@@ -106,13 +106,13 @@ export async function checkMenuBarAppUpdate(
 		const required = installed.registryVersion < REGISTRY_VERSION;
 		const cache = readBarCheckCache();
 
-		let latestVersion = cache?.latest?.version;
+		let latestVersion = cache?.latestVersion;
 		if (!isCacheFresh(cache, { required })) {
 			const release = await fetchLatestBarRelease(signal);
 			latestVersion = release?.version;
 			writeBarCheckCache({
 				checkedAt: new Date().toISOString(),
-				latest: release,
+				latestVersion,
 				hintedVersion: cache?.hintedVersion,
 			});
 		}
@@ -145,7 +145,7 @@ async function applyDecision(
 			const cache = readBarCheckCache();
 			writeBarCheckCache({
 				checkedAt: cache?.checkedAt ?? new Date().toISOString(),
-				latest: cache?.latest,
+				latestVersion: cache?.latestVersion,
 				hintedVersion: hint.version,
 			});
 		},
@@ -157,10 +157,7 @@ async function applyDecision(
 				: BAR_APP_NAME;
 			log.info(`${label} cannot read this buncargo's runs.json, updating…`);
 			try {
-				const result = await installBar({
-					signal,
-					minRegistryVersion: REGISTRY_VERSION,
-				});
+				const result = await installBar(signal);
 				log.done(`Updated ${BAR_APP_NAME} to ${result.version}`);
 			} catch (error) {
 				log.warn(`Could not update ${BAR_APP_NAME}: ${getErrorMessage(error)}`);

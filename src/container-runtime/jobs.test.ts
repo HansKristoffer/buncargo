@@ -5,7 +5,6 @@ import {
 	resolveService,
 	resolveServices,
 } from "../config/resolve";
-import { fixedBackoff } from "../core/deadline";
 import { buildComposeModel } from "../docker-compose";
 import { planStart } from "../planning";
 import type { ServiceConfig } from "../types";
@@ -55,7 +54,7 @@ it("waits for successful completion, not merely a running job", async () => {
 	await pollServiceReadiness("init", job, undefined, {
 		runtime: runtime(states),
 		projectName: "fixture",
-		backoff: fixedBackoff(1),
+		backoff: () => 1,
 	});
 	expect(states).toHaveLength(1);
 	const model = buildComposeModel({ init: job });
@@ -68,7 +67,7 @@ it("reads completion through the shared state words, not Docker's alone", async 
 		await pollServiceReadiness("init", job, undefined, {
 			runtime: runtime([{ state, exitCode: 0, logTail: "" }]),
 			projectName: "fixture",
-			backoff: fixedBackoff(1),
+			backoff: () => 1,
 		});
 	}
 });
@@ -89,7 +88,7 @@ it("a still-running job times out and cancellation interrupts polling", async ()
 		pollServiceReadiness("init", { ...job, healthTimeout: 10 }, undefined, {
 			runtime: runtime([{ state: "running", logTail: "" }]),
 			projectName: "fixture",
-			backoff: fixedBackoff(1),
+			backoff: () => 1,
 		}),
 	).rejects.toThrow("did not become ready");
 	await expect(

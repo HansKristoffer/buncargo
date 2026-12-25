@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
 import { resolveService } from "../config/resolve";
-import { fixedBackoff } from "../core/deadline";
 import type { ServiceConfig } from "../types";
 import {
 	fakeAppleRuntime,
@@ -129,7 +128,7 @@ async function pollError(
 		name,
 		resolveService(name, config),
 		5433,
-		{ runtime, projectName: "app-main", backoff: fixedBackoff(5) },
+		{ runtime, projectName: "app-main", backoff: () => 5 },
 	).catch((thrown: Error) => thrown);
 	return failure?.message ?? "";
 }
@@ -195,7 +194,7 @@ describe("waitForService failure reporting", () => {
 				healthTimeout: 2000,
 			}),
 			8108,
-			{ runtime, projectName: "app-main", backoff: fixedBackoff(1) },
+			{ runtime, projectName: "app-main", backoff: () => 1 },
 		);
 
 		expect(listings).toBe(1);
@@ -225,7 +224,7 @@ describe("waitForService failure reporting", () => {
 				healthTimeout: 2000,
 			}),
 			8080,
-			{ runtime, projectName: "app-main", backoff: fixedBackoff(1) },
+			{ runtime, projectName: "app-main", backoff: () => 1 },
 		);
 
 		expect(seen).toEqual([]);
@@ -391,7 +390,7 @@ describe("readiness logs", () => {
 			{
 				runtime,
 				projectName: "app-main",
-				backoff: fixedBackoff(1),
+				backoff: () => 1,
 			},
 		);
 		expect(listings()).toBe(3);
@@ -452,7 +451,7 @@ describe("service readiness deadlines", () => {
 				{
 					runtime: stubRuntime("db", undefined),
 					projectName: "test",
-					backoff: fixedBackoff(20),
+					backoff: () => 20,
 				},
 			),
 		).rejects.toThrow("did not become ready");

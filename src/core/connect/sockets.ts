@@ -8,13 +8,13 @@ export class ForwardSockets {
 		return this.sockets.size;
 	}
 
-	track<T extends Duplex>(socket: T, onClose?: () => void): T {
+	track<T extends Duplex>(socket: T, onClose: () => void): T {
 		this.sockets.add(socket);
 		// Connection failures are handled by closing the pair, not process-wide errors.
 		socket.on("error", () => socket.destroy());
 		socket.once("close", () => {
 			this.sockets.delete(socket);
-			onClose?.();
+			onClose();
 		});
 		return socket;
 	}

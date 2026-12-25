@@ -1,4 +1,4 @@
-import { anySignal, getErrorMessage, pMap } from "hanzio";
+import { getErrorMessage, pMap, timeoutSignal } from "hanzio";
 import { urlHost } from "./emulators";
 
 const TOPIC_REQUEST_TIMEOUT_MS = 15_000;
@@ -30,10 +30,7 @@ export async function ensurePubsubTopics(
 				method: "PUT",
 				headers: { "content-type": "application/json" },
 				body: "{}",
-				signal: anySignal(
-					input.signal,
-					AbortSignal.timeout(TOPIC_REQUEST_TIMEOUT_MS),
-				),
+				signal: timeoutSignal(TOPIC_REQUEST_TIMEOUT_MS, input.signal),
 			});
 		} catch (error) {
 			input.signal?.throwIfAborted();

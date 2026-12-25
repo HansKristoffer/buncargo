@@ -7,10 +7,7 @@ import { useTempDirs } from "./test-env.testing";
 
 const tempDir = useTempDirs();
 
-const fixture = () => {
-	const root = tempDir("buncargo-env-input-");
-	return root;
-};
+const fixture = () => tempDir("buncargo-env-input-");
 
 it("loads ordered defaults and inherited values without mutation", () => {
 	const root = fixture();

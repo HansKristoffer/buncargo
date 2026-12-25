@@ -17,9 +17,8 @@ export function connectProcessEnv(
  * task, `exec`, a migration, the seed.
  *
  * Never the connect tokens, the detached run's mark, or the config's
- * `unsetEnv`: a tool that changes behaviour in an agent's shell (Astro detaches)
- * is spared the variables it reads. Each environment passes its own, so two
- * configs in one process never apply each other's.
+ * `unsetEnv` (what makes Astro detach in an agent's shell). Each environment
+ * passes its own, so two configs in one process never apply each other's.
  */
 export function childProcessEnv(
 	env: NodeJS.ProcessEnv = process.env,

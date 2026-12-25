@@ -211,7 +211,7 @@ export interface AppPipelineDeps extends Pick<
 }
 
 export interface AppPipeline {
-	claimApps(prepared: Prepared, options?: ClaimAppsOptions): Promise<Claimed>;
+	claimApps(prepared: Prepared, options: ClaimAppsOptions): Promise<Claimed>;
 	spawn(claimed: Claimed, options?: SpawnOptions): Promise<DevServerPids>;
 	/**
 	 * Claim, open the output (`open` may refuse the claim by throwing) and
@@ -237,7 +237,7 @@ export interface AppPipeline {
 export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 	async function claimApps(
 		prepared: Prepared,
-		options: ClaimAppsOptions = {},
+		options: ClaimAppsOptions,
 	): Promise<Claimed> {
 		const apps = options.apps ?? prepared.apps;
 		options.signal?.throwIfAborted();

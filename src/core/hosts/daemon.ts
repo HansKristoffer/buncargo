@@ -511,11 +511,11 @@ export function createCachedRoutePruner(deps: {
 	};
 }
 
-export async function runHostsDaemon(options: {
-	service?: boolean;
+export async function runHostsDaemon({
+	service,
+}: {
+	service: boolean;
 }): Promise<void> {
-	const service = options.service ?? false;
-
 	// Under SO_REUSEPORT a second daemon binds beside the first, and the two
 	// answer from separate route maps at random. Foreground only: under
 	// `KeepAlive` an exit here would be respawned at once.

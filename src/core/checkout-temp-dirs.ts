@@ -79,18 +79,11 @@ function isOwnedBy(path: string, kind: (stats: Stats) => boolean): boolean {
 	return kind(stats) && (uid === undefined || stats.uid === uid);
 }
 
-function sameList(a: readonly string[], b: readonly string[]): boolean {
-	return a.length === b.length && a.every((item, index) => item === b[index]);
-}
-
 /**
- * Mark `path` as `root`'s, for `gc`. Reads first and writes only when the
- * marker is missing or does not list `root` and `pidFiles`, so a start that
- * marked it already costs one small read. No lock: two checkouts whose
- * hashes collide, starting in the same instant, may leave one root out,
- * and then only a listening socket keeps the folder from `gc` (accepted:
- * it costs a folder the next start remakes). Never throws: a run that
- * cannot mark its folder still works.
+ * Mark `path` as `root`'s, for `gc`, writing only when the marker does not say
+ * so already. No lock: two checkouts whose hashes collide, starting in the same
+ * instant, may leave one root out (accepted: it costs a folder the next start
+ * remakes). Never throws: a run that cannot mark its folder still works.
  */
 export function markCheckoutTempDir(input: {
 	path: string;
@@ -103,7 +96,7 @@ export function markCheckoutTempDir(input: {
 		const current =
 			marker?.owner === input.owner &&
 			marker.roots.includes(input.root) &&
-			sameList(marker.pidFiles ?? [], input.pidFiles);
+			Bun.deepEquals(marker.pidFiles ?? [], input.pidFiles);
 		if (current) return;
 		const roots =
 			marker?.owner === input.owner
@@ -160,39 +153,6 @@ export function findCheckoutTempDirs(
 	return dirs;
 }
 
-export type TempDirVerdict =
-	| { kind: "remove"; root: string; reason: string }
-	| { kind: "keep"; reason: string };
-
-/**
- * What `gc` does with one folder, pure. It goes only when it names at least
- * one checkout and every one is confirmed deleted (`unknown` counts as
- * present, as everywhere else), no live run is rooted there, and nothing in
- * it is in use.
- */
-export function decideTempDir(input: {
-	dir: CheckoutTempDir;
-	checkoutPresence: (root: string) => CheckoutPresence;
-	liveRoot: (root: string) => boolean;
-	inUse: string | undefined;
-}): TempDirVerdict {
-	const { dir } = input;
-	const [first] = dir.roots;
-	if (first === undefined) {
-		return { kind: "keep", reason: "its marker names no checkout" };
-	}
-	const kept = dir.roots.find(
-		(root) => input.checkoutPresence(root) !== "deleted",
-	);
-	if (kept !== undefined) return { kind: "keep", reason: `${kept} exists` };
-	const live = dir.roots.find(input.liveRoot);
-	if (live !== undefined) {
-		return { kind: "keep", reason: `a run of ${live} is live` };
-	}
-	if (input.inUse !== undefined) return { kind: "keep", reason: input.inUse };
-	return { kind: "remove", root: first, reason: "checkout deleted" };
-}
-
 export interface TempDirUseProbes {
 	isAlive: (pid: number) => boolean;
 	/** Whether a Unix socket accepts a connection ({@link socketListening}). */
@@ -200,37 +160,32 @@ export interface TempDirUseProbes {
 }
 
 /**
- * Why the folder is in use, or `undefined`: a pid file its marker names
- * holding a live pid, or a top-level Unix socket that accepts a connection
- * (a listener the suite still holds; a dead suite's sockets refuse). Its
- * sockets are asked all at once.
+ * Whether the folder is in use: a pid file its marker names holds a live pid,
+ * or a top-level Unix socket accepts a connection (a dead suite's refuse).
  */
 export async function tempDirInUse(
 	dir: CheckoutTempDir,
 	probes: TempDirUseProbes,
-): Promise<string | undefined> {
+): Promise<boolean> {
 	let names: string[];
 	try {
 		names = readdirSync(dir.path);
 	} catch {
-		return undefined;
+		return false;
 	}
 
 	const pidPatterns = (dir.pidFiles ?? []).map((glob) => new Bun.Glob(glob));
 	for (const name of names) {
 		if (!pidPatterns.some((pattern) => pattern.match(name))) continue;
 		const pid = pidIn(join(dir.path, name));
-		if (pid !== undefined && probes.isAlive(pid)) {
-			return `${name} names live pid ${pid}`;
-		}
+		if (pid !== undefined && probes.isAlive(pid)) return true;
 	}
 
 	const sockets = names.filter((name) => isSocket(join(dir.path, name)));
 	const listening = await Promise.all(
 		sockets.map((name) => probes.listening(join(dir.path, name))),
 	);
-	const busy = sockets.find((_, index) => listening[index]);
-	return busy === undefined ? undefined : `${busy} is listening`;
+	return listening.includes(true);
 }
 
 function isSocket(path: string): boolean {
@@ -337,10 +292,10 @@ export interface TempDirItem {
 }
 
 /**
- * Find every marked folder in `tempParents`, decide it, and unless `dryRun`
- * remove what goes. Each folder is decided right before it is removed, from
- * a fresh look at its checkouts. `liveRoot` is called once, and only when a
- * folder's checkouts are all deleted, so a machine with none reads no runs.
+ * Find every marked folder in `tempParents` and, unless `dryRun`, remove each
+ * whose checkouts are all confirmed deleted (`unknown` counts as present), that
+ * no live run is rooted in and nothing uses. `liveRoot` is called once, and only
+ * when a folder's checkouts are all deleted: a machine with none reads no runs.
  */
 export async function cleanCheckoutTempDirs(input: {
 	dryRun: boolean;
@@ -352,28 +307,22 @@ export async function cleanCheckoutTempDirs(input: {
 	const items: TempDirItem[] = [];
 	let live: Promise<(root: string) => boolean> | undefined;
 	for (const dir of findCheckoutTempDirs(input.tempParents)) {
-		const facts = { dir, checkoutPresence: input.checkoutPresence };
+		const [root] = dir.roots;
+		const allDeleted = () =>
+			dir.roots.every((each) => input.checkoutPresence(each) === "deleted");
 		// Cheapest first: a live checkout's sockets are never connected to.
-		const allDeleted =
-			dir.roots.length > 0 &&
-			dir.roots.every((root) => input.checkoutPresence(root) === "deleted");
-		if (!allDeleted) continue;
+		if (root === undefined || !allDeleted()) continue;
 		live ??= input.liveRoot();
-		const liveRoot = await live;
-		const byRuns = decideTempDir({ ...facts, liveRoot, inUse: undefined });
-		if (byRuns.kind !== "remove") continue;
-		const verdict = decideTempDir({
-			...facts,
-			liveRoot,
-			inUse: await tempDirInUse(dir, input.probes),
-		});
-		if (verdict.kind !== "remove") continue;
+		if (dir.roots.some(await live)) continue;
+		if (await tempDirInUse(dir, input.probes)) continue;
+		// A checkout may have come back while the sockets were asked.
+		if (!allDeleted()) continue;
 
 		const item: TempDirItem = {
 			path: dir.path,
 			owner: dir.owner,
-			root: verdict.root,
-			reason: verdict.reason,
+			root,
+			reason: "checkout deleted",
 			removed: false,
 		};
 		items.push(item);

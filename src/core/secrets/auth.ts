@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { anySignal } from "hanzio";
+import { anySignal, timeoutSignal } from "hanzio";
 import { connectProcessEnv } from "../child-env";
 import { withFileLock } from "../file-lock";
 import { isMissingFile } from "../registry-file";
@@ -656,7 +656,7 @@ export async function ensureSecretsSession(
 	const sites = [...named].filter(signsInWithCli);
 	if (sites.length === 0) return;
 
-	const wait = anySignal(options.signal, AbortSignal.timeout(LOAD_TIMEOUT_MS));
+	const wait = timeoutSignal(LOAD_TIMEOUT_MS, options.signal);
 	await Promise.all(
 		sites.map(async (siteUrl) => {
 			try {

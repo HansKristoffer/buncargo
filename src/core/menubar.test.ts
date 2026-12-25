@@ -23,13 +23,6 @@ import {
 } from "./menubar";
 import { useTempHome } from "./test-env.testing";
 
-/**
- * Reading a bundle's identity out of its own `Info.plist`.
- *
- * This is what decides whether an installed app can read this CLI's registry,
- * so a parse that quietly returns `undefined` would turn a required update into
- * silence. The plist shape here is copied from `menubar/scripts/package.sh`.
- */
 const home = useTempHome();
 
 /** The install folders, with `system` standing in for `/Applications`. */
@@ -37,6 +30,7 @@ function folders(system: string): BarFolders {
 	return { system, user: join(home(), "Applications") };
 }
 
+/** A bundle with the `Info.plist` shape `menubar/scripts/package.sh` writes. */
 function writeBundle(
 	path: string,
 	options: { version?: string; registryVersion?: number } = {},
@@ -55,6 +49,21 @@ function writeBundle(
 		`<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>CFBundleName</key>\n\t<string>BuncargoBar</string>\n${keys.join("\n")}\n</dict>\n</plist>\n`,
 	);
 	return path;
+}
+
+const manifest = {
+	version: 1,
+	path: "/Applications/BuncargoBar.app",
+	appVersion: "1.2.3",
+	installedAt: "2026-11-11T00:00:00.000Z",
+};
+
+function writeManifest(fields: Record<string, unknown>): void {
+	mkdirSync(join(home(), ".buncargo"), { recursive: true });
+	writeFileSync(
+		getBarManifestPath(),
+		JSON.stringify({ ...manifest, ...fields }),
+	);
 }
 
 describe("readBundleInfo", () => {
@@ -93,16 +102,7 @@ describe("readInstalledBarInfo", () => {
 			version: "1.2.3",
 			registryVersion: 7,
 		});
-		mkdirSync(join(home(), ".buncargo"), { recursive: true });
-		writeFileSync(
-			getBarManifestPath(),
-			JSON.stringify({
-				version: 1,
-				path: bundle,
-				appVersion: "1.2.3",
-				installedAt: new Date().toISOString(),
-			}),
-		);
+		writeManifest({ path: bundle });
 		expect(readInstalledBarInfo()).toEqual({
 			path: bundle,
 			version: "1.2.3",
@@ -115,17 +115,7 @@ describe("readBarManifest", () => {
 	// The manifest is a file in the user's home: what it says is read, not
 	// trusted, and a field of the wrong shape is left out.
 	it("keeps only the fields that check out", () => {
-		mkdirSync(join(home(), ".buncargo"), { recursive: true });
-		const manifest = {
-			version: 1,
-			path: "/Applications/BuncargoBar.app",
-			appVersion: "1.2.3",
-			installedAt: "2026-11-11T00:00:00.000Z",
-		};
-		writeFileSync(
-			getBarManifestPath(),
-			JSON.stringify({ ...manifest, cli: { program: 1 }, extra: true }),
-		);
+		writeManifest({ cli: { program: 1 }, extra: true });
 		expect(readBarManifest()).toEqual(manifest);
 	});
 });
@@ -164,16 +154,7 @@ describe("removeInstalledBars", () => {
 		const userCopy = writeBundle(
 			join(home(), "Applications", "BuncargoBar.app"),
 		);
-		mkdirSync(join(home(), ".buncargo"), { recursive: true });
-		writeFileSync(
-			getBarManifestPath(),
-			JSON.stringify({
-				version: 1,
-				path: userCopy,
-				appVersion: "1.2.3",
-				installedAt: new Date().toISOString(),
-			}),
-		);
+		writeManifest({ path: userCopy });
 
 		expect(removeInstalledBars(folders(system))).toBe(true);
 		expect(existsSync(systemCopy)).toBe(false);
@@ -184,82 +165,49 @@ describe("removeInstalledBars", () => {
 });
 
 describe("replaceBundle", () => {
-	/** A copy that does what `ditto` does, or fails as a full disk would. */
-	const copy =
-		(fails: boolean): BundleCopy =>
-		(from, to) => {
-			if (fails) return { ok: false, error: "No space left on device" };
-			cpSync(from, to, { recursive: true });
-			return { ok: true };
-		};
-
-	it("keeps the installed app when the new one cannot be copied", () => {
-		// The installed copy was removed before the copy, so a failed one left
-		// no app at all.
-		const target = writeBundle(
-			join(home(), "Applications", "BuncargoBar.app"),
-			{
-				version: "1.0.0",
-			},
-		);
+	/** v1 installed and v2 beside it; `left` reads what the swap left. */
+	function installedAndIncoming() {
+		const applications = join(home(), "Applications");
+		const target = writeBundle(join(applications, "BuncargoBar.app"), {
+			version: "1.0.0",
+		});
 		const source = writeBundle(join(home(), "incoming", "BuncargoBar.app"), {
 			version: "2.0.0",
 		});
+		const left = () => ({
+			version: readBundleInfo(target).version,
+			files: readdirSync(applications),
+		});
+		return { source, target, left };
+	}
 
-		expect(() => replaceBundle(source, target, copy(true))).toThrow(
+	it.each<[string, BundleCopy, string]>([
+		[
+			"the new one cannot be copied",
+			() => {
+				throw new Error("No space left on device");
+			},
 			"No space left on device",
-		);
-		expect(readBundleInfo(target).version).toBe("1.0.0");
-		expect(readdirSync(join(home(), "Applications"))).toEqual([
-			"BuncargoBar.app",
-		]);
-	});
-
-	it("puts the installed app back when the swap fails", () => {
-		// A copy that reports success with nothing staged: the swap's rename
-		// throws after the installed app was moved aside, which left no app.
-		const target = writeBundle(
-			join(home(), "Applications", "BuncargoBar.app"),
-			{
-				version: "1.0.0",
-			},
-		);
-		const source = writeBundle(join(home(), "incoming", "BuncargoBar.app"), {
-			version: "2.0.0",
-		});
-
-		expect(() => replaceBundle(source, target, () => ({ ok: true }))).toThrow(
-			"ENOENT",
-		);
-		expect(readBundleInfo(target).version).toBe("1.0.0");
-		expect(readdirSync(join(home(), "Applications"))).toEqual([
-			"BuncargoBar.app",
-		]);
+		],
+		// Nothing staged: the rename throws once the installed app is moved aside.
+		["the swap fails", () => {}, "ENOENT"],
+	])("keeps the installed app when %s", (_, copy, error) => {
+		const { source, target, left } = installedAndIncoming();
+		expect(() => replaceBundle(source, target, copy)).toThrow(error);
+		expect(left()).toEqual({ version: "1.0.0", files: ["BuncargoBar.app"] });
 	});
 
 	it("swaps the new app in and leaves nothing beside it", () => {
-		const target = writeBundle(
-			join(home(), "Applications", "BuncargoBar.app"),
-			{
-				version: "1.0.0",
-			},
+		const { source, target, left } = installedAndIncoming();
+		replaceBundle(source, target, (from, to) =>
+			cpSync(from, to, { recursive: true }),
 		);
-		const source = writeBundle(join(home(), "incoming", "BuncargoBar.app"), {
-			version: "2.0.0",
-		});
-
-		replaceBundle(source, target, copy(false));
-
-		expect(readBundleInfo(target).version).toBe("2.0.0");
-		expect(readdirSync(join(home(), "Applications"))).toEqual([
-			"BuncargoBar.app",
-		]);
+		expect(left()).toEqual({ version: "2.0.0", files: ["BuncargoBar.app"] });
 	});
 });
 
 describe("downloadBarRelease", () => {
 	const release: BarRelease = {
-		tag: "bar-v1.0.0",
 		version: "1.0.0",
 		zipUrl: "https://downloads.example/BuncargoBar.zip",
 		checksumUrl: "https://downloads.example/BuncargoBar.zip.sha256",

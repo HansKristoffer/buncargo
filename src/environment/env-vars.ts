@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { anySignal, recordFromKeys } from "hanzio";
+import { anySignal } from "hanzio";
 import { secretCaptureEnvKeys } from "../core/captured-values";
 import {
 	envOverlayContext,
@@ -91,9 +91,9 @@ type LiveLinks = DevEnvContext["links"];
 
 /** Active selection passed to `exportedEnv` so integrations only publish live endpoints. */
 interface ExportedEnvSelection {
-	readonly apps?: readonly string[];
-	readonly services?: readonly string[];
-	readonly production?: boolean;
+	readonly apps: readonly string[];
+	readonly services: readonly string[];
+	readonly production: boolean;
 }
 
 export interface DevEnvVarsApi {
@@ -113,15 +113,11 @@ export interface DevEnvVarsApi {
 	 */
 	buildPreflightAppEnv(
 		appName: string,
-		production?: boolean,
+		production: boolean,
 	): Record<string, string>;
-	buildAppEnvVarsMap(
-		targetApps: Record<string, ResolvedApp>,
-		production?: boolean,
-	): Record<string, Record<string, string>>;
 	buildEnvFingerprint(appName: string, production?: boolean): string;
 	/** Non-secret shared env vars (`exportEnv`, integrations) for publishing to `runs.json`. */
-	exportedEnv(selection?: ExportedEnvSelection): Record<string, string>;
+	exportedEnv(selection: ExportedEnvSelection): Record<string, string>;
 	/** Without a selection, hooks see the prepared one (every name before preparation). */
 	getHookContext(
 		signal?: AbortSignal,
@@ -148,10 +144,10 @@ export interface DevEnvVarsApi {
 	 */
 	resolveSecrets(
 		explicit: SecretsScopeInput | false | undefined,
-		options?: {
+		options: {
 			app?: string;
 			signal?: AbortSignal;
-			computed?: Record<string, string>;
+			computed: Record<string, string>;
 		},
 	): Promise<Record<string, string>>;
 	/**
@@ -217,7 +213,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 	}
 
 	function exportedEnv(
-		selection?: ExportedEnvSelection,
+		selection: ExportedEnvSelection,
 	): Record<string, string> {
 		const integrations = config.integrations ?? [];
 		const hasIntegrationExports = integrations.some(
@@ -229,15 +225,10 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 
 		const exported: Record<string, string> = {};
 		if (hasIntegrationExports) {
-			const effectiveSelection: StartSelection | undefined =
-				selection?.apps !== undefined || selection?.services !== undefined
-					? {
-							appNames: selection.apps ?? ctx.selection?.appNames ?? [],
-							requiredServiceKeys:
-								selection.services ?? ctx.selection?.requiredServiceKeys ?? [],
-						}
-					: ctx.selection;
-			const hookCtx = getHookContext(undefined, effectiveSelection);
+			const hookCtx = getHookContext(undefined, {
+				appNames: selection.apps,
+				requiredServiceKeys: selection.services,
+			});
 			for (const integration of integrations) {
 				const values = integration.exportEnv?.(hookCtx);
 				if (values) Object.assign(exported, values);
@@ -246,7 +237,7 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 
 		if (hasConfigExports) {
 			const safeVars = stringifyEnvValues(
-				exportableSharedEnv(ctx, extras(selection?.production ?? false)),
+				exportableSharedEnv(ctx, extras(selection.production)),
 			);
 			Object.assign(exported, pickExportedEnv(safeVars, keys));
 		}
@@ -458,24 +449,13 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		});
 	}
 
-	function buildAppEnvVarsMap(
-		targetApps: Record<string, ResolvedApp>,
-		production = false,
-	): Record<string, Record<string, string>> {
-		const liveLinks = ctx.links;
-		const shared = buildEnvVars(production, liveLinks);
-		return recordFromKeys(Object.keys(targetApps), (appName) =>
-			buildAppEnvVarsWithShared(appName, production, liveLinks, shared),
-		);
-	}
-
 	async function resolveSecrets(
 		explicit: SecretsScopeInput | false | undefined,
 		options: {
 			app?: string;
 			signal?: AbortSignal;
-			computed?: Record<string, string>;
-		} = {},
+			computed: Record<string, string>;
+		},
 	): Promise<Record<string, string>> {
 		if (explicit === false) return {};
 
@@ -510,11 +490,12 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		const values: Record<string, string> = {};
 		for (const layer of layers) Object.assign(values, layer);
 
-		const computed = options.computed ?? {};
 		warnShadowedSecrets(ctx.root, ctx.envOverrides, Object.keys(values));
 
 		return Object.fromEntries(
-			Object.entries(values).filter(([key]) => computed[key] === undefined),
+			Object.entries(values).filter(
+				([key]) => options.computed[key] === undefined,
+			),
 		);
 	}
 
@@ -719,7 +700,6 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 		buildEnvVars,
 		buildAppEnvVars,
 		buildPreflightAppEnv,
-		buildAppEnvVarsMap,
 		buildEnvFingerprint,
 		exportedEnv,
 		getHookContext,

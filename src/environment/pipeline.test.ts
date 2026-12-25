@@ -102,7 +102,7 @@ it("cancels an uncooperative beforeServers hook before spawning", async () => {
 		},
 	};
 	const pipeline = pipelineFor(ctx);
-	const claimed = await pipeline.claimApps(prepared(resolveApps({})));
+	const claimed = await pipeline.claimApps(prepared(resolveApps({})), {});
 	await expect(
 		pipeline.spawn(claimed, { signal: controller.signal }),
 	).rejects.toThrow("cancel before hook");
@@ -133,7 +133,7 @@ it("cleans up spawned servers when the afterServers hook fails", async () => {
 		},
 	};
 	const pipeline = pipelineFor(ctx, root);
-	const claimed = await pipeline.claimApps(prepared(apps));
+	const claimed = await pipeline.claimApps(prepared(apps), {});
 	await expect(pipeline.spawn(claimed)).rejects.toThrow("after hook failed");
 	const pid = Number(await Bun.file(marker).text());
 	expect(() => process.kill(pid, 0)).toThrow();
@@ -192,15 +192,18 @@ it("cancels a seed a restart of its app interrupts, and reruns it once the app i
 			{ runSeed, config: { seed: { command: "pnpm -s seed" } } },
 			(seed) => recorded.push(`${seed.status} ${seed.rerunAfter ?? ""}`),
 		);
-		const claimed = await pipeline.claimApps({
-			...prepared(apps),
-			seed: {
-				kind: "after-apps",
-				apps: ["firebase"],
-				beforeOtherApps: false,
-				force: false,
+		const claimed = await pipeline.claimApps(
+			{
+				...prepared(apps),
+				seed: {
+					kind: "after-apps",
+					apps: ["firebase"],
+					beforeOtherApps: false,
+					force: false,
+				},
 			},
-		});
+			{},
+		);
 		const ready = Promise.withResolvers<void>();
 		const run = pipeline.spawn(claimed, {
 			signal: controller.signal,
@@ -260,10 +263,10 @@ it("stops containers still coming up when the egress proxy does not start", asyn
 		runSeed: async () => ({ status: "not-configured" }),
 		config: { egressGuard },
 	});
-	const claimed = await pipeline.claimApps({
-		...prepared(apps),
-		servicesReady,
-	});
+	const claimed = await pipeline.claimApps(
+		{ ...prepared(apps), servicesReady },
+		{},
+	);
 
 	await expect(pipeline.spawn(claimed)).rejects.toThrow("no egress proxy");
 	expect(servicesReady.signal.aborted).toBe(true);
@@ -323,7 +326,7 @@ it("closes an egress proxy started by a late-started app when the supervised ses
 		ownedServerPids: {},
 	});
 
-	const claimed = await pipeline.claimApps(prepared({ open: apps.open }));
+	const claimed = await pipeline.claimApps(prepared({ open: apps.open }), {});
 	const controller = new AbortController();
 	const output = new RunOutput({ terminals: "pipe" });
 	const lateReady = Promise.withResolvers<LateStart>();

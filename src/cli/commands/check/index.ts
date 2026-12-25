@@ -290,7 +290,7 @@ async function check({
 			{
 				biome: BIOME_CONFIGS.some((file) => existsSync(join(root, file))),
 				pinnedBun: pinnedBunVersion(root),
-				buncargo: [cli.program, ...(cli.script ? [cli.script] : [])],
+				buncargo: [cli.program, cli.script],
 				base,
 			},
 			run,

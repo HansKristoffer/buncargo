@@ -236,7 +236,7 @@ export function readJsonDocumentStrictSync<T>(
 
 /** A state file that exists but could not be read: never the same as one with no state. */
 export class StateFileUnreadableError extends Error implements TaggedError {
-	readonly _tag: string = "StateFileUnreadable";
+	readonly _tag = "StateFileUnreadable";
 	readonly path: string;
 
 	constructor(path: string, reason: string) {
@@ -247,8 +247,6 @@ export class StateFileUnreadableError extends Error implements TaggedError {
 }
 
 export class StateFileVersionError extends StateFileUnreadableError {
-	override readonly _tag = "StateFileVersion";
-
 	constructor(
 		path: string,
 		readonly foundVersion: number,

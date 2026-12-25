@@ -8,7 +8,7 @@ import type { RunFailureCode, TaggedError } from "../errors";
  * one.
  */
 export class SecretsError extends Error implements TaggedError {
-	readonly _tag: string = "SecretsError";
+	readonly _tag = "SecretsError";
 
 	constructor(
 		message: string,
@@ -29,7 +29,6 @@ export class SecretsError extends Error implements TaggedError {
  * library caller that prints only that.
  */
 export class InfisicalLoginError extends SecretsError {
-	override readonly _tag = "InfisicalLogin";
 	/** What a caller of `start()` reads off the rejection. */
 	readonly code = "INFISICAL_AUTH_EXPIRED";
 	readonly failureCode: RunFailureCode = "INFISICAL_AUTH_EXPIRED";

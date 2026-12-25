@@ -295,8 +295,8 @@ preload points at an empty folder).
 
 - Anyone can write into `/tmp`: only a directory this user owns, holding a marker that is a small
   regular file of this user's, is read.
-- `decideTempDir` removes a folder only when every root is confirmed deleted, no live run of those
-  roots is on record, and `tempDirInUse` finds no live pid file and no accepting top-level socket
+- `cleanCheckoutTempDirs` removes a folder only when every root is confirmed deleted, no live run of
+  those roots is on record, and `tempDirInUse` finds no live pid file and no accepting top-level socket
   (firebase-tools writes no pid in its hub locator, so the worker sockets are the signal). An
   unreadable `runs.json` keeps every folder and fails `gc`.
 - Removal is `rm -r` (unlinks links rather than following them; the `project` link points at the

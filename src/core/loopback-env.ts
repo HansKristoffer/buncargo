@@ -1,11 +1,7 @@
 /**
- * Loopback URLs in a checkout's environment that point at another
- * checkout's ports.
- *
- * A `.env.local` shared through `buncargo files` carries whichever worktree's
- * ports saved it. When the project lets that file win over buncargo's own
- * value, every other worktree connects to a port nothing serves, with no
- * warning: an app fails later, on a refused connection.
+ * Loopback URLs in a checkout's environment that point at another checkout's
+ * ports: a `.env.local` shared through `buncargo files` carries the ports of
+ * whichever worktree saved it.
  */
 
 import { readFileSync } from "node:fs";
@@ -48,20 +44,15 @@ export function findStrayLoopbackUrls(input: {
 	}[];
 	ports: Readonly<Record<string, number>>;
 	/**
-	 * The rest of this checkout's block: apps' `extraPorts` (the Firebase
-	 * emulators beside the hub). They are its own, so never stray, and they
-	 * name no service, so a port of theirs is never read as another
-	 * checkout's.
+	 * Apps' `extraPorts`, the rest of this checkout's block: never stray, and
+	 * they name no service, so none is read as another checkout's.
 	 */
-	extraPorts?: readonly number[];
+	extraPorts: readonly number[];
 	/** Ports owned by intentionally linked checkouts; never flagged as stray. */
-	allowedPorts?: ReadonlySet<number>;
+	allowedPorts: ReadonlySet<number>;
 	isListening: (port: number) => boolean;
 }): StrayLoopbackUrl[] {
-	const block = new Set([
-		...Object.values(input.ports),
-		...(input.extraPorts ?? []),
-	]);
+	const block = new Set([...Object.values(input.ports), ...input.extraPorts]);
 	const seen = new Set<string>();
 	const stray: StrayLoopbackUrl[] = [];
 
@@ -74,32 +65,31 @@ export function findStrayLoopbackUrls(input: {
 			if (
 				port === undefined ||
 				block.has(port) ||
-				input.allowedPorts?.has(port)
+				input.allowedPorts.has(port)
 			) {
 				continue;
 			}
 
 			// Ports of one service in two checkouts differ by whole offset steps.
-			const meant = Object.entries(input.ports).find(
+			const service = Object.entries(input.ports).find(
 				([, own]) => (port - own) % PORT_OFFSET_STEP === 0,
 			);
 			const listening = input.isListening(port);
 
 			// A listener on an unrelated port is a service on purpose.
-			if (listening && !meant) continue;
+			if (listening && !service) continue;
 
-			const fixed = meant && {
-				name: meant[0],
-				port: meant[1],
-				url: url.replace(`:${port}`, `:${meant[1]}`),
-			};
 			stray.push({
 				key,
 				source,
 				url,
 				port,
 				listening,
-				...(fixed ? { meant: fixed } : {}),
+				meant: service && {
+					name: service[0],
+					port: service[1],
+					url: url.replace(`:${port}`, `:${service[1]}`),
+				},
 			});
 		}
 	}

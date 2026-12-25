@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getErrorMessage } from "hanzio";
 import { markCheckoutTempDir } from "../core/checkout-temp-dirs";
-import { toPortMap, toUrlMap } from "../core/ports";
 import { writeFileAtomicSync } from "../core/registry-file";
 import {
 	getProjectStateDir,
@@ -47,9 +46,9 @@ function generatedFileContext(
 	return {
 		root: ctx.root,
 		projectName: ctx.projectName,
-		ports: toPortMap(ctx.ports),
-		urls: toUrlMap(ctx.urls),
-		loopbackUrls: toUrlMap(ctx.loopbackUrls),
+		ports: ctx.ports,
+		urls: ctx.urls,
+		loopbackUrls: ctx.loopbackUrls,
 		publicUrls: { ...ctx.publicUrls },
 		captured: { ...ctx.captured },
 		links: { ...liveLinks },

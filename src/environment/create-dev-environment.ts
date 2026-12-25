@@ -324,7 +324,7 @@ function createEnvironment(
 		captured: ctx.captured,
 		details: () =>
 			Object.assign(
-				labelledCaptures(resolved.apps ?? {}, ctx.captured),
+				labelledCaptures(resolved.apps, ctx.captured),
 				...(resolved.integrations ?? []).map((integration) =>
 					integration.describe?.(envVars.getHookContext()),
 				),

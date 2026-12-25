@@ -10,13 +10,6 @@ import {
 import { stateFilePath } from "./state-paths";
 import { useTempHome } from "./test-env.testing";
 
-/**
- * The two-tier update policy, one assertion per branch.
- *
- * `decideBarUpdate` is the only thing standing between a schema bump and every
- * installed app showing an empty menu, so each branch is pinned here rather
- * than exercised through `dev`.
- */
 const installed = (registryVersion: number, version?: string) => ({
 	path: "/Applications/BuncargoBar.app",
 	version,
@@ -44,18 +37,6 @@ describe("decideBarUpdate", () => {
 		).toEqual({ action: "update" });
 	});
 
-	// The required tier does not need to know about releases: an app that
-	// cannot read the registry is broken whether or not GitHub answered.
-	it("updates on a registry gap even with no release information", () => {
-		expect(
-			decide({
-				installed: installed(1),
-				cliRegistryVersion: 2,
-				latestVersion: undefined,
-			}),
-		).toEqual({ action: "update" });
-	});
-
 	it("hints once when a newer release exists", () => {
 		expect(decide({ latestVersion: "0.4.0" })).toEqual({
 			action: "hint",
@@ -76,22 +57,6 @@ describe("decideBarUpdate", () => {
 		expect(decide({ latestVersion: "0.1.0" })).toEqual({ action: "none" });
 	});
 
-	// A source build is usually ahead of every release; nagging it forever is
-	// how a hint becomes noise people learn to ignore.
-	it("never nags a source build about releases", () => {
-		expect(
-			decide({ installed: installed(1, "source"), latestVersion: "9.9.9" }),
-		).toEqual({ action: "none" });
-		// But a source build too old for the registry is still broken.
-		expect(
-			decide({
-				installed: installed(1, "source"),
-				cliRegistryVersion: 2,
-				latestVersion: "9.9.9",
-			}),
-		).toEqual({ action: "update" });
-	});
-
 	it("stays quiet when the installed version is unreadable", () => {
 		expect(
 			decide({ installed: installed(1, undefined), latestVersion: "9.9.9" }),
@@ -101,7 +66,7 @@ describe("decideBarUpdate", () => {
 
 describe("isCacheFresh", () => {
 	const now = Date.parse("2026-09-06T12:00:00.000Z");
-	const at = (iso: string) => ({ version: 1, checkedAt: iso });
+	const at = (iso: string) => ({ version: 2, checkedAt: iso });
 
 	it("expires the hint tier after a day and the required tier after an hour", () => {
 		const twoHoursAgo = at("2026-09-06T10:00:00.000Z");
@@ -135,19 +100,19 @@ describe("readBarCheckCache", () => {
 	const checkedAt = "2026-09-05T12:00:00.000Z";
 
 	it("refuses a cache of another version or without checkedAt", () => {
-		write({ version: 2, checkedAt });
+		write({ version: 1, checkedAt });
 		expect(readBarCheckCache()).toBeUndefined();
-		write({ version: 1, checkedAt: 1 });
+		write({ version: 2, checkedAt: 1 });
 		expect(readBarCheckCache()).toBeUndefined();
 	});
 
 	it("keeps a cache whose optional fields are malformed, without them", () => {
 		write({
-			version: 1,
+			version: 2,
 			checkedAt,
-			latest: { tag: "bar-v1.0.0", version: "1.0.0" },
+			latestVersion: 1,
 			hintedVersion: 1,
 		});
-		expect(readBarCheckCache()).toEqual({ version: 1, checkedAt });
+		expect(readBarCheckCache()).toEqual({ version: 2, checkedAt });
 	});
 });

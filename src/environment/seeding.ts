@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { getErrorMessage, isRecord } from "hanzio";
 import { pollUntil, withDeadline } from "../core/deadline";
 import type { RunFailureCode, TaggedError } from "../core/errors";
-import { toUrlMap, type UrlMap } from "../core/ports";
+import type { UrlMap } from "../core/ports";
 import { execAsync } from "../core/process";
 import { shellQuote } from "../core/shell-quote";
 import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
@@ -222,7 +222,7 @@ export async function runSeedIfNeeded(
 		const shouldSeed = await withDeadline(
 			async (signal) => {
 				const checkTable = createCheckTableHelper(
-					toUrlMap(ctx.urls),
+					ctx.urls,
 					(cmd, execOptions) => envVars.exec(cmd, { ...execOptions, signal }),
 					resolvePrismaConfig(ctx.config.prisma).service,
 					ctx.output.log,

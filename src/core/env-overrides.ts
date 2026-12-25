@@ -8,6 +8,7 @@
  * below the shell.
  */
 
+import { isRecord, isString } from "hanzio";
 import { withFileLock } from "./file-lock";
 import { readJsonDocumentSync, writeJsonDocument } from "./registry-file";
 import { projectStateFilePath } from "./state-paths";
@@ -18,12 +19,11 @@ function getEnvOverridesPath(root: string): string {
 }
 
 function validate(value: unknown): Record<string, string> | undefined {
-	if (typeof value !== "object" || value === null) return undefined;
-	const values = (value as { values?: unknown }).values;
-	if (typeof values !== "object" || values === null) return undefined;
+	if (!isRecord(value) || !isRecord(value.values)) return undefined;
+	// Entry by entry: one bad value must not drop every other override.
 	return Object.fromEntries(
-		Object.entries(values).filter(
-			(entry): entry is [string, string] => typeof entry[1] === "string",
+		Object.entries(value.values).filter((entry): entry is [string, string] =>
+			isString(entry[1]),
 		),
 	);
 }

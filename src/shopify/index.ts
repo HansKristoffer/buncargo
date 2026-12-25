@@ -271,9 +271,7 @@ export function shopify(
 											renderShopifyWebToml({
 												frontend,
 												port: ports[frontend],
-												buncargo: cli.script
-													? [cli.program, cli.script]
-													: [cli.program],
+												buncargo: [cli.program, cli.script],
 											}),
 									},
 								]

@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path";
  * above it, or the directory a worktree's `.git` file points at. Undefined
  * outside a repository or for a `.git` file it cannot read.
  */
-export function findGitDir(root: string): string | undefined {
+function findGitDir(root: string): string | undefined {
 	try {
 		for (let dir = resolve(root); ; dir = dirname(dir)) {
 			const dotGit = join(dir, ".git");
@@ -29,6 +29,24 @@ export function findGitDir(root: string): string | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * The repository's git directory and common directory: a worktree's own git
+ * directory names the main one in `commondir`.
+ */
+export function findGitDirs(
+	root: string,
+): { gitDir: string; commonDir: string } | undefined {
+	const gitDir = findGitDir(root);
+	if (gitDir === undefined) return undefined;
+	try {
+		const common = readFileSync(join(gitDir, "commondir"), "utf-8").trim();
+		if (common) return { gitDir, commonDir: resolve(gitDir, common) };
+	} catch {
+		// Not a worktree: its git directory is the common one.
+	}
+	return { gitDir, commonDir: gitDir };
 }
 
 /**

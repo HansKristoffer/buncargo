@@ -2,12 +2,6 @@ import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import type { TaggedError } from "./errors";
 import { chownToInvokingUser, getStateDir, stateFilePath } from "./state-paths";
 
-/**
- * Asking the developer something, and remembering a "no". A prompt needs a TTY
- * on both ends, never fires in CI, and keeps a permanent "no" as a marker file
- * in `~/.buncargo`.
- */
-
 export function isInteractive(): boolean {
 	return Boolean(process.stdin.isTTY && process.stdout.isTTY);
 }
@@ -47,14 +41,9 @@ export class PromptInterruptedError extends Error implements TaggedError {
 }
 
 /**
- * Ask a question and map the answer through `choices`.
- *
- * `lines` is the question body, printed verbatim. An answer matching no choice
- * gives `fallback`, as does a bare Enter unless a choice is keyed `""`.
- *
- * Ctrl-C and Ctrl-D never pick the fallback: for the hosts offer that is the
- * setup, which asks for a password. Both reject and raise SIGINT on the process
- * themselves, because readline's raw mode keeps the keypress from becoming a signal.
+ * Print `lines` and map the answer through `choices`; one matching none gives
+ * `fallback`. Ctrl-C and Ctrl-D never do: they reject and raise SIGINT here,
+ * because readline's raw mode keeps the keypress from becoming a signal.
  */
 export async function askChoice<T>(
 	lines: string[],

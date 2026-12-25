@@ -1,13 +1,9 @@
 import { urlHostOverride } from "./runtime-flags";
 
 /**
- * The one URL "open" means for an app, recorded per app in the run registry
- * (`openUrl`) so no reader decides on its own.
- *
- * A public tunnel when the app is exposed (for a worker like Shopify's, the only
- * URL it has); else the named `https://` host once the hosts daemon serves it,
- * because opening it earlier lands on our own proxy's 404; else loopback, unless
- * `BUNCARGO_URL_HOST` makes the plain URL the one people can reach.
+ * The one URL "open" means for an app (`openUrl` in the run registry): its
+ * public tunnel, else its named host once that is served (opened earlier, it is
+ * our own proxy's 404), else loopback, unless `BUNCARGO_URL_HOST` is set.
  */
 export function preferredAppUrl(
 	app: {
@@ -42,11 +38,7 @@ export interface OpenUrlOptions {
 	local?: boolean;
 }
 
-/**
- * {@link preferredAppUrl} for one app of an environment. No `hosts` record
- * means nothing is serving named hosts: opening one anyway is the silent
- * failure the loopback fallback exists to prevent.
- */
+/** {@link preferredAppUrl} for one app of an environment. */
 export function environmentOpenUrl(
 	env: OpenUrlSource,
 	app: string,

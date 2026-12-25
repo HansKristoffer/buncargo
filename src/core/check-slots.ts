@@ -1,6 +1,5 @@
 import {
 	closeSync,
-	fstatSync,
 	ftruncateSync,
 	mkdirSync,
 	openSync,
@@ -11,10 +10,10 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import { getErrorMessage, isString } from "hanzio";
-import { type Clock, WALL_CLOCK } from "./clock";
-import { sleepWith } from "./deadline";
+import { type Clock, MONOTONIC_CLOCK } from "./clock";
+import { pollWith } from "./deadline";
 import { tryLockDescriptor } from "./file-lock";
-import { type Guard, isFiniteNumber, object } from "./json-shape";
+import { type Guarded, isFiniteNumber, object } from "./json-shape";
 import { readJsonDocumentSync } from "./registry-file";
 import {
 	CHECK_SLOT_ENV,
@@ -30,20 +29,14 @@ import { getStateDir, resolveUserHome } from "./state-paths";
  * one user: one native `tsc` peaks at several GB, and agents run many at once.
  *
  * Each slot is a file under `~/.buncargo/check-slots/` whose `flock` its holder
- * keeps for the length of the check. The kernel frees it however the holder
- * dies, so no pid is ever judged; the details in the file are only for the
- * waiting message. The holder exports `BUNCARGO_CHECK_SLOT` to its children, so
- * `slot -- bun run lint` never waits on itself when it reaches a typecheck.
+ * keeps for the length of the check, so the kernel frees it however the holder
+ * dies. The details in the file are only for the waiting message.
  */
 
 export type SlotPool = "check-slots" | "warm-slots";
 
 const SLOT_DIRNAME: SlotPool = "check-slots";
-/**
- * How long a check waits for a slot before it runs without one. Long enough
- * for a queue of typechecks to drain; a holder that hangs for longer must not
- * hang every check on the machine behind it.
- */
+/** Then a check runs without a slot: a holder that hangs must not hang every other check. */
 const CHECK_SLOT_WAIT_MS = 15 * 60_000;
 const REPEAT_WAIT_MS = 30_000;
 const POLL_MS = 500;
@@ -53,12 +46,13 @@ const POLL_MS = 500;
  */
 const STALE_WAITER_MS = 5000;
 
-export interface CheckSlotHolder {
-	pid: number;
-	cwd: string;
-	label: string;
-	startedAt: number;
-}
+const isCheckSlotHolder = object({
+	pid: isFiniteNumber,
+	cwd: isString,
+	label: isString,
+	startedAt: isFiniteNumber,
+});
+export type CheckSlotHolder = Guarded<typeof isCheckSlotHolder>;
 
 /** What a waiting check is told, first when it starts waiting and again while it waits. */
 export interface CheckSlotWait {
@@ -88,10 +82,10 @@ export interface CheckSlotOptions {
 	pool?: SlotPool;
 }
 
-/** A command's check: this process's environment and the wall clock. */
+/** A command's check: this process's environment and the system's clock. */
 export const processCheckSlot: Omit<CheckSlotOptions, "onWait"> = {
 	env: process.env,
-	clock: WALL_CLOCK,
+	clock: MONOTONIC_CLOCK,
 };
 
 function slotDirectory(
@@ -114,27 +108,6 @@ interface HeldSlot {
 	fd: number;
 }
 
-const isCheckSlotHolder: Guard<CheckSlotHolder> = object({
-	pid: isFiniteNumber,
-	cwd: isString,
-	label: isString,
-	startedAt: isFiniteNumber,
-});
-
-/**
- * Whether `fd` is still the file at `file`. A holder unlinks its file as it
- * releases, so a waiter that opened the file just before can lock the
- * unlinked inode while a third process creates and locks a new one: only the
- * one whose inode is still at the path holds the slot.
- */
-function stillAtPath(fd: number, file: string): boolean {
-	try {
-		return fstatSync(fd).ino === statSync(file).ino;
-	} catch {
-		return false;
-	}
-}
-
 function tryAcquire(
 	dir: string,
 	slots: number,
@@ -143,7 +116,7 @@ function tryAcquire(
 	for (let slot = 0; slot < slots; slot++) {
 		const file = join(dir, `${slot}.lock`);
 		const fd = openSync(file, "a+", 0o600);
-		if (!tryLockDescriptor(fd) || !stillAtPath(fd, file)) {
+		if (!tryLockDescriptor(fd)) {
 			closeSync(fd);
 			continue;
 		}
@@ -153,25 +126,24 @@ function tryAcquire(
 			writeSync(fd, JSON.stringify(holder));
 			return { file, fd };
 		} catch (error) {
-			release({ file, fd });
+			releaseSlot({ file, fd });
 			throw error;
 		}
 	}
 	return undefined;
 }
 
-/** Unlink before closing: the path never names a file nobody holds. */
-function release(slot: HeldSlot): void {
+/** The emptied file stays: unlinking it could split its lock (`file-lock.ts`). */
+function releaseSlot({ fd }: HeldSlot): void {
 	try {
-		unlinkSync(slot.file);
+		ftruncateSync(fd, 0);
 	} catch {
-		// Best effort: the kernel frees the lock when the process exits, file or not.
+		// Best effort: only the lock says who holds a slot.
 	}
-
 	try {
-		closeSync(slot.fd);
+		closeSync(fd);
 	} catch {
-		// Best effort, for the same reason.
+		// Best effort: the kernel frees the lock when the process exits.
 	}
 }
 
@@ -319,42 +291,46 @@ async function acquireSlot(
 	options: CheckSlotOptions,
 ): Promise<HeldSlot | undefined> {
 	const { clock, onWait, signal } = options;
+	const slotLabel = poolSlotLabel(options.pool ?? SLOT_DIRNAME);
 
 	try {
 		mkdirSync(dir, { recursive: true });
 
-		let slot = tryAcquire(dir, slots, holder);
-		if (slot) return slot;
+		const free = tryAcquire(dir, slots, holder);
+		if (free) return free;
 
 		const queued = joinQueue(dir, holder.pid);
 		try {
 			onWait(waitState(dir, slots, queued));
 			let reportAt = clock.now() + REPEAT_WAIT_MS;
-			const deadline = clock.now() + CHECK_SLOT_WAIT_MS;
-			while (!slot && clock.now() < deadline) {
-				const delay = Math.min(POLL_MS, deadline - clock.now());
-				await sleepWith(clock, delay, signal);
-				slot = tryAcquire(dir, slots, holder);
-				if (!slot && clock.now() >= reportAt) {
-					onWait(waitState(dir, slots, queued));
-					reportAt = clock.now() + REPEAT_WAIT_MS;
-				}
-			}
+			const slot = await pollWith(
+				clock,
+				() => {
+					const acquired = tryAcquire(dir, slots, holder);
+					if (!acquired && clock.now() >= reportAt) {
+						onWait(waitState(dir, slots, queued));
+						reportAt = clock.now() + REPEAT_WAIT_MS;
+					}
+					return acquired;
+				},
+				{ timeoutMs: CHECK_SLOT_WAIT_MS, intervalMs: POLL_MS, signal },
+			);
+			if (slot) return slot;
 		} finally {
-			release(queued);
+			// Neither may throw: the slot just taken would stay held.
+			try {
+				unlinkSync(queued.file);
+			} catch {}
+			releaseSlot(queued);
 		}
-
-		if (slot) return slot;
 
 		const holders = checkSlotHolders(dir, slots).map(formatCheckSlotHolder);
 		const minutes = Math.round(CHECK_SLOT_WAIT_MS / 60_000);
-		const slotLabel = poolSlotLabel(options.pool ?? SLOT_DIRNAME);
 		console.warn(
 			`Waited ${minutes}m for a ${slotLabel} in ${dir}, held by ${holders.join(", ")}; running without one.`,
 		);
 	} catch (error) {
 		if (signal?.aborted) throw error;
-		const slotLabel = poolSlotLabel(options.pool ?? SLOT_DIRNAME);
 		console.warn(`Running without a ${slotLabel}: ${getErrorMessage(error)}`);
 	}
 	return undefined;
@@ -388,17 +364,13 @@ export async function withCheckSlot<T>(
 	const held = await acquireSlot(dir, slots, holder, options);
 	if (!held) return run();
 
-	// The lock dies with the process, but the file would stay behind.
-	const releaseHeld = () => release(held);
-	process.once("exit", releaseHeld);
 	if (pool === "check-slots") env[CHECK_SLOT_ENV] = held.file;
 
 	try {
 		return await run();
 	} finally {
 		if (pool === "check-slots") delete env[CHECK_SLOT_ENV];
-		process.off("exit", releaseHeld);
-		releaseHeld();
+		releaseSlot(held);
 	}
 }
 

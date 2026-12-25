@@ -10,11 +10,10 @@ import {
 import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { checkoutPresence } from "./checkout-presence";
+import { type CheckoutPresence, checkoutPresence } from "./checkout-presence";
 import {
 	type CheckoutTempDir,
 	cleanCheckoutTempDirs,
-	decideTempDir,
 	findCheckoutTempDirs,
 	markCheckoutTempDir,
 	removeCheckoutTempDir,
@@ -48,68 +47,6 @@ function dir(overrides: Partial<CheckoutTempDir> = {}): CheckoutTempDir {
 	};
 }
 
-const deleted = () => "deleted" as const;
-
-describe("decideTempDir", () => {
-	it("removes a folder whose checkouts are all deleted and unused", () => {
-		expect(
-			decideTempDir({
-				dir: dir(),
-				checkoutPresence: deleted,
-				liveRoot: () => false,
-				inUse: undefined,
-			}),
-		).toEqual({
-			kind: "remove",
-			root: "/work/gone",
-			reason: "checkout deleted",
-		});
-	});
-
-	it("keeps it while any checkout exists or cannot be read", () => {
-		for (const presence of ["present", "unknown"] as const) {
-			const verdict = decideTempDir({
-				dir: dir({ roots: ["/work/gone", "/work/other"] }),
-				checkoutPresence: (root) =>
-					root === "/work/other" ? presence : "deleted",
-				liveRoot: () => false,
-				inUse: undefined,
-			});
-			expect(verdict).toEqual({ kind: "keep", reason: "/work/other exists" });
-		}
-	});
-
-	it("keeps it while a run of the checkout is live, or something in it is in use", () => {
-		expect(
-			decideTempDir({
-				dir: dir(),
-				checkoutPresence: deleted,
-				liveRoot: () => true,
-				inUse: undefined,
-			}).kind,
-		).toBe("keep");
-		expect(
-			decideTempDir({
-				dir: dir(),
-				checkoutPresence: deleted,
-				liveRoot: () => false,
-				inUse: "hub.json names live pid 1",
-			}),
-		).toEqual({ kind: "keep", reason: "hub.json names live pid 1" });
-	});
-
-	it("keeps a folder whose marker names no checkout", () => {
-		expect(
-			decideTempDir({
-				dir: dir({ roots: [] }),
-				checkoutPresence: deleted,
-				liveRoot: () => false,
-				inUse: undefined,
-			}),
-		).toEqual({ kind: "keep", reason: "its marker names no checkout" });
-	});
-});
-
 describe("tempDirInUse", () => {
 	it("reads a live pid only from registered pid files", async () => {
 		const path = scratch();
@@ -122,19 +59,19 @@ describe("tempDirInUse", () => {
 				isAlive: alive,
 				listening: socketListening,
 			}),
-		).toBe("hub-demo.json names live pid 42");
+		).toBe(true);
 		expect(
 			await tempDirInUse(dir({ path, pidFiles: ["hub-*.json"] }), {
 				isAlive: () => false,
 				listening: socketListening,
 			}),
-		).toBeUndefined();
+		).toBe(false);
 		expect(
 			await tempDirInUse(dir({ path }), {
 				isAlive: alive,
 				listening: socketListening,
 			}),
-		).toBeUndefined();
+		).toBe(false);
 	});
 
 	it("counts a socket that accepts a connection, not a stale one", async () => {
@@ -149,7 +86,7 @@ describe("tempDirInUse", () => {
 				isAlive: () => false,
 				listening: socketListening,
 			}),
-		).toBe("fire_emu_live.sock is listening");
+		).toBe(true);
 
 		await new Promise<void>((done) => server.close(() => done()));
 		servers.pop();
@@ -159,7 +96,7 @@ describe("tempDirInUse", () => {
 				isAlive: () => false,
 				listening: socketListening,
 			}),
-		).toBeUndefined();
+		).toBe(false);
 	});
 });
 
@@ -326,12 +263,41 @@ describe("tempDirInUse probes", () => {
 
 		expect(
 			await tempDirInUse(dir({ path }), { isAlive: () => false, listening }),
-		).toBeUndefined();
+		).toBe(false);
 		expect(most).toBe(3);
 	});
 });
 
 describe("cleanCheckoutTempDirs", () => {
+	/** A folder marked for `roots`, holding a socket, and a `gc` over its parent. */
+	function folderWith(roots: string[]) {
+		const base = scratch();
+		const path = join(base, "bcfb-ffffffff");
+		mkdirSync(path);
+		const marker = { owner: "firebase", roots };
+		writeFileSync(join(path, ".buncargo-owner.json"), JSON.stringify(marker));
+		const server = createServer();
+		servers.push(server);
+		const bound = new Promise<void>((done) =>
+			server.listen(join(path, "emu.sock"), done),
+		);
+		type Input = Parameters<typeof cleanCheckoutTempDirs>[0];
+		const clean = async ({
+			listening,
+			...input
+		}: Pick<Input, "checkoutPresence" | "liveRoot"> &
+			Pick<Input["probes"], "listening">) => {
+			await bound;
+			return cleanCheckoutTempDirs({
+				...input,
+				tempParents: [base],
+				dryRun: false,
+				probes: { isAlive: () => false, listening },
+			});
+		};
+		return { path, clean };
+	}
+
 	it("cleans only deleted checkouts' folders without a live run, reading runs once and probing no live one", async () => {
 		const base = scratch();
 		const live = join(base, "live-checkout");
@@ -393,6 +359,52 @@ describe("cleanCheckoutTempDirs", () => {
 		expect(existsSync(liveDir)).toBe(true);
 		expect(existsSync(liveRunDir)).toBe(true);
 		expect(probed).toEqual([]);
+	});
+
+	const kept: [
+		string,
+		{
+			roots?: string[];
+			other?: CheckoutPresence;
+			live?: string;
+			inUse?: boolean;
+		},
+	][] = [
+		["one of its checkouts exists", { other: "present" }],
+		["one of its checkouts cannot be read", { other: "unknown" }],
+		["a run of one of its checkouts is live", { live: "/work/other" }],
+		["its marker names no checkout", { roots: [] }],
+		["something in it is in use", { inUse: true }],
+	];
+	it.each(kept)("keeps a folder when %s", async (_, facts) => {
+		const { roots = ["/work/gone", "/work/other"], other = "deleted" } = facts;
+		const { path, clean } = folderWith(roots);
+
+		const items = await clean({
+			checkoutPresence: (root) => (root === "/work/other" ? other : "deleted"),
+			liveRoot: async () => (root) => root === facts.live,
+			listening: async () => facts.inUse === true,
+		});
+
+		expect(items).toEqual([]);
+		expect(existsSync(path)).toBe(true);
+	});
+
+	it("keeps a folder whose checkout comes back while its sockets are asked", async () => {
+		const { path, clean } = folderWith(["/work/gone"]);
+		let presence: CheckoutPresence = "deleted";
+
+		const items = await clean({
+			checkoutPresence: () => presence,
+			liveRoot: async () => () => false,
+			listening: async () => {
+				presence = "present";
+				return false;
+			},
+		});
+
+		expect(items).toEqual([]);
+		expect(existsSync(path)).toBe(true);
 	});
 
 	it("reads no runs when no folder's checkouts are all deleted", async () => {

@@ -11,7 +11,6 @@ import { CancelledError } from "../core/errors";
 import { withdrawHostRoutes } from "../core/hosts/registry";
 import { linkStartupIssues, resolveLiveLinksAsync } from "../core/links";
 import { describeNodeInstall } from "../core/node-installs";
-import { toPortMap, toUrlMap } from "../core/ports";
 import { stopDevServers } from "../core/process/dev-servers";
 import { cliName, isCI } from "../core/runtime-flags";
 import { type BackgroundTask, startBackgroundTask } from "../core/scope";
@@ -359,7 +358,7 @@ export function createLifecycleApi(
 		// too, which only its CLI can find.
 		if (usesPrisma8(join(ctx.root, cwd))) return false;
 		const service = services[serviceKey];
-		const url = toUrlMap(ctx.loopbackUrls)[serviceKey];
+		const url = ctx.loopbackUrls[serviceKey];
 		const computed: Record<string, string> = envVars.buildEnvVars();
 		if (!service || computed[urlEnvVar] !== url) return false;
 
@@ -387,7 +386,7 @@ export function createLifecycleApi(
 		if (!migrations.some((migration) => migration.name === "prisma")) return;
 
 		const prisma = resolvePrismaConfig(config.prisma);
-		const url = toUrlMap(ctx.loopbackUrls)[prisma.service];
+		const url = ctx.loopbackUrls[prisma.service];
 		if (!url) return;
 
 		const bin = cliName();
@@ -444,8 +443,8 @@ export function createLifecycleApi(
 			envFile: config.options?.envFile,
 			projectName: ctx.projectName,
 			services,
-			ports: toPortMap(ports),
-			loopbackUrls: toUrlMap(ctx.loopbackUrls),
+			ports,
+			loopbackUrls: ctx.loopbackUrls,
 		});
 		if (!verbose) return;
 
@@ -762,7 +761,7 @@ export function createLifecycleApi(
 		else if (broughtUp === "unknown") broughtUp = "none";
 
 		const targetPorts = pick(
-			toPortMap(ports),
+			ports,
 			selection.requiredServiceKeys.flatMap((key) => [key, `${key}Secondary`]),
 		);
 

@@ -1,9 +1,5 @@
-/**
- * Loopback HTTP / HTTPS `CONNECT` egress proxy owned by one run.
- *
- * Load it through `startEgressGuardProxy` in `index.ts`, which waits for the
- * first guarded run: the Node servers it imports cost about 10 ms.
- */
+// Load through `startEgressGuardProxy` in `index.ts`, on the first guarded run:
+// the Node servers imported here cost about 10 ms.
 
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";

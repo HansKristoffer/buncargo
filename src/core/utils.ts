@@ -20,7 +20,7 @@ import {
 } from "./checkout-view";
 import { resolveLinksFromRuns } from "./links";
 import { unallocatedPortsMessage } from "./port-exhaustion";
-import { asComputedUrls, findMonorepoRoot } from "./ports";
+import { findMonorepoRoot } from "./ports";
 import { readLiveRunsSync } from "./run-registry";
 
 /**
@@ -94,7 +94,7 @@ export function getEnvVar<
 		resolved.requireLocalHttps,
 	);
 	const served = live?.hostnames ? new Set(live.hostnames) : undefined;
-	const urls = asComputedUrls(namedUrls(view.plainUrls, hosts, served));
+	const urls = namedUrls(view.plainUrls, hosts, served);
 	const liveRuns = readLiveRunsSync();
 	const { links } = resolveLinksFromRuns(root, resolved.links, liveRuns);
 	const captured: Record<string, string> = Object.assign(
@@ -141,10 +141,7 @@ const views = new WeakMap<
 		profile: string | undefined;
 		env: EnvSnapshot;
 		resolved: CheckoutConfig;
-		view: CheckoutView<
-			Record<string, ServiceConfig>,
-			Record<string, AppConfig>
-		>;
+		view: CheckoutView;
 	}
 >();
 

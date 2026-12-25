@@ -37,9 +37,9 @@ Traps in the cross-cutting modules of `src/core/`. Who owns which concern is the
   (releases a resource if the signal aborted mid-acquire), and `KeyedSerializer` (per-key
   serialization and single-queued coalescing for restarts, seeds and reactive links).
 - `clock.ts` (`Clock`, `MONOTONIC_CLOCK`, `WALL_CLOCK`) and `deadline.ts` (`sleepWith`, `pollWith`,
-  `fixedBackoff`, `exponentialBackoff`) share one timer and backoff seam across readiness polling,
-  file locking, registry watches and timing; tests drive them deterministically with
-  `createTestClock` (`test-env.testing.ts`).
+  `exponentialBackoff`) share one timer and backoff seam across readiness polling, file locking,
+  registry watches and timing; tests drive them deterministically with `createTestClock`
+  (`test-env.testing.ts`).
 - `state-paths.ts` owns `~/.buncargo` (machine-wide), `<root>/.buncargo` (per checkout),
   `~/.buncargo/configs` (repo-matched external configs) and `~/.buncargo/external/<workspaceId>`
   (per-checkout state when running from an external config so zero files land in `root`; marked

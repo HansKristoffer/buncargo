@@ -18,6 +18,7 @@ describe("loopbackUrlPort", () => {
 
 describe("findStrayLoopbackUrls", () => {
 	const ports = { api: 9701, upstash: 8779, postgres: 6132 };
+	const unlinked = { extraPorts: [], allowedPorts: new Set<number>() };
 
 	it("names a shared file's URL to another checkout's port, and the port it meant", () => {
 		const stray = findStrayLoopbackUrls({
@@ -35,6 +36,7 @@ describe("findStrayLoopbackUrls", () => {
 				},
 			],
 			ports,
+			...unlinked,
 			isListening: () => false,
 		});
 		expect(stray).toEqual([
@@ -51,7 +53,7 @@ describe("findStrayLoopbackUrls", () => {
 				},
 			},
 		]);
-		expect(describeStrayLoopbackUrl(stray[0] as (typeof stray)[0])).toContain(
+		expect(describeStrayLoopbackUrl(stray[0])).toContain(
 			"buncargo env set UPSTASH_REDIS_REST_URL=http://localhost:8779",
 		);
 	});
@@ -67,12 +69,18 @@ describe("findStrayLoopbackUrls", () => {
 			findStrayLoopbackUrls({
 				sources,
 				ports: own,
+				...unlinked,
 				extraPorts: [9100],
 				isListening: () => true,
 			}),
 		).toEqual([]);
 		expect(
-			findStrayLoopbackUrls({ sources, ports: own, isListening: () => true }),
+			findStrayLoopbackUrls({
+				sources,
+				ports: own,
+				...unlinked,
+				isListening: () => true,
+			}),
 		).toHaveLength(1);
 	});
 
@@ -88,10 +96,11 @@ describe("findStrayLoopbackUrls", () => {
 				},
 			],
 			ports,
+			...unlinked,
 			isListening: () => true,
 		});
 		expect(stray.map((entry) => entry.key)).toEqual(["UPSTASH_REDIS_REST_URL"]);
-		expect(describeStrayLoopbackUrl(stray[0] as (typeof stray)[0])).toBe(
+		expect(describeStrayLoopbackUrl(stray[0])).toBe(
 			"UPSTASH_REDIS_REST_URL (.env) uses :8079, another checkout's running upstash; here upstash is :8779: `buncargo env set UPSTASH_REDIS_REST_URL=http://localhost:8779`",
 		);
 	});
@@ -110,6 +119,7 @@ describe("findStrayLoopbackUrls", () => {
 					},
 				],
 				ports,
+				...unlinked,
 				isListening: () => false,
 			}),
 		).toEqual([]);

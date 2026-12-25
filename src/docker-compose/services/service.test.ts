@@ -36,6 +36,7 @@ function render(declared: Record<string, ServiceConfig>) {
 			services,
 			ports,
 			urls,
+			loopbackUrls: urls,
 			publicUrls: {},
 		}),
 	);

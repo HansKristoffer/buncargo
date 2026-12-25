@@ -1,15 +1,11 @@
 import { beforeEach, describe, expect, it } from "bun:test";
-import {
-	barDecline,
-	isBarOfferDisabled,
-	isBarSupported,
-} from "../core/menubar";
+import { barDecline, isBarOfferDisabled } from "../core/menubar";
 import {
 	claimFirstRunPrompt,
 	isInteractive,
 	resetFirstRunPrompt,
 } from "../core/prompt";
-import { useTempHome } from "../core/test-env.testing";
+import { NOT_CI, useTempHome, withEnv } from "../core/test-env.testing";
 
 useTempHome();
 
@@ -18,17 +14,15 @@ beforeEach(() => {
 });
 
 describe("the menu bar offer's gates", () => {
-	it("is macOS only", () => {
-		expect(isBarSupported("darwin")).toBe(true);
-		expect(isBarSupported("linux")).toBe(false);
-		expect(isBarSupported("win32")).toBe(false);
-	});
-
 	it("is off in CI and behind BUNCARGO_BAR=0", () => {
-		expect(isBarOfferDisabled({ CI: "true" })).toBe(true);
-		expect(isBarOfferDisabled({ GITHUB_ACTIONS: "true" })).toBe(true);
-		expect(isBarOfferDisabled({ BUNCARGO_BAR: "0" })).toBe(true);
-		expect(isBarOfferDisabled({})).toBe(false);
+		const disabledIn = (env: Record<string, string>) =>
+			withEnv(
+				{ ...NOT_CI, BUNCARGO_BAR: undefined, ...env },
+				isBarOfferDisabled,
+			);
+		expect(disabledIn({ CI: "true" })).toBe(true);
+		expect(disabledIn({ BUNCARGO_BAR: "0" })).toBe(true);
+		expect(disabledIn({})).toBe(false);
 	});
 
 	it("remembers a decline until it is reset", () => {

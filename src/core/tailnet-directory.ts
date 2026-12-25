@@ -1,13 +1,7 @@
 /**
- * This machine's live runs, served to the other machines on its tailnet.
- *
- * BuncargoBar on another machine lists the online peers from its own
- * `tailscale status` and asks each one here, so runs on a server appear in the
- * menu without setup. The watchdog serves it, one per machine, for as long as
- * there are runs to show.
- *
- * Bound to the Tailscale address only: the tailnet's ACLs decide who may read
- * it, and nothing on the LAN or the internet reaches it.
+ * This machine's live runs, served by the watchdog to BuncargoBar on the other
+ * machines of its tailnet. Bound to the Tailscale address only: its ACLs decide
+ * who may read it, and nothing on the LAN or the internet reaches it.
  */
 
 import { createServer, type Server } from "node:http";

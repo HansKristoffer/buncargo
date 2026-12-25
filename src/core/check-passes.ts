@@ -17,14 +17,12 @@ import { buncargoVersion } from "./version";
 
 /**
  * Passes of `buncargo check` steps and `buncargo typecheck` jobs, kept per
- * checkout so the next run can skip what already passed on the same tree.
- *
- * Reused only when the same command would read the same files: the key is the
- * command and where it runs, the tree every tracked and untracked file. Ignored
- * files are not part of it, so a pass also expires.
+ * checkout so the next run can skip what already passed on the same tree:
+ * every tracked and untracked file. Ignored files are not part of it, so a
+ * pass also expires.
  */
 
-/** How long a pass stands in for a run. Ignored files can change unseen. */
+/** How long a pass stands in for a run. */
 export const PASS_REUSE_MS = 30 * 60_000;
 
 /** Above this a file counts by size and modification time, not content. */

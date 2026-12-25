@@ -1,7 +1,6 @@
 import { getErrorMessage } from "hanzio";
 import {
 	BAR_APP_NAME,
-	BAR_SOURCE_VERSION,
 	barDecline,
 	fetchLatestBarRelease,
 	findInstalledBar,
@@ -158,9 +157,7 @@ async function runUpdate(): Promise<void> {
 	log.info(
 		`Updating ${BAR_APP_NAME} ${installed.version ?? "?"} → ${release.version}…`,
 	);
-	const result = await installBar({
-		minRegistryVersion: REGISTRY_VERSION,
-	});
+	const result = await installBar();
 	log.done(
 		result.relaunched
 			? `Updated ${BAR_APP_NAME} to ${result.version} and restarted it`
@@ -194,11 +191,7 @@ async function printStatus(): Promise<void> {
 	// Last, and tolerated when it fails: `bar status` has to work on a plane.
 	try {
 		const release = await fetchLatestBarRelease();
-		const behind =
-			release &&
-			info?.version &&
-			info.version !== BAR_SOURCE_VERSION &&
-			info.version !== release.version;
+		const behind = release && info?.version && info.version !== release.version;
 		log.line(
 			`latest: ${release ? release.version : "none published"}${behind ? " — `buncargo bar update`" : ""}`,
 		);

@@ -1,10 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-/**
- * Reads shared for the length of one command: inside {@link shareReads}, each
- * {@link sharedRead} key is read once. Scoped rather than memoized per process,
- * because a `dev` process lives for hours and must read the machine as it is now.
- */
+// Scoped, not memoized per process: a `dev` process lives for hours and must
+// read the machine as it is now.
 
 const scope = new AsyncLocalStorage<Map<string, unknown>>();
 

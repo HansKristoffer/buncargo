@@ -53,7 +53,7 @@ export function buildLinkedStartArgv(
 ): string[] {
 	return [
 		cli.program,
-		...(cli.script ? [cli.script] : []),
+		cli.script,
 		"dev",
 		"--detach",
 		...(target.profile ? [`--profile=${target.profile}`] : []),

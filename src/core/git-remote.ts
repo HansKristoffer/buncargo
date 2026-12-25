@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { findGitDir } from "./git-branch";
+import { join } from "node:path";
+import { findGitDirs } from "./git-branch";
 
 /**
  * Git remote identity and `~/.buncargo/configs/` matching, read straight from
@@ -24,13 +24,13 @@ export const CONFIG_FILENAMES = ["dev.config.ts", "dev.config.js"] as const;
 
 /**
  * Parse a Git remote URL (HTTPS, SSH URL, git://, or SCP-like `git@host:org/repo.git`)
- * into a lowercase `{ host, path }` pair, or `undefined` if unrecognized or unsafe.
+ * into a lowercase `{ host, path }` pair, or `undefined` if unrecognized.
  */
 export function parseGitRemoteRepo(
 	remoteUrl: string,
 ): GitRemoteRepo | undefined {
 	const trimmed = remoteUrl.trim();
-	if (!trimmed || trimmed.includes("\0")) return undefined;
+	if (!trimmed) return undefined;
 
 	let rawHost = "";
 	let rawPath = "";
@@ -58,56 +58,10 @@ export function parseGitRemoteRepo(
 		.replace(/\/+$/g, "")
 		.toLowerCase();
 
-	if (!host || !path) return undefined;
-	if (
-		host === "." ||
-		host === ".." ||
-		host.includes("/") ||
-		host.includes("\\")
-	) {
-		return undefined;
-	}
-
-	const segments = path.split("/");
-	if (
-		segments.length < 2 ||
-		segments.some(
-			(segment) =>
-				segment === "" ||
-				segment === "." ||
-				segment === ".." ||
-				segment.includes("\\"),
-		)
-	) {
-		return undefined;
-	}
-
+	// Matched only against real directory entries, so `..` or an empty segment
+	// finds nothing and needs no check here.
+	if (!host || !path.includes("/")) return undefined;
 	return { host, path };
-}
-
-/**
- * Resolve the common git config path for a repository or worktree.
- * Worktrees store remotes in the main repository's `config` via `commondir`.
- */
-function gitConfigPath(root: string): string | undefined {
-	const gitDir = findGitDir(root);
-	if (!gitDir) return undefined;
-
-	const commonDirFile = join(gitDir, "commondir");
-	if (existsSync(commonDirFile)) {
-		try {
-			const rel = readFileSync(commonDirFile, "utf-8").trim();
-			if (rel) {
-				const commonConfig = join(resolve(gitDir, rel), "config");
-				if (existsSync(commonConfig)) return commonConfig;
-			}
-		} catch {
-			// Fall back to gitDir/config below.
-		}
-	}
-
-	const directConfig = join(gitDir, "config");
-	return existsSync(directConfig) ? directConfig : undefined;
 }
 
 /**
@@ -147,10 +101,12 @@ export function parseRemoteUrlFromGitConfig(text: string): string | undefined {
 
 /** The checkout's primary Git remote URL, or `undefined` outside a repo or without remotes. */
 function readGitRemoteUrl(root: string): string | undefined {
-	const configPath = gitConfigPath(root);
-	if (!configPath) return undefined;
+	const gitDirs = findGitDirs(root);
+	if (!gitDirs) return undefined;
 	try {
-		return parseRemoteUrlFromGitConfig(readFileSync(configPath, "utf-8"));
+		return parseRemoteUrlFromGitConfig(
+			readFileSync(join(gitDirs.commonDir, "config"), "utf-8"),
+		);
 	} catch {
 		return undefined;
 	}
@@ -173,22 +129,10 @@ export function readGitRemoteRepo(root: string): GitRemoteRepo | undefined {
 function userConfigCandidateSegments(
 	remote: GitRemoteRepo,
 ): readonly (readonly string[])[] {
-	const pathSegments = remote.path.split("/");
-	const lastSegment = pathSegments[pathSegments.length - 1] ?? "";
-	const parentSegments = pathSegments.slice(0, -1);
-
-	const hostDir = [remote.host, ...pathSegments];
-	const hostParent = [remote.host, ...parentSegments];
-
-	return [
-		...CONFIG_FILENAMES.map((file) => [...hostDir, file]),
-		...CONFIG_EXTENSIONS.map((ext) => [...hostParent, `${lastSegment}${ext}`]),
-		...CONFIG_FILENAMES.map((file) => [...pathSegments, file]),
-		...CONFIG_EXTENSIONS.map((ext) => [
-			...parentSegments,
-			`${lastSegment}${ext}`,
-		]),
-	];
+	return [`${remote.host}/${remote.path}`, remote.path].flatMap((base) => [
+		...CONFIG_FILENAMES.map((file) => `${base}/${file}`.split("/")),
+		...CONFIG_EXTENSIONS.map((ext) => `${base}${ext}`.split("/")),
+	]);
 }
 
 function isExistingFile(path: string): boolean {

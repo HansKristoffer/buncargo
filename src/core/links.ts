@@ -392,9 +392,8 @@ export function linkedPortsOf(
 /** Pick only the explicitly allow-listed non-secret keys for publishing to `runs.json`. */
 export function pickExportedEnv(
 	vars: Readonly<Record<string, string>>,
-	keys: readonly string[] | undefined,
+	keys: readonly string[],
 ): Record<string, string> {
-	if (!keys || keys.length === 0) return {};
 	const exported: Record<string, string> = {};
 	for (const key of keys) {
 		const value = vars[key];

@@ -12,10 +12,7 @@ import { useTempDirs } from "./test-env.testing";
 
 const tempDir = useTempDirs();
 
-const fixture = () => {
-	const root = tempDir("buncargo-env-overrides-");
-	return root;
-};
+const fixture = () => tempDir("buncargo-env-overrides-");
 
 it("parses KEY=VALUE, keeping = and empty values, and rejects the rest", () => {
 	expect(parseEnvAssignment("A=b=c")).toEqual({ key: "A", value: "b=c" });

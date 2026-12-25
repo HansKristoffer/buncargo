@@ -1,4 +1,4 @@
-import { anySignal, getErrorMessage, startTimer } from "hanzio";
+import { getErrorMessage, startTimer, timeoutSignal } from "hanzio";
 import type { AppWarmPath } from "../../types";
 import { withSignal } from "../deadline";
 
@@ -68,10 +68,7 @@ export async function warmUp(input: {
 				const response = await fetch(`${input.origin}${path}`, {
 					// A redirect (to a sign-in page) is an answer: the page compiled.
 					redirect: "manual",
-					signal: anySignal(
-						input.signal,
-						AbortSignal.timeout(WARM_REQUEST_TIMEOUT_MS),
-					),
+					signal: timeoutSignal(WARM_REQUEST_TIMEOUT_MS, input.signal),
 				});
 				await response.arrayBuffer();
 				if (input.signal.aborted) return;

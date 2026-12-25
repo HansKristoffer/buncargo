@@ -268,10 +268,11 @@ it("holds a check slot from before the services start until teardown", async () 
 		.map((line) => JSON.parse(line) as { label: string });
 	expect(holders.map((holder) => holder.label)).toEqual(["ci true", "ci true"]);
 	expect(
-		existsSync(
+		readFileSync(
 			join(checkout.root, "home", ".buncargo", "check-slots", "0.lock"),
+			"utf8",
 		),
-	).toBe(false);
+	).toBe("");
 });
 
 it("pushes the Prisma schema instead of migrating with --schema=push", async () => {

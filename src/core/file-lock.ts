@@ -1,6 +1,7 @@
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
+import { anySignal } from "hanzio";
 import { abortableSleep, exponentialBackoff } from "./deadline";
 import type { TaggedError } from "./errors";
 import { recordStartupMetric } from "./startup-metrics";
@@ -32,11 +33,6 @@ export class FileLockTimeoutError extends Error implements TaggedError {
  * only use the pure library modules. Buncargo's runtime is Bun on macOS/Linux.
  */
 let loadedFlock: ((fd: number) => boolean) | undefined;
-
-function flockOperation(): (fd: number) => boolean {
-	loadedFlock ??= loadFlock();
-	return loadedFlock;
-}
 
 function loadFlock(): (fd: number) => boolean {
 	if (process.platform !== "darwin" && process.platform !== "linux") {
@@ -94,7 +90,8 @@ function loadFlock(): (fd: number) => boolean {
  * descriptor, so a holder that dies frees it with no pid to judge.
  */
 export function tryLockDescriptor(fd: number): boolean {
-	return flockOperation()(fd);
+	loadedFlock ??= loadFlock();
+	return loadedFlock(fd);
 }
 
 /**
@@ -108,7 +105,6 @@ function lockAttempt(target: string, timeoutMs = LOCK_TIMEOUT_MS) {
 
 	const startedAt = performance.now();
 	const deadline = startedAt + timeoutMs;
-	const flock = flockOperation();
 	const backoff = exponentialBackoff({
 		initialMs: 1,
 		maxMs: MAX_LOCK_POLL_MS,
@@ -116,7 +112,7 @@ function lockAttempt(target: string, timeoutMs = LOCK_TIMEOUT_MS) {
 	});
 	let attempt = 0;
 	return (fd: number) => {
-		if (flock(fd)) {
+		if (tryLockDescriptor(fd)) {
 			recordStartupMetric("lock wait ms", performance.now() - startedAt);
 			return 0;
 		}
@@ -150,8 +146,7 @@ async function waitForRetry(
 	const wake = new AbortController();
 	pending.add(wake);
 	try {
-		const until = signal ? AbortSignal.any([signal, wake.signal]) : wake.signal;
-		await abortableSleep(delay, until);
+		await abortableSleep(delay, anySignal(signal, wake.signal));
 	} catch (error) {
 		if (!wake.signal.aborted) throw error;
 	} finally {

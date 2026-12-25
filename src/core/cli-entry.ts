@@ -11,7 +11,7 @@ import { basename, dirname, join } from "node:path";
  */
 export interface CliInvocation {
 	program: string;
-	script?: string;
+	script: string;
 }
 
 /**
