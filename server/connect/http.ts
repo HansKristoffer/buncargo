@@ -1,6 +1,7 @@
 import { isString } from "hanzio";
 import { readBoundedBody } from "../../src/core/connect/json";
-import { record, text } from "../../src/core/connect/protocol";
+import { text } from "../../src/core/connect/protocol";
+import { recordOrEmpty } from "../../src/core/json-shape";
 import { type ConnectionDirectory, DirectoryError } from "./directory";
 
 const MAX_REQUEST_BYTES = 128 * 1024;
@@ -23,9 +24,9 @@ export function frpHook(
 	value: unknown,
 ) {
 	try {
-		const content = record(record(value).content);
-		const user = op === "Login" ? content : record(content.user);
-		const metas = record(user.metas);
+		const content = recordOrEmpty(recordOrEmpty(value).content);
+		const user = op === "Login" ? content : recordOrEmpty(content.user);
+		const metas = recordOrEmpty(user.metas);
 		if (!text(metas.credential)) {
 			throw new Error("Missing credential");
 		}
@@ -150,7 +151,7 @@ export function createAPI(directory: ConnectionDirectory) {
 					MAX_REQUEST_BYTES,
 					new DirectoryError("Request too large", 413),
 				);
-				body = record(JSON.parse(bytes.toString() || "{}"));
+				body = recordOrEmpty(JSON.parse(bytes.toString() || "{}"));
 			}
 
 			// One transaction per request, so a failed request leaves no partial writes.

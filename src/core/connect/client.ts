@@ -1,14 +1,10 @@
 import { withFileLock } from "../file-lock";
+import { recordOrEmpty } from "../json-shape";
 import { readJsonDocument, writeJsonDocument } from "../registry-file";
 import { connectOrigin } from "../runtime-flags";
 import { stateFilePath } from "../state-paths";
 import { isForgotten, readJSON } from "./json";
-import {
-	type Directory,
-	parseDirectory,
-	type Receiver,
-	record,
-} from "./protocol";
+import { type Directory, parseDirectory, type Receiver } from "./protocol";
 
 /** Keep authorization in headers and reject redirects that could forward it elsewhere. */
 export async function request<T>(
@@ -36,7 +32,7 @@ export const receiverPath = () => stateFilePath("connect-receiver.json");
 
 /** A receiver of this relay with well-formed credentials, from its checked fields. */
 function parseReceiver(value: unknown): Receiver | undefined {
-	const { id, origin, owner, token } = record(value);
+	const { id, origin, owner, token } = recordOrEmpty(value);
 	if (
 		typeof id !== "string" ||
 		origin !== connectOrigin() ||

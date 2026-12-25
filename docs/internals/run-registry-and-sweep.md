@@ -285,7 +285,8 @@ An integration may keep a per-checkout folder outside the checkout (Firebase's `
 `gc` loads no config, so the folder says whose it is: an owner marker `.buncargo-owner.json`
 (`{ owner, roots, pidFiles? }`, `markCheckoutTempDir`, written only when missing or not listing the
 root). There is no central registry and no lock: removing the folder is forgetting it. A folder made
-outside `beforeServers` has no marker and stays (accepted: a few small files).
+without a start (`buncargo env` writes Firebase's shims) has no marker and stays (accepted: a few
+small files).
 
 `gc` (`finishGc`, on every path, so a machine with no runtime still sheds them) scans one level of
 the temp parents (`findCheckoutTempDirs`; `BUNCARGO_TEMP_PARENTS` replaces the list, which the test

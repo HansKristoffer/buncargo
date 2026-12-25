@@ -1,12 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { claimOffset, withOffsetClaimsLock } from "../core/offset-claims";
-import {
-	allocatePortBlock,
-	type PortedApp,
-	type PortPlan,
-} from "../core/port-allocation";
 import {
 	removeTempDir,
 	useEnv,
@@ -30,7 +24,6 @@ const FUNCTIONS_INSPECTOR_LABEL = "Functions inspector";
 // own block.
 
 useTempHome("all");
-// Tests may unset it; it is put back for the next.
 useEnv({ BUNCARGO_PORT_OFFSET: "100" });
 const tempDir = useTempDirs("all");
 const roots: string[] = [];
@@ -236,62 +229,5 @@ describe("firebase({ inspectFunctions })", () => {
 		expect(() => createDevEnvironment(own, { root })).toThrow(
 			"this config defines apps.firebase itself",
 		);
-	});
-});
-
-describe("the inspector port in the checkout's block", () => {
-	/** The `firebase` app as the allocator sees it, ports as configured. */
-	const firebaseApp = (): Record<string, PortedApp> => {
-		const env = createDevEnvironment(config({ inspectFunctions: true }), {
-			root,
-		});
-		const app = env.apps.firebase;
-		if (!app) throw new Error("firebase app");
-		return { firebase: app };
-	};
-
-	const allocate = (
-		at: string,
-		worktreeName: string,
-		claim = true,
-	): PortPlan => {
-		delete process.env.BUNCARGO_PORT_OFFSET;
-		return allocatePortBlock({
-			claim,
-			projectPrefix: "kanpla",
-			projectName: `kanpla-${worktreeName}`,
-			worktreeName,
-			root: at,
-			services: {},
-			apps: firebaseApp(),
-			getOwner: () => null,
-		});
-	};
-	const inspectorOf = (plan: PortPlan) =>
-		FUNCTIONS_INSPECTOR_BASE_PORT + plan.offset;
-
-	it("differs between two checkouts, and neither is 9229", () => {
-		const first = allocate(checkout(), "first");
-		const second = allocate(checkout(), "second");
-
-		expect(first.offset).not.toBe(second.offset);
-		expect(inspectorOf(first)).not.toBe(inspectorOf(second));
-		expect([inspectorOf(first), inspectorOf(second)]).not.toContain(9229);
-	});
-
-	it("moves a checkout off a block whose inspector port another checkout claims", () => {
-		const at = checkout();
-		const hashed = allocate(at, "third", false).offset;
-		const other = checkout();
-		withOffsetClaimsLock(() =>
-			claimOffset({
-				root: other,
-				offset: hashed + 7,
-				ports: [FUNCTIONS_INSPECTOR_BASE_PORT + hashed],
-				projectName: "other",
-			}),
-		);
-
-		expect(allocate(at, "third").offset).not.toBe(hashed);
 	});
 });

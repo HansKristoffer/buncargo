@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isRecord } from "hanzio";
+import { recordOrEmpty } from "../core/json-shape";
 import { findMonorepoRoot } from "../core/ports";
 
 /**
@@ -71,14 +71,11 @@ function asBoolean(value: unknown): boolean | undefined {
 	return typeof value === "boolean" ? value : undefined;
 }
 
-/** A table of the toml; empty without one. */
-function table(value: unknown): Record<string, unknown> {
-	return isRecord(value) ? value : {};
-}
-
 function scopesOf(raw: Record<string, unknown>): string[] {
 	const scopes =
-		asString(table(raw.access_scopes).scopes) ?? asString(raw.scopes) ?? "";
+		asString(recordOrEmpty(raw.access_scopes).scopes) ??
+		asString(raw.scopes) ??
+		"";
 	return scopes
 		.split(",")
 		.map((scope) => scope.trim())
@@ -94,9 +91,9 @@ export function parseShopifyAppConfig(
 	const clientId = asString(raw.client_id);
 	if (!clientId) throw new Error(`${path} has no client_id`);
 
-	const webhooks = table(raw.webhooks);
-	const build = table(raw.build);
-	const proxy = table(raw.app_proxy);
+	const webhooks = recordOrEmpty(raw.webhooks);
+	const build = recordOrEmpty(raw.build);
+	const proxy = recordOrEmpty(raw.app_proxy);
 
 	return {
 		name,

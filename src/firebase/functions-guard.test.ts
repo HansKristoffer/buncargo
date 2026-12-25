@@ -18,7 +18,11 @@ import {
 } from "../core/test-env.testing";
 import { lookupOnPath } from "../core/tool-binary";
 import { createDevEnvironment } from "../environment";
-import type { ExecResult, IntegrationAppContext } from "../types";
+import type {
+	ExecResult,
+	IntegrationAppContext,
+	IntegrationAppReadyContext,
+} from "../types";
 import { emulatorTmpDir, firebase, summaryLine } from "./index";
 import { shimDir } from "./path-shims";
 
@@ -87,9 +91,6 @@ function setUp(options: Parameters<typeof firebase>[0]) {
 	return { integration, env };
 }
 
-/** What the run hands `onAppReady`, for a test that reads neither. */
-const readyTools = { step: () => {}, restart: async () => false };
-
 function appContext(
 	env: ReturnType<typeof setUp>["env"],
 	egressEnv: Record<string, string> | undefined,
@@ -103,22 +104,50 @@ function appContext(
 	};
 }
 
+type Setup = ReturnType<typeof setUp>;
+
+/** `beforeApp` as a run calls it, `fields` added to its context. */
+async function start(
+	{ integration, env }: Setup,
+	fields: Record<string, unknown>,
+): Promise<void> {
+	await integration.beforeApp?.("firebase", {
+		root: checkout,
+		selectedApps: ["firebase"],
+		ports: env.ports,
+		...fields,
+	} as never);
+}
+
+/** `onAppReady` as a run calls it, `fields` over its context. */
+async function ready(
+	{ integration, env }: Setup,
+	fields: Partial<IntegrationAppReadyContext>,
+): Promise<void> {
+	await integration.onAppReady?.({
+		...appContext(env, undefined),
+		ports: env.ports,
+		urls: env.urls,
+		loopbackUrls: env.loopbackUrls,
+		step: () => {},
+		restart: async () => false,
+		...fields,
+	});
+}
+
 describe("firebase functions behind the egress guard", () => {
 	it("writes the proxy into the functions' .env, uppercase keys only, over the config's own values", async () => {
-		const { integration, env } = setUp({
+		const setup = setUp({
 			functionsEnv: {
 				values: { HTTP_PROXY: "http://elsewhere", API_URL: "https://api" },
 				exclude: ["NO_PROXY"],
 			},
 		});
 
-		await integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
+		await start(setup, {
 			egressEnv: (app: string) =>
 				app === "firebase" ? guardEnv(4100) : undefined,
-		} as never);
+		});
 
 		const content = readFileSync(envPath, "utf8");
 		expect(content).toContain("HTTP_PROXY='http://127.0.0.1:4100'");
@@ -132,30 +161,21 @@ describe("firebase functions behind the egress guard", () => {
 	});
 
 	it("writes no proxy when the guard does not cover the firebase app", async () => {
-		const { integration, env } = setUp({
+		const setup = setUp({
 			functionsEnv: { values: { A: "1" } },
 		});
 
-		await integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
-			egressEnv: () => undefined,
-		} as never);
+		await start(setup, { egressEnv: () => undefined });
 
 		expect(readFileSync(envPath, "utf8")).not.toContain("PROXY");
 	});
 
 	it("rewrites the .env when a respawn finds the proxy moved, and only then", async () => {
-		const { integration, env } = setUp({
+		const setup = setUp({
 			functionsEnv: { values: { A: "1" } },
 		});
-		await integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
-			egressEnv: () => guardEnv(4100),
-		} as never);
+		const { integration, env } = setup;
+		await start(setup, { egressEnv: () => guardEnv(4100) });
 
 		writeFileSync(envPath, `${readFileSync(envPath, "utf8")}# untouched\n`);
 		integration.appEnv?.(appContext(env, guardEnv(4100)));
@@ -170,7 +190,7 @@ describe("firebase functions behind the egress guard", () => {
 
 	it("puts a node on the firebase app's PATH that starts with the guard's variables", async () => {
 		const realNode = lookupOnPath("node");
-		if (!realNode || process.platform === "win32") return;
+		if (!realNode) return;
 		const { env, integration } = setUp({});
 
 		const appEnv = integration.appEnv?.(appContext(env, guardEnv(4300)));
@@ -206,7 +226,6 @@ describe("firebase functions behind the egress guard", () => {
 	});
 
 	it("wraps the Node on the app's PATH (node: \"project\"), not buncargo's own", () => {
-		if (process.platform === "win32") return;
 		// The chosen Node's `bin`, as `node: "project"` puts it first.
 		const chosenBin = join(checkout, "nvm", "v22.23.5", "bin");
 		mkdirSync(chosenBin, { recursive: true });
@@ -234,7 +253,6 @@ describe("firebase functions behind the egress guard", () => {
 	// The process that lists the functions printed `UNDICI-EHPA` on every
 	// load: it gets none of the app's `NODE_OPTIONS`.
 	it("turns the UNDICI-EHPA warning off in the process that lists the functions, for a Node known to take the flag", () => {
-		if (process.platform === "win32") return;
 		const chosenBin = join(checkout, "nvm", "v22.23.6", "bin");
 		mkdirSync(chosenBin, { recursive: true });
 		// No `#!`, as Node itself: the shim's `exec` runs it with `sh` all the same.
@@ -273,7 +291,6 @@ describe("firebase functions behind the egress guard", () => {
 	});
 
 	it("runs the CLI's firebase-functions version check offline, and only behind the guard", () => {
-		if (process.platform === "win32") return;
 		// A stand-in for the real npm, first on PATH, that tells what it got.
 		const fakeBin = join(checkout, "fake-bin");
 		mkdirSync(fakeBin);
@@ -306,7 +323,6 @@ describe("firebase functions behind the egress guard", () => {
 
 	it("keeps the guard's shims off the PATH of a process the guard does not cover, without removing them", () => {
 		if (!lookupOnPath("node") || !lookupOnPath("java")) return;
-		if (process.platform === "win32") return;
 		const tmpDir = emulatorTmpDir(checkout);
 		const guarded = setUp({ javaHeap: "1g" });
 		const guardedPath =
@@ -327,15 +343,11 @@ describe("firebase functions behind the egress guard", () => {
 	});
 
 	it("leaves the proxy out of a .env kept after the run, whose proxy is gone", async () => {
-		const { integration, env } = setUp({
+		const setup = setUp({
 			functionsEnv: { values: { A: "1" }, keepOnExit: true },
 		});
-		await integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
-			egressEnv: () => guardEnv(4100),
-		} as never);
+		const { integration } = setup;
+		await start(setup, { egressEnv: () => guardEnv(4100) });
 		expect(readFileSync(envPath, "utf8")).toContain("HTTP_PROXY");
 
 		await integration.hooks?.afterServersStop?.({ root: checkout } as never);
@@ -359,17 +371,12 @@ describe("firebase functions behind the egress guard", () => {
 describe("functionsBuild", () => {
 	it("builds before the .env is written, so a build that empties the folder keeps it", async () => {
 		const builds: string[] = [];
-		const { integration, env } = setUp({
+		const setup = setUp({
 			functionsBuild: { command: "pnpm exec nx build functions" },
 			functionsEnv: { values: { A: "1" } },
 		});
 
-		await integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
-			exec: emptyingBuild(builds),
-		} as never);
+		await start(setup, { exec: emptyingBuild(builds) });
 
 		expect(builds).toEqual(["pnpm exec nx build functions"]);
 		expect(readFileSync(envPath, "utf8")).toContain("A='1'");
@@ -377,20 +384,17 @@ describe("functionsBuild", () => {
 	});
 
 	it("stops the start with the build's output when it fails", async () => {
-		const { integration, env } = setUp({
+		const setup = setUp({
 			functionsBuild: { command: ["nx", "build", "functions"] },
 		});
 
-		const starting = integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
+		const starting = start(setup, {
 			exec: async () => ({
 				exitCode: 2,
 				stdout: "compiling",
 				stderr: "error TS2304: Cannot find name 'x'",
 			}),
-		} as never);
+		});
 
 		await expect(starting).rejects.toThrow(
 			/`nx build functions`\) exited with 2[\s\S]*error TS2304/,
@@ -399,44 +403,26 @@ describe("functionsBuild", () => {
 
 	it("does not build when the run starts no Functions emulator", async () => {
 		const builds: string[] = [];
-		const { integration, env } = setUp({
+		const setup = setUp({
 			emulators: ["firestore"],
 			functionsBuild: { command: "build" },
 		});
 
-		await integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
-			exec: emptyingBuild(builds),
-		} as never);
+		await start(setup, { exec: emptyingBuild(builds) });
 
 		expect(builds).toEqual([]);
 	});
 
 	it("does not watch under dev --no-watch", async () => {
 		const builds: string[] = [];
-		const { integration, env } = setUp({
+		const setup = setUp({
 			functionsBuild: { command: "build", watch: { paths: ["src"] } },
 		});
-		await integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
-			exec: emptyingBuild(builds),
-		} as never);
+		await start(setup, { exec: emptyingBuild(builds) });
 
 		const running = new AbortController();
 		try {
-			await integration.onAppReady?.({
-				...appContext(env, undefined),
-				ports: env.ports,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
-				signal: running.signal,
-				watch: false,
-				...readyTools,
-			});
+			await ready(setup, { signal: running.signal, watch: false });
 			// No watcher: the path is free to go, and nothing follows it.
 			rmSync(join(checkout, "src"), { recursive: true, force: true });
 			expect(builds).toEqual(["build"]);
@@ -489,77 +475,19 @@ describe("functionsBuild", () => {
 			(step) => step.failed || step.text.startsWith("functions rebuilt"),
 		);
 
-	it("rebuilds on change while the emulator runs, then writes the .env again", async () => {
-		const builds: string[] = [];
-		const { integration, env } = setUp({
-			functionsBuild: {
-				command: "build",
-				watch: { paths: ["src"], command: "rebuild", debounceMs: 10 },
-			},
-			functionsEnv: { values: { A: "1" } },
-		});
-		await integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
-			exec: emptyingBuild(builds),
-		} as never);
-
-		const log = stepLog();
-		const running = new AbortController();
-		try {
-			await integration.onAppReady?.({
-				...appContext(env, undefined),
-				ports: env.ports,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
-				signal: running.signal,
-				restart: readyTools.restart,
-				step: log.step,
-			});
-			await editUntil(log, rebuilt(log));
-
-			expect(builds[0]).toBe("build");
-			expect(builds.slice(1)).toContain("rebuild");
-			expect(log.texts()[0]).toBe(
-				"functions rebuild started (src/index.ts changed)",
-			);
-			expect(log.texts()[1]).toMatch(
-				/^functions rebuilt in \d+\.\ds \(src\/index\.ts changed\)$/,
-			);
-			// Written before the step that says the rebuild is done.
-			expect(readFileSync(envPath, "utf8")).toContain("A='1'");
-		} finally {
-			running.abort();
-		}
-	});
-
 	/** Make the suite ready under `exec` and edit the source until a rebuild settled. */
 	async function firstRebuild(
-		{ integration, env }: ReturnType<typeof setUp>,
+		setup: Setup,
 		exec: (cmd: string | readonly string[]) => Promise<ExecResult>,
 	) {
-		await integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
-			exec,
-		} as never);
+		await start(setup, { exec });
 		const log = stepLog();
 		const running = new AbortController();
 		const warn = spyOn(console, "warn").mockImplementation(() => {});
 		try {
-			await integration.onAppReady?.({
-				...appContext(env, undefined),
-				ports: env.ports,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
-				signal: running.signal,
-				restart: readyTools.restart,
-				step: log.step,
-			});
+			await ready(setup, { signal: running.signal, step: log.step });
 			await editUntil(log, rebuilt(log));
-			return log;
+			return { log, warned: warn.mock.calls.map((call) => String(call[0])) };
 		} finally {
 			warn.mockRestore();
 			running.abort();
@@ -572,6 +500,24 @@ describe("functionsBuild", () => {
 			watch: { paths: ["src"], command: "rebuild", debounceMs: 10 },
 		},
 	};
+
+	it("rebuilds on change while the emulator runs, then writes the .env again", async () => {
+		const builds: string[] = [];
+		const { log } = await firstRebuild(
+			setUp({ ...watched, functionsEnv: { values: { A: "1" } } }),
+			emptyingBuild(builds),
+		);
+
+		expect(builds[0]).toBe("build");
+		expect(builds.slice(1)).toContain("rebuild");
+		expect(log.texts()[0]).toBe(
+			"functions rebuild started (src/index.ts changed)",
+		);
+		expect(log.texts()[1]).toMatch(
+			/^functions rebuilt in \d+\.\ds \(src\/index\.ts changed\)$/,
+		);
+		expect(readFileSync(envPath, "utf8")).toContain("A='1'");
+	});
 
 	// The stamp was taken once the build had ended, edits made meanwhile included.
 	it("builds again at the next start after an edit the last rebuild did not read", async () => {
@@ -586,13 +532,7 @@ describe("functionsBuild", () => {
 		});
 
 		const builds: string[] = [];
-		const next = setUp(watched);
-		await next.integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: next.env.ports,
-			exec: emptyingBuild(builds),
-		} as never);
+		await start(setUp(watched), { exec: emptyingBuild(builds) });
 		expect(builds).toEqual(["build"]);
 	});
 
@@ -602,7 +542,7 @@ describe("functionsBuild", () => {
 			...watched,
 			functionsEnv: { values: { A: "1" } },
 		});
-		const log = await firstRebuild(withEnvFile, async (cmd) => {
+		const { log } = await firstRebuild(withEnvFile, async (cmd) => {
 			if (cmd !== "rebuild") return ok;
 			rmSync(functionsDir, { recursive: true, force: true });
 			writeFileSync(functionsDir, "a file where the folder was");
@@ -615,62 +555,31 @@ describe("functionsBuild", () => {
 	});
 
 	it("reports a failed rebuild as a failed step, with how it failed", async () => {
-		const { integration, env } = setUp({
-			functionsBuild: {
-				command: "build",
-				watch: { paths: ["src"], command: "rebuild", debounceMs: 10 },
-			},
+		const failure: ExecResult = {
+			exitCode: 2,
+			stdout: "compiling",
+			stderr: "error TS2304: Cannot find name 'x'",
+		};
+		const { log, warned } = await firstRebuild(setUp(watched), async (cmd) =>
+			cmd === "rebuild" ? failure : ok,
+		);
+
+		expect(log.steps[1]).toEqual({
+			text: "functions rebuild failed (src/index.ts changed): exited with 2: error TS2304: Cannot find name 'x'",
+			failed: true,
 		});
-		const failing = async (cmd: string | readonly string[]) =>
-			cmd === "rebuild"
-				? {
-						exitCode: 2,
-						stdout: "compiling",
-						stderr: "error TS2304: Cannot find name 'x'",
-					}
-				: ok;
-		await integration.beforeApp?.("firebase", {
-			root: checkout,
-			selectedApps: ["firebase"],
-			ports: env.ports,
-			exec: failing,
-		} as never);
-
-		const log = stepLog();
-		const running = new AbortController();
-		const warn = spyOn(console, "warn").mockImplementation(() => {});
-		try {
-			await integration.onAppReady?.({
-				...appContext(env, undefined),
-				ports: env.ports,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
-				signal: running.signal,
-				restart: readyTools.restart,
-				step: log.step,
-			});
-			await editUntil(log, rebuilt(log));
-
-			expect(log.steps[1]).toEqual({
-				text: "functions rebuild failed (src/index.ts changed): exited with 2: error TS2304: Cannot find name 'x'",
-				failed: true,
-			});
-			// The output's tail still goes to the run's output.
-			expect(String(warn.mock.calls[0]?.[0])).toContain("compiling");
-		} finally {
-			warn.mockRestore();
-			running.abort();
-		}
+		// The output's tail still goes to the run's output.
+		expect(warned[0]).toContain("compiling");
 	});
+
+	// What a restart callback gets to play the new process.
+	type Respawn = (reason: string) => Promise<void>;
 
 	/**
 	 * A checkout whose source has a hidden folder inside the project, which
 	 * no link helps, made ready with `restart` as given; resolves once the
 	 * first rebuild settled.
 	 */
-	// What a restart callback gets to play the new process.
-	type Respawn = (reason: string) => Promise<void>;
-
 	async function unreloadable(
 		restart: (reason: string, respawn: Respawn) => Promise<boolean>,
 	) {
@@ -681,7 +590,7 @@ describe("functionsBuild", () => {
 				emulators: { functions: { port: 5001 }, ui: { enabled: false } },
 			}),
 		);
-		const { integration, env } = setUp({
+		const setup = setUp({
 			functionsBuild: {
 				command: "build",
 				watch: { paths: ["src"], debounceMs: 10 },
@@ -692,37 +601,20 @@ describe("functionsBuild", () => {
 		const running = new AbortController();
 		const settled = { returned: false };
 		try {
-			await integration.beforeApp?.("firebase", {
-				root: checkout,
-				selectedApps: ["firebase"],
-				ports: env.ports,
-				exec: async () => ok,
-			} as never);
-			await integration.onAppReady?.({
-				...appContext(env, undefined),
-				ports: env.ports,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
+			await start(setup, { exec: async () => ok });
+			await ready(setup, {
 				signal: running.signal,
 				step: log.step,
 				restart: async (reason) => {
 					// The new process: its first load, then its own `onAppReady`.
 					const respawn: Respawn = async () => {
 						const scanner = createMilestoneScanner(
-							env.apps.firebase?.milestones ?? [],
+							setup.env.apps.firebase?.milestones ?? [],
 						);
 						scanner.push(
 							'i  functions: Watching "/x" for Cloud Functions...\n✔  functions: Loaded functions definitions from source: a, b.\n',
 						);
-						await integration.onAppReady?.({
-							...appContext(env, undefined),
-							ports: env.ports,
-							urls: env.urls,
-							loopbackUrls: env.loopbackUrls,
-							signal: running.signal,
-							step: log.step,
-							restart: async () => false,
-						});
+						await ready(setup, { signal: running.signal, step: log.step });
 					};
 					const replaced = await restart(reason, respawn);
 					settled.returned = true;

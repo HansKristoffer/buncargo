@@ -2,33 +2,21 @@
  * Scripts first on the `firebase` app's `PATH`, standing in for a binary the
  * Firebase CLI runs by name.
  *
- * `node`: starts every Node the CLI runs by name with the egress guard's
- * variables. The Functions emulator lists the functions by loading them in a
- * process of its own (`firebase-functions` through `#!/usr/bin/env node`),
- * started with an environment it builds: the functions' `.env` (15.x; 13.x not
- * even that), its own variables, and `HOME`, `PATH` and `NODE_ENV` from its
- * own. The guard's variables never reach it, and whatever the functions do on
- * import would go out unguarded. `PATH` does reach it, and the shim restores
- * them before Node starts, so `NODE_USE_ENV_PROXY` and the lowercase
- * `grpc_proxy`, which a `.env` cannot hold, take effect too. Only there: that
- * process is the one firebase-tools marks `FUNCTIONS_CONTROL_API=true` (13.x
- * and 15.x alike). Every other `node` the app's `PATH` reaches runs as it would
- * without the shim, so a task that borrows the app's env with
- * `egressGuard: false` stays unguarded.
+ * `node`: the Functions emulator lists the functions by importing them in a
+ * `node` of its own, whose environment firebase-tools builds without the egress
+ * guard's variables, but with `PATH`. The shim restores them, only where
+ * `FUNCTIONS_CONTROL_API=true` marks that process (13.x and 15.x), so a task
+ * that borrows the app's env with `egressGuard: false` stays unguarded.
  *
- * `npm`: runs the CLI's check for the newest `firebase-functions` (`npm show
- * firebase-functions`, on every load of the functions) offline while the
- * process is behind the guard, which would only block and log it. Every other
- * npm command, and that one in a process that opted out of the guard, runs as
- * it would without the shim: an offline `npx` fails with `ENOTCACHED` where
- * the guard would name the host to allow.
+ * `npm`: runs the CLI's `npm show firebase-functions`, on every load of the
+ * functions, offline while the process is behind the guard, which would only
+ * block and log it. No other npm command: an offline `npx` fails with
+ * `ENOTCACHED` where the guard would name the host to allow.
  *
- * `java`: gives every emulator JVM its heap (`javaHeap`) as an argument. The
- * variables a JVM reads options from (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
- * `_JAVA_OPTIONS`) each make it print `Picked up …` on stderr, and the Storage
+ * `java`: gives every emulator JVM its heap as an argument. The variables a JVM
+ * reads options from make it print `Picked up …` on stderr, and the Storage
  * emulator's rules runtime reports any stderr as `Unexpected rules runtime
- * error`. firebase-tools starts the Firestore, Database and Storage emulators
- * as `java` by name.
+ * error`.
  */
 
 import { readFileSync } from "node:fs";
@@ -124,18 +112,6 @@ function heapClauseLines(heap: ResolvedJavaHeapPlan | undefined): string[] {
 		database = fallback,
 	} = heap;
 
-	const oneSize = [firestore, pubsub, storage, database].every(
-		(size) => size === fallback,
-	);
-	if (oneSize) {
-		return [
-			'case "$jvm_opts" in',
-			'\t*" -Xmx"*) ;;',
-			`\t*) set -- ${shellQuote(`-Xmx${fallback}`)} "$@" ;;`,
-			"esac",
-		];
-	}
-
 	const branch = (pattern: string, size: string | undefined) =>
 		size
 			? `\t\t\t${pattern}) set -- ${shellQuote(`-Xmx${size}`)} "$@" ;;`
@@ -146,7 +122,7 @@ function heapClauseLines(heap: ResolvedJavaHeapPlan | undefined): string[] {
 		'\t*" -Xmx"*) ;;',
 		"\t*)",
 		'\t\tcase "$*" in',
-		branch("*cloud-firestore-emulator*|*firestore-emulator*", firestore),
+		branch("*firestore-emulator*", firestore),
 		branch("*pubsub-emulator*|*com.google.cloud.pubsub*", pubsub),
 		branch("*cloud-storage-rules-runtime*|*storage-rules*", storage),
 		branch("*firebase-database-emulator*", database),
@@ -208,8 +184,8 @@ function writeShim(dir: string, name: string, content: string): void {
 /**
  * The `PATH` that puts the suite's shims first (see above): `node`
  * and `npm` when the guard covers the app, `java` when `jvm` has a heap plan
- * or tuning flags. `undefined` when none applies or there is no `sh`; `java`
- * tells whether that shim is in.
+ * or tuning flags. `undefined` when none applies; `java` tells whether that
+ * shim is in.
  */
 export function firebaseShimPath(
 	tmpDir: string,
@@ -217,7 +193,6 @@ export function firebaseShimPath(
 	jvm: JvmOptions,
 	basePath: string | undefined,
 ): { path: string; java: boolean } | undefined {
-	if (process.platform === "win32") return undefined;
 	// Without the shims' own directories: a buncargo started from a process
 	// that has one first would find a shim and exec it forever.
 	const root = shimRoot(tmpDir);

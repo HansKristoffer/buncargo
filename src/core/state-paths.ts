@@ -1,9 +1,12 @@
 import { execSync } from "node:child_process";
-import { chownSync, existsSync, realpathSync, writeSync } from "node:fs";
+import { chownSync, existsSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getErrorMessage } from "hanzio";
-import { canonicalCheckoutPath } from "./canonical-path";
+import {
+	canonicalCheckoutPath,
+	realpathThroughAncestor,
+} from "./canonical-path";
 import { CONFIG_FILENAMES, findMatchingUserConfig } from "./git-remote";
 import { configPathOverride } from "./runtime-flags";
 import { workspaceId } from "./workspace-identity";
@@ -156,18 +159,6 @@ export function getExternalProjectStateDir(
 	home = resolveUserHome(),
 ): string {
 	return join(getExternalStateRoot(home), workspaceId(root));
-}
-
-/** Resolve `path` through its nearest existing ancestor so symlinked roots (macOS `/var` -> `/private/var`) match for not-yet-written files. */
-function realpathThroughAncestor(path: string): string {
-	const resolved = resolve(path);
-	try {
-		return realpathSync(resolved);
-	} catch {
-		const parent = dirname(resolved);
-		if (parent === resolved) return resolved;
-		return join(realpathThroughAncestor(parent), relative(parent, resolved));
-	}
 }
 
 /** Whether `target` is `parent` or inside it, by spelling alone; a folder named `..x` is inside. */

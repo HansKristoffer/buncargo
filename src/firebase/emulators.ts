@@ -7,23 +7,12 @@
 
 import { isAbsolute, posix } from "node:path";
 import { isRecord, recordFromKeys } from "hanzio";
+import { recordOrEmpty } from "../core/json-shape";
 import { isLoopbackBind } from "../core/ports";
-import { functionsCodebases, record } from "./project";
-
-/** Emulators `emulators:start --only` can name. */
-export type FirebaseEmulator =
-	| "auth"
-	| "firestore"
-	| "database"
-	| "storage"
-	| "functions"
-	| "pubsub"
-	| "hosting"
-	| "apphosting"
-	| "dataconnect";
+import { functionsCodebases } from "./project";
 
 /** In the order `firebase-tools` lists them. */
-export const FIREBASE_EMULATORS: readonly FirebaseEmulator[] = [
+export const FIREBASE_EMULATORS = [
 	"apphosting",
 	"auth",
 	"functions",
@@ -33,7 +22,10 @@ export const FIREBASE_EMULATORS: readonly FirebaseEmulator[] = [
 	"pubsub",
 	"storage",
 	"dataconnect",
-];
+] as const;
+
+/** Emulators `emulators:start --only` can name. */
+export type FirebaseEmulator = (typeof FIREBASE_EMULATORS)[number];
 
 /**
  * The ports `firebase-tools` falls back to (`emulator/constants.js`), plus the
@@ -65,7 +57,7 @@ const APP_SERVING: readonly FirebaseEmulator[] = ["hosting", "apphosting"];
 type Json = Record<string, unknown>;
 
 function emulatorsBlock(raw: Json): Json {
-	return record(raw.emulators);
+	return recordOrEmpty(raw.emulators);
 }
 
 function ownPort(value: unknown): number | undefined {
@@ -76,7 +68,9 @@ function ownPort(value: unknown): number | undefined {
 type PortName = keyof typeof FIREBASE_DEFAULT_PORTS;
 
 function basePort(block: Json, name: PortName): number {
-	return ownPort(record(block[name]).port) ?? FIREBASE_DEFAULT_PORTS[name];
+	return (
+		ownPort(recordOrEmpty(block[name]).port) ?? FIREBASE_DEFAULT_PORTS[name]
+	);
 }
 
 /**
@@ -101,7 +95,7 @@ export function selectEmulators(
 
 /** Whether the Emulator UI is on; `emulators.ui.enabled: false` turns it off. */
 export function uiEnabled(raw: Json): boolean {
-	return record(emulatorsBlock(raw).ui).enabled !== false;
+	return recordOrEmpty(emulatorsBlock(raw).ui).enabled !== false;
 }
 
 /**
@@ -169,7 +163,7 @@ export function anchorListenHost(
 	raw: Json,
 	listenHost: string,
 ): string | undefined {
-	const own = record(emulatorsBlock(raw)[anchorName(raw)]).host;
+	const own = recordOrEmpty(emulatorsBlock(raw)[anchorName(raw)]).host;
 	const host = typeof own === "string" && own !== "" ? own : listenHost;
 	if (WILDCARD_HOSTS.includes(host)) return host;
 	return isLoopbackBind(host) ? "127.0.0.1" : undefined;
@@ -192,14 +186,15 @@ function placeSuite(
 	const beside = (emulator: FirebaseEmulator, field: string, name: PortName) =>
 		place(
 			name,
-			ownPort(record(block[emulator])[field]) ?? FIREBASE_DEFAULT_PORTS[name],
+			ownPort(recordOrEmpty(block[emulator])[field]) ??
+				FIREBASE_DEFAULT_PORTS[name],
 		);
 	const has = (name: FirebaseEmulator) => selected.includes(name);
 
 	return {
 		host: recordFromKeys(selected, (name) =>
 			dialHost(
-				record(block[name]).host ?? options.listenHost,
+				recordOrEmpty(block[name]).host ?? options.listenHost,
 				options.wildcardHost,
 			),
 		),
@@ -274,11 +269,7 @@ export function suitePorts(
  */
 export const FUNCTIONS_INSPECTOR_BASE_PORT = 9229;
 
-/**
- * The base port of `firebase({ inspectFunctions })`: `true` is
- * {@link FUNCTIONS_INSPECTOR_BASE_PORT}, a number is its own base. Moved by
- * the checkout's offset like every other port of the suite.
- */
+/** The base port of `firebase({ inspectFunctions })`. */
 export function inspectorBasePort(
 	option: boolean | number | undefined,
 ): number | undefined {
@@ -293,7 +284,7 @@ export function inspectorBasePort(
  * `::` → `::1`). buncargo writes `127.0.0.1` when the config sets none.
  */
 export function inspectorAddress(raw: Json, port: number): string {
-	const host = record(emulatorsBlock(raw).functions).host;
+	const host = recordOrEmpty(emulatorsBlock(raw).functions).host;
 	const listen = typeof host === "string" && host !== "" ? host : "127.0.0.1";
 	const connectable =
 		listen === "0.0.0.0"
@@ -343,23 +334,13 @@ function normalizeDemoStorage(storage: unknown, projectId: string): unknown {
 }
 
 /**
- * Symlink placed inside the external Firebase wrapper directory beside
- * `firebase.buncargo.json`, pointing at the directory that holds the repo's
- * `firebase.json`.
- *
- * `firebase-tools` resolves `firebase.json` paths with
- * `path.normalize(path.join(projectDir, pathName))` and rejects anything that
- * traverses outside `projectDir` (`..`). Rewriting relative paths under this
- * child symlink keeps them strictly inside `projectDir` while leaving zero
- * files in the target checkout.
+ * The symlink to `firebase.json`'s own directory, beside a generated config
+ * written outside the checkout. `firebase-tools` refuses any path that leaves
+ * the config's directory (`..`), so the checkout's files are named through it.
  */
 export const EXTERNAL_FIREBASE_PROJECT_LINK = "project";
 
-/**
- * Top-level `firebase.json` sections whose relative path fields must be
- * prefixed with {@link EXTERNAL_FIREBASE_PROJECT_LINK} when the generated
- * config is written outside the checkout (external config mode).
- */
+/** The `firebase.json` fields holding a path, by section. */
 const FIREBASE_RELATIVE_PATH_FIELDS: Readonly<
 	Record<string, readonly string[]>
 > = {
@@ -372,11 +353,7 @@ const FIREBASE_RELATIVE_PATH_FIELDS: Readonly<
 	apphosting: ["rootDir"],
 };
 
-/**
- * Prefix one relative `firebase.json` path with the link's name so it stays
- * relative inside the external wrapper directory (`"."` -> `"project"`,
- * `"./apps/functions"` -> `"project/apps/functions"`).
- */
+/** `"./apps/functions"` -> `"project/apps/functions"`, `"."` -> `"project"`. */
 export function prefixExternalFirebasePath(value: string): string {
 	const trimmed = value.trim();
 	if (trimmed === "" || isAbsolute(trimmed)) return value;
@@ -392,9 +369,7 @@ function rewriteSectionPaths(section: string, entry: unknown): unknown {
 	if (!isRecord(entry)) return entry;
 
 	const next: Json = { ...entry };
-	// `firebase-tools` defaults `functions.source` to `"functions"` relative to
-	// `projectDir`; written out, it goes through the link rather than into the
-	// external wrapper dir.
+	// firebase-tools' default, which would name a folder beside the link.
 	if (section === "functions" && !("source" in next)) next.source = "functions";
 	for (const field of FIREBASE_RELATIVE_PATH_FIELDS[section]) {
 		const path = next[field];
@@ -405,11 +380,7 @@ function rewriteSectionPaths(section: string, entry: unknown): unknown {
 	return next;
 }
 
-/**
- * A `firebase.json` with its relative file and directory paths going through
- * {@link EXTERNAL_FIREBASE_PROJECT_LINK}, for an external config, whose copy
- * is written outside the checkout.
- */
+/** `raw` with its relative paths going through {@link EXTERNAL_FIREBASE_PROJECT_LINK}. */
 export function rewriteFirebaseConfigPaths(raw: Json): Json {
 	const next: Json = { ...raw };
 	for (const section of Object.keys(FIREBASE_RELATIVE_PATH_FIELDS)) {
@@ -438,7 +409,7 @@ export function generatedFirebaseConfig(
 	const emulators: Json = { ...block };
 	const listen = (key: string, port: number | undefined, extra?: Json) => {
 		if (port === undefined) return;
-		const own = record(block[key]);
+		const own = recordOrEmpty(block[key]);
 		emulators[key] = { ...own, host: own.host ?? listenHost, port, ...extra };
 	};
 
@@ -516,16 +487,6 @@ export function emulatorEnv(
 	};
 }
 
-/** The variables browser code needs, for `publicEnvPrefix` copies. */
-export const FIREBASE_PUBLIC_ENV = [
-	"FIREBASE_PROJECT_ID",
-	"FIRESTORE_EMULATOR_HOST",
-	"FIREBASE_AUTH_EMULATOR_HOST",
-	"FIREBASE_DATABASE_EMULATOR_HOST",
-	"FIREBASE_STORAGE_EMULATOR_HOST",
-	"FIREBASE_FUNCTIONS_EMULATOR_HOST",
-] as const;
-
 /**
  * An address nothing answers on (the discard port): where a client is sent
  * for an emulator this run does not start, so it fails at once instead of
@@ -535,12 +496,18 @@ export const UNREACHABLE_EMULATOR_HOST = "127.0.0.1:9";
 
 /** The emulators the web SDK's `connect*Emulator` calls dial, by the variable naming each. */
 const WEB_SDK_EMULATOR_ENV: Partial<Record<FirebaseEmulator, string>> = {
-	auth: "FIREBASE_AUTH_EMULATOR_HOST",
 	firestore: "FIRESTORE_EMULATOR_HOST",
+	auth: "FIREBASE_AUTH_EMULATOR_HOST",
 	database: "FIREBASE_DATABASE_EMULATOR_HOST",
 	storage: "FIREBASE_STORAGE_EMULATOR_HOST",
 	functions: "FIREBASE_FUNCTIONS_EMULATOR_HOST",
 };
+
+/** The variables browser code needs, for `publicEnvPrefix` copies. */
+export const FIREBASE_PUBLIC_ENV = [
+	"FIREBASE_PROJECT_ID",
+	...Object.values(WEB_SDK_EMULATOR_ENV),
+];
 
 /**
  * {@link UNREACHABLE_EMULATOR_HOST} for each emulator the web SDK dials that
@@ -574,26 +541,20 @@ export function firebaseWebConfig(
 	});
 }
 
-/** A jar or zip `firebase-tools` downloads on an emulator's first start. */
-export interface EmulatorDownload {
-	/** What `firebase setup:emulators:<name>` takes. */
-	readonly name:
-		"firestore" | "database" | "pubsub" | "storage" | "ui" | "dataconnect";
-	/** The cache entry's name up to its version (`cloud-firestore-emulator-v1.19.7.jar`). */
-	readonly prefix: string;
-}
-
-/** The emulators with a download of their own; the rest run on the CLI's Node. */
-const EMULATOR_DOWNLOADS: Partial<Record<FirebaseEmulator, EmulatorDownload>> =
-	{
-		firestore: { name: "firestore", prefix: "cloud-firestore-emulator-" },
-		database: { name: "database", prefix: "firebase-database-emulator-" },
-		pubsub: { name: "pubsub", prefix: "pubsub-emulator-" },
-		storage: { name: "storage", prefix: "cloud-storage-rules-runtime-" },
-		dataconnect: { name: "dataconnect", prefix: "dataconnect-emulator-" },
-	};
-
-const UI_DOWNLOAD: EmulatorDownload = { name: "ui", prefix: "ui-v" };
+/**
+ * What `firebase-tools` downloads on an emulator's first start: the cache
+ * entry's name up to its version (`cloud-firestore-emulator-v1.19.7.jar`), by
+ * what `firebase setup:emulators:<name>` takes. The other emulators run on
+ * the CLI's Node.
+ */
+const DOWNLOAD_PREFIXES: Partial<Record<FirebaseEmulator | "ui", string>> = {
+	firestore: "cloud-firestore-emulator-",
+	database: "firebase-database-emulator-",
+	pubsub: "pubsub-emulator-",
+	storage: "cloud-storage-rules-runtime-",
+	dataconnect: "dataconnect-emulator-",
+	ui: "ui-v",
+};
 
 /**
  * The downloads `selected` (and the Emulator UI, when `ui`) need that the
@@ -603,12 +564,12 @@ export function missingEmulatorDownloads(
 	selected: readonly FirebaseEmulator[],
 	ui: boolean,
 	cached: readonly string[],
-): EmulatorDownload[] {
-	const needed = [
-		...selected.flatMap((name) => EMULATOR_DOWNLOADS[name] ?? []),
-		...(ui ? [UI_DOWNLOAD] : []),
-	];
-	return needed.filter(
-		(download) => !cached.some((entry) => entry.startsWith(download.prefix)),
-	);
+): string[] {
+	const needed = [...selected, ...(ui ? ["ui" as const] : [])];
+	return needed.filter((name) => {
+		const prefix = DOWNLOAD_PREFIXES[name];
+		return (
+			prefix !== undefined && !cached.some((entry) => entry.startsWith(prefix))
+		);
+	});
 }

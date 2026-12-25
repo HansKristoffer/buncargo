@@ -1,21 +1,11 @@
-import type { Clock } from "../core/clock";
-
-/** Monotonic; a wait for a reload that may never come keeps no process alive. */
-const systemClock: Clock = {
-	now: () => performance.now(),
-	setTimer: (fire, ms) => {
-		const timer = setTimeout(fire, ms).unref();
-		return () => clearTimeout(timer);
-	},
-};
+import { type Clock, MONOTONIC_CLOCK } from "../core/clock";
 
 /** firebase-tools' debounce between a change and the reload it starts. */
 const WATCH_DEBOUNCE_MS = 1000;
 
 /**
- * A reload does the first load's work again (measured: 12.3 s first, 12.1 s
- * for the reload after a rebuild), so it can take longer than the first
- * load: a quarter more, and a second for the debounce timer.
+ * A reload does the first load's work again (measured: 12.3 s and 12.1 s), so
+ * it can take longer: a quarter more, and a second for the debounce timer.
  */
 const LOAD_SPREAD = 1.25;
 const SLACK_MS = 1000;
@@ -24,7 +14,6 @@ const SLACK_MS = 1000;
 const UNKNOWN_LOAD_MS = 15_000;
 
 interface PendingReload {
-	readonly builtAt: number;
 	readonly onReloaded: (count: number) => void;
 	/** The count of the last load printed since the build exited. */
 	count?: number;
@@ -36,19 +25,16 @@ interface PendingReload {
 /**
  * Which of the Functions emulator's reloads read a rebuilt bundle.
  *
- * firebase-tools reloads the function list on every burst of changes in
- * `functions.source` (chokidar, debounced by 1 s), and reloads run side by
- * side. A build that writes its output over a few seconds (Nx writes
- * `package.json` seconds before `index.js`) starts a reload of the old bundle
- * mid-build, whose "Loaded functions definitions" line is printed after the
- * build has ended, just like the one that read the new bundle. Waiting for
- * the first such line, a script would test the old code.
+ * firebase-tools reloads on every burst of changes in `functions.source`, and
+ * reloads run side by side. A build that writes its output over a few seconds
+ * (Nx writes `package.json` seconds before `index.js`) starts a reload of the
+ * old bundle whose "Loaded functions definitions" line comes after the build
+ * has ended, just like the new bundle's.
  *
- * Every reload that read the old bundle started before the build exited, and
- * a reload takes about as long as the process's first load. So once the
- * build has exited, a debounce plus a little more than one load later every
- * load that started before it has been printed: the last load seen then is
- * the new bundle's, and one that comes after that time is too.
+ * A reload takes about as long as the first load. So a debounce plus a little
+ * more than one load after the build exited, every load that started before it
+ * has been printed: the last one seen by then is the new bundle's, and so is
+ * any that comes later.
  */
 export class FunctionsReloadTracker {
 	private loadStartedAt: number | undefined;
@@ -57,7 +43,7 @@ export class FunctionsReloadTracker {
 	private loadMs: number | undefined;
 	private pending: PendingReload | undefined;
 
-	constructor(private readonly clock: Clock = systemClock) {}
+	constructor(private readonly clock: Clock = MONOTONIC_CLOCK) {}
 
 	/** The emulator began its first load ("Watching … for Cloud Functions"). */
 	firstLoadStarted(): void {
@@ -70,12 +56,11 @@ export class FunctionsReloadTracker {
 	/** A "Loaded functions definitions" line, with its function count. */
 	loaded(count: number): void {
 		this.lastCount = count;
-		const now = this.clock.now();
 		if (this.loadMs === undefined && this.loadStartedAt !== undefined) {
-			this.loadMs = now - this.loadStartedAt;
+			this.loadMs = this.clock.now() - this.loadStartedAt;
 		}
 		const pending = this.pending;
-		if (!pending || now < pending.builtAt) return;
+		if (!pending) return;
 		if (pending.due) {
 			this.finish(count);
 			return;
@@ -88,27 +73,23 @@ export class FunctionsReloadTracker {
 	 * no "reloaded" is reported for it (its failure is a step already).
 	 */
 	failed(): void {
-		const pending = this.pending;
-		if (pending && this.clock.now() >= pending.builtAt) this.cancel();
+		this.cancel();
 	}
 
 	/** A build exited 0: `onReloaded` gets the reload that read its output. */
 	rebuilt(onReloaded: (count: number) => void): void {
 		this.cancel();
-		const builtAt = this.clock.now();
 		const waitMs =
 			WATCH_DEBOUNCE_MS +
 			(this.loadMs ?? UNKNOWN_LOAD_MS) * LOAD_SPREAD +
 			SLACK_MS;
 		const pending: PendingReload = {
-			builtAt,
 			onReloaded,
 			due: false,
 			cancelTimer: () => {},
 		};
 		this.pending = pending;
 		pending.cancelTimer = this.clock.setTimer(() => {
-			if (this.pending !== pending) return;
 			if (pending.count !== undefined) this.finish(pending.count);
 			else pending.due = true;
 		}, waitMs);

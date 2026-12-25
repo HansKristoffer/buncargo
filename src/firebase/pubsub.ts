@@ -1,13 +1,7 @@
-/**
- * Idempotent Pub/Sub topic provisioning against the Firebase Pub/Sub emulator.
- */
-
 import { anySignal, getErrorMessage, pMap } from "hanzio";
 import { urlHost } from "./emulators";
 
-/** Per-request timeout when provisioning topics against the local Pub/Sub emulator. */
 const TOPIC_REQUEST_TIMEOUT_MS = 15_000;
-/** Max concurrent topic PUTs against the local Pub/Sub emulator. */
 const TOPIC_CONCURRENCY = 32;
 
 export interface EnsurePubsubTopicsInput {
@@ -19,10 +13,7 @@ export interface EnsurePubsubTopicsInput {
 	readonly fetchImpl?: typeof fetch;
 }
 
-/**
- * Create every topic in `topics` on the Pub/Sub emulator via its REST API.
- * HTTP 200, 201 and 409 (`ALREADY_EXISTS`) all succeed idempotently.
- */
+/** Create every topic on the Pub/Sub emulator; one that exists (409) is fine. */
 export async function ensurePubsubTopics(
 	input: EnsurePubsubTopicsInput,
 ): Promise<void> {

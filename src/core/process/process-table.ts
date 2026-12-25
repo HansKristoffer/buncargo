@@ -108,7 +108,7 @@ function linuxDescendantRows(pid: number): ProcessRow[] | undefined {
 /**
  * Every process below `pid`: on Linux from `/proc`, for that tree only;
  * elsewhere from one `ps` of the machine, read once per doctor run.
- * Undefined when neither can be read (Windows).
+ * Undefined when neither can be read.
  */
 export async function readDescendantRows(
 	pid: number,

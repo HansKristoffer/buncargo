@@ -17,11 +17,12 @@ import { formatWarn } from "../style";
 const DEFAULT_IGNORE = ["**/node_modules/**", "**/.git/**", "**/.buncargo/**"];
 const DEFAULT_DEBOUNCE_MS = 50;
 
-/** Whether a changed path, relative to the app's directory, is ignored. */
+/** Whether a changed path, relative to the app's directory, matches `ignore` or `always`. */
 export function compileIgnoreMatcher(
 	ignore: readonly string[] = [],
+	always: readonly string[] = DEFAULT_IGNORE,
 ): (path: string) => boolean {
-	const globs = [...DEFAULT_IGNORE, ...ignore]
+	const globs = [...always, ...ignore]
 		// `dist/**` should also catch `dist` itself.
 		.flatMap((pattern) => [pattern, pattern.replace(/\/\*\*$/, "")])
 		.map((pattern) => new Bun.Glob(pattern));

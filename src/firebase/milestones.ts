@@ -2,14 +2,10 @@ import type { AppMilestone } from "../types";
 import type { FunctionsReloadTracker } from "./reload-tracker";
 
 /**
- * The steps of an emulator start `restart firebase --wait` reports, from
- * firebase-tools' own lines (13.x: `emulator/controller.js`,
- * `emulator/functionsEmulator.js`). The function count is the length of the
- * "Loaded functions definitions" list, printed again after each reload. The
- * function lines also feed the checkout's {@link FunctionsReloadTracker}
- * (one scanner per process calls `text` once per line), which tells the
- * reload that read a rebuilt bundle: "functions reloaded", what
- * `wait --app=firebase --step="functions reloaded"` waits for.
+ * The steps of an emulator start, from firebase-tools' own lines (13.x:
+ * `emulator/controller.js`, `emulator/functionsEmulator.js`). The function
+ * lines also feed the checkout's {@link FunctionsReloadTracker}, so one scanner
+ * per process may call `text`, once per line.
  */
 export function firebaseMilestones(
 	tracker: FunctionsReloadTracker,

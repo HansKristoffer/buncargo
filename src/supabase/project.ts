@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { getErrorMessage, isRecord, isString } from "hanzio";
+import { getErrorMessage, isString } from "hanzio";
+import { recordOrEmpty } from "../core/json-shape";
 
 /**
  * The parts of `supabase/config.toml` the integration needs: which components
@@ -52,10 +53,6 @@ export const SUPABASE_DEFAULT_PORTS = {
 
 type Table = Record<string, unknown>;
 
-function table(value: unknown): Table {
-	return isRecord(value) ? value : {};
-}
-
 function port(value: unknown, fallback: number): number {
 	return typeof value === "number" && Number.isInteger(value) && value > 0
 		? value
@@ -72,14 +69,14 @@ export function parseSupabaseConfig(
 	path: string,
 ): SupabaseProjectSettings & { exists: true } {
 	const raw = Bun.TOML.parse(text) as Table;
-	const api = table(raw.api);
-	const db = table(raw.db);
-	const pooler = table(db.pooler);
-	const studio = table(raw.studio);
-	const mail = table(raw.local_smtp ?? raw.inbucket);
-	const analytics = table(raw.analytics);
-	const edgeRuntime = table(raw.edge_runtime);
-	const auth = table(raw.auth);
+	const api = recordOrEmpty(raw.api);
+	const db = recordOrEmpty(raw.db);
+	const pooler = recordOrEmpty(db.pooler);
+	const studio = recordOrEmpty(raw.studio);
+	const mail = recordOrEmpty(raw.local_smtp ?? raw.inbucket);
+	const analytics = recordOrEmpty(raw.analytics);
+	const edgeRuntime = recordOrEmpty(raw.edge_runtime);
+	const auth = recordOrEmpty(raw.auth);
 	const defaults = SUPABASE_DEFAULT_PORTS;
 
 	return {

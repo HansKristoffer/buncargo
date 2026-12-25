@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rootCertificates } from "node:tls";
 import { pollUntil } from "../deadline";
-import { isPort } from "../json-shape";
+import { isPort, recordOrEmpty } from "../json-shape";
 import { startGuardedChild } from "../process/child-guard";
 import { execAsync } from "../process/exec";
 import { writeFileAtomic } from "../registry-file";
 import { installFrp } from "./binary";
 import { newCredential } from "./credentials";
 import { listenLoopback } from "./endpoint";
-import { type Relay, record } from "./protocol";
+import type { Relay } from "./protocol";
 
 /** A loopback port free at this moment; another process can take it before the caller binds. */
 export async function freePort() {
@@ -116,7 +116,8 @@ export async function startFrpc(
 		return response;
 	};
 
-	const status = async () => record(await (await admin("status")).json());
+	const status = async () =>
+		recordOrEmpty(await (await admin("status")).json());
 
 	// Reload only proxy definitions: keeping the login/multiplexer alive preserves other recipients' streams.
 	const reload = async (proxies: Record<string, unknown>[]) => {
@@ -154,8 +155,8 @@ export function runningProxies(status: Record<string, unknown>): string[] {
 	return Object.values(status).flatMap((value) =>
 		Array.isArray(value)
 			? value
-					.filter((v) => record(v).status === "running")
-					.map((v) => String(record(v).name))
+					.filter((v) => recordOrEmpty(v).status === "running")
+					.map((v) => String(recordOrEmpty(v).name))
 			: [],
 	);
 }

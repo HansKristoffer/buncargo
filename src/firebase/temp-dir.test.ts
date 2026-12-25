@@ -45,7 +45,7 @@ function marker(dir: string): unknown {
 }
 
 describe("firebase temp folders", () => {
-	it("writes nothing from appEnv, and links and marks its folders in beforeServers", async () => {
+	it("writes nothing from appEnv, and links and marks its folders in beforeApp", async () => {
 		const integration = firebase({ projectId: "demo-tempdirs" });
 		const env = createDevEnvironment(
 			{ projectPrefix: "fbtmp", services: {}, integrations: [integration] },

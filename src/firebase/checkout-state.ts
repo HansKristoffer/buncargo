@@ -1,4 +1,4 @@
-import type { PortAllocationMode, SecretsScopeInput } from "../types";
+import type { PortAllocationMode } from "../types";
 import type { FirebaseEmulator } from "./emulators";
 import type { FunctionsBuildPlan } from "./functions-build";
 import type { RunFunctionsEnv } from "./functions-env";
@@ -11,7 +11,6 @@ export interface FirebaseCheckoutConfig {
 	readonly project: FirebaseProject;
 	readonly selected: readonly FirebaseEmulator[];
 	readonly resolvedProjectId: string;
-	readonly configSecrets: SecretsScopeInput | false | undefined;
 	readonly portMode: PortAllocationMode | undefined;
 	/** True when running from an external config (artifacts stay out of the checkout). */
 	readonly external: boolean;
@@ -69,11 +68,7 @@ interface FirebaseCheckout extends FirebaseRun {
 	readonly reloadTracker: FunctionsReloadTracker;
 }
 
-/**
- * Every checkout's state, keyed by checkout root, so one `firebase()`
- * instance shared across `withProfile()`, `withSuffix()` or several
- * checkouts never clobbers another's.
- */
+/** Every checkout's state by root: one `firebase()` instance can serve several. */
 export class FirebaseCheckouts {
 	readonly #byRoot = new Map<string, FirebaseCheckout>();
 	/**
@@ -108,10 +103,7 @@ export class FirebaseCheckouts {
 		return this.#byRoot.values();
 	}
 
-	/**
-	 * End the run of the checkout at `root`, its Functions `.env` restored (or
-	 * kept, with `keepFunctionsEnv`). What `config()` settled stays.
-	 */
+	/** End the checkout's run, its Functions `.env` restored or kept. `config` stays. */
 	endRun(root: string, keepFunctionsEnv: boolean): void {
 		const checkout = this.of(root);
 		checkout.functionsEnv?.end(keepFunctionsEnv);

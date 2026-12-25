@@ -178,30 +178,14 @@ interface FunctionsEnvHandle {
 	restore(): void;
 }
 
-function backupPaths(
-	backupDir: string,
-	targetPath: string,
-): { dataPath: string; metaPath: string } {
-	const hash = sha256Hex(targetPath).slice(0, 16);
-	return {
-		dataPath: join(backupDir, `${hash}.bak`),
-		metaPath: join(backupDir, `${hash}.mode`),
-	};
+interface Backup {
+	content: Buffer;
+	mode: number;
 }
 
-function readDiskBackup(
-	backupDir: string,
-	targetPath: string,
-): { content: Buffer; mode: number } | undefined {
-	const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
+function readBackup(path: string): Backup | undefined {
 	try {
-		const content = readFileSync(dataPath);
-		let mode = 0o600;
-		if (existsSync(metaPath)) {
-			const parsed = Number.parseInt(readFileSync(metaPath, "utf8").trim(), 8);
-			if (Number.isInteger(parsed) && parsed > 0) mode = parsed & 0o777;
-		}
-		return { content, mode };
+		return { content: readFileSync(path), mode: statSync(path).mode & 0o777 };
 	} catch {
 		// None, or not readable.
 		return undefined;
@@ -218,7 +202,8 @@ export function writeFunctionsEnvFile(
 	content: string,
 	backupDir: string,
 ): FunctionsEnvHandle {
-	const { dataPath, metaPath } = backupPaths(backupDir, targetPath);
+	const hash = sha256Hex(targetPath).slice(0, 16);
+	const backupPath = join(backupDir, `${hash}.bak`);
 	const existing = existsSync(targetPath)
 		? readFileSync(targetPath)
 		: undefined;
@@ -226,24 +211,20 @@ export function writeFunctionsEnvFile(
 		existing !== undefined &&
 		!existing.toString("utf8").startsWith(BUNCARGO_FUNCTIONS_ENV_HEADER);
 
-	let backup: ReturnType<typeof readDiskBackup>;
+	let backup: Backup | undefined;
 	if (isUsers) {
-		const mode = statSync(targetPath).mode & 0o777;
-		backup = { content: existing, mode };
-		writeFileAtomicSync(dataPath, existing, { mode: 0o600 });
-		writeFileAtomicSync(metaPath, mode.toString(8), { mode: 0o600 });
+		backup = { content: existing, mode: statSync(targetPath).mode & 0o777 };
+		writeFileAtomicSync(backupPath, existing, { mode: backup.mode });
 	} else {
 		// A prior crashed run may have left our generated file on disk; recover
 		// its persisted user backup so the next clean exit restores it.
-		backup = readDiskBackup(backupDir, targetPath);
+		backup = readBackup(backupPath);
 	}
 
 	writeFileAtomicSync(targetPath, content, { mode: 0o600 });
 
-	let restored = false;
 	return {
 		rewrite: (next) => {
-			if (restored) return;
 			// After every watch rebuild: one that kept its output folder kept the
 			// file too, and an unchanged write is only an event in the source.
 			const current = existsSync(targetPath)
@@ -254,16 +235,12 @@ export function writeFunctionsEnvFile(
 			}
 		},
 		restore: () => {
-			if (restored) return;
-			restored = true;
 			try {
-				const toRestore = backup ?? readDiskBackup(backupDir, targetPath);
-				if (toRestore) {
-					writeFileAtomicSync(targetPath, toRestore.content, {
-						mode: toRestore.mode,
+				if (backup) {
+					writeFileAtomicSync(targetPath, backup.content, {
+						mode: backup.mode,
 					});
-					rmSync(dataPath, { force: true });
-					rmSync(metaPath, { force: true });
+					rmSync(backupPath, { force: true });
 					return;
 				}
 				const current = readFileSync(targetPath, "utf8");
@@ -277,7 +254,7 @@ export function writeFunctionsEnvFile(
 	};
 }
 
-/** The `beforeServers` context `functionsEnv.values` is computed from. */
+/** The `beforeApp` context `functionsEnv.values` is computed from. */
 type FunctionsEnvContext = HookContext<
 	Record<string, ServiceConfig>,
 	Record<string, AppConfig>
@@ -321,17 +298,15 @@ export interface RunFunctionsEnv {
 }
 
 /**
- * The defaults `functionsEnv.secrets` scopes are filled from: the run's
- * (`ctx.secrets`), else the config's `secrets`, else the checkout's
- * Infisical project id. `false` turns the secrets off.
+ * The defaults `functionsEnv.secrets` scopes are filled from: the config's
+ * `secrets` (`ctx.secrets`), else the checkout's Infisical project id.
+ * `false` turns the secrets off.
  */
 export function functionsSecretDefaults(
 	root: string,
-	runDefaults: SecretsScopeInput | false | undefined,
 	configSecrets: SecretsScopeInput | false | undefined,
 ): SecretsScopeInput | false | undefined {
-	const declared = runDefaults ?? configSecrets;
-	if (declared !== undefined) return declared;
+	if (configSecrets !== undefined) return configSecrets;
 	const projectId = readInfisicalProjectId(root);
 	return projectId ? { projectId } : undefined;
 }

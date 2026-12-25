@@ -13,11 +13,7 @@ import { getExternalProjectStateDir } from "../core/state-paths";
 import { useTempDirs, useTempHome } from "../core/test-env.testing";
 import { internalsOf } from "../environment";
 import { clearDevEnvCache, loadDevEnv } from "../loader";
-import {
-	emulatorPorts,
-	generatedFirebaseConfig,
-	rewriteFirebaseConfigPaths,
-} from "./emulators";
+import { rewriteFirebaseConfigPaths } from "./emulators";
 import { FIREBASE_WATCH_IGNORE } from "./watch-path";
 
 const tempDir = useTempDirs();
@@ -79,36 +75,9 @@ describe("rewriteFirebaseConfigPaths", () => {
 			dataconnect: { source: "project/dataconnect" },
 			apphosting: { rootDir: "project" },
 		});
-	});
-
-	it("rewrites single-object functions and demo-collapsed storage in generatedFirebaseConfig", () => {
-		const raw = {
-			firestore: {
-				rules: "firestore.rules",
-				indexes: "firestore.indexes.json",
-			},
-			functions: { source: "functions" },
-			storage: [
-				{ target: "default", rules: "storage.rules" },
-				{ target: "extra", rules: "extra.rules" },
-			],
-		};
-		const selected = ["firestore", "functions", "storage"] as const;
-		const ports = emulatorPorts(raw, selected, 0);
-		const generated = rewriteFirebaseConfigPaths(
-			generatedFirebaseConfig(raw, selected, ports, "demo-kanpla", "127.0.0.1"),
-		);
-
-		expect(generated.firestore).toEqual({
-			rules: "project/firestore.rules",
-			indexes: "project/firestore.indexes.json",
-		});
-		expect(generated.functions).toEqual({
-			source: "project/functions",
-		});
-		expect(generated.storage).toEqual({
-			rules: "project/storage.rules",
-		});
+		expect(
+			rewriteFirebaseConfigPaths({ functions: { source: "functions" } }),
+		).toEqual({ functions: { source: "project/functions" } });
 	});
 });
 

@@ -177,7 +177,7 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
 - `appEnv` runs on every spawn and also in read-only commands (`buncargo env --app=firebase`,
   `secrets ls`) and in other processes of the checkout (`buncargo run` of a task borrowing the app's
   env). So it writes nothing but the `PATH` shims, rewrites a shim only when its content changed,
-  never removes one, and never makes the project link or marker (`beforeServers` does). The shims
+  never removes one, and never makes the project link or marker (`beforeApp` does). The shims
   are the one write because no hook runs on a respawn, and the egress proxy's port is the spawn's.
 - Each shim kind (`bin/guard/` for `node` and `npm`, `bin/jvm/` for `java`) has its own directory,
   on `PATH` only when it applies. The `node` shim execs the `node` first on the app's `PATH` without
@@ -198,7 +198,7 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
   `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS` or the caller's own arguments still wins, checked when the shim
   runs, since the app's own env may set one. The Pub/Sub launcher runs `$JAVA_HOME/bin/java` when
   `JAVA_HOME` is set, so then its heap and `javaFlags` also go into `CLOUD_PUBSUB_EMULATOR_OPTS`
-  (respecting `JAVA_OPTS` and the JVM option variables). Without a shim (Windows, no `java` on `PATH`)
+  (respecting `JAVA_OPTS` and the JVM option variables). Without a shim (no `java` on `PATH`)
   only the fallback heap uses `JAVA_TOOL_OPTIONS`, `Picked up …` included. A `JAVA_HOME` without a
   `bin/java` is cleared for the app, since a stale one breaks the Pub/Sub and Firestore emulators even
   with a working `java` on `PATH`.
@@ -220,7 +220,7 @@ spans them. firebase-tools facts were checked against 13.x to 15.x.
 - `functionsBuild` runs in `beforeApp` (initial start only, not respawns) before the `.env` is
   written: a build that empties its output folder (`nx build`) would take it. Because Firebase uses
   `beforeApp` instead of `hooks.beforeServers`, it never blocks container/app overlap. When
-  `functionsBuild.watch.paths` are configured and their mtime/size fingerprint matches the last
+  `functionsBuild.watch.paths` are configured and a hash of their files matches the last
   successful build stamp (`firebase-functions-build.stamp.json`) with output present, the initial
   build is skipped. The functions' source folder is never watched: the build and the `.env` write
   into it and would trigger the next build.

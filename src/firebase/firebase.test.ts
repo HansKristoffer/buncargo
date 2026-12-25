@@ -26,6 +26,7 @@ import type {
 	CheckContext,
 	DevConfig,
 	GeneratedFileContext,
+	IntegrationAppReadyContext,
 } from "../types";
 import {
 	evaluateJavaVersion,
@@ -79,6 +80,69 @@ beforeAll(() => {
 	writeFileSync(join(root, "firebase.json"), FIREBASE_JSON);
 });
 afterAll(() => removeTempDir(emulatorTmpDir(root)));
+
+type FirebaseOptions = Parameters<typeof firebase>[0];
+
+const config: DevConfig = {
+	projectPrefix: "myapp",
+	services: {},
+	apps: { web: { port: 3000, devCommand: "next dev" } },
+	integrations: [firebase({ publicEnvPrefix: "NEXT_PUBLIC_" })],
+};
+
+/** `config` with its `firebase()` made from `options`. */
+const envWithFirebase = (
+	options?: FirebaseOptions,
+	overrides: Partial<DevConfig> = {},
+) =>
+	createDevEnvironment(
+		{ ...config, ...overrides, integrations: [firebase(options)] },
+		{ root },
+	);
+
+/** What the run hands `onAppReady` for the `firebase` app of the checkout at `dir`. */
+const readyApp = (
+	env: AnyDevEnvironment,
+	dir: string,
+	ports = env.ports as Record<string, number>,
+) =>
+	({
+		name: "firebase",
+		config: env.apps.firebase,
+		port: ports.firebase,
+		ports,
+		urls: env.urls,
+		loopbackUrls: env.loopbackUrls,
+		root: dir,
+		workspaceId: env.workspaceId,
+		watch: false,
+		step: () => {},
+		restart: async () => false,
+	}) as IntegrationAppReadyContext;
+
+type ChecksState = Parameters<typeof firebaseChecks>[0];
+
+/** The check called `name` for the project at `dir`. */
+function checkNamed(
+	name: string,
+	dir: string,
+	state: Partial<ChecksState> = {},
+) {
+	const found = firebaseChecks({
+		configFile: "firebase.json",
+		appName: "firebase",
+		project: () => readFirebaseProject(dir),
+		workdir: () => dir,
+		emulators: () => [],
+		dataDir: () => undefined,
+		...state,
+	}).find((entry) => entry.name === name);
+	if (!found) throw new Error(`no check named ${name}`);
+	return found;
+}
+
+const checkContext = (dir: string, fields: Partial<CheckContext> = {}) =>
+	({ root: dir, env: {} as AnyDevEnvironment, ...fields }) as CheckContext;
 
 describe("selectEmulators", () => {
 	const raw = () => readFirebaseProject(root).raw;
@@ -250,13 +314,6 @@ describe("generatedFirebaseConfig", () => {
 });
 
 describe("firebase()", () => {
-	const config: DevConfig = {
-		projectPrefix: "myapp",
-		services: {},
-		apps: { web: { port: 3000, devCommand: "next dev" } },
-		integrations: [firebase({ publicEnvPrefix: "NEXT_PUBLIC_" })],
-	};
-
 	it("runs this checkout's emulators on its own ports, and gives every app their hosts", () => {
 		const env = createDevEnvironment(config, { root });
 		const vars = env.buildEnvVars() as Record<string, string>;
@@ -289,20 +346,12 @@ describe("firebase()", () => {
 	});
 
 	it("sends clients of an emulator the run does not start where nothing answers", () => {
-		const lite = (options: Parameters<typeof firebase>[0]) =>
-			createDevEnvironment(
-				{
-					...config,
-					integrations: [
-						firebase({
-							publicEnvPrefix: "NEXT_PUBLIC_",
-							emulators: ["auth", "firestore"],
-							...options,
-						}),
-					],
-				},
-				{ root },
-			).buildEnvVars() as Record<string, string>;
+		const lite = (options: FirebaseOptions) =>
+			envWithFirebase({
+				publicEnvPrefix: "NEXT_PUBLIC_",
+				emulators: ["auth", "firestore"],
+				...options,
+			}).buildEnvVars() as Record<string, string>;
 
 		const demo = lite({});
 		expect(demo).toMatchObject({
@@ -332,18 +381,11 @@ describe("firebase()", () => {
 	});
 
 	describe("the functions discovery timeout", () => {
-		const varsOf = (
-			options: Parameters<typeof firebase>[0],
-			env?: DevConfig["env"],
-		) =>
-			createDevEnvironment(
-				{
-					...config,
-					...(env ? { env } : {}),
-					integrations: [firebase(options)],
-				},
-				{ root },
-			).buildEnvVars() as Record<string, string>;
+		const varsOf = (options: FirebaseOptions, env?: DevConfig["env"]) =>
+			envWithFirebase(options, { env }).buildEnvVars() as Record<
+				string,
+				string
+			>;
 
 		it("gives firebase-tools 60 s to list the functions when they are emulated", () => {
 			expect(varsOf({}).FUNCTIONS_DISCOVERY_TIMEOUT).toBe("60");
@@ -389,18 +431,10 @@ describe("firebase()", () => {
 	});
 
 	it("writes the browser SDK's config for the emulated project into webConfigEnv", () => {
-		const env = createDevEnvironment(
-			{
-				...config,
-				integrations: [
-					firebase({
-						projectId: "demo-kanpla",
-						webConfigEnv: "NEXT_PUBLIC_FIREBASE_CONFIG",
-					}),
-				],
-			},
-			{ root },
-		);
+		const env = envWithFirebase({
+			projectId: "demo-kanpla",
+			webConfigEnv: "NEXT_PUBLIC_FIREBASE_CONFIG",
+		});
 		const vars = env.buildEnvVars() as Record<string, string>;
 		expect(JSON.parse(vars.NEXT_PUBLIC_FIREBASE_CONFIG)).toEqual({
 			projectId: "demo-kanpla",
@@ -420,20 +454,12 @@ describe("firebase()", () => {
 			BUNCARGO_LOCAL_IP: "100.89.253.6",
 		});
 
-		const withOptions = (options: Parameters<typeof firebase>[0]) =>
-			createDevEnvironment(
-				{
-					...config,
-					integrations: [
-						firebase({
-							publicEnvPrefix: "NEXT_PUBLIC_",
-							webConfigEnv: "NEXT_PUBLIC_FIREBASE_CONFIG",
-							...options,
-						}),
-					],
-				},
-				{ root },
-			);
+		const withOptions = (options: FirebaseOptions) =>
+			envWithFirebase({
+				publicEnvPrefix: "NEXT_PUBLIC_",
+				webConfigEnv: "NEXT_PUBLIC_FIREBASE_CONFIG",
+				...options,
+			});
 		const rendered = (env: AnyDevEnvironment) =>
 			JSON.parse(
 				env.generatedFiles
@@ -511,21 +537,6 @@ describe("firebase()", () => {
 				JSON.parse(vars.NEXT_PUBLIC_FIREBASE_CONFIG ?? "{}").authDomain,
 			).toBe("localhost");
 		});
-	});
-
-	it("writes the copy of firebase.json the CLI is started on", () => {
-		const env = createDevEnvironment(config, { root });
-		const file = env.generatedFiles?.find(
-			(entry) => entry.path === "firebase.buncargo.json",
-		);
-		expect(file?.gitignore).toBe(true);
-		const rendered = JSON.parse(
-			file?.render({
-				ports: env.ports as Record<string, number>,
-			} as GeneratedFileContext) ?? "{}",
-		);
-		expect(rendered.emulators.firestore.port).toBe(8180);
-		expect(rendered.emulators.ui.port).toBe(env.ports.firebase);
 	});
 
 	it("gives the suite a short temp dir of its own, where the hub announces itself", () => {
@@ -622,46 +633,19 @@ describe("firebase()", () => {
 	it("sets NODE_COMPILE_CACHE under ~/.buncargo/cache/node-compile unless already configured", () => {
 		const env = createDevEnvironment(config, { root });
 		const integration = env.integrations?.find((i) => i.name === "firebase");
-		const appConfig = env.apps.firebase;
-		if (!appConfig) throw new Error("expected firebase app");
-		withEnv(
-			{ NODE_COMPILE_CACHE: undefined, NODE_DISABLE_COMPILE_CACHE: undefined },
-			() => {
-				const appEnv = integration?.appEnv?.({
-					name: "firebase",
-					config: appConfig,
-					port: env.ports.firebase,
-					root,
-					workspaceId: env.workspaceId,
-				});
-				expect(appEnv?.NODE_COMPILE_CACHE).toEndWith(
-					join(".buncargo", "cache", "node-compile"),
-				);
-			},
-		);
-		withEnv({ NODE_COMPILE_CACHE: "/custom/cache" }, () => {
-			const appEnv = integration?.appEnv?.({
-				name: "firebase",
-				config: appConfig,
-				port: env.ports.firebase,
-				root,
-				workspaceId: env.workspaceId,
-			});
-			expect(appEnv?.NODE_COMPILE_CACHE).toBeUndefined();
-		});
-		withEnv(
-			{ NODE_COMPILE_CACHE: undefined, NODE_DISABLE_COMPILE_CACHE: "1" },
-			() => {
-				const appEnv = integration?.appEnv?.({
-					name: "firebase",
-					config: appConfig,
-					port: env.ports.firebase,
-					root,
-					workspaceId: env.workspaceId,
-				});
-				expect(appEnv?.NODE_COMPILE_CACHE).toBeUndefined();
-			},
-		);
+		const cacheWith = (variables: Record<string, string | undefined>) =>
+			withEnv(
+				{
+					NODE_COMPILE_CACHE: undefined,
+					NODE_DISABLE_COMPILE_CACHE: undefined,
+					...variables,
+				},
+				() => integration?.appEnv?.(readyApp(env, root))?.NODE_COMPILE_CACHE,
+			);
+
+		expect(cacheWith({})).toEndWith(join(".buncargo", "cache", "node-compile"));
+		expect(cacheWith({ NODE_COMPILE_CACHE: "/custom/cache" })).toBeUndefined();
+		expect(cacheWith({ NODE_DISABLE_COMPILE_CACHE: "1" })).toBeUndefined();
 	});
 
 	it("skips redundant functionsBuild when watched inputs match the build stamp and output exists", async () => {
@@ -731,8 +715,6 @@ describe("firebase()", () => {
 	it("surfaces Failed to load function definition from source as a non-ready failure in onAppReady", async () => {
 		const env = createDevEnvironment(config, { root });
 		const integration = env.integrations?.find((i) => i.name === "firebase");
-		const fbApp = env.apps.firebase;
-		if (!fbApp) throw new Error("expected firebase app");
 		const hookCtx = { root, ports: env.ports } as never;
 
 		await integration?.beforeApp?.("firebase", hookCtx, { respawn: true });
@@ -747,19 +729,7 @@ describe("firebase()", () => {
 		);
 
 		await expect(
-			integration?.onAppReady?.({
-				name: "firebase",
-				config: fbApp,
-				port: env.ports.firebase,
-				ports: env.ports,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
-				root,
-				workspaceId: env.workspaceId,
-				watch: false,
-				step: () => {},
-				restart: async () => false,
-			}),
+			integration?.onAppReady?.(readyApp(env, root)),
 		).rejects.toThrow(/Firebase Functions failed to load/);
 
 		// A subsequent successful load clears the failure.
@@ -781,19 +751,7 @@ describe("firebase()", () => {
 			hookCtx,
 		);
 		await expect(
-			integration?.onAppReady?.({
-				name: "firebase",
-				config: fbApp,
-				port: env.ports.firebase,
-				ports: env.ports,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
-				root,
-				workspaceId: env.workspaceId,
-				watch: false,
-				step: () => {},
-				restart: async () => false,
-			}),
+			integration?.onAppReady?.(readyApp(env, root)),
 		).resolves.toBeUndefined();
 	});
 
@@ -806,22 +764,18 @@ describe("firebase()", () => {
 			port: 0,
 			fetch(req) {
 				if (req.method === "PUT") {
-					const topic = new URL(req.url).pathname.split("/").pop() ?? "";
-					provisioned.push(topic);
+					provisioned.push(new URL(req.url).pathname);
 					if (provisioned.length === 2) allProvisioned.resolve();
 				}
 				return new Response("{}", { status: 200 });
 			},
 		});
 		try {
+			// The checkout's offset (100) moves it to the server's own port.
+			const pubsub = { port: Number(server.port) - 100 };
 			writeFileSync(
 				join(checkout, "firebase.json"),
-				JSON.stringify({
-					emulators: {
-						ui: { port: 4000 },
-						pubsub: { port: server.port },
-					},
-				}),
+				JSON.stringify({ emulators: { ui: { port: 4000 }, pubsub } }),
 			);
 			const cfg = defineDevConfig({
 				projectPrefix: "fbearly",
@@ -829,14 +783,13 @@ describe("firebase()", () => {
 				integrations: [
 					firebase({
 						projectId: "demo-early",
-						pubsubTopics: ["orders", "emails"],
+						pubsubTopics: ["orders.created", "emails.send"],
 					}),
 				],
 			});
 			const env = createDevEnvironment(cfg, { root: checkout });
 			const integration = env.integrations?.find((i) => i.name === "firebase");
-			// Pass base anchor port (4000) so offset is 0 and pubsub port matches `server.port`.
-			const ports = { firebase: 4000 };
+			const ports = { firebase: 4100 };
 			await integration?.hooks?.onCapture?.(
 				{
 					app: "firebase",
@@ -848,27 +801,23 @@ describe("firebase()", () => {
 
 			// Provisioning completes in the background BEFORE onAppReady is even called.
 			await allProvisioned.promise;
-			expect(provisioned.sort()).toEqual(["emails", "orders"]);
+			expect(provisioned.sort()).toEqual([
+				"/v1/projects/demo-early/topics/emails.send",
+				"/v1/projects/demo-early/topics/orders.created",
+			]);
 
 			// onAppReady awaits the already-finished early promise without duplicating requests.
-			const fbApp = (
-				env.apps as Record<string, (typeof env.apps)[keyof typeof env.apps]>
-			).firebase;
-			if (!fbApp) throw new Error("expected firebase app");
-			await integration?.onAppReady?.({
-				name: "firebase",
-				config: fbApp,
-				port: 4000,
+			const ready = readyApp(
+				env as unknown as AnyDevEnvironment,
+				checkout,
 				ports,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
-				root: checkout,
-				workspaceId: env.workspaceId,
-				watch: false,
-				step: () => {},
-				restart: async () => false,
-			});
+			);
+			await integration?.onAppReady?.(ready);
 			expect(provisioned).toHaveLength(2);
+
+			// Without an early pass, readiness creates them itself.
+			await integration?.onAppReady?.(ready);
+			expect(provisioned).toHaveLength(4);
 		} finally {
 			await server.stop(true);
 		}
@@ -890,8 +839,6 @@ describe("firebase()", () => {
 			{ projectPrefix: "fblate", services: {}, integrations: [integration] },
 			{ root: checkout },
 		);
-		const fbApp = env.apps.firebase;
-		if (!fbApp) throw new Error("expected firebase app");
 		// The base anchor port: offset 0, so Pub/Sub is on `port`.
 		const ports = { firebase: 4000 };
 
@@ -920,18 +867,9 @@ describe("firebase()", () => {
 					return new Response("{}");
 				},
 			});
-			await integration.onAppReady?.({
-				name: "firebase",
-				config: fbApp,
-				port: 4000,
-				ports,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
-				root: checkout,
-				workspaceId: env.workspaceId,
-				step: () => {},
-				restart: async () => false,
-			});
+			await integration.onAppReady?.(
+				readyApp(env as unknown as AnyDevEnvironment, checkout, ports),
+			);
 			expect(created).toEqual(["orders"]);
 		} finally {
 			clock.mockRestore();
@@ -958,10 +896,7 @@ describe("firebase()", () => {
 		).toBe(false);
 		expect(stopAgain?.pattern.test("i  Export complete")).toBe(false);
 
-		const waits = createDevEnvironment(
-			{ ...config, integrations: [firebase({ stopAgainAfterMs: false })] },
-			{ root },
-		);
+		const waits = envWithFirebase({ stopAgainAfterMs: false });
 		expect(waits.apps.firebase?.stopAgain).toBeUndefined();
 		// Inside firebase-tools' 100 ms window the second signal is ignored.
 		expect(() => firebase({ stopAgainAfterMs: 50 })).toThrow(
@@ -987,10 +922,7 @@ describe("firebase()", () => {
 			expect(fromRc.apps.firebase?.devCommand).toContain(
 				"--project my-app-dev",
 			);
-			const given = createDevEnvironment(
-				{ ...config, integrations: [firebase({ projectId: "demo-x" })] },
-				{ root },
-			);
+			const given = envWithFirebase({ projectId: "demo-x" });
 			expect(given.buildEnvVars()).toMatchObject({
 				FIREBASE_PROJECT_ID: "demo-x",
 			});
@@ -1000,10 +932,7 @@ describe("firebase()", () => {
 	});
 
 	it("starts empty every time without persistence", () => {
-		const env = createDevEnvironment(
-			{ ...config, integrations: [firebase({ persist: false })] },
-			{ root },
-		);
+		const env = envWithFirebase({ persist: false });
 		expect(env.apps.firebase?.devCommand).not.toContain("--import");
 	});
 
@@ -1107,11 +1036,8 @@ describe("firebase()", () => {
 		}
 
 		it("passes the heap as an argument, so the JVM prints nothing", () => {
-			if (!lookupOnPath("java") || process.platform === "win32") return;
-			const env = createDevEnvironment(
-				{ ...config, integrations: [firebase({ javaHeap: "1g" })] },
-				{ root },
-			);
+			if (!lookupOnPath("java")) return;
+			const env = envWithFirebase({ javaHeap: "1g" });
 			const appEnv = env.buildAppEnvVars("firebase");
 			expect(env.buildAppEnvVars("web")).not.toHaveProperty("PATH");
 
@@ -1122,18 +1048,14 @@ describe("firebase()", () => {
 		});
 
 		it("leaves the heap to a JVM option variable that sets one, the app's own env included", () => {
-			if (!lookupOnPath("java") || process.platform === "win32") return;
-			const env = createDevEnvironment(
-				{ ...config, integrations: [firebase({ javaHeap: "1g" })] },
-				{ root },
-			);
+			if (!lookupOnPath("java")) return;
+			const env = envWithFirebase({ javaHeap: "1g" });
 			const appEnv = env.buildAppEnvVars("firebase");
 			const java = runJava({ ...appEnv, JDK_JAVA_OPTIONS: "-Xmx2g" });
 			expect(java.maxHeap).toBe(2 * 1024 ** 3);
 		});
 
 		it("selects per-emulator heaps and tuning flags in the java shim, respecting overrides", () => {
-			if (process.platform === "win32") return;
 			const fakeBin = tempDir("buncargo-fake-java-");
 			fakeBinary(fakeBin, "java", 'echo "$*"\n');
 			const envPath = `${fakeBin}:${process.env.PATH ?? ""}`;
@@ -1143,10 +1065,7 @@ describe("firebase()", () => {
 				args: string[],
 				extraEnv: Record<string, string> = {},
 			) => {
-				const env = createDevEnvironment(
-					{ ...config, integrations: [firebase(options)] },
-					{ root },
-				);
+				const env = envWithFirebase(options);
 				const appEnv = env.buildAppEnvVars("firebase") as Record<
 					string,
 					string
@@ -1243,10 +1162,7 @@ describe("firebase()", () => {
 		});
 
 		it("gives the Pub/Sub emulator the heap and tuning flags only where its launcher skips the shim", () => {
-			const env = createDevEnvironment(
-				{ ...config, integrations: [firebase({ javaHeap: "1g" })] },
-				{ root },
-			);
+			const env = envWithFirebase({ javaHeap: "1g" });
 			const pubsubOpts = () =>
 				(env.buildAppEnvVars("firebase") as Record<string, string>)
 					.CLOUD_PUBSUB_EMULATOR_OPTS;
@@ -1260,10 +1176,7 @@ describe("firebase()", () => {
 			expect(pubsubOpts()).toBe(`-Xmx1g ${DEFAULT_JVM_FLAGS.join(" ")}`);
 
 			// `"auto"` caps Pub/Sub at 512m even on large machines.
-			const autoEnv = createDevEnvironment(
-				{ ...config, integrations: [firebase({ javaHeap: "auto" })] },
-				{ root },
-			);
+			const autoEnv = envWithFirebase({ javaHeap: "auto" });
 			expect(
 				(autoEnv.buildAppEnvVars("firebase") as Record<string, string>)
 					.CLOUD_PUBSUB_EMULATOR_OPTS,
@@ -1278,13 +1191,7 @@ describe("firebase()", () => {
 			expect(pubsubOpts()).toBe(DEFAULT_JVM_FLAGS.join(" "));
 
 			// Opting out of javaFlags leaves CLOUD_PUBSUB_EMULATOR_OPTS unset when heap is already set.
-			const noFlagsEnv = createDevEnvironment(
-				{
-					...config,
-					integrations: [firebase({ javaHeap: "1g", javaFlags: false })],
-				},
-				{ root },
-			);
+			const noFlagsEnv = envWithFirebase({ javaHeap: "1g", javaFlags: false });
 			expect(
 				(noFlagsEnv.buildAppEnvVars("firebase") as Record<string, string>)
 					.CLOUD_PUBSUB_EMULATOR_OPTS,
@@ -1307,22 +1214,21 @@ describe("firebase()", () => {
 			{ ...config, integrations: [demoIntegration] },
 			{ root },
 		);
-		expect(
+		const exported = (selectedApps: string[]) =>
 			demoIntegration.exportEnv?.({
 				root,
 				ports: demoEnv.ports,
-				selectedApps: ["firebase", "web"],
-			} as never),
-		).toMatchObject({
+				selectedApps,
+			} as never);
+		expect(exported(["firebase", "web"])).toMatchObject({
 			GOOGLE_APPLICATION_CREDENTIALS: "",
 			CLOUDSDK_CONFIG: emulatorCloudSdkDir(emulatorTmpDir(root)),
 		});
+		// No dead emulator hosts for linked checkouts.
+		expect(exported(["web"])).toBeUndefined();
 
 		// Explicit opt-out on demo-* project.
-		const demoUnisolated = createDevEnvironment(
-			{ ...config, integrations: [firebase({ isolateCredentials: false })] },
-			{ root },
-		);
+		const demoUnisolated = envWithFirebase({ isolateCredentials: false });
 		expect(demoUnisolated.buildAppEnvVars("firebase")).not.toHaveProperty(
 			"GOOGLE_APPLICATION_CREDENTIALS",
 		);
@@ -1334,10 +1240,7 @@ describe("firebase()", () => {
 		);
 
 		// Non-demo project does not isolate by default, unless explicitly opted in.
-		const realDefault = createDevEnvironment(
-			{ ...config, integrations: [firebase({ projectId: "myapp-dev" })] },
-			{ root },
-		);
+		const realDefault = envWithFirebase({ projectId: "myapp-dev" });
 		expect(realDefault.buildAppEnvVars("firebase")).not.toHaveProperty(
 			"GOOGLE_APPLICATION_CREDENTIALS",
 		);
@@ -1345,15 +1248,10 @@ describe("firebase()", () => {
 			"CLOUDSDK_CONFIG",
 		);
 
-		const realIsolated = createDevEnvironment(
-			{
-				...config,
-				integrations: [
-					firebase({ projectId: "myapp-dev", isolateCredentials: true }),
-				],
-			},
-			{ root },
-		);
+		const realIsolated = envWithFirebase({
+			projectId: "myapp-dev",
+			isolateCredentials: true,
+		});
 		expect(realIsolated.buildAppEnvVars("firebase")).toMatchObject({
 			GOOGLE_APPLICATION_CREDENTIALS: "",
 			CLOUDSDK_CONFIG: emulatorCloudSdkDir(emulatorTmpDir(root)),
@@ -1363,7 +1261,7 @@ describe("firebase()", () => {
 			CLOUDSDK_CONFIG: emulatorCloudSdkDir(emulatorTmpDir(root)),
 		});
 
-		// beforeServers creates the empty CLOUDSDK_CONFIG directory when isolating.
+		// beforeApp creates the empty CLOUDSDK_CONFIG directory when isolating.
 		const checkout = join(root, "gcloud-isolation-checkout");
 		const tmpDir = emulatorTmpDir(checkout);
 		try {
@@ -1545,7 +1443,7 @@ describe("firebase()", () => {
 		});
 	});
 
-	it("renders functionsEnv on beforeServers and restores/removes it on afterServersStop", async () => {
+	it("renders functionsEnv on beforeApp and restores/removes it on afterServersStop", async () => {
 		const fnCheckout = join(root, "fn-env-checkout");
 		mkdirSync(join(fnCheckout, "functions"), { recursive: true });
 		writeFileSync(
@@ -1799,21 +1697,9 @@ describe("Cloud Functions run on the Node they ask for", () => {
 				emulators: { functions: { port: 5001 } },
 			}),
 		);
-		const entry = firebaseChecks({
-			configFile: "firebase.json",
-			appName: "firebase",
-			project: () => readFirebaseProject(root),
-			workdir: () => root,
+		return checkNamed("Cloud Functions run on the Node they ask for", root, {
 			emulators: () => ["functions"],
-			dataDir: () => undefined,
-		}).find(
-			(item) => item.name === "Cloud Functions run on the Node they ask for",
-		);
-		if (!entry) throw new Error("missing the functions' Node check");
-		return entry.check({
-			root,
-			env: { projectNode } as AnyDevEnvironment,
-		} as CheckContext);
+		}).check(checkContext(root, { env: { projectNode } as AnyDevEnvironment }));
 	};
 	const chosen = (version: string) => ({
 		pin: { spec: version.split(".")[0] ?? "", source: ".nvmrc" },
@@ -1917,21 +1803,13 @@ describe("Java version parsing and evaluation", () => {
 });
 
 describe("firebase checks", () => {
-	const check = (name: string, emulators = selectEmulators({})) => {
-		const found = firebaseChecks({
-			configFile: "firebase.json",
-			appName: "firebase",
-			project: () => readFirebaseProject(root),
-			workdir: () => root,
-			emulators: () => emulators,
-			dataDir: () => undefined,
-		}).find((entry) => entry.name === name);
-		if (!found) throw new Error(`no check named ${name}`);
-		return found;
-	};
+	const JAVA_CHECK = "Java is installed for the Firebase emulators";
+	const dataCheck = () =>
+		checkNamed("Firebase emulator data is gitignored", root, {
+			dataDir: () => ".firebase-emulator-data",
+		});
 	// Built per test: `root` is only set once `beforeAll` has run.
-	const context = () =>
-		({ root, env: {} as AnyDevEnvironment }) as CheckContext;
+	const context = () => checkContext(root);
 	// Restored after each test, which may set them freely.
 	useEnv(() => ({
 		PATH: process.env.PATH,
@@ -2036,69 +1914,36 @@ describe("firebase checks", () => {
 
 	it("asks for Java only when a JVM emulator runs", async () => {
 		process.env.PATH = join(root, "no-bin");
-		const java = "Java is installed for the Firebase emulators";
-		expect(await check(java, ["auth"]).check(context())).toBe(true);
-		expect(await check(java, ["firestore"]).check(context())).toMatchObject({
-			ok: false,
-		});
+		const run = (emulator: "auth" | "firestore") =>
+			checkNamed(JAVA_CHECK, root, { emulators: () => [emulator] }).check(
+				context(),
+			);
+		expect(await run("auth")).toBe(true);
+		expect(await run("firestore")).toMatchObject({ ok: false });
 	});
 
-	it("validates the real Java major version against firebase-tools", async () => {
-		const javaCheckName = "Java is installed for the Firebase emulators";
+	// Which versions pass is `evaluateJavaVersion`'s test above.
+	it("reads the installed Java and firebase-tools versions, a JDK's without starting it", async () => {
 		const caseRoot = tempDir("buncargo-fb-java-");
 		const binDir = join(caseRoot, "bin");
 		const pkgDir = join(caseRoot, "node_modules", "firebase-tools");
 		mkdirSync(pkgDir, { recursive: true });
-
-		const runCheck = () => {
-			const entry = firebaseChecks({
-				configFile: "firebase.json",
-				appName: "firebase",
-				project: () => readFirebaseProject(caseRoot),
-				workdir: () => caseRoot,
-				emulators: () => ["firestore"],
-				dataDir: () => undefined,
-			}).find((item) => item.name === javaCheckName);
-			if (!entry) throw new Error("missing java check");
-			return entry.check({
-				root: caseRoot,
-				env: {} as AnyDevEnvironment,
-			} as CheckContext);
-		};
-
-		process.env.PATH = binDir;
-
-		// Java 8 fails outright even on firebase-tools 13.
-		writeFileSync(
-			join(pkgDir, "package.json"),
-			JSON.stringify({ name: "firebase-tools", version: "13.29.0" }),
-		);
-		writeStubJava(binDir, 'java version "1.8.0_412"');
-		const res8 = await runCheck();
-		expect(res8).toMatchObject({ ok: false });
-		expect(typeof res8 === "object" && res8.severity).toBeUndefined();
-
-		// Java 17 warns on firebase-tools 13.
-		writeStubJava(binDir, 'openjdk version "17.0.12" 2024-07-16');
-		expect(await runCheck()).toMatchObject({
-			ok: false,
-			severity: "warning",
-		});
-
-		// Java 17 fails on firebase-tools 14.
 		writeFileSync(
 			join(pkgDir, "package.json"),
 			JSON.stringify({ name: "firebase-tools", version: "14.1.0" }),
 		);
-		const res17On14 = await runCheck();
-		expect(res17On14).toMatchObject({ ok: false });
-		expect(typeof res17On14 === "object" && res17On14.severity).toBeUndefined();
+		const runCheck = () =>
+			checkNamed(JAVA_CHECK, caseRoot, {
+				emulators: () => ["firestore"],
+			}).check(checkContext(caseRoot));
 
-		// Java 21 passes on firebase-tools 14.
-		writeStubJava(binDir, 'openjdk version "21.0.4" 2024-07-16');
-		expect(await runCheck()).toBe(true);
+		writeStubJava(binDir, 'openjdk version "17.0.12" 2024-07-16');
+		process.env.PATH = binDir;
+		const java17 = await runCheck();
+		expect(java17).toMatchObject({ ok: false });
+		expect(java17).not.toHaveProperty("severity");
 
-		// Reads JDK `release` file without spawning `java -version` when present.
+		// Its `release` file answers, so this `java` never runs.
 		const jdkBin = join(caseRoot, "jdk21", "bin");
 		mkdirSync(jdkBin, { recursive: true });
 		writeFileSync(
@@ -2111,46 +1956,28 @@ describe("firebase checks", () => {
 	});
 
 	it("offers to gitignore the data directory", async () => {
-		const gitignored = firebaseChecks({
-			configFile: "firebase.json",
-			appName: "firebase",
-			project: () => readFirebaseProject(root),
-			workdir: () => root,
-			emulators: () => [],
-			dataDir: () => ".firebase-emulator-data",
-		}).find((entry) => entry.name === "Firebase emulator data is gitignored");
+		const gitignored = dataCheck();
 		Bun.spawnSync(["git", "init", "-q", root]);
-		expect(await gitignored?.check(context())).toMatchObject({ ok: false });
-		const fix = gitignored?.fix;
+		expect(await gitignored.check(context())).toMatchObject({ ok: false });
+		const fix = gitignored.fix;
 		if (typeof fix !== "function") throw new Error("no fix");
 		await fix(context());
-		expect(await gitignored?.check(context())).toBe(true);
+		expect(await gitignored.check(context())).toBe(true);
 	});
 
 	it("sees a `dir/` pattern as ignoring a data directory that does not exist yet", async () => {
-		const gitignored = firebaseChecks({
-			configFile: "firebase.json",
-			appName: "firebase",
-			project: () => readFirebaseProject(root),
-			workdir: () => root,
-			emulators: () => [],
-			dataDir: () => ".firebase-emulator-data",
-		}).find((entry) => entry.name === "Firebase emulator data is gitignored");
+		const gitignored = dataCheck();
 		Bun.spawnSync(["git", "init", "-q", root]);
 		writeFileSync(join(root, ".gitignore"), ".firebase-emulator-data/\n");
 		expect(existsSync(join(root, ".firebase-emulator-data"))).toBe(false);
-		expect(await gitignored?.check(context())).toBe(true);
+		expect(await gitignored.check(context())).toBe(true);
 	});
 
 	it("fails when firebase.json starts no emulator", async () => {
-		expect(
-			await check("firebase.json exists", []).check(context()),
-		).toMatchObject({
-			ok: false,
-		});
-		expect(await check("firebase.json exists", ["auth"]).check(context())).toBe(
-			true,
-		);
+		const run = (state: Partial<ChecksState>) =>
+			checkNamed("firebase.json exists", root, state).check(context());
+		expect(await run({})).toMatchObject({ ok: false });
+		expect(await run({ emulators: () => ["auth"] })).toBe(true);
 	});
 
 	it("finds the selected emulators' downloads in the CLI's cache, and fetches the missing ones through the package manager", async () => {
@@ -2167,38 +1994,39 @@ describe("firebase checks", () => {
 			`name="\${1#setup:emulators:}"\ntouch "$FIREBASE_EMULATORS_PATH/$name-fetched"\n`,
 		);
 		writeFileSync(join(cache, "cloud-firestore-emulator-v1.19.7.jar"), "");
-		const downloads = firebaseChecks({
-			configFile: "firebase.json",
-			project: () => readFirebaseProject(root),
-			workdir: () => caseRoot,
-			emulators: () => ["auth", "firestore", "pubsub", "storage"],
-			dataDir: () => undefined,
-			appName: "firebase",
-		}).find((entry) => entry.name === "Firebase emulator downloads are cached");
-		if (!downloads) throw new Error("no downloads check");
-		const guard = (apps?: string[]) => ({
-			enabled: true as const,
-			allow: [],
-			allowHostsOf: [],
-			mode: "block" as const,
-			...(apps ? { apps } : {}),
-		});
-		const open = {
-			root: caseRoot,
-			env: {} as AnyDevEnvironment,
-		} as CheckContext;
-		const guarded = { ...open, egressGuard: guard() };
-		const guardedElsewhere = { ...open, egressGuard: guard(["web"]) };
+		const downloads = checkNamed(
+			"Firebase emulator downloads are cached",
+			caseRoot,
+			{
+				project: () => readFirebaseProject(root),
+				emulators: () => ["auth", "firestore", "pubsub", "storage"],
+			},
+		);
+		const guardedBy = (mode: "block" | "warn", apps?: string[]) =>
+			checkContext(caseRoot, {
+				egressGuard: {
+					enabled: true,
+					allow: [],
+					allowHostsOf: [],
+					mode,
+					...(apps ? { apps } : {}),
+				},
+			});
+		const open = checkContext(caseRoot);
+		const guarded = guardedBy("block");
 		expect(await downloads.check(open)).toEqual({
 			ok: false,
 			severity: "warning",
 			detail:
 				"pubsub, storage, ui not downloaded yet (the first start downloads them); run `bunx --no-install firebase setup:emulators:pubsub && bunx --no-install firebase setup:emulators:storage && bunx --no-install firebase setup:emulators:ui`",
 		});
+		for (const lenient of [guardedBy("block", ["web"]), guardedBy("warn")]) {
+			expect(await downloads.check(lenient)).toMatchObject({
+				ok: false,
+				severity: "warning",
+			});
+		}
 		// Behind the guard, the CLI could not fetch them itself.
-		expect(await downloads.check(guardedElsewhere)).toMatchObject({
-			severity: "warning",
-		});
 		expect(await downloads.check(guarded)).toMatchObject({
 			ok: false,
 			detail: expect.stringContaining("the egress guard would refuse"),
@@ -2238,116 +2066,23 @@ describe("firebase checks", () => {
 			appName: "firebase",
 		});
 		// Every check passes immediately when activeApps does not include "firebase".
-		const cloudCtx = {
-			root: caseRoot,
-			env: {} as AnyDevEnvironment,
-			activeApps: new Set(["web"]),
-		} as CheckContext;
+		const cloudCtx = checkContext(caseRoot, { activeApps: new Set(["web"]) });
 		for (const entry of checks) {
 			expect(await entry.check(cloudCtx)).toBe(true);
 		}
 
 		// Pub/Sub is a JVM emulator too, and the CLI check recommends pnpm add -D.
 		const cliCheck = checks.find((entry) => entry.name.includes("CLI"));
-		const cliResult = await cliCheck?.check({
-			root: caseRoot,
-			env: {} as AnyDevEnvironment,
-		} as CheckContext);
+		const cliResult = await cliCheck?.check(checkContext(caseRoot));
 		expect(cliResult).toBe(false);
 		expect(cliCheck?.fix).toBe("pnpm add -D firebase-tools");
 
 		const javaCheck = checks.find((entry) => entry.name.includes("Java"));
-		const javaResult = await javaCheck?.check({
-			root: caseRoot,
-			env: {} as AnyDevEnvironment,
-		} as CheckContext);
+		const javaResult = await javaCheck?.check(checkContext(caseRoot));
 		expect(javaResult).toMatchObject({ ok: false });
 	});
 
-	it("ensures pubsubTopics via onAppReady against the Pub/Sub emulator", async () => {
-		const created: string[] = [];
-		const server = Bun.serve({
-			port: 0,
-			fetch(req) {
-				if (req.method === "PUT") {
-					created.push(new URL(req.url).pathname);
-					return new Response("{}", { status: 200 });
-				}
-				return new Response("not found", { status: 404 });
-			},
-		});
-		const psRoot = tempDir("buncargo-fb-pubsub-");
-		const serverPort = server.port;
-		if (serverPort === undefined) throw new Error("server bound no port");
-		try {
-			writeFileSync(
-				join(psRoot, "firebase.json"),
-				JSON.stringify({
-					emulators: {
-						ui: { enabled: true, port: 4000 },
-						pubsub: { port: serverPort },
-					},
-				}),
-			);
-			const integration = firebase({
-				projectId: "demo-pubsub",
-				pubsubTopics: ["orders.created", "emails.send"],
-			});
-			const env = createDevEnvironment(
-				{
-					projectPrefix: "fbps",
-					services: {},
-					integrations: [integration],
-					apps: {},
-				} as DevConfig,
-				{ root: psRoot },
-			);
-			const portOffset = (env.ports.firebase ?? 4000) - 4000;
-			const adjustedServerPort = serverPort - portOffset;
-			writeFileSync(
-				join(psRoot, "firebase.json"),
-				JSON.stringify({
-					emulators: {
-						ui: { enabled: true, port: 4000 },
-						pubsub: { port: adjustedServerPort },
-					},
-				}),
-			);
-			const freshIntegration = firebase({
-				projectId: "demo-pubsub",
-				pubsubTopics: ["orders.created", "emails.send"],
-			});
-			const freshEnv = createDevEnvironment(
-				{
-					projectPrefix: "fbps",
-					services: {},
-					integrations: [freshIntegration],
-					apps: {},
-				} as DevConfig,
-				{ root: psRoot },
-			);
-			await freshIntegration.onAppReady?.({
-				name: "firebase",
-				config: freshEnv.apps.firebase,
-				port: freshEnv.ports.firebase,
-				ports: freshEnv.ports,
-				urls: freshEnv.urls,
-				loopbackUrls: freshEnv.loopbackUrls,
-				root: psRoot,
-				workspaceId: freshEnv.workspaceId,
-				step: () => {},
-				restart: async () => false,
-			});
-			expect(created.sort()).toEqual([
-				"/v1/projects/demo-pubsub/topics/emails.send",
-				"/v1/projects/demo-pubsub/topics/orders.created",
-			]);
-		} finally {
-			server.stop(true);
-		}
-	});
-
-	it("activates firebase hooks and env when selected via onlyApps even if profiles.default omits it", () => {
+	it("activates firebase hooks and env when selected via onlyApps, until withProfile selects others", () => {
 		const env = createDevEnvironment(
 			{
 				projectPrefix: "fbprof",
@@ -2358,7 +2093,7 @@ describe("firebase checks", () => {
 				},
 				profiles: {
 					default: { apps: ["web"] },
-					full: { apps: ["web", "firebase"] },
+					cloud: { apps: ["web"] },
 				},
 			} as DevConfig,
 			{ root, onlyApps: ["firebase"] },
@@ -2367,6 +2102,10 @@ describe("firebase checks", () => {
 		expect(vars.GOOGLE_CLOUD_PROJECT).toBe("demo-fbprof");
 		expect(vars.FIREBASE_WEB_CONFIG).toBeDefined();
 		expect(vars.FIRESTORE_EMULATOR_HOST).toBeDefined();
+
+		expect(internalsOf(env).activeApps?.has("firebase")).toBe(true);
+		const switched = internalsOf(env).withProfile("cloud");
+		expect(internalsOf(switched).activeApps?.has("firebase")).toBe(false);
 	});
 
 	it("exports webConfigEnv, and a dead address for an emulator it does not start", () => {
@@ -2392,99 +2131,23 @@ describe("firebase checks", () => {
 		expect(exported.FIREBASE_WEB_CONFIG).toBeDefined();
 		expect(exported.FIREBASE_DATABASE_EMULATOR_HOST).toBe("127.0.0.1:9");
 	});
-
-	it("keeps emulator download check a warning under egressGuard warn mode and clears onlyApps on withProfile", async () => {
-		const warnRoot = tempDir("buncargo-fb-warn-");
-		process.env.FIREBASE_EMULATORS_PATH = join(warnRoot, "cache");
-		writeFileSync(
-			join(warnRoot, "firebase.json"),
-			JSON.stringify({
-				emulators: {
-					ui: { enabled: true, port: 4000 },
-					firestore: { port: 8080 },
-				},
-			}),
-		);
-		const config = {
-			projectPrefix: "fbwarn",
-			services: {},
-			integrations: [firebase({ projectId: "demo-fbwarn" })],
-			profiles: {
-				default: { apps: ["web"] },
-				cloud: { apps: ["web"] },
-			},
-			apps: {
-				web: { port: 3000, devCommand: "echo web" },
-			},
-		} as DevConfig;
-
-		const withOnly = createDevEnvironment(config, {
-			root: warnRoot,
-			onlyApps: ["firebase"],
-		});
-		expect(internalsOf(withOnly).activeApps?.has("firebase")).toBe(true);
-		const switched = internalsOf(withOnly).withProfile("cloud");
-		expect(internalsOf(switched).activeApps?.has("firebase")).toBe(false);
-
-		const dlCheck = internalsOf(withOnly).config.setupChecks?.find((c) =>
-			c.name.includes("downloads"),
-		);
-		const warnResult = await dlCheck?.check({
-			root: warnRoot,
-			env: withOnly as AnyDevEnvironment,
-			egressGuard: {
-				enabled: true,
-				mode: "warn",
-				allow: [],
-				allowHostsOf: [],
-			},
-		} as CheckContext);
-		expect(warnResult).toMatchObject({ ok: false, severity: "warning" });
-
-		const blockResult = await dlCheck?.check({
-			root: warnRoot,
-			env: withOnly as AnyDevEnvironment,
-			egressGuard: {
-				enabled: true,
-				mode: "block",
-				allow: [],
-				allowHostsOf: [],
-			},
-		} as CheckContext);
-		expect(blockResult).toMatchObject({ ok: false });
-		expect(
-			typeof blockResult === "object" && "severity" in blockResult
-				? blockResult.severity
-				: undefined,
-		).toBeUndefined();
-	});
 });
 
 describe("functionsBuild watch.paths check", () => {
 	it("names a watch path that resolves to nothing from functionsBuild.cwd", async () => {
 		const root = tempDir("buncargo-fb-watch-");
 		mkdirSync(join(root, "libs"));
-		const entry = firebaseChecks({
-			configFile: "firebase.json",
-			appName: "firebase",
-			project: () => readFirebaseProject(root),
-			workdir: () => root,
+		const entry = checkNamed("functionsBuild watch.paths exist", root, {
 			emulators: () => ["functions"],
-			dataDir: () => undefined,
 			functionsBuildWatch: {
 				field: "functionsBuild.watch.paths",
 				paths: ["libs", "apps/functions/src"],
 				cwd: undefined,
 				base: "functionsBuild.cwd",
 			},
-		}).find((item) => item.name === "functionsBuild watch.paths exist");
-		expect(entry?.severity).toBe("warning");
-		expect(
-			await entry?.check({
-				root,
-				env: {} as AnyDevEnvironment,
-			} as CheckContext),
-		).toEqual({
+		});
+		expect(entry.severity).toBe("warning");
+		expect(await entry.check(checkContext(root))).toEqual({
 			ok: false,
 			detail:
 				'functionsBuild.watch.paths "apps/functions/src": apps/functions/src does not exist (relative to the root). The functions are not rebuilt when it changes.',

@@ -2,6 +2,7 @@ import { rm } from "node:fs/promises";
 import { clamp, getErrorMessage } from "hanzio";
 import { abortableSleep } from "../deadline";
 import { withFileLock } from "../file-lock";
+import { recordOrEmpty } from "../json-shape";
 import { readCurrentProcessIdentityAsync } from "../process-identity";
 import { readLiveRuns } from "../run-registry";
 import { connectOrigin } from "../runtime-flags";
@@ -9,7 +10,7 @@ import { stateFilePath } from "../state-paths";
 import { emptyDirectory, readDirectory, requireReceiver } from "./client";
 import { readIntents, writeCoordinatorState } from "./coordinator-state";
 import { newCredential } from "./credentials";
-import { HEARTBEAT_MS, record } from "./protocol";
+import { HEARTBEAT_MS } from "./protocol";
 import { createPublisher } from "./publisher";
 import { createVisitors } from "./visitors";
 
@@ -153,7 +154,7 @@ async function runCoordinator(controller: AbortController) {
 				return new Response(null, { status: 405 });
 			}
 
-			const body = record(await request.json());
+			const body = recordOrEmpty(await request.json());
 			if (typeof body.id !== "string") {
 				throw new Error("Missing target ID");
 			}

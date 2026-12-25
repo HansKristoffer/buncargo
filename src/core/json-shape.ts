@@ -71,6 +71,11 @@ export const isPositiveInteger: Guard<number> = (value): value is number =>
 export const isPort: Guard<number> = (value): value is number =>
 	isPositiveInteger(value) && value <= 65535;
 
+/** `value` when it is an object, else an empty one. */
+export function recordOrEmpty(value: unknown): Record<string, unknown> {
+	return isRecord(value) ? value : {};
+}
+
 export function optional<T>(guard: Guard<T>): OptionalGuard<T> {
 	return { optional: guard };
 }

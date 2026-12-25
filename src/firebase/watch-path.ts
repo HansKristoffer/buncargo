@@ -2,7 +2,6 @@ import {
 	lstatSync,
 	mkdirSync,
 	readlinkSync,
-	realpathSync,
 	rmSync,
 	symlinkSync,
 } from "node:fs";
@@ -72,12 +71,6 @@ export function planFunctionsWatch(input: {
 	);
 	if (!hidden) return { kind: "direct" };
 
-	if (input.linkDirs.length === 0) {
-		return {
-			kind: "unfixable",
-			reason: "buncargo links the project directory only on macOS and Linux",
-		};
-	}
 	const dir = input.linkDirs.find(
 		(candidate) =>
 			!isIgnoredByFirebaseWatch(candidate) &&
@@ -90,17 +83,6 @@ export function planFunctionsWatch(input: {
 		};
 	}
 	return { kind: "link", link: join(dir, LINK_NAME), projectDir };
-}
-
-/** `path` resolved, through its nearest existing ancestor when it is not there yet. */
-export function realpathOfExisting(path: string): string {
-	try {
-		return realpathSync(path);
-	} catch {
-		const parent = dirname(path);
-		if (parent === path) return path;
-		return join(realpathOfExisting(parent), relative(parent, path));
-	}
 }
 
 /** Make `link` point at `target`, keeping one that already does. Throws when it cannot. */

@@ -1,5 +1,5 @@
-import { isOneOf, isRecord } from "hanzio";
-import { isPort } from "../json-shape";
+import { isOneOf } from "hanzio";
+import { isPort, recordOrEmpty } from "../json-shape";
 
 /** Wire contract shared by the directory, CLI, and Swift fixture tests. */
 export const LEASE_MS = 45_000;
@@ -99,10 +99,6 @@ export interface TCPConnection {
 	tablePlusUrl?: string;
 }
 
-export function record(value: unknown): Record<string, unknown> {
-	return isRecord(value) ? value : {};
-}
-
 export function ready(status: string) {
 	return status === "ready" || status === "reused";
 }
@@ -117,7 +113,7 @@ export function text(value: unknown, max = 256): value is string {
 }
 
 export function parseRun(value: unknown): RunInput {
-	const run = record(value);
+	const run = recordOrEmpty(value);
 	if (
 		!text(run.sessionId) ||
 		!text(run.name, 80) ||
@@ -133,7 +129,7 @@ export function parseRun(value: unknown): RunInput {
 
 	const ids = new Set<string>();
 	for (const raw of run.targets) {
-		const target = record(raw);
+		const target = recordOrEmpty(raw);
 		if (
 			!text(target.id) ||
 			ids.has(target.id) ||
@@ -199,7 +195,7 @@ export function parseRun(value: unknown): RunInput {
 }
 
 export function parseDirectory(value: unknown, origin: string): Directory {
-	const directory = record(value);
+	const directory = recordOrEmpty(value);
 	if (
 		directory.version !== 1 ||
 		typeof directory.configured !== "boolean" ||
@@ -214,7 +210,7 @@ export function parseDirectory(value: unknown, origin: string): Directory {
 
 	const ids = new Set<string>();
 	for (const raw of directory.runs) {
-		const run = record(raw);
+		const run = recordOrEmpty(raw);
 		parseRun(run);
 		if (ids.has(String(run.sessionId))) {
 			throw new Error("Invalid remote identity");
