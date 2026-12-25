@@ -2,7 +2,7 @@ import { getErrorMessage } from "hanzio";
 import { canonicalCheckoutPath } from "../../core/canonical-path";
 import { unallocatedPortsMessage } from "../../core/port-exhaustion";
 import { type RunEntry, readRunsAndLiveness } from "../../core/run-registry";
-import { groupRunsByCheckout } from "../../core/run-registry-read";
+import { groupRunsByCheckout, isAppDown } from "../../core/run-registry-read";
 import { portOffsetOverride } from "../../core/runtime-flags";
 import { requireConfigLocation } from "../../loader/find-config-file";
 import type { AnyDevEnvironment } from "../../types";
@@ -34,8 +34,7 @@ export function collectActiveRunPorts(
 	const livePorts: Record<string, number> = {};
 	for (const run of checkoutRuns(runs, root)) {
 		for (const { name, port, status } of [...run.services, ...run.apps]) {
-			const down = status === "stopped" || status === "failed";
-			if (port !== undefined && !down) livePorts[name] = port;
+			if (port !== undefined && !isAppDown(status)) livePorts[name] = port;
 		}
 	}
 	return livePorts;

@@ -48,7 +48,7 @@ export function shellExitCode(
 
 function commandFailure(cmd: string, result: ExecResult): Error {
 	return new Error(
-		`Command failed with exit code ${result.exitCode}: ${cmd}\n${result.stderr}`,
+		`Command failed with exit code ${result.exitCode}: ${cmd}\n${result.stderr}`.trimEnd(),
 	);
 }
 

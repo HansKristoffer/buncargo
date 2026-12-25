@@ -121,9 +121,9 @@ const TOPICS: readonly Topic[] = [
 - A profile with \`requireLocalHttps\` needs the local proxy even on Tailscale.
   Run \`bunx buncargo doctor --profile=<name>\` for trust and daemon checks.
 - \`bunx buncargo start <app...>\` or \`bunx buncargo start --profile=<name>\`
-  (alias \`up\`) adds apps to the live run (lazily starting any missing
-  services and migrations in parallel) or starts a fresh detached run if none
-  is active; pass \`--wait\`, \`--warmed\`, \`--json\` for \`StartJson\`.
+  adds apps to the live run (lazily starting any missing services and
+  migrations in parallel) or starts a fresh detached run if none is active;
+  pass \`--wait\`, \`--warmed\`, \`--json\` for \`StartJson\`.
 - \`bunx buncargo dev --detach api\` starts only some apps (and the apps
   they require). \`--profile=<name>\` applies a configured profile (apps, env,
   secrets, links, egressGuard, tasks and integrations overrides; \`env\`,
@@ -137,11 +137,10 @@ const TOPICS: readonly Topic[] = [
   they are up (no \`--detach\`). \`dev --seed\` forces seeding, starting and
   gracefully stopping any \`seed.afterApps\` prerequisites (or reusing running
   ones).
-- \`bunx buncargo stop\` (the same as \`stop --all\`; \`down\` runs it too;
-  \`--json\` returns \`StopJson\`) stops
-  this checkout's run, and removes the containers an ended run left waiting
-  out its idle hold. A run someone started
-  in a terminal (not with \`--detach\`) asks first, and without a terminal needs
+- \`bunx buncargo stop\` (the same as \`stop --all\`; \`--json\` returns
+  \`StopJson\`) stops this checkout's run, and removes the containers an
+  ended run left waiting out its idle hold. A run someone started in a
+  terminal (not with \`--detach\`) asks first, and without a terminal needs
   \`--force\`: only stop that one when the user asked.
   Exit 3 means it was left running on purpose; nothing running exits 0, and
   a mistyped flag 1. Exit 1 also means it could not stop it: a container
@@ -228,11 +227,11 @@ const TOPICS: readonly Topic[] = [
 ## Readiness
 
 - \`bunx buncargo wait --app=<app>\` blocks until the app is healthy (exit 0),
-  failed (1), timed out (2) or was interrupted before it was healthy (130,
-  143). With \`--hold\`, a signal after that exits 0; with \`--json\` (without
-  \`--hold\`), prints \`WaitAppJson\` (\`--warmed\` and \`--step\` support
-  \`--json\` too). Use it instead of
-  \`sleep\` or \`curl\` loops.
+  failed (1), timed out (2), has no live run (5) or was interrupted before it
+  was healthy (130, 143). With \`--hold\`, a signal after that exits 0; with
+  \`--json\` (without \`--hold\`), prints \`WaitAppJson\` (\`--warmed\` and
+  \`--step\` support \`--json\` too). Use it instead of \`sleep\` or
+  \`curl\` loops.
 - \`bunx buncargo wait --app=<app> --step=<regex>\` waits for a step the app
   records from now on (\`--since=30s\` or a timestamp counts earlier ones, the
   last reload before your edit included) instead of health: exit 0 on a match, 3 when a failed step came first, 1
@@ -253,8 +252,8 @@ const TOPICS: readonly Topic[] = [
 
 - A run is one \`buncargo dev\`, or one \`start()\` from a script.
   \`~/.buncargo/runs.json\` records it with its pid. \`bunx buncargo ls\`
-  (alias \`ps\`, \`--json\` returns \`LsJson\`) lists
-  the runs of every checkout, \`bunx buncargo status --json\` this one's.
+  (\`--json\` returns \`LsJson\`) lists the runs of every checkout,
+  \`bunx buncargo status --json\` this one's.
 - \`dev\` in a terminal: when it ends, its containers wait out an idle hold
   (three minutes, or \`options.autoShutdown\`) for the next run, then the
   watchdog removes them.

@@ -170,6 +170,15 @@ it("lists layered scopes and honors --profile in secrets ls and secrets check", 
 		expect(devLs.stdout).toMatch(/DEV_ONLY\s+infisical/);
 		expect(devLs.stdout).not.toContain("LOCAL_ONLY");
 
+		const envLs = await secretsAgainst(infisical, [
+			"ls",
+			"--app=backend",
+			"--env=dev",
+		]);
+		expect(envLs.code).toBe(0);
+		expect(envLs.stdout).toContain("p1 dev/backend");
+		expect(envLs.stdout).toContain("p1 prod/functions");
+
 		const devCheck = await secretsAgainst(infisical, [
 			"check",
 			"--json",

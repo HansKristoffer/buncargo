@@ -33,6 +33,7 @@ import {
 	writeJsonDocumentSync,
 } from "../core/registry-file";
 import {
+	isAppDown,
 	type RunAppEntry,
 	type RunEntry,
 	readAllRuns,
@@ -606,9 +607,7 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 				run !== undefined &&
 				expectApps !== undefined &&
 				settledRun(run, expectApps);
-			const down = (run?.apps ?? []).filter(
-				(app) => app.status === "failed" || app.status === "stopped",
-			);
+			const down = (run?.apps ?? []).filter((app) => isAppDown(app.status));
 			const noneDown = down.length === 0;
 
 			if (settled) settledAt ??= Date.now();
@@ -749,9 +748,7 @@ function printOutcome(outcome: DetachedOutcome, timeoutMs: number): void {
 		return;
 	}
 
-	const down = outcome.apps.filter(
-		(app) => app.status === "failed" || app.status === "stopped",
-	);
+	const down = outcome.apps.filter((app) => isAppDown(app.status));
 	const downNames = down.map((app) => app.name).join(", ");
 	log.line(`  ${downNames} did not come up; the other apps keep running.`);
 	for (const failure of outcome.failures) printFailure(failure);

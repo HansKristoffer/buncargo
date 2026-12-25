@@ -491,12 +491,9 @@ async function runCliSessionToken(
 	let loginFlow = false;
 	const watch = async (stream: ReadableStream<Uint8Array>) => {
 		const decoder = new TextDecoder();
-		const reader = stream.getReader();
 		let text = "";
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			text += decoder.decode(value, { stream: true });
+		for await (const chunk of stream) {
+			text += decoder.decode(chunk, { stream: true });
 			if (!loginFlow && startsLoginFlow(text)) {
 				loginFlow = true;
 				// Nothing of its own to clean up: it was waiting for a person.

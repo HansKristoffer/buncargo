@@ -19,6 +19,7 @@ import {
 import {
 	CHECKOUT_HOLD,
 	getRunsPath,
+	isAppDown,
 	LIVE,
 	MAX_APP_MILESTONES,
 	REGISTRY_VERSION,
@@ -595,7 +596,7 @@ export interface RunPatch {
  * outranks `failed`: an app that exits non-zero on SIGTERM was still stopped.
  */
 function nextAppRow(row: RunAppEntry, update: RunAppUpdate): RunAppEntry {
-	const ended = row.status === "stopped" || row.status === "failed";
+	const ended = isAppDown(row.status);
 	const newProcess = update.pid !== undefined && update.pid !== row.pid;
 	if (newProcess) {
 		const fresh = ended ? "starting" : row.status;

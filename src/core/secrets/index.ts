@@ -19,7 +19,6 @@ export {
 	describeScope,
 	formatMissingRequiredSecrets,
 	type InfisicalScope,
-	isScopeList,
 	missingKeys,
 	missingRequiredSecrets,
 	requiredSecretKeys,

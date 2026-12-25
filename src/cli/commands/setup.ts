@@ -26,13 +26,7 @@ function fixLabel(check: SetupCheck): string {
 
 async function applyFix(check: SetupCheck, ctx: CheckContext): Promise<void> {
 	if (typeof check.fix === "string") {
-		const result = await ctx.env.exec(check.fix, {
-			verbose: true,
-			throwOnError: false,
-		});
-		if (result.exitCode !== 0) {
-			throw new Error(`exited with code ${result.exitCode}`);
-		}
+		await ctx.env.exec(check.fix, { verbose: true });
 		return;
 	}
 

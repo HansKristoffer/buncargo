@@ -9,6 +9,7 @@ import {
 	exposeTunnelStaggerMs,
 	hostsMode,
 	infisicalUniversalAuthFile,
+	interpolateCliName,
 	isCI,
 	mkcertPathOverride,
 	mkcertVersion,
@@ -21,7 +22,7 @@ import {
 	typecheckConcurrencyOverride,
 	watchdogParent,
 } from "./runtime-flags";
-import { useTempDirs } from "./test-env.testing";
+import { useTempDirs, withEnv } from "./test-env.testing";
 
 const tempDir = useTempDirs();
 
@@ -91,6 +92,18 @@ describe("cliName", () => {
 		expect(cliName({ BUNCARGO_CLI_NAME: "   " })).toBe("buncargo");
 		expect(cliName({ BUNCARGO_CLI_NAME: " kanpla-buncargo " })).toBe(
 			"kanpla-buncargo",
+		);
+	});
+
+	it("names the wrapper in commands, leaving paths and URLs alone", () => {
+		const text =
+			"Run `bunx buncargo dev --down` or `buncargo secrets ls` (see ~/.buncargo/runs.json and https://github.com/HansKristoffer/buncargo)";
+		expect(
+			withEnv({ BUNCARGO_CLI_NAME: "acme-dev" }, () =>
+				interpolateCliName(text),
+			),
+		).toBe(
+			"Run `acme-dev dev --down` or `acme-dev secrets ls` (see ~/.buncargo/runs.json and https://github.com/HansKristoffer/buncargo)",
 		);
 	});
 });

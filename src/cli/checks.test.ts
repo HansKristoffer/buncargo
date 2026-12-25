@@ -302,7 +302,7 @@ describe("infisical setup check fix", () => {
 			expect(execCalls).toEqual([
 				{
 					cmd: "infisical login --domain=https://eu.infisical.com",
-					opts: { verbose: true, throwOnError: false, secrets: false },
+					opts: { verbose: true, secrets: false },
 				},
 			]);
 		} finally {

@@ -1,15 +1,15 @@
 import { basename } from "node:path";
-import { getErrorMessage } from "hanzio";
+import { getErrorMessage, isRecord } from "hanzio";
 import {
 	validateCheckShape,
-	validatePredeployShape,
+	validateSupplementShapes,
 	validateTypecheckShape,
 } from "../config/validation/config-shapes";
 import {
 	createShapeChecks,
 	type ShapeChecks,
 } from "../config/validation/shape-checks";
-import type { CheckConfig, TypecheckConfig } from "../types";
+import type { AnyDevConfig, CheckConfig, TypecheckConfig } from "../types";
 import { importConfigExport } from "./evaluate-config";
 import { resolveConfigLocation } from "./find-config-file";
 
@@ -32,7 +32,7 @@ async function loadRootConfigKey<T>(
 	root: string,
 	key: string,
 	validate: (value: unknown, checks: ShapeChecks) => void,
-	whole = false,
+	read = (config: Record<string, unknown>): unknown => config[key],
 ): Promise<RootConfigKey<T>> {
 	const location = resolveConfigLocation(root, { walkUp: false });
 	if (!location) return { errors: [] };
@@ -49,10 +49,10 @@ async function loadRootConfigKey<T>(
 	}
 
 	const errors: string[] = [];
-	const value = config?.[key];
+	const value = config && read(config);
 	validate(value, createShapeChecks(errors));
 	if (errors.length > 0) return { errors };
-	return { config: (whole ? config : value) as T | undefined, errors: [] };
+	return { config: value as T | undefined, errors: [] };
 }
 
 /** The root config's `typecheck` key, for `buncargo typecheck`. */
@@ -69,15 +69,25 @@ export function loadCheckConfig(root: string) {
 	return loadRootConfigKey<CheckConfig>(root, "check", validateCheckShape);
 }
 
-/**
- * The whole root config, with its `predeploy` key validated: `buncargo
- * predeploy` also reads `prisma`, `migrations` and `seed`.
- */
+/** What predeploy reads from the root config. */
+export type PredeployInputs = Pick<
+	AnyDevConfig,
+	"predeploy" | "prisma" | "migrations" | "seed"
+>;
+
+/** The root config's keys `buncargo predeploy` reads; the others are not checked. */
 export function loadPredeployConfig(root: string) {
-	return loadRootConfigKey<Record<string, unknown>>(
+	return loadRootConfigKey<PredeployInputs>(
 		root,
 		"predeploy",
-		validatePredeployShape,
-		true,
+		(inputs, checks) => {
+			if (isRecord(inputs)) validateSupplementShapes(inputs, checks);
+		},
+		({ predeploy, prisma, migrations, seed }) => ({
+			predeploy,
+			prisma,
+			migrations,
+			seed,
+		}),
 	);
 }

@@ -44,7 +44,8 @@ interface PruneRequest {
 export const pruneCommand = defineCommand({
 	spec: {
 		name: "prune",
-		summary: "Remove volumes whose project is gone (destroys their data)",
+		summary:
+			"Remove deleted checkouts' volumes that no container, run or other checkout uses (destroys their data)",
 		flags: {
 			"dry-run": {
 				kind: "boolean",
@@ -70,13 +71,6 @@ export const pruneCommand = defineCommand({
 					"Only this project's leftovers: every checkout's ci stack and every stack of a deleted worktree (containers, volumes, networks)",
 			},
 		},
-		notes: [
-			{
-				command: "",
-				description:
-					"Removes the volumes of checkouts whose directory was deleted, when no container, run or other checkout uses their project. Destroys their data.",
-			},
-		],
 		examples: [
 			{
 				command: "bunx buncargo prune --dry-run",
@@ -130,10 +124,7 @@ async function shouldRemove(
 	{ dryRun, yes }: PruneRequest,
 	listed: string,
 ): Promise<boolean> {
-	if (dryRun) {
-		log.hint("Run without --dry-run to remove them.");
-		return false;
-	}
+	if (dryRun) return false;
 	if (yes) return true;
 
 	const accepted = isInteractive() && (await confirmRemoval(listed));
@@ -141,10 +132,6 @@ async function shouldRemove(
 	return accepted;
 }
 
-/**
- * `buncargo prune`: reclaim the volumes of checkouts that were deleted, after
- * the person has seen the list or passed `--yes`.
- */
 async function prune(parsed: PruneRequest): Promise<number> {
 	const runtimes = availableContainerRuntimes();
 	if (runtimes.length === 0) {
@@ -184,9 +171,6 @@ async function prune(parsed: PruneRequest): Promise<number> {
 				`Only checkouts deleted at least ${formatSpan(deletedFor.ms)} ago count; without --older-than every deleted checkout does.`,
 			);
 		}
-		log.hint(
-			"Only a deleted checkout's volumes are proposed here. A project's ci and deleted-worktree stacks: `buncargo prune --project --dry-run` in one of its checkouts.",
-		);
 		return 0;
 	}
 
@@ -221,11 +205,8 @@ async function prune(parsed: PruneRequest): Promise<number> {
 }
 
 /**
- * Volumes the runtime will not attribute to a project.
- *
  * Apple records no Compose project, and its `<project>-<volume>` names cannot
- * be split back apart, so these are named and left alone rather than guessed
- * at. Removing the wrong one here is somebody's database.
+ * be split back apart, so these are left alone rather than guessed at.
  */
 function reportUnattributed(reports: readonly VolumeReport[]): void {
 	const unattributed = reports.filter(

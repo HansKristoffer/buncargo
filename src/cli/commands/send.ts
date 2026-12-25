@@ -1,23 +1,18 @@
 import { findMonorepoRoot } from "../../core/ports";
-import { findRunsByRoot } from "../../core/run-registry";
+import { findRunsByRoot, isAppDown } from "../../core/run-registry";
 import { cliName } from "../../core/runtime-flags";
-import { defineCommand } from "../command-spec";
+import { defineCommand, RUN_FLAGS } from "../command-spec";
 import { argumentsError, CliError } from "../errors";
 import * as log from "../log";
 import { awaitSendReply, requestSend } from "../restart-requests";
 
-/** Exit codes, numbered as `stop`'s: 0 typed · 2 no run started the app · 3 it cannot take keys. */
+/** Numbered as `stop`'s. */
 export const SEND_EXIT = { ok: 0, notFound: 2, refused: 3 } as const;
 
-/** The run watches for requests via `fs.watch`; a live run answers well within this. */
 const REPLY_TIMEOUT_MS = 5_000;
 
 /**
- * `buncargo send <app> <keys>`: type into an app of a running `dev` that has
- * a terminal of its own (every app in the TUI, and an interactive app such as
- * Expo when the run has no terminal). The keys an agent could not press.
- *
- * It waits for the run's answer: keys that reached no app are a failure the
+ * Waits for the run's answer: keys that reached no app are a failure the
  * caller has to see, not a warning in a run it is not watching.
  */
 async function sendKeys(input: {
@@ -45,7 +40,7 @@ async function sendKeys(input: {
 	}
 
 	const status = run.apps.find((app) => app.name === name)?.status;
-	if (status === "stopped" || status === "failed") {
+	if (isAppDown(status)) {
 		log.error(`Cannot send to ${name}: it is not running (${status}).`);
 		log.hint(`Start it again: ${bin} restart ${name}`);
 		return SEND_EXIT.refused;
@@ -82,16 +77,7 @@ export const sendCommand = defineCommand({
 		summary: "Type into an app that has a terminal (e.g. Expo's i)",
 		flags: {
 			enter: { kind: "boolean", description: "Press Enter after the text" },
-			root: {
-				kind: "string",
-				value: "<path>",
-				description: "Checkout whose run to act on (default: this one)",
-			},
-			run: {
-				kind: "string",
-				value: "<session>",
-				description: "One run session from buncargo runs",
-			},
+			...RUN_FLAGS,
 		},
 		args: [
 			{ name: "<app>", description: "An app of the run", required: true },

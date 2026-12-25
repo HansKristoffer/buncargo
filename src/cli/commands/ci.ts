@@ -152,10 +152,9 @@ export const ciCommand = defineCommand({
 });
 
 /**
- * Run `work` with `console.log` writing to stderr: a wrapper's stdout is the
- * wrapped command's alone. The environment reports to its own output (see
- * `runCi`); this covers what reports past it, the container runtime and
- * Prisma. The command itself writes to the inherited file descriptor.
+ * A wrapper's stdout is the wrapped command's alone, so what the container
+ * runtime and Prisma print goes to stderr. The command itself writes to the
+ * inherited file descriptor.
  */
 async function withStatusOnStderr<T>(work: () => Promise<T>): Promise<T> {
 	const { log, info } = console;

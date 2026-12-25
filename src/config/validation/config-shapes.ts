@@ -628,11 +628,8 @@ export function validateCheckShape(value: unknown, checks: ShapeChecks): void {
 	validateGatesShape(value.gates, checks);
 }
 
-/** `predeploy`; shared with `buncargo predeploy`, which reads only this key. */
-export function validatePredeployShape(
-	value: unknown,
-	checks: ShapeChecks,
-): void {
+/** The `predeploy` key. */
+function validatePredeployShape(value: unknown, checks: ShapeChecks): void {
 	const { record, check, knownKeys } = checks;
 	if (value === undefined || !record(value, "predeploy")) return;
 	knownKeys(value, "predeploy", {

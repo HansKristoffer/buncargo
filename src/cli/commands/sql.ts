@@ -109,12 +109,8 @@ export const SQL_SPEC = {
 const SCRATCH_NAME = /^[a-z][a-z0-9_]{0,40}$/;
 
 /**
- * psql argv that drops (and for `create`, recreates) `scratch_<name>`.
- *
- * Always prefixed, so `--drop-scratch` can never reach a database the project
- * uses. Two `-c`s, because `CREATE DATABASE` refuses to run inside the one
- * transaction a single multi-statement `-c` becomes. Recreated on every
- * create: a migration check wants an empty database, not last run's.
+ * psql argv that drops (and for `create`, recreates empty) `scratch_<name>`.
+ * The prefix keeps `--drop-scratch` away from the project's own databases.
  */
 export function scratchCommand(
 	credentials: ServiceCredentials,
@@ -128,6 +124,7 @@ export function scratchCommand(
 	}
 
 	const database = `${SCRATCH_PREFIX}${name}`;
+	// Two `-c`s: CREATE DATABASE cannot run in a multi-statement one.
 	return [
 		"env",
 		`PGPASSWORD=${credentials.password}`,
@@ -155,11 +152,7 @@ const PRESET_LABELS: Partial<Record<DockerPresetName, string>> = {
 	clickhouse: "ClickHouse",
 };
 
-/**
- * SQL for the client: one `-c` query, or a script on its stdin. A script's
- * `bytes` are fed as they are: a host file, or stdin when `--json` had to look
- * at it. Without them the client reads the caller's own stdin, unread.
- */
+/** One `-c` query, or a script on stdin: `bytes`, else the caller's own stdin, unread. */
 type SqlInput =
 	{ kind: "query"; text: string } | { kind: "script"; bytes?: Uint8Array };
 
@@ -174,21 +167,16 @@ interface SqlClientInvocation {
 	plainReason?: string;
 }
 
-/** The SQL `--json` decides on; `resolveInput` read a script's bytes for it. */
 function sqlText(input: SqlInput): string {
 	return input.kind === "query"
 		? input.text
 		: new TextDecoder().decode(input.bytes);
 }
 
-/**
- * The client argv for one preset, run inside its own container: the client
- * always matches the server, nothing has to be installed on the host, and the
- * credentials come from the config rather than a grep of the compose file.
- */
+/** The client argv for one preset, run inside its own container. */
 export function sqlClientCommand(
 	preset: DockerPresetName,
-	credentials: ServiceCredentials | undefined,
+	credentials: ServiceCredentials,
 	options: {
 		input?: SqlInput;
 		json: boolean;
@@ -211,8 +199,7 @@ export function sqlClientCommand(
 		preset,
 		{
 			postgres: () => {
-				const { user, password, database } =
-					credentials ?? postgresCredentials(undefined);
+				const { user, password, database } = credentials;
 				const psql = [
 					"env",
 					`PGPASSWORD=${password}`,
@@ -258,16 +245,12 @@ export function sqlClientCommand(
 			clickhouse: () => {
 				const client = [
 					"clickhouse-client",
-					...(credentials
-						? [
-								"--user",
-								credentials.user,
-								"--password",
-								credentials.password,
-								"--database",
-								credentials.database,
-							]
-						: []),
+					"--user",
+					credentials.user,
+					"--password",
+					credentials.password,
+					"--database",
+					credentials.database,
 				];
 				const query = input?.kind === "query" ? ["--query", input.text] : [];
 				const format = json ? ["--format", "JSONEachRow"] : [];
@@ -295,9 +278,8 @@ export function sqlClientCommand(
 }
 
 /**
- * Pull psql's `-f <file>` out of the client arguments: psql runs in the
- * container and cannot see a host path, so the files are read here and fed
- * on its stdin instead. `-f -` is stdin itself.
+ * Pull psql's `-f <file>` out of the client arguments: psql in the container
+ * cannot see a host path, so its stdin gets the files. `-f -` is stdin itself.
  */
 export function extractScriptFiles(clientArgs: readonly string[]): {
 	files: string[];
@@ -391,11 +373,7 @@ function pickService(
 	return found;
 }
 
-/**
- * What to say when the service has no running container. `dev --up-only`
- * already returns once the containers are up and leaves them running, so it
- * needs no `--detach`, which it refuses.
- */
+/** `dev --up-only` refuses `--detach`, so the hint says not to add it. */
 function notRunningError(
 	env: AnyDevEnvironment,
 	{ name, preset }: DatabaseService,
@@ -491,10 +469,8 @@ async function readScriptFile(
 }
 
 /**
- * Where the SQL comes from. Stdin is read only when `--json` needs the text
- * to decide whether to wrap it; otherwise psql reads it unread, byte for
- * byte, however large. Host files are fed as bytes. Clients other than psql
- * get their arguments and stdin as they are.
+ * Where the SQL comes from. Stdin is read only when `--json` has to decide
+ * whether to wrap it. Clients other than psql get arguments and stdin as is.
  */
 async function resolveInput(
 	{ values: { command: query, json }, passthrough }: SqlArguments,
@@ -533,11 +509,7 @@ async function resolveInput(
 	return { input: { kind: "script", bytes: Buffer.concat(parts) }, clientArgs };
 }
 
-/**
- * Create or drop `scratch_<name>`. A created one answers with its URL alone on
- * stdout, so it can be captured:
- * `DATABASE_URL=$(buncargo sql --create-scratch=x) bun test`.
- */
+/** Create or drop `scratch_<name>`: a created one's URL is all of stdout, to be captured. */
 async function runScratch(
 	env: AnyDevEnvironment,
 	target: DatabaseService,
@@ -553,9 +525,7 @@ async function runScratch(
 	};
 
 	let argv = await deps.execArgv(env, request);
-	// It is for a command about to run against it: start the one service it
-	// lives in, as `dev --up-only` would, rather than send the caller off to
-	// start the whole stack.
+	// Start the one service it lives in, not the whole stack.
 	if (!argv && action === "create") {
 		await deps.startService(env, target.name);
 		argv = await deps.execArgv(env, request);
@@ -571,11 +541,6 @@ async function runScratch(
 	return code;
 }
 
-/**
- * `buncargo sql`: the database's own client, inside this checkout's container,
- * so nobody greps the compose file for credentials or `docker exec`s into
- * another worktree's Postgres.
- */
 export async function runSql(
 	parsed: SqlArguments,
 	deps: SqlDeps,
@@ -617,7 +582,8 @@ export async function runSql(
 	const { input, clientArgs } = await resolveInput(parsed, target.preset, deps);
 	const { command, stdin, jsonWrapped, plainReason } = sqlClientCommand(
 		target.preset,
-		target.service.credentials,
+		// Postgres and ClickHouse always resolve their own; Redis reads none.
+		postgresCredentials(target.service),
 		{ input, json, database: db, clientArgs },
 	);
 	if (plainReason) {

@@ -16,7 +16,6 @@ interface SecretsConfig {
 	readonly root: string;
 	readonly secrets?: SecretsScopeInput | false;
 	readonly apps: Readonly<Record<string, SecretsHolder>>;
-	readonly tasks?: Readonly<Record<string, SecretsHolder>>;
 	readonly integrations?: readonly BuncargoIntegration<IntegrationAdds>[];
 }
 
@@ -26,7 +25,10 @@ interface SecretsConfig {
  * any integration scopes. What `secrets check` and `doctor` read; `dev` passes
  * only its selected apps.
  */
-export function configSecretScopes(env: SecretsConfig): CollectedScope[] {
+export function configSecretScopes(
+	env: SecretsConfig,
+	tasks: Readonly<Record<string, SecretsHolder>> | undefined,
+): CollectedScope[] {
 	const appNames = Object.keys(env.apps);
 	const integrationScopes = (env.integrations ?? []).flatMap((integration) =>
 		(
@@ -37,7 +39,7 @@ export function configSecretScopes(env: SecretsConfig): CollectedScope[] {
 			}) ?? []
 		).map((scope) => [integration.name, scope] as const),
 	);
-	const taskScopes = Object.entries(env.tasks ?? {}).flatMap(([name, task]) =>
+	const taskScopes = Object.entries(tasks ?? {}).flatMap(([name, task]) =>
 		task.secrets ? [[`task:${name}`, task.secrets] as const] : [],
 	);
 	return collectScopes(

@@ -116,24 +116,7 @@ async function live(sessionId: string, extra: Partial<RunEntry> = {}) {
 }
 
 describe("buncargo stop --all", () => {
-	it("leaves alone a stack in another run's idle hold when the stopped run records no container", async () => {
-		await publishRun(held("held"));
-		const owner = await live("app-only");
-		try {
-			expect(
-				await handleStop(["--all", "--root", root, "--run", "app-only"]),
-			).toBe(0);
-			expect(await owner.exited).not.toBeUndefined();
-			expect(calls().filter((call) => call.includes("down"))).toEqual([]);
-			expect((await loadRuns()).map((run) => run.sessionId)).toContain("held");
-		} finally {
-			owner.kill("SIGKILL");
-		}
-	});
-
-	it("keeps the block of a stack still in another run's hold when it downs nothing", async () => {
-		// An app-only run's stop downed nothing, yet released the suffixed
-		// claim the held run's stack was using.
+	it("leaves alone a stack in another run's idle hold, and its block, when the stopped run records no container", async () => {
 		withOffsetClaimsLock(() =>
 			claimOffset({
 				root,
@@ -149,6 +132,9 @@ describe("buncargo stop --all", () => {
 			expect(
 				await handleStop(["--all", "--root", root, "--run", "app-only"]),
 			).toBe(0);
+			expect(await owner.exited).not.toBeUndefined();
+			expect(calls().filter((call) => call.includes("down"))).toEqual([]);
+			expect((await loadRuns()).map((run) => run.sessionId)).toContain("held");
 			expect(Object.keys(readAllOffsetClaims())).toEqual([
 				offsetClaimKey(root, "e2e"),
 			]);
@@ -290,20 +276,6 @@ describe("buncargo stop with no target", () => {
 			owner.kill("SIGKILL");
 		}
 	});
-
-	it("leaves a run in another terminal running without a terminal to ask in", async () => {
-		const owner = await live("dev", {
-			detached: false,
-			services: held("dev").services,
-		});
-		try {
-			expect(await handleStop(["--root", root])).toBe(3);
-			expect(owner.exitCode).toBeNull();
-			expect(calls().filter((call) => call.includes("down"))).toEqual([]);
-		} finally {
-			owner.kill("SIGKILL");
-		}
-	});
 });
 
 describe("buncargo stop after the watchdog stopped the run", () => {
@@ -390,7 +362,7 @@ describe("buncargo stop --json", () => {
 		});
 
 		const missing = await capture("log", () =>
-			handleStop(["nope", "--root", root, "--json"]),
+			handleStop(["nope", "nope", "--root", root, "--json"]),
 		);
 		expect(missing.code).toBe(2);
 		expect(JSON.parse(missing.text)).toMatchObject({

@@ -36,29 +36,19 @@ import { cliName } from "../../core/runtime-flags";
 // Not through `environment/index`: `stop` loads no config, and BuncargoBar's
 // buttons run it.
 import { runsKeepingServices } from "../../environment/run-keep";
-import { defineCommand, type Parsed } from "../command-spec";
+import { defineCommand, type Parsed, RUN_FLAGS } from "../command-spec";
 import { argumentsError } from "../errors";
 import type { StopJson } from "../json-documents";
 import * as log from "../log";
 
-/**
- * 0 stopped, or nothing was running · 1 it could not be stopped (a teardown
- * failed, the runtime did not answer), or bad arguments · 2 a named app or
- * service matched nothing · 3 refused: left running on purpose, needing a
- * confirmation or `--force`, or because what it would signal could not be
- * identified. BuncargoBar always passes `--force` and shows a 3's reason.
- */
+/** BuncargoBar always passes `--force` and shows a `refused`'s reason. */
 export const STOP_EXIT = { ok: 0, failed: 1, notFound: 2, refused: 3 } as const;
 
 const STOP_SPEC = {
 	name: "stop",
 	summary: "Stop one app or service, or a whole run",
 	flags: {
-		root: {
-			kind: "string",
-			value: "<path>",
-			description: "Checkout whose run to act on (default: this one)",
-		},
+		root: RUN_FLAGS.root,
 		run: {
 			kind: "string",
 			value: "<session>",
@@ -105,15 +95,9 @@ const STOP_SPEC = {
 } as const;
 
 /**
- * `buncargo stop`: stop one app, one service, or a whole run.
- *
- * The menu bar app's kill buttons are this command; it never signals processes
- * or talks to Docker itself. Everything comes from the run registry, so this
- * loads no config and is safe to run from anywhere.
- *
- * Stopping one dev server does not end the run. A signalled exit reaches the
- * child supervisor with a null exit code, which is the one case it does not
- * treat as failure, so the other apps and the containers keep going.
+ * Loads no config: BuncargoBar's kill buttons run it from anywhere. Stopping
+ * one dev server does not end the run, whose supervisor does not treat a
+ * signalled exit as a failure.
  */
 export const stopCommand = defineCommand({
 	spec: STOP_SPEC,
@@ -211,8 +195,9 @@ function lastFailure(codes: readonly number[]): number {
 
 async function stop({
 	values,
-	positionals: names,
+	positionals,
 }: Parsed<typeof STOP_SPEC>): Promise<number> {
+	const names = [...new Set(positionals)];
 	if (names.length > 0 && values.all) {
 		throw argumentsError(
 			["--all stops everything; do not also name targets."],
@@ -244,9 +229,6 @@ async function stop({
 				)
 			: undefined;
 
-	// Agents and project docs say `buncargo stop` meaning "stop my run":
-	// that is what a bare stop does. A run in another terminal still asks
-	// (or, without a terminal, refuses and names --force), as --all does.
 	const all = names.length === 0;
 
 	if (runs.length === 0 && held.length === 0) {
@@ -329,7 +311,7 @@ async function stop({
 	});
 
 	// One at a time when a target may ask (an attached app, or one another run
-	// started), so prompts never share stdin, or when a name is given twice.
+	// started), so prompts never share stdin.
 	const mayAsk =
 		!force &&
 		sink.interactive &&
@@ -338,11 +320,10 @@ async function stop({
 				(app) => app.name === name && (app.attached || app.pid === undefined),
 			),
 		);
-	const repeated = new Set(names).size < names.length;
 	const codes = await pMap(
 		targets,
 		({ run, name }) => stopTarget(run, name, force, sink),
-		{ concurrency: mayAsk || repeated ? 1 : STOP_CONCURRENCY },
+		{ concurrency: mayAsk ? 1 : STOP_CONCURRENCY },
 	);
 	return finish(lastFailure(codes));
 }
@@ -530,13 +511,7 @@ async function stopReusedApp(
 		: sink.failed(app.name, `Could not free port ${app.port} for ${app.name}.`);
 }
 
-/**
- * Stop a service's container.
- *
- * `stop`, never `kill`: a `restart:` policy honours the first and can undo the
- * second. Nothing in buncargo brings a stopped container back (the watchdog
- * only ever tears down), so the service stays down until the next `dev`.
- */
+/** `stop`, never `kill`: a `restart:` policy honours the first and can undo the second. */
 async function stopService(
 	run: RunEntry,
 	service: RunServiceEntry,
@@ -549,9 +524,6 @@ async function stopService(
 			`${service.name} is part of the ${service.stack} stack; stop the run to stop it.`,
 		);
 	}
-	// The entry records which backend started this service and the binary it
-	// was started through. Only that: probing every runtime for the project
-	// reaches containers this entry never recorded.
 	const { container: recorded } = service;
 	if (!recorded) {
 		return sink.refused(
@@ -619,14 +591,9 @@ async function stopService(
 }
 
 /**
- * Stop everything this run owns.
- *
- * Signals the `buncargo dev` process rather than its children, so the run
- * performs its own teardown (releasing host routes, withdrawing its registry
- * entry, stopping tunnels) instead of being dismantled from outside. The
- * containers are removed here because that run releases them to the
- * watchdog's idle hold rather than stopping them itself, and "stop the run"
- * from the menu bar means now.
+ * Signals the `buncargo dev` process, not its children, so the run tears down
+ * its own routes, tunnels and registry entry. Its containers it would only
+ * release into the idle hold, so they are removed here.
  */
 async function stopWholeRun(
 	run: RunEntry,
@@ -698,10 +665,8 @@ async function stopWholeRun(
 				`Stopped ${run.projectName}; services retained for another active run`,
 			);
 		}
-		// Only what the entry records: probing every runtime for the project
-		// would `down` a stack another run left in its idle hold. The project's
-		// finished runs whose containers all come down with these hold nothing
-		// afterwards, so they retire with it.
+		// The project's finished runs whose containers all come down with these
+		// hold nothing afterwards, so they retire with it.
 		const downed = recordedContainerRuntimes(run);
 		const sharing = held.filter(
 			(other) =>
@@ -732,10 +697,8 @@ async function runEnded(run: RunEntry): Promise<boolean> {
 }
 
 /**
- * Take down the containers finished runs of one project left: released into
- * the idle hold, or crashed inside the grace. Nobody is watching them, so
- * nothing is asked; a live run of the project in this checkout keeps them,
- * exactly as it would keep a stopped run's.
+ * Take down the containers finished runs of one project left, without asking:
+ * nobody is watching them. A live run of the project here keeps them.
  */
 async function stopHeldProject(
 	root: string,
@@ -772,9 +735,10 @@ async function stopHeldProject(
 }
 
 /**
- * `down` the project on every runtime the entries record, stop their
- * integration stacks, then retire the entries: nothing is left to hold.
- * False, retiring nothing, when a teardown failed.
+ * `down` the project, stop its integration stacks, then retire the entries.
+ * Only on runtimes the entries record: probing every runtime would `down` a
+ * stack another run left in its idle hold. False, retiring nothing, when a
+ * teardown failed.
  */
 async function tearDown(
 	root: string,

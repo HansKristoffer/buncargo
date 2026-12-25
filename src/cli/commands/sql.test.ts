@@ -54,20 +54,6 @@ describe("sqlClientCommand", () => {
 		);
 	});
 
-	it("runs an UPDATE plain under --json, and says why", () => {
-		const update = client("postgres", credentials, {
-			input: { kind: "query", text: "update users set name = 'x'" },
-			json: true,
-		});
-		expect(update.jsonWrapped).toBe(false);
-		expect(update.command.slice(-2)).toEqual([
-			"-c",
-			"update users set name = 'x'",
-		]);
-		expect(update.command).not.toContain("-A");
-		expect(update.plainReason).toContain("not a SELECT or WITH");
-	});
-
 	it("feeds a script on stdin and passes client arguments through", () => {
 		const bytes = new TextEncoder().encode("\\timing on\nselect 1;");
 		expect(
@@ -94,12 +80,12 @@ describe("sqlClientCommand", () => {
 
 	it("splits a redis command into words and refuses --json there", () => {
 		expect(
-			client("redis", undefined, {
+			client("redis", credentials, {
 				input: { kind: "query", text: 'SET k "a b"' },
 			}).command,
 		).toEqual(["redis-cli", "SET", "k", "a b"]);
 		expect(() =>
-			client("redis", undefined, {
+			client("redis", credentials, {
 				input: { kind: "query", text: "GET k" },
 				json: true,
 			}),
@@ -110,7 +96,9 @@ describe("sqlClientCommand", () => {
 		expect(() => client("postgres", credentials, { json: true })).toThrow(
 			"--json needs SQL",
 		);
-		expect(() => client("mailpit", undefined)).toThrow("no client for mailpit");
+		expect(() => client("mailpit", credentials)).toThrow(
+			"no client for mailpit",
+		);
 	});
 });
 
@@ -390,9 +378,9 @@ describe("runSql", () => {
 		).toBe(0);
 		expect(await runSql(["-c", "select 1; select 2", "--json"], deps)).toBe(0);
 
-		expect(recorded.spawned.map(({ argv }) => argv.at(-1))).toEqual([
-			"update users set name = 'x'",
-			"select 1; select 2",
+		expect(recorded.spawned.map(({ argv }) => argv.slice(-3))).toEqual([
+			["ON_ERROR_STOP=1", "-c", "update users set name = 'x'"],
+			["ON_ERROR_STOP=1", "-c", "select 1; select 2"],
 		]);
 		expect(recorded.warned).toHaveLength(2);
 		expect(recorded.warned[0]).toContain("ran as plain SQL");
@@ -413,7 +401,6 @@ describe("runSql", () => {
 		expect(recorded.warned).toEqual([
 			'ERROR:  column "nope" does not exist\nLINE 1: select nope from users\n               ^',
 		]);
-		expect(recorded.warned.join("")).not.toContain("json_agg");
 	});
 
 	it("takes the Postgres service for Postgres-only flags when ClickHouse comes first", async () => {

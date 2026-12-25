@@ -19,8 +19,6 @@ beforeAll(() => {
 	dir = tempDir("buncargo-send-");
 });
 
-// `send` exited 0 whatever became of the keys; an agent was told they were
-// pressed when the app had no terminal to read them.
 it("exits by what became of the keys", async () => {
 	const root = join(dir, "checkout");
 	mkdirSync(root);

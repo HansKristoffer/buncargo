@@ -1,6 +1,7 @@
 /**
- * The volumes {@link decideVolume} proposes, and their removal: for
- * `buncargo prune`, `gc` and the sweep's opt-in settling.
+ * The volumes {@link decideVolume} proposes, and their removal. A volume is a
+ * database: only a confirmed `prune`, `gc` or `dev --reset`, or the sweep under
+ * `BUNCARGO_PRUNE_DELETED_CHECKOUTS=1`, removes one.
  */
 
 import { pMap } from "hanzio";

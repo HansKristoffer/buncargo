@@ -1,10 +1,17 @@
-import { expect, it } from "bun:test";
+import { Database } from "bun:sqlite";
+import { expect, it, spyOn } from "bun:test";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveService } from "../config/resolve";
 import { useTempDirs } from "../core/test-env.testing";
+import { createDevEnvironment } from "../environment/create-dev-environment";
 import type { ServiceConfig } from "../types";
-import { databaseHealthCheck, destructivePrismaAction } from "./prisma";
+import { PRISMA_SQUASHED_CHAIN_EXIT } from "./migration-chain";
+import {
+	createPrismaRunner,
+	databaseHealthCheck,
+	destructivePrismaAction,
+} from "./prisma";
 import { installedPrismaMajor } from "./version";
 
 const tempDir = useTempDirs();
@@ -87,4 +94,53 @@ it("names Prisma 8's own destructive command, and leaves 7's to its refusal", ()
 	expect(on8("migration", "plan", "--delete", "User")).toBeUndefined();
 	// Prisma 8 answers it with the command that replaced it.
 	expect(on8("migrate", "reset")).toBeUndefined();
+});
+
+it("stops with exit 4 before Prisma when the database applied migrations the checkout lacks", async () => {
+	const root = project();
+	const squashed = join(root, "prisma/migrations/20250101000000_squashed");
+	mkdirSync(squashed, { recursive: true });
+	writeFileSync(join(squashed, "migration.sql"), "");
+	const file = join(root, "applied.sqlite");
+	using db = new Database(file);
+	db.run(
+		"CREATE TABLE _prisma_migrations AS SELECT column1 AS migration_name, 'then' AS finished_at, NULL AS rolled_back_at FROM (VALUES ('20240101000000_init'), ('20240201000000_users'))",
+	);
+	const env = createDevEnvironment(
+		{ projectPrefix: "chain", services: { postgres: { port: 5432 } } },
+		{ root },
+	);
+	const runner = createPrismaRunner(
+		env,
+		{ cwd: "." },
+		async () => ({}),
+		async () => {},
+		() => true,
+		{
+			ensureComposeFile: () => {
+				throw new Error("The database is already up");
+			},
+			composeModel: () => ({ services: {} }),
+		},
+	);
+	const printed: string[] = [];
+	const error = spyOn(console, "error").mockImplementation((line) => {
+		printed.push(String(line));
+	});
+	try {
+		const exit = await runner.run(["migrate", "deploy"], {
+			env: { DATABASE_URL: `sqlite://${file}` },
+		});
+		expect(exit).toBe(PRISMA_SQUASHED_CHAIN_EXIT);
+	} finally {
+		error.mockRestore();
+	}
+	const output = printed.join("\n");
+	expect(output).toContain(
+		"applied 2 migrations this checkout no longer has (20240101000000_init, 20240201000000_users): the chain was squashed or rewritten.",
+	);
+	expect(output).toContain(
+		"Only recreating the database gets past it, and that drops its data: bunx buncargo dev --reset --yes. Ask before running it.",
+	);
+	expect(output).not.toContain("Running: prisma");
 });

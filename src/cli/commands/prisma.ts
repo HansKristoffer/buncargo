@@ -405,11 +405,7 @@ async function checkPrisma8Migrations(
 	return exitCode;
 }
 
-/**
- * {@link withStartedDatabase}, released into the hold a `dev` run gets. The
- * terminal's Ctrl-C reaches Prisma itself; this process only has to live long
- * enough to release.
- */
+/** {@link withStartedDatabase}, released into the idle hold a `dev` run gets. */
 async function withClaimedDatabase(
 	env: AnyDevEnvironment,
 	service: string,

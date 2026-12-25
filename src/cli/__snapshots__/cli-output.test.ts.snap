@@ -74,8 +74,8 @@ Options:
   --help, -h           Show this help message
 
 Exit codes:
-  0    healthy (and, with --hold, a signal after that); with --step, the step was reached
-  1    the app failed or stopped, or bad arguments
+  0    healthy (and, with --hold, a signal after that); --step: the step was reached; --warmed: every path was warmed; --seed: the seed succeeded or was not needed
+  1    the app failed or stopped (--seed: the seed failed), or bad arguments
   2    timed out waiting
   3    --step: the app reported a failed step first (a rebuild or reload that failed); --warmed: a path failed to warm
   4    --seed: the run runs no seed after its apps; --warmed: the app has no warm list
@@ -899,7 +899,7 @@ Commands:
   pin      Keep this checkout on one offset from now on
   release  Drop claims on ports and project names
 
-Without a command: Show this checkout's ports and every claim; pin one, or release a stale one
+Without a command: Show this checkout's ports and every claim
 
 Options:
   --help, -h  Show this help message
@@ -960,7 +960,7 @@ exports[`buncargo CLI output prune --help 1`] = `
 
 Usage: buncargo prune [options]
 
-Remove volumes whose project is gone (destroys their data)
+Remove deleted checkouts' volumes that no container, run or other checkout uses (destroys their data)
 
 Options:
   --dry-run           List what would be removed and stop
@@ -968,7 +968,6 @@ Options:
   --older-than=<age>  Only volumes of checkouts deleted at least this long ago, e.g. 7d, 12h, 30m
   --project           Only this project's leftovers: every checkout's ci stack and every stack of a deleted worktree (containers, volumes, networks)
   --help, -h          Show this help message
-                      Removes the volumes of checkouts whose directory was deleted, when no container, run or other checkout uses their project. Destroys their data.
 
 Exit codes:
   0  removed, listed (--dry-run), declined, or nothing to remove
@@ -1178,7 +1177,7 @@ COMMANDS:
   ports [pin <offset> | release [options]]  Show this checkout's ports and every claim; pin one, or release a stale one (pin | release)
   sql [<service>] [options] [-- <args>]     Open the database's own client in this checkout's container
   status [options]                          Show this project's containers, ports, and tunnels
-  prune [options]                           Remove volumes whose project is gone (destroys their data)
+  prune [options]                           Remove deleted checkouts' volumes that no container, run or other checkout uses (destroys their data)
   gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
   doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)
@@ -1257,7 +1256,7 @@ COMMANDS:
   ports [pin <offset> | release [options]]  Show this checkout's ports and every claim; pin one, or release a stale one (pin | release)
   sql [<service>] [options] [-- <args>]     Open the database's own client in this checkout's container
   status [options]                          Show this project's containers, ports, and tunnels
-  prune [options]                           Remove volumes whose project is gone (destroys their data)
+  prune [options]                           Remove deleted checkouts' volumes that no container, run or other checkout uses (destroys their data)
   gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
   doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)
@@ -1336,7 +1335,7 @@ COMMANDS:
   ports [pin <offset> | release [options]]  Show this checkout's ports and every claim; pin one, or release a stale one (pin | release)
   sql [<service>] [options] [-- <args>]     Open the database's own client in this checkout's container
   status [options]                          Show this project's containers, ports, and tunnels
-  prune [options]                           Remove volumes whose project is gone (destroys their data)
+  prune [options]                           Remove deleted checkouts' volumes that no container, run or other checkout uses (destroys their data)
   gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
   doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)
@@ -1415,7 +1414,7 @@ COMMANDS:
   ports [pin <offset> | release [options]]  Show this checkout's ports and every claim; pin one, or release a stale one (pin | release)
   sql [<service>] [options] [-- <args>]     Open the database's own client in this checkout's container
   status [options]                          Show this project's containers, ports, and tunnels
-  prune [options]                           Remove volumes whose project is gone (destroys their data)
+  prune [options]                           Remove deleted checkouts' volumes that no container, run or other checkout uses (destroys their data)
   gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
   doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)
@@ -1648,7 +1647,7 @@ COMMANDS:
   ports [pin <offset> | release [options]]  Show this checkout's ports and every claim; pin one, or release a stale one (pin | release)
   sql [<service>] [options] [-- <args>]     Open the database's own client in this checkout's container
   status [options]                          Show this project's containers, ports, and tunnels
-  prune [options]                           Remove volumes whose project is gone (destroys their data)
+  prune [options]                           Remove deleted checkouts' volumes that no container, run or other checkout uses (destroys their data)
   gc [options]                              Stop orphaned stacks, prune deleted checkouts' volumes and temp folders, and drop stale port claims
   doctor [options]                          Check Docker, port owners, lockfile, hosts, and orphans
   hosts <command>                           Named .localhost URLs (install | status | sync | prune | uninstall | daemon)

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { withEnv } from "../core/test-env.testing";
 import {
 	AGENTS_BLOCK,
 	AGENTS_GUIDE_TOPICS,
@@ -44,6 +45,14 @@ describe("agentsGuide", () => {
 		expect(() => agentsGuide("nope")).toThrow(
 			'No agents guide topic named "nope"',
 		);
+	});
+
+	it("names a wrapper CLI in its commands", () => {
+		const guide = withEnv({ BUNCARGO_CLI_NAME: "acme-dev" }, () =>
+			agentsGuide(),
+		);
+		expect(guide).toContain("acme-dev dev --detach");
+		expect(guide).not.toContain("bunx buncargo");
 	});
 });
 

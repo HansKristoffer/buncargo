@@ -12,7 +12,7 @@ bunx buncargo dev --detach        # In the background; returns once the apps are
 bunx buncargo dev --detach --keep # Same, without the 2-hour idle limit
 bunx buncargo dev --detach --json # Same, the outcome as one JSON document
 bunx buncargo dev --detach --wait-seed --wait-warmed --json # Wait for apps, seed, and warm routes
-bunx buncargo start admin --wait --warmed --json # Add apps/profile to the live run (alias: up)
+bunx buncargo start admin --wait --warmed --json # Add apps/profile to the live run
 bunx buncargo dev --no-watch      # Ignore the apps' watch config for this run
 bunx buncargo dev --with-links    # Also start missing linked repos in the background
 bunx buncargo dev --attach=expoApp
@@ -35,14 +35,14 @@ bunx buncargo dev --runtime=apple  # Run services on Apple container
 bunx buncargo dev --timing         # Entry through app readiness, including preparation
 bunx buncargo dev --timing-json    # Same measurements and numeric counters as JSON
 bunx buncargo dev expoApp -- --clear
-bunx buncargo ls                    # Every buncargo environment on this machine (`ps` alias; `--json` supported)
+bunx buncargo ls                    # Every buncargo environment on this machine (`--json` supported)
 bunx buncargo runs                # What is running on this machine
 bunx buncargo runs --json         # Same, machine-readable
 bunx buncargo stop api            # Stop one dev server (`--json` supported)
 bunx buncargo stop postgres       # Stop one service's container
 bunx buncargo stop --all          # Stop this checkout's whole run
 bunx buncargo stop                # Same as stop --all
-bunx buncargo start admin web --wait # Add apps (or --profile=<name>) to the live run, or boot a fresh detached run (`up` alias; `--warmed`, `--json`)
+bunx buncargo start admin web --wait # Add apps (or --profile=<name>) to the live run, or boot a fresh detached run (`--warmed`, `--json`)
 bunx buncargo restart shopify     # Start a stopped app of a running dev again
 bunx buncargo restart mobile      # Start an app the running dev left out
 bunx buncargo restart api --wait  # Return once the new process is ready (`--warmed` also waits for warm paths)
@@ -186,8 +186,8 @@ sub-package), instead of running a version the project did not choose.
 `buncargo dev --detach` starts the run in its own session, with its output in `.buncargo/logs/detached-<pid>.log` (`.buncargo/logs/detached.log` links to the newest run's) and the apps' in their run directory, and returns once every app has come up or failed: exit 0 when all are up, or when every selected app already runs elsewhere and is reused (attached `dev` exits 0 on that too); 1 when one is not up (the others keep running) or the run failed; 2 when apps are still starting after 10 minutes (the run keeps going; `buncargo wait --app=<app>` waits on). The log of the last detached run that ended is kept until a later one has ended too; every `dev` start, attached or detached, removes the older ones, as it removes run directories beyond the last ten. A failure ends the output with one block: what failed in one line (the app, the seed or the step), its last 20 lines of output, the setup checks that warned before the start, and what to run next (`buncargo logs <app>`), so `dev --detach | tail` shows the cause. Attached `dev` ends a failed start with the same block. Stop it with `buncargo stop`: a detached run is recorded as such, so `stop` does not ask for confirmation the way it does for a run in another terminal. It is the way to run `dev` from an agent or a script. `dev --detach --wait-seed` also waits for a seed that runs after the apps (`seed.afterApps`, or `beforeApps: false`), so an agent starts and seeds in one command: it exits 1 when the seed failed, as `buncargo wait --seed` does, with the seed as the failure block (the apps keep running), and 2 when the seed is still running after 10 minutes. A run with no such seed returns as without the flag. `dev --detach --json` prints the outcome as one JSON document instead, with the same exit code: `{ version: 1, outcome: "up" | "finished" | "failed" | "timeout", exitCode, pid, log, apps: [{ name, status, url, loopbackUrl }], services: [{ name, status, url, loopbackUrl }], portOffset, profile?, hostsWarnings, linkWarnings, failures, idleLimitMs, seed?, startup? }`, `seed` being the run's seed after its apps as it stood when the command returned (`status` `running`, or how it ended with its `durationMs`; absent while the run has planned it but not begun), and `startup` the `--timing` breakdown (`{ totalMs, phases, counters }`) when timing was asked for and the run had reported it: a run reports it once ready, its seed included, so it is absent while the seed still runs unless `--wait-seed` waited for it. `hostsWarnings` says why named URLs fell back to `localhost:port`, which the run reports itself; `failures` holds each failure block (`cause`, `step`, `output`, `hints`, `next`).
 
 When a compatible run is already active, `buncargo dev --detach` reuses it and waits for the
-requested apps, including any still starting. `buncargo start <app>...` (alias `up`) adds apps
-to that run and returns once the supervisor answers. Add `--wait` to wait for readiness or
+requested apps, including any still starting. `buncargo start <app>...` adds apps to
+that run and returns once the supervisor answers. Add `--wait` to wait for readiness or
 `--warmed` to include the requested apps' warm routes. On a live run the wait exits 4 if an app
 fails, stops or the run ends, and 5 if the timeout expires. `--timeout=0` waits indefinitely.
 With no active run, `start` launches a fresh detached run.
@@ -661,7 +661,7 @@ The data survives: it is imported from `.firebase-emulator-data` on start and ex
 
 ## Waiting for a run (`buncargo wait`)
 
-`buncargo wait --app=<name> [--timeout=<seconds>] [--hold] [--json]` blocks until an app of this checkout's run is healthy, then exits 0; it exits 1 when the app failed or stopped, 2 at the timeout, and 130 or 143 when interrupted before the app is healthy. With `--hold` it stays alive until the app or its run stops, and a signal after the app is healthy exits 0. `--json` (for `--app`, `--warmed`, and `--step`; incompatible with `--hold`) prints one `WaitAppJson` document (`version`, `app`, `mode`, `outcome`, `exitCode`, `message`, optional `steps` and `warm`). That is what a script or Playwright needs ("wait for the stack, then test"), and what the Shopify integration's generated web runs.
+`buncargo wait --app=<name> [--timeout=<seconds>] [--hold] [--json]` blocks until an app of this checkout's run is healthy, then exits 0; it exits 1 when the app failed or stopped, 2 at the timeout, 5 when the checkout has no live run (with `--step` and `--warmed` too), and 130 or 143 when interrupted before the app is healthy. With `--hold` it stays alive until the app or its run stops, and a signal after the app is healthy exits 0. `--json` (for `--app`, `--warmed`, and `--step`; incompatible with `--hold`) prints one `WaitAppJson` document (`version`, `app`, `mode`, `outcome`, `exitCode`, `message`, optional `steps` and `warm`). That is what a script or Playwright needs ("wait for the stack, then test"), and what the Shopify integration's generated web runs.
 
 `buncargo wait --app=<name> --step=<regex> [--since=<when>]` waits for a step instead: one the app's current process records (its [`milestones`](#milestones), or an integration's, such as a Firebase functions rebuild) at or after `--since` (a duration back from now like `30s`, or a timestamp; default: when the wait starts), matched against the step's text. A `--since` earlier than the change you wait for can match a step from before it (the reload after the previous edit). It prints each step it sees and exits 0 on a match, 3 when a failed step came first (a failed step never matches), 1 when the app went down and 2 at the timeout. `buncargo status` shows each app's last step, and `status --json` has them all on its row (`milestones`: `text`, `at`, `failed`).
 
@@ -1631,7 +1631,7 @@ with Docker stopped.
 bunx buncargo stop api        # SIGTERM that dev server's process group
 bunx buncargo stop postgres   # docker/container stop for that service
 bunx buncargo stop --all      # checkout sessions and their idle containers; retains containers another live session needs
-bunx buncargo stop            # the same as --all (`buncargo down` runs it too, with a hint)
+bunx buncargo stop            # the same as --all
 bunx buncargo stop api --run=<session-id>  # select an exact run
 ```
 
@@ -1655,8 +1655,8 @@ service has nothing to stop, but one that refuses this user or does not answer
 may still run the containers, so `stop` and `dev --down` exit `1` rather than
 reporting nothing to stop.
 
-`buncargo start [<app>...] | --profile=<name>` (alias `up`) adds apps or a
-compatible profile to the checkout's active `buncargo dev` run — lazily starting
+`buncargo start [<app>...] | --profile=<name>` adds apps or a compatible
+profile to the checkout's active `buncargo dev` run — lazily starting
 any missing services and migrations they require, without restarting running
 apps or spawning a second supervisor — or boots a fresh detached run when none
 is active. Pass `--wait` to wait until every started app is ready, `--warmed`

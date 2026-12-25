@@ -1,13 +1,13 @@
 import { resolve } from "node:path";
 import { getErrorMessage } from "hanzio";
-import { validateSupplementShapes } from "../../config/validation/config-shapes";
-import { createShapeChecks } from "../../config/validation/shape-checks";
 import { childProcessEnv } from "../../core/child-env";
 import { findMonorepoRoot } from "../../core/ports";
-import { loadPredeployConfig } from "../../loader/config-settings";
+import {
+	loadPredeployConfig,
+	type PredeployInputs,
+} from "../../loader/config-settings";
 import { migrationsFor } from "../../prisma/migrations-for";
 import type {
-	AnyDevConfig,
 	MigrationConfig,
 	PredeployConfig,
 	PredeployContext,
@@ -134,34 +134,6 @@ function needsPrisma8Signature(output: string): boolean {
 	);
 }
 
-/** What predeploy reads from the root config, checked as it loads. */
-interface PredeployInputs {
-	predeploy?: PredeployConfig;
-	prisma?: AnyDevConfig["prisma"];
-	migrations?: AnyDevConfig["migrations"];
-	seed?: { command?: string; cwd?: string };
-}
-
-/**
- * The root config's keys predeploy reads, validated as `validateConfig`
- * validates them.
- */
-function readPredeployInputs(
-	rootConfig: Record<string, unknown>,
-): PredeployInputs {
-	const { predeploy, prisma, migrations, seed } = rootConfig;
-	const errors: string[] = [];
-	validateSupplementShapes(
-		{ prisma, migrations, seed },
-		createShapeChecks(errors),
-	);
-	const [error, ...hints] = errors;
-	if (error) throw new CliError(error, hints);
-
-	// Validated above; `predeploy` by the loader.
-	return { predeploy, prisma, migrations, seed } as PredeployInputs;
-}
-
 export interface PredeployIo {
 	/** Runs a shell command; resolves to its exit code and combined output. */
 	run: (
@@ -188,13 +160,11 @@ async function runShell(command: string, cwd: string) {
 	) => {
 		let text = "";
 		const decoder = new TextDecoder();
-		const reader = stream.getReader();
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) return text;
-			sink.write(value);
-			text += decoder.decode(value, { stream: true });
+		for await (const chunk of stream) {
+			sink.write(chunk);
+			text += decoder.decode(chunk, { stream: true });
 		}
+		return text;
 	};
 	const [stdout, stderr, exitCode] = await Promise.all([
 		tee(child.stdout, process.stdout),
@@ -384,7 +354,6 @@ async function predeploy(): Promise<number> {
 		throw new CliError(settings.warning ?? "No dev.config.ts found.");
 	}
 
-	const inputs = readPredeployInputs(settings.config);
-	await runPredeploy(root, inputs, PRODUCTION_IO);
+	await runPredeploy(root, settings.config, PRODUCTION_IO);
 	return 0;
 }

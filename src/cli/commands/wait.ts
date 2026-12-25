@@ -1,9 +1,10 @@
 import { toError, typedSwitch } from "hanzio";
 import { findMonorepoRoot } from "../../core/ports";
-import type {
-	RunAppEntry,
-	RunAppMilestone,
-	RunEntry,
+import {
+	isAppDown,
+	type RunAppEntry,
+	type RunAppMilestone,
+	type RunEntry,
 } from "../../core/run-registry";
 import {
 	type CheckoutRunsWatch,
@@ -19,23 +20,13 @@ import { argumentsError } from "../errors";
 import type { WaitAppJson, WaitSeedJson } from "../json-documents";
 import * as log from "../log";
 
-/**
- * 0 healthy (with `--step`: the step was reached; with `--warmed`: every
- * `warm` path was warmed; with `--seed`: the seed succeeded or was not
- * needed) · 1 failed or stopped (`--seed`: the seed failed) · 2 timed out
- * waiting · 3 with `--step`: a failed step came first (a rebuild that
- * failed); with `--warmed`: a path failed to warm · 4 nothing to wait for:
- * with `--seed`, the run runs no seed after its apps; with `--warmed`, the
- * app has no `warm` list · 5 with `--seed`: no run, or it ended before its
- * seed did · 128 + the signal when interrupted before that (130 Ctrl-C, 143
- * SIGTERM). A signal while `--hold` holds a healthy app exits 0.
- */
+/** What each means is in {@link waitCommand}'s `exits`. */
 export const WAIT_EXIT = {
 	ok: 0,
 	failed: 1,
 	timeout: 2,
 	stepFailed: 3,
-	noSeed: 4,
+	nothingToWaitFor: 4,
 	runEnded: 5,
 } as const;
 const WAIT_SIGNALS = ["SIGINT", "SIGTERM"] as const;
@@ -56,20 +47,12 @@ export function waitDeadline(seconds: number): number {
 	return seconds === 0 ? Number.POSITIVE_INFINITY : Date.now() + seconds * 1000;
 }
 
-function isDown(app: RunAppEntry | undefined): boolean {
-	return app?.status === "failed" || app?.status === "stopped";
-}
-
-/**
- * Whether the app's row settles a health wait: `ready` once it serves (or a
- * run reuses it), `failed` or `stopped` once it is down.
- */
+/** What settles a health wait: serving (a reused app too), or down. */
 export function healthVerdict(
 	app: RunAppEntry | undefined,
 ): "ready" | "failed" | "stopped" | undefined {
 	if (app?.status === "ready" || app?.status === "reused") return "ready";
-	if (app?.status === "failed" || app?.status === "stopped") return app.status;
-	return undefined;
+	return isAppDown(app?.status) ? app.status : undefined;
 }
 
 /** How a {@link pollRuns} wait ended, with what its last read returned. */
@@ -80,11 +63,8 @@ type Polled<R, T> = { last: R } & (
 );
 
 /**
- * Call `read` each time `next` wakes (the registry changed, its fallback
- * ticked, a signal, the deadline) until `settle` answers: the one loop every
- * `wait` mode and `restart --wait` wait in. A signal wins over what the read
- * found, so one that arrived while it read is never answered from it; past
- * the deadline, the read still has its say first.
+ * Call `read` each time `next` wakes until `settle` answers. A signal wins
+ * over what the read found; past the deadline, the read has its say first.
  */
 export async function pollRuns<R, T>(
 	read: () => Promise<R>,
@@ -144,13 +124,10 @@ export function milestoneKey(milestone: RunAppMilestone): string {
 }
 
 /**
- * What `wait --step` makes of the app's row: the steps it recorded at or
- * after `sinceMs` that `seen` does not hold yet (added to it, in order), and
- * whether one matched `pattern` (`reached`) or failed (`failed`). Of the steps
- * recorded before the wait began (`startedMs`, earlier with `--since`) the
- * newest decides, so a failed build from before the fix does not outrank the
- * reload that followed it; of those since, the first, so a reload a failed
- * build still set off never reads as reached.
+ * What `wait --step` makes of the app's row; new steps are added to `seen`.
+ * Of the steps before the wait began (`--since`) the newest decides, so a
+ * failed build from before the fix does not outrank the reload after it; of
+ * those since, the first, so a reload a failed build set off never counts.
  */
 export function stepVerdict(
 	app: RunAppEntry | undefined,
@@ -186,7 +163,7 @@ export function stepVerdict(
 		else return { kind: says, fresh };
 	}
 	if (decided) return { kind: decided, fresh };
-	return { kind: isDown(app) ? "down" : "pending", fresh };
+	return { kind: isAppDown(app?.status) ? "down" : "pending", fresh };
 }
 
 /**
@@ -212,7 +189,7 @@ export function warmVerdict(
 	for (const milestone of fresh) seen.add(milestoneKey(milestone));
 
 	if (!app) return { kind: "pending", fresh, failed: [] };
-	if (isDown(app)) return { kind: "down", fresh, failed: [] };
+	if (isAppDown(app.status)) return { kind: "down", fresh, failed: [] };
 	if (paths.length === 0) return { kind: "no-warm", fresh, failed: [] };
 	const failed = steps.filter((milestone) => milestone.failed);
 	if (failed.length > 0) return { kind: "failed", fresh, failed };
@@ -229,13 +206,8 @@ function warmStepPath(milestone: RunAppMilestone, path: string): boolean {
 		: milestone.text.startsWith(`warmed ${path} in `);
 }
 
-/** The checkout's newest run that has not ended. */
-export function newestLiveRun<
-	T extends Pick<RunEntry, "startedAt" | "lifecycle">,
->(runs: readonly T[]): T | undefined {
-	return runs
-		.filter((entry) => entry.lifecycle.state === "live")
-		.toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+function newestFirst(runs: readonly RunEntry[]): RunEntry[] {
+	return runs.toSorted((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
 /**
@@ -255,7 +227,7 @@ const SEED_EXITS = {
 	succeeded: WAIT_EXIT.ok,
 	"not-needed": WAIT_EXIT.ok,
 	failed: WAIT_EXIT.failed,
-	"no-seed": WAIT_EXIT.noSeed,
+	"no-seed": WAIT_EXIT.nothingToWaitFor,
 	"run-ended": WAIT_EXIT.runEnded,
 } as const;
 
@@ -272,7 +244,7 @@ async function waitForSeed(
 	let sawRun = false;
 	const polled = await watchingRuns(root, (runs, interrupted) =>
 		pollRuns(
-			async () => newestLiveRun(await runs.read().catch((): RunEntry[] => [])),
+			async () => newestFirst(await runs.read().catch(() => [])).at(0),
 			(run) => {
 				if (run) sawRun = true;
 				const verdict = seedWaitVerdict(run);
@@ -355,8 +327,7 @@ function findApp(
 	owner: boolean,
 ): RunAppEntry | undefined {
 	// The newest run owns the app when a takeover left two entries behind.
-	return runs
-		.toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))
+	return newestFirst(runs)
 		.flatMap((run) => run.apps)
 		.find((app) => app.name === name && !(owner && app.status === "reused"));
 }
@@ -509,7 +480,7 @@ function warmedWait(
 				},
 				"no-warm": () => ({
 					outcome: "no-warm" as const,
-					exitCode: WAIT_EXIT.noSeed,
+					exitCode: WAIT_EXIT.nothingToWaitFor,
 					message: `${name} has no warm list: nothing to wait for. Set \`warm\` on the app in dev.config.ts.`,
 				}),
 				down: () => undefined,
@@ -523,13 +494,9 @@ function warmedWait(
 }
 
 /**
- * Block until an app of this checkout's run settles `mode`.
- *
- * Reads the run registry, which is `dev`'s own record of readiness, rather
- * than probing: it is the same answer BuncargoBar shows, and it covers apps
- * reused from another terminal. `--hold` then stands in for a process that
- * must stay alive as long as the app does, which is what Shopify CLI's
- * generated web process needs: it treats its web command exiting as a crash.
+ * Block until an app of this checkout's run settles `mode`. Reads the
+ * registry, `dev`'s own record of readiness, and does not probe. `--hold` is
+ * for Shopify CLI, which treats its web command exiting as a crash.
  */
 function waitFor(
 	name: string,
@@ -607,7 +574,7 @@ function waitFor(
 			() => runs.read().catch((): RunEntry[] => []),
 			(live) => {
 				const app = findApp(live, name, mode.owner);
-				return !app || isDown(app) ? true : undefined;
+				return !app || isAppDown(app.status) ? true : undefined;
 			},
 			{
 				deadline: Number.POSITIVE_INFINITY,
@@ -704,12 +671,13 @@ export const waitCommand = defineCommand({
 	},
 	exits: {
 		[WAIT_EXIT.ok]:
-			"healthy (and, with --hold, a signal after that); with --step, the step was reached",
-		[WAIT_EXIT.failed]: "the app failed or stopped, or bad arguments",
+			"healthy (and, with --hold, a signal after that); --step: the step was reached; --warmed: every path was warmed; --seed: the seed succeeded or was not needed",
+		[WAIT_EXIT.failed]:
+			"the app failed or stopped (--seed: the seed failed), or bad arguments",
 		[WAIT_EXIT.timeout]: "timed out waiting",
 		[WAIT_EXIT.stepFailed]:
 			"--step: the app reported a failed step first (a rebuild or reload that failed); --warmed: a path failed to warm",
-		[WAIT_EXIT.noSeed]:
+		[WAIT_EXIT.nothingToWaitFor]:
 			"--seed: the run runs no seed after its apps; --warmed: the app has no warm list",
 		[WAIT_EXIT.runEnded]:
 			"no live run of this checkout, or it ended before the app/seed settled",

@@ -591,8 +591,7 @@ async function checkOrphanedContainers(
 
 /**
  * What `doctor` says about the volumes `buncargo prune` would propose, or
- * undefined when there are none. Never removes one: a volume is a database,
- * and only a confirmed `prune` takes it.
+ * undefined when there are none.
  */
 export async function prunableVolumesNote(
 	runtimes: readonly ContainerRuntimeAdapter[],

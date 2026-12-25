@@ -319,13 +319,9 @@ function coreChecks(
 		});
 	}
 
-	const scopes = configSecretScopes({
-		root: env.root,
-		secrets: env.secrets,
-		apps: env.apps,
-		tasks: options.tasks,
-		integrations: env.integrations,
-	}).map(({ scope }) => scope);
+	const scopes = configSecretScopes(env, options.tasks).map(
+		({ scope }) => scope,
+	);
 	const [firstScope] = scopes;
 	if (firstScope) {
 		const { siteUrl } = firstScope;
@@ -360,14 +356,7 @@ function coreChecks(
 					);
 				}
 				// `secrets: false` keeps `exec` from prefetching the expired scope before logging in.
-				const result = await ctx.env.exec(login, {
-					verbose: true,
-					throwOnError: false,
-					secrets: false,
-				});
-				if (result.exitCode !== 0) {
-					throw new Error(`exited with code ${result.exitCode}`);
-				}
+				await ctx.env.exec(login, { verbose: true, secrets: false });
 			},
 			fixDescription: `run \`${login}\``,
 		});

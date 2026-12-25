@@ -304,6 +304,14 @@ export const isRunEntry = object({
 export type RunEntry = Guarded<typeof isRunEntry>;
 export type RunAppEntry = Guarded<typeof isRunApp>;
 export type RunAppStatus = RunAppEntry["status"];
+
+/** Whether an app is down: it failed, or something stopped it. */
+export function isAppDown(
+	status: string | undefined,
+): status is "failed" | "stopped" {
+	return status === "failed" || status === "stopped";
+}
+
 export type RunAppMilestone = Guarded<typeof isRunAppMilestone>;
 export type RunServiceEntry = Guarded<typeof isRunService>;
 export type RunServiceStatus = RunServiceEntry["status"];

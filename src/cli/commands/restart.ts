@@ -13,7 +13,7 @@ import {
 	watchCheckoutRuns,
 } from "../../core/run-registry-watch";
 import { cliName } from "../../core/runtime-flags";
-import { defineCommand } from "../command-spec";
+import { defineCommand, RUN_FLAGS } from "../command-spec";
 import { runsThatCanStart } from "../dev-late-start";
 import { argumentsError } from "../errors";
 import type {
@@ -54,11 +54,7 @@ interface RestartTimeouts {
 	takenMs: number;
 	/** How long it then has to answer, on top of the app's stop grace. */
 	answerMs: number;
-	/**
-	 * How long `--wait` goes without reading the run registry when it has
-	 * not changed: it reads on each rewrite (`fs.watch`), and this notices a
-	 * run that died without writing.
-	 */
+	/** How often `--wait` reads an unchanged registry, to notice a run that died without writing. */
 	fallbackMs: number;
 }
 
@@ -113,19 +109,9 @@ interface RestartInput {
 }
 
 /**
- * `buncargo restart <app>`: what `r` does in the TUI, for a run in stream mode
- * (another terminal, a script, an agent). The run itself does the restart, so
- * only it re-reads env and keeps the app's pane and log. An app the run left
- * out (not in its `--apps` or profile) is started in it instead.
- *
- * Returns once the run answers: the app's process was replaced, or its start
- * began, so `restart && wait --app` waits for the new one; or why not. Asked
- * while the run is still starting (its seed, a later wave), the run queues
- * it and the command waits for as long as the run lives. With `wait`
- * (seconds, 0 for ever) it returns once the app is ready, or not, and the
- * seed rerun after it (`ephemeralData`) has ended. A library `start()` takes
- * no requests: exit 3, with the request withdrawn. The exit code is the first
- * failure's, in the order asked.
+ * The run itself does the restart, so only it re-reads env and keeps the app's
+ * pane and log. A library `start()` takes no requests: exit 3, with the request
+ * withdrawn. The exit code is the first failure's, in the order asked.
  */
 export async function restartAppsInRun(
 	input: RestartInput & {
@@ -296,8 +282,8 @@ function printWait(
 }
 
 /** `+12.3s`: how long after the request. */
-export function formatElapsed(ms: number): string {
-	return `+${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+function formatElapsed(ms: number): string {
+	return `+${(ms / 1000).toFixed(1)}s`;
 }
 
 /** Not printed as they happen: the verdict lines say them, with their time. */
@@ -512,11 +498,7 @@ async function restartApp(
 	};
 }
 
-/**
- * URL fields from the run registry's `openUrl` (the single URL every reader
- * agrees on). `urls` is included only when it adds info beyond `url` (e.g.
- * multiple started apps or a dependency app with a URL).
- */
+/** `urls` and `loopbackUrls` only when another app than the requested one has a URL. */
 function appUrlFields(
 	run: RunEntry,
 	requested: string,
@@ -557,13 +539,7 @@ async function readRun(
 	);
 }
 
-/**
- * Whether the seed that follows `app`'s restart asked for at `since` has
- * ended, from the run's `seed`: one that started before it is an earlier
- * seed, and a rerun after other apps' restarts is not this one's. The run's
- * own seed starting after it (the restart came before the app's first
- * readiness) covers it.
- */
+/** Whether the seed that follows `app`'s restart asked for at `since` has ended, and how. */
 export function seedRerunVerdict(
 	seed: RunSeedEntry | undefined,
 	since: string,
@@ -575,7 +551,10 @@ export function seedRerunVerdict(
 	return seed.status === "failed" ? "failed" : "succeeded";
 }
 
-/** Whether `seed` is the one that follows `app`'s restart asked for at `since`. */
+/**
+ * A seed that started before `since` is an earlier one, and a rerun after other
+ * apps' restarts is not this one's. The run's own seed starting later covers it.
+ */
 function followsRestart(
 	seed: RunSeedEntry | undefined,
 	since: string,
@@ -586,11 +565,9 @@ function followsRestart(
 }
 
 /**
- * The app's row once it describes what the request started, else
- * `undefined`. The `restarting` mark and the new pid are queued registry
- * patches that can land after the answer: until then the row is the process
- * the request replaces (`before`), or, without a pid, how an earlier attempt
- * ended, so a row without one counts only once it was seen coming up.
+ * The app's row once it describes what the request started. The new pid is a
+ * queued registry patch that can land after the answer: until then the row is
+ * the replaced process (`before`), or, without a pid, how an earlier attempt ended.
  */
 export function rowAfterRequest(
 	row: RunAppEntry | undefined,
@@ -603,12 +580,8 @@ export function rowAfterRequest(
 }
 
 /**
- * `--wait`: the app's row, as `wait --app` reads it, until a process newer
- * than `before` is ready or down; then, when the run reruns the seed after
- * it (`reseed`), that seed's end. `undefined` for a reactive task, which
- * has no row and no readiness. Each step it sees on the way (the new
- * process, its `milestones`, the seed rerun starting) goes to `onStep` as
- * it is seen; {@link VERDICT_STEPS} only into the result's `steps`.
+ * `--wait`: until a process newer than `before` is ready or down, then until
+ * its seed rerun ended. `undefined` for a reactive task, which has no row.
  */
 async function waitForApp(
 	run: RunEntry,
@@ -677,21 +650,13 @@ async function waitForApp(
 			if (warmed === "warmed") steps.add("warmed", `${name} is warmed`);
 		}
 
-		return finish({
-			app,
-			...(seed !== undefined ? { seed } : {}),
-			...(warmed !== undefined ? { warmed } : {}),
-		});
+		return finish({ app, seed, warmed });
 	} finally {
 		runs.close();
 	}
 }
 
-/**
- * The steps `--wait` has seen of one restart, each once: the new process,
- * its milestones as the run recorded them (timed by their `at`), and the
- * seed rerun's start and end (by its own `startedAt` and duration).
- */
+/** The steps `--wait` has seen of one restart, each once. */
 class RestartSteps {
 	readonly all: RestartStepJson[] = [];
 	private readonly requestedMs: number;
@@ -767,16 +732,7 @@ export const restartCommand = defineCommand({
 		name: "restart",
 		summary: "Restart one app of a running dev, or start one it left out",
 		flags: {
-			root: {
-				kind: "string",
-				value: "<path>",
-				description: "Checkout whose run to act on (default: this one)",
-			},
-			run: {
-				kind: "string",
-				value: "<session>",
-				description: "One run session from buncargo runs",
-			},
+			...RUN_FLAGS,
 			wait: {
 				kind: "boolean",
 				description:

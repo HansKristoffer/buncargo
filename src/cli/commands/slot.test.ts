@@ -37,4 +37,8 @@ describe("buncargo slot", () => {
 		// Released once the command ended.
 		expect(readFileSync(slot, "utf8")).toBe("");
 	});
+
+	it("exits 128 + N when a signal ends the command", () => {
+		expect(runSlot(["--", "sh", "-c", "kill -TERM $$"]).exitCode).toBe(143);
+	});
 });

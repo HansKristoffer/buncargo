@@ -63,6 +63,20 @@ export interface CommandSpec {
 	readonly examples?: readonly HelpRow[];
 }
 
+/** Which run a command acts on. */
+export const RUN_FLAGS = {
+	root: {
+		kind: "string",
+		value: "<path>",
+		description: "Checkout whose run to act on (default: this one)",
+	},
+	run: {
+		kind: "string",
+		value: "<session>",
+		description: "One run session from buncargo runs",
+	},
+} as const satisfies Flags;
+
 type FlagValue<F extends FlagSpec> = F["kind"] extends "boolean"
 	? boolean
 	: F["kind"] extends "string"

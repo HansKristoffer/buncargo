@@ -1,9 +1,10 @@
 import { getErrorMessage } from "hanzio";
-import { defineCommand, runCommand } from "../cli/command-spec";
+import { defineCommand, RUN_FLAGS, runCommand } from "../cli/command-spec";
 import * as log from "../cli/log";
 import { findMonorepoRoot } from "../core/ports";
 import {
 	findRunsByRoot,
+	isAppDown,
 	type RunAppEntry,
 	type RunEntry,
 } from "../core/run-registry";
@@ -42,11 +43,7 @@ const simCommand = defineCommand({
 				value: "<path>",
 				description: "Checkout whose run to open (default: this one)",
 			},
-			run: {
-				kind: "string",
-				value: "<session>",
-				description: "One run session from buncargo runs",
-			},
+			run: RUN_FLAGS.run,
 		},
 		args: [
 			{
@@ -112,7 +109,7 @@ async function openSimulator(
 	}
 
 	const { run, app, expo } = candidates[0];
-	if (app.status === "stopped" || app.status === "failed") {
+	if (isAppDown(app.status)) {
 		log.error(`${app.name} is ${app.status}; nothing is serving Metro.`);
 		return SIM_EXIT.notFound;
 	}

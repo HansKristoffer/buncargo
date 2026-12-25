@@ -6,13 +6,14 @@ import {
 	loadRuns,
 	patchRun,
 	publishRun,
+	type RunAppEntry,
 	type RunAppStatus,
 	type RunSeedEntry,
 } from "../../core/run-registry";
 import { ownRunEntry } from "../../core/run-registry.testing";
 import { getProjectStateDir } from "../../core/state-paths";
 import { useTempDirs, useTempHome } from "../../core/test-env.testing";
-import type { RestartJson } from "../json-documents";
+import type { RestartJson, RestartResultJson } from "../json-documents";
 import {
 	type RestartReply,
 	requestRestart,
@@ -20,9 +21,9 @@ import {
 	withdrawRestartRequest,
 } from "../restart-requests";
 import {
-	formatElapsed,
 	RESTART_EXIT,
 	restartApps,
+	restartCommand,
 	restartExit,
 	rowAfterRequest,
 	seedRerunVerdict,
@@ -52,7 +53,7 @@ beforeEach(async () => {
 			},
 		],
 	});
-	await patchRun("restart-session", {
+	await patch({
 		apps: [{ name: "api", pid: process.pid, status: "ready" }],
 	});
 });
@@ -63,18 +64,70 @@ const NOBODY = { takenMs: 200, answerMs: 200, fallbackMs: 10 };
 const request = () =>
 	join(getProjectStateDir(root), "restart", "restart-session");
 const apiRow = async () => (await loadRuns())[0]?.apps[0];
-const restart = (names: string[], timeouts = DEV) =>
-	restartApps(
-		{
-			root,
-			session: undefined,
-			names,
-			json: false,
-			wait: undefined,
-			warmed: false,
-		},
-		timeouts,
-	);
+const patch = (changes: Parameters<typeof patchRun>[1]) =>
+	patchRun("restart-session", changes);
+
+/** Adds `apps` to the run's entry. */
+async function addApps(...apps: RunAppEntry[]): Promise<void> {
+	const [run] = await loadRuns();
+	await describeRun({ ...run, apps: [...run.apps, ...apps] });
+}
+
+/** `restartApps` on this checkout: its exit code and what it printed. */
+async function restart(
+	names: string[],
+	{
+		timeouts = DEV,
+		onLine,
+		...input
+	}: Partial<Parameters<typeof restartApps>[0]> & {
+		timeouts?: typeof DEV;
+		onLine?: (line: string) => void;
+	} = {},
+) {
+	const stdout: string[] = [];
+	const stderr: string[] = [];
+	const log = spyOn(console, "log").mockImplementation((line) => {
+		stdout.push(String(line));
+		onLine?.(String(line));
+	});
+	const error = spyOn(console, "error").mockImplementation((line) => {
+		stderr.push(String(line));
+	});
+	try {
+		const exit = await restartApps(
+			{
+				root,
+				session: undefined,
+				names,
+				json: false,
+				wait: undefined,
+				warmed: false,
+				...input,
+			},
+			timeouts,
+		);
+		return { exit, stdout, stderr };
+	} finally {
+		log.mockRestore();
+		error.mockRestore();
+	}
+}
+
+/** The one document `restart --json` prints, whose `exitCode` is its exit. */
+async function restartJson(
+	names: string[],
+	options: Parameters<typeof restart>[1] = {},
+) {
+	const { exit, stdout, stderr } = await restart(names, {
+		json: true,
+		...options,
+	});
+	expect(stdout).toHaveLength(1);
+	const document: RestartJson = JSON.parse(stdout[0]);
+	expect(document.exitCode).toBe(exit);
+	return { ...document, stderr };
+}
 
 /** This test process answering as the `dev` run would. */
 async function withRun(
@@ -97,7 +150,6 @@ async function withRun(
 	}
 }
 
-// It exited 0 with a warning whatever the run made of the request.
 it.each([
 	["0 once it replaced the app", "api", { status: "began" }, RESTART_EXIT.ok],
 	[
@@ -124,7 +176,7 @@ it.each([
 		await withRun(
 			() => answer,
 			async () => {
-				expect(await restart([app])).toBe(exit);
+				expect((await restart([app])).exit).toBe(exit);
 				expect(existsSync(request())).toBe(false);
 			},
 		);
@@ -133,17 +185,10 @@ it.each([
 
 it("exits 2 when no run of the checkout spawned apps", async () => {
 	const elsewhere = tempDir("buncargo-restart-other-");
-	const exit = await restartApps(
-		{
-			root: elsewhere,
-			session: undefined,
-			names: ["mobile"],
-			json: false,
-			wait: undefined,
-			warmed: false,
-		},
-		NOBODY,
-	);
+	const { exit } = await restart(["mobile"], {
+		root: elsewhere,
+		timeouts: NOBODY,
+	});
 	expect(exit).toBe(RESTART_EXIT.notFound);
 });
 
@@ -163,18 +208,14 @@ it("asks the run to start an app it left out: 0 once the start began, 3 when it 
 			return answers.shift() ?? { status: "began" };
 		},
 		async () => {
-			expect(await restart(["mobile"])).toBe(RESTART_EXIT.ok);
-			expect(await restart(["mobile"])).toBe(RESTART_EXIT.refused);
+			expect((await restart(["mobile"])).exit).toBe(RESTART_EXIT.ok);
+			expect((await restart(["mobile"])).exit).toBe(RESTART_EXIT.refused);
 		},
 	);
 	expect(asked).toEqual(["mobile", "mobile"]);
 });
 
 it("fans out multi-app restart in parallel and prints one JSON document with loopbackUrl", async () => {
-	const printed: string[] = [];
-	const spy = spyOn(console, "log").mockImplementation((line) => {
-		printed.push(String(line));
-	});
 	const replyByApp: Record<string, RestartReply> = {
 		api: { status: "began" },
 		mobile: { status: "started", apps: ["metro", "mobile"] },
@@ -184,65 +225,49 @@ it("fans out multi-app restart in parallel and prints one JSON document with loo
 		},
 	};
 	const active = new Set<string>();
-	let maxConcurrency = 0;
-	try {
-		await withRun(
-			async (app) => {
-				active.add(app);
-				maxConcurrency = Math.max(maxConcurrency, active.size);
-				await Bun.sleep(40);
-				active.delete(app);
-				return replyByApp[app] ?? { status: "began" };
-			},
-			async () => {
-				const exit = await restartApps(
+	const allAsked = Promise.withResolvers<void>();
+	await withRun(
+		async (app) => {
+			active.add(app);
+			if (active.size === 3) allAsked.resolve();
+			await allAsked.promise;
+			return replyByApp[app];
+		},
+		async () => {
+			const { stderr: _, ...document } = await restartJson([
+				"api",
+				"mobile",
+				"search",
+			]);
+			expect(document).toEqual({
+				version: 1,
+				exitCode: RESTART_EXIT.refused,
+				results: [
 					{
-						root,
-						session: undefined,
-						names: ["api", "mobile", "search"],
-						json: true,
-						wait: undefined,
-						warmed: false,
+						app: "api",
+						outcome: "restarted",
+						message: "Restarted api.",
+						hints: [],
+						loopbackUrl: "http://localhost:7100",
 					},
-					DEV,
-				);
-				expect(exit).toBe(RESTART_EXIT.refused);
-			},
-		);
-	} finally {
-		spy.mockRestore();
-	}
-
-	expect(maxConcurrency).toBeGreaterThan(1);
-	expect(printed).toHaveLength(1);
-	const document: RestartJson = JSON.parse(printed[0] ?? "");
-	expect(document).toEqual({
-		version: 1,
-		exitCode: RESTART_EXIT.refused,
-		results: [
-			{
-				app: "api",
-				outcome: "restarted",
-				message: "Restarted api.",
-				hints: [],
-				loopbackUrl: "http://localhost:7100",
-			},
-			{
-				app: "mobile",
-				outcome: "started",
-				message: `Started metro, mobile in the run (pid ${process.pid}).`,
-				hints: [],
-				apps: ["metro", "mobile"],
-			},
-			{
-				app: "search",
-				outcome: "refused",
-				message:
-					"The run did not start search: search is leased by another run.",
-				hints: ["buncargo stop --run=s2"],
-			},
-		],
-	});
+					{
+						app: "mobile",
+						outcome: "started",
+						message: `Started metro, mobile in the run (pid ${process.pid}).`,
+						hints: [],
+						apps: ["metro", "mobile"],
+					},
+					{
+						app: "search",
+						outcome: "refused",
+						message:
+							"The run did not start search: search is leased by another run.",
+						hints: ["buncargo stop --run=s2"],
+					},
+				],
+			});
+		},
+	);
 });
 
 it("asks for --run when several runs of the checkout could start a left-out app", async () => {
@@ -267,15 +292,15 @@ it("asks for --run when several runs of the checkout could start a left-out app"
 		apps: [{ name: "web", pid: process.pid, status: "ready" }],
 	});
 
-	expect(await restart(["mobile"], NOBODY)).toBe(RESTART_EXIT.failed);
+	const { exit } = await restart(["mobile"], { timeouts: NOBODY });
+	expect(exit).toBe(RESTART_EXIT.failed);
 	expect(existsSync(request())).toBe(false);
 });
 
 it("exits 3 and withdraws the request when the run takes none, leaving its row alone", async () => {
-	// A library `start()` records its apps' pids but reads no requests. The
-	// command marked the row `starting` for good, so `wait --app` hung and
-	// the menu bar showed the app starting.
-	expect(await restart(["api"], NOBODY)).toBe(RESTART_EXIT.refused);
+	// A library `start()` records its apps' pids but reads no requests.
+	const { exit } = await restart(["api"], { timeouts: NOBODY });
+	expect(exit).toBe(RESTART_EXIT.refused);
 	expect((await apiRow())?.status).toBe("ready");
 	expect(existsSync(request())).toBe(false);
 });
@@ -287,31 +312,6 @@ it("withdraws only its own request", () => {
 	const left = readFileSync(request(), "utf8").trim().split("\n");
 	expect(left.map((line) => JSON.parse(line).app)).toEqual(["web"]);
 });
-
-/** What `restartApps` prints with `--json`, parsed. */
-async function restartJson(
-	names: string[],
-	wait: number | undefined,
-	stderr: string[] = [],
-): Promise<RestartJson> {
-	const printed: string[] = [];
-	const spy = spyOn(console, "log").mockImplementation((line) => {
-		printed.push(String(line));
-	});
-	const errors = spyOn(console, "error").mockImplementation((line) => {
-		stderr.push(String(line));
-	});
-	try {
-		await restartApps(
-			{ root, session: undefined, names, json: true, wait, warmed: false },
-			DEV,
-		);
-	} finally {
-		spy.mockRestore();
-		errors.mockRestore();
-	}
-	return JSON.parse(printed[0] ?? "");
-}
 
 /** A pid per replacement: `--wait` reads only a process newer than the one it replaced. */
 let nextPid = process.pid;
@@ -331,9 +331,9 @@ const replaceApi =
 		nextPid += 1;
 		const pid = nextPid;
 		setImmediate(async () => {
-			await patchRun("restart-session", { restarting: ["api"] });
-			await patchRun("restart-session", { apps: [{ name: "api", pid }] });
-			await patchRun("restart-session", { apps: [{ name: "api", status }] });
+			await patch({ restarting: ["api"] });
+			await patch({ apps: [{ name: "api", pid }] });
+			await patch({ apps: [{ name: "api", status }] });
 			await then();
 		});
 		return reply;
@@ -351,12 +351,12 @@ const seedState = (
 
 it("--wait returns once the new process is ready, and exits 4 when it failed", async () => {
 	await withRun(replaceApi("ready"), async () => {
-		const document = await restartJson(["api"], 0);
+		const document = await restartJson(["api"], { wait: 0 });
 		expect(document.exitCode).toBe(RESTART_EXIT.ok);
 		expect(document.results[0]?.wait).toMatchObject({ app: "ready" });
 	});
 	await withRun(replaceApi("failed"), async () => {
-		const document = await restartJson(["api"], 0);
+		const document = await restartJson(["api"], { wait: 0 });
 		expect(document.exitCode).toBe(RESTART_EXIT.notReady);
 		expect(document.results[0]?.wait).toMatchObject({ app: "failed" });
 	});
@@ -365,11 +365,11 @@ it("--wait returns once the new process is ready, and exits 4 when it failed", a
 it("--wait exits 5 when the app is not ready within --timeout", async () => {
 	await withRun(
 		async () => {
-			await patchRun("restart-session", { restarting: ["api"] });
+			await patch({ restarting: ["api"] });
 			return { status: "began" };
 		},
 		async () => {
-			const document = await restartJson(["api"], 1);
+			const document = await restartJson(["api"], { wait: 0.05 });
 			expect(document.exitCode).toBe(RESTART_EXIT.timedOut);
 			expect(document.results[0]?.wait).toEqual({ app: "timed-out" });
 		},
@@ -381,18 +381,18 @@ it("--wait exits 5 when the app is not ready within --timeout", async () => {
 it("--wait follows the seed the run reruns after the restart", async () => {
 	const reseed: RestartReply = { status: "began", reseed: "pnpm -s seed" };
 	// The run's own seed ended before the request: never the one waited for.
-	await patchRun("restart-session", { seed: seedState("succeeded") });
+	await patch({ seed: seedState("succeeded") });
 	const rerun = (status: "succeeded" | "failed") =>
 		replaceApi("ready", reseed, async () => {
 			const seed = seedState("running", ["api"]);
-			await patchRun("restart-session", { seed });
-			await patchRun("restart-session", {
+			await patch({ seed });
+			await patch({
 				seed: { ...seed, status, durationMs: 5 },
 			});
 		});
 
 	await withRun(rerun("succeeded"), async () => {
-		const document = await restartJson(["api"], 0);
+		const document = await restartJson(["api"], { wait: 0 });
 		expect(document.exitCode).toBe(RESTART_EXIT.ok);
 		expect(document.results[0]).toMatchObject({
 			outcome: "restarted",
@@ -415,7 +415,7 @@ it("--wait follows the seed the run reruns after the restart", async () => {
 				return rerun("failed")();
 			},
 			async () => {
-				const document = await restartJson(["api"], 1);
+				const document = await restartJson(["api"], { wait: 1 });
 				expect(document.exitCode).toBe(RESTART_EXIT.seedFailed);
 				expect(document.results[0]?.wait).toMatchObject({
 					app: "ready",
@@ -428,10 +428,8 @@ it("--wait follows the seed the run reruns after the restart", async () => {
 	}
 });
 
-// Right after `dev --detach` returned, the run refused a left-out app until
-// its seed was done, and the command gave up after 10 s.
 it("waits while the run queues a start behind its startup, and says so", async () => {
-	await patchRun("restart-session", { seed: seedState("running") });
+	await patch({ seed: seedState("running") });
 	const startup = Promise.withResolvers<void>();
 	await withRun(
 		async (_app, queued) => {
@@ -440,37 +438,22 @@ it("waits while the run queues a start behind its startup, and says so", async (
 			return { status: "started", apps: ["frontend"] };
 		},
 		async () => {
-			const printed: string[] = [];
-			const spy = spyOn(console, "log").mockImplementation((line) => {
-				printed.push(String(line));
+			const { exit, stdout } = await restart(["frontend"], {
+				timeouts: { ...DEV, answerMs: 0 },
 				// The command said it waits: the startup may end now.
-				if (String(line).includes("is still starting")) startup.resolve();
+				onLine: (line) => {
+					if (line.includes("is still starting")) startup.resolve();
+				},
 			});
-			try {
-				const exit = await restartApps(
-					{
-						root,
-						session: undefined,
-						names: ["frontend"],
-						json: false,
-						wait: undefined,
-						warmed: false,
-					},
-					{ ...DEV, answerMs: 0 },
-				);
-				expect(exit).toBe(RESTART_EXIT.ok);
-			} finally {
-				spy.mockRestore();
-			}
-			expect(printed.join("\n")).toContain(
+			expect(exit).toBe(RESTART_EXIT.ok);
+			expect(stdout.join("\n")).toContain(
 				"once its startup (the seed, pnpm -s seed) was done",
 			);
 		},
 	);
 });
 
-it("rejects --timeout without --wait", async () => {
-	const { restartCommand } = await import("./restart");
+it("rejects --timeout without --wait", () => {
 	expect(() =>
 		restartCommand.run({
 			values: { json: false, wait: false, timeout: "5" },
@@ -525,34 +508,27 @@ it("waits for the seed that follows this restart, not an earlier or another one"
 	).toBe("failed");
 });
 
-it("maps each answer and what --wait saw to one exit code", () => {
-	const base = { app: "api", message: "", hints: [] };
-	const restarted = { ...base, outcome: "restarted" as const };
-	expect(restartExit({ ...base, outcome: "refused" })).toBe(
-		RESTART_EXIT.refused,
-	);
-	expect(restartExit(restarted)).toBe(RESTART_EXIT.ok);
-	expect(restartExit({ ...restarted, wait: { app: "ready" } })).toBe(
-		RESTART_EXIT.ok,
-	);
-	expect(restartExit({ ...restarted, wait: { app: "stopped" } })).toBe(
-		RESTART_EXIT.notReady,
-	);
-	expect(restartExit({ ...restarted, wait: { app: "run-ended" } })).toBe(
-		RESTART_EXIT.notReady,
-	);
-	expect(restartExit({ ...restarted, wait: { app: "timed-out" } })).toBe(
-		RESTART_EXIT.timedOut,
-	);
-	expect(
-		restartExit({ ...restarted, wait: { app: "ready", seed: "failed" } }),
-	).toBe(RESTART_EXIT.seedFailed);
-	expect(
-		restartExit({ ...restarted, wait: { app: "ready", seed: "timed-out" } }),
-	).toBe(RESTART_EXIT.timedOut);
-	expect(
-		restartExit({ ...restarted, wait: { app: "ready", seed: "run-ended" } }),
-	).toBe(RESTART_EXIT.notReady);
+it.each([
+	["refused", undefined, RESTART_EXIT.refused],
+	["restarted", undefined, RESTART_EXIT.ok],
+	["restarted", { app: "ready" }, RESTART_EXIT.ok],
+	["restarted", { app: "stopped" }, RESTART_EXIT.notReady],
+	["restarted", { app: "run-ended" }, RESTART_EXIT.notReady],
+	["restarted", { app: "timed-out" }, RESTART_EXIT.timedOut],
+	["restarted", { app: "ready", seed: "failed" }, RESTART_EXIT.seedFailed],
+	["restarted", { app: "ready", seed: "timed-out" }, RESTART_EXIT.timedOut],
+	["restarted", { app: "ready", seed: "run-ended" }, RESTART_EXIT.notReady],
+	["restarted", { app: "ready", warmed: "warmed" }, RESTART_EXIT.ok],
+	["restarted", { app: "ready", warmed: "no-warm" }, RESTART_EXIT.ok],
+	["restarted", { app: "ready", warmed: "failed" }, RESTART_EXIT.notReady],
+	["restarted", { app: "ready", warmed: "timed-out" }, RESTART_EXIT.timedOut],
+] satisfies [
+	RestartResultJson["outcome"],
+	RestartResultJson["wait"],
+	number,
+][])("maps %s and what --wait saw (%j) to exit %i", (outcome, wait, exit) => {
+	const result = { app: "api", outcome, message: "", hints: [], wait };
+	expect(restartExit(result)).toBe(exit);
 });
 
 it("--timeout bounds a start the run queued behind its startup: exit 5", async () => {
@@ -562,7 +538,7 @@ it("--timeout bounds a start the run queued behind its startup: exit 5", async (
 			return new Promise<RestartReply>(() => {});
 		},
 		async () => {
-			const document = await restartJson(["frontend"], 1);
+			const document = await restartJson(["frontend"], { wait: 0.05 });
 			expect(document.exitCode).toBe(RESTART_EXIT.timedOut);
 			expect(document.results[0]).toMatchObject({
 				outcome: "started",
@@ -577,15 +553,13 @@ it("--wait returns at once for a reactive task, which has no row to read", async
 	await withRun(
 		() => ({ status: "began" }),
 		async () => {
-			const document = await restartJson(["codegen"], 0);
+			const document = await restartJson(["codegen"], { wait: 0 });
 			expect(document.exitCode).toBe(RESTART_EXIT.ok);
 			expect(document.results[0]?.wait).toBeUndefined();
 		},
 	);
 });
 
-// `restart firebase --wait` took 1 min 42 s and printed nothing between
-// "Restarted" and "ready": each step now shows as the run records it.
 it("--wait reports each step of the restart as it sees it, timed from the request", async () => {
 	// Each request at its own frozen time: one's seed rerun is not the next's.
 	let requested = Date.UTC(2026, 10, 30, 12, 0, 0);
@@ -597,20 +571,20 @@ it("--wait reports each step of the restart as it sees it, timed from the reques
 		nextPid += 1;
 		const pid = nextPid;
 		setImmediate(async () => {
-			await patchRun("restart-session", { restarting: ["api"] });
-			await patchRun("restart-session", { apps: [{ name: "api", pid }] });
-			await patchRun("restart-session", {
+			await patch({ restarting: ["api"] });
+			await patch({ apps: [{ name: "api", pid }] });
+			await patch({
 				milestones: [
 					{ app: "api", pid, text: "functions loaded: 122", at: at(2_500) },
 				],
 			});
-			await patchRun("restart-session", {
+			await patch({
 				apps: [{ name: "api", status: "ready" }],
 			});
-			await patchRun("restart-session", {
+			await patch({
 				seed: { ...seedState("running", ["api"]), startedAt: at(9_000) },
 			});
-			await patchRun("restart-session", {
+			await patch({
 				seed: {
 					...seedState("succeeded", ["api"]),
 					startedAt: at(9_000),
@@ -623,8 +597,7 @@ it("--wait reports each step of the restart as it sees it, timed from the reques
 
 	try {
 		await withRun(replaceWithSteps, async () => {
-			const errors: string[] = [];
-			const document = await restartJson(["api"], 0, errors);
+			const document = await restartJson(["api"], { wait: 0 });
 			expect(document.exitCode).toBe(RESTART_EXIT.ok);
 			const steps = document.results[0]?.wait?.steps ?? [];
 			expect(steps.map(({ step }) => step)).toEqual([
@@ -650,34 +623,18 @@ it("--wait reports each step of the restart as it sees it, timed from the reques
 				},
 			]);
 			// Beside the document, on stderr: what happened so far, as it did.
-			expect(errors.join("\n")).toContain("api: functions loaded: 122 (+2.5s)");
+			expect(document.stderr.join("\n")).toContain(
+				"api: functions loaded: 122 (+2.5s)",
+			);
 		});
 
 		// Without --json: the same steps as lines, and the verdicts with their time.
 		requested += 60_000;
 		setSystemTime(new Date(requested));
 		await withRun(replaceWithSteps, async () => {
-			const printed: string[] = [];
-			const spy = spyOn(console, "log").mockImplementation((line) => {
-				printed.push(String(line));
-			});
-			try {
-				const exit = await restartApps(
-					{
-						root,
-						session: undefined,
-						names: ["api"],
-						json: false,
-						wait: 0,
-						warmed: false,
-					},
-					DEV,
-				);
-				expect(exit).toBe(RESTART_EXIT.ok);
-			} finally {
-				spy.mockRestore();
-			}
-			const text = printed.join("\n");
+			const { exit, stdout } = await restart(["api"], { wait: 0 });
+			expect(exit).toBe(RESTART_EXIT.ok);
+			const text = stdout.join("\n");
 			expect(text).toContain(`api started (pid ${nextPid}) (+0.0s)`);
 			expect(text).toContain("api: functions loaded: 122 (+2.5s)");
 			expect(text).toContain("The seed rerun (pnpm -s seed) started (+9.0s)");
@@ -690,55 +647,35 @@ it("--wait reports each step of the restart as it sees it, timed from the reques
 	}
 });
 
-it("formats how long after the request a step came", () => {
-	expect(formatElapsed(0)).toBe("+0.0s");
-	expect(formatElapsed(102_450)).toBe("+102.5s");
-	expect(formatElapsed(-5)).toBe("+0.0s");
-});
-
 it("prints and includes the app URL when starting or restarting a server app", async () => {
-	await patchRun("restart-session", {
+	await patch({
 		apps: [{ name: "api", openUrl: "https://api.shop.localhost" }],
 	});
 
 	const startedUrl = "http://worker.tail.ts.net:21600";
 	const startFrontend = async (app: string): Promise<RestartReply> => {
 		if (app === "frontend") {
-			const existing = (await loadRuns())[0];
-			if (existing) {
-				await describeRun({
-					...existing,
-					apps: [
-						...existing.apps,
-						{
-							name: "frontend",
-							port: 21600,
-							url: startedUrl,
-							loopbackUrl: "http://localhost:21600",
-							openUrl: startedUrl,
-							status: "starting",
-						},
-					],
-				});
-			}
+			await addApps({
+				name: "frontend",
+				port: 21600,
+				url: startedUrl,
+				loopbackUrl: "http://localhost:21600",
+				openUrl: startedUrl,
+				status: "starting",
+			});
 			return { status: "started", apps: ["frontend"] };
 		}
 		return { status: "began" };
 	};
 
 	await withRun(startFrontend, async () => {
-		const lines: string[] = [];
-		const spy = spyOn(console, "log").mockImplementation((line) => {
-			lines.push(String(line));
-		});
-		try {
-			expect(await restart(["frontend"])).toBe(RESTART_EXIT.ok);
-			expect(await restart(["api"])).toBe(RESTART_EXIT.ok);
-		} finally {
-			spy.mockRestore();
-		}
-
-		expect(lines).toEqual([
+		const frontend = await restart(["frontend"]);
+		const api = await restart(["api"]);
+		expect([frontend.exit, api.exit]).toEqual([
+			RESTART_EXIT.ok,
+			RESTART_EXIT.ok,
+		]);
+		expect([...frontend.stdout, ...api.stdout]).toEqual([
 			expect.stringContaining(
 				`Started frontend in the run (pid ${process.pid}).`,
 			),
@@ -754,27 +691,8 @@ it("prints and includes the app URL when starting or restarting a server app", a
 				? { status: "started", apps: ["frontend"] }
 				: { status: "began" },
 		async () => {
-			const printed: string[] = [];
-			const spy = spyOn(console, "log").mockImplementation((line) => {
-				printed.push(String(line));
-			});
-			try {
-				const exit = await restartApps(
-					{
-						root,
-						session: undefined,
-						names: ["frontend", "api"],
-						json: true,
-						wait: undefined,
-						warmed: false,
-					},
-					DEV,
-				);
-				expect(exit).toBe(RESTART_EXIT.ok);
-			} finally {
-				spy.mockRestore();
-			}
-			const document: RestartJson = JSON.parse(printed[0] ?? "");
+			const document = await restartJson(["frontend", "api"]);
+			expect(document.exitCode).toBe(RESTART_EXIT.ok);
 			expect(document.results[0]?.url).toBe(startedUrl);
 			expect(document.results[0]?.urls).toBeUndefined();
 			expect(document.results[1]?.url).toBe("https://api.shop.localhost");
@@ -783,36 +701,16 @@ it("prints and includes the app URL when starting or restarting a server app", a
 });
 
 it("prints URLs for each server app on a transitive start and skips portless workers", async () => {
-	const existing = (await loadRuns())[0];
-	if (existing) {
-		await describeRun({
-			...existing,
-			apps: [
-				...existing.apps,
-				{
-					name: "metro",
-					port: 8081,
-					url: "http://localhost:8081",
-					loopbackUrl: "http://localhost:8081",
-					openUrl: "http://localhost:8081",
-					status: "starting",
-				},
-				{
-					name: "mobile",
-					port: 8082,
-					url: "http://localhost:8082",
-					loopbackUrl: "http://localhost:8082",
-					openUrl: "http://localhost:8082",
-					status: "starting",
-				},
-				{
-					name: "jobs",
-					kind: "worker",
-					status: "starting",
-				},
-			],
-		});
-	}
+	const server = (name: string, port: number) => {
+		const url = `http://localhost:${port}`;
+		const status = "starting" as const;
+		return { name, port, url, loopbackUrl: url, openUrl: url, status };
+	};
+	await addApps(server("metro", 8081), server("mobile", 8082), {
+		name: "jobs",
+		kind: "worker",
+		status: "starting",
+	});
 
 	await withRun(
 		(app) =>
@@ -820,45 +718,21 @@ it("prints URLs for each server app on a transitive start and skips portless wor
 				? { status: "started", apps: ["jobs", "metro", "mobile"] }
 				: { status: "started", apps: ["jobs"] },
 		async () => {
-			const lines: string[] = [];
-			const spy = spyOn(console, "log").mockImplementation((line) => {
-				lines.push(String(line));
-			});
-			try {
-				expect(await restart(["mobile"])).toBe(RESTART_EXIT.ok);
-				expect(await restart(["jobs"])).toBe(RESTART_EXIT.ok);
-			} finally {
-				spy.mockRestore();
-			}
-			expect(lines).toEqual([
+			const mobile = await restart(["mobile"]);
+			const jobs = await restart(["jobs"]);
+			expect([mobile.exit, jobs.exit]).toEqual([
+				RESTART_EXIT.ok,
+				RESTART_EXIT.ok,
+			]);
+			expect([...mobile.stdout, ...jobs.stdout]).toEqual([
 				expect.stringContaining("Started jobs, metro, mobile in the run"),
 				"     metro   http://localhost:8081",
 				"     mobile  http://localhost:8082",
 				expect.stringContaining("Started jobs in the run"),
 			]);
 
-			const jsonLines: string[] = [];
-			const jsonSpy = spyOn(console, "log").mockImplementation((line) => {
-				jsonLines.push(String(line));
-			});
-			try {
-				expect(
-					await restartApps(
-						{
-							root,
-							session: undefined,
-							names: ["mobile", "jobs"],
-							json: true,
-							wait: undefined,
-							warmed: false,
-						},
-						DEV,
-					),
-				).toBe(RESTART_EXIT.ok);
-			} finally {
-				jsonSpy.mockRestore();
-			}
-			const document: RestartJson = JSON.parse(jsonLines[0] ?? "");
+			const document = await restartJson(["mobile", "jobs"]);
+			expect(document.exitCode).toBe(RESTART_EXIT.ok);
 			expect(document.results[0]?.url).toBe("http://localhost:8082");
 			expect(document.results[0]?.urls).toEqual({
 				metro: "http://localhost:8081",
@@ -872,77 +746,41 @@ it("prints URLs for each server app on a transitive start and skips portless wor
 
 it("prints and records a URL that arrives while --wait waits for readiness", async () => {
 	await withRun(
-		() => {
-			setTimeout(() => {
-				void patchRun("restart-session", {
-					apps: [
-						{
-							name: "api",
-							pid: process.pid + 1,
-							status: "ready",
-							openUrl: "https://captured.example.test",
-						},
-					],
-				});
-			}, 15);
-			return { status: "began" };
-		},
+		() => ({ status: "began" }),
 		async () => {
-			const lines: string[] = [];
-			const spy = spyOn(console, "log").mockImplementation((line) => {
-				lines.push(String(line));
+			const { exit, stdout } = await restart(["api"], {
+				wait: 5,
+				onLine: (line) => {
+					if (!line.includes("Restarted api.")) return;
+					void patch({
+						apps: [
+							{
+								name: "api",
+								pid: process.pid + 1,
+								status: "ready",
+								openUrl: "https://captured.example.test",
+							},
+						],
+					});
+				},
 			});
-			try {
-				const exit = await restartApps(
-					{
-						root,
-						session: undefined,
-						names: ["api"],
-						json: false,
-						wait: 5,
-						warmed: false,
-					},
-					DEV,
-				);
-				expect(exit).toBe(RESTART_EXIT.ok);
-			} finally {
-				spy.mockRestore();
-			}
-			expect(lines).toContain("     https://captured.example.test");
+			expect(exit).toBe(RESTART_EXIT.ok);
+			expect(stdout).toContain("     https://captured.example.test");
 		},
 	);
 });
 
-it("--wait --warmed waits for warm paths and maps warmed outcomes to exit codes", async () => {
-	const baseResult = {
-		app: "frontend",
-		outcome: "restarted" as const,
-		message: "Restarted frontend.",
-		hints: [],
-	};
-	expect(
-		restartExit({ ...baseResult, wait: { app: "ready", warmed: "warmed" } }),
-	).toBe(RESTART_EXIT.ok);
-	expect(
-		restartExit({ ...baseResult, wait: { app: "ready", warmed: "no-warm" } }),
-	).toBe(RESTART_EXIT.ok);
-	expect(
-		restartExit({ ...baseResult, wait: { app: "ready", warmed: "failed" } }),
-	).toBe(RESTART_EXIT.notReady);
-	expect(
-		restartExit({ ...baseResult, wait: { app: "ready", warmed: "timed-out" } }),
-	).toBe(RESTART_EXIT.timedOut);
-
+it("--wait --warmed waits for the warm paths", async () => {
 	const replaceAndWarm = async (): Promise<RestartReply> => {
 		nextPid += 1;
 		const pid = nextPid;
 		setImmediate(async () => {
-			await patchRun("restart-session", { restarting: ["api"] });
-			await patchRun("restart-session", {
+			await patch({ restarting: ["api"] });
+			await patch({
 				apps: [{ name: "api", pid, status: "ready", warm: ["/login", "/app"] }],
 			});
 			const now = new Date().toISOString();
-			await patchRun("restart-session", {
+			await patch({
 				milestones: [
 					{ app: "api", pid, text: "warmed /login in 1.1s", at: now },
 					{ app: "api", pid, text: "warmed /app in 0.8s", at: now },
@@ -952,35 +790,11 @@ it("--wait --warmed waits for warm paths and maps warmed outcomes to exit codes"
 		return { status: "began" };
 	};
 
-	const printed: string[] = [];
-	const logSpy = spyOn(console, "log").mockImplementation((line) => {
-		printed.push(String(line));
+	await withRun(replaceAndWarm, async () => {
+		const document = await restartJson(["api"], { wait: 10, warmed: true });
+		expect(document.exitCode).toBe(RESTART_EXIT.ok);
+		const wait = document.results[0]?.wait;
+		expect(wait).toMatchObject({ app: "ready", warmed: "warmed" });
+		expect(wait?.steps?.map(({ step }) => step)).toContain("warmed");
 	});
-	const errSpy = spyOn(console, "error").mockImplementation(() => {});
-	try {
-		await withRun(replaceAndWarm, async () => {
-			const exit = await restartApps(
-				{
-					root,
-					session: undefined,
-					names: ["api"],
-					json: true,
-					wait: 10,
-					warmed: true,
-				},
-				DEV,
-			);
-			expect(exit).toBe(RESTART_EXIT.ok);
-		});
-	} finally {
-		logSpy.mockRestore();
-		errSpy.mockRestore();
-	}
-
-	const document = JSON.parse(printed[0] ?? "") as RestartJson;
-	expect(document.results[0]?.wait?.app).toBe("ready");
-	expect(document.results[0]?.wait?.warmed).toBe("warmed");
-	expect(document.results[0]?.wait?.steps?.map((s) => s.step)).toContain(
-		"warmed",
-	);
 });

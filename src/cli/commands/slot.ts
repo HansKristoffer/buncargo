@@ -1,6 +1,5 @@
 import { inCheckSlot } from "../../core/check-slots";
 import { childProcessEnv } from "../../core/child-env";
-import { shellExitCode } from "../../core/process/exec";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import { argumentsError } from "../errors";
 
@@ -19,21 +18,16 @@ async function runCommand(command: string[]): Promise<number> {
 	for (const signal of signals) process.on(signal, forward);
 
 	try {
-		const exitCode = await child.exited;
-		return child.signalCode ? shellExitCode(null, child.signalCode) : exitCode;
+		// 128 + N when a signal ended it.
+		return await child.exited;
 	} finally {
 		for (const signal of signals) process.off(signal, forward);
 	}
 }
 
 /**
- * `buncargo slot -- <command>`: run a command inside one of the machine-wide
- * check slots, exactly as the shell would run it.
- *
- * `exec --slot` also gives the command the checkout environment: the dev
- * stack's URLs and the config's secrets. A unit test suite that mocks Redis
- * unless `REDIS_URL` is set then behaves differently, so heavy commands that
- * need no checkout environment take their slot here.
+ * Unlike `exec --slot`, without the checkout environment: a test suite that
+ * mocks Redis unless `REDIS_URL` is set behaves differently with it.
  */
 export const slotCommand = defineCommand({
 	spec: {
