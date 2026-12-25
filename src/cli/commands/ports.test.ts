@@ -217,12 +217,13 @@ it("answers status --json and ports in a checkout with no block while every bloc
 it("pins a block for a checkout that has none while every block is claimed", async () => {
 	const { cli } = unallocatedCheckout();
 
-	const pin = await cli("ports", "pin", "9100");
+	// Block 0: one past the range lies among the ports the OS hands out.
+	const pin = await cli("ports", "pin", "0");
 
 	expect(pin.exitCode).toBe(0);
 	const pinned = await cli("status", "--json");
 	expect(JSON.parse(pinned.stdout)).toMatchObject({
-		portOffset: 9100,
+		portOffset: 0,
 		portOffsetProvenance: "claim",
 	});
 });

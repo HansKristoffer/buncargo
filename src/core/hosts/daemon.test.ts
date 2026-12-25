@@ -524,8 +524,8 @@ describe("createHostsReloader", () => {
 		expect(reloader.routes().lastReloadAt).toBe(2_000);
 	});
 
-	// The reload already running may have read the registry before the CLI's
-	// write landed: a refresh that joined it answered without the new route.
+	// The reload already running may have read the registry before the CLI's write
+	// landed.
 	it("refreshes with a reload that starts after it is asked", async () => {
 		const passes = Promise.withResolvers<void>();
 		const reads: string[][] = [];

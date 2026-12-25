@@ -10,6 +10,7 @@ import { BASE_EXITS, defineCommand } from "../command-spec";
 import { CliError } from "../errors";
 import type { UrlJson } from "../json-documents";
 import * as log from "../log";
+import { assertConfiguredApps } from "../validate-dev-start";
 import { loadLiveEnv } from "./load-env";
 
 interface OpenSource {
@@ -301,12 +302,8 @@ export const openCommand = defineCommand({
 	run: async ({ positionals: [name, capture] }) => {
 		const env = await loadLiveEnv();
 		if (name !== undefined && capture !== undefined) {
+			assertConfiguredApps(Object.keys(env.apps), [name], "<name>");
 			const url = env.captured[capture];
-			if (!(name in env.apps)) {
-				throw new CliError(`"${name}" is not an app of this config.`, [
-					`Configured apps: ${Object.keys(env.apps).join(", ") || "none"}`,
-				]);
-			}
 			if (!url) {
 				const bin = cliName();
 				throw new CliError(`${name} has not printed ${capture} yet.`, [

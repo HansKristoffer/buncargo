@@ -202,9 +202,8 @@ struct Run: Codable, Identifiable, Hashable {
     var cli: RunCLI?
     var apps: [RunApp]
     var services: [RunService]
-    /// Absent from registries written before tasks existed.
     var tasks: [RunTask]?
-    /// Integration rows; absent from registries that predate integrations.
+    /// Integration rows.
     var details: [RunDetail]?
 
     var id: String { sessionId ?? root }

@@ -2,10 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import { resolveApps } from "../config/resolve";
 import { isPortInUse } from "../core/process";
-import { freePorts } from "../core/test-env.testing";
+import { freePorts, until } from "../core/test-env.testing";
 import {
-	acceptTakeover,
-	initialTakeover,
 	shouldOfferTakeover,
 	stopRunningApps,
 	takeoverCandidates,
@@ -13,13 +11,11 @@ import {
 } from "./takeover";
 
 describe("takeoverCandidates", () => {
-	const ports = { api: 3000, web: 5173, worker: 4000 };
-
 	it("keeps a reused app this run could serve itself", () => {
 		const reused = resolveApps({
 			api: { port: 3000, devCommand: "bun run dev" },
 		});
-		expect(takeoverCandidates(reused, ports).names).toEqual(["api"]);
+		expect(takeoverCandidates(reused)).toEqual(reused);
 	});
 
 	it("skips an app buncargo does not spawn", () => {
@@ -27,23 +23,17 @@ describe("takeoverCandidates", () => {
 		const reused = resolveApps({
 			worker: { port: 4000, devCommand: false },
 		});
-		expect(takeoverCandidates(reused, ports).names).toEqual([]);
-	});
-
-	it("skips an app with no allocated port", () => {
-		const reused = resolveApps({
-			ghost: { port: 9999, devCommand: "bun run dev" },
-		});
-		expect(takeoverCandidates(reused, ports).names).toEqual([]);
+		expect(takeoverCandidates(reused)).toEqual({});
 	});
 });
 
 describe("stopRunningApps", () => {
-	const stopOptions = {
-		root: process.cwd(),
-		apps: {},
-		runtime: undefined,
-	};
+	const stopApi = (port: number) =>
+		stopRunningApps(
+			resolveApps({ api: { port, devCommand: "bun run dev" } }),
+			{ api: port },
+			{ root: process.cwd(), runtime: undefined },
+		);
 
 	it("frees a port held by another dev server", async () => {
 		const [port] = freePorts(1);
@@ -53,15 +43,9 @@ describe("stopRunningApps", () => {
 			{ detached: true, stdio: "ignore" },
 		);
 		try {
-			const deadline = Date.now() + 5000;
-			while (Date.now() < deadline && !isPortInUse(port)) {
-				await Bun.sleep(50);
-			}
-			expect(isPortInUse(port)).toBe(true);
+			await until(() => isPortInUse(port), { what: "the dev server" });
 
-			expect(
-				await stopRunningApps(["api"], { api: port }, stopOptions),
-			).toEqual(["api"]);
+			expect(await stopApi(port)).toEqual(["api"]);
 
 			expect(isPortInUse(port)).toBe(false);
 		} finally {
@@ -75,30 +59,22 @@ describe("stopRunningApps", () => {
 
 	it("reports nothing when the other run already exited", async () => {
 		const [port] = freePorts(1);
-		expect(await stopRunningApps(["api"], { api: port }, stopOptions)).toEqual(
-			[],
-		);
+		expect(await stopApi(port)).toEqual([]);
 	});
 });
 
 describe("the takeover decision", () => {
 	it("covers every app with --takeover and only the accepted ones without", () => {
-		expect(takesOver(initialTakeover(true), "api")).toBe(true);
-
-		const none = initialTakeover(false);
-		expect(takesOver(none, "api")).toBe(false);
-
-		const accepted = acceptTakeover(none, ["api"]);
-		expect(takesOver(accepted, "api")).toBe(true);
-		expect(takesOver(accepted, "web")).toBe(false);
-		expect(takesOver(acceptTakeover(accepted, ["web"]), "api")).toBe(true);
+		expect(takesOver("all", "api")).toBe(true);
+		expect(takesOver(new Set(["api"]), "api")).toBe(true);
+		expect(takesOver(new Set(["api"]), "web")).toBe(false);
 	});
 
 	const offer = (
 		overrides: Partial<Parameters<typeof shouldOfferTakeover>[0]> = {},
 	) =>
 		shouldOfferTakeover({
-			decision: { kind: "none" },
+			decision: new Set(),
 			nothingToSpawn: true,
 			candidates: 1,
 			pendingTunnels: false,
@@ -120,6 +96,6 @@ describe("the takeover decision", () => {
 		expect(offer({ nothingToSpawn: false })).toBe(false);
 		expect(offer({ pendingTunnels: true })).toBe(false);
 		expect(offer({ sharing: true })).toBe(false);
-		expect(offer({ decision: { kind: "all" } })).toBe(false);
+		expect(offer({ decision: "all" })).toBe(false);
 	});
 });

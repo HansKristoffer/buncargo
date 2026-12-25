@@ -274,8 +274,9 @@ export function createLifecycleApi(
 			}
 
 			const elapsed = startTimer();
+			let ran = false;
 			try {
-				await runMigrationsSequentially(
+				ran = await runMigrationsSequentially(
 					migrations,
 					execute,
 					async ({ name, check }) => {
@@ -300,7 +301,7 @@ export function createLifecycleApi(
 				onPhase?.("migrations", elapsed());
 			}
 
-			if (verbose) {
+			if (verbose && ran) {
 				ctx.output.log(formatDone("Migrations complete"));
 			}
 		}
@@ -490,12 +491,7 @@ export function createLifecycleApi(
 
 				try {
 					const claimed = await appPipeline.claimApps(prepared, { signal });
-					const pids = await appPipeline.spawn(claimed, {
-						signal,
-						onSeedReady: () => {
-							if (verbose) ctx.output.log(formatDone("All servers ready"));
-						},
-					});
+					const pids = await appPipeline.spawn(claimed, { signal });
 
 					containersStartedInCurrentBoot = false;
 					if (verbose) ctx.output.log(formatDone("Environment ready"));

@@ -2,10 +2,9 @@
  * The watchdog: one detached process per machine that removes container
  * stacks nobody owns any more.
  *
- * It holds no per-project state and no liveness record of its own. Runs claim
- * their containers in `~/.buncargo/runs.json` (see `environment/run-claim.ts`)
- * and the sweep compares that file with the containers each runtime reports;
- * this module only starts the process that does it on a timer.
+ * It holds no per-project state: runs claim their containers in `runs.json`,
+ * and the sweep this starts on a timer compares that with what each runtime
+ * reports.
  */
 
 import { spawn } from "node:child_process";

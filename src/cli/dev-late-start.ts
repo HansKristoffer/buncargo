@@ -42,7 +42,7 @@ export function leftOutApps(
 	apps: Readonly<Record<string, ResolvedApp>>,
 	inRun: ReadonlySet<string>,
 ): string[] {
-	return Object.keys(startableApps({ ...apps }, false)).filter(
+	return Object.keys(startableApps(apps, false)).filter(
 		(name) => !inRun.has(name),
 	);
 }
@@ -124,7 +124,7 @@ export interface LateStartRun {
 	preflight(names: readonly string[]): Promise<boolean>;
 	start: LateStart;
 	leasePolicy: LeasePolicy;
-	signal?: AbortSignal;
+	signal: AbortSignal;
 }
 
 /** Start `name` in a running session. See {@link LateStartRun}. */

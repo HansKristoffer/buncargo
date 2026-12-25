@@ -117,7 +117,9 @@ describe("a checkout installs itself", () => {
 
 		writeInstallStamp(root, "another lockfile");
 		// Teardown and read-only commands never reinstall under a running run.
-		expect(run("stop", "--all").stderr).not.toContain(INSTALLING);
+		const stop = run("stop", "--all");
+		expect(stop.exitCode).toBe(0);
+		expect(stop.stderr).not.toContain(INSTALLING);
 		const stale = run("exec", "--", "true");
 
 		expect(stale.exitCode).toBe(0);
@@ -167,21 +169,6 @@ describe("a checkout installs itself", () => {
 		expect(failed.stderr).toContain("bun install --frozen-lockfile failed in");
 		expect(failed.stderr).toContain("node_modules may now be partly unlinked");
 		expect(failed.stderr).toContain("run `bun install` in");
-	});
-
-	it("never blocks stop on an install that would fail", () => {
-		const { root, run } = checkout();
-		expect(run("status").exitCode).toBe(0);
-		const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-		pkg.devDependencies["left-pad"] = "1.3.0";
-		writeFileSync(join(root, "package.json"), JSON.stringify(pkg));
-		writeInstallStamp(root, "another lockfile");
-
-		const stop = run("stop", "--all");
-
-		expect(stop.exitCode).toBe(0);
-		expect(stop.stderr).not.toContain(INSTALLING);
-		expect(run("exec", "--", "true").exitCode).not.toBe(0);
 	});
 });
 

@@ -23,19 +23,13 @@ import {
 } from "../command-spec";
 import { parseSinceDuration } from "../duration";
 import { argumentsError, CliError, toCliError } from "../errors";
-import type { LogsErrorJson, LogsJson } from "../json-documents";
+import type { LogLineJson, LogsErrorJson, LogsJson } from "../json-documents";
 import * as log from "../log";
 
 const FOLLOW_POLL_MS = 300;
 
 /** How often `-f` asks the registry whether the run is still going. */
 const RUN_CHECK_MS = 1_000;
-
-interface LogLine {
-	app: string;
-	time: string;
-	text: string;
-}
 
 /**
  * `buncargo logs`: app output from `.buncargo/logs`, for the current run or
@@ -93,7 +87,7 @@ async function readLogs(input: {
 		// file, and the apps' lines are merged only after.
 		const isError = errorsOnly ? createErrorFilter() : undefined;
 		let cursor: LogCursor | undefined;
-		return (tailLines?: number, earliest = after): LogLine[] => {
+		return (tailLines?: number, earliest = after): LogLineJson[] => {
 			const next = readLogLines(file, cursor, {
 				tailLines,
 				since: earliest,
@@ -109,8 +103,9 @@ async function readLogs(input: {
 	};
 	const readers = new Map(selected.map((name) => [name, createReader(name)]));
 
-	const byTime = (a: LogLine, b: LogLine) => a.time.localeCompare(b.time);
-	const lines: LogLine[] = [];
+	const byTime = (a: LogLineJson, b: LogLineJson) =>
+		a.time.localeCompare(b.time);
+	const lines: LogLineJson[] = [];
 	let oldest: string | undefined;
 	for (const read of readers.values()) {
 		// Sparse errors can fill a tail across apps even when no one file
@@ -139,7 +134,7 @@ async function readLogs(input: {
 		return 0;
 	}
 
-	const print = (line: LogLine) => {
+	const print = (line: LogLineJson) => {
 		const time = line.time.slice(11, 19);
 		console.log(
 			app === undefined

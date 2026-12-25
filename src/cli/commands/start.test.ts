@@ -58,6 +58,23 @@ describe("checkProfileCompatibility", () => {
 			diffFields: ["egressGuard"],
 		});
 	});
+
+	it("rejects closures of one factory with different options, and shares one", () => {
+		const env = (host: string) => () => ({ API_HOST: host });
+		const shared = env("a");
+		const profiles = {
+			a: { env: shared },
+			same: { env: shared },
+			b: { env: env("b") },
+		};
+		expect(checkProfileCompatibility(profiles, "a", "same")).toEqual({
+			compatible: true,
+		});
+		expect(checkProfileCompatibility(profiles, "a", "b")).toEqual({
+			compatible: false,
+			diffFields: ["env"],
+		});
+	});
 });
 
 describe("dev --detach split-brain prevention and `buncargo start`", () => {

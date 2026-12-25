@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { writeSync } from "node:fs";
 import { pc } from "../core/colors";
+import { writeStderrSync } from "../core/stderr";
 import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
 
 /**
@@ -57,19 +57,6 @@ export function error(message: string): void {
 /** Indented continuation under an {@link error} or {@link warn}. */
 export function hint(message: string): void {
 	console.error(`   ${pc.dim(message)}`);
-}
-
-/**
- * Write to fd 2 past Bun's stderr buffer. Bun buffers stderr when it is not a
- * TTY and `process.exit` discards the buffer, so a `console.error` right before
- * exiting is lost in CI logs, `2> file`, and the launchd/systemd service log.
- */
-function writeStderrSync(message: string): void {
-	try {
-		writeSync(2, `${message}\n`);
-	} catch {
-		console.error(message);
-	}
 }
 
 /**

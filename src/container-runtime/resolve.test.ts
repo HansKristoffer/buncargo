@@ -11,45 +11,20 @@ import {
 } from "./resolve";
 
 describe("resolveContainerRuntimeSelection", () => {
-	it("defaults to docker so existing projects are untouched", () => {
-		expect(resolveContainerRuntimeSelection({ env: {} })).toBe("docker");
-	});
-
-	it("reads config.docker.runtime", () => {
+	it.each([
+		["defaults to docker", undefined, undefined, undefined, "docker"],
+		["reads the config", undefined, undefined, "apple", "apple"],
+		["prefers the environment", undefined, "docker", "apple", "docker"],
+		["prefers the flag over both", "auto", "docker", "apple", "auto"],
+		["ignores an empty variable", undefined, "  ", "apple", "apple"],
+	] as const)("%s", (_name, flag, variable, runtime, expected) => {
 		expect(
 			resolveContainerRuntimeSelection({
-				docker: { runtime: "apple" },
-				env: {},
+				flag,
+				docker: { runtime },
+				env: { BUNCARGO_CONTAINER_RUNTIME: variable },
 			}),
-		).toBe("apple");
-	});
-
-	it("lets the environment override the config", () => {
-		expect(
-			resolveContainerRuntimeSelection({
-				docker: { runtime: "apple" },
-				env: { BUNCARGO_CONTAINER_RUNTIME: "docker" },
-			}),
-		).toBe("docker");
-	});
-
-	it("lets the flag override the environment", () => {
-		expect(
-			resolveContainerRuntimeSelection({
-				flag: "auto",
-				docker: { runtime: "apple" },
-				env: { BUNCARGO_CONTAINER_RUNTIME: "docker" },
-			}),
-		).toBe("auto");
-	});
-
-	it("ignores an empty environment value", () => {
-		expect(
-			resolveContainerRuntimeSelection({
-				docker: { runtime: "apple" },
-				env: { BUNCARGO_CONTAINER_RUNTIME: "  " },
-			}),
-		).toBe("apple");
+		).toBe(expected);
 	});
 
 	it("names the source when a value is invalid", () => {

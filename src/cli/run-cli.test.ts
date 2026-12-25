@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { resolveApps, resolveServices } from "../config/resolve";
 import { containerRuntimeForEnv } from "../container-runtime";
@@ -13,12 +12,12 @@ import { isProcessAlive } from "../core/process/lifecycle";
 import * as promptModule from "../core/prompt";
 import {
 	findRunsByRoot,
-	loadRuns,
 	patchRun,
 	publishRun,
-	retireRuns,
+	type RunAppEntry,
+	type RunEntry,
 } from "../core/run-registry";
-import { ownRunEntry } from "../core/run-registry.testing";
+import { ownRunEntry, runApp } from "../core/run-registry.testing";
 import {
 	freePorts,
 	until,
@@ -149,25 +148,18 @@ function createStubEnv(
 		loopbackUrls: localUrls as StubEnv["loopbackUrls"],
 		projectName: "stub-cli",
 		projectPrefix: "stub",
-		workspaceId: "0123456789abcdef",
 		prepareStartAsync: async () => {},
 		resolvePrimaryApp: (selected?: readonly string[]) =>
 			(selected ?? Object.keys(apps))[0],
 		root: options.root ?? stubRoot,
-		composeFile: ".buncargo/docker-compose.generated.yml",
 		containerRuntime: "docker",
 		portOffset: 0,
 		portOffsetProvenance: "hash",
 		isWorktree: false,
-		localIp: "127.0.0.1",
-		start: async () => null,
 		stop: async () => {},
-		isRunning: async () => true,
-		startServers: async () => ({}),
 		waitForServers: async (waitOptions?: { onlyApps?: string[] }) => {
 			await options.waitForServers?.(waitOptions);
 		},
-		buildEnvVars: () => ({}),
 		buildAppEnvVars: () => {
 			const vars: Record<string, string> = {};
 			for (const [name, url] of Object.entries(publicUrls)) {
@@ -181,24 +173,12 @@ function createStubEnv(
 			Object.assign(publicUrls, urls);
 			options.setPublicUrls?.(urls as Record<string, string>);
 		},
-		clearPublicUrls: () => {},
-		exec: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
 		waitForServer: async (url: string, timeout?: number) => {
 			await options.waitForServer?.(url, timeout);
 		},
 		logInfo: () => {},
-		captured: {},
 		details: () => ({}),
-		getExpoApiUrl: () => "http://127.0.0.1:3000",
-		getFrontendPort: () => 5173,
-		sessionId: "test-session",
-		claimRun: async () => {},
 		releaseRun: async () => {},
-		ensureWatchdog: async () => {},
-		withSuffix: () => createStubEnv(),
-		openPublicTunnels: async () => {
-			throw new Error("not used");
-		},
 		runSeed: async () => ({ status: "not-configured" }),
 	} as unknown as StubEnv;
 
@@ -344,20 +324,95 @@ function endsOnceTunnelsOpen<T extends { logInfo: unknown }>(env: T): T {
 	});
 }
 
-async function listenServer(port: number): Promise<Server> {
-	const server = createServer((_req, res) => {
-		res.statusCode = 200;
-		res.end("ok");
-	});
-	await new Promise<void>((resolve, reject) => {
-		server.once("error", reject);
-		server.listen(port, "127.0.0.1", () => {
-			server.off("error", reject);
-			resolve();
-		});
-	});
-	return server;
+/** Undone after each test: servers it left listening. */
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+	for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+/** A free port with a healthy server on it. */
+function serveOk(): number {
+	const server = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+	cleanups.push(() => server.stop(true));
+	return server.port as number;
 }
+
+/** A dev server in `root` that is no child of the run under test. */
+async function spawnServer(
+	root: string,
+	response = 'new Response("old")',
+): Promise<{ pid: number; port: number }> {
+	const child = spawn(
+		process.execPath,
+		[
+			"-e",
+			// Print as a string so `FORCE_COLOR` (set by `bun test --parallel`
+			// under a TTY) does not wrap the port number in ANSI escapes.
+			`const s = Bun.serve({port: 0, fetch: () => ${response}}); console.log(String(s.port))`,
+		],
+		{ cwd: root, detached: true, stdio: ["ignore", "pipe", "ignore"] },
+	);
+	const pid = child.pid as number;
+	cleanups.push(() => {
+		try {
+			process.kill(-pid, "SIGKILL");
+		} catch {
+			/* Already stopped by the run. */
+		}
+	});
+	const port = await new Promise<number>((resolve, reject) => {
+		child.stdout.once("data", (data) => resolve(Number(String(data).trim())));
+		child.once("error", reject);
+	});
+	return { pid, port };
+}
+
+/** A stub of one app, `api` on `port`, in a config without services. */
+function apiEnv(
+	port: number,
+	app: Partial<AppConfig> = {},
+	options: Parameters<typeof createStubEnv>[0] = {},
+): StubEnv {
+	return createStubEnv({
+		services: {},
+		apps: {
+			api: {
+				port,
+				devCommand: "bun run api",
+				healthEndpoint: "/",
+				...app,
+			} as AppConfig,
+		},
+		...options,
+	});
+}
+
+/** A live run of this checkout that serves `api` on `port`. */
+async function publishApiRun(
+	root: string,
+	sessionId: string,
+	port: number,
+	{ app, ...run }: Partial<RunEntry> & { app?: Partial<RunAppEntry> } = {},
+): Promise<void> {
+	await publishRun(
+		ownRunEntry({
+			sessionId,
+			projectPrefix: "stub",
+			projectName: "stub-cli",
+			root,
+			apps: [runApp("api", port, { pid: process.pid, ...app })],
+			...run,
+		}),
+	);
+}
+
+const TUNNEL_OWNER = {
+	app: {
+		pid: undefined,
+		publicUrl: "https://api.example.com",
+		tunnelUrl: "https://api.example.com",
+	},
+};
 
 /**
  * Dev commands that run until their health check was asked for, then exit 0:
@@ -391,7 +446,6 @@ describe("runCli expose routing", () => {
 		expect(cloudflared.opened()).toEqual([]);
 	});
 
-	// The tunnel closed as the command exited, so the URL it printed was dead.
 	it("ignores --expose and --takeover in a one-shot mode, saying why", async () => {
 		const warned: string[] = [];
 		const realWarn = console.warn;
@@ -414,7 +468,6 @@ describe("runCli expose routing", () => {
 		expect(said).toContain("--takeover is ignored with --up-only");
 	});
 
-	// `buncargo dev api` started every app: the positional was never read.
 	it.each([[["--migrate", "--apps=expo"]], [["--migrate", "expo"]]])(
 		"passes the apps %p selects into the preparation",
 		async (args) => {
@@ -551,478 +604,195 @@ describe("runCli expose routing", () => {
 
 	it("reuses a busy exposed app and inherits its public URL", async () => {
 		const root = tempDir("buncargo-cli-");
-		const [apiPort, webPort] = freePorts(2);
-		const server = await listenServer(apiPort);
+		const apiPort = serveOk();
+		const [webPort] = freePorts(1);
 		const setPublicUrlsCalls: Record<string, string>[] = [];
 
-		try {
-			await publishTunnelOwner(root, "tunnel-owner", apiPort);
+		await publishApiRun(root, "tunnel-owner", apiPort, TUNNEL_OWNER);
 
-			const env = endsOnceTunnelsOpen(
-				createStubEnv({
-					root,
-					apps: {
-						api: {
-							port: apiPort,
-							devCommand: "bun run api",
-							expose: true,
-							healthEndpoint: "/",
-						},
-						web: {
-							port: webPort,
-							devCommand: "bun -e 'setInterval(() => {}, 1000)'",
-							healthEndpoint: false,
-							expose: true,
-						},
+		const env = endsOnceTunnelsOpen(
+			createStubEnv({
+				root,
+				apps: {
+					api: {
+						port: apiPort,
+						devCommand: "bun run api",
+						expose: true,
+						healthEndpoint: "/",
 					},
-					ports: { api: apiPort, web: webPort },
-					waitForServer: async (url) => {
-						expect(url).toBe(`http://localhost:${apiPort}/`);
+					web: {
+						port: webPort,
+						devCommand: "bun -e 'setInterval(() => {}, 1000)'",
+						healthEndpoint: false,
+						expose: true,
 					},
-					setPublicUrls: (urls) => {
-						setPublicUrlsCalls.push({ ...urls });
-					},
-				}),
-			);
+				},
+				ports: { api: apiPort, web: webPort },
+				waitForServer: async (url) => {
+					expect(url).toBe(`http://localhost:${apiPort}/`);
+				},
+				setPublicUrls: (urls) => {
+					setPublicUrlsCalls.push({ ...urls });
+				},
+			}),
+		);
 
-			const code = await withProcessExitTrap(() =>
-				runCli(env, {
-					args: ["--no-hosts", "--no-tui", "--apps=api,web", "--expose"],
-					watchdog: false,
-				}),
-			);
+		const code = await withProcessExitTrap(() =>
+			runCli(env, {
+				args: ["--no-hosts", "--no-tui", "--apps=api,web", "--expose"],
+				watchdog: false,
+			}),
+		);
 
-			expect(code).toBe(130);
-			expect(cloudflared.opened()).toEqual([`http://localhost:${webPort}`]);
-			// Opened beside the inherited one; closing removed both.
-			expect(setPublicUrlsCalls.at(-2)).toEqual({
-				api: "https://api.example.com",
-				web: `https://p${webPort}.trycloudflare.com`,
-			});
-			expect(setPublicUrlsCalls.at(-1)).toEqual({});
-		} finally {
-			await retireRuns(
-				(await loadRuns()).filter((run) =>
-					["tunnel-owner"].includes(run.sessionId),
-				),
-			);
-			server.closeAllConnections();
-			await new Promise<void>((resolve) => server.close(() => resolve()));
-		}
+		expect(code).toBe(130);
+		expect(cloudflared.opened()).toEqual([`http://localhost:${webPort}`]);
+		// Opened beside the inherited one; closing removed both.
+		expect(setPublicUrlsCalls.at(-2)).toEqual({
+			api: "https://api.example.com",
+			web: `https://p${webPort}.trycloudflare.com`,
+		});
+		expect(setPublicUrlsCalls.at(-1)).toEqual({});
 	});
 });
 
-/**
- * The live run (this process) that serves `api` on `port` through a public
- * tunnel, as `runs.json` records it.
- */
-async function publishTunnelOwner(
-	root: string,
-	sessionId: string,
-	port: number,
-): Promise<void> {
-	await publishRun({
-		...ownRunEntry({
-			sessionId,
-			projectPrefix: "stub",
-			projectName: "stub-cli",
-			root,
-		}),
-		apps: [
-			{
-				name: "api",
-				port,
-				url: `http://localhost:${port}`,
-				loopbackUrl: `http://localhost:${port}`,
-				publicUrl: "https://api.example.com",
-				tunnelUrl: "https://api.example.com",
-				status: "ready",
-			},
-		],
-	});
-}
-
-// Every exposed app reused, its public URL the other run's tunnel: a `y` used
-// to stop that run, tunnels and all, and leave this one advertising its URL.
+// Taking that run over would end its tunnels, whose URLs this one advertises.
 it("does not offer to take over a run whose tunnels it inherited", async () => {
 	const root = tempDir("buncargo-inherit-takeover-");
-	const [apiPort] = freePorts(1);
-	const server = await listenServer(apiPort);
-	const prompt = spyOn(takeover, "promptTakeover").mockImplementation(
-		async () => false,
-	);
+	const port = serveOk();
+	const prompt = spyOn(takeover, "promptTakeover").mockResolvedValue(false);
 	const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
 	try {
-		await publishTunnelOwner(root, "inherited-tunnel-owner", apiPort);
-		const env = createStubEnv({
-			root,
-			services: {},
-			apps: {
-				api: {
-					port: apiPort,
-					devCommand: "bun run api",
-					expose: true,
-					healthEndpoint: "/",
-					requiredServices: [],
-				},
-			},
-			ports: { api: apiPort },
-		});
+		await publishApiRun(root, "inherited-tunnel-owner", port, TUNNEL_OWNER);
 		process.stdin.isTTY = true;
 		process.stdout.isTTY = true;
 		// No menu bar offer in the way of the question under test.
 		await withEnv({ CI: "1" }, () =>
-			runCli(env, { args: ["--expose", "--no-hosts"], watchdog: false }),
+			runCli(apiEnv(port, { expose: true }, { root }), {
+				args: ["--expose", "--no-hosts"],
+				watchdog: false,
+			}),
 		);
 		expect(prompt).not.toHaveBeenCalled();
 	} finally {
 		process.stdin.isTTY = tty.stdin;
 		process.stdout.isTTY = tty.stdout;
 		prompt.mockRestore();
-		await retireRuns(
-			(await loadRuns()).filter((run) =>
-				["inherited-tunnel-owner"].includes(run.sessionId),
-			),
-		);
-		server.closeAllConnections();
-		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
 });
 
 describe("runCli attaching to an existing running buncargo instance", () => {
-	it("connects to the running instance without prompting and leaves it running on quit", async () => {
-		const root = tempDir("buncargo-attach-quit-");
-		const [apiPort] = freePorts(1);
-		const server = await listenServer(apiPort);
-		const interactive = spyOn(promptModule, "isInteractive").mockReturnValue(
-			true,
-		);
-		const prompt = spyOn(takeover, "promptTakeover").mockImplementation(
-			async () => false,
-		);
-		const attachedSessions: string[] = [];
-		const attach = spyOn(devAttach, "attachToExistingRun").mockImplementation(
-			async (input) => {
-				attachedSessions.push(input.run.sessionId);
-				return "quit";
-			},
-		);
-		try {
-			await publishRun({
-				...ownRunEntry({
-					sessionId: "existing-owner",
-					projectPrefix: "stub",
-					projectName: "stub-cli",
-					root,
-				}),
-				apps: [
-					{
-						name: "api",
-						port: apiPort,
-						pid: process.pid,
-						url: `http://localhost:${apiPort}`,
-						loopbackUrl: `http://localhost:${apiPort}`,
-						status: "ready",
-					},
-				],
-			});
-			const env = createStubEnv({
-				root,
-				services: {},
-				apps: {
-					api: {
-						port: apiPort,
-						devCommand: "bun run api",
-						healthEndpoint: "/",
-						requiredServices: [],
-					},
-				},
-				ports: { api: apiPort },
-			});
-			await withEnv({ CI: "1" }, () =>
-				runCli(env, { args: ["--no-hosts"], watchdog: false }),
-			);
-			expect(attachedSessions).toEqual(["existing-owner"]);
-			expect(prompt).not.toHaveBeenCalled();
-		} finally {
-			interactive.mockRestore();
-			prompt.mockRestore();
-			attach.mockRestore();
-			await retireRuns(
-				(await loadRuns()).filter((run) => run.sessionId === "existing-owner"),
-			);
-			server.closeAllConnections();
-			await new Promise<void>((resolve) => server.close(() => resolve()));
-		}
+	const spyAttach = () => ({
+		interactive: spyOn(promptModule, "isInteractive").mockReturnValue(true),
+		prompt: spyOn(takeover, "promptTakeover").mockResolvedValue(false),
+		attach: spyOn(devAttach, "attachToExistingRun").mockResolvedValue("quit"),
 	});
+	let spies: ReturnType<typeof spyAttach>;
+	beforeEach(() => {
+		spies = spyAttach();
+	});
+	afterEach(() => {
+		for (const spy of Object.values(spies)) spy.mockRestore();
+	});
+
+	const run = (env: StubEnv, ...flags: string[]) =>
+		withEnv({ CI: "1" }, () =>
+			runCli(env, { args: ["--no-hosts", ...flags], watchdog: false }),
+		);
 
 	// `seed.afterApps`: the running instance seeded once its apps were ready,
 	// so there is no seed left for this terminal to run before it attaches.
-	it("connects to the running instance that ran the after-apps seed", async () => {
-		const root = tempDir("buncargo-attach-after-apps-");
-		const [apiPort] = freePorts(1);
-		const server = await listenServer(apiPort);
-		const interactive = spyOn(promptModule, "isInteractive").mockReturnValue(
-			true,
-		);
-		const prompt = spyOn(takeover, "promptTakeover").mockImplementation(
-			async () => false,
-		);
-		const attach = spyOn(devAttach, "attachToExistingRun").mockImplementation(
-			async () => "quit",
-		);
-		try {
-			await publishRun({
-				...ownRunEntry({
-					sessionId: "existing-seeder",
-					projectPrefix: "stub",
-					projectName: "stub-cli",
-					root,
-				}),
-				apps: [
-					{
-						name: "api",
-						port: apiPort,
-						pid: process.pid,
-						url: `http://localhost:${apiPort}`,
-						loopbackUrl: `http://localhost:${apiPort}`,
-						status: "ready",
-					},
-				],
-				seedPlanned: true,
+	it.each([
+		{ ran: "without a seed", seed: undefined },
+		{ ran: "that ran the after-apps seed", seed: { afterApps: ["api"] } },
+	])(
+		"connects to the running instance $ran, without prompting",
+		async ({ seed }) => {
+			const root = tempDir("buncargo-attach-quit-");
+			const port = serveOk();
+			await publishApiRun(root, "existing-owner", port, {
+				seedPlanned: seed !== undefined,
 			});
-			const env = createStubEnv({
-				root,
-				seed: { afterApps: ["api"] },
-				services: {},
-				apps: {
-					api: {
-						port: apiPort,
-						devCommand: "bun run api",
-						healthEndpoint: "/",
-						requiredServices: [],
-					},
-				},
-				ports: { api: apiPort },
-			});
-			await withEnv({ CI: "1" }, () =>
-				runCli(env, { args: ["--no-hosts"], watchdog: false }),
+
+			await run(apiEnv(port, {}, { root, seed }));
+
+			const attached = spies.attach.mock.calls.map(
+				([input]) => input.run.sessionId,
 			);
-			expect(attach).toHaveBeenCalledTimes(1);
-			expect(prompt).not.toHaveBeenCalled();
-		} finally {
-			interactive.mockRestore();
-			prompt.mockRestore();
-			attach.mockRestore();
-			await retireRuns(
-				(await loadRuns()).filter((run) => run.sessionId === "existing-seeder"),
-			);
-			server.closeAllConnections();
-			await new Promise<void>((resolve) => server.close(() => resolve()));
-		}
-	});
+			expect(attached).toEqual(["existing-owner"]);
+			expect(spies.prompt).not.toHaveBeenCalled();
+		},
+	);
 
 	// After a takeover this run seeds as its own start would: the run it
 	// watched did, but the apps it restarted are this run's now.
 	for (const afterAppsSeed of [false, true]) {
 		it(`takes over and starts the app in this terminal when the user chooses restart here${afterAppsSeed ? ", then runs the after-apps seed" : ""}`, async () => {
 			const root = tempDir("buncargo-attach-takeover-");
-			const child = spawn(
-				process.execPath,
-				[
-					"-e",
-					'const s = Bun.serve({port: 0, fetch: () => new Response("old")}); console.log(s.port)',
-				],
-				{ cwd: root, detached: true, stdio: ["ignore", "pipe", "ignore"] },
+			spies.attach.mockImplementation(async () => {
+				// Stream mode after the takeover, so the one-shot app ends the run.
+				spies.interactive.mockReturnValue(false);
+				return "takeover";
+			});
+			const { pid, port } = await spawnServer(root);
+			await publishApiRun(root, "existing-owner-takeover", port, {
+				app: { pid },
+				seedPlanned: afterAppsSeed,
+			});
+			const env = apiEnv(
+				port,
+				{ devCommand: "printf taken > api-taken", healthEndpoint: false },
+				{ root, seed: afterAppsSeed ? { afterApps: ["api"] } : undefined },
 			);
-			const interactive = spyOn(promptModule, "isInteractive").mockReturnValue(
-				true,
-			);
-			const prompt = spyOn(takeover, "promptTakeover").mockImplementation(
-				async () => false,
-			);
-			const attach = spyOn(devAttach, "attachToExistingRun").mockImplementation(
-				async () => {
-					// Switch back to stream mode after takeover so the one-shot app exits cleanly in this test.
-					interactive.mockReturnValue(false);
-					return "takeover";
-				},
-			);
-			try {
-				const apiPort = await new Promise<number>((resolve, reject) => {
-					child.stdout.once("data", (data) =>
-						resolve(Number(String(data).trim())),
-					);
-					child.once("error", reject);
-				});
-				await publishRun({
-					...ownRunEntry({
-						sessionId: "existing-owner-takeover",
-						projectPrefix: "stub",
-						projectName: "stub-cli",
-						root,
-					}),
-					apps: [
-						{
-							name: "api",
-							port: apiPort,
-							pid: child.pid,
-							url: `http://localhost:${apiPort}`,
-							loopbackUrl: `http://localhost:${apiPort}`,
-							status: "ready",
-						},
-					],
-					seedPlanned: afterAppsSeed,
-				});
-				const env = createStubEnv({
-					root,
-					seed: afterAppsSeed ? { afterApps: ["api"] } : undefined,
-					services: {},
-					apps: {
-						api: {
-							port: apiPort,
-							devCommand: "printf taken > api-taken",
-							healthEndpoint: false,
-							requiredServices: [],
-						},
-					},
-					ports: { api: apiPort },
-				});
-				let seeds = 0;
-				env.runSeed = async () => {
-					seeds += 1;
-					return { status: "not-needed" };
-				};
-				await withEnv({ CI: "1" }, () =>
-					runCli(env, { args: ["--no-hosts"], watchdog: false }),
-				);
-				expect(attach).toHaveBeenCalledTimes(1);
-				expect(prompt).not.toHaveBeenCalled();
-				expect(await Bun.file(join(root, "api-taken")).text()).toBe("taken");
-				expect(seeds).toBe(afterAppsSeed ? 1 : 0);
-			} finally {
-				interactive.mockRestore();
-				prompt.mockRestore();
-				attach.mockRestore();
-				await retireRuns(
-					(await loadRuns()).filter(
-						(run) => run.sessionId === "existing-owner-takeover",
-					),
-				);
-				if (child.pid) {
-					try {
-						process.kill(-child.pid, "SIGKILL");
-					} catch {
-						/* Already stopped by takeover. */
-					}
-				}
-			}
+			let seeds = 0;
+			env.runSeed = async () => {
+				seeds += 1;
+				return { status: "not-needed" };
+			};
+
+			await run(env);
+
+			expect(spies.attach).toHaveBeenCalledTimes(1);
+			expect(spies.prompt).not.toHaveBeenCalled();
+			expect(await Bun.file(join(root, "api-taken")).text()).toBe("taken");
+			expect(seeds).toBe(afterAppsSeed ? 1 : 0);
 		}, 15_000);
 	}
 
 	it("falls back to promptTakeover with --no-tui, a seed left to run, or when no buncargo run owns the port", async () => {
 		const root = tempDir("buncargo-attach-fallback-");
-		const [apiPort] = freePorts(1);
-		const server = await listenServer(apiPort);
-		const interactive = spyOn(promptModule, "isInteractive").mockReturnValue(
-			true,
-		);
-		const prompt = spyOn(takeover, "promptTakeover").mockImplementation(
-			async () => false,
-		);
-		const attach = spyOn(devAttach, "attachToExistingRun").mockImplementation(
-			async () => "quit",
-		);
-		try {
-			const makeEnv = (seed?: "overlap" | { afterApps: string[] }) =>
-				createStubEnv({
-					root,
-					seed,
-					services: {},
-					apps: {
-						api: {
-							port: apiPort,
-							devCommand: "bun run api",
-							healthEndpoint: "/",
-							requiredServices: [],
-						},
-					},
-					ports: { api: apiPort },
-				});
+		const port = serveOk();
+		let prompts = 0;
+		const expectPrompt = async (
+			seed?: "overlap" | { afterApps: string[] },
+			...flags: string[]
+		) => {
+			await run(apiEnv(port, {}, { root, seed }), ...flags);
+			prompts += 1;
+			expect(spies.prompt).toHaveBeenCalledTimes(prompts);
+			expect(spies.attach).not.toHaveBeenCalled();
+		};
 
-			// Non-buncargo process on port: no live run in runs.json => prompts.
-			await withEnv({ CI: "1" }, () =>
-				runCli(makeEnv(), { args: ["--no-hosts"], watchdog: false }),
-			);
-			expect(prompt).toHaveBeenCalledTimes(1);
-			expect(attach).not.toHaveBeenCalled();
+		// Non-buncargo process on port: no live run in runs.json => prompts.
+		await expectPrompt();
 
-			// Live buncargo run exists, but --no-tui disables the TUI => prompts.
-			await publishRun({
-				...ownRunEntry({
-					sessionId: "existing-owner-notui",
-					projectPrefix: "stub",
-					projectName: "stub-cli",
-					root,
-				}),
-				apps: [
-					{
-						name: "api",
-						port: apiPort,
-						pid: process.pid,
-						url: `http://localhost:${apiPort}`,
-						loopbackUrl: `http://localhost:${apiPort}`,
-						status: "ready",
-					},
-				],
-			});
-			await withEnv({ CI: "1" }, () =>
-				runCli(makeEnv(), {
-					args: ["--no-hosts", "--no-tui"],
-					watchdog: false,
-				}),
-			);
-			expect(prompt).toHaveBeenCalledTimes(2);
-			expect(attach).not.toHaveBeenCalled();
+		// Live buncargo run exists, but --no-tui disables the TUI => prompts.
+		await publishApiRun(root, "existing-owner-notui", port);
+		await expectPrompt(undefined, "--no-tui");
 
-			// A seed still has to run in this terminal, which attaching would skip.
-			await withEnv({ CI: "1" }, () =>
-				runCli(makeEnv("overlap"), { args: ["--no-hosts"], watchdog: false }),
-			);
-			expect(prompt).toHaveBeenCalledTimes(3);
-			expect(attach).not.toHaveBeenCalled();
+		// A seed still has to run in this terminal, which attaching would skip.
+		await expectPrompt("overlap");
 
-			// An after-apps seed the running instance never ran, or failed, is
-			// still this terminal's to run.
-			const afterApps = { afterApps: ["api"] };
-			await withEnv({ CI: "1" }, () =>
-				runCli(makeEnv(afterApps), { args: ["--no-hosts"], watchdog: false }),
-			);
-			expect(prompt).toHaveBeenCalledTimes(4);
-			await patchRun("existing-owner-notui", {
-				seed: {
-					status: "failed",
-					command: "bun run seed",
-					startedAt: new Date().toISOString(),
-				},
-			});
-			await withEnv({ CI: "1" }, () =>
-				runCli(makeEnv(afterApps), { args: ["--no-hosts"], watchdog: false }),
-			);
-			expect(prompt).toHaveBeenCalledTimes(5);
-			expect(attach).not.toHaveBeenCalled();
-		} finally {
-			interactive.mockRestore();
-			prompt.mockRestore();
-			attach.mockRestore();
-			await retireRuns(
-				(await loadRuns()).filter(
-					(run) => run.sessionId === "existing-owner-notui",
-				),
-			);
-			server.closeAllConnections();
-			await new Promise<void>((resolve) => server.close(() => resolve()));
-		}
+		// An after-apps seed the running instance never ran, or failed, is
+		// still this terminal's to run.
+		await expectPrompt({ afterApps: ["api"] });
+		await patchRun("existing-owner-notui", {
+			seed: {
+				status: "failed",
+				command: "bun run seed",
+				startedAt: new Date().toISOString(),
+			},
+		});
+		await expectPrompt({ afterApps: ["api"] });
 	});
 });
 
@@ -1057,9 +827,8 @@ describe("runCli phased tunnels and attach", () => {
 		expect(cloudflared.opened()).toEqual([`http://localhost:${apiPort}`]);
 	});
 
-	// Without --expose there is no tunnel to wait for, so holding the app back
-	// only robs it of its health check. A repo should not have to sniff argv to
-	// get this right from one static config.
+	// Holding the app back with no tunnel to wait for only robs it of its health
+	// check.
 	it("health-checks needsPublicUrls apps when --expose is absent", async () => {
 		const root = tempDir("buncargo-waves-");
 		const [apiPort, expoPort] = freePorts(2);
@@ -1115,53 +884,19 @@ describe("runCli phased tunnels and attach", () => {
 // Stops a real server and spawns two apps: about 2 s on an idle machine.
 it("takes over a reused API while also starting a new web app", async () => {
 	const root = tempDir("buncargo-mixed-takeover-");
-	const child = spawn(
-		process.execPath,
-		[
-			"-e",
-			'const s = Bun.serve({port: 0, fetch: () => new Response("old")}); console.log(s.port)',
-		],
-		{ cwd: root, detached: true, stdio: ["ignore", "pipe", "ignore"] },
-	);
-	try {
-		const apiPort = await new Promise<number>((resolve, reject) => {
-			child.stdout.once("data", (data) => resolve(Number(String(data).trim())));
-			child.once("error", reject);
-		});
-		const probe = Bun.serve({ port: 0, fetch: () => new Response("probe") });
-		const webPort = probe.port as number;
-		probe.stop(true);
-		const command = (name: string) => `printf yes > ${name}-started`;
-		const env = createStubEnv({
-			root,
-			apps: {
-				api: {
-					port: apiPort,
-					devCommand: command("api"),
-					healthEndpoint: false,
-				},
-				web: {
-					port: webPort,
-					devCommand: command("web"),
-					healthEndpoint: false,
-				},
-			},
-		});
-		await runCli(env, {
-			args: ["--takeover", "--no-hosts"],
-			watchdog: false,
-		});
-		expect(await Bun.file(join(root, "api-started")).text()).toBe("yes");
-		expect(await Bun.file(join(root, "web-started")).text()).toBe("yes");
-	} finally {
-		if (child.pid) {
-			try {
-				process.kill(-child.pid, "SIGKILL");
-			} catch {
-				/* Already stopped by takeover. */
-			}
-		}
-	}
+	const { port } = await spawnServer(root);
+	const app = (name: string, port: number) => ({
+		port,
+		devCommand: `printf yes > ${name}-started`,
+		healthEndpoint: false as const,
+	});
+	const env = createStubEnv({
+		root,
+		apps: { api: app("api", port), web: app("web", freePorts(1)[0]) },
+	});
+	await runCli(env, { args: ["--takeover", "--no-hosts"], watchdog: false });
+	expect(await Bun.file(join(root, "api-started")).text()).toBe("yes");
+	expect(await Bun.file(join(root, "web-started")).text()).toBe("yes");
 }, 15_000);
 
 describe("an app port held by a server failing its health check", () => {
@@ -1170,77 +905,50 @@ describe("an app port held by a server failing its health check", () => {
 	): Promise<string> {
 		// Real path: the cwd lsof reports for the server is resolved.
 		const root = tempDir("buncargo-unhealthy-");
-		const child = spawn(
-			process.execPath,
-			[
-				"-e",
-				// Print as a string so `FORCE_COLOR` (set by `bun test --parallel`
-				// under a TTY) does not wrap the port number in ANSI escapes.
-				'const s = Bun.serve({port: 0, fetch: () => new Response("broken", {status: 500})}); console.log(String(s.port))',
-			],
-			{ cwd: root, detached: true, stdio: ["ignore", "pipe", "ignore"] },
+		const { pid, port } = await spawnServer(
+			root,
+			'new Response("broken", {status: 500})',
 		);
+		await holder(root, pid, port);
+		let probes = 0;
+		const env = createStubEnv({
+			root,
+			apps: {
+				api: {
+					port,
+					devCommand: `bun -e 'await Bun.write("api-started", "yes")'`,
+					healthEndpoint: "/",
+				},
+			},
+			waitForServer: async () => {
+				probes++;
+				if (probes === 1) throw new Error("500");
+			},
+			// Started, then never answers.
+			waitForServers: async () => {
+				const started = Bun.file(join(root, "api-started"));
+				await until(() => started.exists(), { what: "api to start" });
+				throw new Error("api did not respond");
+			},
+		});
+		const stdinTTY = process.stdin.isTTY;
+		process.stdin.isTTY = false;
+		const said: string[] = [];
+		const realLog = console.log;
+		console.log = (...parts: unknown[]) => said.push(parts.join(" "));
 		try {
-			const apiPort = await new Promise<number>((resolve, reject) => {
-				child.stdout.once("data", (data) =>
-					resolve(Number(String(data).trim())),
-				);
-				child.once("error", reject);
-			});
-			await holder(root, child.pid as number, apiPort);
-			let probes = 0;
-			const env = createStubEnv({
-				root,
-				apps: {
-					api: {
-						port: apiPort,
-						devCommand: `bun -e 'await Bun.write("api-started", "yes")'`,
-						healthEndpoint: "/",
-					},
-				},
-				waitForServer: async () => {
-					probes++;
-					if (probes === 1) throw new Error("500");
-				},
-				// Started, then never answers.
-				waitForServers: async () => {
-					const started = Bun.file(join(root, "api-started"));
-					await until(() => started.exists(), { what: "api to start" });
-					throw new Error("api did not respond");
-				},
-			});
-			const stdinTTY = process.stdin.isTTY;
-			process.stdin.isTTY = false;
-			const said: string[] = [];
-			const realLog = console.log;
-			console.log = (...parts: unknown[]) => said.push(parts.join(" "));
-			try {
-				// The stub app never answers, which ends the run: only that it
-				// was spawned matters here.
-				await withProcessExitTrap(() =>
-					runCli(env, { args: ["--no-hosts"], watchdog: false }),
-				);
-			} finally {
-				console.log = realLog;
-				process.stdin.isTTY = stdinTTY;
-			}
-
-			expect(await Bun.file(join(root, "api-started")).text()).toBe("yes");
-			return said.join("\n");
-		} finally {
-			if (child.pid) {
-				try {
-					process.kill(-child.pid, "SIGKILL");
-				} catch {
-					/* Already stopped by this run. */
-				}
-			}
-			await retireRuns(
-				(await loadRuns()).filter(
-					(run) => run.sessionId === "unhealthy-sibling",
-				),
+			// The stub app never answers, which ends the run: only that it
+			// was spawned matters here.
+			await withProcessExitTrap(() =>
+				runCli(env, { args: ["--no-hosts"], watchdog: false }),
 			);
+		} finally {
+			console.log = realLog;
+			process.stdin.isTTY = stdinTTY;
 		}
+
+		expect(await Bun.file(join(root, "api-started")).text()).toBe("yes");
+		return said.join("\n");
 	}
 
 	it("stops a leftover no run owns and starts the app", async () => {
@@ -1250,24 +958,9 @@ describe("an app port held by a server failing its health check", () => {
 
 	it("takes over a detached sibling run's app without asking", async () => {
 		const said = await replaceUnhealthyApi(async (root, pid, port) => {
-			await publishRun({
-				...ownRunEntry({
-					sessionId: "unhealthy-sibling",
-					projectPrefix: "stub",
-					projectName: "stub-cli",
-					root,
-				}),
+			await publishApiRun(root, "unhealthy-sibling", port, {
 				detached: true,
-				apps: [
-					{
-						name: "api",
-						pid,
-						port,
-						url: `http://localhost:${port}`,
-						loopbackUrl: `http://localhost:${port}`,
-						status: "ready",
-					},
-				],
+				app: { pid },
 			});
 		});
 		expect(said).not.toContain("leftover");
@@ -1287,9 +980,7 @@ it("starts the rest of the run without an optional app whose lease another run h
 			root: "/elsewhere/checkout",
 			worktree: "checkout",
 		});
-		const probe = Bun.serve({ port: 0, fetch: () => new Response("probe") });
-		const apiPort = probe.port as number;
-		probe.stop(true);
+		const [apiPort] = freePorts(1);
 		const command = (name: string) => `printf yes > ${name}-started`;
 		const env = createStubEnv({
 			root,
@@ -1336,8 +1027,6 @@ it("starts the rest of the run without an optional app whose lease another run h
 	}
 });
 
-// A config with services and no apps used to print "Nothing to start" and
-// release the containers it had just brought up.
 it("holds a services-only run until it is told to stop", async () => {
 	const root = tempDir("buncargo-services-only-");
 	let released = 0;
@@ -1459,10 +1148,7 @@ it("marks a restarted app starting in the registry until it is ready again", asy
 });
 
 it("records a parked app failed, and a recovered one's exit as an essential app's", async () => {
-	// A parked app's stop reached the registry as `stopped`, which outranks
-	// the `failed` reported after it. And once a restart brought it up, the
-	// run still read it as parked: an essential worker that then exited 0
-	// was recorded `stopped` too.
+	// A parked app is stopped first, and `stopped` outranks a later `failed`.
 	const root = tempDir("buncargo-recovered-row-");
 	const marker = join(root, "ran-once");
 	const go = join(root, "go");
@@ -1632,8 +1318,6 @@ describe("how a run ends", () => {
 		expect(released).toBe(1);
 	});
 
-	// The registry is read strictly now, so a corrupt one threw before the
-	// containers were stopped, and `--down` left them all running.
 	it("stops the containers on --down when the routes registry is corrupt", async () => {
 		const routesPath = getRoutesPath();
 		mkdirSync(dirname(routesPath), { recursive: true });
@@ -1662,8 +1346,7 @@ describe("how a run ends", () => {
 		}
 	});
 
-	// A second signal used to exit at once, closing the terminal of an app
-	// still saving its data within its stopGraceMs. It names the app now.
+	// Exiting closes the terminal of an app still saving data in its stopGraceMs.
 	it("waits for an app still stopping on a second signal", async () => {
 		const root = tempDir("buncargo-second-signal-");
 		const [port] = freePorts(1);
@@ -1708,8 +1391,6 @@ describe("how a run ends", () => {
 		}
 	});
 
-	// An exception nothing caught used to kill the CLI and leave every app
-	// running; it now ends the run as a failure does.
 	it("stops every app when the run crashes, and exits 1", async () => {
 		const run = await startLongRunningApp("buncargo-crash-");
 		try {
@@ -1740,8 +1421,6 @@ describe("how a run ends", () => {
 		}
 	});
 
-	// `start()` warns where the run's service changes are said, and said it
-	// before the CLI wired that to the run's output: only the console had it.
 	it("keeps what start() reported before the run's output opened in its log", async () => {
 		const root = tempDir("buncargo-early-");
 		const env = createStubEnv({
@@ -1829,9 +1508,6 @@ describe("how a run ends", () => {
 	});
 });
 
-// `dev --detach` printed the exit code first and the cause somewhere above it:
-// the background run now hands its parent the failure, named, with the
-// failing step's last lines and the setup checks that warned.
 describe("a failed detached run's report", () => {
 	async function failedRun(
 		options: Parameters<typeof createStubEnv>[0],
@@ -1895,10 +1571,6 @@ describe("a failed detached run's report", () => {
 	});
 });
 
-// `dev` used to rebuild the leases, the rows and the hooks a library start
-// had, and the two drifted: only the library gave a refused essential app's
-// leases back. One pipeline now; both entry points must leave the same
-// claim, leases, rows and hooks behind for the same config.
 it("claims, leases, publishes and hooks the same through runCli and start()", async () => {
 	const root = tempDir("buncargo-parity-");
 	writeFileSync(join(root, "package.json"), "{}");
@@ -2008,9 +1680,7 @@ describe("the spawn set", () => {
 			],
 		};
 
-		expect(
-			withTakenOver(classified, { names: ["api"], apps: { api: apps.api } }),
-		).toEqual({
+		expect(withTakenOver(classified, { api: apps.api })).toEqual({
 			startApps: { web: apps.web, api: apps.api },
 			reusedApps: {},
 			inferredReuseNames: [],

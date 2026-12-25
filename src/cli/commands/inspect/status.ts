@@ -52,7 +52,11 @@ import {
 	planLateStart,
 	runsThatCanStart,
 } from "../../dev-late-start";
-import type { StartableAppJson, StatusJson } from "../../json-documents";
+import type {
+	LogLineJson,
+	StartableAppJson,
+	StatusJson,
+} from "../../json-documents";
 import * as log from "../../log";
 import { strayLoopbackUrls } from "../../stray-loopback";
 import { loadLiveEnv } from "../load-env";
@@ -99,7 +103,7 @@ const WARM_STATUS = {
 function readRecentErrors(
 	root: string,
 	runs: readonly RunEntry[],
-): { app: string; time: string; text: string }[] {
+): LogLineJson[] {
 	const dirs = listRunLogDirs(root);
 	const [newest] = runs.toSorted((a, b) =>
 		b.startedAt.localeCompare(a.startedAt),
@@ -116,7 +120,7 @@ function readRecentErrors(
 	} catch {
 		return [];
 	}
-	const errors: { app: string; time: string; text: string }[] = [];
+	const errors: LogLineJson[] = [];
 	for (const file of files) {
 		try {
 			const { lines } = readLogLines(join(dir, file), undefined, {

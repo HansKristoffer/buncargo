@@ -1,5 +1,7 @@
 import { mapValues, trimTrailingSlash } from "hanzio";
 import type {
+	BuncargoIntegration,
+	IntegrationAdds,
 	SecretsHolder,
 	SecretsScopeConfig,
 	SecretsScopeInput,
@@ -189,6 +191,37 @@ export function resolveScopes(
 ): InfisicalScope[] {
 	return resolvedLayers(resolveLayers(scope, defaults, env)).map(
 		(layer) => layer.scope,
+	);
+}
+
+/**
+ * The scopes a command reads: an explicit override (`false` reads none), else
+ * the app's own `secrets` (none when it has none), else the config-level ones.
+ */
+export function commandSecretScopes(
+	env: {
+		readonly secrets?: SecretsScopeInput | false;
+		readonly apps: Readonly<Record<string, SecretsHolder>>;
+	},
+	app: string | undefined,
+	override?: SecretsScopeInput | false,
+): InfisicalScope[] {
+	const scope =
+		override ?? (app === undefined ? env.secrets : env.apps[app]?.secrets);
+	return scope ? resolveScopes(scope, env.secrets) : [];
+}
+
+/** Each scope the integrations name, with the integration's name. */
+export function integrationSecretScopes(
+	integrations: readonly BuncargoIntegration<IntegrationAdds>[] | undefined,
+	input: Parameters<
+		NonNullable<BuncargoIntegration<IntegrationAdds>["secretScopes"]>
+	>[0],
+) {
+	return (integrations ?? []).flatMap((integration) =>
+		(integration.secretScopes?.(input) ?? []).map(
+			(scope) => [integration.name, scope] as const,
+		),
 	);
 }
 

@@ -132,8 +132,8 @@ describe("createRunClaimApi", () => {
 		return entry?.hold;
 	}
 
-	// The claim is the entry while services start, before the run publishes:
-	// it named the container `demo-claim-postgres`, which `docker exec` cannot find.
+	// The claim is the entry `docker exec` reads while services start, before the
+	// run publishes.
 	it("records the container name Compose gives the service", async () => {
 		const claim = claimApi();
 		await claim.claimRun();
@@ -145,8 +145,7 @@ describe("createRunClaimApi", () => {
 	});
 
 	it("claims again after a claim that never reached the registry", async () => {
-		// An aborted claim used to count as made: the next start skipped it and
-		// created containers no entry owned, which `stop` and the sweep missed.
+		// A start that skips an aborted claim creates containers no entry owns.
 		const claim = claimApi();
 		await expect(
 			claim.claimRun({ signal: AbortSignal.abort() }),
@@ -161,9 +160,8 @@ describe("createRunClaimApi", () => {
 	});
 
 	it("keeps the hold it was first claimed with when `restart()` claims again", async () => {
-		// `restart()` retires the claim and claims again with only a signal.
-		// Resolving that afresh lost the hold, so the containers were kept
-		// forever after a restart.
+		// `restart()` retires the claim and claims again with only a signal: a lost
+		// hold keeps the containers forever.
 		const claim = claimApi();
 		const fiveSeconds: RunHold = { kind: "timed", ms: 5_000, inherited: false };
 		await claim.claimRun({ idleTimeoutMs: 5_000 });
@@ -180,9 +178,8 @@ describe("createRunClaimApi", () => {
 	});
 
 	it("takes over the hold of a stack another run left in its hold, unless it asked for a hold itself", async () => {
-		// A detached run released with three minutes; a one-second library
-		// `start()` reused its containers, and its "keep forever" entry, the
-		// newest, pinned the stack for 13 days.
+		// A library `start()` that reuses its containers is the newest entry, whose
+		// "keep forever" would pin the stack.
 		const cli = claimApi();
 		await cli.claimRun({ defaultIdleTimeoutMs: 180_000 });
 		await cli.releaseRun();
@@ -268,8 +265,7 @@ describe("a claim's lifecycle and its apps", () => {
 		});
 
 	it("has no claim time once released or retired", async () => {
-		// `explainMissingContainers` reads removals since the claim; a released
-		// claim's time is no claim's.
+		// `explainMissingContainers` reads removals since the claim.
 		const claim = appClaimApi(mkdtempSync(join(home(), "claimed-at-")));
 		expect(claim.claimedAt).toBeUndefined();
 		await claim.claimRun();
@@ -282,8 +278,7 @@ describe("a claim's lifecycle and its apps", () => {
 	});
 
 	it("gives back only what the failed start took, when starts overlap", async () => {
-		// `abandonApps` knew only the last `claimApps`, so a failed start gave
-		// back the leases of the one that ran beside it.
+		// A failed start gives back its own leases, not those of the one beside it.
 		const claim = appClaimApi(mkdtempSync(join(home(), "overlap-")));
 		const first = await claim.claimApps({ a: worker("demo:a") }, appsOnly);
 		await claim.claimApps({ b: worker("demo:b") }, appsOnly);
@@ -296,8 +291,7 @@ describe("a claim's lifecycle and its apps", () => {
 	});
 
 	it("records a restart and a parked app on the rows, as `dev` does", async () => {
-		// A library start left a restarted app `ready`, so `buncargo wait`
-		// answered from the process being replaced, and a parked one as it was.
+		// Or `buncargo wait` answers from the process being replaced.
 		const root = mkdtempSync(join(home(), "restart-park-"));
 		const claim = appClaimApi(root);
 		const session = { sessionId: claim.sessionId };
@@ -322,9 +316,8 @@ describe("a claim's lifecycle and its apps", () => {
 	});
 
 	it("never reads a service `buncargo stop` stopped as ready, until a start ensures it again", async () => {
-		// A library `claimApps` describes every service `ready`, and the run's
-		// readiness report is queued: either landing after the stop resurrected
-		// the service.
+		// A library `claimApps` describes every service `ready`, and the readiness
+		// report is queued: either can land after the stop.
 		const root = mkdtempSync(join(home(), "stopped-service-"));
 		const claim = appClaimApi(root, resolveServices({ postgres: {} }));
 		const session = { sessionId: claim.sessionId };
@@ -355,7 +348,7 @@ describe("a claim's lifecycle and its apps", () => {
 	});
 
 	it("leaves a restarted app starting when a later start lists another", async () => {
-		// The rows replay put the old `failed` back over the new process.
+		// Replaying the rows must not put the old `failed` over the new process.
 		const root = mkdtempSync(join(home(), "replay-"));
 		const claim = appClaimApi(root);
 		const session = { sessionId: claim.sessionId };
@@ -399,8 +392,7 @@ describe("a library start's apps", () => {
 	}
 
 	it("lists an app-only run with its apps while they run, and withdraws it on stop", async () => {
-		// `ls`, `stop` and BuncargoBar read this entry; a library run without
-		// containers used to write none, so none of them saw its apps.
+		// `ls`, `stop` and BuncargoBar read this entry.
 		const root = mkdtempSync(join(home(), "app-only-"));
 		const env = createDevEnvironment(
 			{

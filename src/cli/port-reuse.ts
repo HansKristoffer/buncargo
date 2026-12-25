@@ -89,12 +89,9 @@ export function unhealthyAppMessage(app: UnhealthyApp): string {
  * Who holds an app port that failed its health check, when it is a process of
  * this checkout.
  *
- * A leftover no live run owns (a dev server that outlived a run killed hard)
- * is stopped here: the spawner kills those anyway, so the failed probe must
- * not stop the run before it gets there. A sibling run's server is only
- * reported, because replacing it goes through the takeover, which also
- * reclaims the named hosts that run owns. When the registry cannot be read,
- * nothing is killed.
+ * A leftover no live run owns is stopped here: the spawner would kill it
+ * anyway. A sibling run's server is only reported, since the takeover also
+ * reclaims its named hosts. An unreadable registry kills nothing.
  */
 async function inspectUnhealthyHolder(
 	name: string,
@@ -140,25 +137,11 @@ async function inspectUnhealthyHolder(
 }
 
 /**
- * CLI-level port reuse, the counterpart to `prepareAppPort` in
- * `core/process/dev-servers.ts`. The two run at different moments and answer
- * different questions:
- *
- * - Here, before anything is spawned, a busy port means "something already
- *   serves this app". A passing `healthEndpoint` promotes it to a reuse and the
- *   app leaves the spawn set, so the spawner never sees it.
- * - There, about to bind the port, ownership decides: a container from this
- *   compose project is reused, an orphan process from this repo is killed, and
- *   anything else fails.
- *
- * Ordering makes them consistent for processes: whatever the CLI marks
- * `start` had a free port at classification time. A *foreign container*
- * publishing an app port would pass the health probe yet fail the spawner, so
- * that check runs here via {@link classifyPortOccupant}. Plain processes stay
- * with the health probe: a sibling `buncargo dev` is a legitimate reuse and its
- * reported cwd is not a reliable owner signal. Only when the probe fails does
- * the cwd count, and only together with the run registry: see
- * {@link inspectUnhealthyHolder}.
+ * What already serves each app before anything is spawned: a passing health
+ * probe makes it a reuse the spawner never sees. A foreign container would
+ * pass the probe yet fail the spawner, so {@link classifyPortOccupant} refuses
+ * it here. A process's cwd is no reliable owner signal, so it counts only once
+ * the probe failed, with the registry ({@link inspectUnhealthyHolder}).
  */
 export async function classifyCliApps(
 	apps: Record<string, ResolvedApp>,

@@ -17,8 +17,8 @@ import {
 import { findMonorepoRoot } from "../../core/ports";
 import { REGISTRY_VERSION } from "../../core/run-registry";
 import {
-	type AnyCommand,
 	BASE_EXITS,
+	type Command,
 	defineCommand,
 	defineGroup,
 } from "../command-spec";
@@ -28,7 +28,7 @@ function barStep(
 	name: string,
 	summary: string,
 	run: () => Promise<void> | void,
-): AnyCommand {
+): Command {
 	return defineCommand({
 		spec: { name: `bar ${name}`, summary, flags: {} },
 		exits: BASE_EXITS,

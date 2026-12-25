@@ -34,9 +34,9 @@ import { unallocatedPortsMessage } from "../core/port-exhaustion";
 import { execAsync } from "../core/process";
 import { isCI, profileUrlHost } from "../core/runtime-flags";
 import {
+	commandSecretScopes,
 	describeSecretsError,
 	loadScopeSecrets,
-	resolveScopes,
 	stopsTheRun,
 	warnSecretsOnce,
 } from "../core/secrets/index";
@@ -457,14 +457,11 @@ export function createEnvVarsApi(ctx: DevEnvContext): DevEnvVarsApi {
 			computed: Record<string, string>;
 		},
 	): Promise<Record<string, string>> {
-		if (explicit === false) return {};
-
-		const scope =
-			explicit ??
-			(options.app === undefined ? config.secrets : apps[options.app]?.secrets);
-		if (!scope) return {};
-
-		const resolved = resolveScopes(scope, config.secrets);
+		const resolved = commandSecretScopes(
+			{ secrets: config.secrets, apps },
+			options.app,
+			explicit,
+		);
 		if (resolved.length === 0) return {};
 
 		const layers = await Promise.all(

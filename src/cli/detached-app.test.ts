@@ -2,7 +2,12 @@ import { expect, it } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { signalProcessTree } from "../core/process/signal-tree";
-import { envWith, until, useTempDirs } from "../core/test-env.testing";
+import {
+	envWith,
+	freePorts,
+	until,
+	useTempDirs,
+} from "../core/test-env.testing";
 import { standInForWatchdog } from "../core/watchdog.testing";
 import { CLI, spawnCli } from "./cli.testing";
 
@@ -15,9 +20,7 @@ for (const stop of ["command", "SIGINT"] as const) {
 			join(root, "package.json"),
 			JSON.stringify({ name: "detached-test", private: true }),
 		);
-		const probe = Bun.serve({ port: 0, fetch: () => new Response("ok") });
-		const port = Number(probe.port);
-		probe.stop(true);
+		const [port] = freePorts(1);
 
 		const marker = join(root, "child.pid");
 		const env = {
@@ -95,12 +98,10 @@ for (const stop of ["command", "SIGINT"] as const) {
 				child.kill("SIGINT");
 			}
 
-			await Promise.race([
-				child.exited,
-				Bun.sleep(10000).then(() => {
-					throw new Error("Run did not stop");
-				}),
-			]);
+			await until(() => child.exitCode !== null, {
+				what: "the run to stop",
+				timeoutMs: 10_000,
+			});
 			await expect(fetch(`http://localhost:${port}`)).rejects.toThrow();
 			expect((await output) + (await errors)).toContain(
 				"the app detached from buncargo; it will be stopped with the run",

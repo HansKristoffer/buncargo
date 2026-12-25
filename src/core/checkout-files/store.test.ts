@@ -234,21 +234,20 @@ describe("withStoreLock", () => {
 	it("serializes holders", async () => {
 		const dir = join(tempDir("buncargo-store-"), "store");
 		const events: string[] = [];
-		let release: () => void = () => {};
-		const gate = new Promise<void>((resolve) => {
-			release = resolve;
-		});
+		const started = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
 		const first = withStoreLock(dir, async () => {
 			events.push("first in");
-			await gate;
+			started.resolve();
+			await gate.promise;
 			events.push("first out");
 		});
+		await started.promise;
 		const second = withStoreLock(dir, () => {
 			events.push("second in");
 		});
-		// The first body is already waiting on the gate: it ran synchronously.
 		events.push("released");
-		release();
+		gate.resolve();
 		await Promise.all([first, second]);
 		expect(events).toEqual(["first in", "released", "first out", "second in"]);
 	});

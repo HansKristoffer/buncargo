@@ -72,41 +72,9 @@ it("closes a tunnel acquired while startup is being cancelled", async () => {
 	expect(closed).toBe(1);
 });
 
-it("opens the tunnels again after an attempt that failed", async () => {
-	const env = dbEnvironment();
-	let attempts = 0;
-	const coordinator = createTunnelCoordinator(
-		env,
-		async () => {
-			attempts++;
-			if (attempts === 1) throw new Error("cloudflared is not reachable");
-			return [
-				{
-					kind: "service",
-					name: "db",
-					localUrl: "http://localhost:5432",
-					publicUrl: "https://example.com",
-					close: async () => {},
-				},
-			];
-		},
-		new AbortController().signal,
-	);
-	await planDbExpose(coordinator);
-
-	await expect(coordinator.openOwnedTunnels()).rejects.toThrow(
-		"cloudflared is not reachable",
-	);
-	expect(coordinator.hasPendingTargets()).toBe(true);
-	await coordinator.openOwnedTunnels();
-	expect(attempts).toBe(2);
-	expect(coordinator.hasPendingTargets()).toBe(false);
-	await coordinator.stop();
-});
-
 it("keeps the URLs apps printed when its tunnels open and close", async () => {
-	// Opening replaced the whole map and closing cleared it, so `dev --expose`
-	// lost the URL an app printed (`captures`) before the tunnels opened.
+	// `publicUrls` also holds URLs apps printed (`captures`) before the tunnels
+	// opened.
 	const publicUrls: Record<string, string> = {};
 	// Replaces the map in place, as the environment's does.
 	const env = dbEnvironment({

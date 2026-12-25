@@ -1,24 +1,21 @@
 import { isRecord, isString } from "hanzio";
-import type { InstalledBarInfo } from "./menubar";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
 import { chownToInvokingUser, stateFilePath } from "./state-paths";
 import { compareVersions } from "./version";
 
 /**
- * Whether the installed BuncargoBar is too old. The CLI is its only updater
- * (see `core/menubar.ts`): it updates an app that cannot decode this CLI's
- * `runs.json` (its menu is empty) without asking, and only hints at a newer
- * release otherwise. The answer is cached: `dev` runs far more often than
- * GitHub's 60 anonymous requests per hour per IP allow.
+ * What `buncargo dev` remembers about BuncargoBar releases. Behind a file,
+ * because `dev` runs far more often than GitHub's 60 anonymous requests per
+ * hour per IP allow.
  */
 
 const BAR_CHECK_FILENAME = "bar-check.json";
 const CACHE_VERSION = 2;
 
-/** Normal cadence. The app being one release behind is not urgent. */
-const HINT_TTL_MS = 24 * 60 * 60 * 1000;
-/** When the app cannot read the registry at all, a day-old answer is too old. */
-const REQUIRED_TTL_MS = 60 * 60 * 1000;
+/** How long an answer about newer releases holds. */
+export const HINT_TTL_MS = 24 * 60 * 60 * 1000;
+/** How long a failed update of an app that cannot read `runs.json` is not retried. */
+export const REQUIRED_TTL_MS = 60 * 60 * 1000;
 
 export interface BarCheckCache {
 	version: number;
@@ -27,6 +24,8 @@ export interface BarCheckCache {
 	latestVersion?: string;
 	/** The version whose hint has already been printed. */
 	hintedVersion?: string;
+	/** The last check was a required update, and it failed. */
+	updateFailed?: boolean;
 }
 
 function parseBarCheckCache(value: unknown): BarCheckCache | undefined {
@@ -43,6 +42,7 @@ function parseBarCheckCache(value: unknown): BarCheckCache | undefined {
 		...(isString(value.hintedVersion) && {
 			hintedVersion: value.hintedVersion,
 		}),
+		...(value.updateFailed === true && { updateFailed: true }),
 	};
 }
 
@@ -63,56 +63,24 @@ export function writeBarCheckCache(
 	);
 }
 
-export type BarUpdateDecision =
-	/** Nothing to do, and nothing to say. */
-	| { action: "none" }
-	/** The app cannot read this CLI's registry. Update it now. */
-	| { action: "update" }
-	/** A newer release exists and the user has not been told about it yet. */
-	| { action: "hint"; version: string };
-
-export interface BarUpdateInput {
-	installed: InstalledBarInfo | undefined;
-	/** `REGISTRY_VERSION` from the run registry, the version this CLI writes. */
-	cliRegistryVersion: number;
-	/** Newest published release, when one is known. */
-	latestVersion?: string;
-	/** `hintedVersion` from the cache. */
-	hintedVersion?: string;
+/** The release to tell the user about, once per release. */
+export function releaseToHint(versions: {
+	/** The installed app's, or `undefined` for an unreadable plist. */
+	current: string | undefined;
+	latest: string | undefined;
+	hinted: string | undefined;
+}): string | undefined {
+	const { current, latest, hinted } = versions;
+	if (!current || !latest || latest === hinted) return undefined;
+	return compareVersions(latest, current) > 0 ? latest : undefined;
 }
 
-/** The whole policy, as a pure function, apart from fetching and printing. */
-export function decideBarUpdate(input: BarUpdateInput): BarUpdateDecision {
-	const { installed, cliRegistryVersion, latestVersion, hintedVersion } = input;
-
-	// Not installed is the offer's business, not the updater's.
-	if (!installed) return { action: "none" };
-
-	if (installed.registryVersion < cliRegistryVersion) {
-		return { action: "update" };
-	}
-
-	const current = installed.version;
-	if (!current || !latestVersion) return { action: "none" };
-	if (compareVersions(latestVersion, current) <= 0) return { action: "none" };
-	// Once per release: a hint that reappears on every `dev` is noise.
-	if (hintedVersion === latestVersion) return { action: "none" };
-	return { action: "hint", version: latestVersion };
-}
-
-/** Whether the cached answer is still good enough to skip the network. */
 export function isCacheFresh(
-	cache: BarCheckCache | undefined,
-	options: { required: boolean; now?: number },
+	cache: Pick<BarCheckCache, "checkedAt">,
+	ttlMs: number,
+	now: number = Date.now(),
 ): boolean {
-	if (!cache) return false;
-
-	const checkedAt = Date.parse(cache.checkedAt);
-	if (Number.isNaN(checkedAt)) return false;
-
-	const age = (options.now ?? Date.now()) - checkedAt;
-
+	const age = now - Date.parse(cache.checkedAt);
 	// A clock that moved backwards makes every cache look fresh forever.
-	if (age < 0) return false;
-	return age < (options.required ? REQUIRED_TTL_MS : HINT_TTL_MS);
+	return age >= 0 && age < ttlMs;
 }

@@ -52,8 +52,6 @@ describe("selectProfileApps", () => {
 	});
 });
 
-// It read `apps: "all"` as the app names "a", "l" and "l", so `start` and
-// `dev --detach` refused the profile that attached `dev` runs.
 it("plans every app of a profile with apps: all for start and dev --detach", async () => {
 	const root = tempDir("buncargo-profile-all-");
 	const config = {

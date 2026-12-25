@@ -67,7 +67,7 @@ it.each(["starting", "identity-refused"])(
 	"retains an exclusive lease when its holder is %s",
 	async (state) => {
 		const owner = source("owner");
-		await acquireAppLeases(owner, apps, { takeover: { kind: "none" } });
+		await acquireAppLeases(owner, apps, { takeover: new Set() });
 		await publishCurrentRun(owner, PUBLISHED);
 		if (state === "identity-refused") {
 			// Deliberately mismatched: this test must never signal the test process.
@@ -84,7 +84,7 @@ it.each(["starting", "identity-refused"])(
 		}
 		await expect(
 			acquireAppLeases(source("contender"), apps, {
-				takeover: { kind: "all" },
+				takeover: "all",
 			}),
 		).rejects.toThrow("Could not stop fixture:exclusive");
 		expect((await readLeases()).map((lease) => lease.sessionId)).toEqual([
@@ -98,11 +98,11 @@ it.each(["starting", "identity-refused"])(
 // not refused after the other run's server was stopped.
 it("moves the lease of an app this run already took over without asking", async () => {
 	const owner = source("owner");
-	await acquireAppLeases(owner, apps, { takeover: { kind: "none" } });
+	await acquireAppLeases(owner, apps, { takeover: new Set() });
 	await publishCurrentRun(owner, PUBLISHED);
 	await expect(
 		acquireAppLeases(source("contender"), apps, {
-			takeover: { kind: "apps", names: new Set(["web"]) },
+			takeover: new Set(["web"]),
 			interactive: false,
 			confirm: () => {
 				throw new Error("must not ask");
@@ -113,7 +113,7 @@ it("moves the lease of an app this run already took over without asking", async 
 	// Another app taken over is no answer for this one.
 	await expect(
 		acquireAppLeases(source("contender"), apps, {
-			takeover: { kind: "apps", names: new Set(["api"]) },
+			takeover: new Set(["api"]),
 			interactive: false,
 		}),
 	).rejects.toThrow("fixture:exclusive is in use by another run.");
@@ -131,12 +131,12 @@ describe("a lease held by another run", () => {
 
 	it("skips an essential: false app without a terminal, naming the holder", async () => {
 		await acquireAppLeases(source("owner"), optionalApps, {
-			takeover: { kind: "none" },
+			takeover: new Set(),
 		});
 		const { skipped } = await acquireAppLeases(
 			source("contender"),
 			optionalApps,
-			{ takeover: { kind: "none" }, interactive: false },
+			{ takeover: new Set(), interactive: false },
 		);
 
 		expect(skipped.map((skip) => [skip.app, skip.key])).toEqual([
@@ -159,14 +159,14 @@ describe("a lease held by another run", () => {
 
 	it("asks in a terminal, and Enter starts the run without the app", async () => {
 		await acquireAppLeases(source("owner"), optionalApps, {
-			takeover: { kind: "none" },
+			takeover: new Set(),
 		});
 		const asked: string[][] = [];
 		const { skipped } = await acquireAppLeases(
 			source("contender"),
 			optionalApps,
 			{
-				takeover: { kind: "none" },
+				takeover: new Set(),
 				interactive: true,
 				confirm: async (lines) => {
 					asked.push(lines);
@@ -184,10 +184,10 @@ describe("a lease held by another run", () => {
 
 	it("refuses the run for an essential app, with the takeover flag", async () => {
 		await acquireAppLeases(source("owner"), apps, {
-			takeover: { kind: "none" },
+			takeover: new Set(),
 		});
 		const refusal = acquireAppLeases(source("contender"), apps, {
-			takeover: { kind: "none" },
+			takeover: new Set(),
 			interactive: false,
 		});
 		await expect(refusal).rejects.toBeInstanceOf(CliError);
@@ -201,7 +201,7 @@ describe("a lease held by another run", () => {
 
 	it("does not prompt or skip when the lease is free", async () => {
 		const { skipped } = await acquireAppLeases(source("solo"), optionalApps, {
-			takeover: { kind: "none" },
+			takeover: new Set(),
 			interactive: true,
 			confirm: () => {
 				throw new Error("must not ask");

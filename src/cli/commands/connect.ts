@@ -12,8 +12,8 @@ import {
 import { openUrl } from "../../core/open-url";
 import { connectOrigin } from "../../core/runtime-flags";
 import {
-	type AnyCommand,
 	BASE_EXITS,
+	type Command,
 	defineCommand,
 	defineGroup,
 } from "../command-spec";
@@ -85,7 +85,7 @@ function targetCommand(
 	name: string,
 	summary: string,
 	act: (id: string) => Promise<unknown>,
-): AnyCommand {
+): Command {
 	return defineCommand({
 		spec: {
 			name: `connect ${name}`,

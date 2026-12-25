@@ -26,8 +26,6 @@ function output(tails: Record<string, string[]>, failed: string[] = []) {
 }
 
 describe("describeDevFailure", () => {
-	// An agent re-ran a 200-second `dev` with `grep -B5 -A25` to find which
-	// seeder failed.
 	it("names a failed seed, with its last lines and the setup warnings", () => {
 		const error = new SeedFailedError({
 			status: "failed",
@@ -41,6 +39,7 @@ describe("describeDevFailure", () => {
 		expect(failure.cause).toBe(
 			"The seed failed with exit code 1: `bun run db/seed.ts`",
 		);
+		expect(failure.code).toBe("SEED_FAILED");
 		expect(failure.step).toBe("seed");
 		expect(failure.output).toHaveLength(FAILURE_OUTPUT_LINES);
 		expect(failure.output.at(-1)).toBe("dataQualityDuplicatesSeeder failed");
@@ -50,8 +49,6 @@ describe("describeDevFailure", () => {
 		]);
 	});
 
-	// An app that exited with MISSING_SECRETS during start: the agent never
-	// saw its output.
 	it("names the app an error is about and shows its last lines", () => {
 		const failure = describeDevFailure(
 			new AppFailure("api", "exited", 'App "api" exited with code 1'),
@@ -73,7 +70,7 @@ describe("describeDevFailure", () => {
 		});
 	});
 
-	it("classifies INFISICAL_AUTH_EXPIRED, SEED_FAILED, and PORT_EXHAUSTED codes", () => {
+	it("classifies an error by the code it carries", () => {
 		const auth = describeDevFailure(
 			new InfisicalLoginError(
 				"https://eu.infisical.com",
@@ -83,17 +80,6 @@ describe("describeDevFailure", () => {
 		);
 		expect(auth.code).toBe("INFISICAL_AUTH_EXPIRED");
 		expect(auth.cause).toContain("INFISICAL_AUTH_EXPIRED");
-
-		const seed = describeDevFailure(
-			new SeedFailedError({
-				status: "failed",
-				result: { exitCode: 1, stdout: "", stderr: "" },
-				command: "bun seed",
-				tail: ["boom"],
-			}),
-			{ setupHints: [] },
-		);
-		expect(seed.code).toBe("SEED_FAILED");
 
 		const ports = describeDevFailure(
 			new PortBlockExhaustedError({
@@ -108,8 +94,8 @@ describe("describeDevFailure", () => {
 		expect(ports.code).toBe("PORT_EXHAUSTED");
 	});
 
-	// A health check's message names a URL, not the app; another app's row
-	// already said `failed`, and the block showed that app's output.
+	// A health check's message names a URL, not the app, and another app may read
+	// `failed`.
 	it("names the app of an app failure whose message does not", () => {
 		const failure = describeDevFailure(
 			new AppFailure(

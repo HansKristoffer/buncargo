@@ -32,7 +32,7 @@ Traps in the cross-cutting modules of `src/core/`. Who owns which concern is the
   `failureCode`, `cliMessage` and `hints` generically so adding a domain error does not pull its
   subsystem into the CLI's static import graph.
 - `scope.ts` owns `ResourceScope` (`withScope`, LIFO finalizers, `onFailure` rollback,
-  `deferParallel`, `move()` ownership handoff for library `start()`), `startBackgroundTask`
+  `move()` ownership handoff for library `start()`), `startBackgroundTask`
   (parent-signal cleanup plus backpressured `interrupt()` that aborts and drains), `acquireChecked`
   (releases a resource if the signal aborted mid-acquire), and `KeyedSerializer` (per-key
   serialization and single-queued coalescing for restarts, seeds and reactive links).

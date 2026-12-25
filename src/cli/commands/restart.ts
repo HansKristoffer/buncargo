@@ -58,7 +58,7 @@ interface RestartTimeouts {
 	fallbackMs: number;
 }
 
-const RESTART_TIMEOUTS: RestartTimeouts = {
+export const RESTART_TIMEOUTS: RestartTimeouts = {
 	takenMs: 5_000,
 	answerMs: 10_000,
 	fallbackMs: REGISTRY_FALLBACK_MS,

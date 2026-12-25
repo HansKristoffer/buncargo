@@ -1,25 +1,4 @@
-/**
- * Extract `--config <path>` / `--config=<path>` from CLI argv before command
- * dispatch, so every command accepts it before the command name, and built-in
- * non-forwarding commands also accept it after the command name without
- * leaking past `--` or colliding with forwarded/integration flags.
- */
-
-interface ExtractedConfigFlag {
-	readonly configPath?: string;
-	readonly args: string[];
-	readonly asksForHelp: boolean;
-	readonly error?: string;
-}
-
-interface ExtractConfigOptions {
-	/**
-	 * Whether a command name is a built-in CLI command. Unknown / integration
-	 * commands only accept leading `--config` before the command name so their
-	 * own `--config` flag is never stolen.
-	 */
-	readonly isBuiltInCommand: (name: string) => boolean;
-}
+import { CliError } from "./errors";
 
 /**
  * Built-in commands whose arguments include free-form tokens or child-command
@@ -27,10 +6,15 @@ interface ExtractConfigOptions {
  */
 const FORWARD_CONFIG_COMMANDS = new Set(["prisma", "send", "exec", "run"]);
 
+/**
+ * Take `--config <path>` / `--config=<path>` out of the CLI's argv, up to `--`.
+ * Every command takes it before its name. After it, only a built-in one that
+ * forwards nothing: an integration's own `--config` is never stolen.
+ */
 export function extractConfigFlag(
 	args: readonly string[],
-	options: ExtractConfigOptions,
-): ExtractedConfigFlag {
+	isBuiltInCommand: (name: string) => boolean,
+): { configPath?: string; args: string[] } {
 	const separator = args.indexOf("--");
 	const end = separator === -1 ? args.length : separator;
 	const asksForHelp = args
@@ -49,7 +33,7 @@ export function extractConfigFlag(
 			// The first is the command: what follows one of these is its own.
 			const isCommand = kept.length === 1;
 			const ownsRest =
-				FORWARD_CONFIG_COMMANDS.has(arg) || !options.isBuiltInCommand(arg);
+				FORWARD_CONFIG_COMMANDS.has(arg) || !isBuiltInCommand(arg);
 			if (isCommand && ownsRest) break;
 			continue;
 		}
@@ -61,14 +45,14 @@ export function extractConfigFlag(
 		// `--help` still prints with a `--config` that would be refused.
 		if (asksForHelp) continue;
 
-		if (isMissing || configPath !== undefined) {
-			const error = isMissing
-				? "--config requires a value: --config=<path>."
-				: "--config is given twice.";
-			return { args: [...args], asksForHelp, error };
+		if (isMissing) {
+			throw new CliError("--config requires a value: --config=<path>.");
+		}
+		if (configPath !== undefined) {
+			throw new CliError("--config is given twice.");
 		}
 		configPath = value;
 	}
 
-	return { configPath, args: [...kept, ...args.slice(index)], asksForHelp };
+	return { configPath, args: [...kept, ...args.slice(index)] };
 }

@@ -6,6 +6,7 @@ import { printStream, RunOutput } from "../core/process/run-output";
 import { isInteractive } from "../core/prompt";
 import { colorizeName, prefixWidth } from "../core/style";
 import type {
+	AnyDevEnvironment,
 	LinkInspection,
 	ResolvedApp,
 	ResolvedEgressGuardConfig,
@@ -256,13 +257,7 @@ export function appActions(
 }
 
 /** How the info overlay names the run's hosts, or `undefined` without named hosts. */
-export function hostsModeLabel(
-	hosts: {
-		readonly active: boolean;
-		readonly mode: "loopback" | "tailscale";
-		readonly tld: string;
-	} | null,
-): string | undefined {
+function hostsModeLabel(hosts: AnyDevEnvironment["hosts"]): string | undefined {
 	if (!hosts?.active) return undefined;
 	return hosts.mode === "tailscale" ? "tailscale" : `https://*.${hosts.tld}`;
 }
@@ -273,7 +268,7 @@ export function formatTuiInfoLines(input: {
 	root: string;
 	portOffset: number;
 	profile?: string;
-	hostsMode?: string;
+	hosts: AnyDevEnvironment["hosts"];
 	egressGuard?: ResolvedEgressGuardConfig;
 	ports: Readonly<Record<string, number | undefined>>;
 	urls: Readonly<Record<string, string | undefined>>;
@@ -289,11 +284,12 @@ export function formatTuiInfoLines(input: {
 	links: readonly LinkInspection[];
 }): string[] {
 	const lines: string[] = [];
+	const hostsMode = hostsModeLabel(input.hosts);
 	const meta = [
 		pc.bold(input.projectName),
 		input.profile ? `profile: ${pc.cyan(input.profile)}` : undefined,
 		`offset: +${input.portOffset}`,
-		input.hostsMode ? `hosts: ${input.hostsMode}` : undefined,
+		hostsMode ? `hosts: ${hostsMode}` : undefined,
 		input.egressGuard?.enabled
 			? `egress: ${input.egressGuard.mode}`
 			: undefined,

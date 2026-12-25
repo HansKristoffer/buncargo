@@ -85,7 +85,7 @@ function isolate() {
 	// A test's `gc` looks for checkouts' temp folders in an empty folder of its
 	// own, never the real `/tmp`, where a deleted real checkout's would go; and
 	// the Firebase integration makes its `bcfb-*` folder there too, which the
-	// run removes. Straight in `/tmp`, 426 had piled up on one machine.
+	// run removes.
 	// Under `/tmp`, not macOS's long `/var/folders/…/T`: a Functions emulator
 	// socket inside must stay under 104 bytes.
 	const tempParents = mkdtempSync(

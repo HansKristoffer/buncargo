@@ -12,16 +12,18 @@ import {
 	type BarFolders,
 	type BarRelease,
 	type BundleCopy,
+	barDecline,
 	downloadBarRelease,
 	getBarManifestPath,
 	installDirectory,
+	isBarOfferDisabled,
 	readBarManifest,
 	readBundleInfo,
 	readInstalledBarInfo,
 	removeInstalledBars,
 	replaceBundle,
 } from "./menubar";
-import { useTempHome } from "./test-env.testing";
+import { NOT_CI, useTempHome, withEnv } from "./test-env.testing";
 
 const home = useTempHome();
 
@@ -117,6 +119,27 @@ describe("readBarManifest", () => {
 	it("keeps only the fields that check out", () => {
 		writeManifest({ cli: { program: 1 }, extra: true });
 		expect(readBarManifest()).toEqual(manifest);
+	});
+});
+
+describe("the install offer", () => {
+	it("is off in CI and behind BUNCARGO_BAR=0", () => {
+		const disabledIn = (env: Record<string, string>) =>
+			withEnv(
+				{ ...NOT_CI, BUNCARGO_BAR: undefined, ...env },
+				isBarOfferDisabled,
+			);
+		expect(disabledIn({ CI: "true" })).toBe(true);
+		expect(disabledIn({ BUNCARGO_BAR: "0" })).toBe(true);
+		expect(disabledIn({})).toBe(false);
+	});
+
+	it("remembers a decline until it is reset", () => {
+		expect(barDecline.has()).toBe(false);
+		barDecline.persist();
+		expect(barDecline.has()).toBe(true);
+		barDecline.clear();
+		expect(barDecline.has()).toBe(false);
 	});
 });
 

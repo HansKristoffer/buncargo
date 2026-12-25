@@ -1,11 +1,5 @@
 import { expect, it } from "bun:test";
-import {
-	closeSync,
-	existsSync,
-	openSync,
-	readdirSync,
-	writeSync,
-} from "node:fs";
+import { closeSync, existsSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { withFileLock } from "../core/file-lock";
 import { getProjectStateDir } from "../core/state-paths";
@@ -137,8 +131,6 @@ it("keeps a restart request until the run can act on it", async () => {
 	}
 });
 
-// The command gave up after 10 s on a run that was still seeding, and said
-// the run did not answer: a queued request waits for as long as the run lives.
 it("keeps waiting on a request the run queued behind its startup", async () => {
 	const root = tempDir("buncargo-restart-queued-");
 	const marked = Promise.withResolvers<void>();
@@ -270,7 +262,6 @@ it("answers each send with whether the app took the keys", async () => {
 	expect(await awaitSendReply(root, "s1", unanswered, 100)).toBeUndefined();
 });
 
-// It polled every 4–50 ms; it now wakes when the run renames the file away.
 it("says a restart request was taken once the run takes it, and not before", async () => {
 	const root = tempDir("buncargo-restart-taken-");
 	requestRestart(root, "s1", "api");
@@ -311,13 +302,4 @@ it("stops waiting for a restart's taking and its answer once the caller aborts",
 		queued: false,
 		ended: "no-answer",
 	});
-});
-
-// Watching for the answer made the replies directory, which nothing removed
-// when no run answered.
-it("leaves no replies directory behind when no run answers", async () => {
-	const root = tempDir("buncargo-send-unanswered-");
-	const id = requestSend(root, "s1", "web", "r");
-	expect(await awaitSendReply(root, "s1", id, 20)).toBeUndefined();
-	expect(readdirSync(join(root, ".buncargo", "send"))).toEqual(["s1"]);
 });

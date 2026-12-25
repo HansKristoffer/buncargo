@@ -104,13 +104,11 @@ import {
 async function checkSetupChecks(
 	report: DoctorReport,
 	env: AnyDevEnvironment,
-	reachable: Reachable,
 ): Promise<CheckResult[]> {
 	const internals = internalsOf(env);
 	const checks = allChecks(env, internals.config.setupChecks, {
 		egressGuardEnabled: internals.config.egressGuard?.enabled,
 		tasks: internals.config.tasks,
-		runtimeUp: () => reachable.has(env.containerRuntime),
 	});
 	const results = await runChecks(checks, buildCheckContext(env, internals));
 
@@ -1075,7 +1073,7 @@ async function doctor(
 			(target) => checkNamedHosts(target, env, hostsFix),
 			(target) => checkLinks(target, env, registry),
 			async (target) => {
-				const results = await checkSetupChecks(target, env, reachable);
+				const results = await checkSetupChecks(target, env);
 				if (profile === undefined)
 					await checkOtherProfiles(target, env, results);
 			},

@@ -102,18 +102,15 @@ async function watchingRuns<T>(
 ): Promise<T> {
 	const runs = watchCheckoutRuns(root, { fallbackMs: REGISTRY_FALLBACK_MS });
 	let interrupted: WaitSignal | undefined;
-	const listeners = WAIT_SIGNALS.map((signal) => {
-		const listener = () => {
-			interrupted ??= signal;
-			runs.wake();
-		};
-		process.on(signal, listener);
-		return { signal, listener };
-	});
+	const interrupt = (signal: WaitSignal) => {
+		interrupted ??= signal;
+		runs.wake();
+	};
+	for (const signal of WAIT_SIGNALS) process.on(signal, interrupt);
 	try {
 		return await use(runs, () => interrupted);
 	} finally {
-		for (const { signal, listener } of listeners) process.off(signal, listener);
+		for (const signal of WAIT_SIGNALS) process.off(signal, interrupt);
 		runs.close();
 	}
 }

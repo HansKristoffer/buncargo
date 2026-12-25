@@ -58,24 +58,29 @@ function namedHostsFallbacks(text: string): string[] {
 		.filter((line) => line.startsWith("Named URLs unavailable:"));
 }
 
+/** Another live run (this process's parent) at `holder` serves `web`. */
+async function holdWebRoute(holder: string, port: number): Promise<void> {
+	await upsertHostRoutes(
+		[
+			{
+				hostname: "web.fixture.localhost",
+				port,
+				kind: "app",
+				name: "web",
+				root: holder,
+				pid: process.ppid,
+			},
+		],
+		{ owners: pidRouteOwners },
+	);
+}
+
 describe("reclaimAppRoute", () => {
 	// Run B took `web` over from this run, so the route moved to B; B exited
 	// and released it, and `web` restarted here.
 	it("claims a restarted app's route back after the run that took it over ended", async () => {
 		const other = process.ppid;
-		await upsertHostRoutes(
-			[
-				{
-					hostname: "web.fixture.localhost",
-					port: 3100,
-					kind: "app",
-					name: "web",
-					root,
-					pid: other,
-				},
-			],
-			{ owners: pidRouteOwners },
-		);
+		await holdWebRoute(root, 3100);
 
 		// While that run lives, the route stays its own.
 		await reclaimAppRoute({ root, hosts: hosts(true) }, "web");
@@ -189,19 +194,7 @@ describe("activateNamedHosts", () => {
 	it("keeps the existing owner and withdraws partial claims on a required hostname conflict", async () => {
 		const { env } = loopbackEnv();
 		env.hosts.requireLocalHttps = true;
-		await upsertHostRoutes(
-			[
-				{
-					hostname: "web.fixture.localhost",
-					port: 9876,
-					kind: "app",
-					name: "web",
-					root: "/another",
-					pid: process.ppid,
-				},
-			],
-			{ owners: pidRouteOwners },
-		);
+		await holdWebRoute("/another", 9876);
 		await expect(
 			activateNamedHosts(env, { enabled: true }, readyMachine()),
 		).rejects.toThrow("web.fixture.localhost");
@@ -275,19 +268,7 @@ describe("activateNamedHosts", () => {
 
 	it("serves the rest of the plan when another checkout holds one hostname", async () => {
 		const elsewhere = tempDir("buncargo-other-checkout-");
-		await upsertHostRoutes(
-			[
-				{
-					hostname: "web.fixture.localhost",
-					port: 4100,
-					kind: "app",
-					name: "web",
-					root: elsewhere,
-					pid: process.ppid,
-				},
-			],
-			{ owners: pidRouteOwners },
-		);
+		await holdWebRoute(elsewhere, 4100);
 		const { env, switches } = loopbackEnv();
 
 		const warnings = await activateNamedHosts(

@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSync } from "../core/process/exec";
 import { envWith, useTempDirs } from "../core/test-env.testing";
-import { CLI } from "./cli.testing";
+import { CLI, runCli } from "./cli.testing";
 
 const tempDir = useTempDirs();
 
@@ -30,22 +30,16 @@ describe("bin on Windows", () => {
 describe("aliases and BUNCARGO_CLI_NAME", () => {
 	it("routes `ps` to `ls` and respects BUNCARGO_CLI_NAME in hints", () => {
 		const dir = tempDir("buncargo-bin-alias-");
-		const [bun, bin] = CLI as [string, string];
+		const env = { NO_COLOR: "1", BUNCARGO_CLI_NAME: "kanpla-buncargo" };
 
-		const psHelp = runSync([bun, bin, "ps", "--help"], {
-			cwd: dir,
-			env: envWith({ NO_COLOR: "1", BUNCARGO_CLI_NAME: "kanpla-buncargo" }),
-		});
+		const psHelp = runCli(dir, ["ps", "--help"], { env });
 		expect(psHelp.exitCode).toBe(0);
 		expect(psHelp.stdout).toContain("Usage: kanpla-buncargo ls");
 		expect(psHelp.stderr).toContain(
 			"`kanpla-buncargo ps` is `kanpla-buncargo ls`; use `kanpla-buncargo ls`.",
 		);
 
-		const unknown = runSync([bun, bin, "nope-cmd"], {
-			cwd: dir,
-			env: envWith({ NO_COLOR: "1", BUNCARGO_CLI_NAME: "kanpla-buncargo" }),
-		});
+		const unknown = runCli(dir, ["nope-cmd"], { env });
 		expect(unknown.exitCode).toBe(1);
 		expect(unknown.stderr).toContain(
 			'Run "kanpla-buncargo help" for available commands.',

@@ -77,8 +77,7 @@ describe("decideSignal", () => {
 		});
 	});
 
-	// A double-tap (150-300ms) passes the echo filter, and exiting closed the
-	// pseudo-terminal of a Firebase emulator exporting its data on exit.
+	// Exiting closes the pseudo-terminal of an app exporting its data on exit.
 	it("only warns on a second signal while apps are still stopping, and exits on a third", () => {
 		const first = decideSignal({ kind: "running" }, "SIGINT", 0, ["firebase"]);
 		if (first.action !== "interrupt") throw new Error("unreachable");
@@ -121,20 +120,6 @@ describe("listenForInterrupts", () => {
 		}
 	});
 
-	it("exits on a second Ctrl-C once the apps are down, instead of waiting for the teardown", () => {
-		const { interrupts, forced, warned, advance } = listen();
-		try {
-			process.emit("SIGINT");
-			expect(forced).toEqual([]);
-			advance(SIGNAL_ECHO_MS);
-			process.emit("SIGINT");
-			expect(warned).toEqual([]);
-			expect(forced).toEqual([130]);
-		} finally {
-			interrupts.dispose();
-		}
-	});
-
 	it("names the apps still stopping on a second Ctrl-C, and exits on a third", () => {
 		const { interrupts, forced, warned, advance, stillStopping } = listen();
 		try {
@@ -158,7 +143,7 @@ describe("listenForInterrupts", () => {
 			stillStopping(["firebase"]);
 			process.emit("SIGINT");
 			stillStopping([]);
-			advance(5_000);
+			advance(SIGNAL_ECHO_MS);
 			process.emit("SIGINT");
 			expect(warned).toEqual([]);
 			expect(forced).toEqual([130]);

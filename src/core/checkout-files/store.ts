@@ -256,13 +256,10 @@ export async function withStoreLock<T>(
 	const lockDir = join(dir, ".lock");
 	const host = hostname();
 
-	// The first attempt is synchronous, so an uncontended body starts at once.
-	const taken =
-		tryTakeLock(lockDir, host) ||
-		(await pollUntil(() => tryTakeLock(lockDir, host), {
-			timeoutMs,
-			intervalMs: 20,
-		}));
+	const taken = await pollUntil(() => tryTakeLock(lockDir, host), {
+		timeoutMs,
+		intervalMs: 20,
+	});
 	if (!taken) {
 		const holder = readOwner(lockDir);
 		throw new Error(

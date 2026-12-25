@@ -4,22 +4,12 @@ import { interpolateCliName } from "../core/runtime-flags";
 import { CliError } from "./errors";
 
 /**
- * What an AI agent working in a buncargo checkout should know.
+ * What `buncargo help agents` prints: in code, so the copy an agent reads is
+ * the installed version's.
  *
- * `buncargo help agents` prints it, and `buncargo setup --agents` keeps a short
- * block in the project's `AGENTS.md` that points here. It lives in code rather
- * than in `docs/` so the copy an agent reads is always the installed version's.
- *
- * Every line answers something agents got wrong in real sessions: polling with
- * `sleep`, `nohup … & disown`, grepping the compose file for credentials,
- * `docker exec` into another worktree's database, `dev --reset` to "fix" a
- * migration.
- *
- * The core is short on purpose. Agents read it through `| head -60` or a grep,
- * and a 12 KB guide cut that way never showed its "Databases" and "When
- * something fails" sections, so the agents that hit a full port range started
- * Postgres with `docker run`. The rules that must not be missed and the
- * failure recipes come first; the rest is `help agents <topic>`.
+ * The core is short on purpose, because agents read it through `| head -60`:
+ * the rules that must not be missed and the failure recipes come first, the
+ * rest is `help agents <topic>`.
  */
 const CORE = `# buncargo for agents
 

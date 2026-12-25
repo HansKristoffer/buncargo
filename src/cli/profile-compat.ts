@@ -1,4 +1,3 @@
-import { isRecord } from "hanzio";
 import {
 	describeUnknownProfile,
 	profileAppLimit,
@@ -25,29 +24,6 @@ const RUNTIME_PROFILE_FIELDS = [
 	"tasks",
 ] as const;
 
-/** Structural equality for profile option values (handles functions and nested records). */
-function sameProfileValue(a: unknown, b: unknown): boolean {
-	if (Object.is(a, b)) return true;
-	if (typeof a === "function" && typeof b === "function") {
-		return a.toString() === b.toString();
-	}
-	if (Array.isArray(a) && Array.isArray(b)) {
-		return (
-			a.length === b.length &&
-			a.every((item, index) => sameProfileValue(item, b[index]))
-		);
-	}
-	if (isRecord(a) && isRecord(b)) {
-		const aKeys = Object.keys(a).filter((key) => a[key] !== undefined);
-		const bKeys = Object.keys(b).filter((key) => b[key] !== undefined);
-		if (aKeys.length !== bKeys.length) return false;
-		return aKeys.every(
-			(key) => Object.hasOwn(b, key) && sameProfileValue(a[key], b[key]),
-		);
-	}
-	return false;
-}
-
 /**
  * Whether switching from `activeProfileName` to `requestedProfileName` on a
  * live supervisor is purely additive (only changes selected apps) or changes
@@ -65,9 +41,11 @@ export function checkProfileCompatibility(
 	const requested = selectActiveProfile(profiles, requestedProfileName);
 	if (active === requested) return { compatible: true };
 
+	// Functions compare by reference: two closures from one factory have the
+	// same text and different options.
 	const diffFields: string[] = [];
 	for (const field of RUNTIME_PROFILE_FIELDS) {
-		if (!sameProfileValue(active?.[field], requested?.[field])) {
+		if (!Bun.deepEquals(active?.[field], requested?.[field])) {
 			diffFields.push(field);
 		}
 	}

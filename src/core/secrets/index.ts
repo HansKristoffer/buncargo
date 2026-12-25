@@ -16,9 +16,11 @@ export {
 export {
 	type CollectedScope,
 	collectScopes,
+	commandSecretScopes,
 	describeScope,
 	formatMissingRequiredSecrets,
 	type InfisicalScope,
+	integrationSecretScopes,
 	missingKeys,
 	missingRequiredSecrets,
 	requiredSecretKeys,

@@ -245,7 +245,7 @@ export interface CheckConfig {
 	testDeferred?: CheckTestDeferredConfig;
 	/**
 	 * Format with `bun fmt` before Biome: every file it knows, or only these
-	 * globs. `.prettierignore` still applies. Needs Bun 1.4.4. Default: off.
+	 * globs. `.prettierignore` still applies. Default: off.
 	 */
 	format?: boolean | readonly string[];
 	/**

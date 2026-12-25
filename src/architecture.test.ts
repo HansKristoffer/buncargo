@@ -283,9 +283,7 @@ describe("architecture", () => {
 
 	it("attaches every doc comment to a declaration", () => {
 		// A doc comment directly above another documents nothing: the editor
-		// and the reader take the second as the declaration's. One added
-		// between a function and its own doc took that function's
-		// documentation away.
+		// takes the second as the declaration's.
 		const stacked = /\*\/\n[ \t]*\/\*\*/;
 		const offenders = allTypeScriptFiles().filter((file) =>
 			stacked.test(readFileSync(join(ROOT, file), "utf8")),
@@ -314,15 +312,14 @@ describe("architecture", () => {
 
 	it("keeps the sweep out of the watchdog module every run loads", () => {
 		// core/watchdog.ts is on every run's path to ensureWatchdog. Its loop
-		// needs only the sweep's types; a value import once tripled its graph.
+		// needs only the sweep's types; a value import triples its graph.
 		const graph = importGraph("src/core/watchdog.ts");
 		expect(graph.has("src/container-runtime/sweep.ts")).toBe(false);
 	});
 
 	it("keeps the authoring entry free of what runs an environment", () => {
-		// Every config load imports `buncargo`; it once pulled in the whole
-		// library (about 360 modules). The environment, the loader and the
-		// CLI are `buncargo/api`.
+		// Every config load imports `buncargo`. The environment, the loader and
+		// the CLI are `buncargo/api`.
 		const forbidden = [...importGraph("src/index.ts")].filter((file) =>
 			/^src\/(api|cli|environment|loader|container-runtime|docker|apple-container|typecheck|planning|config\/validation|engine-checks)\//.test(
 				file,

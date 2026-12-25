@@ -20,15 +20,10 @@ import * as log from "./log";
 /**
  * Remove every buncargo container stack this user's buncargo started.
  *
- * Backs `dev --down --all`, which has no project config in scope, so it asks
- * every runtime that is up rather than assuming the one this repo prefers.
- * `down`, not `stop`: a stopped container is still a container, and this is
- * the command people reach for to get a clean machine.
- *
- * Only stacks a run or port claim in this user's `~/.buncargo` names, the same
- * rule the sweep follows: on a daemon several users share, another user's
- * stacks are listed here too, live runs' included. Those are named with the
- * command that removes each, for whoever owns them.
+ * Asks every runtime that is up, since `dev --down --all` has no config in
+ * scope. On a daemon several users share, another user's stacks are listed
+ * too, live runs' included: those are only named, with the command that
+ * removes each ({@link isKnownStack}).
  */
 export async function stopAllBuncargoEnvironments(
 	runtimes: ContainerRuntimeAdapter[],

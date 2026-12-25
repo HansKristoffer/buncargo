@@ -117,11 +117,12 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   in a terminal is asked about; without a terminal the run refuses and names `--takeover`.
 - **Checks** (`checks.ts`): core checks (`core-checks.ts`), then the config's, then integrations'.
   `dev` runs only `fast !== false` ones before anything starts and never stops on a warning;
-  `setup` offers each fix (`--yes` or CI runs them all; no terminal without `--yes` only reports)
-  and checks again. A check that throws has failed. A pass may carry a `detail` that tells a real
-  comparison from a vacuous pass. For generated files marked `gitignore`, `doctor` and `setup`
-  ask Git about all relative paths in one batch. The fix and the recheck each ask again so they
-  see any changes to `.gitignore` made by earlier fixes.
+  `setup` adds the container runtime's, which `dev` and `doctor` look at themselves, offers each
+  fix (`--yes` or CI runs them all; no terminal without `--yes` only reports) and checks again. A
+  check that throws has failed. A pass may carry a `detail` that tells a real comparison from a
+  vacuous pass. For generated files marked `gitignore`, `doctor` and `setup` ask Git about all
+  relative paths in one batch. The fix and the recheck each ask again so they see any changes to
+  `.gitignore` made by earlier fixes.
 - **Doctor** (`commands/inspect/doctor.ts`) checks the config's environment, or `--profile`'s.
   Without `--profile` it also builds each profile that overrides `integrations` and runs only the
   checks of the integrations that profile changes (an untouched one is the same object in both);
@@ -129,10 +130,9 @@ and `dev-tunnels.ts` hold the pieces it orchestrates.
   stays the default environment's. What those checks ask the machine is read once per doctor run
   (`shareReads`, `core/read-scope.ts`).
   - Doctor lists each candidate runtime's containers once, and that listing is the probe, as in
-    the sweep: port owners, the orphan sweep, prunable volumes and the "Container runtime is
-    running" check all read it. `runs.json` and liveness are read once beside it
-    (`readRunsAndLiveness`). Keep it that way: against a running Docker doctor spawns one
-    `docker ps` plus the prunable volumes' `docker volume ls`.
+    the sweep: port owners, the orphan sweep and prunable volumes all read it. `runs.json` and
+    liveness are read once beside it (`readRunsAndLiveness`). Keep it that way: against a running
+    Docker doctor spawns one `docker ps` plus the prunable volumes' `docker volume ls`.
   - With no services (`usesContainers`) it skips the runtime checks and never asks the runtime
     for human output; `--json` keeps its shape (`usesContainers: false`, `containers: []`).
   - A port held by a process under the checkout is named after the live run's app on it
@@ -244,7 +244,7 @@ leaves other requests replaces the file atomically so their waiters still see it
 The run answers each id in `<kind>/<session>.replies/<id>`. A restart request nobody takes is
 withdrawn (exit 3). `dev` reads the file from before its first spawn, so a pid means a reader
 if there is one. Waits wake on the rename or the reply (`watchRegistryFiles`) with a 250 ms
-fallback read. A replies directory a wait created is removed with it while empty.
+fallback read.
 
 - `send` reaches `output.screens`, so only an app with a pseudo-terminal reads keys.
 - `restart` never writes the app's row: only the run knows a restart began, and a library

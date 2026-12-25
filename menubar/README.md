@@ -39,8 +39,9 @@ background:
   is behind) → updated automatically, because its menu is empty until it is.
 - **A newer release exists** → one hint line, once per release.
 
-Answers are cached in `~/.buncargo/bar-check.json` (24 h, 1 h when an update is
-required) so `dev` does not spend GitHub's anonymous rate limit. `BUNCARGO_BAR=0`
+Answers are cached in `~/.buncargo/bar-check.json` for 24 h, and an automatic
+update that failed is not tried again for 1 h, so `dev` does not spend GitHub's
+anonymous rate limit. `BUNCARGO_BAR=0`
 and CI turn the whole thing off.
 
 ## Your other machines

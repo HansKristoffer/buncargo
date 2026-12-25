@@ -1,10 +1,4 @@
-import {
-	closeSync,
-	fstatSync,
-	openSync,
-	readFileSync,
-	writeFileSync,
-} from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { findLockfile } from "../core/package-manager";
 
@@ -42,18 +36,11 @@ const RACY_STAT_WINDOW_MS = 2_000;
 export function lockfileStamp(dir: string): string | undefined {
 	const found = findLockfile(dir);
 	if (!found) return undefined;
-	try {
-		const fd = openSync(found.path, "r");
-		try {
-			const stat = fstatSync(fd);
-			const hash = Bun.hash(readFileSync(fd)).toString();
-			return `${stat.mtimeMs}:${stat.size}:${hash}`;
-		} finally {
-			closeSync(fd);
-		}
-	} catch {
-		return undefined;
-	}
+	// Stat first: a rewrite in between leaves a stat that no longer matches,
+	// so the next check compares the hash.
+	const stat = statSync(found.path, { throwIfNoEntry: false });
+	const hash = hashFile(found.path);
+	return stat && hash && `${stat.mtimeMs}:${stat.size}:${hash}`;
 }
 
 /** Whether `stamp` still matches `lockPath` (fast-pathing on matching mtime+size). */

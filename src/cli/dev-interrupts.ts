@@ -4,19 +4,11 @@ import { RunInterrupted } from "../core/process/app-lifecycle";
 /**
  * How a `dev` run takes SIGINT, SIGTERM and SIGHUP.
  *
- * The first one interrupts: the run's signal aborts with `RunInterrupted`
- * (the reason the supervisor reads as "stop the apps, this is no failure"),
- * the run tears down, and it exits 128 + the signal's number whichever way it
- * got there.
- *
- * While the apps are still stopping, a second one only says which: an app
- * can take its `stopGraceMs` to save data (the Firebase emulators export for
- * up to a minute), and exiting closes the pseudo-terminal a TUI or
- * terminal-less app runs in, which ends it mid-save. A third one exits.
- * Once the apps are down, a second one exits at once, so a hung teardown
- * step never needs SIGKILL. The sweep reads a run that died without releasing
- * as a crash, and its containers wait out the idle hold. `ci` does the
- * opposite on purpose: its teardown removes a volume and must finish.
+ * The first one tears the run down, which exits 128 + the signal's number.
+ * While apps are still stopping, a second one only names them: exiting closes
+ * the pseudo-terminal of an app still saving data in its `stopGraceMs`. The
+ * next one exits, so a hung teardown never needs SIGKILL. `ci` differs on
+ * purpose: its teardown removes a volume and must finish.
  */
 
 export const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
@@ -99,11 +91,8 @@ interface RunInterrupts {
 }
 
 /**
- * Listen for the run's signals until `dispose()`. `stopping` names the apps
- * whose processes are still running; `warn` is called with them on a second
- * signal while there are any, and `forceExit` on the signal after that (or a
- * second one once there are none), with the first one's exit code. It must
- * not return.
+ * Listen for the run's signals until `dispose()`, acting on each
+ * {@link decideSignal}. `forceExit` must not return.
  */
 export function listenForInterrupts(options: {
 	clock: () => number;

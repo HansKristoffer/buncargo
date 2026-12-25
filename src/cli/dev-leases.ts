@@ -45,18 +45,16 @@ export function leaseSkipLines(skip: SkippedLeaseApp): string[] {
 
 /**
  * How `buncargo dev` answers an `exclusive` lease another live run holds:
- * taken over (an app the run's takeover decision covers, or a `y` to the
- * prompt: stop the holder's app, move the lease here), or left alone. Left
- * alone, an `essential: false` app (the Shopify CLI) is skipped and the
- * caller says so; an essential one refuses the run. Either way the message
- * names the holder's checkout and the flag that takes it over, so a run never
- * quietly starts without the app.
+ * taken over (the run's takeover decision, or a `y`), or left alone. Left
+ * alone, an `essential: false` app is skipped and an essential one refuses
+ * the run; either way the message names the holder and `--takeover`.
  */
 export function cliLeasePolicy(options: {
 	/** Read at each lease: a takeover earlier in the run widens it. */
 	takeover: () => TakeoverDecision;
-	/** Test seams; default to the real terminal. */
+	/** Whether to ask; default: whether there is a terminal. Not over the TUI. */
 	interactive?: boolean;
+	/** Test seam; defaults to a prompt. */
 	confirm?: (lines: string[]) => Promise<boolean>;
 }): LeasePolicy {
 	const interactive = options.interactive ?? isInteractive();

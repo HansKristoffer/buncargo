@@ -1,9 +1,10 @@
-import { statSync, writeFileSync, writeSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
 import { getErrorMessage } from "hanzio";
 // Not `../process`, whose index pulls the container backends into the daemon.
 import { isProcessAlive } from "../process/lifecycle";
 import { isMissingFile } from "../registry-file";
 import { shouldSyncHostsFile } from "../runtime-flags";
+import { writeStderrSync } from "../stderr";
 import { plural } from "../style";
 import {
 	certificateFingerprint,
@@ -56,18 +57,6 @@ export const SERVICE_CHECKOUT_RECHECK_MS = 10_000;
 export const CERTIFICATE_RECHECK_MS = 60 * 60_000;
 /** Minimum gap between two reload-failure lines in the service log. */
 const FAILURE_LOG_INTERVAL_MS = 60_000;
-
-/**
- * Write straight to fd 2: the service's stderr is a file, and a `console.error`
- * Bun buffers would never reach the log of a process that does not exit.
- */
-export function logDaemonError(message: string): void {
-	try {
-		writeSync(2, `${message}\n`);
-	} catch {
-		console.error(message);
-	}
-}
 
 /**
  * How long without a finished reload before the daemon exits for the supervisor
@@ -520,7 +509,7 @@ export async function runHostsDaemon({
 	// answer from separate route maps at random. Foreground only: under
 	// `KeepAlive` an exit here would be respawned at once.
 	if (!service && (await readProxyHealth(HOSTS_HTTPS_PORT)) !== undefined) {
-		logDaemonError(
+		writeStderrSync(
 			`[buncargo hosts] a daemon is already serving :${HOSTS_HTTPS_PORT}; nothing to do`,
 		);
 		return;
@@ -536,7 +525,7 @@ export async function runHostsDaemon({
 	});
 	let consecutiveFailures = 0;
 	const failureLog = createThrottledFailureLog({
-		log: logDaemonError,
+		log: writeStderrSync,
 		now: Date.now,
 		intervalMs: FAILURE_LOG_INTERVAL_MS,
 	});
@@ -547,7 +536,7 @@ export async function runHostsDaemon({
 		try {
 			await run();
 			if (consecutiveFailures > 0) {
-				logDaemonError(
+				writeStderrSync(
 					`[buncargo hosts] reload recovered after ${plural(consecutiveFailures, "failed attempt")}`,
 				);
 			}
@@ -565,7 +554,7 @@ export async function runHostsDaemon({
 	// known to work, so it drives the repair.
 	const onStale = createStallHandler({
 		reload: () => void reloadOrReport(() => reloader.reload("recovery")),
-		log: logDaemonError,
+		log: writeStderrSync,
 		exit: exitDaemon,
 	});
 	const pruneRoutes = createCachedRoutePruner({
@@ -593,7 +582,7 @@ export async function runHostsDaemon({
 				onStale,
 			}),
 		syncHostsFile: shouldSyncHostsFile() ? syncHostsFile : undefined,
-		log: logDaemonError,
+		log: writeStderrSync,
 		now: Date.now,
 		onIdleExit: () => exitDaemon(0),
 		onRequest: activity.note,

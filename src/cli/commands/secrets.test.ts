@@ -52,9 +52,8 @@ const apps = `apps: { api: { port: 3000, devCommand: "true" }, web: { port: 3001
 it("names the apps when --app is unknown", () => {
 	const { code, stderr } = secretsLs(apps, ["--app=nope"]);
 	expect(code).toBe(1);
-	expect(stderr).toContain(
-		'Unknown app "nope". Apps in dev.config.ts: api, web.',
-	);
+	expect(stderr).toContain("Unknown app in --app: nope.");
+	expect(stderr).toContain("Configured apps: api, web");
 });
 
 it("names the config change that gives an app a scope", () => {

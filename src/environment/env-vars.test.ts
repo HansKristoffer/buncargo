@@ -37,8 +37,7 @@ it("prints the declared input in env, and none of the rest of the shell", () => 
 });
 
 it("lets an app's own staticEnv win over an integration's appEnv", () => {
-	// D10: the user's values win everywhere. Firebase's per-checkout TMPDIR
-	// used to replace the one the app's config set.
+	// The user's values win everywhere, here over Firebase's per-checkout TMPDIR.
 	const env = createDevEnvironment(
 		{
 			projectPrefix: "envvars",

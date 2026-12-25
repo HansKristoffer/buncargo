@@ -109,10 +109,7 @@ export type EnvOverrides = Record<string, string | undefined>;
  * Every CI signal unset: spread into overrides to look like a developer's
  * machine, for behaviour buncargo turns off in CI (named hosts, Docker
  * auto-start).
- *
- * Clearing `CI` alone was wrong on exactly one machine: the GitHub Actions
- * runner, which also sets `GITHUB_ACTIONS`. The names come from
- * {@link CI_ENV_VARS}, so they cannot drift from the detector.
+ * `CI` alone is not enough: GitHub Actions also sets `GITHUB_ACTIONS`.
  */
 export const NOT_CI: EnvOverrides = Object.fromEntries(
 	CI_ENV_VARS.map((name) => [name, undefined]),

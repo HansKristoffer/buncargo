@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
+import {
+	claimFirstRunPrompt,
+	isInteractive,
+	resetFirstRunPrompt,
+} from "./prompt";
 
 /**
  * readline holds the terminal in raw mode while it asks, so Ctrl-C arrives as
@@ -56,4 +61,24 @@ describe("askChoice at a terminal", () => {
 		expect(result.output).toContain("answer: true");
 		expect(result.exitCode).toBe(0);
 	});
+});
+
+// Stacking two setup questions is the onboarding buncargo avoids.
+it("lets only one first-run prompt fire per run", () => {
+	resetFirstRunPrompt();
+	expect(claimFirstRunPrompt()).toBe(true);
+	expect(claimFirstRunPrompt()).toBe(false);
+});
+
+it("needs a terminal on stdin as well as stdout", () => {
+	const { stdin, stdout } = process;
+	const before = [stdin.isTTY, stdout.isTTY];
+	try {
+		[stdin.isTTY, stdout.isTTY] = [true, true];
+		expect(isInteractive()).toBe(true);
+		stdin.isTTY = false;
+		expect(isInteractive()).toBe(false);
+	} finally {
+		[stdin.isTTY, stdout.isTTY] = before;
+	}
 });

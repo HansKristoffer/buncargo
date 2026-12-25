@@ -7,6 +7,7 @@ import {
 } from "node:net";
 import { join } from "node:path";
 import { createDevEnvironment, internalsOf } from "../../environment";
+import type { AnyDevEnvironment } from "../../types";
 import { listenLoopback } from "../connect/endpoint";
 import { rememberNodeVersion } from "../node-installs";
 import { useFakeInfisical } from "../secrets/fake-infisical.testing";
@@ -309,6 +310,19 @@ describe("egressGuard proxy", () => {
 	const connectVia = (port: number, host: string) =>
 		sendRaw(port, `CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`);
 
+	const expectOnlyUnleash = async (proxy: string) => {
+		const port = Number(new URL(proxy).port);
+		expect(await connectVia(port, "unleash.invalid")).toContain(
+			"502 Bad Gateway",
+		);
+		expect(await connectVia(port, "other.invalid")).toContain("403 Forbidden");
+	};
+
+	const startEnv = async (env: Pick<AnyDevEnvironment, "start" | "stop">) => {
+		await env.start({ watchdog: false, verbose: false });
+		closers.push(() => env.stop({ verbose: false }));
+	};
+
 	it("blocks non-allowlisted HTTP and CONNECT requests with 403 and says so", async () => {
 		const said: string[] = [];
 		const proxy = await startEgressGuardProxy(
@@ -490,8 +504,7 @@ describe("egressGuard proxy", () => {
 			{ root: home() },
 		);
 
-		await env.start({ watchdog: false, verbose: false });
-		closers.push(() => env.stop({ verbose: false }));
+		await startEnv(env);
 
 		const apiRes = (await (await fetch(env.loopbackUrls.api)).json()) as {
 			proxy: string | null;
@@ -532,19 +545,12 @@ describe("egressGuard proxy", () => {
 			{ root: home() },
 		);
 
-		await env.start({ watchdog: false, verbose: false });
-		closers.push(() => env.stop({ verbose: false }));
+		await startEnv(env);
 
 		const { proxy } = (await (await fetch(env.loopbackUrls.admin)).json()) as {
 			proxy: string;
 		};
-		const proxyPort = Number(new URL(proxy).port);
-		expect(await connectVia(proxyPort, "unleash.invalid")).toContain(
-			"502 Bad Gateway",
-		);
-		expect(await connectVia(proxyPort, "other.invalid")).toContain(
-			"403 Forbidden",
-		);
+		await expectOnlyUnleash(proxy);
 	});
 
 	it("turns the UNDICI-EHPA warning off for a guarded app on a Node known to take the flag, and only there", async () => {
@@ -588,8 +594,7 @@ describe("egressGuard proxy", () => {
 			{ root },
 		);
 
-		await env.start({ watchdog: false, verbose: false });
-		closers.push(() => env.stop({ verbose: false }));
+		await startEnv(env);
 
 		const options = async (app: "current" | "old") =>
 			(
@@ -627,13 +632,7 @@ describe("egressGuard proxy", () => {
 		if (!guard) throw new Error("Expected a guarded task");
 		closers.push(() => guard.close());
 		expect(guard.env.NODE_USE_ENV_PROXY).toBe("1");
-		const proxyPort = Number(new URL(guard.env.HTTPS_PROXY).port);
-		expect(await connectVia(proxyPort, "unleash.invalid")).toContain(
-			"502 Bad Gateway",
-		);
-		expect(await connectVia(proxyPort, "other.invalid")).toContain(
-			"403 Forbidden",
-		);
+		await expectOnlyUnleash(guard.env.HTTPS_PROXY);
 	});
 
 	it("runs a reactive task behind the run's guard when it sets egressGuard", async () => {
@@ -664,8 +663,7 @@ describe("egressGuard proxy", () => {
 			{ root },
 		);
 
-		await env.start({ watchdog: false, verbose: false });
-		closers.push(() => env.stop({ verbose: false }));
+		await startEnv(env);
 
 		await until(() => existsSync(stamp), { what: "the task's stamp" });
 		expect(readFileSync(stamp, "utf8")).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);

@@ -33,6 +33,7 @@ import {
 	formatWarn,
 	prefixWidth,
 	SLOW_STEP_MS,
+	scheduleLog,
 } from "../style";
 import {
 	type AppEvent,
@@ -1406,10 +1407,10 @@ export async function startDevServers(
 
 		const drift = watchDrift(names);
 		const slowWait = verbose
-			? setTimeout(() => {
+			? scheduleLog(SLOW_STEP_MS, () => {
 					const text = "Waiting for servers to be ready...";
 					output.announce("buncargo", text, { raw: formatWait(text) });
-				}, SLOW_STEP_MS)
+				})
 			: undefined;
 
 		const launched = new Set<string>();
@@ -1502,7 +1503,7 @@ export async function startDevServers(
 			supervisor.controller.abort(ending);
 			throw ending;
 		} finally {
-			clearTimeout(slowWait);
+			slowWait?.();
 			drift.abort();
 		}
 

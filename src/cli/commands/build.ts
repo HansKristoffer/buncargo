@@ -4,6 +4,7 @@ import { loadDevEnv } from "../../loader";
 import { BASE_EXITS, commaList, defineCommand } from "../command-spec";
 import { CliError } from "../errors";
 import * as log from "../log";
+import { assertConfiguredApps } from "../validate-dev-start";
 
 /**
  * Run apps' `buildCommand`s one at a time, each with its app's env, stopping
@@ -15,12 +16,7 @@ async function build(
 	discoveredOnly: boolean,
 ): Promise<number> {
 	const env = await loadDevEnv();
-	const unknown = (only ?? []).filter((name) => !env.apps[name]);
-	if (unknown.length > 0) {
-		throw new CliError(`Unknown app(s): ${unknown.join(", ")}`, [
-			`Configured apps: ${Object.keys(env.apps).join(", ") || "none"}`,
-		]);
-	}
+	assertConfiguredApps(Object.keys(env.apps), only ?? [], "--apps");
 
 	const selected = Object.entries(env.apps).flatMap(([name, app]) => {
 		const isNamed = !only || only.includes(name);

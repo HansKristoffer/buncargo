@@ -3,7 +3,6 @@ import { resolveApps, resolveServices } from "../config/resolve";
 import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
 import { parseArgs } from "./command-spec";
 import { assertDevArgs, DEV_SPEC, type DevArgs } from "./dev-flags";
-import { CliError } from "./errors";
 import { assertConfiguredApps, validateDevStart } from "./validate-dev-start";
 
 function dev(argv: string[]): DevArgs {
@@ -69,33 +68,31 @@ it("requires the attached app to have a start command", () => {
 });
 
 it("names the configured apps when --apps has a typo", () => {
-	let error: unknown;
-	try {
-		assertConfiguredApps(["api", "web"], ["api", "wbe"]);
-	} catch (caught) {
-		error = caught;
-	}
-	expect(error).toBeInstanceOf(CliError);
-	expect((error as CliError).message).toBe("Unknown app in --apps: wbe.");
-	expect((error as CliError).hints).toEqual(["Configured apps: api, web"]);
+	expect(() =>
+		assertConfiguredApps(["api", "web"], ["api", "wbe"], "--apps"),
+	).toThrow(
+		expect.objectContaining({
+			name: "CliError",
+			message: "Unknown app in --apps: wbe.",
+			hints: ["Configured apps: api, web"],
+		}),
+	);
 });
 
 it("says why an expose target is invalid", () => {
-	let error: unknown;
-	try {
+	expect(() =>
 		validateDevStart(
 			env,
 			dev(["--expose=wbe"]),
 			resolveApps({ web: { port: 3000, devCommand: "bun dev", expose: true } }),
 			[],
 			undefined,
-		);
-	} catch (caught) {
-		error = caught;
-	}
-	expect((error as CliError).hints).toEqual([
-		"Not an app or service of this config: wbe",
-	]);
+		),
+	).toThrow(
+		expect.objectContaining({
+			hints: ["Not an app or service of this config: wbe"],
+		}),
+	);
 });
 
 // Skipping the seed and printing "Seeding complete" told an agent its
@@ -109,24 +106,22 @@ it("refuses --seed when the selection leaves out the seed's services", () => {
 		}),
 	};
 	const seed = { command: "bun seed", requiredServices: ["db"] };
-	let error: unknown;
-	try {
+	expect(() =>
 		validateDevStart(
 			seeded,
 			dev(["--seed", "--apps=web"]),
 			resolveApps({ web: { port: 3000, devCommand: "bun dev" } }),
 			[],
 			seed,
-		);
-	} catch (caught) {
-		error = caught;
-	}
-	expect(error).toBeInstanceOf(CliError);
-	expect((error as CliError).message).toBe(
-		"--seed needs db, which this selection does not start.",
-	);
-	expect((error as CliError).hints).toContain(
-		"Or select an app that requires it: --apps=api",
+		),
+	).toThrow(
+		expect.objectContaining({
+			name: "CliError",
+			message: "--seed needs db, which this selection does not start.",
+			hints: expect.arrayContaining([
+				"Or select an app that requires it: --apps=api",
+			]),
+		}),
 	);
 	expect(() =>
 		validateDevStart(seeded, dev(["--seed"]), seeded.apps, ["db"], seed),

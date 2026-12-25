@@ -2,7 +2,6 @@ import { getErrorMessage } from "hanzio";
 import {
 	ensureHostsReady,
 	identityRouteOwners,
-	loadHostRoutes,
 	machineMkcert,
 	OVERLAY_HOSTS_PROTOCOL,
 	removeHostRoutes,
@@ -18,7 +17,7 @@ import type { DaemonRouteCheck } from "../core/hosts/daemon-client";
 import { isCaTrusted } from "../core/hosts/mkcert";
 import type { HostsEnableResult } from "../core/hosts/onboarding";
 import { certificateHostnames } from "../core/hosts/plan";
-import type { HostsRoute, RouteOwners } from "../core/hosts/registry";
+import type { RouteOwners } from "../core/hosts/registry";
 import {
 	activateTailscaleServe,
 	releaseTailscaleServe,
@@ -70,13 +69,10 @@ export const machineNamedHostsDeps: NamedHostsDeps = {
  * A profile requiring local HTTPS fails after withdrawing its routes. Other
  * profiles continue on `http://localhost:port` when activation fails.
  *
- * Returns the warnings to surface rather than printing them, because a run that
- * goes on to take over another one activates a second time, and only the last
- * attempt describes the URLs the banner prints.
- *
- * `takeover` names the apps this run has just taken from another run of the
- * same checkout. Their routes change owner, so that run's exit cannot delete
- * them.
+ * Returns the warnings rather than printing them: a run that takes over
+ * another activates twice, and only the last attempt describes its URLs.
+ * The apps in `takeover` were just taken from another run of this checkout:
+ * their routes change owner, so that run's exit cannot delete them.
  */
 export async function activateNamedHosts(
 	env: NamedHostsTarget,
@@ -266,32 +262,12 @@ async function activateTailscaleHosts(
 	}
 }
 
-function routeOwnedByThisRun(
-	existing: HostsRoute,
-	wanted: HostsRoute,
-): boolean {
-	if (existing.kind !== "app" || wanted.kind !== "app") return false;
-	return (
-		existing.hostname === wanted.hostname &&
-		existing.port === wanted.port &&
-		existing.name === wanted.name &&
-		existing.root === wanted.root &&
-		existing.pid === wanted.pid &&
-		existing.processIdentity === wanted.processIdentity &&
-		JSON.stringify(existing.overlay) === JSON.stringify(wanted.overlay)
-	);
-}
-
 /**
  * Claim one app's route again when it restarts in a run serving named hosts.
  *
- * A run that took this app over moved its route to itself, and that run's
- * exit deleted it; restarted here, the app would serve a named URL that 404s.
- * A route another live run of this checkout holds stays that run's.
- *
- * Returns why the route could not be claimed, for the app's output: the
- * restart goes ahead on its named URL either way, and a silent failure here
- * is a URL that 404s with nothing saying why.
+ * A run that took the app over deleted its route on exit, so the URL would
+ * 404; one still live keeps it. Returns why the route could not be claimed,
+ * for the app's output: the restart goes ahead either way.
  */
 export async function reclaimAppRoute(
 	env: { root: string; hosts: HostsRuntime | null },
@@ -311,14 +287,6 @@ export async function reclaimAppRoute(
 	if (routes.length === 0) return undefined;
 
 	try {
-		// Common case (file-watch restart, no takeover): every route is already
-		// this run's, so skip the registry lock and prune pass.
-		const current = await loadHostRoutes({ strict: true });
-		const intact = routes.every((wanted) =>
-			current.some((existing) => routeOwnedByThisRun(existing, wanted)),
-		);
-		if (intact) return undefined;
-
 		const [conflict] = await upsertHostRoutes(routes, {
 			owners: identityRouteOwners,
 		});

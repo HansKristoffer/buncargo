@@ -162,6 +162,6 @@ it("hints to pass task flags after -- and honors BUNCARGO_CLI_NAME", () => {
 	expect(result.exitCode).toBe(1);
 	expect(result.stderr).toContain("Unknown flag: --json");
 	expect(result.stderr).toContain(
-		"Pass task arguments after `--`: kanpla-buncargo run shop:seed -- --json",
+		"Pass command arguments after `--`: kanpla-buncargo run shop:seed -- --json",
 	);
 });

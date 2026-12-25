@@ -134,27 +134,6 @@ export class ResourceScope {
 		});
 	}
 
-	/**
-	 * Register a group of finalizers that run concurrently with each other at
-	 * this LIFO position, collecting every failure without skipping siblings.
-	 */
-	deferParallel(finalizers: readonly ScopeFinalizer[]): void {
-		this.assertOpen();
-		const group = [...finalizers];
-		this.defer(async (exit) => {
-			const results = await Promise.allSettled(
-				group.map((finalizer) => Promise.resolve().then(() => finalizer(exit))),
-			);
-			const errors = results.flatMap((result) =>
-				result.status === "rejected" ? [result.reason] : [],
-			);
-			if (errors.length === 1) throw errors[0];
-			if (errors.length > 1) {
-				throw new AggregateError(errors, "Parallel cleanup failed");
-			}
-		});
-	}
-
 	/** Attach `release` to `resource` and return `resource`. */
 	use<T>(
 		resource: T,

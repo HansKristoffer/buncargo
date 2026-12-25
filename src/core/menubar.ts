@@ -316,16 +316,18 @@ export interface BarInstallResult {
 /**
  * Download and install the app, replacing any copy already there. The manifest
  * lock keeps two `buncargo dev`s from racing on one bundle; the download stops
- * when `signal` fires.
+ * when `signal` fires. `found` is the release, when the caller already looked
+ * it up.
  */
 export async function installBar(
 	signal?: AbortSignal,
+	found?: BarRelease,
 ): Promise<BarInstallResult> {
 	if (!isBarSupported()) {
 		throw new Error(`${BAR_APP_NAME} is macOS only.`);
 	}
 
-	const release = await fetchLatestBarRelease(signal);
+	const release = found ?? (await fetchLatestBarRelease(signal));
 	if (!release) {
 		throw new Error(
 			`No ${BAR_APP_NAME} release published yet. Build it from source with \`buncargo bar install --source\`.`,

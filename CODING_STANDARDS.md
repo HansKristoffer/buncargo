@@ -103,8 +103,8 @@ leaves it testable only through a real process.
   `NaN` and `undefined` in plain sight (`Number.isNaN`, an explicit check), so a negated comparison
   never carries them.
 - Setup, validation, side effects and cleanup sit in blank-line-separated phases.
-- Comments carry intent, constraints and phase transitions. Each doc comment sits on the
-  declaration it documents.
+- Comments carry intent, constraints and phase transitions, never the incident that taught the
+  constraint. Each doc comment sits on the declaration it documents.
 
 ## Messages say what to do next
 

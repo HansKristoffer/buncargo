@@ -119,8 +119,7 @@ function checkAllDocs(root: string, config: CheckConfig): number {
 const CHECK_SPEC = {
 	name: "check",
 	usage: "check [docs] [options]",
-	summary:
-		"Biome, typecheck, gates and nearby tests for the change in front of you",
+	summary: "Run the steps the change in front of you needs",
 	flags: {
 		staged: {
 			kind: "boolean",
@@ -389,7 +388,8 @@ export const checkCommand = defineGroup({
 	spec: {
 		name: "check",
 		usage: CHECK_SPEC.usage,
-		summary: CHECK_SPEC.summary,
+		summary:
+			"Biome, typecheck, gates and nearby tests for the change in front of you",
 	},
 	subcommands: {
 		docs: defineCommand({

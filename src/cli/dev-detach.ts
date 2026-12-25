@@ -13,7 +13,6 @@ import { canonicalCheckoutPath } from "../core/canonical-path";
 import { RUN_FAILURE_CODES } from "../core/errors";
 import {
 	arrayOf,
-	type Guard,
 	isFiniteNumber,
 	object,
 	optional,
@@ -140,38 +139,22 @@ const isRunFailure = object({
 	next: arrayOf(isString),
 });
 
-const isList: Guard<unknown[]> = Array.isArray;
-
 const isReport = object({
-	setupHints: isList,
-	failures: isList,
-	hostsWarnings: isList,
-	linkWarnings: optional(isList),
+	setupHints: arrayOf(isString),
+	failures: arrayOf(isRunFailure),
+	hostsWarnings: arrayOf(isString),
+	linkWarnings: optional(arrayOf(isString)),
 	expectApps: optional(isBoolean),
 	portOffset: optional(isFiniteNumber),
-	notStarted: optional(isList),
+	notStarted: optional(arrayOf(isString)),
 	startup: optional(isStartupTiming),
 });
-
-function validateReport(value: unknown): DetachedReport | undefined {
-	if (!isReport(value)) return undefined;
-
-	// A malformed entry is left out of its list rather than rejecting the report.
-	return {
-		...value,
-		setupHints: value.setupHints.filter(isString),
-		failures: value.failures.filter(isRunFailure),
-		hostsWarnings: value.hostsWarnings.filter(isString),
-		linkWarnings: value.linkWarnings?.filter(isString),
-		notStarted: value.notStarted?.filter(isString),
-	};
-}
 
 export function readDetachedReport(
 	root: string,
 	pid: number,
 ): DetachedReport | undefined {
-	return readJsonDocumentSync(detachedReportPath(root, pid), validateReport);
+	return readJsonDocumentSync(detachedReportPath(root, pid), isReport);
 }
 
 /**
@@ -307,8 +290,6 @@ export const OUTCOME_EXIT = {
 
 interface DetachedOptions {
 	root: string;
-	/** Working directory for the spawned detached child (default: `process.cwd()`). */
-	cwd?: string;
 	/** `--keep`: no idle limit. */
 	keep: boolean;
 	/** The `dev --detach` invocation, re-run without the flag ({@link detachedArgv}). */
@@ -496,7 +477,7 @@ async function startAndWait(input: DetachedOptions): Promise<DetachedOutcome> {
 		// that started it. The pid stays the run's own, which the wait below
 		// matches.
 		child = Bun.spawn(inOwnUserScope(argv, `buncargo dev ${root}`), {
-			cwd: input.cwd ?? process.cwd(),
+			cwd: process.cwd(),
 			stdio: ["ignore", out, out],
 			detached: true,
 			env: {

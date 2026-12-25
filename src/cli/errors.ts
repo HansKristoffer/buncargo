@@ -26,9 +26,7 @@ export function toCliError(error: unknown): CliError {
 			(item) =>
 				`Cleanup also failed: ${interpolateCliName(getErrorMessage(item))}`,
 		);
-		return cli instanceof ArgumentsError
-			? new ArgumentsError(cli.message, [...cli.hints, ...extraHints])
-			: new CliError(cli.message, [...cli.hints, ...extraHints]);
+		return new CliError(cli.message, [...cli.hints, ...extraHints]);
 	}
 
 	const tagged = isTaggedError(error) ? error : undefined;
@@ -36,9 +34,7 @@ export function toCliError(error: unknown): CliError {
 		tagged?.cliMessage ?? getErrorMessage(error),
 	);
 	const hints = (tagged?.hints ?? []).map((hint) => interpolateCliName(hint));
-	return error instanceof ArgumentsError
-		? new ArgumentsError(message, hints)
-		: new CliError(message, hints);
+	return new CliError(message, hints);
 }
 
 /** An argv problem: `runCommand` prints it and exits 1. */

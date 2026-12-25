@@ -1,8 +1,7 @@
 import {
 	type CollectedScope,
 	collectScopes,
-	type InfisicalScope,
-	resolveScopes,
+	integrationSecretScopes,
 } from "../core/secrets/index";
 import type {
 	BuncargoIntegration,
@@ -29,16 +28,11 @@ export function configSecretScopes(
 	env: SecretsConfig,
 	tasks: Readonly<Record<string, SecretsHolder>> | undefined,
 ): CollectedScope[] {
-	const appNames = Object.keys(env.apps);
-	const integrationScopes = (env.integrations ?? []).flatMap((integration) =>
-		(
-			integration.secretScopes?.({
-				selectedApps: appNames,
-				root: env.root,
-				defaults: env.secrets,
-			}) ?? []
-		).map((scope) => [integration.name, scope] as const),
-	);
+	const integrationScopes = integrationSecretScopes(env.integrations, {
+		selectedApps: Object.keys(env.apps),
+		root: env.root,
+		defaults: env.secrets,
+	});
 	const taskScopes = Object.entries(tasks ?? {}).flatMap(([name, task]) =>
 		task.secrets ? [[`task:${name}`, task.secrets] as const] : [],
 	);
@@ -53,24 +47,4 @@ export function configSecretScopes(
 		],
 		env.secrets,
 	);
-}
-
-/**
- * The scopes a command reads, as `exec` resolves them: an explicit override
- * (`false` reads none), else for an app the app's own `secrets` (none when it
- * has none), else the config-level ones. An unknown app has none here; the
- * command itself reports it.
- */
-export function commandSecretScopes(
-	env: SecretsConfig,
-	app: string | undefined,
-	override?: SecretsScopeInput | false,
-): InfisicalScope[] {
-	if (override === false) return [];
-	let config: SecretsScopeInput | false | undefined = override ?? env.secrets;
-	if (override === undefined && app !== undefined) {
-		config = Object.hasOwn(env.apps, app) ? env.apps[app].secrets : undefined;
-	}
-
-	return config ? resolveScopes(config, env.secrets) : [];
 }

@@ -133,9 +133,9 @@ export interface Command<S extends CommandSpec = CommandSpec> {
 /** A command made of subcommands, e.g. `hosts install`. */
 export interface CommandGroup {
 	readonly spec: Pick<CommandSpec, "name" | "summary" | "usage">;
-	readonly subcommands: Readonly<Record<string, AnyCommand>>;
+	readonly subcommands: Readonly<Record<string, Command>>;
 	/** What runs when no subcommand is named. */
-	readonly fallback?: AnyCommand;
+	readonly fallback?: Command;
 }
 
 export type AnyCommand = Command | CommandGroup;
@@ -329,9 +329,8 @@ export function parseArgs<const S extends CommandSpec>(
 	if (passthroughSplit !== undefined) {
 		const prefix = own.slice(0, passthroughSplit);
 		const tail = [...own.slice(passthroughSplit), ...after];
-		const kind = spec.name === "run" ? "task" : "command";
 		const example = [cliName(), spec.name, ...prefix, "--", ...tail].join(" ");
-		errors.push(`Pass ${kind} arguments after \`--\`: ${example}`);
+		errors.push(`Pass command arguments after \`--\`: ${example}`);
 	}
 
 	if (errors.length > 0) throw argumentsError(errors, spec.name);
@@ -513,9 +512,8 @@ export function formatCommandHelp(command: HelpSource): string {
 
 /** The subcommands, and the options of what runs without one. */
 function formatGroupHelp(group: CommandGroup): string {
+	const { fallback } = group;
 	const { name } = group.spec;
-	const fallback =
-		group.fallback && !isGroup(group.fallback) ? group.fallback : undefined;
 	const sections = [
 		`Usage: ${cliName()} ${group.spec.usage ?? `${name} <command>`}`,
 		"",
@@ -541,25 +539,14 @@ function formatGroupHelp(group: CommandGroup): string {
 	return interpolateCliName(`\n${sections.join("\n")}\n`);
 }
 
-/** Every command, a group's subcommands one by one, each once. */
+/** Every command, a group's subcommands one by one, each once: a fallback may be one of them. */
 function leafCommands(commands: readonly AnyCommand[]): Command[] {
-	const seen = new Set<AnyCommand>();
-	const leaves: Command[] = [];
-	const visit = (command: AnyCommand) => {
-		if (seen.has(command)) return;
-		seen.add(command);
-
-		if (!isGroup(command)) {
-			leaves.push(command);
-			return;
-		}
-
-		for (const sub of Object.values(command.subcommands)) visit(sub);
-		if (command.fallback) visit(command.fallback);
-	};
-
-	for (const command of commands) visit(command);
-	return leaves;
+	const leaves = commands.flatMap((command) => {
+		if (!isGroup(command)) return [command];
+		const { subcommands, fallback } = command;
+		return [...Object.values(subcommands), ...(fallback ? [fallback] : [])];
+	});
+	return [...new Set(leaves)];
 }
 
 /**

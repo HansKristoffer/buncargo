@@ -18,6 +18,7 @@ import { CliError } from "../errors";
 import type { SecretsCheckJson } from "../json-documents";
 import * as log from "../log";
 import { configSecretScopes } from "../secrets-scopes";
+import { assertConfiguredApps } from "../validate-dev-start";
 
 /**
  * `secrets check`'s exit codes, one meaning each. 1 is any failure to run the
@@ -38,13 +39,8 @@ async function listSecrets(
 ): Promise<number> {
 	const env = await loadDevEnv({ profile });
 
-	if (app !== undefined && !env.apps[app]) {
-		const names = Object.keys(env.apps);
-		const known =
-			names.length > 0
-				? `Apps in dev.config.ts: ${names.join(", ")}.`
-				: "dev.config.ts has no apps.";
-		throw new CliError(`Unknown app "${app}". ${known}`);
+	if (app !== undefined) {
+		assertConfiguredApps(Object.keys(env.apps), [app], "--app");
 	}
 
 	const config = app === undefined ? env.secrets : env.apps[app]?.secrets;

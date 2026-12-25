@@ -1,5 +1,4 @@
 import { CommandSignalError, shellExitCode } from "../core/process/exec";
-import type { ExecResult } from "../types";
 
 const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
@@ -10,27 +9,22 @@ const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
  * even if the child's signal handler exits successfully after its own cleanup.
  */
 export async function runForwardingSignals(
-	run: (signal: AbortSignal) => Promise<ExecResult>,
+	run: (signal: AbortSignal) => Promise<{ exitCode: number }>,
 ): Promise<number> {
 	const controller = new AbortController();
 	let interrupted: number | undefined;
 
-	const listeners = FORWARDED_SIGNALS.map((signal) => {
-		const listener = () => {
-			interrupted = shellExitCode(null, signal);
-			controller.abort(new CommandSignalError(signal));
-		};
-		process.on(signal, listener);
-		return { signal, listener };
-	});
+	const interrupt = (signal: NodeJS.Signals) => {
+		interrupted = shellExitCode(null, signal);
+		controller.abort(new CommandSignalError(signal));
+	};
+	for (const signal of FORWARDED_SIGNALS) process.on(signal, interrupt);
 
 	try {
 		const result = await run(controller.signal);
 		return interrupted ?? result.exitCode;
 	} finally {
-		for (const { signal, listener } of listeners) {
-			process.off(signal, listener);
-		}
+		for (const signal of FORWARDED_SIGNALS) process.off(signal, interrupt);
 	}
 }
 

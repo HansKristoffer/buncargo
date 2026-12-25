@@ -1,4 +1,4 @@
-import { getAtPath, mapValues } from "hanzio";
+import { getAtPath, mapValues, pick } from "hanzio";
 import { readEnvOverrides } from "../../core/env-overrides";
 import { internalsOf } from "../../environment/internals";
 import { BASE_EXITS, defineCommand, defineGroup } from "../command-spec";
@@ -39,15 +39,9 @@ async function readEnvJson(profile?: string): Promise<EnvJson> {
 		captured: env.captured,
 		links: mapValues(configuredLinks, (_, name) => liveLinks[name] ?? null),
 		details: env.details(),
-		hosts: env.hosts
-			? {
-					active: env.hosts.active,
-					mode: env.hosts.mode,
-					tld: env.hosts.tld,
-					plan: env.hosts.plan,
-					tailscaleUrls: env.hosts.tailscaleUrls,
-				}
-			: null,
+		hosts:
+			env.hosts &&
+			pick(env.hosts, ["active", "mode", "tld", "plan", "tailscaleUrls"]),
 		// What `exec`, tasks and the apps are given (without their secrets),
 		// so `DATABASE_URL` can be read rather than reassembled from ports.
 		vars: env.buildEnvVars(),

@@ -1,3 +1,4 @@
+import { typedKeys } from "hanzio";
 import { CONTAINER_RUNTIME_SELECTIONS } from "../container-runtime/names";
 import { cliName, isTimingEnabled } from "../core/runtime-flags";
 import {
@@ -235,16 +236,21 @@ export const DEV_EXITS = {
 
 export const DEV_JSON = "DetachedResultJson (--detach --json)";
 
+/** What a run in a terminal does instead of each flag only `--detach` takes. */
+const DETACH_ONLY = {
+	keep: ": a run in a terminal never stops for idling.",
+	json: "; a run in a terminal prints its own output.",
+	"wait-seed": "; a run in a terminal shows its seed as it runs.",
+	"wait-warmed": "; a run in a terminal warms routes in the background.",
+} as const;
+
 /**
  * The flags only the `dev --detach` in front reads: its background run gets
  * the rest of the invocation, and `--keep` through `BUNCARGO_DETACHED`.
  */
 export const DETACH_ONLY_FLAGS: readonly string[] = [
 	"--detach",
-	"--keep",
-	"--json",
-	"--wait-seed",
-	"--wait-warmed",
+	...Object.keys(DETACH_ONLY).map((name) => `--${name}`),
 ];
 
 /** `--migrate`, `--seed` or `--up-only`, which exit before dev servers start. */
@@ -352,25 +358,10 @@ export function assertDevArgs(args: DevArgs): void {
 	if (values.tui && values["no-tui"]) {
 		errors.push("Choose either --tui or --no-tui, not both.");
 	}
-	if (values.keep && !values.detach) {
-		errors.push(
-			"--keep only applies to --detach: a run in a terminal never stops for idling.",
-		);
-	}
-	if (values.json && !values.detach) {
-		errors.push(
-			"--json only applies to --detach; a run in a terminal prints its own output.",
-		);
-	}
-	if (values["wait-seed"] && !values.detach) {
-		errors.push(
-			"--wait-seed only applies to --detach; a run in a terminal shows its seed as it runs.",
-		);
-	}
-	if (values["wait-warmed"] && !values.detach) {
-		errors.push(
-			"--wait-warmed only applies to --detach; a run in a terminal warms routes in the background.",
-		);
+	for (const name of values.detach ? [] : typedKeys(DETACH_ONLY)) {
+		if (values[name]) {
+			errors.push(`--${name} only applies to --detach${DETACH_ONLY[name]}`);
+		}
 	}
 
 	const named = args.positionals.length > 0;
