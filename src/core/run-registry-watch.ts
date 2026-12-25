@@ -62,7 +62,7 @@ const SYSTEM_REGISTRY_WATCH_DEPS: RegistryWatchDeps = {
 	watchDir: (dir, onEvent) => {
 		mkdirSync(dir, { recursive: true });
 		const watcher = watch(dir, { persistent: false }, (_event, filename) =>
-			onEvent(filename ? String(filename) : undefined),
+			onEvent(filename || undefined),
 		);
 		// An OS watcher that errors out is closed: the fallback still ticks.
 		watcher.on("error", () => watcher.close());

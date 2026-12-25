@@ -1,5 +1,12 @@
 import { resolve } from "node:path";
-import { anySignal, mapValues, pick, toError, typedSwitch } from "hanzio";
+import {
+	anySignal,
+	getErrorMessage,
+	mapValues,
+	pick,
+	toError,
+	typedSwitch,
+} from "hanzio";
 import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
 import type { NextRouteHints } from "../../next/warm";
 import { startableApps } from "../../planning";
@@ -12,7 +19,7 @@ import { abortError, withDeadline, withSignal } from "../deadline";
 import { readEnvOverrides, warnShadowedSecrets } from "../env-overrides";
 import { isCancellation, isTimeoutError } from "../errors";
 import { allocatedExtraPorts } from "../port-allocation";
-import { appPorts } from "../ports";
+import { appDialAuthority, appPorts } from "../ports";
 import { ResourceScope } from "../scope";
 import {
 	formatMissingRequiredSecrets,
@@ -64,20 +71,13 @@ import {
 import { printStream, RunOutput } from "./run-output";
 import { planSpawnOrder } from "./start-order";
 import { watchForStopAgain } from "./stop-again";
-import {
-	loopbackFor,
-	normalizeWarmEntries,
-	warmPathOf,
-	warmUp,
-} from "./warm-up";
+import { normalizeWarmEntries, warmPathOf, warmUp } from "./warm-up";
 import { spawnOwnedWorker } from "./worker-ownership";
 
 export { stopDevServers } from "./app-supervision";
 
-/** Work triggered once named apps are ready (such as post-app seeding). */
+/** The seed that runs once named apps are ready (`seed.afterApps`). */
 export interface AfterAppsTask {
-	/** Short label for failure reasons (`"seed"`). */
-	label: string;
 	/** Apps that must be ready before `run` starts. */
 	apps: readonly string[];
 	/**
@@ -93,8 +93,8 @@ export interface StartDevServersOptions {
 	onPhase?: (name: string, ms: number) => void;
 	/** The config's `unsetEnv`, kept from every app and prebuild. */
 	unsetEnv?: readonly string[];
-	skipContainers?: boolean;
 	signal?: AbortSignal;
+	/** Undefined for a run without services, which never asks about containers. */
 	runtime?: ContainerRuntimeAdapter;
 	/** All selected app waves have completed readiness. */
 	onReady?: (signal?: AbortSignal) => void | Promise<void>;
@@ -195,7 +195,6 @@ export interface StartDevServersOptions {
 	 * once by the first layer; later layers and wave 2 read fresh.
 	 */
 	initialPortOwners?: PortOwnerSnapshot;
-	/** Work run once named prerequisite apps are ready (e.g. `seed.afterApps`). */
 	afterAppsTask?: AfterAppsTask;
 	/**
 	 * Startup seed running beside apps (`seed.beforeApps: false`). Apps with
@@ -255,7 +254,6 @@ interface PortScope {
 	projectName: string;
 	verbose: boolean;
 	runtime: ContainerRuntimeAdapter | undefined;
-	skipContainers: boolean | undefined;
 }
 
 function classify(
@@ -280,7 +278,8 @@ async function prepareAppPort(
 	const decision = await preparePort(scope, name, app, app.port, owners);
 	if (decision === "reuse") return "reuse";
 
-	await clearExtraPorts(scope, name, app, owners);
+	const busyExtras = app.extraPorts.filter((extra) => owners.isBusy(extra));
+	await clearExtraPorts(scope, name, app, busyExtras);
 	return "start";
 }
 
@@ -288,37 +287,22 @@ async function prepareAppPort(
  * What the app listens on besides its port: a process of this checkout
  * still holding one (an emulator its last CLI left running) goes like a
  * leftover on the port itself, and anything else stops the start with its
- * name rather than the app's own "port taken". Reuses `preloadedOwners` when
- * every extra port is already proven free (or has complete ownership info);
- * falls back to a fresh targeted snapshot on respawns or busy processes whose
- * working directory was not resolved yet.
+ * name rather than the app's own "port taken".
  */
 async function clearExtraPorts(
 	scope: PortScope,
 	name: string,
 	app: SupervisedApp,
-	preloadedOwners?: PortOwnerSnapshot,
+	ports: readonly number[],
 ): Promise<void> {
-	const busyExtras = app.extraPorts.filter(
-		(extra) => !preloadedOwners || preloadedOwners.isBusy(extra),
-	);
-	if (busyExtras.length === 0) return;
-	const canReusePreloaded =
-		preloadedOwners !== undefined &&
-		busyExtras.every((extra) => {
-			const holder = preloadedOwners.owner(extra);
-			return holder?.kind !== "process" || holder.cwd !== undefined;
-		});
-	const owners = canReusePreloaded
-		? preloadedOwners
-		: await createPortOwnerSnapshotAsync({
-				runtime: scope.runtime,
-				skipContainers: scope.skipContainers,
-				ports: busyExtras,
-			});
-	for (const extra of busyExtras) {
-		await preparePort(scope, name, app, extra, owners);
-	}
+	if (ports.length === 0) return;
+
+	const owners = await createPortOwnerSnapshotAsync({
+		runtime: scope.runtime,
+		skipContainers: scope.runtime === undefined,
+		ports: [...ports],
+	});
+	for (const port of ports) await preparePort(scope, name, app, port, owners);
 }
 
 /**
@@ -370,7 +354,8 @@ async function preparePort(
 	port: number,
 	owners: Pick<PortOwnerSnapshot, "owner">,
 ): Promise<"reuse" | "start"> {
-	const { runtime, skipContainers } = scope;
+	const { runtime } = scope;
+	const skipContainers = runtime === undefined;
 	const owner = owners.owner(port);
 	const describe = (holder: PortOwner) =>
 		formatPortOwner(port, holder, { runtime: runtime?.name });
@@ -421,12 +406,8 @@ async function preparePort(
 }
 
 /**
- * The apps' Infisical secrets, refusing with one error naming every missing
- * required key per app rather than each app crashing on its own first read of
- * one. Lowest precedence: the app's computed env (`appEnv`) is layered on top,
- * and `loadAppSecrets` drops keys the developer already exported.
- * Fetches are cached per scope, so a second call costs nothing, and no app
- * declaring a scope spawns nothing.
+ * The apps' Infisical secrets, refusing with one error that names every missing
+ * required key per app. A key `appEnv` sets counts as present.
  */
 export async function loadStartSecrets(
 	apps: Record<string, ResolvedApp>,
@@ -478,8 +459,9 @@ function interruptOnSignals(): { signal: AbortSignal; dispose(): void } {
 function toAppFailure(name: string, error: unknown): AppFailure {
 	if (error instanceof AppFailure) return error;
 
-	const message = error instanceof Error ? error.message : String(error);
-	return new AppFailure(name, "not-ready", message, { cause: error });
+	return new AppFailure(name, "not-ready", getErrorMessage(error), {
+		cause: error,
+	});
 }
 
 /**
@@ -549,9 +531,7 @@ export async function startDevServers(
 
 	const startable = startableApps(apps, productionBuild);
 
-	// Here rather than in the environment layer: every spawner (the
-	// environment's `spawn()`, used by `start()` and the CLI) goes through this
-	// function, so no caller can miss it.
+	// Here, not in the environment layer: every spawner goes through this function.
 	const secrets = await loadStartSecrets(startable, computedEnv, {
 		signal: options.signal,
 		onWait: (ms) => options.onPhase?.("secrets", ms),
@@ -623,9 +603,7 @@ export async function startDevServers(
 	const supervisor = new AppSupervision(mapValues(startable, supervised), {
 		signal: anySignal(options.signal, interrupts.signal),
 		keepOthersOnFailure: options.keepOthersOnFailure,
-		requiredBy: afterAppsTask
-			? [{ label: afterAppsTask.label, apps: afterAppsTask.apps }]
-			: undefined,
+		seedApps: afterAppsTask?.apps,
 		clearLeftovers: (appPorts, graceMs) =>
 			clearLeftovers(appPorts, {
 				graceMs,
@@ -669,7 +647,6 @@ export async function startDevServers(
 	const sessionScope = new ResourceScope();
 	sessionScope.defer(() => closeOwnOutput());
 	sessionScope.defer(() => interrupts.dispose());
-	sessionScope.defer(() => supervisor.dispose());
 	sessionScope.defer(() => reactiveTasks?.stop());
 	sessionScope.defer(() => closeNextEnvGuards());
 	sessionScope.defer(() => supervisor.stop());
@@ -750,7 +727,6 @@ export async function startDevServers(
 		projectName,
 		verbose,
 		runtime: options.runtime,
-		skipContainers: options.skipContainers,
 	};
 
 	const firstSpawns = new Map<string, Promise<boolean>>();
@@ -833,7 +809,7 @@ export async function startDevServers(
 			(await createPortOwnerSnapshotAsync({
 				signal: supervisor.signal,
 				runtime: options.runtime,
-				skipContainers: options.skipContainers,
+				skipContainers: options.runtime === undefined,
 				ports: names.flatMap((name) => appPorts(supervisor.spec(name))),
 			}));
 
@@ -926,7 +902,8 @@ export async function startDevServers(
 		// A respawn first clears what the last process may have left on
 		// the app's other ports, and runs lightweight integration respawn prep.
 		supervisor.setSpawner(name, async () => {
-			await clearExtraPorts(portScope, name, supervisor.spec(name));
+			const spec = supervisor.spec(name);
+			await clearExtraPorts(portScope, name, spec, spec.extraPorts);
 			await options.beforeApp?.(name, supervisor.signal, { respawn: true });
 			supervisor.signal.throwIfAborted();
 			return spawnApp();
@@ -1052,8 +1029,7 @@ export async function startDevServers(
 						output.announce(name, text, { raw: formatWait(text) });
 					},
 				}));
-		const origin = `http://${loopbackFor(config.host)}:${port}`;
-		const current = () => supervisor.life(name).generation === life.generation;
+		const origin = `http://${appDialAuthority(config.host) ?? "localhost"}:${port}`;
 		const hints = nextRouteHints.get(name);
 		const request = (paths: readonly string[], after?: Promise<unknown>) =>
 			warmUp({
@@ -1061,7 +1037,6 @@ export async function startDevServers(
 				paths,
 				after,
 				signal,
-				current,
 				report: (text, failed) => reportStep(name, pid, text, failed),
 				gate,
 				onWarmed: (path, requestedAt) => {
@@ -1083,7 +1058,7 @@ export async function startDevServers(
 			await request(config.warm.map(warmPathOf));
 		}
 
-		if (!hints || signal.aborted || !current()) return;
+		if (!hints || signal.aborted) return;
 		const { compileNextRoutes } = await import("../../next/warm");
 		await compileNextRoutes(hints.read(), origin, signal);
 	}

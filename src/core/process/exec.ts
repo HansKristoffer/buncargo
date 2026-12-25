@@ -10,8 +10,6 @@ import { formatPrefixedLine, isBlankLogLine } from "../style";
 import { forEachLine } from "./line-splitter";
 import { terminateOwnedProcess } from "./terminate";
 
-export type { ExecResult };
-
 export class CommandSignalError extends Error implements TaggedError {
 	readonly _tag = "CommandSignal";
 	readonly cancelled = true as const;
@@ -244,7 +242,6 @@ export async function execAsync(
 		});
 
 		signal?.addEventListener("abort", onAbort, { once: true });
-		if (signal?.aborted) onAbort();
 
 		if (timeoutMs !== undefined)
 			timer = setTimeout(

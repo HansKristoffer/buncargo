@@ -14,7 +14,6 @@ const options = {
 	signal: new AbortController().signal,
 	context: { root: "/work/shop", projectName: "shop" },
 	runtime: undefined,
-	skipContainers: true,
 	portMode: "offset" as const,
 	waitForServer: async () => {},
 };

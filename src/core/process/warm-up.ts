@@ -12,18 +12,14 @@ export function normalizeWarmEntries(
 	entries: readonly AppWarmPath[],
 	defaultTiming: "immediate" | "after-seed",
 ): { immediate: string[]; afterSeed: string[] } {
-	const immediate: string[] = [];
-	const afterSeed: string[] = [];
-	for (const entry of entries) {
-		const path = warmPathOf(entry);
-		const timing =
-			typeof entry === "string"
-				? defaultTiming
-				: (entry.timing ?? defaultTiming);
-		if (timing === "immediate") immediate.push(path);
-		else afterSeed.push(path);
-	}
-	return { immediate, afterSeed };
+	const timed = (timing: "immediate" | "after-seed") =>
+		entries
+			.filter((entry) => {
+				const own = typeof entry === "string" ? undefined : entry.timing;
+				return (own ?? defaultTiming) === timing;
+			})
+			.map(warmPathOf);
+	return { immediate: timed("immediate"), afterSeed: timed("after-seed") };
 }
 
 /**
@@ -32,25 +28,19 @@ export function normalizeWarmEntries(
  */
 const WARM_REQUEST_TIMEOUT_MS = 180_000;
 
-/** The loopback address an app bound to `host` answers on. */
-export function loopbackFor(host: string | undefined): string {
-	return host === "::1" || host === "[::1]" ? "[::1]" : "127.0.0.1";
-}
-
 /**
  * `warm`: request each path of an app that just became ready, one after
  * another, and report each answer as one of its steps. When `after` is
  * supplied, waits for it to resolve before issuing the first request
  * (returning quietly if `after` rejects or `signal` aborts). Never throws: a
  * path that fails or answers 5xx is a failed step, and the app goes on. Stops,
- * reporting nothing more, once `current()` says this process is no longer the
- * app's (a restart warms the next one) or `signal` ends.
+ * reporting nothing more, once `signal` ends: the run's, or the process's own
+ * (a restart warms the next one).
  */
 export async function warmUp(input: {
 	origin: string;
 	paths: readonly string[];
 	signal: AbortSignal;
-	current: () => boolean;
 	report: (text: string, failed: boolean) => void;
 	/** Wait for this promise to resolve before starting the first request. */
 	after?: Promise<unknown>;
@@ -66,11 +56,11 @@ export async function warmUp(input: {
 			return;
 		}
 	}
-	if (input.signal.aborted || !input.current()) return;
+	if (input.signal.aborted) return;
 
 	const runPaths = async (): Promise<void> => {
 		for (const path of input.paths) {
-			if (input.signal.aborted || !input.current()) return;
+			if (input.signal.aborted) return;
 			const requestedAt = Date.now();
 			const elapsed = startTimer();
 			const took = () => `${(elapsed() / 1000).toFixed(1)}s`;
@@ -84,7 +74,7 @@ export async function warmUp(input: {
 					),
 				});
 				await response.arrayBuffer();
-				if (input.signal.aborted || !input.current()) return;
+				if (input.signal.aborted) return;
 				if (response.status >= 500) {
 					input.report(
 						`warming ${path} answered ${response.status} after ${took()}`,
@@ -95,7 +85,7 @@ export async function warmUp(input: {
 					input.onWarmed?.(path, requestedAt);
 				}
 			} catch (error) {
-				if (input.signal.aborted || !input.current()) return;
+				if (input.signal.aborted) return;
 				input.report(
 					`warming ${path} failed after ${took()}: ${getErrorMessage(error)}`,
 					true,

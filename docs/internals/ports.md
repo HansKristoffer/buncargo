@@ -133,16 +133,15 @@ one name share a database and one's teardown deletes the other's volume.
   every port, or a local bind probe proves every port free (privileged `EACCES` ports such as `:443`
   stay in the lookup so squatters are caught). Snapshots live for one phase: `classifyCliApps` hands
   its snapshot to wave 1 only when nothing intervened, and later layers, `killPortOwner` and
-  takeovers take a fresh `getPortOwner` reading.
+  takeovers take a fresh `getPortOwnerAsync` reading.
 - `withBindProbe` wraps the allocator's lookup: a port the lookup calls free that will not bind on
   `127.0.0.1`, `0.0.0.0` or `::` is held by something `lsof` cannot show this user (a root macOS
   service). Every address is tried because they do not block each other; only ports nobody was
   seen on are bound, so ours are never touched.
-- A port held by the other backend is invisible to the selected one. `getPortOwner`'s
-  `fallbackRuntimes` asks the others only after the selected one comes back empty, and only from the
-  two places that report the failure (`assertServicePortsClaimable`, `doctor`); `killPortOwner`
-  polls ten times a second and must not pay for it. Adapters are passed in, because resolving them
-  in `core/` would make `core/process` import the runtimes that import it.
+- A port held by the other backend is invisible to the selected one. `fallbackRuntimes`
+  asks the others beside it, only when `assertServicePortsClaimable` reports a failure. Adapters are
+  passed in, because resolving them in `core/` would make `core/process` import the runtimes that
+  import it.
 - `PortContainerOwner.runtime` keeps a cross-runtime container of this project from being
   classified `reuse`: this run cannot exec into or tear it down. `formatPortOwner` names the backend
   after the noun, since `containerRuntimeDisplayName` is a product name.

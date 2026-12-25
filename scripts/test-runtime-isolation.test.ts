@@ -7,7 +7,7 @@ import { envWith, useTempDirs } from "../src/core/test-env.testing";
 const tempDir = useTempDirs();
 
 // A child that saw the developer's HOME or a reachable Docker would run the
-// sweep against the real machine (AGENTS.md, "The ways to hurt yourself").
+// sweep against the real machine (AGENTS.md, "Guardrails").
 it.skipIf(process.platform === "win32")(
 	"hands a spawned child the run's isolated environment",
 	async () => {

@@ -30,8 +30,10 @@ import {
 	startDevServers,
 	stopDevServers,
 } from "./dev-servers";
-import { type PortOwner, signalProcessTree } from "./port-owner";
+import { isProcessAlive } from "./lifecycle";
+import type { PortOwner } from "./port-owner";
 import { RunOutput } from "./run-output";
+import { signalProcessTree } from "./signal-tree";
 
 const LONG = { timeoutMs: 10_000 };
 
@@ -50,11 +52,12 @@ function startServers(
 	apps: Record<string, ResolvedApp>,
 	root: string,
 	ports: Record<string, number>,
-	options: Partial<StartDevServersOptions>,
+	options: Partial<StartDevServersOptions> = {},
 ) {
 	return startDevServers(apps, root, () => ({}), ports, {
 		waitForHealth: (app, signal) =>
 			waitForDevServers(app, ports, { verbose: false, signal }),
+		verbose: false,
 		...options,
 	});
 }
@@ -84,6 +87,20 @@ function newFailure(life: AppLife, previous: AppLife) {
 	return failure !== previous.end?.failure ? failure : undefined;
 }
 
+/** Serves nothing and never exits. */
+const silent = "bun -e 'setInterval(() => {}, 60000)'";
+const serve = (port: number) =>
+	`bun -e 'Bun.serve({ port: ${port}, fetch: () => new Response("ok") }); setInterval(() => {}, 60000)'`;
+/** A worker that outlives what the test does to the others. */
+const keeper = { kind: "worker" as const, devCommand: silent };
+
+/** Output that gives every app a small terminal of its own, as the TUI does. */
+function ptyOutput(): RunOutput {
+	const output = new RunOutput({ terminals: "pty" });
+	output.screenSize = () => ({ cols: 80, rows: 10 });
+	return output;
+}
+
 describe("startDevServers", () => {
 	it("starts on a port the wave's snapshot found held by a process that has since exited", async () => {
 		const root = tempDir("buncargo-process-");
@@ -100,14 +117,12 @@ describe("startDevServers", () => {
 				ui: {
 					port,
 					healthEndpoint: false,
-					devCommand: "bun -e 'setInterval(() => {}, 60000)'",
+					devCommand: silent,
 				},
 			}),
 			root,
 			{ ui: port },
 			{
-				verbose: false,
-				waitForExit: false,
 				initialPortOwners: { owner: () => exiting, isBusy: () => true },
 			},
 		);
@@ -124,12 +139,11 @@ describe("startDevServers", () => {
 				silent: {
 					port: silentPort,
 					healthEndpoint: false,
-					devCommand: "bun -e 'setInterval(() => {}, 60000)'",
+					devCommand: silent,
 				},
 			}),
 			root,
 			{ skipped: skipPort, silent: silentPort },
-			{ verbose: false, waitForExit: false },
 		);
 
 		expect(pids.skipped).toBeUndefined();
@@ -146,7 +160,6 @@ describe("startDevServers", () => {
 			root,
 			{ app: attachPort },
 			{
-				verbose: false,
 				attach: "app",
 				extraArgs: ["from-attach"],
 				waitForExit: true,
@@ -158,12 +171,7 @@ describe("startDevServers", () => {
 	});
 });
 
-/**
- * The injection used to live in `startAppServers`, which `buncargo dev` does
- * not call: it spawns through `startDevServers` itself, so the whole feature
- * was dead code for the CLI. Asserting it at this function is the point: it is
- * the one both spawn paths share.
- */
+// Asserted here because the CLI and a library `start()` both spawn through it.
 describe("startDevServers secret injection", () => {
 	// Secrets and sessions are cached under HOME.
 	useTempHome();
@@ -226,7 +234,7 @@ describe("startDevServers secret injection", () => {
 					}),
 					root,
 					{ api: port },
-					{ verbose: false, waitForExit: true, waitForHealth: async () => {} },
+					{ waitForExit: true, waitForHealth: async () => {} },
 				),
 			).rejects.toThrow("api: STRIPE_KEY");
 		} finally {
@@ -276,8 +284,6 @@ describe("startDevServers ordering, prebuild and captures", () => {
 			root,
 			{ api: apiPort },
 			{
-				verbose: false,
-				waitForExit: false,
 				onCapture: (app, captured) => {
 					captures.push(`${app}:${captured.name}=${captured.value}`);
 					return ["captured.url"];
@@ -338,7 +344,6 @@ describe("stopDevServers", () => {
 				}),
 				root,
 				{ app: port },
-				{ verbose: false, waitForExit: false },
 			);
 			await until(() => printed.includes("started"), LONG);
 
@@ -371,8 +376,6 @@ describe("detached app supervision", () => {
 				root,
 				{ app: port },
 				{
-					verbose: false,
-					skipContainers: true,
 					onAppPhase: (name, life, previous) => {
 						if (life.pid !== undefined && life.pid !== previous.pid)
 							spawned.push(life.pid);
@@ -405,8 +408,6 @@ describe("detached app supervision", () => {
 			process.cwd(),
 			{ app: port },
 			{
-				verbose: false,
-				skipContainers: true,
 				waitForExit: true,
 				onAppPhase: (_name, life) => {
 					const exit = life.end?.exit;
@@ -422,8 +423,7 @@ describe("startDevServers essential: false", () => {
 	it("keeps the run going when a non-essential app fails, and restarts it on request", async () => {
 		const root = tempDir("buncargo-optional-");
 		const marker = join(root, "ran-once");
-		const output = new RunOutput({ terminals: "pty" });
-		output.screenSize = () => ({ cols: 80, rows: 10 });
+		const output = ptyOutput();
 		const states: string[] = [];
 		output.subscribe({
 			state: (app, { state }) => states.push(`${app}:${state}`),
@@ -433,24 +433,21 @@ describe("startDevServers essential: false", () => {
 		)}`;
 		const pids = await start(
 			resolveApps({
-				keeper: {
-					kind: "worker",
-					devCommand: "bun -e 'setInterval(() => {}, 60000)'",
-				},
+				keeper,
 				flaky: { kind: "worker", essential: false, devCommand: flaky },
 			}),
 			root,
 			{},
-			{ verbose: false, waitForExit: false, output },
+			{ output },
 		);
 		await until(() => states.includes("flaky:failed"));
 		expect(output.tail("flaky")).toContain("build error: boom");
-		expect(processExists(pids.keeper)).toBe(true);
+		expect(isProcessAlive(pids.keeper)).toBe(true);
 
 		await output.controls?.restart("flaky");
 		await until(() => output.tail("flaky").includes("tty true"));
 		await until(() => output.states.get("flaky")?.state === "ready");
-		expect(processExists(pids.keeper)).toBe(true);
+		expect(isProcessAlive(pids.keeper)).toBe(true);
 	});
 });
 
@@ -460,23 +457,20 @@ describe("startDevServers non-essential crash on start", () => {
 		const output = new RunOutput({ terminals: "pipe" });
 		const pids = await start(
 			resolveApps({
-				keeper: {
-					kind: "worker",
-					devCommand: "bun -e 'setInterval(() => {}, 60000)'",
-				},
+				keeper,
 				// Gone before its birth identity can be read.
 				crash: { kind: "worker", essential: false, devCommand: "exit 3" },
 			}),
 			root,
 			{},
-			{ verbose: false, waitForExit: false, output },
+			{ output },
 		);
 		await until(() => output.states.get("crash")?.state === "failed");
 		expect(output.states.get("crash")).toMatchObject({
 			state: "failed",
 			detail: "exit 3",
 		});
-		expect(processExists(pids.keeper)).toBe(true);
+		expect(isProcessAlive(pids.keeper)).toBe(true);
 	});
 });
 
@@ -485,15 +479,12 @@ describe("startDevServers non-essential crash under a terminal", () => {
 
 	it("never reports a worker ready once its exit has been seen", async () => {
 		const root = tempDir("buncargo-optional-pty-");
-		// A slow `ps`: on macOS the worker is gone before its birth identity is
-		// read, the path that used to report it ready. Linux reads /proc, so
-		// there it may still be alive when claimed, and then ready is true.
+		// A slow `ps`: on macOS the worker is gone before its identity is read.
 		const bin = join(root, "bin");
 		await mkdir(bin);
 		fakeBinary(bin, "ps", 'sleep 0.3\nexec /bin/ps "$@"\n');
 		process.env.PATH = `${bin}:${process.env.PATH}`;
-		const output = new RunOutput({ terminals: "pty" });
-		output.screenSize = () => ({ cols: 80, rows: 10 });
+		const output = ptyOutput();
 		const states: string[] = [];
 		output.subscribe({
 			state: (app, { state }) => states.push(`${app}:${state}`),
@@ -501,17 +492,12 @@ describe("startDevServers non-essential crash under a terminal", () => {
 		const events: string[] = [];
 		await start(
 			resolveApps({
-				keeper: {
-					kind: "worker",
-					devCommand: "bun -e 'setInterval(() => {}, 60000)'",
-				},
+				keeper,
 				crash: { kind: "worker", essential: false, devCommand: "exit 3" },
 			}),
 			root,
 			{},
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				onAppPhase: (name, life) => {
 					if (life.phase === "ready") events.push(`ready:${name}`);
@@ -541,10 +527,7 @@ describe("startDevServers non-essential readiness", () => {
 		const [port] = freePorts(1);
 		await start(
 			resolveApps({
-				keeper: {
-					kind: "worker",
-					devCommand: "bun -e 'setInterval(() => {}, 60000)'",
-				},
+				keeper,
 				flaky: {
 					port,
 					essential: false,
@@ -554,8 +537,6 @@ describe("startDevServers non-essential readiness", () => {
 			root,
 			{ flaky: port },
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				onAppPhase: (name, life) => {
 					if (life.phase === "ready") ready.push(name);
@@ -567,7 +548,7 @@ describe("startDevServers non-essential readiness", () => {
 					try {
 						await writeFile(exitNow, "");
 						await flakyExited.promise;
-						signal?.throwIfAborted();
+						signal.throwIfAborted();
 					} finally {
 						flakyChecked.resolve();
 					}
@@ -581,16 +562,6 @@ describe("startDevServers non-essential readiness", () => {
 		expect(ready).not.toContain("flaky");
 	});
 });
-
-function processExists(pid: number | undefined): boolean {
-	if (!pid) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch {
-		return false;
-	}
-}
 
 describe("startDevServers prebuild", () => {
 	it("has stopped an aborted prebuild by the time it rejects", async () => {
@@ -610,14 +581,12 @@ describe("startDevServers prebuild", () => {
 					kind: "worker",
 					// Takes a moment to go: rejecting at once would leave it running.
 					prebuild: `trap "sleep 0.3; exit 1" TERM; echo prebuild $$; while :; do sleep 0.05; done`,
-					devCommand: "bun -e 'setInterval(() => {}, 60000)'",
+					devCommand: silent,
 				},
 			}),
 			root,
 			{},
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				signal: controller.signal,
 			},
@@ -626,13 +595,11 @@ describe("startDevServers prebuild", () => {
 		const pid = await prebuildPid;
 		controller.abort();
 		await expect(run).rejects.toThrow();
-		expect(processExists(pid)).toBe(false);
+		expect(isProcessAlive(pid)).toBe(false);
 	});
 });
 
 describe("startDevServers restart", () => {
-	const silent = "bun -e 'setInterval(() => {}, 60000)'";
-
 	it("parks an app a restart could not replace, until a restart brings it back", async () => {
 		const root = tempDir("buncargo-restart-failed-");
 		await mkdir(join(root, "api"));
@@ -641,14 +608,12 @@ describe("startDevServers restart", () => {
 		const failures = reportedFailures();
 		const pids = await start(
 			resolveApps({
-				keeper: { kind: "worker", devCommand: silent },
+				keeper,
 				api: { kind: "worker", cwd: "api", devCommand: silent },
 			}),
 			root,
 			{},
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				keepOthersOnFailure: true,
 				onAppPhase: (name, life, previous) => {
@@ -670,7 +635,7 @@ describe("startDevServers restart", () => {
 		await mkdir(join(root, "api"));
 		await output.controls?.restart("api");
 		await until(() => output.states.get("api")?.state === "ready", LONG);
-		expect(processExists(pids.keeper)).toBe(true);
+		expect(isProcessAlive(pids.keeper)).toBe(true);
 		expect(failures).toEqual([]);
 	});
 
@@ -681,14 +646,12 @@ describe("startDevServers restart", () => {
 		const output = new RunOutput({ terminals: "pipe" });
 		const pids = await start(
 			resolveApps({
-				keeper: { kind: "worker", devCommand: silent },
+				keeper,
 				api: { kind: "worker", cwd: "api", devCommand: silent },
 			}),
 			root,
 			{},
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 			},
 		);
@@ -697,7 +660,7 @@ describe("startDevServers restart", () => {
 		// Not a run left waiting on an app that is gone.
 		await until(() => failures.length > 0, LONG);
 		expect(failures[0]).toContain('App "api" could not be restarted');
-		await until(() => !processExists(pids.keeper), LONG);
+		await until(() => !isProcessAlive(pids.keeper), LONG);
 	});
 
 	it("fails a run that spares its apps when its only app does not come back up after a restart", async () => {
@@ -712,8 +675,6 @@ describe("startDevServers restart", () => {
 			root,
 			{ api: port },
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				keepOthersOnFailure: true,
 				waitForHealth: async () => {
@@ -748,8 +709,6 @@ describe("startDevServers restart", () => {
 				root,
 				{ api, web },
 				{
-					verbose: false,
-					waitForExit: false,
 					output,
 					keepOthersOnFailure,
 					// Its first process never answers; its replacement does.
@@ -757,7 +716,7 @@ describe("startDevServers restart", () => {
 						if (!("api" in apps) || ++checks > 1) return;
 						isBooting.resolve();
 						await new Promise((_, reject) =>
-							signal?.addEventListener("abort", () => reject(signal.reason)),
+							signal.addEventListener("abort", () => reject(signal.reason)),
 						);
 					},
 				},
@@ -783,15 +742,13 @@ describe("startDevServers restart", () => {
 			root,
 			{ api },
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				signal: run.signal,
 				keepOthersOnFailure: true,
 				waitForHealth: async (_app, signal) => {
 					void output.controls?.restart("api").catch(() => {});
 					await new Promise((_, reject) =>
-						signal?.addEventListener("abort", () => reject(signal.reason)),
+						signal.addEventListener("abort", () => reject(signal.reason)),
 					);
 				},
 				onAppPhase: (_name, life) => {
@@ -809,7 +766,7 @@ describe("startDevServers restart", () => {
 			resolveApps({ api: { kind: "worker", devCommand: silent } }),
 			root,
 			{},
-			{ verbose: false, waitForExit: false, output },
+			{ output },
 		);
 		expect(output.states.get("api")?.state).toBe("ready");
 		await stopDevServers(pids);
@@ -834,7 +791,7 @@ describe("startDevServers restart", () => {
 		let spawns = 0;
 		await start(
 			resolveApps({
-				keeper: { kind: "worker", devCommand: silent },
+				keeper,
 				flaky: {
 					port,
 					essential: false,
@@ -845,8 +802,6 @@ describe("startDevServers restart", () => {
 			root,
 			{ flaky: port },
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				// Restarted the moment its exit is seen, before it is shown.
 				onAppPhase: (name, life, previous) => {
@@ -868,17 +823,12 @@ describe("startDevServers restart", () => {
 });
 
 describe("startDevServers keepOthersOnFailure", () => {
-	const serve = (port: number) =>
-		`bun -e 'Bun.serve({ port: ${port}, fetch: () => new Response("ok") }); setInterval(() => {}, 60000)'`;
-	const silent = "bun -e 'setInterval(() => {}, 60000)'";
-
 	it("stops the app that never came up and keeps the healthy one", async () => {
 		const root = tempDir("buncargo-keep-others-");
 		// Both from the OS: a port next to a free one can be anything's, and a
 		// stranger answering on marketing's port would read as marketing up.
 		const [api, marketing] = freePorts(2);
-		const output = new RunOutput({ terminals: "pty" });
-		output.screenSize = () => ({ cols: 80, rows: 10 });
+		const output = ptyOutput();
 		const failed: string[] = [];
 		const { promise: marketingFailed, resolve: markFailed } =
 			Promise.withResolvers<void>();
@@ -894,8 +844,6 @@ describe("startDevServers keepOthersOnFailure", () => {
 			root,
 			{ api, marketing },
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				keepOthersOnFailure: true,
 				onAppPhase: (name, life, previous) => {
@@ -908,14 +856,12 @@ describe("startDevServers keepOthersOnFailure", () => {
 		// The start can return before marketing's health check gives up.
 		await marketingFailed;
 		expect(failed).toEqual(["marketing"]);
-		expect(processExists(pids.api)).toBe(true);
+		expect(isProcessAlive(pids.api)).toBe(true);
 		await until(() => output.states.get("marketing")?.state === "failed");
 		expect(output.states.get("marketing")?.restartable).toBe(true);
 	}, 15000);
 
 	it("shows an app that exits 0 before it came up failed on its row and in the registry alike", async () => {
-		// The registry read the exit `failed` (it never came up) while the TUI
-		// row read it `stopped (exit 0)` until the wave settled.
 		const root = tempDir("buncargo-keep-others-exit0-");
 		const [api, web] = freePorts(2);
 		const output = new RunOutput({ terminals: "pty" });
@@ -934,8 +880,6 @@ describe("startDevServers keepOthersOnFailure", () => {
 			root,
 			{ api, web },
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				keepOthersOnFailure: true,
 				onAppPhase: (name, life) => {
@@ -951,8 +895,6 @@ describe("startDevServers keepOthersOnFailure", () => {
 	}, 15000);
 
 	it("marks an app ready as it comes up, while another of its wave never does", async () => {
-		// The sparing wait reported nothing until every app settled: `api`'s
-		// row said `starting` for all of `web`'s health timeout.
 		const root = tempDir("buncargo-ready-each-");
 		const [api, web] = freePorts(2);
 		const output = new RunOutput({ terminals: "pipe" });
@@ -966,8 +908,6 @@ describe("startDevServers keepOthersOnFailure", () => {
 			root,
 			{ api, web },
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				signal: run.signal,
 				keepOthersOnFailure: true,
@@ -976,7 +916,7 @@ describe("startDevServers keepOthersOnFailure", () => {
 					"api" in app
 						? Promise.resolve()
 						: new Promise((_, reject) =>
-								signal?.addEventListener("abort", () => reject(signal.reason)),
+								signal.addEventListener("abort", () => reject(signal.reason)),
 							),
 				onAppPhase: (name, life) => {
 					if (name === "api" && life.phase === "ready")
@@ -1004,7 +944,7 @@ describe("startDevServers keepOthersOnFailure", () => {
 				}),
 				root,
 				{ only: port },
-				{ verbose: false, waitForExit: false, keepOthersOnFailure: true },
+				{ keepOthersOnFailure: true },
 			),
 		).rejects.toThrow("did not respond");
 
@@ -1020,7 +960,7 @@ describe("startDevServers keepOthersOnFailure", () => {
 				}),
 				root,
 				{ base: port, next: nextPort },
-				{ verbose: false, waitForExit: false, keepOthersOnFailure: true },
+				{ keepOthersOnFailure: true },
 			),
 		).rejects.toThrow("next starts after base");
 	}, 15000);
@@ -1044,8 +984,6 @@ describe("startDevServers keepOthersOnFailure", () => {
 			root,
 			{ api, web },
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				keepOthersOnFailure: true,
 				onAppPhase: (name, life, previous) => {
@@ -1054,7 +992,7 @@ describe("startDevServers keepOthersOnFailure", () => {
 			},
 		);
 		expect(failed).toEqual(["web"]);
-		expect(processExists(pids.api)).toBe(true);
+		expect(isProcessAlive(pids.api)).toBe(true);
 		await until(() => output.states.get("web")?.restartable === true, LONG);
 		expect(output.states.get("web")?.state).toBe("failed");
 
@@ -1082,8 +1020,6 @@ describe("startDevServers keepOthersOnFailure", () => {
 			root,
 			{ api },
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				// The wave settles only once the crash was seen: a worker that
 				// outlives it is up, and its crash ends the run.
@@ -1102,15 +1038,11 @@ describe("startDevServers keepOthersOnFailure", () => {
 		await until(() => output.states.get("queue")?.state === "failed", LONG);
 		expect(failed).toEqual(["queue"]);
 		expect(runFailures).toEqual([]);
-		expect(processExists(pids.api)).toBe(true);
+		expect(isProcessAlive(pids.api)).toBe(true);
 	}, 20_000);
 });
 
 describe("startDevServers apps that never come up", () => {
-	const serve = (port: number) =>
-		`bun -e 'Bun.serve({ port: ${port}, fetch: () => new Response("ok") }); setInterval(() => {}, 60000)'`;
-	const silent = "bun -e 'setInterval(() => {}, 60000)'";
-
 	it("stops a non-essential app that never answers and says why", async () => {
 		const root = tempDir("buncargo-side-failed-");
 		const [port] = freePorts(1);
@@ -1118,7 +1050,7 @@ describe("startDevServers apps that never come up", () => {
 		const failed: string[] = [];
 		const pids = await start(
 			resolveApps({
-				keeper: { kind: "worker", devCommand: silent },
+				keeper,
 				side: {
 					port,
 					essential: false,
@@ -1129,8 +1061,6 @@ describe("startDevServers apps that never come up", () => {
 			root,
 			{ side: port },
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				onAppPhase: (name, life, previous) => {
 					if (newFailure(life, previous)) failed.push(name);
@@ -1146,8 +1076,8 @@ describe("startDevServers apps that never come up", () => {
 		await until(() => failed.includes("side"), LONG);
 		expect(failed).toEqual(["side"]);
 		// Stopped once it is said to have failed.
-		await until(() => !processExists(side), LONG);
-		expect(processExists(pids.keeper)).toBe(true);
+		await until(() => !isProcessAlive(side), LONG);
+		expect(isProcessAlive(pids.keeper)).toBe(true);
 	}, 15_000);
 
 	it("brings a reused app's row up, and leaves it running when it fails its check", async () => {
@@ -1184,8 +1114,6 @@ describe("startDevServers apps that never come up", () => {
 				root,
 				{ api, web, admin },
 				{
-					verbose: false,
-					waitForExit: false,
 					output,
 					runtime,
 					projectName: "proj",
@@ -1249,9 +1177,6 @@ describe("startDevServers apps that never come up", () => {
 				root,
 				{ web: port },
 				{
-					verbose: false,
-					waitForExit: false,
-					skipContainers: true,
 					onAppPhase: (name, life) => {
 						if (life.pid !== undefined) spawned.push(name);
 					},
@@ -1288,7 +1213,6 @@ describe("startDevServers readyWhen and interactive apps without a terminal", ()
 			}),
 			root,
 			{ metro: port },
-			{ verbose: false, waitForExit: false },
 		);
 		expect(performance.now() - started).toBeGreaterThan(250);
 		await stopDevServers(pids);
@@ -1300,12 +1224,11 @@ describe("startDevServers readyWhen and interactive apps without a terminal", ()
 						port,
 						readyWhen: /Logs for your project/,
 						healthTimeout: 400,
-						devCommand: "bun -e 'setInterval(() => {}, 60000)'",
+						devCommand: silent,
 					},
 				}),
 				root,
 				{ metro: port },
-				{ verbose: false, waitForExit: false },
 			),
 		).rejects.toThrow("metro did not print /Logs for your project/");
 	}, 15000);
@@ -1325,7 +1248,7 @@ describe("startDevServers readyWhen and interactive apps without a terminal", ()
 			}),
 			root,
 			{},
-			{ verbose: false, waitForExit: false, output },
+			{ output },
 		);
 		await until(() => lines.includes("tty true"));
 		output.screens.get("expo")?.input("i");
@@ -1334,11 +1257,6 @@ describe("startDevServers readyWhen and interactive apps without a terminal", ()
 });
 
 describe("startDevServers apps started after startup", () => {
-	const keeper = {
-		kind: "worker" as const,
-		devCommand: "bun -e 'setInterval(() => {}, 60000)'",
-	};
-
 	async function session(
 		root: string,
 		options?: Pick<StartDevServersOptions, "beforeApp">,
@@ -1351,8 +1269,6 @@ describe("startDevServers apps started after startup", () => {
 			root,
 			{},
 			{
-				verbose: false,
-				waitForExit: false,
 				keepOthersOnFailure: true,
 				output,
 				...options,
@@ -1402,7 +1318,7 @@ describe("startDevServers apps started after startup", () => {
 			LONG,
 		);
 		expect(run.output.states.get("mobile")?.restartable).toBe(true);
-		expect(processExists(pids.keeper)).toBe(true);
+		expect(isProcessAlive(pids.keeper)).toBe(true);
 	}, 15000);
 
 	it("fails what was still to start when a prerequisite never came up, and a restart is its first spawn", async () => {
@@ -1415,7 +1331,7 @@ describe("startDevServers apps started after startup", () => {
 					kind: "worker",
 					readyWhen: /never printed/,
 					healthTimeout: 300,
-					devCommand: keeper.devCommand,
+					devCommand: silent,
 				},
 				mobile: {
 					kind: "worker",
@@ -1433,7 +1349,7 @@ describe("startDevServers apps started after startup", () => {
 			"mobile did not start: base did not come up",
 		);
 		expect(run.spawned).not.toContain("mobile");
-		expect(processExists(pids.keeper)).toBe(true);
+		expect(isProcessAlive(pids.keeper)).toBe(true);
 
 		// Two at once (`r` and `buncargo restart`) spawn it once.
 		const restart = () => run.output.controls?.restart("mobile");
@@ -1451,12 +1367,12 @@ describe("startDevServers apps started after startup", () => {
 		});
 		await run.controls.start(
 			resolveApps({
-				fine: { kind: "worker", devCommand: keeper.devCommand },
-				broken: { kind: "worker", devCommand: keeper.devCommand },
+				fine: { kind: "worker", devCommand: silent },
+				broken: { kind: "worker", devCommand: silent },
 				after: {
 					kind: "worker",
 					startAfter: ["broken"],
-					devCommand: keeper.devCommand,
+					devCommand: silent,
 				},
 			}),
 		);
@@ -1469,13 +1385,10 @@ describe("startDevServers apps started after startup", () => {
 			"after did not start: broken did not come up",
 		);
 		await until(() => run.output.states.get("fine")?.state === "ready", LONG);
-		expect(processExists(run.pids.fine)).toBe(true);
+		expect(isProcessAlive(run.pids.fine)).toBe(true);
 	}, 15000);
 });
 
-// `restart --wait` read nothing between "restarted" and "ready": the steps
-// an app's output shows now reach the registry under the pid that printed
-// them, in stream mode and the TUI, and again on each restart.
 describe("startDevServers milestones", () => {
 	for (const terminals of ["pipe", "pty"] as const) {
 		it(`reports each process's milestones with its pid (${terminals})`, async () => {
@@ -1517,30 +1430,27 @@ describe("startDevServers milestones", () => {
 				}),
 				root,
 				{},
-				{ verbose: false, waitForExit: false, output, onMilestone },
+				{ output, onMilestone },
 			);
 			await reachedCount(1);
-			const firstPid = pids.emulator as number;
+			const firstPid = pids.emulator;
 			expect(reached).toEqual([{ pid: firstPid, text: "functions loaded: 3" }]);
 
 			await output.controls?.restart("emulator");
 			await reachedCount(2);
 			const second = reached[1];
-			expect(second?.text).toBe("functions loaded: 3");
+			expect(second.text).toBe("functions loaded: 3");
 			// The replacement's, not the process it replaced.
-			expect(second?.pid).not.toBe(firstPid);
-			expect(second?.pid).toBe(pids.emulator as number);
+			expect(second.pid).not.toBe(firstPid);
+			expect(second.pid).toBe(pids.emulator);
 		}, 20_000);
 	}
 });
 
-// Admin's first page compiled its shell for 18s inside an agent's first
-// browser step: `warm` requests it once the app is ready, and again after
-// each restart, without holding up readiness.
 describe("startDevServers warm", () => {
 	it("requests each warm path once the app is ready, and again after a restart", async () => {
 		const root = tempDir("buncargo-warm-");
-		const [port = 0] = freePorts(1);
+		const [port] = freePorts(1);
 		const output = new RunOutput({ terminals: "pipe" });
 		const steps: { pid: number; text: string }[] = [];
 		let stepped = Promise.withResolvers<void>();
@@ -1562,8 +1472,6 @@ describe("startDevServers warm", () => {
 				root,
 				{ web: port },
 				{
-					verbose: false,
-					waitForExit: false,
 					output,
 					onMilestone: (_name, pid, { text }) => {
 						steps.push({ pid, text });
@@ -1573,15 +1481,15 @@ describe("startDevServers warm", () => {
 				},
 			);
 			await stepsSeen(2);
-			const first = pids.web as number;
+			const first = pids.web;
 			expect(steps.map((step) => step.pid)).toEqual([first, first]);
-			expect(steps[0]?.text).toMatch(/^warmed \/login in \d+\.\ds$/);
-			expect(steps[1]?.text).toMatch(/^warmed \/missing in/);
+			expect(steps[0].text).toMatch(/^warmed \/login in \d+\.\ds$/);
+			expect(steps[1].text).toMatch(/^warmed \/missing in/);
 
 			await output.controls?.restart("web");
 			await stepsSeen(4);
-			expect(steps[2]?.pid).toBe(pids.web as number);
-			expect(steps[2]?.pid).not.toBe(first);
+			expect(steps[2].pid).toBe(pids.web);
+			expect(steps[2].pid).not.toBe(first);
 		} finally {
 			// Stopped before its screens go.
 			await stopDevServers(pids);
@@ -1606,8 +1514,6 @@ describe("startDevServers warm", () => {
 				tempDir("buncargo-warm-slot-"),
 				{ web: port },
 				{
-					verbose: false,
-					waitForExit: false,
 					onMilestone: (_name, _pid, { text }) => warmed.resolve(text),
 				},
 			);
@@ -1622,7 +1528,7 @@ describe("clearLeftovers", () => {
 	it("stops a process of this checkout on the ports and leaves anyone else's", async () => {
 		const root = tempDir("buncargo-leftovers-");
 		const elsewhere = tempDir("buncargo-leftovers-other-");
-		const [ours = 0, theirs = 0] = freePorts(2);
+		const [ours, theirs] = freePorts(2);
 		const listen = (port: number, cwd: string) =>
 			Bun.spawn(
 				[
@@ -1659,7 +1565,7 @@ describe("clearLeftovers", () => {
 describe("stopAgain", () => {
 	it("stops an app that waits a minute on its first SIGTERM in seconds", async () => {
 		const root = tempDir("buncargo-stop-again-");
-		const [port = 0] = freePorts(1);
+		const [port] = freePorts(1);
 		// Ready, and on SIGTERM the shutdown line, then a minute's wait that
 		// only a second SIGTERM cuts short.
 		await writeFile(
@@ -1690,7 +1596,6 @@ setInterval(() => {}, 60000);
 			}),
 			root,
 			{ firebase: port },
-			{ verbose: false, waitForExit: false, skipContainers: true },
 		);
 		const started = performance.now();
 		await stopDevServers(pids);
@@ -1698,9 +1603,6 @@ setInterval(() => {}, 60000);
 	}, 20_000);
 });
 
-// A functions rebuild only reached the run's console: a step an integration
-// reports lands on the app's row under its process, in its log and in
-// buncargo's own.
 describe("startDevServers integration steps", () => {
 	it("records a step under the app's process, in its output and buncargo's", async () => {
 		const root = tempDir("buncargo-steps-");
@@ -1730,8 +1632,6 @@ describe("startDevServers integration steps", () => {
 			root,
 			{},
 			{
-				verbose: false,
-				waitForExit: false,
 				output,
 				onMilestone: (name, pid, milestone) =>
 					reached.push({ name, pid, ...milestone }),
@@ -1745,7 +1645,7 @@ describe("startDevServers integration steps", () => {
 				},
 			},
 		);
-		const pid = pids.emulator as number;
+		const pid = pids.emulator;
 		expect(reached).toEqual([
 			{
 				name: "emulator",
@@ -1810,8 +1710,6 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 			root,
 			{},
 			{
-				verbose: false,
-				waitForExit: false,
 				onAppPhase: (name, life, previous) => {
 					if (life.phase === "ready" && previous.phase !== "ready") {
 						events.push(name);
@@ -1829,11 +1727,9 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 		expect(events).toEqual(["fast", "child", "slow"]);
 	}, 15_000);
 
-	it("defers warm-up until afterAppsTask settles by default, unless warmTiming is immediate", async () => {
+	it("defers warm-up until afterAppsTask settles by default, unless its app or path says immediate", async () => {
 		const root = tempDir("buncargo-warm-defer-");
 		const [deferredPort, immediatePort] = freePorts(2);
-		const deferredHits: string[] = [];
-		const immediateHits: string[] = [];
 		const seedGate = Promise.withResolvers<void>();
 		const seedStarted = Promise.withResolvers<void>();
 		const warmed: string[] = [];
@@ -1844,13 +1740,15 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 			)}`;
 		const deferredLog = join(root, "deferred-hits");
 		const immediateLog = join(root, "immediate-hits");
+		const hits = (file: string) =>
+			readFileSync(file, "utf8").trim().split("\n");
 
 		const starting = start(
 			resolveApps({
 				api: {
 					port: deferredPort,
 					readyWhen: /ready/,
-					warm: ["/page"],
+					warm: [{ path: "/early", timing: "immediate" }, "/page"],
 					devCommand: serverScript(deferredPort, deferredLog),
 				},
 				fast: {
@@ -1864,10 +1762,7 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 			root,
 			{ api: deferredPort, fast: immediatePort },
 			{
-				verbose: false,
-				waitForExit: false,
 				afterAppsTask: {
-					label: "seed",
 					apps: ["api"],
 					beforeOtherApps: false,
 					run: async () => {
@@ -1882,87 +1777,15 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 		);
 
 		await seedStarted.promise;
-		await until(() => warmed.includes("fast"), LONG);
-		// `fast` warmed immediately while the seed is still running; `api` waited.
-		if (existsSync(immediateLog)) {
-			immediateHits.push(
-				...readFileSync(immediateLog, "utf8").trim().split("\n"),
-			);
-		}
-		if (existsSync(deferredLog)) {
-			deferredHits.push(
-				...readFileSync(deferredLog, "utf8").trim().split("\n"),
-			);
-		}
-		expect(immediateHits).toEqual(["/now"]);
-		expect(deferredHits).toEqual([]);
+		await until(() => warmed.length === 2, LONG);
+		// The seed still runs: only the immediate paths were requested.
+		expect(hits(immediateLog)).toEqual(["/now"]);
+		expect(hits(deferredLog)).toEqual(["/early"]);
 
 		seedGate.resolve();
 		await starting;
-		await until(() => warmed.includes("api"), LONG);
-		expect(readFileSync(deferredLog, "utf8").trim()).toBe("/page");
-	}, 15_000);
-
-	it("supports per-route warm timing overrides ({ path, timing }) beside an active seed", async () => {
-		const root = tempDir("buncargo-warm-per-route-");
-		const [appPort] = freePorts(1);
-		const seedGate = Promise.withResolvers<void>();
-		const seedStarted = Promise.withResolvers<void>();
-		const warmedPaths: string[] = [];
-		const hitLog = join(root, "hits");
-
-		const serverScript = `bun -e ${JSON.stringify(
-			`const { appendFileSync } = require("node:fs"); Bun.serve({ hostname: "127.0.0.1", port: ${appPort}, fetch: (req) => { appendFileSync(${JSON.stringify(hitLog)}, new URL(req.url).pathname + "\\n"); return new Response("ok"); } }); console.log("ready"); setInterval(() => {}, 60000);`,
-		)}`;
-
-		const starting = start(
-			resolveApps({
-				web: {
-					port: appPort,
-					readyWhen: /ready/,
-					warm: [{ path: "/login", timing: "immediate" }, "/dashboard"],
-					devCommand: serverScript,
-				},
-			}),
-			root,
-			{ web: appPort },
-			{
-				verbose: false,
-				waitForExit: false,
-				afterAppsTask: {
-					label: "seed",
-					apps: ["web"],
-					beforeOtherApps: false,
-					run: async () => {
-						seedStarted.resolve();
-						await seedGate.promise;
-					},
-				},
-				onMilestone: (_name, _pid, milestone) => {
-					if (milestone.text.startsWith("warmed ")) {
-						warmedPaths.push(milestone.text);
-					}
-				},
-			},
-		);
-
-		await seedStarted.promise;
-		await until(
-			() => warmedPaths.some((line) => line.startsWith("warmed /login ")),
-			LONG,
-		);
-		expect(readFileSync(hitLog, "utf8").trim().split("\n")).toEqual(["/login"]);
-
-		seedGate.resolve();
-		await starting;
-		await until(
-			() => warmedPaths.some((line) => line.startsWith("warmed /dashboard ")),
-			LONG,
-		);
-		expect(readFileSync(hitLog, "utf8").trim().split("\n")).toEqual([
-			"/login",
-			"/dashboard",
-		]);
+		await until(() => warmed.length === 3, LONG);
+		expect(hits(deferredLog)).toEqual(["/early", "/page"]);
 	}, 15_000);
 
 	it("starts service-free apps while servicesReady is pending, holding only apps with requiredServices", async () => {
@@ -1987,8 +1810,6 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 			root,
 			{},
 			{
-				verbose: false,
-				waitForExit: false,
 				servicesReady: servicesGate.promise,
 				onAppPhase: (name, life, previous) => {
 					if (life.phase === "ready" && previous.phase !== "ready") {
@@ -2028,8 +1849,6 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 			tempDir("buncargo-dag-blocked-"),
 			{ base, last: next },
 			{
-				verbose: false,
-				waitForExit: false,
 				keepOthersOnFailure: true,
 				servicesReady: new Promise(() => {}),
 				waitForHealth: async () => {
@@ -2063,8 +1882,6 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 			tempDir("buncargo-dag-settled-"),
 			{ api, web },
 			{
-				verbose: false,
-				waitForExit: false,
 				keepOthersOnFailure: true,
 				servicesReady: services.promise,
 				waitForHealth: async (app) => {
@@ -2098,8 +1915,6 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 			tempDir("buncargo-dag-side-"),
 			{ side },
 			{
-				verbose: false,
-				waitForExit: false,
 				waitForHealth: () => new Promise(() => {}),
 				onAppPhase: (name, life) => {
 					if (life.phase === "ready") ready.push(name);
@@ -2109,7 +1924,7 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 		expect(ready).toEqual(["app"]);
 	}, 15_000);
 
-	it("runs per-app prebuild and beforeApp inside each app's DAG node without blocking siblings", async () => {
+	it("runs beforeApp inside each app's DAG node without blocking siblings", async () => {
 		const root = tempDir("buncargo-prebuild-node-");
 		const slowGate = Promise.withResolvers<void>();
 		const readyApps: string[] = [];
@@ -2131,8 +1946,6 @@ describe("startDevServers DAG scheduling, warm deferral and servicesReady", () =
 			root,
 			{},
 			{
-				verbose: false,
-				waitForExit: false,
 				beforeApp: async (name) => {
 					beforeOrder.push(name);
 					if (name === "slow") await slowGate.promise;

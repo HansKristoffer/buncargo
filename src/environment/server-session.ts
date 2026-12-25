@@ -199,7 +199,6 @@ export async function startServerSession(
 				: undefined;
 		const afterAppsTask: AfterAppsTask | undefined = afterAppsSeed
 			? {
-					label: "seed",
 					apps: afterAppsSeed.apps,
 					beforeOtherApps: afterAppsSeed.beforeOtherApps,
 					run: async (taskSignal) => {

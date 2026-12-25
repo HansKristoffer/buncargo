@@ -902,7 +902,6 @@ async function runDevFlow(
 			context: { root: env.root, projectName: env.projectName },
 			runtime,
 			portMode: env.portMode,
-			skipContainers: !hasServices,
 		});
 	let classifiedApps: ClassifiedCliApps = oneShot
 		? { startApps: {}, reusedApps: {}, inferredReuseNames: [], unhealthy: [] }
@@ -920,7 +919,6 @@ async function runDevFlow(
 			root: env.root,
 			apps: candidates.apps,
 			runtime,
-			skipContainers: !hasServices,
 		});
 		hostsWarnings = await activateNamedHosts(
 			namedHostsOf(env),

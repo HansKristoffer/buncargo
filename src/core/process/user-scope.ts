@@ -7,14 +7,9 @@ import { lookupOnPath } from "../tool-binary";
  * `argv` wrapped to run in a systemd user scope of its own, when the machine
  * has a user manager; `argv` unchanged otherwise.
  *
- * On Linux a process lives in its parent's cgroup, `detached` or not. Under a
- * harness that runs as a `systemctl --user` service (T3 Code on a server),
- * restarting that service kills every process in its cgroup: the watchdog,
- * `dev --detach` runs and their apps. A scope is a cgroup of its own under the
- * user manager, so they outlive it, and with lingering, a logout too.
- *
- * `systemd-run --scope` execs the command in place, so the caller's pid is the
- * process's own and the environment passes through unchanged.
+ * On Linux a `detached` process stays in its parent's cgroup, so restarting the
+ * `systemctl --user` service a harness runs as kills it; a scope outlives that.
+ * `systemd-run --scope` execs in place: the pid and environment stay.
  */
 export function inOwnUserScope(
 	argv: readonly string[],

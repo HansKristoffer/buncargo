@@ -29,13 +29,10 @@ const SURVIVOR_KILL_WAIT_MS = 1000;
 export const SURVIVOR_STOP_MS = SURVIVOR_GRACE_MS + SURVIVOR_KILL_WAIT_MS;
 
 /**
- * The processes an app started, wherever they went: an app's own process
- * group is what stopping it signals, and a CLI that spawns its workers
- * `detached` (the Firebase emulators' JVMs) puts them in groups of their own,
- * which outlive it holding their ports. Once their parent is gone they are
- * the init process's, and nothing links them to the app any more, so they
- * are recorded while it still runs, by pid and birth identity, and whatever
- * of them is left once the app is down is stopped too.
+ * The processes an app started in groups of their own (the Firebase emulators'
+ * JVMs), which outlive it holding their ports. Once their parent is gone
+ * nothing links them to the app, so they are recorded while it still runs, by
+ * pid and birth identity.
  */
 export class Descendants {
 	private readonly known = new Map<number, string>();
@@ -59,21 +56,18 @@ export class Descendants {
 	/**
 	 * Stop every recorded process that still runs as itself: SIGTERM, then
 	 * SIGKILL after a short grace. A pid now naming another process (its
-	 * identity changed) is left alone. Returns the pids it signalled.
+	 * identity changed) is left alone.
 	 */
-	async stopSurvivors(): Promise<number[]> {
+	async stopSurvivors(): Promise<void> {
 		const survivors = await this.survivors();
-		if (survivors.length === 0) return [];
-
 		this.signal(survivors, "SIGTERM");
-		if (await this.waitGone(survivors, SURVIVOR_GRACE_MS)) return survivors;
+		if (await this.waitGone(survivors, SURVIVOR_GRACE_MS)) return;
 
 		// Awaited too: a killed process holds its ports until it is gone, so
 		// a `dev` started straight after `stop` would find them taken.
 		const left = await this.survivors();
 		this.signal(left, "SIGKILL");
 		await this.waitGone(left, SURVIVOR_KILL_WAIT_MS);
-		return survivors;
 	}
 
 	/** Whether every one of `pids` was gone within `timeoutMs`. */

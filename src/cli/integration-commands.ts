@@ -2,11 +2,7 @@ import { applyIntegrations } from "../config/integrations";
 import { findMonorepoRoot } from "../core/ports";
 import { evaluateConfigExport } from "../loader/evaluate-config";
 import { resolveConfigLocation } from "../loader/find-config-file";
-import type {
-	AnyDevEnvironment,
-	BuncargoIntegration,
-	IntegrationConfig,
-} from "../types";
+import type { BuncargoIntegration, IntegrationConfig } from "../types";
 import { CliError } from "./errors";
 
 const BUILT_IN: Record<string, () => Promise<BuncargoIntegration>> = {
@@ -99,7 +95,6 @@ export async function runIntegrationCommand(
 	return command.run({
 		args: rest,
 		root: findMonorepoRoot(),
-		loadEnv: async () =>
-			(await (await import("../loader")).loadDevEnv()) as AnyDevEnvironment,
+		loadEnv: async () => (await import("../loader")).loadDevEnv(),
 	});
 }

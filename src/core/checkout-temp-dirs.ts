@@ -7,15 +7,7 @@ import {
 	type Stats,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import {
-	basename,
-	dirname,
-	isAbsolute,
-	join,
-	relative,
-	resolve,
-	sep,
-} from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { getErrorMessage, isRecord, isString } from "hanzio";
 import type { CheckoutPresence } from "./checkout-presence";
 import {
@@ -27,7 +19,7 @@ import {
 } from "./json-shape";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
 import { tempParentsOverride } from "./runtime-flags";
-import { getStateDir } from "./state-paths";
+import { getStateDir, isLexicallyInside } from "./state-paths";
 
 /**
  * Temp folders that belong to one checkout, outside it (an integration's
@@ -309,12 +301,10 @@ export function removeCheckoutTempDir(
 	if (resolved.split(sep).filter(Boolean).length < 2) {
 		refuse("not a temp folder path");
 	}
-	const holds = (other: string) => {
-		const inner = relative(resolved, resolve(other));
-		return inner === "" || (!inner.startsWith("..") && !isAbsolute(inner));
-	};
 	for (const protectedPath of [...roots, homedir(), getStateDir()]) {
-		if (holds(protectedPath)) refuse(`it holds ${protectedPath}`);
+		if (isLexicallyInside(resolved, resolve(protectedPath))) {
+			refuse(`it holds ${protectedPath}`);
+		}
 	}
 	let stats: Stats;
 	try {

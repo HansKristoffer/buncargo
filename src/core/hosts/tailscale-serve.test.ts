@@ -6,6 +6,7 @@ import { ownersAliveSync } from "../process-identity-sync";
 import { useTempHome } from "../test-env.testing";
 import { getTailscaleServePath } from "./paths";
 import type { ServeConfig, TailscaleCommandResult } from "./tailscale-cli";
+import { fail, ok } from "./tailscale-result.testing";
 import {
 	activateTailscaleServe,
 	diagnoseTailscaleHosts,
@@ -32,17 +33,6 @@ const DEAD = 9191;
 
 // The serve state file lives in ~/.buncargo: each test starts without one.
 useTempHome();
-
-const ok = (stdout = ""): TailscaleCommandResult => ({
-	exitCode: 0,
-	stdout,
-	stderr: "",
-});
-const fail = (stderr: string): TailscaleCommandResult => ({
-	exitCode: 1,
-	stdout: "",
-	stderr,
-});
 
 const runningStatus = JSON.stringify({
 	BackendState: "Running",

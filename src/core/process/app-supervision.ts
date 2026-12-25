@@ -1,3 +1,4 @@
+import type { EventEmitter } from "node:events";
 import { toError } from "hanzio";
 import { abortError, withSignal } from "../deadline";
 import { appPorts } from "../ports";
@@ -9,7 +10,6 @@ import {
 	AppStopped,
 	afterExit,
 	initialLife,
-	type RequiredByTask,
 	RunInterrupted,
 	runVerdict,
 	spared,
@@ -28,19 +28,6 @@ import {
 
 /** A process this run owns: one it spawned, or a server one of those left running detached. */
 type OwnedChild = AppChild | DetachedApp;
-
-/** The events supervision listens for, which every kind of owned child emits. */
-interface OwnedChildEvents {
-	once(
-		event: "exit",
-		listener: (code: number | null, signal: NodeJS.Signals | null) => void,
-	): unknown;
-	once(event: "error", listener: (error: Error) => void): unknown;
-}
-
-function events(child: OwnedChild): OwnedChildEvents {
-	return child;
-}
 
 const activeSessions = new Map<number, AppSupervision>();
 
@@ -102,8 +89,8 @@ export interface AppSupervisionOptions {
 	 * restarted: park it, unless that ends the run (`runVerdict`).
 	 */
 	keepOthersOnFailure?: boolean;
-	/** Non-app tasks (such as `seed.afterApps`) whose prerequisites cannot be parked. */
-	requiredBy?: readonly RequiredByTask[];
+	/** The apps `seed.afterApps` waits for, which cannot be parked. */
+	seedApps?: readonly string[];
 	/**
 	 * Stop what a process of this checkout still holds on these ports: what a
 	 * `stopDescendants` app's process left when it exited on its own (its
@@ -124,8 +111,8 @@ export class AppSupervision {
 	readonly controller = new AbortController();
 	readonly pids: Record<string, number> = {};
 	private apps = new Map<string, Entry>();
-	/** Every process it started, until its group is gone. */
-	private children = new Set<OwnedChild>();
+	/** Every process it started and its app's name, until its group is gone. */
+	private children = new Map<OwnedChild, string>();
 	private live = new Set<OwnedChild>();
 	/** Every child a restart or stop retired: its exit is not the app's. */
 	private replaced = new WeakSet<OwnedChild>();
@@ -215,19 +202,17 @@ export class AppSupervision {
 	 * a moment for its ports: a process that is exiting still holds them, and
 	 * a respawn or a `dev` straight after `stop` would find them taken.
 	 */
-	private async terminate(
-		child: OwnedChild,
-		name: string | undefined,
-	): Promise<void> {
-		const spec = name === undefined ? undefined : this.apps.get(name)?.spec;
-		await terminateOwnedProcess(child, spec?.graceMs, {
-			descendants: spec?.stopDescendants === true,
+	private async terminate(child: OwnedChild, name: string): Promise<void> {
+		const spec = this.spec(name);
+		await terminateOwnedProcess(child, spec.graceMs, {
+			descendants: spec.stopDescendants === true,
 		});
-		const ports = spec ? appPorts(spec) : [];
 		// Still held at the deadline: by something else, which the next start
 		// names, or by a process that outlived its group without
 		// `stopDescendants`, which the next start of this checkout stops.
-		await waitForPortsReleased(ports, { timeoutMs: PORT_RELEASE_WAIT_MS });
+		await waitForPortsReleased(appPorts(spec), {
+			timeoutMs: PORT_RELEASE_WAIT_MS,
+		});
 	}
 
 	race<T>(operation: Promise<T>): Promise<T> {
@@ -329,7 +314,7 @@ export class AppSupervision {
 		const verdict = runVerdict(
 			lives,
 			(name) => this.apps.get(name)?.spec.startAfter,
-			this.options.requiredBy,
+			this.options.seedApps,
 		);
 		if (!verdict.ends) return undefined;
 
@@ -348,12 +333,9 @@ export class AppSupervision {
 	}
 
 	/**
-	 * Replace one app. Restarts of the same app run one after another: two at
-	 * once would both retire the same child and both spawn a replacement, and
-	 * the second fails on the port the first just bound. A request arriving
-	 * while one is still waiting its turn joins that one. Resolves to whether
-	 * the app was replaced: not when it has no process of this session's (a
-	 * reused one) or the run is ending.
+	 * Replace one app. Restarts of one app never overlap: the second would fail
+	 * on the port the first just bound. Resolves to whether it was replaced: not
+	 * when it is reused or the run is ending.
 	 */
 	restart(
 		name: string,
@@ -481,9 +463,7 @@ export class AppSupervision {
 			await Promise.allSettled([...this.exits.values()]);
 
 			const results = await Promise.allSettled(
-				[...this.children].map((child) =>
-					this.terminate(child, this.nameOf(child)),
-				),
+				[...this.children].map(([child, name]) => this.terminate(child, name)),
 			);
 			await Promise.allSettled([...this.exits.values()]);
 
@@ -496,11 +476,11 @@ export class AppSupervision {
 		return this.cleanup;
 	}
 
-	dispose(): void {
+	private dispose(): void {
 		for (const pid of Object.values(this.pids)) {
 			if (activeSessions.get(pid) === this) activeSessions.delete(pid);
 		}
-		for (const child of this.children) {
+		for (const child of this.children.keys()) {
 			if (child instanceof DetachedApp) child.dispose();
 		}
 
@@ -530,10 +510,11 @@ export class AppSupervision {
 		const entry = this.entry(name);
 		entry.child = child;
 		entry.process = new AbortController();
-		this.children.add(child);
+		this.children.set(child, name);
 		this.live.add(child);
 
-		events(child).once("error", (error) => {
+		const emitter: EventEmitter = child;
+		emitter.once("error", (error: Error) => {
 			this.live.delete(child);
 			const message = `Failed to start app "${name}": ${error.message}`;
 			this.controller.abort(new AppFailure(name, "start", message));
@@ -543,6 +524,7 @@ export class AppSupervision {
 	}
 
 	private watchExit(name: string, child: OwnedChild): void {
+		const emitter: EventEmitter = child;
 		const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
 			const operation = this.exited(name, child, { code, signal });
 			this.exits.set(child, operation);
@@ -555,7 +537,7 @@ export class AppSupervision {
 		// while its ownership was being claimed. Its exit counts all the same.
 		if (child.exitCode !== null || child.signalCode !== null)
 			queueMicrotask(() => onExit(child.exitCode, child.signalCode));
-		else events(child).once("exit", onExit);
+		else emitter.once("exit", onExit);
 	}
 
 	private async exited(
@@ -596,9 +578,8 @@ export class AppSupervision {
 			}
 		}
 
-		// After the verdict, which never waits on it; still part of the exit's
-		// handling, which a restart (`retire`) and `stop()` wait for, so
-		// nothing spawns beside what it left.
+		// After the verdict, which never waits on it; a restart and `stop()` do,
+		// so nothing spawns beside what it left.
 		if (!runEnding && entry.spec.stopDescendants) {
 			await this.clearAfterExit(name, child);
 		}
@@ -607,31 +588,25 @@ export class AppSupervision {
 	}
 
 	/**
-	 * A `stopDescendants` app's process exited on its own (crashed, killed,
-	 * forced out): what it left goes as it would on a stop, the rest of its
-	 * group and whatever of this checkout holds its ports, rather than
-	 * holding them and their memory until the next start.
+	 * A `stopDescendants` app's process exited on its own: stop the rest of its
+	 * group and whatever of this checkout holds its ports.
 	 */
 	private async clearAfterExit(name: string, child: OwnedChild): Promise<void> {
 		const { spec } = this.entry(name);
 		const ports = appPorts(spec);
-		// Not "without this run stopping it": `buncargo stop <app>` signals from
-		// outside, and this run sees that as an exit nobody here asked for.
 		const how = child.signalCode
 			? `on ${child.signalCode}`
 			: `with ${child.exitCode}`;
 		try {
 			// The ports are read now: a start of this checkout soon after binds
-			// them, and only what holds them at the exit is what it left. Its
-			// leader is gone and its servers are reparented to init, so the tree
-			// names none of them (no `descendants`); its group still does.
+			// them. No `descendants`: its servers are reparented to init, so the
+			// tree names none of them.
 			const [freed] = await Promise.all([
 				this.options.clearLeftovers?.(ports, LEFTOVER_GRACE_MS) ?? [],
 				terminateOwnedProcess(child, LEFTOVER_GRACE_MS),
 			]);
-			// SIGTERM or SIGINT was a stop someone asked for (`buncargo stop
-			// firebase`, which stops the same descendants itself): clearing up
-			// after it is that stop finishing, not news. A crash or a SIGKILL is.
+			// SIGTERM or SIGINT is a stop someone asked for (`buncargo stop
+			// firebase`), so clearing up after it is not news.
 			const asked =
 				child.signalCode === "SIGTERM" || child.signalCode === "SIGINT";
 			if (freed.length > 0 && !asked) {
@@ -667,9 +642,8 @@ export class AppSupervision {
 		if (!mayHaveDetached) return false;
 
 		const detached = await findDetachedApp(port, child.pid);
-		// A restart retired it while its listener was being looked for: that
-		// listener is the old server, and the replacement needs the port.
-		// `retire` waits for this.
+		// A restart retired it meanwhile: the listener is the old server, and
+		// the replacement needs the port. `retire` waits for this.
 		if (this.replaced.has(child)) {
 			this.live.delete(child);
 			if (detached) await this.terminate(detached.child, name);
@@ -683,7 +657,7 @@ export class AppSupervision {
 
 		const server = detached.child;
 		this.entry(name).child = server;
-		this.children.add(server);
+		this.children.set(server, name);
 		this.live.add(server);
 		this.watchExit(name, server);
 		this.track(name, server.pid);
@@ -728,19 +702,10 @@ export class AppSupervision {
 		else void ownedProcessGone(child).then(() => this.children.delete(child));
 	}
 
-	private nameOf(child: OwnedChild): string | undefined {
-		for (const [name, entry] of this.apps) {
-			if (entry.child === child) return name;
-		}
-
-		return undefined;
-	}
-
 	/**
-	 * The app's current pid, and the one {@link stopDevServers} finds this
-	 * session by. An app's last pid stays until another replaces it, also once
-	 * the process is gone: a session whose apps are all parked or failed to
-	 * restart is still running, and its caller's pids are how it is stopped.
+	 * The app's current pid, by which {@link stopDevServers} finds this session.
+	 * It stays once the process is gone: a session whose apps are all parked is
+	 * still running, and is stopped by these pids.
 	 */
 	private track(name: string, pid: number): void {
 		const previous = this.pids[name];

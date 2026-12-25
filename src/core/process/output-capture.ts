@@ -1,17 +1,9 @@
 import type { CaptureConfig } from "../../types";
 
 /**
- * Picking values out of an app's output as it streams.
- *
- * TUIs like Shopify CLI draw with colour codes and box-drawing characters, and
- * a value can straddle two chunks, so the scanner strips both and matches
- * complete lines from a tail of recent output rather than chunks on their
- * own. A value is reported when it first appears and again whenever it
- * changes (a restarted tunnel prints a new URL), never twice in a row.
- *
- * A URL wider than the terminal is wrapped onto the next row by the program
- * itself (Ink does), so rows that continue a URL are joined back onto it
- * before matching, and a URL that cannot be whole is not reported as one.
+ * Picking values out of an app's output as it streams. A value can straddle two
+ * chunks, so complete, stripped lines are matched, never chunks. A value is
+ * reported when it first appears and whenever it changes, never twice in a row.
  */
 
 /** Longest value worth waiting for across chunk boundaries. */
@@ -45,11 +37,7 @@ export function stripTerminalOutput(text: string): string {
 			.replace(CURSOR_JUMP, "\n")
 			.replace(ANSI, "");
 	}
-	if (BOX_DRAWING.test(out)) {
-		BOX_DRAWING.lastIndex = 0;
-		out = out.replace(BOX_DRAWING, " ");
-	}
-	return out.includes("\r") ? out.replace(/\r\n?/g, "\n") : out;
+	return out.replace(BOX_DRAWING, " ").replace(/\r\n?/g, "\n");
 }
 
 /** A URL's origin, or undefined for anything that is not an http(s) URL. */
@@ -143,7 +131,6 @@ export function looksLikeCompleteUrl(value: string): boolean {
 	} catch {
 		return false;
 	}
-	if (url.protocol !== "https:" && url.protocol !== "http:") return false;
 
 	const host = url.hostname.toLowerCase();
 	if (host === "localhost" || host.startsWith("[")) return true;
@@ -196,17 +183,10 @@ function urlWrapPoint(previous: string, content: string): number | undefined {
 }
 
 /**
- * Put back together URLs a terminal wrapped onto the next row.
- *
- * Ink (Shopify CLI's renderer) wraps to the terminal's width with hard
- * newlines, and a TUI pane is narrow, so a tunnel URL arrives as
- * `Using URL: https://a-b.trycloudfl` and, a row later, `are.com`, each padded
- * by the frame and the log's columns. A row is joined to the line above when
- * that line ends in a URL and the row starts with what can continue one: the
- * whole row when it is a single token (`are.com`), or its first token when
- * the URL above cannot be complete without it. A row wrapped inside the
- * scheme (`Using URL: htt`, then `ps://…`) is joined when the two halves
- * make `http://` or `https://`. Nothing else is touched.
+ * Put back together URLs a terminal wrapped onto the next row. Ink (Shopify
+ * CLI's renderer) wraps with hard newlines, so a tunnel URL arrives as
+ * `Using URL: https://a-b.trycloudfl` and, a row later, `are.com`, or even
+ * `Using URL: htt` and `ps://…`. `urlWrapPoint` decides which rows to join.
  */
 export function joinWrappedUrls(text: string): string {
 	// Even a scheme split across two rows leaves either `:/` or `//`
@@ -238,60 +218,25 @@ interface Match {
 }
 
 function compileCaptureRegex(pattern: RegExp): RegExp {
-	let flags = pattern.flags;
-	if (!flags.includes("g")) flags += "g";
-	if (!flags.includes("d")) flags += "d";
-	return new RegExp(pattern.source, flags);
+	const flags = new Set([...pattern.flags, "g", "d"]);
+	return new RegExp(pattern.source, [...flags].join(""));
 }
 
 /**
- * A redraw can repeat the same links dozens of times in the tail. Find
- * the final match's search position without parsing each URL, then check
- * that match first. Events need no URL checks.
- */
-function lastMatch(
-	capture: CaptureConfig,
-	global: RegExp,
-	text: string,
-): Match | undefined {
-	if (capture.as === "event")
-		return lastCompleteMatch(capture, global, text, 0);
-
-	global.lastIndex = 0;
-	let from: number | undefined;
-	for (;;) {
-		const start = global.lastIndex;
-		if (!global.test(text)) break;
-		// matchAll knows how to advance past an empty match, including in Unicode mode.
-		if (global.lastIndex === start)
-			return lastCompleteMatch(capture, global, text, 0);
-		from = start;
-	}
-	if (from === undefined) return undefined;
-	const last = lastCompleteMatch(capture, global, text, from);
-	if (last || from === 0) return last;
-	// A cut-off last URL must not hide an earlier complete one.
-	return lastCompleteMatch(capture, global, text, 0);
-}
-
-/**
- * A URL that ends the newest complete line may continue on a row that has
- * not arrived yet; while it cannot be complete it waits for that row rather
- * than being reported cut off. A public URL is only ever taken whole: a cut
- * one would render files and restart apps with a host that does not exist.
+ * The last match in `text`. A URL ending the newest line that cannot be whole
+ * waits for the row that may continue it. A public URL is only ever taken
+ * whole: a cut one would restart apps with a host that does not exist.
  */
 function lastCompleteMatch(
 	capture: CaptureConfig,
 	global: RegExp,
 	text: string,
-	from: number,
 ): Match | undefined {
-	global.lastIndex = from;
 	let found: Match | undefined;
 
 	for (const match of text.matchAll(global)) {
 		const group = match[1] === undefined ? 0 : 1;
-		const value = match[group] ?? match[0];
+		const value = match[group];
 		const end = match.indices?.[group]?.[1] ?? match.index + match[0].length;
 
 		const isCutOffUrl =
@@ -313,10 +258,9 @@ function lastCompleteMatch(
  * Raw output as stripped, complete lines, one chunk at a time: returns the
  * lines each chunk completed, each ending in `\n` (`""` when none did).
  *
- * Only whole lines: a URL cut off mid-chunk still parses as a URL. Raw output
- * is held back while an escape is still open at the chunk's end: stripped
- * half-way, a hyperlink would lose the URL it carries, and a colour code
- * would stay in the line. So is a `\r` ending the chunk, which may be half of
+ * Raw output is held back while an escape is still open at the chunk's end:
+ * stripped half-way, a hyperlink would lose the URL it carries, and a colour
+ * code would stay in the line. So is a `\r` ending the chunk, which may be half of
  * a `\r\n`: read alone, the blank line after it would keep a wrapped URL's
  * rows apart.
  */
@@ -348,26 +292,15 @@ export function createStrippedLineFeed(
 	};
 }
 
-/**
- * Keep at most `maxLines` trailing lines between pushes: enough for a label on
- * one row followed by a wrapped URL arriving across subsequent chunks, without
- * re-scanning a full 16 KB history on every line.
- */
+/** Lines kept between pushes: enough for a label and the wrapped URL after it. */
 const RETAINED_TAIL_LINES = 3;
 
-function trailingLines(text: string, maxLines: number): string {
-	if (!text) return "";
-	let pos = text.endsWith("\n") ? text.length - 1 : text.length;
-	for (let count = 0; count < maxLines && pos > 0; count++) {
-		const prevNl = text.lastIndexOf("\n", pos - 1);
-		if (prevNl === -1) {
-			pos = 0;
-			break;
-		}
-		pos = prevNl;
-		if (count + 1 === maxLines) pos = prevNl + 1;
-	}
-	const kept = text.slice(pos);
+/** `text` ends in `\n` or is empty, so its last split part is empty. */
+function trailingLines(text: string): string {
+	const kept = text
+		.split("\n")
+		.slice(-RETAINED_TAIL_LINES - 1)
+		.join("\n");
 	return kept.trim() === "" ? "" : kept.slice(-TAIL_BYTES);
 }
 
@@ -387,16 +320,15 @@ export function createOutputCaptureScanner(
 		push(chunk) {
 			const added = lines(chunk);
 			if (!added) return [];
-			const prevNl = tail.endsWith("\n")
-				? tail.lastIndexOf("\n", tail.length - 2)
-				: tail.lastIndexOf("\n");
-			const prefix = prevNl === -1 ? "" : tail.slice(0, prevNl + 1);
-			const lastLine = prevNl === -1 ? tail : tail.slice(prevNl + 1);
-			const text = `${prefix}${joinWrappedUrls(`${lastLine}${added}`)}`;
+			// Only the tail's last line can still be continued.
+			const lastLineAt = tail.lastIndexOf("\n", tail.length - 2) + 1;
+			const text =
+				tail.slice(0, lastLineAt) +
+				joinWrappedUrls(tail.slice(lastLineAt) + added);
 			const found: CapturedValue[] = [];
 			let consumed = 0;
 			for (const { name, capture, regex } of compiled) {
-				const match = lastMatch(capture, regex, text);
+				const match = lastCompleteMatch(capture, regex, text);
 				if (match === undefined) continue;
 				const value =
 					capture.as === "publicUrl"
@@ -414,8 +346,7 @@ export function createOutputCaptureScanner(
 			// Events are consumed, so the same line is not reported again when
 			// the next chunk arrives. Only up to the event: a URL row after it
 			// may still be waiting for its wrapped continuation.
-			const remaining = consumed > 0 ? text.slice(consumed) : text;
-			tail = trailingLines(remaining, RETAINED_TAIL_LINES);
+			tail = trailingLines(text.slice(consumed));
 			return found;
 		},
 	};

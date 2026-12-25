@@ -129,7 +129,7 @@ export type AnyCommand = Command | CommandGroup;
 export function defineCommand<const S extends CommandSpec>(
 	command: Command<S>,
 ): Command {
-	return command as unknown as Command;
+	return command as Command;
 }
 
 export function defineGroup(group: CommandGroup): CommandGroup {

@@ -7,6 +7,7 @@ import {
 	symlinkSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { isLexicallyInside } from "../core/state-paths";
 
 /**
  * The Functions emulator reloads the function list when a file under
@@ -54,8 +55,11 @@ export function planFunctionsWatch(input: {
 	const { projectDir } = input;
 	// One outside the project firebase-tools refuses on its own.
 	const hiddenSource = input.sources.find((source) => {
-		const inside = relative(projectDir, resolve(projectDir, source));
-		return !inside.startsWith("..") && isIgnoredByFirebaseWatch(inside);
+		const path = resolve(projectDir, source);
+		return (
+			isLexicallyInside(projectDir, path) &&
+			isIgnoredByFirebaseWatch(relative(projectDir, path))
+		);
 	});
 	if (hiddenSource !== undefined) {
 		return {

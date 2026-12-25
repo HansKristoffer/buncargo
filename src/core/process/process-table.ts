@@ -40,9 +40,8 @@ export function parseProcessTable(output: string): ProcessRow[] {
 	return rows;
 }
 
-/** The process table, or `undefined` when `ps` cannot be run (Windows). */
+/** The process table, or `undefined` when `ps` cannot be run. */
 async function readProcessTable(): Promise<ProcessRow[] | undefined> {
-	if (process.platform === "win32") return undefined;
 	// `-ww`: Linux `ps` cuts lines to `$COLUMNS` otherwise, and a worker's
 	// command line is far longer than a terminal.
 	const { stdout, exitCode } = await execAsync(

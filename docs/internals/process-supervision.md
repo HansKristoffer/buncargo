@@ -62,9 +62,6 @@ while service-free apps start immediately. A blocking `AfterAppsTask` (`seed.aft
   bypass the wrap check. Otherwise `urlWrapPoint` finds the last word and its frame padding
   once, then looks for the scheme in that word. Searching for a URL from every
   character of a long JSON line can delay `readyWhen` even when the app is already serving.
-  Redrawn frames can repeat the same links throughout the tail. Value captures first
-  validate the last occurrence, replaying earlier matches if the last URL is cut off.
-  Events and patterns that stop advancing use the full match iterator.
 - Scanners read the raw text, not `AppScreen`'s lines, because `AppScreen` holds a redrawn footer
   back until the app exits, which is where Shopify CLI prints its tunnel URL.
   `createStrippedLineFeed` is their one feed: an escape still open at a chunk's end waits for the
@@ -223,9 +220,9 @@ refused.
   quiet after SIGTERM/SIGINT: that is a stop someone asked for, racing `buncargo stop` to the same
   descendants.
 - What a run that died outright left behind is cleared before the next spawn: `clearExtraPorts`
-  treats a process of this checkout on an `extraPorts` port like a leftover on its port, reusing the
-  wave-1 snapshot (which includes `allocatedExtraPorts`) on the first spawn and taking a fresh
-  snapshot on restarts. A start whose snapshot names a foreign holder reads the port again for up to
+  treats a process of this checkout on an `extraPorts` port like a leftover on its port. A first
+  spawn reads only the ones its wave's snapshot lists as busy, a restart all of them, always
+  afresh. A start whose snapshot names a foreign holder reads the port again for up to
   a second before refusing it: the holder may have exited since.
 - Late-starting an app in a live supervisor (`dev-late-start.ts`, driven by `buncargo start` /
   `restart` / TUI `r`) lazily prepares any `missingServices` (containers + migrations + scoped

@@ -283,12 +283,14 @@ describe("runVerdict", () => {
 		expect(runVerdict(map, startAfter(edges))).toEqual(verdict);
 	});
 
-	it("ends over a failed app required by a post-app task such as seed", () => {
+	it("ends over a failed app required by the post-app seed", () => {
 		const map = new Map<string, AppLife>(
 			Object.entries({ firebase: failed, web: notSpawnedYet }),
 		);
-		expect(
-			runVerdict(map, startAfter({}), [{ label: "seed", apps: ["firebase"] }]),
-		).toEqual({ ends: true, app: "firebase", dependents: ["seed"] });
+		expect(runVerdict(map, startAfter({}), ["firebase"])).toEqual({
+			ends: true,
+			app: "firebase",
+			dependents: ["seed"],
+		});
 	});
 });

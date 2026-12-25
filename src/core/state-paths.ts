@@ -189,14 +189,17 @@ function realpathThroughAncestor(path: string): string {
 	}
 }
 
+/** True when `target` is equal to or inside `parent` as the two are spelled: no symlink is followed. */
+export function isLexicallyInside(parent: string, target: string): boolean {
+	const rel = relative(parent, target);
+	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 /** True when `target` is equal to or inside `parent` (after canonicalizing symlinks). */
 export function isPathInside(parent: string, target: string): boolean {
-	const canonicalParent = realpathThroughAncestor(parent);
-	const canonicalTarget = realpathThroughAncestor(target);
-	const rel = relative(canonicalParent, canonicalTarget);
-	return (
-		rel === "" ||
-		(rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+	return isLexicallyInside(
+		realpathThroughAncestor(parent),
+		realpathThroughAncestor(target),
 	);
 }
 

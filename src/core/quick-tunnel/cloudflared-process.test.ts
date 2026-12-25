@@ -94,24 +94,15 @@ describe("cloudflared process ownership", () => {
 		await expect(tunnel.url).rejects.toThrow("cancelled");
 		expect(tunnel.child.pid && isProcessAlive(tunnel.child.pid)).toBe(false);
 	});
-	it("closes a ready tunnel idempotently with confirmed exit", async () => {
-		const tunnel = startCloudflaredTunnel(LOCAL_URL, {
-			...LIMITS,
-			binary: fixture('console.log("https://fixture.trycloudflare.com");'),
-		});
-		tunnels.push(tunnel);
-		expect(await tunnel.url).toBe("https://fixture.trycloudflare.com");
-		await Promise.all([tunnel.close(), tunnel.close()]);
-		expect(tunnel.child.pid && isProcessAlive(tunnel.child.pid)).toBe(false);
-	});
-	it("stops cloudflared itself, not only its guard, on close", async () => {
+	it("stops cloudflared itself, not only its guard, on a repeated close", async () => {
 		const binary = fixture('console.log("https://fixture.trycloudflare.com");');
 		const tunnel = startCloudflaredTunnel(LOCAL_URL, { ...LIMITS, binary });
 		tunnels.push(tunnel);
-		await tunnel.url;
+		expect(await tunnel.url).toBe("https://fixture.trycloudflare.com");
 		const pid = stubPid(binary);
 		expect(pid && isProcessAlive(pid)).toBe(true);
-		await tunnel.close();
+		await Promise.all([tunnel.close(), tunnel.close()]);
+		expect(tunnel.child.pid && isProcessAlive(tunnel.child.pid)).toBe(false);
 		expect(pid && isProcessAlive(pid)).toBe(false);
 	});
 	// SIGKILL runs no handler of ours, so only the guard's stdin closing can

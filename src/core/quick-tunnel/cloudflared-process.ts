@@ -94,7 +94,6 @@ export function startCloudflaredTunnel(
 		void close().catch(() => {});
 	};
 	signal?.addEventListener("abort", onAbort, { once: true });
-	if (signal?.aborted) onAbort();
 
 	const url = promise
 		.finally(() => clearTimeout(timer))

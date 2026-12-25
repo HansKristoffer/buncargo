@@ -4,7 +4,7 @@ import { getErrorMessage, isRecord } from "hanzio";
 import { pollUntil, withDeadline } from "../core/deadline";
 import type { RunFailureCode, TaggedError } from "../core/errors";
 import { toUrlMap, type UrlMap } from "../core/ports";
-import { type ExecResult, execAsync } from "../core/process";
+import { execAsync } from "../core/process";
 import { shellQuote } from "../core/shell-quote";
 import { formatDone, formatFail, formatStep, formatWarn } from "../core/style";
 import { resolvePrismaConfig } from "../prisma/config";
@@ -12,6 +12,7 @@ import { postgresUrl } from "../prisma/foreign-urls";
 import { clientUrl, queryPostgres } from "../prisma/postgres-query";
 import type {
 	ExecOptions,
+	ExecResult,
 	SeedCheckContext,
 	SeedOutcome,
 	SeedRunOptions,

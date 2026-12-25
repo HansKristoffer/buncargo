@@ -43,7 +43,6 @@ describe("stopRunningApps", () => {
 		root: process.cwd(),
 		apps: {},
 		runtime: undefined,
-		skipContainers: true,
 	};
 
 	it("frees a port held by another dev server", async () => {

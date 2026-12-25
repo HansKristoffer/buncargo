@@ -5,19 +5,9 @@ import {
 	parseServeConfig,
 	type TailscaleCommandResult,
 } from "./tailscale-cli";
+import { fail, ok } from "./tailscale-result.testing";
 
 const HOST = "box.tail1234.ts.net";
-
-const ok = (stdout = ""): TailscaleCommandResult => ({
-	exitCode: 0,
-	stdout,
-	stderr: "",
-});
-const fail = (stderr: string): TailscaleCommandResult => ({
-	exitCode: 1,
-	stdout: "",
-	stderr,
-});
 
 const runningStatus = JSON.stringify({
 	BackendState: "Running",

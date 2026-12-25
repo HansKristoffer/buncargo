@@ -1,8 +1,5 @@
-import {
-	CommandSignalError,
-	type ExecResult,
-	shellExitCode,
-} from "../core/process/exec";
+import { CommandSignalError, shellExitCode } from "../core/process/exec";
+import type { ExecResult } from "../types";
 
 const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 

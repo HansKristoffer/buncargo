@@ -77,7 +77,7 @@ export class PtyApp extends EventEmitter {
 		queueMicrotask(() => this.emit("spawn"));
 
 		void this.proc.exited.then(() => {
-			const signal = this.proc.signalCode as NodeJS.Signals | null;
+			const signal = this.proc.signalCode;
 			this.signalCode = signal;
 			this.exitCode = signal ? null : this.proc.exitCode;
 			this.proc.terminal?.close();

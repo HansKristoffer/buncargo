@@ -120,7 +120,6 @@ type SpawnOptions = Omit<
 	| "productionBuild"
 	| "projectName"
 	| "runtime"
-	| "skipContainers"
 	| "onPhase"
 	| "unsetEnv"
 	| "onAppEnv"
@@ -473,7 +472,6 @@ export function createAppPipeline(deps: AppPipelineDeps): AppPipeline {
 					productionBuild,
 					projectName: deps.projectName,
 					runtime: prepared.hasServices ? deps.runtime() : undefined,
-					skipContainers: !prepared.hasServices,
 					unsetEnv: deps.config.unsetEnv,
 					onPhase,
 					servicesReady: prepared.servicesReady,

@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { signalProcessTree } from "../core/process/port-owner";
+import { signalProcessTree } from "../core/process/signal-tree";
 import { envWith, until, useTempDirs } from "../core/test-env.testing";
 import { standInForWatchdog } from "../core/watchdog.testing";
 import { CLI, spawnCli } from "./cli.testing";

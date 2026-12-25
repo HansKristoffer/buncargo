@@ -70,7 +70,7 @@ private func fixtureRuns(_ name: String = "runs.v2.json") throws -> [Run] {
     #expect(!run.isLive(owner: .running(identity: "v2:recorded")))
 }
 
-/// The same rule as `runPhase` in `src/core/run-registry.ts`, and the
+/// The same rule as `runPhase` in `src/core/run-registry-read.ts`, and the
 /// fixture's lifecycles decode to the phases the CLI's fixture test reads.
 @Test func phaseFollowsTheCLIRule() throws {
     let runs = try fixtureRuns()

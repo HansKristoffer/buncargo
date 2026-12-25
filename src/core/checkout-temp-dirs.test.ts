@@ -186,6 +186,11 @@ describe("removeCheckoutTempDir", () => {
 		expect(() =>
 			removeCheckoutTempDir(join(base, "checkouts"), [checkout], [base]),
 		).toThrow(/holds/);
+		const dotted = join(base, "checkouts", "..app");
+		mkdirSync(dotted);
+		expect(() =>
+			removeCheckoutTempDir(join(base, "checkouts"), [dotted], [base]),
+		).toThrow(/holds/);
 		expect(() =>
 			removeCheckoutTempDir(checkout, [checkout], [join(base, "checkouts")]),
 		).toThrow(/holds/);

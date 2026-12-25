@@ -170,7 +170,7 @@ enum RunLifecycle: Codable, Hashable {
     }
 }
 
-/// `runPhase` in `src/core/run-registry.ts`: every reader of the registry
+/// `runPhase` in `src/core/run-registry-read.ts`: every reader of the registry
 /// decides with the same rule.
 enum RunPhase: Equatable {
     case live, released, lost

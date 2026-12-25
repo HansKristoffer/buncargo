@@ -266,6 +266,19 @@ export function freePorts(count: number): number[] {
 	return ports;
 }
 
+/** A clock that jumps ahead instead of waiting. */
+export function steppedClock(): Clock {
+	let at = 0;
+	return {
+		now: () => at,
+		setTimer(fire, ms) {
+			at += ms;
+			queueMicrotask(fire);
+			return () => {};
+		},
+	};
+}
+
 /** Controllable virtual clock for deterministic time-based tests (Effect's `TestClock` pattern). */
 export interface TestClock extends Clock {
 	/** Advance virtual time by `ms`, firing due timers in chronological order. */

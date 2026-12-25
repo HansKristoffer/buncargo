@@ -1,10 +1,5 @@
 import { pc } from "../colors";
-import {
-	colorizeName,
-	formatPrefixedLine,
-	formatSection,
-	isBlankLogLine,
-} from "../style";
+import { colorizeName, formatPrefixedLine, formatSection } from "../style";
 import {
 	type AppLogs,
 	LOG_EVENT_PREFIX,
@@ -335,7 +330,6 @@ export class RunOutput {
 		raw: string,
 		options: { echoed?: boolean; time?: Date } = {},
 	): void {
-		if (isBlankLogLine(raw)) return;
 		const text = stripTerminalOutput(raw).replace(/\n/g, " ").trimEnd();
 		if (!text.trim()) return;
 		this.emit({

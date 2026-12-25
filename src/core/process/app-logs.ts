@@ -240,20 +240,14 @@ export function logsRoot(root: string): string {
 	return join(getProjectStateDir(root), "logs");
 }
 
-/**
- * Where a detached run's own output goes, one log per run by its pid so no
- * run renames over a log another run still writes; app output is in its run
- * directory.
- */
+/** A detached run's own output, by its pid: no run renames over another's log. */
 export function detachedLogPath(root: string, pid: number): string {
 	return join(logsRoot(root), `detached-${pid}.log`);
 }
 
 /**
  * The log `dev --detach` (pid `parentPid`) opens before its run has a pid,
- * renamed to {@link detachedLogPath} once the run is spawned. Pruned once
- * that parent is dead: one that died between the spawn and the rename leaves
- * it as its run's output, which then goes unlinked after a quiet minute.
+ * renamed to {@link detachedLogPath} once the run is spawned.
  */
 export function detachedStartingLogPath(
 	root: string,
@@ -262,23 +256,17 @@ export function detachedStartingLogPath(
 	return join(logsRoot(root), `detached-starting-${parentPid}.log`);
 }
 
-/**
- * One per background run, by its pid: a second `dev --detach` in the same
- * checkout must neither delete nor overwrite the report the first run is
- * still writing.
- */
+/** By pid: a second `dev --detach` must not touch the first's report. */
 export function detachedReportPath(root: string, pid: number): string {
 	return join(logsRoot(root), `detached-report-${pid}.json`);
 }
 
 const RUN_LOG_FILE = /^detached-(\d+)\.log$/;
-/** The detached files, each with the pid whose liveness keeps it. */
-const DETACHED_FILES = [
-	/^detached-report-(\d+)\.json$/,
-	RUN_LOG_FILE,
-	// Left by a `dev --detach` that died before its run started.
-	/^detached-starting-(\d+)\.log$/,
-];
+/**
+ * Every detached file, with the pid whose liveness keeps it. A `starting` one
+ * is left by a `dev --detach` that died before its run started.
+ */
+const DETACHED_FILE = /^detached-(?:report-|starting-)?(\d+)\.(?:json|log)$/;
 
 /**
  * How long a run's report and log outlive the run: its parent reads both
@@ -294,20 +282,10 @@ function modifiedAt(path: string): number | undefined {
 	}
 }
 
-function detachedFilePid(name: string): number | undefined {
-	for (const pattern of DETACHED_FILES) {
-		const pid = Number(pattern.exec(name)?.[1]);
-		if (pid > 0) return pid;
-	}
-	return undefined;
-}
-
 /**
- * Drop the detached files of runs that exited over a minute ago (`now`):
- * their parents have read them. The newest ended run's log stays, for a look
- * at why the run before this one ended. A pid that is alive keeps its files,
- * even when it is reused. Every run start prunes, attached or detached, as it
- * prunes run directories.
+ * Drop the detached files of runs that exited over a minute ago (`now`). The
+ * newest ended run's log stays, to show why it ended. A pid that is alive
+ * keeps its files, even when it is reused.
  */
 export function pruneDetachedFiles(root: string, now: number): void {
 	let names: string[] = [];
@@ -318,8 +296,8 @@ export function pruneDetachedFiles(root: string, now: number): void {
 	}
 
 	const ended = names.flatMap((name) => {
-		const pid = detachedFilePid(name);
-		const candidate = pid !== undefined && !isProcessAlive(pid);
+		const pid = Number(DETACHED_FILE.exec(name)?.[1]);
+		const candidate = pid > 0 && !isProcessAlive(pid);
 		const path = join(logsRoot(root), name);
 		const modified = candidate ? modifiedAt(path) : undefined;
 		return modified === undefined ? [] : [{ name, path, modified }];
@@ -414,7 +392,7 @@ export class AppLogs {
 		}
 
 		this.timer ??= setTimeout(() => this.flush(), FLUSH_MS);
-		this.timer.unref?.();
+		this.timer.unref();
 	}
 
 	flush(): void {
@@ -427,8 +405,7 @@ export class AppLogs {
 			const bytes = Buffer.byteLength(text);
 
 			try {
-				let size =
-					this.sizes.get(app) ?? (existsSync(file) ? statSync(file).size : 0);
+				let size = this.sizes.get(app) ?? 0;
 
 				if (size + bytes > MAX_FILE_BYTES && size > 0) {
 					renameSync(file, `${file}.1`);

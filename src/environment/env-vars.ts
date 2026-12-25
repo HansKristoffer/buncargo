@@ -31,7 +31,7 @@ import {
 } from "../core/node-installs";
 import { allocatedExtraPorts } from "../core/port-allocation";
 import { unallocatedPortsMessage } from "../core/port-exhaustion";
-import { type ExecResult, execAsync } from "../core/process";
+import { execAsync } from "../core/process";
 import { isCI, profileUrlHost } from "../core/runtime-flags";
 import {
 	describeSecretsError,
@@ -44,6 +44,7 @@ import { formatWarn } from "../core/style";
 import type {
 	EnvVarsBuilder,
 	ExecOptions,
+	ExecResult,
 	HookContext,
 	ResolvedApp,
 	SecretsScopeInput,

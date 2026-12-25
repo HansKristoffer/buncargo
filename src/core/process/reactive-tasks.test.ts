@@ -8,7 +8,6 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { createDevEnvironment, internalsOf } from "../../environment";
-import type { DevConfig } from "../../types";
 import {
 	freePorts,
 	until,
@@ -19,6 +18,8 @@ import { AppLogs } from "./app-logs";
 import { ReactiveTaskRunner, selectReactiveTasks } from "./reactive-tasks";
 import { type AppStateDetail, RunOutput } from "./run-output";
 
+type RunnerOptions = ConstructorParameters<typeof ReactiveTaskRunner>[0];
+
 const cleanups: Array<() => Promise<void> | void> = [];
 // Registered first, so a test's runners stop before its directories go.
 afterEach(async () => {
@@ -27,6 +28,35 @@ afterEach(async () => {
 	}
 });
 const makeTempDir = useTempDirs();
+
+/** A runner, stopped after the test, on a pipe output unless one is passed. */
+function startRunner(
+	root: string,
+	tasks: RunnerOptions["tasks"],
+	overrides: Partial<RunnerOptions> = {},
+) {
+	const output = overrides.output ?? new RunOutput({ terminals: "pipe" });
+	const controller = new AbortController();
+	const runner = new ReactiveTaskRunner({
+		root,
+		tasks,
+		apps: {},
+		buildEnv: () => ({}),
+		signal: controller.signal,
+		...overrides,
+		output,
+	});
+	cleanups.push(async () => {
+		controller.abort();
+		await runner.stop();
+		await output.close();
+	});
+	return { runner, output, controller };
+}
+
+/** A task command running `code`, which may hold no single quote. */
+const evaluate = (code: string) =>
+	`${JSON.stringify(process.execPath)} -e '${code}'`;
 
 describe("reactive task selection", () => {
 	it("activates reactive tasks only when their required apps, owning app, and services are selected", () => {
@@ -71,47 +101,11 @@ describe("reactive task selection", () => {
 	});
 });
 
-describe("reactive tasks of a profile", () => {
-	it("starts a profile's reactive task only under that profile", () => {
-		const root = makeTempDir("buncargo-profile-tasks-");
-		writeFileSync(join(root, "package.json"), "{}");
-		const config: DevConfig = {
-			projectPrefix: "profiletasks",
-			services: {},
-			apps: { api: { port: 3000, devCommand: "bun dev" } },
-			tasks: {
-				schemas: { command: "bun schemas", watch: { paths: ["spec"] } },
-			},
-			profiles: {
-				functions: {
-					tasks: {
-						schemas: false,
-						functions: { command: "bun build:functions", onAppReady: ["api"] },
-					},
-				},
-			},
-		};
-		const reactiveIn = (profile?: string) =>
-			Object.keys(
-				selectReactiveTasks(
-					internalsOf(createDevEnvironment(config, { root, profile })).config
-						.tasks,
-					new Set(["api"]),
-					new Set(),
-				),
-			);
-
-		expect(reactiveIn()).toEqual(["schemas"]);
-		expect(reactiveIn("functions")).toEqual(["functions"]);
-	});
-});
-
 describe("ReactiveTaskRunner", () => {
 	it("waits for every onAppReady app, passes fresh env, and re-runs after restarts", async () => {
 		const root = makeTempDir("buncargo-reactive-ready-");
 		const outFile = join(root, "runs.log");
 		const output = new RunOutput({ terminals: "pipe" });
-		const controller = new AbortController();
 		const states: AppStateDetail[] = [];
 		output.subscribe({
 			state: (name, detail) => {
@@ -120,27 +114,24 @@ describe("ReactiveTaskRunner", () => {
 		});
 
 		let version = 1;
-		const runner = new ReactiveTaskRunner({
+		const { runner } = startRunner(
 			root,
-			apps: {},
-			tasks: {
+			{
 				gen: {
-					command: `${JSON.stringify(process.execPath)} -e 'require("node:fs").appendFileSync(${JSON.stringify(outFile)}, process.env.API_LOOPBACK_URL + "|" + process.env.GEN_VERSION + "\\n")'`,
+					command: evaluate(
+						`require("node:fs").appendFileSync(${JSON.stringify(outFile)}, process.env.API_LOOPBACK_URL + "|" + process.env.GEN_VERSION + "\\n")`,
+					),
 					onAppReady: ["api", "auth"],
 				},
 			},
-			buildEnv: () => ({
-				API_LOOPBACK_URL: "http://localhost:41234",
-				GEN_VERSION: `v${version}`,
-			}),
-			output,
-			signal: controller.signal,
-		});
-		cleanups.push(async () => {
-			controller.abort();
-			await runner.stop();
-			await output.close();
-		});
+			{
+				output,
+				buildEnv: () => ({
+					API_LOOPBACK_URL: "http://localhost:41234",
+					GEN_VERSION: `v${version}`,
+				}),
+			},
+		);
 
 		expect(output.states.get("gen")).toMatchObject({
 			state: "stopped",
@@ -205,25 +196,11 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 `,
 		);
 
-		const output = new RunOutput({ terminals: "pipe" });
-		const controller = new AbortController();
-		const runner = new ReactiveTaskRunner({
-			root,
-			apps: {},
-			tasks: {
-				gen: {
-					command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`,
-					onAppReady: ["api"],
-				},
+		const { runner, output } = startRunner(root, {
+			gen: {
+				command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`,
+				onAppReady: ["api"],
 			},
-			buildEnv: () => ({}),
-			output,
-			signal: controller.signal,
-		});
-		cleanups.push(async () => {
-			controller.abort();
-			await runner.stop();
-			await output.close();
 		});
 
 		expect(runner.trigger("gen", "first")).toBe(true);
@@ -255,27 +232,18 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		const root = makeTempDir("buncargo-reactive-fail-");
 		const okFlag = join(root, "should-pass");
 		const logs = new AppLogs(root, "test-run");
-		const output = new RunOutput({ terminals: "pipe", logs });
-		const controller = new AbortController();
-
-		const runner = new ReactiveTaskRunner({
+		const { runner, output, controller } = startRunner(
 			root,
-			apps: {},
-			tasks: {
+			{
 				gen: {
-					command: `${JSON.stringify(process.execPath)} -e 'const ok = require("node:fs").existsSync(${JSON.stringify(okFlag)}); if (!ok) { console.error("syntax boom"); process.exit(2); } console.log("generated ok");'`,
+					command: evaluate(
+						`const ok = require("node:fs").existsSync(${JSON.stringify(okFlag)}); if (!ok) { console.error("syntax boom"); process.exit(2); } console.log("generated ok");`,
+					),
 					onAppReady: ["api"],
 				},
 			},
-			buildEnv: () => ({}),
-			output,
-			signal: controller.signal,
-		});
-		cleanups.push(async () => {
-			controller.abort();
-			await runner.stop();
-			await output.close();
-		});
+			{ output: new RunOutput({ terminals: "pipe", logs }) },
+		);
 
 		runner.trigger("gen", "initial");
 		await until(() => output.states.get("gen")?.state === "failed", {
@@ -313,21 +281,12 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 				if (!line.event) lines.push(line.text.replace(/\d+ms/, "0ms"));
 			},
 		});
-		const controller = new AbortController();
 		const script = `console.log("one\\ntwo\\r\\nthree"); console.error("héllo"); process.exit(3)`;
-		const runner = new ReactiveTaskRunner({
+		const { runner } = startRunner(
 			root,
-			apps: {},
-			tasks: { gen: { command: `bun -e '${script}'`, onAppReady: ["api"] } },
-			buildEnv: () => ({}),
-			output,
-			signal: controller.signal,
-		});
-		cleanups.push(async () => {
-			controller.abort();
-			await runner.stop();
-			await output.close();
-		});
+			{ gen: { command: `bun -e '${script}'`, onAppReady: ["api"] } },
+			{ output },
+		);
 
 		runner.trigger("gen", "requested");
 		await until(() => output.states.get("gen")?.state === "failed", {
@@ -339,41 +298,22 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		expect(lines.at(-1)).toBe("✗ gen failed (exit 3, 0ms)");
 	});
 
-	it("runs finite file-watched tasks on change, respects ignore, and honors --no-watch", async () => {
+	it("runs finite file-watched tasks on change, and honors --no-watch", async () => {
 		const root = makeTempDir("buncargo-reactive-watch-");
 		mkdirSync(join(root, "schemas"), { recursive: true });
-		mkdirSync(join(root, "schemas/ignored"), { recursive: true });
 		const countFile = join(root, "count.log");
-		const output = new RunOutput({ terminals: "pipe" });
-		const controller = new AbortController();
-
-		const runner = new ReactiveTaskRunner({
-			root,
-			apps: {},
-			tasks: {
-				gen: {
-					command: `${JSON.stringify(process.execPath)} -e 'require("node:fs").appendFileSync(${JSON.stringify(countFile)}, "tick\\n")'`,
-					watch: {
-						paths: ["schemas"],
-						ignore: ["**/ignored/**"],
-						debounceMs: 40,
-					},
-				},
+		const { runner, output } = startRunner(root, {
+			gen: {
+				command: evaluate(
+					`require("node:fs").appendFileSync(${JSON.stringify(countFile)}, "tick\\n")`,
+				),
+				watch: { paths: ["schemas"], debounceMs: 40 },
 			},
-			buildEnv: () => ({}),
-			output,
-			signal: controller.signal,
-		});
-		cleanups.push(async () => {
-			controller.abort();
-			await runner.stop();
-			await output.close();
 		});
 
 		runner.arm();
 		// Let macOS FSEvents attach the recursive watch stream before writing.
 		await Bun.sleep(150);
-		writeFileSync(join(root, "schemas/ignored/skip.yaml"), "a: 1\n");
 		writeFileSync(join(root, "schemas/openapi.yaml"), "openapi: 3.1.0\n");
 
 		await until(
@@ -390,27 +330,18 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		const noWatchRoot = makeTempDir("buncargo-reactive-nowatch-");
 		mkdirSync(join(noWatchRoot, "schemas"), { recursive: true });
 		const noWatchCount = join(noWatchRoot, "count.log");
-		const noWatchOut = new RunOutput({ terminals: "pipe" });
-		const noWatchCtrl = new AbortController();
-		const noWatchRunner = new ReactiveTaskRunner({
-			root: noWatchRoot,
-			apps: {},
-			tasks: {
+		const { runner: noWatchRunner, output: noWatchOut } = startRunner(
+			noWatchRoot,
+			{
 				gen: {
-					command: `${JSON.stringify(process.execPath)} -e 'require("node:fs").appendFileSync(${JSON.stringify(noWatchCount)}, "tick\\n")'`,
+					command: evaluate(
+						`require("node:fs").appendFileSync(${JSON.stringify(noWatchCount)}, "tick\\n")`,
+					),
 					watch: { paths: ["schemas"], debounceMs: 20 },
 				},
 			},
-			buildEnv: () => ({}),
-			output: noWatchOut,
-			signal: noWatchCtrl.signal,
-			watch: false,
-		});
-		cleanups.push(async () => {
-			noWatchCtrl.abort();
-			await noWatchRunner.stop();
-			await noWatchOut.close();
-		});
+			{ watch: false },
+		);
 
 		noWatchRunner.arm();
 		writeFileSync(join(noWatchRoot, "schemas/openapi.yaml"), "changed\n");
@@ -428,64 +359,53 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 		mkdirSync(join(root, "apps/api"), { recursive: true });
 		const spawnedFile = join(root, "should-not-exist");
 		const cwdFile = join(root, "cwd.txt");
-		const output = new RunOutput({ terminals: "pipe" });
-		const controller = new AbortController();
+		const apps = { api: { cwd: "apps/api" } };
 
 		let envStarted = false;
-		const stopRunner = new ReactiveTaskRunner({
+		const { runner: stopRunner } = startRunner(
 			root,
-			apps: { api: { cwd: "apps/api" } },
-			tasks: {
+			{
 				gen: {
-					command: `${JSON.stringify(process.execPath)} -e 'require("node:fs").writeFileSync(${JSON.stringify(spawnedFile)}, "spawned")'`,
+					command: evaluate(
+						`require("node:fs").writeFileSync(${JSON.stringify(spawnedFile)}, "spawned")`,
+					),
 					onAppReady: ["api"],
 				},
 			},
-			buildEnv: (_task, signal) =>
-				new Promise<Record<string, string>>((_resolve, reject) => {
-					envStarted = true;
-					signal.addEventListener("abort", () => reject(new Error("aborted")), {
-						once: true,
-					});
-				}),
-			output,
-			signal: controller.signal,
-		});
-		cleanups.push(async () => {
-			controller.abort();
-			await stopRunner.stop();
-			await output.close();
-		});
+			{
+				apps,
+				buildEnv: (_task, signal) =>
+					new Promise<Record<string, string>>((_resolve, reject) => {
+						envStarted = true;
+						signal.addEventListener(
+							"abort",
+							() => reject(new Error("aborted")),
+							{ once: true },
+						);
+					}),
+			},
+		);
 
 		stopRunner.trigger("gen", "requested");
 		await until(() => envStarted, { what: "buildEnv started" });
-		// Calling stop() even when external controller.signal is NOT aborted cancels buildEnv and spawns nothing.
+		// Calling stop() even when the session signal is NOT aborted cancels buildEnv and spawns nothing.
 		await stopRunner.stop();
 		expect(existsSync(spawnedFile)).toBe(false);
 
 		// Reused app (`initialReadyApps`) resolves `task.app`'s `cwd` on `arm()`.
-		const reusedOut = new RunOutput({ terminals: "pipe" });
-		const reusedCtrl = new AbortController();
-		const reusedRunner = new ReactiveTaskRunner({
+		const { runner: reusedRunner, output: reusedOut } = startRunner(
 			root,
-			apps: { api: { cwd: "apps/api" } },
-			tasks: {
+			{
 				gen: {
-					command: `${JSON.stringify(process.execPath)} -e 'require("node:fs").writeFileSync(${JSON.stringify(cwdFile)}, process.cwd())'`,
+					command: evaluate(
+						`require("node:fs").writeFileSync(${JSON.stringify(cwdFile)}, process.cwd())`,
+					),
 					app: "api",
 					onAppReady: ["api"],
 				},
 			},
-			buildEnv: () => ({}),
-			output: reusedOut,
-			signal: reusedCtrl.signal,
-			initialReadyApps: ["api"],
-		});
-		cleanups.push(async () => {
-			reusedCtrl.abort();
-			await reusedRunner.stop();
-			await reusedOut.close();
-		});
+			{ apps, initialReadyApps: ["api"] },
+		);
 
 		reusedRunner.arm();
 		await until(
@@ -494,6 +414,27 @@ unlinkSync(${JSON.stringify(activeLockFile)});
 			{ what: "reused app cwd task" },
 		);
 		expect(readFileSync(cwdFile, "utf8")).toBe(join(root, "apps/api"));
+	});
+
+	it("cancels a running reactive task via cancel() without failing or stopping the runner", async () => {
+		const root = makeTempDir("buncargo-reactive-cancel-");
+		const startedFile = join(root, "started");
+		const { runner, output } = startRunner(root, {
+			slow: {
+				command: evaluate(
+					`require("node:fs").writeFileSync(${JSON.stringify(startedFile)}, String(process.pid)); setInterval(() => {}, 1000)`,
+				),
+				onAppReady: ["api"],
+			},
+		});
+
+		expect(await runner.cancel("slow")).toBe(false);
+		expect(runner.trigger("slow", "requested")).toBe(true);
+		await until(() => existsSync(startedFile), { what: "slow task started" });
+
+		expect(await runner.cancel("slow")).toBe(true);
+		expect(output.states.get("slow")?.state).toBe("stopped");
+		expect(output.states.get("slow")?.detail).toBe("stopped");
 	});
 });
 
@@ -640,37 +581,5 @@ writeFileSync(${JSON.stringify(generatedFile)}, yaml + "|" + process.env.MODE);
 
 		stayCtrl.abort();
 		await running.catch(() => {});
-	});
-
-	it("cancels a running reactive task via cancel() without failing or stopping the runner", async () => {
-		const root = makeTempDir("buncargo-reactive-cancel-");
-		const startedFile = join(root, "started");
-		const output = new RunOutput({ terminals: "pipe" });
-		const controller = new AbortController();
-		const runner = new ReactiveTaskRunner({
-			root,
-			apps: {},
-			tasks: {
-				slow: {
-					command: `${JSON.stringify(process.execPath)} -e 'require("node:fs").writeFileSync(${JSON.stringify(startedFile)}, String(process.pid)); setInterval(() => {}, 1000)'`,
-					onAppReady: ["api"],
-				},
-			},
-			buildEnv: () => ({}),
-			output,
-			signal: controller.signal,
-		});
-		cleanups.push(async () => {
-			controller.abort();
-			await runner.stop();
-		});
-
-		expect(await runner.cancel("slow")).toBe(false);
-		expect(runner.trigger("slow", "requested")).toBe(true);
-		await until(() => existsSync(startedFile), { what: "slow task started" });
-
-		expect(await runner.cancel("slow")).toBe(true);
-		expect(output.states.get("slow")?.state).toBe("stopped");
-		expect(output.states.get("slow")?.detail).toBe("stopped");
 	});
 });

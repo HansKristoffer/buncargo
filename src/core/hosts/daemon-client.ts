@@ -261,8 +261,7 @@ export type DaemonStart = { ok: true } | { ok: false; message: string };
  * Never starts one itself. The listener sets `SO_REUSEPORT` for a gapless
  * reload handover, so a second process would bind `:443`
  * *successfully* and the two would answer from separate route maps at random.
- * The service is the only thing that owns this port; every caller here reaches
- * this after `runHostsInstall` has loaded it.
+ * The service is the only thing that owns this port.
  *
  * An installed, current unit that does not answer gets `timeoutMs`
  * ({@link DAEMON_RESTART_GRACE_MS} unless given) to come back: `KeepAlive`

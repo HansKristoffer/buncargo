@@ -6,7 +6,6 @@ import { startDevServers } from "./dev-servers";
 import {
 	checkPortDrift,
 	type DriftProbe,
-	driftedPorts,
 	systemDriftProbe,
 	watchPortDrift,
 } from "./port-drift";
@@ -23,17 +22,12 @@ function listeners(entries: Record<number, number[]>) {
 
 const marketing = { name: "marketing", pid: 100, port: 8021 };
 
-describe("driftedPorts", () => {
-	it("lists the tree's other ports and ignores everyone else's", () => {
-		const snapshot = listeners({ 8021: [7], 8022: [101], 9000: [55] });
-		expect(driftedPorts(marketing, snapshot, [100, 101])).toEqual([8022]);
-	});
-});
-
 describe("checkPortDrift", () => {
 	const probe = (holder: boolean, tree: number[]): DriftProbe => ({
 		openPorts: async (ports) => new Set(ports),
-		listeners: async () => listeners({ 8022: [101], 9229: [100] }),
+		// 8021 and 9000 are other processes'.
+		listeners: async () =>
+			listeners({ 8021: [7], 8022: [101], 9000: [55], 9229: [100] }),
 		foreignHolder: async () => (holder ? { kind: "unidentified" } : null),
 		processTree: () => tree,
 	});
@@ -46,8 +40,9 @@ describe("checkPortDrift", () => {
 		);
 		expect(drift?.name).toBe("marketing");
 		const message = drift?.message;
-		expect(message).toContain("marketing listens on :8022, :9229");
-		expect(message).toContain("not its assigned :8021");
+		expect(message).toContain(
+			"marketing listens on :8022, :9229, not its assigned :8021",
+		);
 		expect(message).toContain("unidentified process");
 	});
 

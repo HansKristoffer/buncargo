@@ -6,6 +6,7 @@ import { readProcessIdentityAsync } from "../process-identity";
 import { AppSupervision } from "./app-supervision";
 import { DetachedApp } from "./detached-app";
 import { isProcessAlive } from "./lifecycle";
+import { workerApp } from "./supervised-app.testing";
 import {
 	ownedProcessGone,
 	ProcessIdentityUnreadable,
@@ -247,19 +248,7 @@ describe("AppSupervision", () => {
 		const { promise: reported, resolve: exitReported } =
 			Promise.withResolvers<void>();
 		const owner = new AppSupervision(
-			{
-				web: {
-					optional: false,
-					worker: false,
-					checked: false,
-					attached: false,
-					port: undefined,
-					extraPorts: [],
-					graceMs: 0,
-					stopDescendants: false,
-					startAfter: undefined,
-				},
-			},
+			{ web: { ...workerApp, worker: false, graceMs: 0 } },
 			{
 				onPhase: (_name, life) => {
 					if (life.phase === "down") exitReported();
@@ -281,7 +270,6 @@ describe("AppSupervision", () => {
 			await owner.stop();
 			expect(isProcessAlive(bystander)).toBe(true);
 		} finally {
-			owner.dispose();
 			const sleeper = await member;
 			if (isProcessAlive(sleeper)) process.kill(sleeper, "SIGKILL");
 			if (bystander && isProcessAlive(bystander))

@@ -59,7 +59,6 @@ interface ClassifyCliAppsOptions {
 	signal: AbortSignal;
 	context: { root: string; projectName: string };
 	runtime: ContainerRuntimeAdapter | undefined;
-	skipContainers: boolean;
 	portMode: PortAllocationMode;
 	waitForServer: (url: string, timeout: number) => Promise<void>;
 	/** Test seams; default to this machine's ports and processes. */
@@ -103,7 +102,8 @@ async function inspectUnhealthyHolder(
 	graceMs: number | undefined,
 	options: ClassifyCliAppsOptions,
 ): Promise<UnhealthyHolder> {
-	const { context, runtime, skipContainers } = options;
+	const { context, runtime } = options;
+	const skipContainers = runtime === undefined;
 	// Read fresh: the classification's snapshot is older than the wait for health.
 	const owner = (
 		await createPortOwnerSnapshotAsync({
@@ -177,7 +177,7 @@ export async function classifyCliApps(
 		signal,
 		includeCwd: false,
 		runtime: options.runtime,
-		skipContainers: options.skipContainers,
+		skipContainers: options.runtime === undefined,
 		ports: [
 			...Object.keys(apps).flatMap((name) => ports[name] ?? []),
 			...allocatedExtraPorts(apps, ports, options.portMode),

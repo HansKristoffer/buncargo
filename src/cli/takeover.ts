@@ -150,7 +150,6 @@ export async function stopRunningApps(
 	ports: Record<string, number>,
 	options: {
 		runtime: ContainerRuntimeAdapter | undefined;
-		skipContainers: boolean;
 		root: string;
 		apps: Record<string, ResolvedApp>;
 	},
@@ -178,7 +177,7 @@ export async function stopRunningApps(
 		portTargets.length > 0
 			? await createPortOwnerSnapshotAsync({
 					runtime: options.runtime,
-					skipContainers: options.skipContainers,
+					skipContainers: options.runtime === undefined,
 					ports: portTargets.map((t) => t.port),
 					includeCwd: false,
 				})
@@ -206,7 +205,7 @@ export async function stopRunningApps(
 				if (!owner) return undefined;
 				const released = await killPortOwnerFoundBy(async () => owner, port, {
 					runtime: options.runtime,
-					skipContainers: options.skipContainers,
+					skipContainers: options.runtime === undefined,
 					verbose: false,
 					timeout: stopGraceMs,
 				});

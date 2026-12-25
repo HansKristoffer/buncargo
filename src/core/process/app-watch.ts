@@ -17,43 +17,25 @@ import { formatWarn } from "../style";
 const DEFAULT_IGNORE = ["**/node_modules/**", "**/.git/**", "**/.buncargo/**"];
 const DEFAULT_DEBOUNCE_MS = 50;
 
-/**
- * Whether a changed path, relative to the app's directory, is ignored. Compiled
- * once so each fs event matches without allocating.
- */
+/** Whether a changed path, relative to the app's directory, is ignored. */
 export function compileIgnoreMatcher(
 	ignore: readonly string[] = [],
 ): (path: string) => boolean {
-	const globs: Bun.Glob[] = [];
-	const seen = new Set<string>();
-	const add = (pattern: string) => {
-		if (seen.has(pattern)) return;
-		seen.add(pattern);
-		globs.push(new Bun.Glob(pattern));
-	};
-
-	for (const pattern of [...DEFAULT_IGNORE, ...ignore]) {
-		add(pattern);
+	const globs = [...DEFAULT_IGNORE, ...ignore]
 		// `dist/**` should also catch `dist` itself.
-		const bare = pattern.replace(/\/\*\*$/, "");
-		if (bare !== pattern) add(bare);
-	}
+		.flatMap((pattern) => [pattern, pattern.replace(/\/\*\*$/, "")])
+		.map((pattern) => new Bun.Glob(pattern));
 
-	return (path: string) => {
-		const normalized = path.split("\\").join("/");
-		return globs.some((glob) => glob.match(normalized));
-	};
+	return (path) => globs.some((glob) => glob.match(path));
 }
 
 function fileSignature(absPath: string): string | undefined {
 	try {
-		const stat = statSync(absPath, { bigint: true });
+		const stat = statSync(absPath, { bigint: true, throwIfNoEntry: false });
+		if (!stat) return "missing";
 		if (stat.isDirectory()) return undefined;
 		return `${stat.ino}:${stat.size}:${stat.mtimeNs}`;
-	} catch (error) {
-		const code =
-			error instanceof Error && "code" in error ? error.code : undefined;
-		if (code === "ENOENT") return "missing";
+	} catch {
 		return undefined;
 	}
 }
@@ -73,21 +55,19 @@ export function createChangeCoalescer(input: {
 	schedule(relPath: string, absPath: string): void;
 	cancel(): void;
 } {
-	let changed: string | undefined;
 	const pending = new Map<string, string>();
 	const lastFired = new Map<string, string>();
 
 	// Names the first file of the burst, not the last.
 	const fire = debounce(() => {
-		const reason = `${changed} changed`;
-		changed = undefined;
+		const [first] = pending.keys();
 		for (const [relPath, absPath] of pending) {
 			const sig = input.signature(absPath);
 			if (sig !== undefined) lastFired.set(relPath, sig);
 			else lastFired.delete(relPath);
 		}
 		pending.clear();
-		input.onChange(reason);
+		input.onChange(`${first} changed`);
 	}, input.debounceMs);
 
 	return {
@@ -97,16 +77,10 @@ export function createChangeCoalescer(input: {
 			if (previous !== undefined && input.signature(absPath) === previous) {
 				return;
 			}
-			changed ??= relPath;
 			pending.set(relPath, absPath);
 			fire();
 		},
-		cancel() {
-			fire.cancel();
-			changed = undefined;
-			pending.clear();
-			lastFired.clear();
-		},
+		cancel: () => fire.cancel(),
 	};
 }
 
@@ -128,9 +102,7 @@ export function watchApp(input: {
 		ignored: compileIgnoreMatcher(config.ignore),
 		signature: fileSignature,
 		debounceMs: config.debounceMs ?? DEFAULT_DEBOUNCE_MS,
-		onChange: (reason) => {
-			if (!signal.aborted) input.onChange(reason);
-		},
+		onChange: input.onChange,
 	});
 
 	for (const path of config.paths) {
@@ -144,7 +116,7 @@ export function watchApp(input: {
 
 		const watcher = watch(target, { recursive: true }, (_event, filename) => {
 			if (signal.aborted) return;
-			const absPath = filename ? join(target, String(filename)) : target;
+			const absPath = filename ? join(target, filename) : target;
 			coalescer.schedule(relative(dir, absPath), absPath);
 		});
 

@@ -139,7 +139,7 @@ export function defineDevConfig<
 	: DevConfigFactory<TServices, TApps, TEnv, TLinks> {
 	// The integrations' names are checked here and not carried into the
 	// result: the config's own app and service keys are what its type keeps.
-	return config as unknown as [TFactory] extends [never]
+	return config as [TFactory] extends [never]
 		? DevConfigInput<TServices, TApps, TEnv, TLinks>
 		: DevConfigFactory<TServices, TApps, TEnv, TLinks>;
 }

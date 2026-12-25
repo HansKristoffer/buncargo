@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fakeBinary, removeTempDir } from "../test-env.testing";
 
 /**
- * A stand-in Infisical for tests: an HTTP server with the three endpoints
+ * A stand-in Infisical for tests: an HTTP server with the four endpoints
  * buncargo calls, and a CLI that prints a session token for one organization.
  * Records every request and CLI run, so "one fetch" and "no CLI" are
  * observable.

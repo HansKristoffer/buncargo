@@ -50,7 +50,6 @@ import {
 
 const pidFile = getWatchdogPidFile();
 const logFile = getWatchdogLogFile();
-const ownerId = crypto.randomUUID();
 const version = buncargoVersion();
 const reportOrphanVolumes = orphanVolumeReporter({
 	log,
@@ -87,9 +86,7 @@ function log(message: string): void {
 function cleanup(): void {
 	try {
 		const owner = readJsonDocumentSync(pidFile, isRecord);
-		if (owner?.ownerId === ownerId && owner.pid === process.pid) {
-			unlinkSync(pidFile);
-		}
+		if (owner?.pid === process.pid) unlinkSync(pidFile);
 	} catch {
 		/* Missing or replaced: not ours to remove. */
 	}
@@ -159,7 +156,6 @@ withFileLock(
 	async () => {
 		const owner = {
 			pid: process.pid,
-			ownerId,
 			processIdentity: await readCurrentProcessIdentityAsync(),
 			// What `ensureWatchdog` compares to replace a runner of older code.
 			version,
