@@ -171,6 +171,16 @@ describe("appleUp", () => {
 		expect(cli.calls.some((call) => call[0] === "run")).toBe(false);
 	});
 
+	it("accepts a running container whose state it cannot read", async () => {
+		const cli = recordingCli([postgresIn("")], {
+			start: "container gey-main-postgres is already running",
+		});
+
+		await upPostgres(cli);
+		expect(subcommands(cli)).not.toContain("run --detach");
+		expect(subcommands(cli)).not.toContain("delete --force");
+	});
+
 	it("fails a refused start over a container whose state it cannot read", async () => {
 		const cli = recordingCli([postgresIn("")], {
 			start: "bind(...): Address already in use (errno: 48)",

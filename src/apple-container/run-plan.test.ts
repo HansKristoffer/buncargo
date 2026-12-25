@@ -119,7 +119,7 @@ describe("buildAppleRunPlan", () => {
 		]);
 	});
 
-	it("mounts any source Compose reads as a path, resolved against the root", () => {
+	it("mounts path sources resolved against the root, and keeps `.data` a named volume", () => {
 		const plan = planFor({
 			custom: {
 				port: 9000,
@@ -141,9 +141,8 @@ describe("buildAppleRunPlan", () => {
 			"/repo/seed:/seed",
 			"/etc/hosts:/etc/hosts",
 			"/repo:/app",
-			"/repo/.data:/x",
+			"gey-main-.data:/x",
 		]);
-		expect(plan.volumes).toEqual([]);
 	});
 
 	it("passes environment and buncargo labels through", () => {

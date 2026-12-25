@@ -155,8 +155,10 @@ interface ResolvedContainerService
  * A container with no host endpoint: `portless` is ready when its process is
  * up, `job` runs to completion on every start.
  */
-interface ResolvedEndpointlessService extends ResolvedServiceBase {
-	kind: "portless" | "job";
+interface ResolvedEndpointlessService<
+	Kind extends "portless" | "job",
+> extends ResolvedServiceBase {
+	kind: Kind;
 	port?: undefined;
 	secondaryPort?: undefined;
 	expose: false;
@@ -178,7 +180,8 @@ interface ResolvedExternalService
 
 export type ResolvedService =
 	| ResolvedContainerService
-	| ResolvedEndpointlessService
+	| ResolvedEndpointlessService<"portless">
+	| ResolvedEndpointlessService<"job">
 	| ResolvedExternalService;
 
 /** A service the generated Compose file runs. */

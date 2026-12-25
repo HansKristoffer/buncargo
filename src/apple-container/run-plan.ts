@@ -123,7 +123,9 @@ function mountArgs(
 	const source = volume.slice(0, separator);
 	const rest = volume.slice(separator + 1);
 
-	if (isBindSource(source)) {
+	// Compose mounts the folder for `.data` too, but here it has always been a
+	// named volume: switching would start its database empty.
+	if (isBindSource(source) && !/^\.{1,2}[^./]/.test(source)) {
 		return {
 			args: ["--volume", `${resolvePathSource(source, context.root)}:${rest}`],
 		};

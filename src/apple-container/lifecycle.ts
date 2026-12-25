@@ -133,6 +133,12 @@ async function startService(
 			if (isContainerServing(state)) return;
 			const started = await run(["start", plan.containerName]);
 			if (started.ok) return;
+			// A container whose state Apple did not say may be running already;
+			// readiness tells whether it serves.
+			const runsAlready =
+				state === "unknown" &&
+				/already (running|started)/i.test(started.stderr);
+			if (runsAlready) return;
 			if (!isMissingResourceMessage(started.stderr)) {
 				failed(started, `start container ${plan.containerName}`);
 			}

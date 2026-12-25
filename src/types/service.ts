@@ -36,8 +36,10 @@ export type ServiceEnvValueSource = "url" | "port" | "secondaryPort";
 /** The env vars a service declares, by name. */
 export type ServiceEnvVarMap = Record<string, ServiceEnvValueSource>;
 
+type BuiltInEnvVars = typeof BUILT_IN_SERVICE_ENV_VARS;
+
 /** The env vars each built-in preset derives. */
-export type BuiltInServiceEnvVarMap = typeof BUILT_IN_SERVICE_ENV_VARS;
+export interface BuiltInServiceEnvVarMap extends BuiltInEnvVars {}
 
 /** Built-in Docker service presets. */
 export type DockerPresetName = keyof BuiltInServiceEnvVarMap;

@@ -6,6 +6,7 @@ import {
 	highlightLogLine,
 	isBlankLogLine,
 	prefixWidth,
+	scheduleLog,
 	supportsHyperlinks,
 } from "./style";
 
@@ -72,5 +73,17 @@ describe("supportsHyperlinks", () => {
 		expect(supportsHyperlinks({ isTTY: true }, {})).toBe(true);
 		expect(supportsHyperlinks({ isTTY: false }, {})).toBe(false);
 		expect(supportsHyperlinks({ isTTY: true }, { NO_COLOR: "1" })).toBe(false);
+	});
+});
+
+describe("scheduleLog", () => {
+	it("does not write when cancelled before the delay", async () => {
+		let fired = false;
+		const cancel = scheduleLog(40, () => {
+			fired = true;
+		});
+		cancel();
+		await Bun.sleep(60);
+		expect(fired).toBe(false);
 	});
 });

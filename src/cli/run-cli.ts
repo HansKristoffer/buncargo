@@ -853,6 +853,9 @@ async function runDevFlow(
 
 	if (args.values.migrate || args.values["up-only"]) {
 		env.logInfo(undefined, undefined, plan);
+		log.success(
+			args.values.migrate ? "Migrations are up to date" : "Services are ready",
+		);
 		return 0;
 	}
 

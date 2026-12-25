@@ -125,6 +125,7 @@ export function profileConflict(
 		output: [],
 		hints: [
 			`Stop the active run first with \`${cliName()} stop\`, then start profile "${to}"${takeover}.`,
+			"Profiles that should share a run must use the same integration and function objects, not copies of them.",
 		],
 		next: [],
 	};

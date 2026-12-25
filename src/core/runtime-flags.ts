@@ -180,7 +180,9 @@ export function effectivePortMode(
 }
 
 /** `BUNCARGO_TIMING=1` - print a per-phase breakdown of `dev` startup. */
-export const isTimingEnabled = is("BUNCARGO_TIMING", "1");
+export const isTimingEnabled = (
+	env: NodeJS.ProcessEnv = process.env,
+): boolean => env.BUNCARGO_TIMING === "1" || env.BUNCARGO_TIMING === "true";
 
 /**
  * `BUNCARGO_DETACHED` - set by `dev --detach` on the run it starts in the
