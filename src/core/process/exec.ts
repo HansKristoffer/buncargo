@@ -70,7 +70,7 @@ export function runSync(
 		input?: string;
 		maxBufferBytes?: number;
 	} = {},
-): CommandResult {
+): CommandResult & { signal: NodeJS.Signals | null } {
 	const [command, ...args] = argv;
 	if (!command) throw new Error("Command cannot be empty");
 	recordStartupMetric("subprocesses");
@@ -91,8 +91,9 @@ export function runSync(
 				? (options.spawnFailureExitCode ?? 1)
 				: shellExitCode(result.status, result.signal),
 		stdout: result.stdout ?? "",
-		stderr: result.stderr ?? error?.message ?? "",
+		stderr: result.stderr || (error?.message ?? ""),
 		timedOut: error?.code === "ETIMEDOUT",
+		signal: result.signal,
 	};
 }
 

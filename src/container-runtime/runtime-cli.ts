@@ -1,13 +1,6 @@
-/**
- * How both backends execute their runtime's binary (`docker`, Apple's
- * `container`): as argv, without a shell, so nothing has to quote a project
- * name, a compose path or a binary path that contains a space, and so the two
- * backends report a missing binary and a timeout the same way.
- */
+/** How both backends execute their runtime's binary: as argv, without a shell. */
 
-import { spawnSync } from "node:child_process";
-import { execAsync } from "../core/process/exec";
-import { recordStartupMetric } from "../core/startup-metrics";
+import { type CommandResult, execAsync, runSync } from "../core/process/exec";
 import { lookupOnPath } from "../core/tool-binary";
 
 /**
@@ -19,7 +12,7 @@ type RuntimeCliStatus = "ok" | "exit" | "notFound" | "timedOut";
 
 export interface RuntimeCliResult {
 	status: RuntimeCliStatus;
-	/** `status === "ok"`, kept for the many callers that only ask that. */
+	/** `status === "ok"`. */
 	ok: boolean;
 	exitCode: number;
 	stdout: string;
@@ -39,11 +32,17 @@ export interface RuntimeCliOptions {
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 function cliResult(
-	status: RuntimeCliStatus,
-	exitCode: number,
-	stdout: string,
-	stderr: string,
+	binary: string,
+	{ timedOut, exitCode, stdout, stderr }: CommandResult,
+	env: NodeJS.ProcessEnv = process.env,
 ): RuntimeCliResult {
+	let status: RuntimeCliStatus = "exit";
+	if (timedOut) status = "timedOut";
+	else if (exitCode === 0) status = "ok";
+	// The runners report a missing binary as a failed exit, so only the failure
+	// path asks the PATH: a scan, no fork.
+	else if (lookupOnPath(binary, env) === undefined) status = "notFound";
+
 	return { status, ok: status === "ok", exitCode, stdout, stderr };
 }
 
@@ -58,28 +57,13 @@ export function runRuntimeCli(
 	args: string[],
 	options: Pick<RuntimeCliOptions, "timeoutMs"> = {},
 ): RuntimeCliResult {
-	recordStartupMetric("subprocesses");
-	const { error, signal, status, stdout, stderr } = spawnSync(binary, args, {
-		timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-		killSignal: "SIGKILL",
-		encoding: "utf-8",
+	const result = runSync([binary, ...args], {
+		timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
 	});
 
-	// Bun reports a kill at the timeout as `ETIMEDOUT` with the kill signal; a
-	// signal or a missing exit code alone is read the same way, so a probe
-	// that was cut off never reads as an answer.
-	if (error) {
-		const code = "code" in error ? error.code : undefined;
-		let failure: RuntimeCliStatus = "exit";
-		if (signal !== null || code === "ETIMEDOUT") failure = "timedOut";
-		else if (code === "ENOENT") failure = "notFound";
-
-		return cliResult(failure, 1, "", error.message);
-	}
-	if (signal !== null || status === null) {
-		return cliResult("timedOut", 1, stdout, stderr);
-	}
-	return cliResult(status === 0 ? "ok" : "exit", status, stdout, stderr);
+	// A probe any signal cut off gave no answer.
+	const timedOut = result.timedOut || result.signal !== null;
+	return cliResult(binary, { ...result, timedOut });
 }
 
 /** Run the binary without blocking, so a pull or probe stays cancellable. */
@@ -102,12 +86,5 @@ export async function runRuntimeCliAsync(
 	);
 	options.signal?.throwIfAborted();
 
-	const { exitCode, stdout, stderr } = result;
-	if (result.timedOut) return cliResult("timedOut", exitCode, stdout, stderr);
-	if (exitCode === 0) return cliResult("ok", exitCode, stdout, stderr);
-	// The async spawn reports a missing binary as a failed exit with Node's
-	// code dropped, so the failure path asks the PATH itself: a scan, no fork.
-	const env = { ...process.env, ...options.env };
-	const missing = lookupOnPath(binary, env) === undefined;
-	return cliResult(missing ? "notFound" : "exit", exitCode, stdout, stderr);
+	return cliResult(binary, result, { ...process.env, ...options.env });
 }

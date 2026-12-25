@@ -221,8 +221,6 @@ describe("runWatchdogLoop", () => {
 
 describe("formatWatchdogLine", () => {
 	it("names the watchdog's version and pid on every line", () => {
-		// One watchdog sweeps for every checkout, whichever buncargo started
-		// it; a line read on its own has to say which one did this.
 		const at = new Date("2026-10-17T10:00:00.000Z");
 		expect(
 			formatWatchdogLine({ pid: 4242, version: "12.4.0" }, at, "Started"),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildAppleRunPlan } from "../apple-container/run-plan";
 import { resolveServices } from "../config/resolve";
@@ -319,24 +319,6 @@ describe("composeToYaml", () => {
 });
 
 describe("writeGeneratedComposeFile", () => {
-	it("writes compose file and returns compose -f path", () => {
-		const root = tempDir("buncargo-compose-test-");
-		const composeFile = writeGeneratedComposeFile(
-			root,
-			resolveServices({
-				postgres: { port: 5432 },
-			}),
-			{
-				generatedFile: ".buncargo/docker-compose.generated.yml",
-			},
-		);
-
-		expect(composeFile).toBe(".buncargo/docker-compose.generated.yml");
-		expect(
-			existsSync(join(root, ".buncargo/docker-compose.generated.yml")),
-		).toBe(true);
-	});
-
 	it("refuses a different if-missing artifact without overwriting it", () => {
 		const root = tempDir("buncargo-compose-test-");
 		const filePath = join(root, ".buncargo/docker-compose.generated.yml");

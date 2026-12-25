@@ -36,6 +36,7 @@ import {
 	runPhase,
 	runsRegistry,
 } from "./run-registry-read";
+import { WATCHDOG_OWNER_DEAD_GRACE_MS } from "./watchdog-constants";
 
 export * from "./run-registry-read";
 
@@ -58,12 +59,11 @@ export interface HoldExpiry {
 /**
  * When a finished run's containers are due to come down, or `undefined` while
  * nothing dates that. A crash leaves nobody to come back for them, so a run's own
- * hold gives way to `ownerDeadGraceMs`; one reused from an earlier run applies
- * however this one ended.
+ * hold gives way to {@link WATCHDOG_OWNER_DEAD_GRACE_MS}; one reused from an
+ * earlier run applies however this one ended.
  */
 export function holdExpiry(
 	run: Pick<RunEntry, "lifecycle" | "hold">,
-	ownerDeadGraceMs: number,
 ): HoldExpiry | undefined {
 	const { lifecycle, hold } = run;
 	if (lifecycle.state === "live" || hold.kind === "checkout") return undefined;
@@ -73,7 +73,7 @@ export function holdExpiry(
 	return {
 		ended: lifecycle.state,
 		endedAt,
-		holdMs: crashed ? ownerDeadGraceMs : hold.ms,
+		holdMs: crashed ? WATCHDOG_OWNER_DEAD_GRACE_MS : hold.ms,
 		inherited: hold.inherited,
 	};
 }

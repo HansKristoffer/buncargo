@@ -11,7 +11,7 @@ import {
 	isAppleContainerSupported,
 } from "./preflight";
 import { appleContainerLogs, appleContainers } from "./status";
-import { listAppleVolumes, removeAppleVolumes } from "./volumes";
+import { deleteAppleVolumes, listAppleVolumes } from "./volumes";
 
 export interface AppleContainerAdapterOptions {
 	/** Path to the `container` binary; falls back to a PATH lookup. */
@@ -123,7 +123,7 @@ export function appleContainerRuntimeAdapter(
 		},
 
 		removeVolumes(names) {
-			return removeAppleVolumes(cli, names);
+			return deleteAppleVolumes((args) => cli.runAsync(args), names);
 		},
 
 		listComposeProjectResources() {

@@ -66,8 +66,7 @@ recorded in `~/.buncargo/events.json`.
   runtimes apart from answered ones: silence is never read as empty. The sweep skips a failed
   runtime; claim states and volume inventories refuse.
 - `runtime-cli.ts` runs both backends' binaries as argv with one result (`ok`, `exit`, `notFound`,
-  `timedOut`). A synchronous probe that was signalled or ended without a status reads as timed out,
-  never as an answer.
+  `timedOut`). A synchronous probe that was signalled reads as timed out, never as an answer.
 - Assigned ports (what `buncargo ci` asks for) render bindings as `127.0.0.1::5432` and read the
   host port back from a listing `ensureServicesRunning` makes after `up` only for them; the context
   keeps it over a later allocation. The claimed block is still allocated, because apps need it.
@@ -130,10 +129,10 @@ recorded in `~/.buncargo/events.json`.
 
 - `binary.ts` is the one place the `docker` name is spelled, so `docker.binary` reaches every
   command builder.
-- Readiness probes use direct `docker exec` against the container resolved by Compose
-  project/service/replica labels, never `docker compose exec`: Compose's startup can exceed the
-  two-second probe budget while Postgres is healthy, timing out a new worktree. Lookup and exec
-  share one deadline; never cache the container id across polls or guess it from a name.
+- Commands in a service container (Prisma's database checks, `buncargo sql`) use direct
+  `docker exec` against the container resolved by Compose project/service/replica labels, never
+  `docker compose exec`, whose startup can exceed their budget. Lookup and exec share one deadline;
+  never cache the container id across calls or guess it from a name.
 - Presets probe through `start_interval`: a healthcheck starts a process in the container for as
   long as it lives, so the fast pace is for startup only. Compose refuses the whole `up` when the
   engine's API is below 1.44, so `start-interval.ts` asks for it (over the socket where it can, only
@@ -148,7 +147,8 @@ recorded in `~/.buncargo/events.json`.
   "running but not answering" reads apart from "not running". Only `doctor --fix`
   (`forceRestartUnresponsive`) acts on it, after the full wait and only when the newest Desktop
   process is older than a cold start (killing a starting one hard-stops every checkout's containers).
-  It asks in a terminal, sends SIGTERM before SIGKILL, and signals only the pids it listed.
+  It asks in a terminal, sends SIGTERM before SIGKILL, and signals only the processes it listed, by
+  birth identity.
 
 ## Apple container backend
 
@@ -192,9 +192,9 @@ the backend translates the generated model into per-container commands.
   once when Apple reports the container it is creating as not found, a transient after a delete of
   the same name.
 - `status.ts` reads `container ls --all --format json` once and every reader filters client-side
-  (Apple's `ls` has no `--filter`). The JSON shape moves between releases, so fields are read
-  defensively; output that is not JSON is no listing, never an empty one.
+  (Apple's `ls --label` exists only from 1.8). `status` became an object at 1.0, so both forms are
+  read; output that is not JSON is no listing, never an empty one.
 - `preflight.ts` starts the service via `container system start` without
   `--enable-kernel-install`: with it a first run installs a kernel unasked; without it the command
   prompts and would hang a non-interactive spawn, so that stop is reported as the missing kernel
-  with the command to run once in a terminal. In CI a stopped service is waited for, never started.
+  with the command to run once in a terminal. In CI a stopped service is waited for, not started.

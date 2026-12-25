@@ -29,12 +29,6 @@ beforeEach(() => {
 const unreadable = unreadableCheckout();
 afterAll(() => unreadable?.cleanup());
 
-/**
- * One leaf serves every project on the machine. Minting it from the live route
- * registry alone meant a project stopping dropped its names, and starting it
- * again reminted, which rebinds the daemon and drops every other project's
- * websockets. Two projects alternating reminted on every run.
- */
 describe("rememberCertNames", () => {
 	it("returns this project's names on a first run", async () => {
 		const a = checkout("a");

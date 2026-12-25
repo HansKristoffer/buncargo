@@ -41,12 +41,17 @@ import {
 	useTempHome,
 	withEnv,
 } from "../core/test-env.testing";
-import { DELETED_CHECKOUT_SETTLE_MS } from "../core/watchdog-constants";
-import type { BuncargoContainer, BuncargoVolume } from "../types";
+import {
+	DELETED_CHECKOUT_SETTLE_MS,
+	WATCHDOG_OWNER_DEAD_GRACE_MS,
+} from "../core/watchdog-constants";
+import type { BuncargoContainer } from "../types";
 import {
 	fakeAppleRuntime,
 	fakeRuntime,
+	inventoryContainer,
 	listedAs,
+	recordingRuntime,
 	runtimeContainer,
 } from "./fake-runtime.testing";
 import { withProjectLifecycleLock } from "./project-lock";
@@ -72,8 +77,20 @@ beforeAll(() => {
 afterAll(() => unreadable?.cleanup());
 
 /** Give `root` a port claim for `projectName`, as a run of this user's does. */
-function claim(projectName: string, root: string) {
+function claim(projectName: string, root = checkout) {
 	claimOffset({ root, offset: 100, ports: [], projectName });
+}
+
+/** The claim of a CI job's or an E2E stack's run. */
+function throwawayClaim(projectName: string, suffix?: string, root = checkout) {
+	claimOffset({
+		root,
+		suffix,
+		offset: 200,
+		ports: [],
+		projectName,
+		throwaway: true,
+	});
 }
 
 const NOW = 1_000_000;
@@ -92,6 +109,26 @@ function entry(extra: Partial<RunEntry> = {}): RunEntry {
 	});
 }
 
+const timed = (ms: number, inherited = false) => ({
+	kind: "timed" as const,
+	ms,
+	inherited,
+});
+
+/** The end and the hold of a run released `msAgo`. */
+const releasedFor = (msAgo: number, holdMs: number, now = Date.now()) => ({
+	lifecycle: {
+		state: "released" as const,
+		at: new Date(now - msAgo).toISOString(),
+	},
+	hold: timed(holdMs),
+});
+
+const ownedByThisProcess = () => ({
+	pid: process.pid,
+	processIdentity: readProcessIdentity(process.pid),
+});
+
 describe("decideSweep", () => {
 	const base = {
 		known: true,
@@ -101,36 +138,33 @@ describe("decideSweep", () => {
 		ownerAlive: false,
 		now: NOW,
 	};
-	const limits = {
-		ownerDeadGraceMs: 15_000,
-		unownedIdleLimitMs: 2 * 60 * 60_000,
-	};
 
 	it("removes a stack whose checkout is gone once no live run owns it", () => {
 		const held = entry({
 			lifecycle: { state: "released", at: new Date(NOW).toISOString() },
 		});
-		expect(
-			decideSweep({ ...base, checkout: "deleted", run: held }, limits),
-		).toEqual({ kind: "down", reason: "checkout deleted" });
+		expect(decideSweep({ ...base, checkout: "deleted", run: held })).toEqual({
+			kind: "down",
+			reason: "checkout deleted",
+		});
 	});
 
 	it("keeps a stack its live owner holds, even when its checkout reads deleted", () => {
 		expect(
-			decideSweep({ ...base, checkout: "deleted", ownerAlive: true }, limits),
+			decideSweep({ ...base, checkout: "deleted", ownerAlive: true }),
 		).toEqual({ kind: "keep" });
 	});
 
 	it("never reads a checkout it cannot read as deleted", () => {
 		const exited = entry({ lifecycle: { state: "lost", at: AGES_AGO } });
-		expect(
-			decideSweep({ ...base, checkout: "unknown", run: exited }, limits),
-		).toEqual({ kind: "keep" });
+		expect(decideSweep({ ...base, checkout: "unknown", run: exited })).toEqual({
+			kind: "keep",
+		});
 	});
 
 	it("keeps anything with a live owner", () => {
 		expect(
-			decideSweep({ ...base, anyRunning: false, ownerAlive: true }, limits),
+			decideSweep({ ...base, anyRunning: false, ownerAlive: true }),
 		).toEqual({ kind: "keep" });
 	});
 
@@ -142,153 +176,114 @@ describe("decideSweep", () => {
 			["present", true, "it is running"],
 		] as const) {
 			expect(
-				decideSweep({ ...base, known: false, checkout, anyRunning }, limits),
+				decideSweep({ ...base, known: false, checkout, anyRunning }),
 			).toEqual({ kind: "foreign", reason });
 		}
 	});
 
 	it("removes a stopped stack nobody owns", () => {
-		expect(decideSweep({ ...base, anyRunning: false }, limits)).toEqual({
+		expect(decideSweep({ ...base, anyRunning: false })).toEqual({
 			kind: "down",
 			reason: "stopped with no owner",
 		});
 	});
 
 	it("leaves a running stack with no entry alone when activity is unknown or recent, and reaps it once idle past the limit", () => {
-		const twoHours = limits.unownedIdleLimitMs;
-		expect(decideSweep(base, limits)).toEqual({ kind: "keep" });
+		const twoHours = 2 * 60 * 60_000;
+		expect(decideSweep(base)).toEqual({ kind: "keep" });
+		expect(decideSweep({ ...base, lastActivityAt: NOW - 60_000 })).toEqual({
+			kind: "keep",
+		});
 		expect(
-			decideSweep({ ...base, lastActivityAt: NOW - 60_000 }, limits),
+			decideSweep({
+				...base,
+				checkout: "unknown",
+				lastActivityAt: NOW - twoHours,
+			}),
 		).toEqual({ kind: "keep" });
-		expect(
-			decideSweep(
-				{ ...base, checkout: "unknown", lastActivityAt: NOW - twoHours },
-				limits,
-			),
-		).toEqual({ kind: "keep" });
-		expect(
-			decideSweep({ ...base, lastActivityAt: NOW - twoHours }, limits),
-		).toEqual({
+		expect(decideSweep({ ...base, lastActivityAt: NOW - twoHours })).toEqual({
 			kind: "down",
-			reason: "no run in runs.json and idle for 7200s",
+			reason: "no run in runs.json and idle for 2h 0m",
 		});
 	});
 
 	it("holds a released stack for its idle timeout, then removes it", () => {
 		const released = entry({
-			lifecycle: {
-				state: "released",
-				at: new Date(NOW - 60_000).toISOString(),
-			},
-			hold: { kind: "timed", ms: 120_000, inherited: false },
+			...releasedFor(60_000, 120_000, NOW),
 		});
-		expect(decideSweep({ ...base, run: released }, limits)).toEqual({
+		expect(decideSweep({ ...base, run: released })).toEqual({
 			kind: "keep",
 		});
-		expect(
-			decideSweep({ ...base, run: released, now: NOW + 60_000 }, limits),
-		).toEqual({ kind: "down", reason: "released 120s ago" });
+		expect(decideSweep({ ...base, run: released, now: NOW + 60_000 })).toEqual({
+			kind: "down",
+			reason: "released 2m 0s ago",
+		});
 	});
 
 	it("keeps a released stack forever when no idle timeout was set", () => {
 		const kept = entry({ lifecycle: { state: "released", at: AGES_AGO } });
-		expect(decideSweep({ ...base, run: kept }, limits)).toEqual({
+		expect(decideSweep({ ...base, run: kept })).toEqual({
 			kind: "keep",
 		});
 	});
 
 	it("gives a crashed owner a grace counted from when a sweep first noticed", () => {
 		const crashed = entry({
-			hold: { kind: "timed", ms: 180_000, inherited: false },
+			hold: timed(180_000),
 			lifecycle: { state: "lost", at: new Date(NOW - 10_000).toISOString() },
 		});
-		expect(decideSweep({ ...base, run: crashed }, limits)).toEqual({
+		expect(decideSweep({ ...base, run: crashed })).toEqual({
 			kind: "keep",
 		});
-		expect(
-			decideSweep({ ...base, run: crashed, now: NOW + 5_000 }, limits),
-		).toEqual({ kind: "down", reason: "owner gone for 15s" });
+		expect(decideSweep({ ...base, run: crashed, now: NOW + 5_000 })).toEqual({
+			kind: "down",
+			reason: "owner gone for 15s",
+		});
 	});
 
 	it("keeps a crashed owner nobody has stamped yet, however quiet it was", () => {
-		// Measured from `updatedAt`, a run quiet for hours before it crashed
-		// lost its containers on the very next pass, with no grace at all.
+		// Counted from `updatedAt`, a quiet run would get no grace at all.
 		const quiet = entry({
-			hold: { kind: "timed", ms: 180_000, inherited: false },
+			hold: timed(180_000),
 			updatedAt: AGES_AGO,
 		});
-		expect(decideSweep({ ...base, run: quiet }, limits)).toEqual({
+		expect(decideSweep({ ...base, run: quiet })).toEqual({
 			kind: "keep",
 		});
 	});
 
 	it("applies a hold a run without one reused, counted from when that run ended", () => {
 		const script = entry({
-			hold: { kind: "timed", ms: 180_000, inherited: true },
+			hold: timed(180_000, true),
 			lifecycle: { state: "lost", at: new Date(NOW - 60_000).toISOString() },
 		});
-		expect(decideSweep({ ...base, run: script }, limits)).toEqual({
+		expect(decideSweep({ ...base, run: script })).toEqual({
 			kind: "keep",
 		});
-		expect(
-			decideSweep({ ...base, run: script, now: NOW + 120_000 }, limits),
-		).toEqual({
+		expect(decideSweep({ ...base, run: script, now: NOW + 120_000 })).toEqual({
 			kind: "down",
-			reason: "ended 180s ago, past the hold it reused",
+			reason: "ended 3m 0s ago, past the hold it reused",
 		});
 		// Still running: nothing has ended yet.
 		const running = entry({
-			hold: { kind: "timed", ms: 180_000, inherited: true },
+			hold: timed(180_000, true),
 		});
 		expect(
-			decideSweep({ ...base, run: running, now: NOW + 10_000_000 }, limits),
+			decideSweep({ ...base, run: running, now: NOW + 10_000_000 }),
 		).toEqual({ kind: "keep" });
 	});
 
 	it("keeps a stack with no hold however its run ended, crash included", () => {
-		// `--keep-containers`, a one-shot mode, or a script that brought a
-		// stack up and exited: to the sweep the last looks exactly like a
-		// crash, and tearing it down seconds later is not what anyone asked.
+		// What `--keep-containers`, or a script that brought a stack up, leaves.
 		const exited = entry({ lifecycle: { state: "lost", at: AGES_AGO } });
-		expect(decideSweep({ ...base, run: exited }, limits)).toEqual({
+		expect(decideSweep({ ...base, run: exited })).toEqual({
 			kind: "keep",
 		});
 	});
 });
 
-function container(
-	project: string,
-	root: string,
-	state: string,
-): BuncargoContainer {
-	return {
-		id: `${project}-id`,
-		name: project,
-		state,
-		status: state,
-		ports: "",
-		project,
-		root,
-		worktree: "",
-		service: "db",
-		runtime: "docker",
-	};
-}
-
-function stubRuntime(
-	containers: BuncargoContainer[],
-	volumes: BuncargoVolume[] = [],
-) {
-	const downs: ContainerDownRequest[] = [];
-	const runtime = fakeRuntime({
-		containers: async () => containers.map(listedAs),
-		listVolumes: async () => volumes,
-		down: async (request: ContainerDownRequest) => {
-			downs.push(request);
-		},
-	});
-	return { runtime, downs };
-}
+const container = (project: string, root: string, state: string) =>
+	inventoryContainer({ project, root, state });
 
 /** Every claim on record, and whether it holds its block. */
 function claimStates(): Record<string, "holds" | "released"> {
@@ -304,8 +299,8 @@ describe("sweepOrphanedContainers", () => {
 	it("removes deleted checkouts and stopped stacks, and skips the caller's own project", async () => {
 		const gone = join(checkout, "deleted-worktree");
 		claim("gone", gone);
-		claim("stopped", checkout);
-		const { runtime, downs } = stubRuntime([
+		claim("stopped");
+		const { runtime, downs } = recordingRuntime([
 			container("gone", gone, "running"),
 			container("stopped", checkout, "exited"),
 			container("mine", checkout, "exited"),
@@ -330,49 +325,28 @@ describe("sweepOrphanedContainers", () => {
 	});
 
 	it("reaps a running detached stack that outlived runs.json once its checkout has been idle past the limit", async () => {
-		const active = join(checkout, "active-wt");
-		const idle = join(checkout, "idle-wt");
-		mkdirSync(active, { recursive: true });
-		mkdirSync(idle, { recursive: true });
-		claim("active-stack", active);
-		claim("idle-stack", idle);
-		const now = Date.now();
-		const { runtime, downs } = stubRuntime([
-			container("active-stack", active, "running"),
-			container("idle-stack", idle, "running"),
+		claim("idle-stack");
+		const { runtime, downs } = recordingRuntime([
+			container("idle-stack", checkout, "running"),
 		]);
+		const sweepAfter = (ms: number) =>
+			sweepOrphanedContainers({ runtimes: [runtime], now: Date.now() + ms });
 
-		// Within the 2h limit: neither is touched.
-		const early = await sweepOrphanedContainers({
-			runtimes: [runtime],
-			now: now + 60_000,
-		});
-		expect(early.swept).toEqual([]);
+		expect((await sweepAfter(60_000)).swept).toEqual([]);
 		expect(downs).toEqual([]);
 
-		// Past the 2h limit: unowned running stacks are torn down without
-		// touching volumes.
-		const later = await sweepOrphanedContainers({
-			runtimes: [runtime],
-			now: now + 3 * 3_600_000,
-		});
-		expect(later.swept.map((stack) => stack.projectName).sort()).toEqual([
-			"active-stack",
-			"idle-stack",
-		]);
-		expect(later.swept.every((stack) => stack.volumes === undefined)).toBe(
-			true,
-		);
+		// Past the 2h limit it comes down, its volumes untouched.
+		const { swept } = await sweepAfter(3 * 3_600_000);
+		expect(swept.map((stack) => stack.projectName)).toEqual(["idle-stack"]);
+		expect(swept[0]?.volumes).toBeUndefined();
 	});
 
 	it("downs a crash-looping stack nobody owns, and keeps one whose state it cannot read", async () => {
-		// Counting `restarting` as up kept a stack known only by its claim
-		// forever: nothing owns it to stop it, and it serves nothing.
 		const other = join(checkout, "other-worktree");
 		mkdirSync(other, { recursive: true });
-		claim("looping", checkout);
+		claim("looping");
 		claim("unreadable", other);
-		const { runtime, downs } = stubRuntime([
+		const { runtime, downs } = recordingRuntime([
 			container("looping", checkout, "restarting"),
 			container("unreadable", other, "some-new-state"),
 		]);
@@ -386,8 +360,8 @@ describe("sweepOrphanedContainers", () => {
 	});
 
 	it("gives back the block of a throwaway stack it removes, and keeps a dev checkout's", async () => {
-		// A CI job killed before its teardown leaves its stack and its claim;
-		// the runner's directory stays, so nothing else would free the block.
+		// A CI job killed before its teardown: its directory stays, so nothing
+		// else would free the block.
 		claimOffset({
 			root: checkout,
 			suffix: "e2e",
@@ -395,8 +369,8 @@ describe("sweepOrphanedContainers", () => {
 			ports: [],
 			projectName: "demo-e2e",
 		});
-		claim("demo", checkout);
-		const { runtime } = stubRuntime([
+		claim("demo");
+		const { runtime } = recordingRuntime([
 			container("demo-e2e", checkout, "exited"),
 			container("demo", checkout, "exited"),
 		]);
@@ -419,49 +393,16 @@ describe("sweepOrphanedContainers", () => {
 		});
 	});
 
-	it("keeps a recent claim of a stack with no run on record", async () => {
-		// The last job's run is gone from the registry, and a new job of the
-		// directory has allocated but not yet published its run.
-		claimOffset({
-			root: checkout,
-			suffix: "e2e",
-			offset: 200,
-			ports: [],
-			projectName: "demo-e2e",
-		});
-		const { runtime } = stubRuntime([
-			container("demo-e2e", checkout, "exited"),
-		]);
-
-		const result = await sweepOrphanedContainers({ runtimes: [runtime] });
-
-		expect(result.swept.map((stack) => stack.projectName)).toEqual([
-			"demo-e2e",
-		]);
-		expect(Object.keys(readAllOffsetClaims())).toEqual([
-			offsetClaimKey(checkout, "e2e"),
-		]);
-	});
-
 	it("keeps the block a new job of the directory claimed before publishing its run", async () => {
-		// The job allocates before it claims its run; the last job's stack
-		// coming down in that window took the new job's claim with it.
 		await publishRun(
 			entry({
 				sessionId: "last-job",
 				projectName: "demo-e2e",
-				lifecycle: { state: "released", at: AGES_AGO },
-				hold: { kind: "timed", ms: 1_000, inherited: false },
+				...releasedFor(10_000, 1_000),
 			}),
 		);
-		claimOffset({
-			root: checkout,
-			suffix: "e2e",
-			offset: 200,
-			ports: [],
-			projectName: "demo-e2e",
-		});
-		const { runtime } = stubRuntime([
+		throwawayClaim("demo-e2e", "e2e");
+		const { runtime } = recordingRuntime([
 			container("demo-e2e", checkout, "running"),
 		]);
 
@@ -470,33 +411,22 @@ describe("sweepOrphanedContainers", () => {
 		expect(result.swept.map((stack) => stack.projectName)).toEqual([
 			"demo-e2e",
 		]);
-		expect(Object.keys(readAllOffsetClaims())).toEqual([
-			offsetClaimKey(checkout, "e2e"),
-		]);
+		expect(claimStates()).toEqual({
+			[offsetClaimKey(checkout, "e2e")]: "holds",
+		});
 	});
 
 	it("frees the claim of a throwaway run killed before its teardown, once nothing of it is left", async () => {
-		// A CI run killed by its runner: no teardown released its claim, and
-		// its directory stays.
-		const throwaway = (projectName: string, suffix?: string) =>
-			claimOffset({
-				root: checkout,
-				suffix,
-				offset: 200,
-				ports: [],
-				projectName,
-				throwaway: true,
-			});
-		throwaway("demo-e2e", "e2e");
-		throwaway("demo-ci-held", "ci");
-		claim("demo", checkout);
+		throwawayClaim("demo-e2e", "e2e");
+		throwawayClaim("demo-ci-held", "ci");
+		claim("demo");
 		const startedAt = new Date().toISOString();
 		const killed = (sessionId: string, projectName: string) =>
 			publishRun(entry({ sessionId, projectName, startedAt }));
 		await killed("e2e", "demo-e2e");
 		await killed("ci", "demo-ci-held");
 		await killed("dev", "demo");
-		const { runtime } = stubRuntime([
+		const { runtime } = recordingRuntime([
 			container("demo-ci-held", checkout, "running"),
 		]);
 
@@ -514,48 +444,29 @@ describe("sweepOrphanedContainers", () => {
 	it("keeps a throwaway claim a newer job made, or a live run holds", async () => {
 		// The last job's containers are gone; the claim is newer than its run.
 		await publishRun(entry({ sessionId: "last-job", projectName: "demo-ci" }));
-		claimOffset({
-			root: checkout,
-			offset: 200,
-			ports: [],
-			projectName: "demo-ci",
-			throwaway: true,
-		});
+		throwawayClaim("demo-ci");
 		const live = join(checkout, "live-worktree");
 		mkdirSync(live, { recursive: true });
-		claimOffset({
-			root: live,
-			offset: 300,
-			ports: [],
-			projectName: "live-ci",
-			throwaway: true,
-		});
+		throwawayClaim("live-ci", undefined, live);
 		await publishRun(
 			entry({
 				sessionId: "live",
 				projectName: "live-ci",
 				root: live,
-				pid: process.pid,
-				processIdentity: readProcessIdentity(process.pid),
+				...ownedByThisProcess(),
 				startedAt: new Date().toISOString(),
 				services: [],
 			}),
 		);
 
-		await sweepOrphanedContainers({ runtimes: [stubRuntime([]).runtime] });
+		await sweepOrphanedContainers({ runtimes: [recordingRuntime([]).runtime] });
 
-		expect(Object.keys(readAllOffsetClaims()).sort()).toEqual([checkout, live]);
+		expect(claimStates()).toEqual({ [checkout]: "holds", [live]: "holds" });
 	});
 
 	it("frees a throwaway claim with no run on record only once it is an hour old, and retires it once nothing of it is left", async () => {
-		claimOffset({
-			root: checkout,
-			offset: 200,
-			ports: [],
-			projectName: "demo-ci",
-			throwaway: true,
-		});
-		const { runtime } = stubRuntime([]);
+		throwawayClaim("demo-ci");
+		const { runtime } = recordingRuntime([]);
 		const hourLater = Date.now() + 3_600_000;
 
 		await sweepOrphanedContainers({ runtimes: [runtime] });
@@ -575,16 +486,12 @@ describe("sweepOrphanedContainers", () => {
 	it("keeps a throwaway claim that gave its block up while a volume of its project is left", async () => {
 		// The claim is what says the volume is this checkout's once the
 		// checkout is deleted; retired, nothing would name it.
-		claimOffset({
-			root: checkout,
-			offset: 200,
-			ports: [],
-			projectName: "demo-e2e",
-			suffix: "e2e",
-			throwaway: true,
-		});
+		throwawayClaim("demo-e2e", "e2e");
 		const volume = { name: "demo-e2e_db", project: "demo-e2e" } as const;
-		const { runtime } = stubRuntime([], [{ ...volume, runtime: "docker" }]);
+		const { runtime } = recordingRuntime(
+			[],
+			[{ ...volume, runtime: "docker" }],
+		);
 		const hourLater = Date.now() + 3_600_000;
 
 		await sweepOrphanedContainers({ runtimes: [runtime], now: hourLater });
@@ -596,14 +503,7 @@ describe("sweepOrphanedContainers", () => {
 	});
 
 	it("keeps a throwaway claim that gave its block up while the runtime cannot list volumes", async () => {
-		claimOffset({
-			root: checkout,
-			offset: 200,
-			ports: [],
-			projectName: "demo-e2e",
-			suffix: "e2e",
-			throwaway: true,
-		});
+		throwawayClaim("demo-e2e", "e2e");
 		const runtime = fakeRuntime({
 			containers: async () => [],
 			listVolumes: async () => {
@@ -627,7 +527,7 @@ describe("sweepOrphanedContainers", () => {
 		const theirs = join(checkout, "another-users-checkout");
 		await publishRun(entry({ projectName: "theirs", root: checkout }));
 		claim("theirs", join(checkout, "elsewhere"));
-		const { runtime, downs } = stubRuntime([
+		const { runtime, downs } = recordingRuntime([
 			container("theirs", theirs, "exited"),
 		]);
 		const result = await sweepOrphanedContainers({ runtimes: [runtime] });
@@ -650,13 +550,12 @@ describe("sweepOrphanedContainers", () => {
 	it.skipIf(!unreadable)(
 		"keeps a stack whose checkout it cannot read",
 		async () => {
-			// Another user's home: existsSync reads it as missing, and a
-			// watchdog once tore down every stack under it as deleted.
+			// Another user's home, which existsSync reads as missing.
 			const root = unreadable?.root ?? "";
 			await publishRun(
 				entry({ sessionId: "other-user", projectName: "e2e", root }),
 			);
-			const { runtime, downs } = stubRuntime([
+			const { runtime, downs } = recordingRuntime([
 				container("e2e", root, "running"),
 			]);
 			const result = await sweepOrphanedContainers({ runtimes: [runtime] });
@@ -674,14 +573,13 @@ describe("sweepOrphanedContainers", () => {
 				sessionId: "live",
 				projectName: "live",
 				root: gone,
-				pid: process.pid,
-				processIdentity: readProcessIdentity(process.pid),
+				...ownedByThisProcess(),
 				stacks: [
 					{ name: "supabase", down: ["sh", "-c", `echo down >> '${marker}'`] },
 				],
 			}),
 		);
-		const { runtime, downs } = stubRuntime([
+		const { runtime, downs } = recordingRuntime([
 			container("live", gone, "running"),
 		]);
 		const result = await sweepOrphanedContainers({ runtimes: [runtime] });
@@ -701,14 +599,10 @@ describe("sweepOrphanedContainers", () => {
 				pid: 4242,
 				worktree: "feature",
 				branch: "feature/login",
-				lifecycle: {
-					state: "released",
-					at: new Date(now - 120_000).toISOString(),
-				},
-				hold: { kind: "timed", ms: 60_000, inherited: false },
+				...releasedFor(120_000, 60_000, now),
 			}),
 		);
-		const { runtime } = stubRuntime([
+		const { runtime } = recordingRuntime([
 			container("expired", checkout, "running"),
 		]);
 		const actor = {
@@ -734,7 +628,7 @@ describe("sweepOrphanedContainers", () => {
 				projectName: "expired",
 				root: checkout,
 				runtime: "docker",
-				reason: "released 120s ago",
+				reason: "released 2m 0s ago",
 				owner,
 			},
 		]);
@@ -745,7 +639,7 @@ describe("sweepOrphanedContainers", () => {
 			projectName: "expired",
 			root: checkout,
 			runtime: "docker",
-			reason: "released 120s ago",
+			reason: "released 2m 0s ago",
 			owner,
 			by: actor,
 		});
@@ -757,8 +651,7 @@ describe("sweepOrphanedContainers", () => {
 			entry({
 				sessionId: "live",
 				projectName: "owned",
-				pid: process.pid,
-				processIdentity: readProcessIdentity(process.pid),
+				...ownedByThisProcess(),
 			}),
 		);
 		await publishRun(
@@ -766,10 +659,10 @@ describe("sweepOrphanedContainers", () => {
 				sessionId: "held",
 				projectName: "held",
 				lifecycle: { state: "released", at: new Date().toISOString() },
-				hold: { kind: "timed", ms: 60_000, inherited: false },
+				hold: timed(60_000),
 			}),
 		);
-		const { runtime, downs } = stubRuntime([
+		const { runtime, downs } = recordingRuntime([
 			container("owned", checkout, "running"),
 			container("held", checkout, "running"),
 		]);
@@ -780,17 +673,15 @@ describe("sweepOrphanedContainers", () => {
 	});
 
 	it("takes down a held stack a hold-less library run reused, once the hold is over after it ends", async () => {
-		// hellu: a detached run released with a three-minute hold; a library
-		// `start()` reused its containers four minutes later and exited after
-		// a second. Its entry, the newest, asked for no hold, and the sweep
-		// kept the stack for 13 days.
+		// The library run's entry is the newest and asked for no hold of its
+		// own: without the inherited one the stack would stay for good.
 		const released = Date.now();
 		await publishRun(
 			entry({
 				sessionId: "cli",
 				projectName: "reused",
 				detached: true,
-				hold: { kind: "timed", ms: 180_000, inherited: false },
+				hold: timed(180_000),
 				startedAt: new Date(released - 600_000).toISOString(),
 				updatedAt: new Date(released - 600_000).toISOString(),
 			}),
@@ -809,7 +700,7 @@ describe("sweepOrphanedContainers", () => {
 				}),
 			}),
 		);
-		const { runtime, downs } = stubRuntime([
+		const { runtime, downs } = recordingRuntime([
 			container("reused", checkout, "running"),
 		]);
 
@@ -827,7 +718,7 @@ describe("sweepOrphanedContainers", () => {
 			now: noticed + 180_000,
 		});
 		expect(later.swept.map((stack) => stack.reason)).toEqual([
-			"ended 180s ago, past the hold it reused",
+			"ended 3m 0s ago, past the hold it reused",
 		]);
 		expect(downs.map((down) => down.projectName)).toEqual(["reused"]);
 	});
@@ -836,11 +727,7 @@ describe("sweepOrphanedContainers", () => {
 		await publishRun(
 			entry({
 				projectName: "pinned",
-				lifecycle: {
-					state: "released",
-					at: new Date(Date.now() - 120_000).toISOString(),
-				},
-				hold: { kind: "timed", ms: 60_000, inherited: false },
+				...releasedFor(120_000, 60_000),
 				services: [
 					{
 						name: "db",
@@ -854,7 +741,7 @@ describe("sweepOrphanedContainers", () => {
 				],
 			}),
 		);
-		const { runtime, downs } = stubRuntime([
+		const { runtime, downs } = recordingRuntime([
 			container("pinned", checkout, "running"),
 		]);
 		const result = await sweepOrphanedContainers({ runtimes: [runtime] });
@@ -869,27 +756,19 @@ describe("sweepOrphanedContainers", () => {
 	});
 
 	it("skips a project whose lock is held and reports a failed down", async () => {
-		claim("busy", checkout);
-		const { runtime, downs } = stubRuntime([
+		claim("busy");
+		const { runtime, downs } = recordingRuntime([
 			container("busy", checkout, "exited"),
 		]);
-		let release!: () => void;
-		let acquired!: () => void;
-		const isHeld = new Promise<void>((resolve) => {
-			acquired = resolve;
+		const acquired = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const held = withProjectLifecycleLock("busy", checkout, () => {
+			acquired.resolve();
+			return release.promise;
 		});
-		const held = withProjectLifecycleLock(
-			"busy",
-			checkout,
-			() =>
-				new Promise<void>((resolve) => {
-					release = resolve;
-					acquired();
-				}),
-		);
-		await isHeld;
+		await acquired.promise;
 		const result = await sweepOrphanedContainers({ runtimes: [runtime] });
-		release();
+		release.resolve();
 		await held;
 		expect(result.swept).toEqual([]);
 		expect(result.failed).toEqual([]);
@@ -905,43 +784,57 @@ describe("sweepOrphanedContainers", () => {
 	});
 
 	it("retires an entry once its containers are gone, and not before", async () => {
-		await publishRun(
-			entry({ sessionId: "finished", projectName: "finished", services: [DB] }),
-		);
+		await publishRun(entry({ sessionId: "finished", projectName: "finished" }));
 		await releaseRun("finished");
 
 		// Still listed: the entry is what says these may be reused, so it has
 		// to outlive the run and not the containers.
-		const { runtime } = stubRuntime([
+		const { runtime } = recordingRuntime([
 			container("finished", checkout, "running"),
 		]);
 		await sweepOrphanedContainers({ runtimes: [runtime], now: NOW });
 		expect(await loadRuns()).toHaveLength(1);
 
-		const empty = stubRuntime([]);
+		const empty = recordingRuntime([]);
 		await sweepOrphanedContainers({ runtimes: [empty.runtime] });
 		expect(await loadRuns()).toEqual([]);
 	});
 
-	it("retires an entry in the pass that removes its containers", async () => {
-		const gone = join(checkout, "deleted");
-		await publishRun(
-			entry({ sessionId: "gone", projectName: "gone", root: gone }),
-		);
-		await releaseRun("gone");
-		const { runtime, downs } = stubRuntime([
-			container("gone", gone, "running"),
+	it("retires a run with its stack in one pass, and keeps the entry of a stack left standing", async () => {
+		const finished = (projectName: string) =>
+			publishRun(
+				entry({
+					sessionId: projectName,
+					projectName,
+					...releasedFor(120_000, 60_000),
+				}),
+			);
+		await finished("removed");
+		await finished("refused");
+		const runtime = fakeRuntime({
+			containers: async () =>
+				["removed", "refused"].map((project) =>
+					listedAs(container(project, checkout, "running")),
+				),
+			// Docker went away after the listing: its containers are not gone.
+			down: async ({ projectName, runtimeRequired }) => {
+				if (projectName === "refused" && runtimeRequired) {
+					throw new Error("Docker is not running");
+				}
+			},
+		});
+
+		const result = await sweepOrphanedContainers({ runtimes: [runtime] });
+
+		expect(result.swept.map((stack) => stack.projectName)).toEqual(["removed"]);
+		expect(result.failed.map((stack) => stack.projectName)).toEqual([
+			"refused",
 		]);
-
-		await sweepOrphanedContainers({ runtimes: [runtime] });
-
-		expect(downs.map((request) => request.projectName)).toEqual(["gone"]);
-		expect(await loadRuns()).toEqual([]);
+		expect((await loadRuns()).map((run) => run.sessionId)).toEqual(["refused"]);
 	});
 
 	it("stops a released run's integration stack after its hold, and retires the entry", async () => {
-		// The Supabase CLI's containers carry none of our labels, so no listing
-		// finds them: the recorded command is the only way to stop them.
+		// Its containers are in no listing: the marker shows the command ran.
 		const marker = join(checkout, "stack-downs");
 		const stacks = [
 			{ name: "supabase", down: ["sh", "-c", `echo down >> '${marker}'`] },
@@ -950,11 +843,7 @@ describe("sweepOrphanedContainers", () => {
 			entry({
 				sessionId: "held",
 				projectName: "held",
-				lifecycle: {
-					state: "released",
-					at: new Date(Date.now() - 30_000).toISOString(),
-				},
-				hold: { kind: "timed", ms: 60_000, inherited: false },
+				...releasedFor(30_000, 60_000),
 				stacks,
 			}),
 		);
@@ -962,15 +851,11 @@ describe("sweepOrphanedContainers", () => {
 			entry({
 				sessionId: "expired",
 				projectName: "expired",
-				lifecycle: {
-					state: "released",
-					at: new Date(Date.now() - 120_000).toISOString(),
-				},
-				hold: { kind: "timed", ms: 60_000, inherited: false },
+				...releasedFor(120_000, 60_000),
 				stacks,
 			}),
 		);
-		const { runtime } = stubRuntime([]);
+		const { runtime } = recordingRuntime([]);
 
 		const result = await sweepOrphanedContainers({ runtimes: [runtime] });
 
@@ -984,9 +869,7 @@ describe("sweepOrphanedContainers", () => {
 	});
 
 	it("keeps entries when no runtime can answer, rather than reading silence as gone", async () => {
-		await publishRun(
-			entry({ sessionId: "unknown", projectName: "unknown", services: [DB] }),
-		);
+		await publishRun(entry({ sessionId: "unknown", projectName: "unknown" }));
 		await releaseRun("unknown");
 		// No runtime is available: an empty listing means "cannot tell", and
 		// retiring on that would throw away the record of a live stack.
@@ -999,11 +882,10 @@ describe("sweepOrphanedContainers", () => {
 			entry({
 				sessionId: "crashed",
 				projectName: "crashed",
-				hold: { kind: "timed", ms: 180_000, inherited: false },
-				services: [DB],
+				hold: timed(180_000),
 			}),
 		);
-		const { runtime, downs } = stubRuntime([
+		const { runtime, downs } = recordingRuntime([
 			container("crashed", checkout, "running"),
 		]);
 		const first = await sweepOrphanedContainers({ runtimes: [runtime] });
@@ -1012,23 +894,22 @@ describe("sweepOrphanedContainers", () => {
 		const stamped = (await loadRuns())[0]?.lifecycle;
 		if (stamped?.state !== "lost") throw new Error("the owner was not stamped");
 
-		// A later pass counts from the same stamp, not from its own clock.
+		// Later passes count from the same stamp, not from their own clock.
 		const sweepAfter = (ms: number) =>
 			sweepOrphanedContainers({
 				runtimes: [runtime],
 				now: Date.parse(stamped.at) + ms,
 			});
-		await sweepAfter(1_000);
+		await sweepAfter(5_000);
 		expect((await loadRuns())[0]?.lifecycle).toEqual(stamped);
 		expect(downs).toEqual([]);
-		await sweepAfter(60_000);
+
+		await sweepAfter(WATCHDOG_OWNER_DEAD_GRACE_MS);
 		expect(downs.map((request) => request.projectName)).toEqual(["crashed"]);
 	});
 
 	it("lets the session that ended last decide, however recently another was patched", async () => {
-		// A finished session's service watch writes a `problem`, which moves
-		// its `updatedAt`. Ordered by that, its one-second hold decided for a
-		// stack a later run had released into a three-minute hold.
+		// A finished session's service watch still moves its `updatedAt`.
 		const released = (msAgo: number) => new Date(NOW - msAgo).toISOString();
 		await publishRun(
 			entry({
@@ -1036,7 +917,7 @@ describe("sweepOrphanedContainers", () => {
 				projectName: "shared",
 				lifecycle: { state: "released", at: released(600_000) },
 				updatedAt: released(1_000),
-				hold: { kind: "timed", ms: 1_000, inherited: false },
+				hold: timed(1_000),
 			}),
 		);
 		await publishRun(
@@ -1045,10 +926,10 @@ describe("sweepOrphanedContainers", () => {
 				projectName: "shared",
 				lifecycle: { state: "released", at: released(60_000) },
 				updatedAt: released(60_000),
-				hold: { kind: "timed", ms: 180_000, inherited: false },
+				hold: timed(180_000),
 			}),
 		);
-		const { runtime, downs } = stubRuntime([
+		const { runtime, downs } = recordingRuntime([
 			container("shared", checkout, "running"),
 		]);
 
@@ -1064,16 +945,12 @@ describe("sweepOrphanedContainers", () => {
 	});
 
 	it("forgets a lost-owner stamp once the owner reads as itself again", async () => {
-		// One wrong "gone" reading stamped a live run for good, and
-		// `holdToInherit` counted it as finished.
 		await publishRun(
 			entry({
 				sessionId: "live",
 				projectName: "live",
-				pid: process.pid,
-				processIdentity: readProcessIdentity(process.pid),
-				hold: { kind: "timed", ms: 180_000, inherited: false },
-				services: [DB],
+				...ownedByThisProcess(),
+				hold: timed(180_000),
 			}),
 		);
 		await markOwnersLost({
@@ -1081,7 +958,7 @@ describe("sweepOrphanedContainers", () => {
 			back: [],
 			at: AGES_AGO,
 		});
-		const { runtime, downs } = stubRuntime([
+		const { runtime, downs } = recordingRuntime([
 			container("live", checkout, "running"),
 		]);
 
@@ -1096,7 +973,7 @@ describe("sweepOrphanedContainers", () => {
 		// safe answer, and the watchdog retries on its next pass.
 		mkdirSync(join(home(), ".buncargo"), { recursive: true });
 		writeFileSync(join(home(), ".buncargo", "runs.json"), "{ not json");
-		const { runtime, downs } = stubRuntime([
+		const { runtime, downs } = recordingRuntime([
 			container("stopped", checkout, "exited"),
 		]);
 		await expect(
@@ -1121,7 +998,7 @@ describe("sweepOrphanedContainers", () => {
 		await releaseRun("apple-run");
 		// Docker answers with nothing; Apple is down. An empty Docker listing
 		// says nothing about a stack Apple holds.
-		const docker = stubRuntime([]);
+		const docker = recordingRuntime([]);
 		const apple = fakeAppleRuntime({
 			containers: async () => {
 				throw new Error("container system is not running");
@@ -1142,15 +1019,10 @@ describe("sweepOrphanedContainers", () => {
 			entry({
 				sessionId: "expired",
 				projectName: "reused",
-				lifecycle: {
-					state: "released",
-					at: new Date(Date.now() - 600_000).toISOString(),
-				},
-				hold: { kind: "timed", ms: 60_000, inherited: false },
-				services: [DB],
+				...releasedFor(600_000, 60_000),
 			}),
 		);
-		claim("abandoned", checkout);
+		claim("abandoned");
 		const downs: string[] = [];
 		const runtime = fakeRuntime({
 			containers: async () =>
@@ -1164,9 +1036,7 @@ describe("sweepOrphanedContainers", () => {
 					entry({
 						sessionId: "new-run",
 						projectName: "reused",
-						pid: process.pid,
-						processIdentity: readProcessIdentity(process.pid),
-						services: [DB],
+						...ownedByThisProcess(),
 					}),
 				);
 			},
@@ -1183,11 +1053,9 @@ describe("sweepOrphanedContainers, against a registry that changes under it", ()
 	it("keeps a session that released and claimed again under the same id during the pass", async () => {
 		// Finished when the pass read it; a library `start()` claims again
 		// under the same session while the pass is busy with another stack.
-		await publishRun(
-			entry({ sessionId: "library", projectName: "library", services: [DB] }),
-		);
+		await publishRun(entry({ sessionId: "library", projectName: "library" }));
 		await releaseRun("library");
-		claim("abandoned", checkout);
+		claim("abandoned");
 		const runtime = fakeRuntime({
 			containers: async () =>
 				[container("abandoned", checkout, "exited")].map(listedAs),
@@ -1196,9 +1064,7 @@ describe("sweepOrphanedContainers, against a registry that changes under it", ()
 					entry({
 						sessionId: "library",
 						projectName: "library",
-						pid: process.pid,
-						processIdentity: readProcessIdentity(process.pid),
-						services: [DB],
+						...ownedByThisProcess(),
 					}),
 				);
 			},
@@ -1215,11 +1081,7 @@ describe("sweepOrphanedContainers, against a registry that changes under it", ()
 			entry({
 				sessionId: "older",
 				startedAt: new Date(Date.now() - 3_600_000).toISOString(),
-				lifecycle: {
-					state: "released",
-					at: new Date(Date.now() - 600_000).toISOString(),
-				},
-				hold: { kind: "timed", ms: 60_000, inherited: false },
+				...releasedFor(600_000, 60_000),
 				stacks: [
 					{ name: "supabase", down: ["sh", "-c", `echo down >> '${marker}'`] },
 				],
@@ -1229,15 +1091,11 @@ describe("sweepOrphanedContainers, against a registry that changes under it", ()
 			entry({
 				sessionId: "newer",
 				startedAt: new Date(Date.now() - 300_000).toISOString(),
-				lifecycle: {
-					state: "released",
-					at: new Date(Date.now() - 60_000).toISOString(),
-				},
-				hold: { kind: "timed", ms: 3_600_000, inherited: false },
+				...releasedFor(60_000, 3_600_000),
 			}),
 		);
 		const result = await sweepOrphanedContainers({
-			runtimes: [stubRuntime([]).runtime],
+			runtimes: [recordingRuntime([]).runtime],
 		});
 		expect(result.swept).toEqual([]);
 		expect(existsSync(marker)).toBe(false);
@@ -1252,7 +1110,7 @@ describe("sweepOrphanedContainers, for a deleted checkout's integration stack", 
 			sessionId: "deleted",
 			root: gone,
 			lifecycle: { state: "released", at: AGES_AGO },
-			hold: { kind: "timed", ms: 60_000, inherited: false },
+			hold: timed(60_000),
 			stacks: [{ name: "supabase", ...stack }],
 		});
 
@@ -1278,7 +1136,9 @@ describe("sweepOrphanedContainers, for a deleted checkout's integration stack", 
 		fakeBinary(bin, "buncargo-test-cli", `echo "$*" > '${marker}'\n`);
 		await withEnv({ PATH: `${bin}:${process.env.PATH}` }, async () => {
 			await publishRun(deletedRun({ down: [missingCli, "stop"] }));
-			await sweepOrphanedContainers({ runtimes: [stubRuntime([]).runtime] });
+			await sweepOrphanedContainers({
+				runtimes: [recordingRuntime([]).runtime],
+			});
 		});
 		expect(readFileSync(marker, "utf8")).toBe("stop\n");
 		expect(await loadRuns()).toEqual([]);
@@ -1339,8 +1199,10 @@ describe("sweepOrphanedContainers and named hosts", () => {
 			],
 			{ owners: pidRouteOwners },
 		);
-		claim("stopped", checkout);
-		const { runtime } = stubRuntime([container("stopped", checkout, "exited")]);
+		claim("stopped");
+		const { runtime } = recordingRuntime([
+			container("stopped", checkout, "exited"),
+		]);
 		await sweepOrphanedContainers({ runtimes: [runtime] });
 		expect((await loadHostRoutes()).map((route) => route.hostname)).toEqual([
 			"typesense.other.localhost",

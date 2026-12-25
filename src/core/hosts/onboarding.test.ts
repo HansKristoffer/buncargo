@@ -78,8 +78,6 @@ describe("repairStaleService", () => {
 		expect(result).toEqual({ ok: true, caPath: "/ca.pem", notes: [kept] });
 	});
 
-	// A failed reinstall leaves the old daemon serving, so the run continues
-	// with named hosts; only the reason reported changes.
 	it("reports the failure and stays usable when the reinstall fails", async () => {
 		const result = await repairStaleService(REASON, {
 			prompt: async () => "update",
@@ -248,7 +246,6 @@ describe("installHosts", () => {
 	}
 
 	it("trusts and mints before it replaces the service, and passes --force through", async () => {
-		// The daemon cannot bind :443 without a leaf, and will not mint one.
 		const { steps, deps } = machine();
 		await installHosts(deps, { reinstallService: true, force: true });
 		expect(steps).toEqual([

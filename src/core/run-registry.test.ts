@@ -41,6 +41,7 @@ import {
 } from "./run-registry";
 import { DEAD_PID, runEntry } from "./run-registry.testing";
 import { useTempHome } from "./test-env.testing";
+import { WATCHDOG_OWNER_DEAD_GRACE_MS } from "./watchdog-constants";
 
 useTempHome();
 let path: string;
@@ -693,11 +694,10 @@ describe("runPhase", () => {
 });
 
 describe("holdExpiry", () => {
-	const GRACE = 15_000;
 	const at = "2026-01-01T00:00:00.000Z";
 	const endedAt = Date.parse(at);
 	const expiry = (lifecycle: RunEntry["lifecycle"], hold: RunHold) =>
-		holdExpiry({ lifecycle, hold }, GRACE);
+		holdExpiry({ lifecycle, hold });
 
 	it("dates a released run's own hold from its release", () => {
 		expect(expiry({ state: "released", at }, timed(180_000))).toEqual({
@@ -709,7 +709,9 @@ describe("holdExpiry", () => {
 	});
 
 	it("gives a crashed run's own hold the grace, and keeps a reused hold", () => {
-		expect(expiry({ state: "lost", at }, timed(180_000))?.holdMs).toBe(GRACE);
+		expect(expiry({ state: "lost", at }, timed(180_000))?.holdMs).toBe(
+			WATCHDOG_OWNER_DEAD_GRACE_MS,
+		);
 		expect(expiry({ state: "lost", at }, timed(180_000, true))?.holdMs).toBe(
 			180_000,
 		);

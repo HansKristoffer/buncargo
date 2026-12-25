@@ -142,12 +142,8 @@ async function shouldRemove(
 }
 
 /**
- * `buncargo prune`: reclaim the volumes of checkouts that were deleted.
- *
- * The sweep removes containers automatically because recreating one is free.
- * A volume is the database, so it is only ever removed from here, after the
- * person has seen the list. `--dry-run` shows it and stops; `--yes` is for a
- * script that has already decided.
+ * `buncargo prune`: reclaim the volumes of checkouts that were deleted, after
+ * the person has seen the list or passed `--yes`.
  */
 async function prune(parsed: PruneRequest): Promise<number> {
 	const runtimes = availableContainerRuntimes();

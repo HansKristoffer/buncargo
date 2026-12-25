@@ -354,8 +354,6 @@ describe("describeCertificateShortfall", () => {
 		);
 	});
 
-	// An expiring certificate covers every name; calling that "does not cover"
-	// sent people looking for a hostname problem.
 	it("says a certificate is expiring rather than uncovered", () => {
 		const message = describeCertificateShortfall(
 			{ kind: "expiring", validTo: Date.parse("2026-11-01T00:00:00Z") },

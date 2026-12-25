@@ -1,4 +1,4 @@
-import { expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { validateConfig } from "../config";
 import {
 	resolveApps,
@@ -123,7 +123,7 @@ it("rejects unsupported Apple completion before invoking its daemon", async () =
 	expect(mutated).toBe(false);
 });
 
-it("rejects phase inversions and malformed worker/job endpoints before startup", () => {
+it("rejects phase inversions before startup", () => {
 	expect(() =>
 		planStart(
 			resolveApps({
@@ -139,64 +139,78 @@ it("rejects phase inversions and malformed worker/job endpoints before startup",
 			{},
 		),
 	).toThrow("afterPreparation");
-	for (const service of [
-		{ ...declaredJob, port: 3000 },
-		{ ...declaredJob, rerun: undefined },
+});
+
+it.each<[ServiceConfig, string]>([
+	[
+		{ ...declaredJob, port: 3000 } as unknown as ServiceConfig,
+		'Job "init" cannot set port',
+	],
+	[
+		{ ...declaredJob, rerun: undefined } as unknown as ServiceConfig,
+		'Job "init" must explicitly set rerun: "always"',
+	],
+	[
 		{ ...declaredJob, docker: { image: "alpine", restart: "always" } },
-	])
-		expect(
-			validateConfig({ projectPrefix: "invalid", services: { init: service } })
-				.length,
-		).toBeGreaterThan(0);
+		'Job "init" cannot have a restart policy',
+	],
+])("rejects a malformed job: %#", (init, error) => {
+	expect(
+		validateConfig({ projectPrefix: "invalid", services: { init } }),
+	).toEqual([error]);
+});
+
+it("rejects a worker with a port", () => {
 	expect(
 		validateConfig({
 			projectPrefix: "worker",
 			services: {},
 			apps: { jobs: { kind: "worker", port: 3000, devCommand: "run" } },
-		}).length,
-	).toBeGreaterThan(0);
+		}),
+	).toEqual(['Worker "jobs" cannot set port']);
 });
 
-it("validates completion references and cycles even in unselected infrastructure", () => {
-	for (const services of [
-		{
-			db: {
-				docker: {
-					image: "postgres",
-					depends_on: { init: { condition: "service_completed_successfully" } },
+describe("dependencies of unselected infrastructure", () => {
+	const db = (depends_on: unknown) =>
+		({ docker: { image: "postgres", depends_on } }) as ServiceConfig;
+
+	it.each<[string, Record<string, ServiceConfig>]>([
+		[
+			'Service "db" requires completion of "init", which must declare kind: "job"',
+			{
+				db: db({ init: { condition: "service_completed_successfully" } }),
+				init: { docker: { image: "alpine" } },
+			},
+		],
+		[
+			'Service "db" requires health from job "init"; use service_completed_successfully',
+			{
+				db: db({ init: { condition: "service_healthy" } }),
+				init: declaredJob,
+			},
+		],
+		[
+			'Circular Compose dependency at service "db"',
+			{
+				db: db(["init"]),
+				init: {
+					...declaredJob,
+					docker: { image: "alpine", depends_on: ["db"] },
 				},
 			},
-			init: { docker: { image: "alpine" } },
-		},
-		{
-			db: {
-				docker: {
-					image: "postgres",
-					depends_on: { init: { condition: "service_healthy" } },
-				},
-			},
-			init: job,
-		},
-		{
-			db: { docker: { image: "postgres", depends_on: ["init"] } },
-			init: { ...job, docker: { image: "alpine", depends_on: ["db"] } },
-		},
-		{
-			db: {
-				docker: {
-					image: "postgres",
-					depends_on: { missing: { condition: "service_started" } },
-				},
-			},
-		},
-		{ db: { docker: { image: "postgres", depends_on: 42 } } },
-	]) {
+		],
+		[
+			'Service "db" depends on unknown Compose service "missing"',
+			{ db: db({ missing: { condition: "service_started" } }) },
+		],
+		['Service "db" has malformed Compose depends_on', { db: db(42) }],
+	])("%s", (error, services) => {
 		expect(
 			validateConfig({
 				projectPrefix: "fixture",
 				services,
 				apps: { marketing: { port: 3000, devCommand: false } },
-			}).length,
-		).toBeGreaterThan(0);
-	}
+			}),
+		).toEqual([error]);
+	});
 });

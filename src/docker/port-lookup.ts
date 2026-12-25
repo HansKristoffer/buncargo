@@ -1,7 +1,4 @@
-import {
-	containerPortOwners,
-	portOwnersOf,
-} from "../container-runtime/containers";
+import { portOwnersOf } from "../container-runtime/containers";
 import type { PortContainerOwner } from "../types";
 import { listDockerContainers, listDockerContainersAsync } from "./containers";
 
@@ -19,14 +16,9 @@ export function dockerContainerPortOwners(): Map<number, PortContainerOwner> {
 	}
 }
 
-/** The same from the async listing, for a lookup that names no runtime. */
-export function dockerContainerPortOwnersAsync(
-	signal?: AbortSignal,
-): Promise<Map<number, PortContainerOwner>> {
-	const docker = {
-		name: "docker" as const,
-		containers: (listing?: AbortSignal) =>
-			listDockerContainersAsync(undefined, { signal: listing }),
-	};
-	return containerPortOwners(docker, signal);
-}
+/** What an async lookup that names no runtime asks. */
+export const dockerListing = {
+	name: "docker",
+	containers: (signal?: AbortSignal) =>
+		listDockerContainersAsync(undefined, { signal }),
+} as const;

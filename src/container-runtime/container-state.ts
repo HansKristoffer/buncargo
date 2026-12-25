@@ -2,16 +2,11 @@ import { typedSwitch, typedSwitchGroup } from "hanzio";
 
 /**
  * What a container is doing, in buncargo's words: the one reading of both
- * runtimes' state strings. Every question about a container's state (is it
- * up, does it hold its ports, has it died while starting) is answered from
- * this, so prune, the sweep, the port allocator, readiness and the service
- * watch cannot disagree about a paused or restarting container.
+ * runtimes' state strings.
  *
  * - Docker says `created`, `running`, `paused`, `restarting`, `removing`,
  *   `exited` and `dead`.
- * - Apple says `running`, `stopping`, `stopped` and `unknown`, and its JSON has
- *   moved between releases, so a state it no longer reports where we look is
- *   `unknown` too.
+ * - Apple says `running`, `stopping`, `stopped` and `unknown`.
  */
 export type ContainerState =
 	| "running"
@@ -38,8 +33,6 @@ const STATES: Record<string, ContainerState> = {
 	exited: "stopped",
 	dead: "stopped",
 	stopped: "stopped",
-	error: "stopped",
-	failed: "stopped",
 };
 
 export function parseContainerState(word: string): ContainerState {

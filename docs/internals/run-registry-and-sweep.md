@@ -162,8 +162,9 @@ the target, because BuncargoBar calls it from any checkout.
 - `sweepOrphanedContainers` lists every runtime without probing (a failed `containers()` is the
   probe), reads the registry and liveness once, decides each stack under its project lock
   (`project-lock.ts`; busy is skipped, not failed), then retires entries whose containers are gone,
-  only when the runtime that held them answered: an empty listing from a down daemon means "cannot
-  tell".
+  the ones it just removed included, only when the runtime that held them answered: an empty listing
+  from a down daemon means "cannot tell". So its `down` sets `runtimeRequired`: a daemon that went
+  away after the listing fails the teardown instead of reading as nothing to stop.
 - It throws before touching anything when the registry cannot be read: with no registry every stack
   looks unowned. It returns what it listed, what is left and what it retired, so `ls` and `doctor`
   never list or read again.

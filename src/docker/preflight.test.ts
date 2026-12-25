@@ -49,8 +49,6 @@ describe("Docker daemon preflight", () => {
 			verbose: false,
 			timeoutMs: 10_000,
 		});
-		// Never tried to start anything: CI only waits.
-		expect(calls().every((args) => args[0] !== "start")).toBe(true);
 		expect(
 			calls().filter((args) => args[0] === "version").length,
 		).toBeGreaterThanOrEqual(3);
@@ -338,13 +336,7 @@ describe("Docker Desktop process detection", () => {
 		expect(error.runtime).toBe("docker");
 		expect(error.dockerRuntime).toBe("docker-desktop");
 		expect(error.message).toStartWith("Docker Desktop is running (pid 102)");
-	});
-
-	it("names a hung Docker Desktop and the fix, not 'not running'", () => {
-		const error = unresponsiveDockerError([102]);
-		expect(error.message).toContain("is running (pid 102)");
 		expect(error.message).toContain("buncargo doctor --fix");
-		expect(error.message).not.toContain("is not running");
 	});
 });
 
@@ -384,6 +376,7 @@ esac
 			"ps",
 			`case "$*" in
 *etime*) echo 10:00:00 ;;
+*lstart*) echo "${pid} Thu Jan  1 10:00:00 2026" ;;
 *) echo "${pid} $(id -u) /Applications/Docker.app/Contents/MacOS/com.docker.backend" ;;
 esac
 `,

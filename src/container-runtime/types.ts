@@ -22,14 +22,7 @@ export interface EnsureRuntimeOptions {
 	forceRestartUnresponsive?: boolean;
 }
 
-/**
- * Everything a backend needs to start a service subset.
- *
- * Both the compose file and the in-memory model are carried because they are
- * the same artifact seen two ways: Docker hands the file to `docker compose`,
- * Apple walks the model to build one `container run` per service. Deriving the
- * model separately per backend would let the two drift.
- */
+/** What a backend needs to start a service subset: Docker reads `composeFile`, Apple `model`. */
 export interface ContainerUpRequest {
 	/** Dependencies have already been prepared by an earlier startup phase. */
 	noDeps?: boolean;
@@ -61,6 +54,8 @@ export interface ContainerDownRequest {
 	model?: ComposeDocument;
 	composeFile?: string;
 	removeVolumes?: boolean;
+	/** Fail when the runtime is down, rather than report nothing to stop. */
+	runtimeRequired?: boolean;
 	verbose?: boolean;
 }
 
@@ -70,12 +65,7 @@ export interface ExecInServiceRequest {
 
 	projectName: string;
 	serviceName: string;
-	/**
-	 * Argv to run inside the service container, not a shell command line.
-	 *
-	 * Both backends pass this straight through, so there is no quoting step and
-	 * no shell to disagree about between them.
-	 */
+	/** Argv to run inside the service container, not a shell command line. */
 	command: string[];
 	root?: string;
 }
@@ -103,22 +93,11 @@ export interface ServiceDiagnosis {
 	/** The runtime's own word for the state: "running", "exited", "stopped". */
 	state: string;
 	exitCode?: number;
-	/**
-	 * The container's own last output, or empty when the runtime won't say.
-	 *
-	 * Only ever added to an error message, so a backend that cannot produce it
-	 * degrades to a less detailed failure rather than a missed one.
-	 */
+	/** The container's own last output, or empty when the runtime won't say. */
 	logTail: string;
 }
 
-/**
- * What a runtime knows about one of a project's service containers.
- *
- * Read in a single call for the whole project, so the questions a startup asks
- * (is everything up, and was it created from this config) cost one runtime
- * invocation, not one per service.
- */
+/** What a runtime knows about one of a project's service containers. */
 export interface ServiceRuntimeState {
 	/** Compose service name, from the `buncargo.service` label. */
 	service: string;
@@ -224,12 +203,7 @@ export type RuntimeAvailability =
 	| { state: "down" }
 	| { state: "unreachable"; detail: string };
 
-/**
- * What a backend cannot do, said in one place.
- *
- * A caller that needs one of these reads it here, never the backend's name,
- * an absent member or a field left undefined.
- */
+/** What a backend can do. Callers read it here, never off the backend's name. */
 export interface RuntimeCapabilities {
 	/**
 	 * It reports a stopped container's exit code reliably, so a finite `job`
@@ -256,12 +230,8 @@ export interface RuntimeCapabilities {
 }
 
 /**
- * The single seam between buncargo and a container backend.
- *
- * Everything above this line (readiness polling, health checks, the CLI
- * inspect commands, the watchdog) is runtime-neutral; everything below it is
- * one backend's command construction. Service states, port owners, the
- * inventory and a service's diagnosis are projections of `containers()`, in
+ * The single seam between buncargo and a container backend. Service states,
+ * port owners, the inventory and diagnoses are read off `containers()`, in
  * `containers.ts`.
  */
 export interface ContainerRuntimeAdapter {

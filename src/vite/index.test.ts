@@ -43,8 +43,6 @@ describe("readBuncargoViteEnvironment", () => {
 });
 
 describe("buildBuncargoViteConfig", () => {
-	// Vite's default `localhost` resolves to [::1] on many systems, and the
-	// hosts proxy, like anything else dialing IPv4, then cannot reach it.
 	it("binds loopback explicitly", () => {
 		const config = buildBuncargoViteConfig(
 			{ port: 4901, allowedHosts: [] },

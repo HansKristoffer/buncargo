@@ -7,7 +7,7 @@ import type { ContainerRuntimeAdapter } from "../../container-runtime/types";
 import { manualComposeDownCommand } from "../../docker/binary";
 import {
 	dockerContainerPortOwners,
-	dockerContainerPortOwnersAsync,
+	dockerListing,
 } from "../../docker/port-lookup";
 import { CONFIG_FILES } from "../../loader/find-config-file";
 import type { ContainerRuntimeName, PortContainerOwner } from "../../types";
@@ -349,23 +349,14 @@ async function readContainerOwners(
 ): Promise<Map<number, PortContainerOwner>> {
 	if (options.skipContainers) return new Map();
 
-	const { runtime, fallbackRuntimes = [] } = options;
-	const selected = runtime?.name ?? "docker";
+	const { runtime: selected = dockerListing, fallbackRuntimes = [] } = options;
 	const asked = [
-		{
-			name: selected,
-			owners: runtime
-				? containerPortOwners(runtime, signal)
-				: dockerContainerPortOwnersAsync(signal),
-		},
-		...fallbackRuntimes
-			.filter((other) => other.name !== selected)
-			.map((other) => ({
-				name: other.name,
-				owners: containerPortOwners(other, signal),
-			})),
+		selected,
+		...fallbackRuntimes.filter((other) => other.name !== selected.name),
 	];
-	const owners = await Promise.all(asked.map((reading) => reading.owners));
+	const owners = await Promise.all(
+		asked.map((runtime) => containerPortOwners(runtime, signal)),
+	);
 	return mergeContainerOwners(
 		asked.map(({ name }, index) => ({ name, owners: owners[index] })),
 	);

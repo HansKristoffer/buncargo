@@ -61,12 +61,6 @@ function harness(overrides: Partial<ContainerRuntimeAdapter> = {}) {
 	};
 }
 
-/**
- * `docker compose up` on an unchanged stack still costs most of a second, and
- * `bun dev` is run constantly. The stack hash is what makes skipping it safe:
- * it covers the interpolated definition of every selected service, so anything
- * that would change a container changes it too.
- */
 describe("warm per-service reconciliation", () => {
 	it("retains shared service identity when selection expands or contracts", async () => {
 		const { run, requests } = harness();
@@ -133,8 +127,6 @@ describe("warm per-service reconciliation", () => {
 		}
 	});
 
-	// "Cannot compare" must mean reconcile, or an upgrade would leave a project
-	// running yesterday's config forever.
 	it("reconciles a container created before the label existed", async () => {
 		const { run, requests, states } = harness();
 		states.set(

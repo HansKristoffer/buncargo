@@ -2,7 +2,11 @@ import { describe, expect, it } from "bun:test";
 import type { OffsetClaim } from "../core/offset-claims";
 import type { RunEntry } from "../core/run-registry";
 import type { BuncargoContainer, BuncargoVolume } from "../types";
-import { fakeRuntime } from "./fake-runtime.testing";
+import {
+	fakeRuntime,
+	inventoryContainer,
+	inventoryVolume,
+} from "./fake-runtime.testing";
 import {
 	ORPHAN_VOLUME_REPORT_INTERVAL_MS,
 	ORPHAN_VOLUME_REPORT_RETRY_MS,
@@ -13,25 +17,6 @@ import type { ContainerRuntimeAdapter } from "./types";
 // Existing paths, so `checkoutDeleted` sees them as present.
 const PRESENT = import.meta.dir;
 const GONE = `${import.meta.dir}/no-such-checkout-${Date.now()}`;
-
-function volume(name: string, project?: string): BuncargoVolume {
-	return { name, ...(project ? { project } : {}), runtime: "docker" };
-}
-
-function container(project: string): BuncargoContainer {
-	return {
-		id: `${project}-id`,
-		name: project,
-		state: "running",
-		status: "Up 2 hours",
-		ports: "",
-		project,
-		root: PRESENT,
-		worktree: "",
-		service: "db",
-		runtime: "docker",
-	};
-}
 
 /** A claim; a suffixed one belongs to the checkout at `PRESENT`. */
 function claim(projectName: string, suffix?: string): OffsetClaim {
@@ -80,9 +65,9 @@ function setup(
 			clock += ms;
 		},
 		/** Report one pass, with the clock moved past the interval first. */
-		pass: async (answered: "docker" | "none" = "docker") => {
+		pass: async () => {
 			clock += ORPHAN_VOLUME_REPORT_INTERVAL_MS;
-			await report(answered === "docker" ? ["docker"] : [], snapshot);
+			await report(["docker"], snapshot);
 		},
 	};
 }
@@ -90,7 +75,7 @@ function setup(
 describe("orphanVolumeReporter", () => {
 	it("names the volumes of deleted checkouts", async () => {
 		const { logged, pass } = setup({
-			volumes: [volume("a_postgres_data", "a")],
+			volumes: [inventoryVolume("a_postgres_data", "a")],
 		});
 		await pass();
 		expect(logged).toHaveLength(1);
@@ -101,11 +86,11 @@ describe("orphanVolumeReporter", () => {
 	it("says nothing about volumes still in use", async () => {
 		const { logged, pass } = setup({
 			volumes: [
-				volume("live_db", "live"),
-				volume("ran_db", "ran"),
-				volume("checked_db", "checked"),
+				inventoryVolume("live_db", "live"),
+				inventoryVolume("ran_db", "ran"),
+				inventoryVolume("checked_db", "checked"),
 			],
-			containers: [container("live")],
+			containers: [inventoryContainer({ project: "live", root: PRESENT })],
 			runs: [{ projectName: "ran" } as RunEntry],
 			claims: { [PRESENT]: claim("checked") },
 		});
@@ -115,7 +100,10 @@ describe("orphanVolumeReporter", () => {
 
 	it("keeps an existing checkout's suffixed stack, and names a deleted checkout's", async () => {
 		const { logged, pass } = setup({
-			volumes: [volume("ci_db", "demo-ci"), volume("gone_db", "gone")],
+			volumes: [
+				inventoryVolume("ci_db", "demo-ci"),
+				inventoryVolume("gone_db", "gone"),
+			],
 			claims: {
 				[`${PRESENT}#ci`]: claim("demo-ci", "ci"),
 				[GONE]: claim("gone"),
@@ -127,15 +115,20 @@ describe("orphanVolumeReporter", () => {
 	});
 
 	it("reports a standing set once, and again only when it changes", async () => {
-		const scenario = setup({ volumes: [volume("a_db", "a")] });
-		await scenario.pass();
-		await scenario.pass();
-		expect(scenario.logged).toHaveLength(1);
+		const volumes = [inventoryVolume("a_db", "a")];
+		const { logged, pass } = setup({ volumes });
+		await pass();
+		await pass();
+		expect(logged).toHaveLength(1);
+
+		volumes.push(inventoryVolume("a_cache", "a"));
+		await pass();
+		expect(logged).toHaveLength(2);
 	});
 
 	it("waits out the interval between reports", async () => {
 		const { logged, report, advance } = setup({
-			volumes: [volume("a_db", "a")],
+			volumes: [inventoryVolume("a_db", "a")],
 		});
 		await report();
 		advance(ORPHAN_VOLUME_REPORT_INTERVAL_MS - 1);
@@ -149,7 +142,7 @@ describe("orphanVolumeReporter", () => {
 			runtime: {
 				listVolumes: async () => {
 					if (fail) throw new Error("docker volume ls failed");
-					return [volume("a_db", "a")];
+					return [inventoryVolume("a_db", "a")];
 				},
 			},
 		});
@@ -163,20 +156,12 @@ describe("orphanVolumeReporter", () => {
 
 	it("does not start the interval on a pass no runtime answered", async () => {
 		const { logged, report, advance } = setup({
-			volumes: [volume("a_db", "a")],
+			volumes: [inventoryVolume("a_db", "a")],
 		});
 		await report([]);
+		expect(logged).toEqual([]);
 		advance(1);
 		await report();
 		expect(logged).toHaveLength(1);
-	});
-
-	it("reports nothing when no runtime answered the pass", async () => {
-		// Nothing was listed, so nothing can be called orphaned.
-		const { logged, pass } = setup({
-			volumes: [volume("a_db", "a")],
-		});
-		await pass("none");
-		expect(logged).toEqual([]);
 	});
 });

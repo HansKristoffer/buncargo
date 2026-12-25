@@ -11,9 +11,10 @@ import {
 	watchCheckoutRuns,
 } from "../../core/run-registry-watch";
 import { cliName } from "../../core/runtime-flags";
+import { formatDuration } from "../../core/style";
 import { defineCommand } from "../command-spec";
 import { SIGNAL_EXIT } from "../dev-interrupts";
-import { formatSeconds, parseSinceDuration } from "../duration";
+import { parseSinceDuration } from "../duration";
 import { argumentsError } from "../errors";
 import type { WaitAppJson, WaitSeedJson } from "../json-documents";
 import * as log from "../log";
@@ -323,7 +324,7 @@ async function waitForSeed(
 	const took =
 		seed?.durationMs === undefined
 			? ""
-			: ` ${verdict === "failed" ? "after" : "in"} ${formatSeconds(seed.durationMs)}`;
+			: ` ${verdict === "failed" ? "after" : "in"} ${formatDuration(seed.durationMs)}`;
 	const message = {
 		succeeded: `${what} succeeded${took}.`,
 		"not-needed": `${what} was not needed (seed.check found data).`,

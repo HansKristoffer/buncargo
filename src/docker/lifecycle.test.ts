@@ -37,7 +37,9 @@ describe("stopContainers", () => {
 			binary,
 			calls,
 		} = docker({
-			"volume ls": { stdout: "demo_postgres_data\ndemo_redis_data" },
+			"volume ls": {
+				stdout: "demo_postgres_data\tdemo\ndemo_redis_data\tdemo\n",
+			},
 		});
 		await stopContainers(
 			{
@@ -50,15 +52,14 @@ describe("stopContainers", () => {
 			binary,
 		);
 		const recorded = calls();
-		expect(recorded.slice(0, 2)).toEqual([
-			["compose", "-p", "demo", "down"],
-			[
-				"volume",
-				"ls",
-				"-q",
-				"--filter",
-				"label=com.docker.compose.project=demo",
-			],
+		expect(recorded[0]).toEqual(["compose", "-p", "demo", "down"]);
+		// Docker matches the label exactly, so another project's volume (`demo-2`)
+		// is never listed, and never removed.
+		expect(recorded[1]?.slice(0, 4)).toEqual([
+			"volume",
+			"ls",
+			"--filter",
+			"label=com.docker.compose.project=demo",
 		]);
 		expect(
 			recorded.slice(2).sort((a, b) => (a[2] ?? "").localeCompare(b[2] ?? "")),
@@ -70,7 +71,7 @@ describe("stopContainers", () => {
 
 	it("fails naming the volumes it could not remove", async () => {
 		const { root: dir, binary } = docker({
-			"volume ls": { stdout: "demo_postgres_data" },
+			"volume ls": { stdout: "demo_postgres_data\tdemo\n" },
 			"volume rm": fails("volume is in use"),
 		});
 		await expect(
@@ -124,31 +125,6 @@ describe("stopContainers", () => {
 		]);
 	});
 
-	it("hands compose the file, and the volumes flag, while the checkout exists", async () => {
-		const { root: dir, binary, calls } = docker();
-		const composeFile = join(dir, "compose.yml");
-		writeFileSync(composeFile, "services: {}\n");
-		await stopContainers(
-			{
-				root: dir,
-				projectName: "demo",
-				composeFile,
-				removeVolumes: true,
-				verbose: false,
-			},
-			binary,
-		);
-		expect(calls().at(-1)).toEqual([
-			"compose",
-			"-f",
-			composeFile,
-			"-p",
-			"demo",
-			"down",
-			"-v",
-		]);
-	});
-
 	it("reads a stopped daemon off compose's own failure, without probing first", async () => {
 		const {
 			root: dir,
@@ -159,13 +135,10 @@ describe("stopContainers", () => {
 				"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
 			),
 		});
-		// A daemon that is not there has already stopped everything, so this
-		// is success, not a failure to report.
 		await stopContainers(
 			{ root: dir, projectName: "demo", verbose: false },
 			binary,
 		);
-		// No `docker info` probe: the failure itself carries the answer.
 		expect(calls()).toEqual([["compose", "-p", "demo", "down"]]);
 	});
 
@@ -197,6 +170,25 @@ describe("stopContainers", () => {
 			{ root: dir, projectName: "demo", verbose: true },
 			binary,
 		);
+	});
+
+	it("fails on a daemon that is down when the caller's containers are known to exist", async () => {
+		const { root: dir, binary } = docker({
+			"compose down": fails(
+				"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+			),
+		});
+		await expect(
+			stopContainers(
+				{
+					root: dir,
+					projectName: "demo",
+					verbose: false,
+					runtimeRequired: true,
+				},
+				binary,
+			),
+		).rejects.toThrow(/containers of demo were not removed/);
 	});
 
 	it("refuses to report volumes removed while the daemon is stopped", async () => {

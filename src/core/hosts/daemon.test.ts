@@ -526,16 +526,13 @@ describe("createHostsReloader", () => {
 		state.routes = [route("web.demo.localhost", 5173)];
 		await reloader.reload("poll");
 
-		// An unreadable registry is not an empty one: clearing here would 404
-		// every named URL on the machine until the file came back.
+		// An unreadable registry is not an empty one.
 		unreadable = true;
 		await expect(reloader.reload("poll")).rejects.toThrow("EACCES");
 		expect(reloader.routes().hostnames).toEqual(["web.demo.localhost"]);
 		expect(state.stops).toBe(0);
 	});
 
-	// `routes.json` is user-writable and the daemon is root: a newline in a
-	// hostname was lines of anyone's choosing in /etc/hosts.
 	it("keeps a hostname that is not a DNS name out of the map and /etc/hosts, and says so once", async () => {
 		const injected = "evil.localhost\n203.0.113.7 bank.example";
 		const { state, reloader } = reloaderHarness();
@@ -915,10 +912,6 @@ describe("waitForDaemonRoutes", () => {
 		});
 	});
 
-	// A refresh that remints rebinds the listener, and the rebind cuts off the
-	// very probe that asked for it: the normal shape of a first run in a new
-	// worktree. Failing on it downgraded that run to localhost:port while
-	// everything was fine.
 	it("retries a probe the rebind cut off instead of giving up", async () => {
 		let replacement: Promise<LocalProxy> | undefined;
 		const previous = Bun.serve({

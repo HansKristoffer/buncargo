@@ -75,8 +75,7 @@ describe("resolveContainerRuntime", () => {
 	});
 
 	it("picks Apple under auto whenever it is installed, running or not", () => {
-		// After a reboot Apple's service is down; picking Docker then would
-		// move the project onto Docker's volumes.
+		// After a reboot Apple's service is down.
 		expect(
 			resolveContainerRuntime({
 				flag: "auto",
@@ -129,23 +128,23 @@ describe("resolveContainerRuntimeBinary", () => {
 	});
 });
 
+const tempDir = useTempDirs();
+
+function recordingBinary() {
+	const root = tempDir("buncargo-runtime-binary-");
+	const log = join(root, "calls.log");
+	const binary = fakeBinary(
+		root,
+		"container",
+		`echo "$@" >> '${log}'\nexit 1\n`,
+	);
+	return {
+		binary,
+		calls: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
+	};
+}
+
 describe("containerRuntimeCandidates", () => {
-	const tempDir = useTempDirs();
-
-	function recordingBinary() {
-		const root = tempDir("buncargo-runtime-binary-");
-		const log = join(root, "calls.log");
-		const binary = fakeBinary(
-			root,
-			"container",
-			`echo "$@" >> '${log}'\nexit 1\n`,
-		);
-		return {
-			binary,
-			calls: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
-		};
-	}
-
 	/** What the Docker candidate executed while listing. */
 	async function dockerListCalls(env: NodeJS.ProcessEnv, calls: () => string) {
 		const docker = containerRuntimeCandidates({ env }).find(
@@ -180,13 +179,15 @@ describe("containerRuntimeCandidates", () => {
 });
 
 describe("containerRuntimeForEnv", () => {
-	it("rebuilds the runtime an environment resolved", () => {
-		// The binary has to survive the round trip, or a project pinning one gets
-		// a different `docker` from `status`, `doctor` and prisma than from `dev`.
+	it("rebuilds the runtime an environment resolved, its pinned binary included", async () => {
+		const { binary, calls } = recordingBinary();
 		const runtime = containerRuntimeForEnv({
-			containerRuntime: "apple",
-			containerRuntimeBinary: "/opt/bin/container",
+			containerRuntime: "docker",
+			containerRuntimeBinary: binary,
 		});
-		expect(runtime.name).toBe("apple");
+
+		expect(runtime.name).toBe("docker");
+		await expect(runtime.containers()).rejects.toThrow();
+		expect(calls()).not.toBe("");
 	});
 });

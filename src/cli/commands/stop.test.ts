@@ -171,8 +171,7 @@ describe("buncargo stop --all", () => {
 		expect(await handleStop(["--all", "--root", root])).toBe(0);
 		expect(calls()).toContain("compose -p fixture down");
 		expect(await loadRuns()).toEqual([]);
-		// The claim stays without its block, naming the project its volumes
-		// belong to.
+		// The claim stays: it names the project its volumes belong to.
 		const claim = readAllOffsetClaims()[offsetClaimKey(root, "e2e")];
 		expect(claim?.projectName).toBe("fixture");
 		expect(claim && offsetClaimHoldsBlock(claim)).toBe(false);

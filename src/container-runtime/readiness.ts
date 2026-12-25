@@ -1,9 +1,9 @@
 import { anySignal, isOneOf } from "hanzio";
 import {
-	abortableSleep,
 	type Backoff,
 	DeadlineExceededError,
 	exponentialBackoff,
+	pollUntil,
 	remainingTime,
 	withDeadline,
 } from "../core/deadline";
@@ -44,11 +44,7 @@ export interface WaitForServiceOptions {
 	root?: string;
 }
 
-/**
- * How often, in poll attempts, a probed service's poll asks the runtime
- * whether the container is still alive. Every attempt would mean a listing
- * four times a second for a question that only changes once.
- */
+/** How often, in poll attempts, a probed service's poll lists its container. */
 const STATE_CHECK_EVERY_ATTEMPTS = 8;
 
 /** How long one look at a container may take, its last output included. */
@@ -110,10 +106,7 @@ interface ReadinessWait {
 	signal?: AbortSignal;
 }
 
-/**
- * The container's state and recent output. Never throws: a diagnosis that
- * fails must not break the poll it decorates.
- */
+/** The container's state and recent output, or undefined when the runtime won't say. */
 function diagnose(
 	{ runtime, target }: Pick<ReadinessWait, "runtime" | "target">,
 	signal?: AbortSignal,
@@ -144,28 +137,22 @@ function withLogTail(message: string, logTail = ""): string {
 	return `${message}\n  Last output from the container:\n${indented}`;
 }
 
-/**
- * The one poll loop every plan runs.
- *
- * A plan that is decided by the container's state (`completion`, `process`)
- * reads the listing every tick; a probed one reads it every few ticks to
- * catch a container that died. Either way the logs are fetched once, when
- * the wait fails, rather than with every reading.
- */
+/** The poll every plan runs. The logs are fetched once, when the wait fails. */
 async function pollUntilReady(wait: ReadinessWait): Promise<void> {
 	const { serviceName, runtime, target, everyTick, timeoutMs, signal } = wait;
+	let attempts = 0;
 	let lastSeen: RuntimeContainer | undefined;
 	let restartsInARow = 0;
 
 	const deadline = performance.now() + timeoutMs;
 
-	for (let i = 0; remainingTime(deadline) > 0; i++) {
-		if (i > 0) {
-			recordStartupMetric("healthRetries");
-		}
+	const poll = async (): Promise<boolean> => {
+		const attempt = attempts++;
+		if (attempt > 0) recordStartupMetric("healthRetries");
 
 		// A listing that fails says nothing about the container: the poll goes on.
-		const looks = everyTick || (i > 0 && i % STATE_CHECK_EVERY_ATTEMPTS === 0);
+		const looks =
+			everyTick || (attempt > 0 && attempt % STATE_CHECK_EVERY_ATTEMPTS === 0);
 		const container = looks
 			? await readServiceContainer(
 					runtime,
@@ -175,25 +162,20 @@ async function pollUntilReady(wait: ReadinessWait): Promise<void> {
 			: undefined;
 		lastSeen = container ?? lastSeen;
 
-		let ready = false;
 		try {
-			ready = await withDeadline(
+			const ready = await withDeadline(
 				(probeSignal) => wait.check(container, probeSignal),
 				remainingTime(deadline),
 				signal,
 			);
+			if (ready) return true;
 		} catch (error) {
 			signal?.throwIfAborted();
-			if (error instanceof DeadlineExceededError) {
-				break;
-			}
-
-			if (remainingTime(deadline) > 0) {
-				throw error;
-			}
+			const ranOut =
+				error instanceof DeadlineExceededError || remainingTime(deadline) === 0;
+			if (ranOut) return false;
+			throw error;
 		}
-
-		if (ready) return;
 
 		if (container) {
 			// In a row: a service that exits while its dependency comes up, then
@@ -223,11 +205,11 @@ async function pollUntilReady(wait: ReadinessWait): Promise<void> {
 			}
 		}
 
-		await abortableSleep(
-			Math.min(wait.backoff(i), remainingTime(deadline)),
-			signal,
-		);
-	}
+		return false;
+	};
+
+	const options = { timeoutMs, intervalMs: wait.backoff, signal };
+	if (await pollUntil(poll, options)) return;
 
 	// One last look, on its own small budget: the state of a container that
 	// died in the final seconds is the whole explanation.

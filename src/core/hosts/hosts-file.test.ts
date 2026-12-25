@@ -45,9 +45,6 @@ describe("hosts file block", () => {
 		expect(cleaned).toContain("127.0.0.1 localhost");
 	});
 
-	// A start marker that lost its end: the first pass appended a block after
-	// it, and the second read from the orphan to the new end, deleting the
-	// user's lines in between.
 	it("never removes lines between an orphaned start marker and a block", () => {
 		const orphaned = `127.0.0.1 localhost\n${HOSTS_BLOCK_START}\n10.0.0.5 nas.lan\n`;
 		const first = applyHostsBlock(orphaned, ["a.localhost"]);
@@ -88,11 +85,6 @@ function hostsFile(contents = "127.0.0.1 localhost\n"): string {
 	return path;
 }
 
-/**
- * Every name resolution on the machine reads this file, including the
- * `localhost` entry the system itself depends on, so it must never be
- * observable half-written.
- */
 describe("syncHostsFile", () => {
 	it("writes the managed block and leaves existing entries alone", () => {
 		const path = hostsFile();

@@ -24,7 +24,7 @@ interface GcStackItem {
 	projectName: string;
 	root: string;
 	/** Container runtime name, or an integration stack's name (e.g. `supabase`). */
-	runtime: ContainerRuntimeName | string;
+	runtime: string;
 	reason: string;
 }
 

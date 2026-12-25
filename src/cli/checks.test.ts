@@ -44,8 +44,6 @@ describe("runChecks", () => {
 		).toEqual(["bun"]);
 	});
 
-	// A warning check that passes is no warning; one result's severity wins
-	// over its check's.
 	it("gives only a failure a severity", async () => {
 		const results = await runChecks(
 			[

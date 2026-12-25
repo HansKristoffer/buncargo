@@ -204,8 +204,6 @@ describe("describeStaleService", () => {
 		).toBeUndefined();
 	});
 
-	// A unit removed by hand, or a reinstall that failed with nothing to put
-	// back, read as a machine that never had the service.
 	it("flags a manifest whose unit file is gone", () => {
 		expect(
 			describeStaleService({
@@ -370,8 +368,6 @@ describe.skipIf(!hostsServicePath())("installHostsService", () => {
 		expect(calls).toContainEqual({ command: "removeFile", args: [bundlePath] });
 	});
 
-	// The manifest lives in the user's home, so a tampered entry must not turn
-	// uninstall into an arbitrary root delete.
 	it("refuses to remove a manifest path outside the managed directory", () => {
 		writeHostsServiceManifest({
 			program: "/bin/bun",
@@ -390,8 +386,7 @@ describe.skipIf(!hostsServicePath())("installHostsService", () => {
 	it.skipIf(!isDarwin)(
 		"waits for the old job to unload before bootstrapping",
 		() => {
-			// bootout returns before the job is gone; bootstrapping while it is
-			// still on its way out fails with EBUSY.
+			// Bootstrapping a job still on its way out fails with EBUSY.
 			let printed = 0;
 			const { runner, calls } = recordingRunner({
 				stillLoaded: () => ++printed < 3,
@@ -408,8 +403,6 @@ describe.skipIf(!hostsServicePath())("installHostsService", () => {
 		},
 	);
 
-	// `start` and `enable --now` are no-ops on an active unit, so a reinstall
-	// left the old code running while the manifest said the new code was.
 	it.skipIf(isDarwin)(
 		"restarts the unit so a reinstall runs the new code",
 		() => {

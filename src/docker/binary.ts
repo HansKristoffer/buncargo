@@ -1,6 +1,6 @@
 /**
- * The `docker` binary every command in this folder is built from, so none
- * ignores `docker.binary` / `BUNCARGO_CONTAINER_BINARY`.
+ * The one place `docker` is spelled: a command that spells it itself quietly
+ * ignores `docker.binary` and `BUNCARGO_CONTAINER_BINARY`.
  */
 
 import { existsSync } from "node:fs";

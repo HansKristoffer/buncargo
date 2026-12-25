@@ -38,7 +38,7 @@ import {
 	readRunsAndLiveness,
 } from "../../../core/run-registry";
 import { cliName } from "../../../core/runtime-flags";
-import { plural } from "../../../core/style";
+import { formatDuration, plural } from "../../../core/style";
 import { internalsOf } from "../../../environment";
 import type {
 	AnyDevEnvironment,
@@ -52,7 +52,6 @@ import {
 	planLateStart,
 	runsThatCanStart,
 } from "../../dev-late-start";
-import { formatSeconds } from "../../duration";
 import type { StartableAppJson, StatusJson } from "../../json-documents";
 import * as log from "../../log";
 import { strayLoopbackUrls } from "../../stray-loopback";
@@ -446,10 +445,10 @@ export function seedStatusLine(seed: RunSeedEntry, now: number): string {
 	const rerun = seed.rerunAfter
 		? `, rerun after ${seed.rerunAfter.join(", ")} restarted`
 		: "";
-	const took = formatSeconds(seed.durationMs ?? 0);
+	const took = formatDuration(seed.durationMs ?? 0);
 	const state = typedSwitch(seed.status, {
 		running: () =>
-			`running for ${formatSeconds(now - Date.parse(seed.startedAt))}`,
+			`running for ${formatDuration(now - Date.parse(seed.startedAt))}`,
 		succeeded: () => `succeeded in ${took}`,
 		failed: () => `failed after ${took}; its output: ${cliName()} logs seed`,
 		"not-needed": () => "not needed (seed.check found data)",
@@ -526,7 +525,7 @@ export function appStatusLines(
 			const atMs = Date.parse(last.at);
 			const when = Number.isNaN(atMs)
 				? ""
-				: ` (${formatSeconds(now - atMs)} ago)`;
+				: ` (${formatDuration(now - atMs)} ago)`;
 			const failed = last.failed ? "failed: " : "";
 			return [row, `    last step: ${failed}${last.text}${when}`];
 		}),

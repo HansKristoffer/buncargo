@@ -154,8 +154,6 @@ describe("hosts registry", () => {
 		]);
 	});
 
-	// Nothing retires a static route on its own, so a deleted worktree would
-	// keep its hostnames in the registry, and in /etc/hosts, forever.
 	it("drops a static route whose checkout has been deleted", async () => {
 		await tempRegistry();
 		await upsertHostRoutes([serviceRoute({ root: "/repo/worktrees/gone" })], {
@@ -306,8 +304,6 @@ describe("concurrent registration", () => {
 });
 
 describe("registry writers", () => {
-	// Read leniently, a corrupt file came back as [] and the writer replaced
-	// it with its own routes alone: every other project's named URLs gone.
 	it("refuses to rewrite a registry it cannot read", async () => {
 		const { path } = await tempRegistry();
 		await writeFile(path, "{ not json");
@@ -366,7 +362,9 @@ describe("registry writers", () => {
 				owners: identityRouteOwners,
 			},
 		);
-		expect(conflicts).toMatchObject([{ ownerRoot: "/other" }]);
+		expect(conflicts).toMatchObject([
+			{ message: expect.stringContaining("already registered by /other") },
+		]);
 		expect(await loadHostRoutes()).toMatchObject([{ root: "/other" }]);
 	});
 

@@ -3,13 +3,8 @@ import { projectServiceStates } from "./containers";
 import type { ContainerRuntimeAdapter, ServiceRuntimeState } from "./types";
 
 /**
- * Watching a live run's service containers, so one that stops under it is
- * said out loud instead of surfacing minutes later as an app's refused
- * connection while `status` reports every app ready.
- *
- * Polled through the runtime's one container listing.
- * ponytail: one `docker ps` per run every interval; `docker events` would
- * cost nothing between changes, but Apple `container` has no event stream.
+ * Watching a live run's service containers, so one that stops under it is said
+ * out loud. Polled, because Apple `container` has no event stream.
  */
 
 export type ServiceCondition =
@@ -140,8 +135,7 @@ export const SERVICE_WATCH_INTERVAL_MS = 10_000;
 
 /**
  * Poll the services until the returned function is called. Never keeps the
- * process alive, and never overlaps polls: a hung daemon costs one stuck
- * listing, cut off by its timeout, not a pile of them.
+ * process alive, and never overlaps polls, so a hung daemon costs one listing.
  */
 export function watchServiceContainers(input: {
 	runtime: Pick<ContainerRuntimeAdapter, "containers">;

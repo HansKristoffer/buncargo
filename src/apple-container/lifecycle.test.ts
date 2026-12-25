@@ -92,6 +92,20 @@ function postgresConfigHash(): string {
 	return plan.services[0]?.configHash ?? "";
 }
 
+/** The project's postgres container, labelled with the hash of its config. */
+function postgresIn(state: string, hash = postgresConfigHash()): unknown {
+	return record("gey-main-postgres", state, {
+		[BUNCARGO_LABELS.serviceHash]: hash,
+	});
+}
+
+function upPostgres(cli: RecordingCli): Promise<void> {
+	return appleUp(
+		cli,
+		upRequest(modelFor({ postgres: { port: 5432 } }), ["postgres"]),
+	);
+}
+
 function subcommands(cli: RecordingCli): string[] {
 	return cli.calls.map((call) => call.slice(0, 2).join(" "));
 }
@@ -100,10 +114,7 @@ describe("appleUp", () => {
 	it("creates named volumes before running the service", async () => {
 		const cli = recordingCli();
 
-		await appleUp(
-			cli,
-			upRequest(modelFor({ postgres: { port: 5432 } }), ["postgres"]),
-		);
+		await upPostgres(cli);
 
 		const volumeCreate = cli.calls.findIndex(
 			(call) => call[0] === "volume" && call[1] === "create",
@@ -139,34 +150,18 @@ describe("appleUp", () => {
 	});
 
 	it("leaves a running container with a matching config hash alone", async () => {
-		const hash = postgresConfigHash();
-		const cli = recordingCli([
-			record("gey-main-postgres", "running", {
-				[BUNCARGO_LABELS.serviceHash]: hash,
-			}),
-		]);
+		const cli = recordingCli([postgresIn("running")]);
 
-		await appleUp(
-			cli,
-			upRequest(modelFor({ postgres: { port: 5432 } }), ["postgres"]),
-		);
+		await upPostgres(cli);
 
 		expect(subcommands(cli)).not.toContain("run --detach");
 		expect(subcommands(cli)).not.toContain("delete --force");
 	});
 
 	it("starts a stopped container instead of recreating it", async () => {
-		const hash = postgresConfigHash();
-		const cli = recordingCli([
-			record("gey-main-postgres", "stopped", {
-				[BUNCARGO_LABELS.serviceHash]: hash,
-			}),
-		]);
+		const cli = recordingCli([postgresIn("stopped")]);
 
-		await appleUp(
-			cli,
-			upRequest(modelFor({ postgres: { port: 5432 } }), ["postgres"]),
-		);
+		await upPostgres(cli);
 
 		expect(
 			cli.calls.some(
@@ -176,67 +171,34 @@ describe("appleUp", () => {
 		expect(cli.calls.some((call) => call[0] === "run")).toBe(false);
 	});
 
-	it("does not fail over a matching container whose state it cannot read", async () => {
-		const hash = postgresConfigHash();
-		const cli = recordingCli(
-			[
-				record("gey-main-postgres", "", {
-					[BUNCARGO_LABELS.serviceHash]: hash,
-				}),
-			],
-			{ start: "container gey-main-postgres is already running" },
-		);
+	it("fails a refused start over a container whose state it cannot read", async () => {
+		const cli = recordingCli([postgresIn("")], {
+			start: "bind(...): Address already in use (errno: 48)",
+		});
 
-		await appleUp(
-			cli,
-			upRequest(modelFor({ postgres: { port: 5432 } }), ["postgres"]),
-		);
-
-		expect(subcommands(cli)).not.toContain("run --detach");
-		expect(subcommands(cli)).not.toContain("delete --force");
-	});
-
-	it("fails a start refused for another reason over a container whose state it cannot read", async () => {
-		const hash = postgresConfigHash();
-		const cli = recordingCli(
-			[
-				record("gey-main-postgres", "", {
-					[BUNCARGO_LABELS.serviceHash]: hash,
-				}),
-			],
-			{ start: "bind(...): Address already in use (errno: 48)" },
-		);
-
-		await expect(
-			appleUp(
-				cli,
-				upRequest(modelFor({ postgres: { port: 5432 } }), ["postgres"]),
-			),
-		).rejects.toThrow(
+		await expect(upPostgres(cli)).rejects.toThrow(
 			/start container gey-main-postgres failed.*Address already in use/,
 		);
 		expect(subcommands(cli)).not.toContain("run --detach");
 	});
 
-	it("fails a start that failed for its image instead of running over the container", async () => {
-		const hash = postgresConfigHash();
-		const cli = recordingCli(
-			[
-				record("gey-main-postgres", "stopped", {
-					[BUNCARGO_LABELS.serviceHash]: hash,
-				}),
-			],
-			{ start: "Error: image not found: postgres:17" },
-		);
+	it.each([
+		["image", "Error: image not found: postgres:17"],
+		[
+			"mount folder",
+			"Error: invalidState: mount source path '/x' does not exist",
+		],
+	])(
+		"fails a start that failed for its %s instead of running over the container",
+		async (_, start) => {
+			const cli = recordingCli([postgresIn("stopped")], { start });
 
-		await expect(
-			appleUp(
-				cli,
-				upRequest(modelFor({ postgres: { port: 5432 } }), ["postgres"]),
-			),
-		).rejects.toThrow(/start container gey-main-postgres failed/);
-		expect(subcommands(cli)).not.toContain("run --detach");
-	});
+			await expect(upPostgres(cli)).rejects.toThrow(
+				`start container gey-main-postgres failed (exit 1): ${start}`,
+			);
+			expect(subcommands(cli)).not.toContain("run --detach");
+		},
+	);
 
 	it("takes a volume that is there already, and no other failure, as created", async () => {
 		const model = modelFor({ postgres: { port: 5432 } });
@@ -253,40 +215,13 @@ describe("appleUp", () => {
 			appleUp(broken, upRequest(model, ["postgres"])),
 		).rejects.toThrow(/create volume gey-main-postgres_data failed/);
 	});
-
-	it("recreates a container whose config hash drifted", async () => {
-		const cli = recordingCli([
-			record("gey-main-postgres", "running", {
-				[BUNCARGO_LABELS.serviceHash]: "stale-hash",
-			}),
-		]);
-
-		await appleUp(
-			cli,
-			upRequest(modelFor({ postgres: { port: 5432 } }), ["postgres"]),
-		);
-
-		expect(
-			cli.calls.some(
-				(call) => call[0] === "delete" && call.includes("gey-main-postgres"),
-			),
-		).toBe(true);
-		expect(cli.calls.some((call) => call[0] === "run")).toBe(true);
-	});
 });
 
 describe("appleUp recreating and running", () => {
 	it("stops a running container before deleting it for a config change", async () => {
-		const cli = recordingCli([
-			record("gey-main-postgres", "running", {
-				[BUNCARGO_LABELS.serviceHash]: "stale-hash",
-			}),
-		]);
+		const cli = recordingCli([postgresIn("running", "stale-hash")]);
 
-		await appleUp(
-			cli,
-			upRequest(modelFor({ postgres: { port: 5432 } }), ["postgres"]),
-		);
+		await upPostgres(cli);
 
 		expect(
 			subcommands(cli).filter((call) => !call.startsWith("volume")),
@@ -299,16 +234,9 @@ describe("appleUp recreating and running", () => {
 	});
 
 	it("does not stop a container that is already stopped", async () => {
-		const cli = recordingCli([
-			record("gey-main-postgres", "stopped", {
-				[BUNCARGO_LABELS.serviceHash]: "stale-hash",
-			}),
-		]);
+		const cli = recordingCli([postgresIn("stopped", "stale-hash")]);
 
-		await appleUp(
-			cli,
-			upRequest(modelFor({ postgres: { port: 5432 } }), ["postgres"]),
-		);
+		await upPostgres(cli);
 
 		expect(cli.calls.some((call) => call[0] === "stop")).toBe(false);
 	});
@@ -509,7 +437,7 @@ describe("appleDown", () => {
 					"buncargo.project": "gey-main",
 				}),
 			],
-			{ delete: "Error: no such container" },
+			{ delete: "Error: container with ID gey-main-postgres not found" },
 		);
 
 		await expect(
@@ -537,25 +465,31 @@ describe("appleDown", () => {
 		expect(subcommands(cli)).toEqual(["ls --all", "system status"]);
 	});
 
-	it("refuses to report volumes removed while the system service is stopped", async () => {
-		const cli = recordingCli([], {
-			ls: "Error: XPC connection error",
-			system: "apiserver is not running",
-		});
+	it.each([
+		["volumes", { removeVolumes: true }],
+		["containers", { runtimeRequired: true }],
+	])(
+		"refuses to report %s removed while the system service is stopped",
+		async (kept, request) => {
+			const cli = recordingCli([], {
+				ls: "Error: XPC connection error",
+				system: "apiserver is not running",
+			});
 
-		await expect(
-			appleDown(cli, {
-				root: "/repo",
-				projectName: "gey-main",
-				model: modelFor({ postgres: { port: 5432 } }),
-				removeVolumes: true,
-				verbose: false,
-			}),
-		).rejects.toThrow(
-			/volumes of gey-main were not removed. Start it with `container system start`/,
-		);
-		expect(subcommands(cli)).toEqual(["ls --all", "system status"]);
-	});
+			await expect(
+				appleDown(cli, {
+					root: "/repo",
+					projectName: "gey-main",
+					model: modelFor({ postgres: { port: 5432 } }),
+					verbose: false,
+					...request,
+				}),
+			).rejects.toThrow(
+				`${kept} of gey-main were not removed. Start it with \`container system start\``,
+			);
+			expect(subcommands(cli)).toEqual(["ls --all", "system status"]);
+		},
+	);
 
 	it("fails rather than reporting nothing to stop when the status did not answer", async () => {
 		const cli = recordingCli([], { ls: "Error: XPC connection error" });
@@ -593,21 +527,6 @@ describe("appleDown", () => {
 				verbose: false,
 			}),
 		).rejects.toThrow(/read container inventory failed.*internal error/);
-	});
-
-	it("needs no model to tear a project down", async () => {
-		const cli = recordingCli([
-			record("gey-main-redis", "running", { "buncargo.project": "gey-main" }),
-		]);
-
-		// The detached watchdog runner has no config in scope.
-		await appleDown(cli, {
-			root: "/repo",
-			projectName: "gey-main",
-			verbose: false,
-		});
-
-		expect(cli.calls).toContainEqual(["delete", "--force", "gey-main-redis"]);
 	});
 
 	it("refuses to remove volumes without a model to name them", async () => {

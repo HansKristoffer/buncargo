@@ -1,18 +1,6 @@
 /**
- * `buncargo prune`: the volumes nothing is using any more.
- *
- * Deliberately separate from the sweep, and deliberately interactive. The
- * sweep removes containers, which cost nothing to recreate; a volume is the
- * database. Nothing may delete one on a heuristic, so this only ever proposes
- * and the person decides.
- *
- * What it can know is narrow. A volume carries Compose's project label and
- * nothing else. buncargo cannot add a label of its own, because Compose
- * compares a volume against the file and offers to recreate it, which is the
- * data loss this exists to prevent. So the checkout a volume belongs to is
- * known only from this user's port claims, and a volume is proposed only when
- * a claim names its project and that checkout is confirmed deleted
- * ({@link decideVolume}).
+ * The volumes {@link decideVolume} proposes, and their removal: for
+ * `buncargo prune`, `gc` and the sweep's opt-in settling.
  */
 
 import { pMap } from "hanzio";
@@ -55,7 +43,7 @@ interface VolumeEvidence {
 	deletedFor?: VolumeState["deletedFor"];
 }
 
-export interface PruneInput extends VolumeEvidence {
+interface PruneInput extends VolumeEvidence {
 	volumes: readonly BuncargoVolume[];
 }
 
@@ -78,10 +66,7 @@ export function volumeStateOf(
 	};
 }
 
-/**
- * Classify every volume by {@link decideVolume}. Pure, so the rule is
- * testable without a daemon.
- */
+/** Classify every volume by {@link decideVolume}. */
 export function planVolumePrune(input: PruneInput): VolumeReport[] {
 	const state = volumeStateOf(input);
 
@@ -136,12 +121,10 @@ export function claimedCheckouts(
 }
 
 /**
- * Every volume of `runtimes`, decided against what is standing now: the
- * containers and runs the caller already read, else a fresh listing and
- * `runs.json`, and the claims read last, after the listings. A runtime whose
- * containers could not be listed reports none of its volumes: a daemon that
- * did not answer never makes a project look container-less. Undefined when
- * `claims` could not be read.
+ * Every volume of `runtimes`, decided against the containers and runs the
+ * caller already read, else a fresh listing and `runs.json`. A runtime whose
+ * containers could not be listed reports none of its volumes: its projects
+ * would look container-less. Undefined when `claims` could not be read.
  */
 export async function readVolumeReports(
 	runtimes: readonly ContainerRuntimeAdapter[],
@@ -220,12 +203,10 @@ export type ListedVolumeOutcome =
 	  };
 
 /**
- * Remove the volumes a person confirmed from a listing, one project at a
- * time: under the lifecycle lock of the deleted checkout they were proposed
- * for, and decided again from a fresh `inventory`. Since the listing, a
- * checkout may have claimed the project, a run may have started, the
- * directory may be back. Only what was listed, and is still proposed, is
- * removed. An `inventory` that cannot be read (undefined) removes nothing.
+ * Remove the volumes a person confirmed from a listing, each project under the
+ * lifecycle lock of its deleted checkout and decided again from a fresh
+ * `inventory`: only what was listed, and is still proposed, is removed. An
+ * `inventory` that cannot be read (undefined) removes nothing.
  */
 export async function removeListedVolumes(input: {
 	runtimes: readonly ContainerRuntimeAdapter[];

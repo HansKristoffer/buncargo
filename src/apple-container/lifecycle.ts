@@ -16,11 +16,7 @@ import {
 } from "../core/process";
 import { formatDone, formatStep, formatWarn } from "../core/style";
 import type { AppleContainerCli } from "./cli";
-import {
-	isAlreadyExistsMessage,
-	isAlreadyRunningMessage,
-	isMissingResourceMessage,
-} from "./cli";
+import { isAlreadyExistsMessage, isMissingResourceMessage } from "./cli";
 import { appleAvailabilityFromStatus } from "./preflight";
 import {
 	buildAppleRunPlan,
@@ -28,6 +24,7 @@ import {
 	projectVolumeNames,
 } from "./run-plan";
 import { appleContainers, LIST_ARGS, listedContainers } from "./status";
+import { deleteAppleVolumes } from "./volumes";
 
 /**
  * Run one `container` argv against the operation's shared deadline; `stream`
@@ -39,15 +36,6 @@ type AppleRun = (
 ) => Promise<RuntimeCliResult>;
 /** Who holds each of these ports, read once when a start fails on one. */
 type PortOwnerLookup = (ports: number[]) => Promise<PortOwnerSnapshot>;
-
-/**
- * Starting and stopping a project's containers on Apple's runtime.
- *
- * Compose collapses this into `up`/`down`; here each step is explicit, which
- * is also why reuse is decided per container: an existing container that still
- * matches its config is started rather than recreated, so a second `dev` run
- * does not throw away a database volume's warm state.
- */
 
 function failed(result: RuntimeCliResult, action: string): never {
 	const detail = result.stderr.trim() || result.stdout.trim();
@@ -145,12 +133,6 @@ async function startService(
 			if (isContainerServing(state)) return;
 			const started = await run(["start", plan.containerName]);
 			if (started.ok) return;
-			// A container whose state Apple did not say may be running already,
-			// which `start` refuses; readiness tells whether it serves. Any other
-			// refusal (a port taken, a broken image) is this start's failure.
-			const runsAlready =
-				state === "unknown" && isAlreadyRunningMessage(started.stderr);
-			if (runsAlready) return;
 			if (!isMissingResourceMessage(started.stderr)) {
 				failed(started, `start container ${plan.containerName}`);
 			}
@@ -160,11 +142,9 @@ async function startService(
 			console.log(
 				formatStep(`♻️  Recreating ${plan.serviceName} (config changed)`),
 			);
-			// Stopped first: `delete --force` kills, and the container being
-			// replaced is usually a database with a volume to keep consistent.
-			// Only a container known to be stopped skips it. One in a state
-			// Apple did not say may refuse the stop for being stopped already,
-			// which is no reason to fail.
+			// Stopped first: `delete --force` kills, and this is usually a
+			// database. One in a state Apple did not say may refuse the stop for
+			// being stopped already, which is no reason to fail.
 			if (isContainerLive(state)) {
 				const stopped = await run(["stop", plan.containerName]);
 				if (isContainerServing(state)) {
@@ -279,20 +259,17 @@ export async function appleDown(
 
 	const inventory = await run(LIST_ARGS);
 	if (!inventory.ok) {
-		// A stopped system service runs no containers, so there is nothing to
-		// stop, as with Docker's daemon. Asked only after the listing failed,
-		// to keep every other teardown at one process. A status that did not
+		// A stopped system service runs no containers. A status that did not
 		// answer may be a service holding every container and port here.
-		// Volumes cannot be removed without it, and a reset that silently kept
-		// them would not be.
 		const status = await run(["system", "status"]);
 		if (appleAvailabilityFromStatus(status).state !== "down") {
 			failed(inventory, "read container inventory");
 		}
 
-		if (removeVolumes) {
+		if (removeVolumes || request.runtimeRequired) {
+			const kept = removeVolumes ? "volumes" : "containers";
 			throw new Error(
-				`Apple container is not running, so the volumes of ${request.projectName} were not removed. Start it with \`container system start\`, then run again.`,
+				`Apple container is not running, so the ${kept} of ${request.projectName} were not removed. Start it with \`container system start\`, then run again.`,
 			);
 		}
 
@@ -371,19 +348,13 @@ export async function appleDown(
 
 		// Every volume is tried, then the run fails: a reset that reported
 		// success over a kept volume hands the next run the old database.
-		const kept: string[] = [];
-		for (const volume of projectVolumeNames(
-			request.projectName,
-			request.model,
-		)) {
-			const result = await run(["volume", "delete", volume]);
-			if (!result.ok && !isMissingResourceMessage(result.stderr)) {
-				kept.push(`${volume}: ${result.stderr.trim()}`);
-			}
-		}
-
+		const kept = await deleteAppleVolumes(
+			run,
+			projectVolumeNames(request.projectName, request.model),
+		);
 		if (kept.length > 0) {
-			const message = `Could not remove the volumes of ${request.projectName}:\n  ${kept.join("\n  ")}\nRemove them with \`container volume delete <name>\`, or run the reset again.`;
+			const reasons = kept.map(({ name, error }) => `${name}: ${error}`);
+			const message = `Could not remove the volumes of ${request.projectName}:\n  ${reasons.join("\n  ")}\nRemove them with \`container volume delete <name>\`, or run the reset again.`;
 			throw new Error(message);
 		}
 	}

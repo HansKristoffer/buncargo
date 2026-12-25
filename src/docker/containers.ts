@@ -30,14 +30,11 @@ const LABELS = [
 ] as const;
 
 /**
- * Docker's one container listing: every container, buncargo's or not, with
- * the state, the status line, the published ports and the labels buncargo
- * reads. Service states, port owners, the inventory and a service's state are
- * all projections of it (`container-runtime/containers.ts`).
+ * Docker's one container listing: every container, buncargo's or not. The
+ * readers project it (`container-runtime/containers.ts`).
  *
- * `--all` with the state, so whether a container holds its ports is decided by
- * `isContainerLive` like everywhere else rather than by `docker ps`'s default
- * filter: a paused or restarting container keeps, or takes back, its ports.
+ * `--all`, so `isContainerLive` decides what holds its ports: a paused or
+ * restarting container keeps, or takes back, its own.
  */
 export const DOCKER_LIST_ARGS = [
 	"ps",

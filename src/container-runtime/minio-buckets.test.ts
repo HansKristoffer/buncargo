@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
 import { resolveServices } from "../config/resolve";
-import { freePorts } from "../core/test-env.testing";
 import { service } from "../docker-compose/services";
 import {
 	ensureMinioBuckets,
@@ -43,9 +42,6 @@ describe("minioBucketPolicyJson", () => {
 
 describe("ensureMinioBuckets & initializeReadyService", () => {
 	it("creates buckets idempotently and applies or clears anonymous policies", async () => {
-		const [port] = freePorts(1);
-		if (!port) throw new Error("expected free port");
-
 		const buckets = new Set<string>(["existing"]);
 		const policies = new Map<string, string>();
 		const requests: { method: string; path: string; auth: string | null }[] =
@@ -53,7 +49,7 @@ describe("ensureMinioBuckets & initializeReadyService", () => {
 
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
-			port,
+			port: 0,
 			async fetch(req) {
 				const url = new URL(req.url);
 				const name = decodeURIComponent(url.pathname.slice(1));
@@ -89,7 +85,7 @@ describe("ensureMinioBuckets & initializeReadyService", () => {
 		try {
 			const resolved = resolveServices({
 				minio: service.minio({
-					port,
+					port: server.port,
 					user: "appuser",
 					password: "apppassword",
 					buckets: [
@@ -100,7 +96,7 @@ describe("ensureMinioBuckets & initializeReadyService", () => {
 				}),
 			});
 
-			await initializeReadyService(resolved.minio, port);
+			await initializeReadyService(resolved.minio, server.port);
 
 			expect([...buckets].sort()).toEqual(["existing", "private", "uploads"]);
 			expect(policies.has("private")).toBe(false);
@@ -116,13 +112,10 @@ describe("ensureMinioBuckets & initializeReadyService", () => {
 	});
 
 	it("retries transient HTTP 503 boot responses until MinIO accepts S3 calls", async () => {
-		const [port] = freePorts(1);
-		if (!port) throw new Error("expected free port");
-
 		let attempts = 0;
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
-			port,
+			port: 0,
 			fetch: () => {
 				attempts++;
 				if (attempts < 3) {
@@ -134,7 +127,7 @@ describe("ensureMinioBuckets & initializeReadyService", () => {
 
 		try {
 			await ensureMinioBuckets({
-				endpoint: `http://127.0.0.1:${port}`,
+				endpoint: `http://127.0.0.1:${server.port}`,
 				accessKey: "minioadmin",
 				secretKey: "minioadmin",
 				buckets: [{ name: "warm" }],
@@ -174,19 +167,16 @@ describe("ensureMinioBuckets & initializeReadyService", () => {
 	});
 
 	it("surfaces an HTTP failure with the bucket name and remediation", async () => {
-		const [port] = freePorts(1);
-		if (!port) throw new Error("expected free port");
-
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
-			port,
+			port: 0,
 			fetch: () => new Response("AccessDenied", { status: 403 }),
 		});
 
 		try {
 			await expect(
 				ensureMinioBuckets({
-					endpoint: `http://127.0.0.1:${port}`,
+					endpoint: `http://127.0.0.1:${server.port}`,
 					accessKey: "bad",
 					secretKey: "creds",
 					buckets: [{ name: "brain" }],

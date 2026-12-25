@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
 import { resolveServices } from "../config/resolve";
 import { readRemovals } from "../core/removal-log";
 import { publishRun } from "../core/run-registry";
@@ -97,10 +97,9 @@ describe("findStaleStacks", () => {
 			],
 		]);
 		const wanted = new Set([13379, 13380, 13381, 13382, 13383]);
-		expect(findStaleStacks(owners, checkout, "docker", wanted)).toEqual([
+		expect(findStaleStacks(owners, checkout, wanted)).toEqual([
 			{
 				projectName: "bliss-t3-e144b332",
-				runtime: "docker",
 				ports: [13379, 13380],
 			},
 		]);
@@ -108,25 +107,12 @@ describe("findStaleStacks", () => {
 
 	it("leaves a stale stack that holds none of the ports this run wants", () => {
 		const owners = new Map([[13379, staleRedis]]);
-		expect(
-			findStaleStacks(owners, checkout, "docker", new Set([3000])),
-		).toEqual([]);
+		expect(findStaleStacks(owners, checkout, new Set([3000]))).toEqual([]);
 	});
 });
 
 describe("decideStaleStack", () => {
 	const projectName = "bliss-t3-e144b332";
-
-	it("removes a project whose every container is this checkout's", () => {
-		expect(
-			decideStaleStack({
-				projectName,
-				root,
-				containers: [{ root }, { root }],
-				liveRuns: [],
-			}),
-		).toEqual({ remove: true });
-	});
 
 	it("keeps a project that also has another checkout's containers", () => {
 		const decision = decideStaleStack({
@@ -155,11 +141,14 @@ describe("decideStaleStack", () => {
 
 describe("replaceStaleStacks", () => {
 	const wanted = [13379];
+	const warn = spyOn(console, "warn").mockImplementation(() => {});
+	afterEach(() => warn.mockClear());
+	afterAll(() => warn.mockRestore());
 
 	it("downs a stale stack of this checkout, keeping its volumes, and records it", async () => {
 		const { runtime, downs } = stackRuntime(new Map([[13379, staleRedis]]));
 
-		const result = await replaceStaleStacks(checkout, wanted, [runtime], {
+		await replaceStaleStacks(checkout, wanted, [runtime], {
 			verbose: false,
 		});
 
@@ -172,9 +161,6 @@ describe("replaceStaleStacks", () => {
 				signal: undefined,
 			},
 		]);
-		expect(result.replaced.map((stack) => stack.projectName)).toEqual([
-			"bliss-t3-e144b332",
-		]);
 		expect(readRemovals().map((record) => record.projectName)).toEqual([
 			"bliss-t3-e144b332",
 		]);
@@ -183,12 +169,11 @@ describe("replaceStaleStacks", () => {
 	it("never touches a stack of another checkout root", async () => {
 		const { runtime, downs } = stackRuntime(new Map([[13379, otherCheckout]]));
 
-		const result = await replaceStaleStacks(checkout, wanted, [runtime], {
+		await replaceStaleStacks(checkout, wanted, [runtime], {
 			verbose: false,
 		});
 
 		expect(downs).toEqual([]);
-		expect(result).toEqual({ replaced: [], kept: [] });
 	});
 
 	it("never touches a project another checkout's containers share", async () => {
@@ -196,14 +181,12 @@ describe("replaceStaleStacks", () => {
 			extra: [{ project: "bliss-t3-e144b332", root: "/work/main" }],
 		});
 
-		const result = await replaceStaleStacks(checkout, wanted, [runtime], {
-			verbose: false,
-		});
+		await replaceStaleStacks(checkout, wanted, [runtime]);
 
 		expect(downs).toEqual([]);
-		expect(result.kept.map(({ stack }) => stack.projectName)).toEqual([
-			"bliss-t3-e144b332",
-		]);
+		expect(warn).toHaveBeenCalledWith(
+			expect.stringContaining("containers of /work/main"),
+		);
 	});
 
 	it("leaves a stack a live run still uses", async () => {
@@ -219,14 +202,10 @@ describe("replaceStaleStacks", () => {
 		);
 		const { runtime, downs } = stackRuntime(new Map([[13379, staleRedis]]));
 
-		const result = await replaceStaleStacks(checkout, wanted, [runtime], {
-			verbose: false,
-		});
+		await replaceStaleStacks(checkout, wanted, [runtime]);
 
 		expect(downs).toEqual([]);
-		expect(result.kept.map(({ stack }) => stack.projectName)).toEqual([
-			"bliss-t3-e144b332",
-		]);
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining("a live run"));
 	});
 
 	it("downs each stale stack through the runtime that reported it", async () => {
@@ -265,21 +244,6 @@ describe("assertServicePortsClaimable", () => {
 
 		await expect(failure).rejects.toThrow(
 			"a stale stack of this checkout, left under the project name its config used before. Remove it with `docker compose -p bliss-t3-e144b332 down` (its volumes are kept), or start with `buncargo dev --replace-stale`",
-		);
-	});
-
-	it("reports a stack of another checkout as a plain conflict", async () => {
-		const { runtime } = stackRuntime(new Map([[port, otherCheckout]]));
-
-		const failure = assertServicePortsClaimable(
-			runtime,
-			resolveServices({ redis: { port: 6379 } }),
-			{ redis: port },
-			{ ...checkout, projectName: "budget-app-t3-e144b332" },
-		);
-
-		await expect(failure).rejects.toThrow(
-			/^port 1 held by container bliss-t3-other-redis-1 \(project bliss-t3-other\)$/,
 		);
 	});
 });

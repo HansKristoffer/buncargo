@@ -40,8 +40,6 @@ describe("listGitCheckouts", () => {
 		expect(checkoutsAt(repo)).toHaveLength(3);
 	});
 
-	// buncargo reads a worktree's name from the root's own `.git` file, so a
-	// root below the top level carries none in its project names.
 	it("puts a root below the top level at the same depth in each checkout, with no worktree name", () => {
 		const base = tempDir("buncargo-git-");
 		const repo = repository(base);

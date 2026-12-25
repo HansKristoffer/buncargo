@@ -57,10 +57,8 @@ function extractPgErrorSqlstate(body: Uint8Array): string | undefined {
 export function parsePgStartupReply(buf: Uint8Array): boolean | undefined {
 	if (buf.length === 0) return undefined;
 	const tag = buf[0];
-	// 'R' (Authentication*), 'Z' (ReadyForQuery), 'S' (ParameterStatus), 'K' (BackendKeyData)
-	if (tag === 0x52 || tag === 0x5a || tag === 0x53 || tag === 0x4b) {
-		return true;
-	}
+	// 'R' (Authentication*): the only first answer but an error.
+	if (tag === 0x52) return true;
 	if (tag === 0x45) {
 		if (buf.length < 5) return undefined;
 		const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);

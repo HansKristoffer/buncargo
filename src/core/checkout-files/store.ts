@@ -234,7 +234,7 @@ function tryTakeLock(lockDir: string, host: string): boolean {
 		return false; // released between the mkdir and the stat
 	}
 	if (isLockStale(holder, mtime, Date.now(), host, isProcessAlive)) {
-		// ponytail: two processes breaking the same stale lock can race, one
+		// Two processes breaking the same stale lock can race, one
 		// removing the lock the other just took. Both hold it for milliseconds
 		// and every write is a rename, so the cost is a lost update, not a
 		// torn file.

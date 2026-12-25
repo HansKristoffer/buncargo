@@ -192,8 +192,6 @@ describe("isOutdatedWatchdog", () => {
 	it("replaces only strictly older code, and one that recorded no version", () => {
 		expect(isOutdatedWatchdog({ version: "12.4.0" }, "13.0.0")).toBe(true);
 		expect(isOutdatedWatchdog({}, "13.0.0")).toBe(true);
-		// Equal or newer is left alone, so two current versions never take
-		// turns replacing each other.
 		expect(isOutdatedWatchdog({ version: "13.0.0" }, "13.0.0")).toBe(false);
 		expect(isOutdatedWatchdog({ version: "13.1.0" }, "13.0.0")).toBe(false);
 		expect(isOutdatedWatchdog({}, undefined)).toBe(false);

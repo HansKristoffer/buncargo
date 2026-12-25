@@ -27,7 +27,6 @@ import {
 	type RunEntry,
 	runPhase,
 } from "../../../core/run-registry";
-import { WATCHDOG_OWNER_DEAD_GRACE_MS } from "../../../core/watchdog-constants";
 import { describeSwept } from "../../../core/watchdog-loop";
 import { BASE_EXITS, defineCommand } from "../../command-spec";
 import type { LsJson } from "../../json-documents";
@@ -39,7 +38,7 @@ import * as log from "../../log";
  */
 export function describeFinishedRun(run: RunEntry, now: number): string {
 	const ended = runPhase(run, false) === "released" ? "released" : "owner gone";
-	const expiry = holdExpiry(run, WATCHDOG_OWNER_DEAD_GRACE_MS);
+	const expiry = holdExpiry(run);
 	if (!expiry) {
 		const kept = run.hold.kind === "checkout";
 		return kept ? `${ended}; held until this checkout is removed` : ended;

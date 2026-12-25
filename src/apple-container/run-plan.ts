@@ -1,16 +1,12 @@
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
 import { isRecord, toArray } from "hanzio";
 import {
 	containerNameFor,
 	sanitizeContainerName,
 } from "../container-runtime/container-name";
 import { splitCommandLine } from "../core/shell-quote";
-import type { ComposeDocument } from "../docker-compose";
-// Compose's substitution rules and the service fingerprint live with the
-// compose model, not with one backend: `docker compose` interpolates the file
-// itself and this backend has to reproduce it, so a second copy here is a
-// second thing to keep in step.
+import { type ComposeDocument, isBindSource } from "../docker-compose";
 import {
 	BUNCARGO_LABELS,
 	findUninterpolable,
@@ -21,36 +17,14 @@ import {
 import type { DockerComposeNode, DockerComposeServiceRaw } from "../types";
 
 /**
- * Translate the generated compose model into Apple `container` invocations.
- *
- * Apple's CLI has no compose equivalent, so this is where a compose service
- * becomes one `container run`. Everything here is pure: the caller executes the
- * argv arrays, which keeps the whole translation unit-testable without a
- * container runtime present.
- */
-
-/**
- * Compose keys dropped without a warning.
- *
- * Silently dropping a key a user wrote by hand is the worst outcome here, so
- * anything outside this set is reported. These three are the exceptions, all
- * because the preset builders emit them on every service: warning about them
- * would fire on every run and teach people to ignore the warning that matters.
- *
- * - `healthcheck`: buncargo polls the published port itself, so dropping the
- *   compose probe changes nothing observable.
- * - `depends_on`: honored, just as start order rather than as a condition.
- * - `restart`: buncargo owns the container lifecycle, starting them per `dev`
- *   run and stopping them from the watchdog, so a restart policy is not part of
- *   the contract either backend offers.
+ * Compose keys dropped without a warning, because presets emit them on every
+ * service. Any other key Apple has no equivalent for is reported.
  */
 const SILENTLY_DROPPED_KEYS = new Set(["healthcheck", "depends_on", "restart"]);
 
 /**
- * `container_name` is deliberately absent: the container is always named
- * `<project>-<service>` so exec, reuse and teardown all agree on one name
- * without threading a second one through. A user who sets it gets the warning
- * rather than a silently ignored key.
+ * `container_name` is left out, so a user who sets it is warned: exec, reuse
+ * and teardown share one name.
  */
 const TRANSLATED_KEYS = new Set([
 	"image",
@@ -111,39 +85,16 @@ export function volumeNameFor(projectName: string, volume: string): string {
 	return sanitizeContainerName(`${projectName}-${volume}`);
 }
 
-/** Whether a short-form volume source is a host path rather than a named volume. */
-function isPathSource(source: string): boolean {
-	return (
-		source.startsWith("/") ||
-		source.startsWith("./") ||
-		source.startsWith("../") ||
-		source.startsWith("~")
-	);
-}
-
-/**
- * A bind-mount source as an absolute host path.
- *
- * `~` is expanded here rather than left to `resolve`, which would treat it as
- * an ordinary directory name and mount a literal `~` folder under the project.
- */
+/** A host path, absolute. `resolve` alone would take `~` for a folder name. */
 function resolvePathSource(source: string, root: string): string {
 	if (source === "~" || source.startsWith("~/")) {
-		return resolve(homedir(), source.slice(1).replace(/^\//, ""));
+		return resolve(homedir(), source.slice(2));
 	}
 
-	return isAbsolute(source) ? source : resolve(root, source);
+	return resolve(root, source);
 }
 
-/**
- * Compose's two `command` / `entrypoint` forms as one argv.
- *
- * The list form is already argv. The string form is a command line, which
- * compose splits into words. Passing it through as a single argument would
- * hand the image one long argument it cannot parse. The typesense preset
- * writes the string form, so this is the difference between it starting and
- * printing its usage.
- */
+/** A `command` or `entrypoint` as argv, its string form split as Compose does. */
 function commandWords(value: DockerComposeNode | undefined): string[] {
 	if (typeof value === "string") return splitCommandLine(value);
 
@@ -152,9 +103,7 @@ function commandWords(value: DockerComposeNode | undefined): string[] {
 
 /** The host port of a `--publish` spec: `[ip:]host:container[/proto]`. */
 function hostPortOf(spec: string): number | undefined {
-	const parts = (spec.split("/")[0] ?? "").split(":");
-	if (parts.length < 2) return undefined;
-
+	const parts = spec.split("/")[0].split(":");
 	const port = Number.parseInt(parts.at(-2) ?? "", 10);
 
 	return Number.isFinite(port) ? port : undefined;
@@ -174,7 +123,7 @@ function mountArgs(
 	const source = volume.slice(0, separator);
 	const rest = volume.slice(separator + 1);
 
-	if (isPathSource(source)) {
+	if (isBindSource(source)) {
 		return {
 			args: ["--volume", `${resolvePathSource(source, context.root)}:${rest}`],
 		};
@@ -201,27 +150,22 @@ function memoryArg(value: DockerComposeNode): string {
 }
 
 /**
- * Order services so a dependency starts before its dependents.
- *
- * Compose `depends_on` conditions cannot be honored (Apple surfaces no health
- * state), so only the edge is used. A cycle falls back to declaration order
- * rather than throwing: refusing to start is worse than starting in the order
- * the user wrote.
+ * Order services so a dependency starts before its dependents. Only the edge
+ * counts, not its condition: Apple reports no health. A cycle is broken where
+ * it is met.
  */
 export function orderServices(
 	services: Record<string, DockerComposeServiceRaw>,
 ): string[] {
 	const names = Object.keys(services);
 	const ordered: string[] = [];
-	const state = new Map<string, "visiting" | "done">();
+	const visited = new Set<string>();
 
 	function visit(name: string): void {
-		const current = state.get(name);
-		if (current === "done" || current === "visiting") return;
+		if (visited.has(name)) return;
+		visited.add(name);
 
-		state.set(name, "visiting");
-
-		const dependsOn = services[name]?.depends_on;
+		const dependsOn = services[name].depends_on;
 		const dependencies = Array.isArray(dependsOn)
 			? dependsOn.map(String)
 			: isRecord(dependsOn)
@@ -231,7 +175,6 @@ export function orderServices(
 			if (services[dependency]) visit(dependency);
 		}
 
-		state.set(name, "done");
 		ordered.push(name);
 	}
 
@@ -262,14 +205,11 @@ function buildServicePlan(
 	}
 
 	const containerName = containerNameFor(projectName, serviceName);
-	// One hash for both questions: the service fingerprint `ensureServicesRunning`
-	// compares to skip `up`, and whether an existing container still matches.
-	// Computed here rather than read off the label so a caller that did not
-	// interpolate it gets the same value, not a second hash that disagrees and
-	// recreates the container on the next run.
+	// The hash `ensureServicesRunning` compares; another one here would recreate
+	// the container on the next run.
 	const configHash = serviceFingerprint(model, serviceName, env);
-	// The list form carries buncargo's own labels too: dropping it would leave
-	// a container that `down`, `ls` and the sweep cannot find by project.
+	// The list form carries buncargo's own labels too: without them `down`, `ls`
+	// and the sweep cannot find the container.
 	const labels = {
 		...normalizeComposeLabels(service.labels),
 		[BUNCARGO_LABELS.serviceHash]: configHash,
@@ -315,12 +255,8 @@ function buildServicePlan(
 	}
 
 	for (const [name, limit] of Object.entries(service.ulimits ?? {})) {
-		if (typeof limit === "number") {
-			args.push("--ulimit", `${name}=${limit}`);
-		} else if (limit?.soft !== undefined && limit.hard !== undefined) {
-			// Nothing holds a config to its types: half a limit is left out.
-			args.push("--ulimit", `${name}=${limit.soft}:${limit.hard}`);
-		}
+		const value = isRecord(limit) ? `${limit.soft}:${limit.hard}` : limit;
+		args.push("--ulimit", `${name}=${value}`);
 	}
 
 	for (const path of toArray(service.tmpfs)) {

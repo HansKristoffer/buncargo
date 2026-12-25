@@ -50,9 +50,8 @@ export async function dockerInteractiveExecArgv(
 }
 
 /**
- * Probe the running container directly. Compose reparses the whole project on
- * every exec and can take longer than the probe's two-second budget even when
- * Postgres is ready. The lookup and the exec share that budget.
+ * Run in the container directly: Compose reparses the whole project on every
+ * exec, which can outlast the budget the lookup and the exec share.
  */
 export async function execInDockerService(
 	request: ExecInServiceRequest,

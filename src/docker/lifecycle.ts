@@ -1,10 +1,8 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import {
-	cliFailure,
-	type RuntimeCliResult,
-} from "../container-runtime/runtime-cli";
+import { getErrorMessage } from "hanzio";
+import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
 import type {
 	ContainerDownRequest,
 	ContainerUpRequest,
@@ -19,6 +17,7 @@ import {
 	dockerDaemonStateFrom,
 	dockerUnavailableError,
 } from "./preflight";
+import { listDockerComposeResources } from "./project-resources";
 import { composeFileForEngine } from "./start-interval";
 import { removeDockerVolumes } from "./volumes";
 
@@ -200,8 +199,12 @@ export async function stopContainers(
 			throw new Error(message);
 		}
 
-		const keptVolumes = `Docker is not running, so the volumes of ${projectName} were not removed. Start Docker, then run again.`;
-		if (removeVolumes) throw new Error(keptVolumes);
+		if (removeVolumes || request.runtimeRequired) {
+			const kept = removeVolumes ? "volumes" : "containers";
+			throw new Error(
+				`Docker is not running, so the ${kept} of ${projectName} were not removed. Start Docker, then run again.`,
+			);
+		}
 
 		if (verbose) {
 			console.log(formatStep("ℹ Docker is not running. Nothing to stop."));
@@ -213,27 +216,16 @@ export async function stopContainers(
 	// Without the file, Compose's own project label names the volumes: an exact
 	// match, so another project's volumes are never among them.
 	if (removeVolumes && !file) {
-		const listed = await runDockerAsync(
-			binary,
-			[
-				"volume",
-				"ls",
-				"-q",
-				"--filter",
-				`label=com.docker.compose.project=${projectName}`,
-			],
-			{ signal, timeoutMs: 30_000 },
-		);
-		if (!listed.ok) {
+		const volumes = await listDockerComposeResources("volume", binary, {
+			project: projectName,
+			signal,
+		}).catch((error) => {
+			signal?.throwIfAborted();
 			throw new Error(
-				`Removed ${projectName}'s containers but could not list its volumes: ${cliFailure(listed, "docker volume ls")}`,
+				`Removed ${projectName}'s containers but could not list its volumes: ${getErrorMessage(error)}`,
 			);
-		}
-
-		const names = listed.stdout
-			.split("\n")
-			.map((line) => line.trim())
-			.filter(Boolean);
+		});
+		const names = volumes.map((volume) => volume.name);
 		const kept = await removeDockerVolumes(names, binary);
 		if (kept.length > 0) {
 			const keptList = kept.map(({ name, error }) => `${name} (${error})`);

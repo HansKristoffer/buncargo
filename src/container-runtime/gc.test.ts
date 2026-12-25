@@ -2,34 +2,14 @@ import { describe, expect, it } from "bun:test";
 import type { CheckoutPresence } from "../core/checkout-presence";
 import type { OffsetClaim } from "../core/offset-claims";
 import { runEntry } from "../core/run-registry.testing";
-import type { BuncargoContainer, BuncargoVolume } from "../types";
+import { inventoryContainer, inventoryVolume } from "./fake-runtime.testing";
 import { planGc, staleDeletedClaims } from "./gc";
 
 const NOW = Date.parse("2026-11-24T12:00:00.000Z");
 const HOUR = 3_600_000;
 
-function container(
-	project: string,
-	root: string,
-	state = "running",
-): BuncargoContainer {
-	return {
-		id: `${project}-id`,
-		name: project,
-		state,
-		status: state,
-		ports: "",
-		project,
-		root,
-		worktree: "",
-		service: "db",
-		runtime: "docker",
-	};
-}
-
-function volume(name: string, project?: string): BuncargoVolume {
-	return { name, project, runtime: "docker" };
-}
+const container = (project: string, root: string, state?: string) =>
+	inventoryContainer({ project, root, state });
 
 function claim(
 	projectName: string,
@@ -85,11 +65,11 @@ describe("planGc", () => {
 				container("foreign-stack", gone, "running"),
 			],
 			volumes: [
-				volume("app-live_pg", "app-live"),
-				volume("app-idle_pg", "app-idle"),
-				volume("app-gone_pg", "app-gone"),
-				volume("app-unreadable_pg", "app-unreadable"),
-				volume("foreign_pg", "foreign-stack"),
+				inventoryVolume("app-live_pg", "app-live"),
+				inventoryVolume("app-idle_pg", "app-idle"),
+				inventoryVolume("app-gone_pg", "app-gone"),
+				inventoryVolume("app-unreadable_pg", "app-unreadable"),
+				inventoryVolume("foreign_pg", "foreign-stack"),
 			],
 			runs: [liveRun],
 			alive: (run) => run.sessionId === "s-live",

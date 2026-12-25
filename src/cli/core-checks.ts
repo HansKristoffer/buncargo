@@ -184,7 +184,7 @@ function coreChecks(
 
 	// A fresh worktree has none, and every app then fails on its first import
 	// (`tsgo: command not found`) after the containers were already started.
-	// ponytail: presence only; a lockfile edit since the install is not caught.
+	// Presence only: a lockfile edit since the install is not caught.
 	if (declaresDependencies(env.root)) {
 		const manager = detectPackageManager(env.root);
 		checks.push({

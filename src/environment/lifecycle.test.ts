@@ -327,8 +327,6 @@ describe("startup modes and hooks", () => {
 	});
 
 	it("an app-only start ensures the watchdog once its apps are up, unless told not to", async () => {
-		// The watchdog lists live runs to BuncargoBar on the tailnet, and a run
-		// without containers is in the registry for its apps alone.
 		for (const watchdog of [true, false]) {
 			const { ctx, events, lifecycle } = fixture();
 			ctx.apps.site = resolveApp({

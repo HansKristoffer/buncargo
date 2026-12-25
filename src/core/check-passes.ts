@@ -12,6 +12,7 @@ import {
 } from "./json-shape";
 import { readJsonDocument, writeJsonDocument } from "./registry-file";
 import { projectStateFilePath, STATE_DIRNAME } from "./state-paths";
+import { formatDuration } from "./style";
 import { buncargoVersion } from "./version";
 
 /**
@@ -164,14 +165,9 @@ export async function recordPasses(
 	});
 }
 
-function ago(milliseconds: number): string {
-	const seconds = Math.max(0, Math.round(milliseconds / 1000));
-	return seconds < 60 ? `${seconds}s ago` : `${Math.round(seconds / 60)}m ago`;
-}
-
 /** `passed 14s ago in `buncargo check``: the run a reused pass came from. */
 export function describePass(pass: RecordedPass, now: number): string {
-	return `passed ${ago(now - pass.at)} in \`${pass.by}\``;
+	return `passed ${formatDuration(now - pass.at)} ago in \`${pass.by}\``;
 }
 
 /** What a later run calls this one, from its arguments: `buncargo check --staged`. */

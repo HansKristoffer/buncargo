@@ -2,16 +2,14 @@ import { describe, expect, it } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	fakeRuntime,
-	listedAs,
+	inventoryContainer,
+	recordingRuntime,
 } from "../container-runtime/fake-runtime.testing";
-import type { ContainerDownRequest } from "../container-runtime/types";
 import { claimOffset } from "../core/offset-claims";
 import { readRemovals } from "../core/removal-log";
 import { publishRun } from "../core/run-registry";
 import { runEntry } from "../core/run-registry.testing";
 import { useTempHome } from "../core/test-env.testing";
-import type { BuncargoContainer } from "../types";
 import { stopAllBuncargoEnvironments } from "./stop-all";
 
 // The registry and claims decide which stacks are this user's, so they come
@@ -23,35 +21,16 @@ function container(
 	root: string,
 	service: string,
 	runtime: "docker" | "apple" = "docker",
-): BuncargoContainer {
-	return {
-		id: `${project}-${service}`,
-		name: `${project}-${service}`,
-		state: "exited",
-		status: "Exited (0) 2 hours ago",
-		ports: "",
+) {
+	const id = `${project}-${service}`;
+	return inventoryContainer({
+		id,
 		project,
 		root,
-		worktree: "",
 		service,
 		runtime,
-	};
-}
-
-function stubRuntime(
-	name: "docker" | "apple",
-	containers: BuncargoContainer[],
-) {
-	const downs: ContainerDownRequest[] = [];
-	const runtime = fakeRuntime({
-		name,
-		displayName: name,
-		containers: async () => containers.map(listedAs),
-		down: async (request: ContainerDownRequest) => {
-			downs.push(request);
-		},
+		state: "exited",
 	});
-	return { runtime, downs };
 }
 
 function claim(projectName: string, root: string) {
@@ -69,14 +48,16 @@ describe("dev --down --all", () => {
 				root: "/apple",
 			}),
 		);
-		const docker = stubRuntime("docker", [
+		const docker = recordingRuntime([
 			container("gey-main", "/repo", "postgres"),
 			container("gey-main", "/repo", "redis"),
 			container("lullu-wt", "/wt", "postgres"),
 		]);
-		const apple = stubRuntime("apple", [
-			container("gey-apple", "/apple", "postgres", "apple"),
-		]);
+		const apple = recordingRuntime(
+			[container("gey-apple", "/apple", "postgres", "apple")],
+			[],
+			"apple",
+		);
 
 		await stopAllBuncargoEnvironments([docker.runtime, apple.runtime]);
 
@@ -101,17 +82,18 @@ describe("dev --down --all", () => {
 	});
 
 	it("leaves stacks no run or claim of this user's names", async () => {
-		// Another user's stacks on a shared daemon, or ones whose state was
-		// wiped: listed with the command that removes each, never removed.
+		// Another user's stacks on a shared daemon, or ones whose state was wiped.
 		claim("gey-main", "/repo");
 		claim("gey-other", "/somewhere-else");
-		const docker = stubRuntime("docker", [
+		const docker = recordingRuntime([
 			container("gey-main", "/repo", "postgres"),
 			container("gey-other", "/home/runner/work", "postgres"),
 		]);
-		const apple = stubRuntime("apple", [
-			container("theirs", "/home/runner/apple", "postgres", "apple"),
-		]);
+		const apple = recordingRuntime(
+			[container("theirs", "/home/runner/apple", "postgres", "apple")],
+			[],
+			"apple",
+		);
 
 		await stopAllBuncargoEnvironments([docker.runtime, apple.runtime]);
 
@@ -125,7 +107,7 @@ describe("dev --down --all", () => {
 		mkdirSync(join(home(), ".buncargo"), { recursive: true });
 		writeFileSync(join(home(), ".buncargo", "runs.json"), "{ not json");
 		claim("gey-main", "/repo");
-		const docker = stubRuntime("docker", [
+		const docker = recordingRuntime([
 			container("gey-main", "/repo", "postgres"),
 		]);
 		await expect(stopAllBuncargoEnvironments([docker.runtime])).rejects.toThrow(
@@ -135,7 +117,7 @@ describe("dev --down --all", () => {
 	});
 
 	it("does nothing without a runtime or without containers", async () => {
-		const docker = stubRuntime("docker", []);
+		const docker = recordingRuntime([]);
 		await stopAllBuncargoEnvironments([]);
 		await stopAllBuncargoEnvironments([docker.runtime]);
 		expect(docker.downs).toEqual([]);

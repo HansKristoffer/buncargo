@@ -171,7 +171,7 @@ describe("naming a reused pass", () => {
 			"passed 14s ago in `buncargo check --staged`",
 		);
 		expect(describePass(pass, 1_000_000 + 12 * 60_000)).toBe(
-			"passed 12m ago in `buncargo check --staged`",
+			"passed 12m 0s ago in `buncargo check --staged`",
 		);
 	});
 

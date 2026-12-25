@@ -7,7 +7,7 @@ import {
 import { recordEvents, removalActor } from "../core/removal-log";
 import { readLiveRuns } from "../core/run-registry";
 import { formatStep, formatWarn } from "../core/style";
-import type { BuncargoContainer, ContainerRuntimeName } from "../types";
+import type { BuncargoContainer } from "../types";
 import {
 	buncargoContainersOn,
 	containerPortOwners,
@@ -20,7 +20,6 @@ import type { ContainerRuntimeAdapter } from "./types";
 /** A stack this checkout left under a project name it no longer runs under. */
 export interface StaleStack {
 	projectName: string;
-	runtime: ContainerRuntimeName;
 	/** The ports this run wants that it publishes. */
 	ports: number[];
 }
@@ -34,7 +33,6 @@ export interface StaleStack {
 export function findStaleStacks(
 	owners: ReadonlyMap<number, PortContainerOwner>,
 	checkout: CheckoutStacks,
-	runtime: ContainerRuntimeName,
 	wantedPorts: ReadonlySet<number>,
 ): StaleStack[] {
 	const stacks = new Map<string, StaleStack>();
@@ -45,11 +43,7 @@ export function findStaleStacks(
 		const projectName = staleStackProject(owner, checkout);
 		if (!projectName) continue;
 
-		const stack = stacks.get(projectName) ?? {
-			projectName,
-			runtime,
-			ports: [],
-		};
+		const stack = stacks.get(projectName) ?? { projectName, ports: [] };
 		stack.ports.push(port);
 		stacks.set(projectName, stack);
 	}
@@ -61,12 +55,9 @@ type StaleStackDecision = { remove: true } | { remove: false; reason: string };
 
 /**
  * Whether a stale stack may be removed, decided under its lifecycle lock.
- *
- * `down` acts on the project name alone, so the whole project must be this
- * checkout's: a name two checkouts share (`worktreeIsolation: false`) can
- * carry this root on the container that holds the port and another root on
- * the rest. And a live run under that name, from any checkout, is somebody's
- * run rather than a leftover.
+ * `down` acts on the project name alone, which checkouts can share
+ * (`worktreeIsolation: false`), so every container must be this checkout's
+ * and no checkout may have a live run under the name.
  */
 export function decideStaleStack(input: {
 	projectName: string;
@@ -99,20 +90,10 @@ export function decideStaleStack(input: {
 	return { remove: true };
 }
 
-export interface ReplaceStaleStacksResult {
-	replaced: StaleStack[];
-	kept: { stack: StaleStack; reason: string }[];
-}
-
 /**
  * `dev --replace-stale` and `start({ replaceStaleStacks: true })`: remove the
  * stacks this checkout left under an old project name that hold the ports
- * this run wants, before those ports are allocated, so the run keeps its
- * block instead of moving off it.
- *
- * Containers and networks only, through the runtime's own `down`: the old
- * stack's volumes stay, as every teardown but `--reset` and `prune` leaves
- * them.
+ * this run wants, before those ports are allocated. Their volumes stay.
  *
  * @param wantedPorts The block this run would take: the lockfile's, or the
  * unprobed preview's when there is none.
@@ -124,15 +105,14 @@ export async function replaceStaleStacks(
 	wantedPorts: readonly number[],
 	runtimes: readonly ContainerRuntimeAdapter[],
 	options: { signal?: AbortSignal; verbose?: boolean } = {},
-): Promise<ReplaceStaleStacksResult> {
+): Promise<void> {
 	const { signal, verbose = true } = options;
-	const result: ReplaceStaleStacksResult = { replaced: [], kept: [] };
 	const wanted = new Set(wantedPorts);
 
 	const found = await Promise.all(
 		runtimes.map(async (runtime) => {
 			const owners = await containerPortOwners(runtime, signal);
-			const stacks = findStaleStacks(owners, checkout, runtime.name, wanted);
+			const stacks = findStaleStacks(owners, checkout, wanted);
 			return { runtime, stacks };
 		}),
 	);
@@ -184,8 +164,6 @@ export async function replaceStaleStacks(
 			});
 
 			if (!decision.remove) {
-				result.kept.push({ stack, reason: decision.reason });
-
 				if (verbose) {
 					console.warn(
 						formatWarn(
@@ -196,7 +174,6 @@ export async function replaceStaleStacks(
 				continue;
 			}
 
-			result.replaced.push(stack);
 			await recordEvents([
 				{
 					kind: "containers",
@@ -210,22 +187,18 @@ export async function replaceStaleStacks(
 			]);
 		}
 	}
-
-	return result;
 }
 
 /**
- * {@link replaceStaleStacks} on the selected runtime, then every other one
- * this machine could have. The others are not probed: one that is not there
- * fails its listing, which reads as "no stale stack". The selected one is, so
- * a flag that could not look says so instead of doing nothing in silence.
+ * {@link replaceStaleStacks} on every runtime this machine could have. Only
+ * the selected one is probed, to say when it could not be looked at.
  */
 export async function replaceStaleStacksOn(
 	selected: ContainerRuntimeAdapter,
 	checkout: CheckoutStacks,
 	wantedPorts: readonly number[],
 	options: { signal?: AbortSignal; verbose?: boolean } = {},
-): Promise<ReplaceStaleStacksResult> {
+): Promise<void> {
 	if (!isRuntimeUp(selected)) {
 		console.warn(
 			formatWarn(
@@ -237,7 +210,7 @@ export async function replaceStaleStacksOn(
 	const others = containerRuntimeCandidates().filter(
 		(candidate) => candidate.name !== selected.name,
 	);
-	return replaceStaleStacks(
+	await replaceStaleStacks(
 		checkout,
 		wantedPorts,
 		[selected, ...others],

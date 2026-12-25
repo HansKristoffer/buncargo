@@ -298,9 +298,7 @@ describe("parseDockerHealth", () => {
 
 /** The buncargo containers in a Docker listing of `lines`. */
 async function inventoryOf(...lines: string[]) {
-	const fake = fakeDocker({ ps: { stdout: `${lines.join("\n")}\n` } });
-	const listed = await listDockerContainersAsync(fake.binary);
-	return buncargoContainersOf(listed, "docker");
+	return buncargoContainersOf(await listing(...lines), "docker");
 }
 
 describe("a Docker listing as the inventory", () => {

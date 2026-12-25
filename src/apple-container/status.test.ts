@@ -7,11 +7,8 @@ import {
 } from "../container-runtime/containers";
 import type { RuntimeCliResult } from "../container-runtime/runtime-cli";
 import type { AppleContainerCli } from "./cli";
-import {
-	appleContainers,
-	formatPublishedPorts,
-	parseAppleContainers,
-} from "./status";
+import { appleContainers, parseAppleContainers } from "./status";
+import { listAppleVolumes } from "./volumes";
 
 const LS_JSON = JSON.stringify([
 	{
@@ -30,7 +27,7 @@ const LS_JSON = JSON.stringify([
 					hostAddress: "0.0.0.0",
 					hostPort: 5433,
 					containerPort: 5432,
-					protocol: "tcp",
+					proto: "tcp",
 				},
 			],
 		},
@@ -99,17 +96,6 @@ describe("parseAppleContainers", () => {
 		expect(parseAppleContainers(LS_JSON)?.[1]?.runtimeState).toBe("stopped");
 	});
 
-	it("accepts string port entries", () => {
-		const [container] =
-			parseAppleContainers(
-				JSON.stringify([
-					{ id: "x", status: "running", ports: ["0.0.0.0:8080:80/tcp"] },
-				]),
-			) ?? [];
-		expect(container?.ports).toEqual([8080]);
-		expect(container?.portsText).toBe("0.0.0.0:8080->80/tcp");
-	});
-
 	it("returns nothing for empty output, and no inventory for output that is not JSON", () => {
 		expect(parseAppleContainers("")).toEqual([]);
 		expect(parseAppleContainers("not json")).toBeUndefined();
@@ -119,16 +105,6 @@ describe("parseAppleContainers", () => {
 		expect(
 			parseAppleContainers(JSON.stringify([{ status: "running" }])),
 		).toEqual([]);
-	});
-});
-
-describe("formatPublishedPorts", () => {
-	it("renders the docker-style mapping the CLI prints", () => {
-		expect(
-			formatPublishedPorts([
-				{ hostAddress: "0.0.0.0", hostPort: 5433, containerPort: 5432 },
-			]),
-		).toBe("0.0.0.0:5433->5432/tcp");
 	});
 });
 
@@ -172,14 +148,6 @@ describe("Apple's project service states", () => {
 		]);
 		expect(
 			await projectServiceStates(listing(stubCli(LS_JSON)), "other"),
-		).toEqual([]);
-	});
-
-	// A runtime that cannot answer throws instead (`buncargoContainersOn`
-	// above): an empty project is a removal the watch reports.
-	it("reports no services only when the runtime answers with none", async () => {
-		expect(
-			await projectServiceStates(listing(stubCli("[]")), "gey-main"),
 		).toEqual([]);
 	});
 });
@@ -312,5 +280,16 @@ describe("probing a port at Apple's container address", () => {
 			),
 		).toBe(false);
 		expect(await probe(stubCli(liveRecord({ ports })))).toBe(false);
+	});
+});
+
+describe("listAppleVolumes", () => {
+	it("throws on output that is not JSON, rather than reading names from it", async () => {
+		expect(await listAppleVolumes(stubCli('[{"name":"gey-data"}]'))).toEqual([
+			{ name: "gey-data", runtime: "apple" },
+		]);
+		await expect(
+			listAppleVolumes(stubCli("Error: XPC timeout\nplease retry")),
+		).rejects.toThrow(/not JSON/);
 	});
 });

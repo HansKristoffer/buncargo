@@ -77,7 +77,6 @@ export const pidRouteOwners: RouteOwners = async () => pidOwnerAlive;
 export class HostsRouteConflictError extends Error implements TaggedError {
 	readonly _tag = "HostsRouteConflict";
 	readonly hostname: string;
-	readonly ownerRoot: string;
 
 	constructor(hostname: string, owner: HostsRoute) {
 		const pid = routeOwnerPid(owner);
@@ -87,7 +86,6 @@ export class HostsRouteConflictError extends Error implements TaggedError {
 		);
 		this.name = "HostsRouteConflictError";
 		this.hostname = hostname;
-		this.ownerRoot = owner.root;
 	}
 }
 

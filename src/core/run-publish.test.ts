@@ -274,8 +274,6 @@ describe("published run ownership", () => {
 		expect(await readLiveRuns()).toHaveLength(1);
 	});
 	it("stops an app the spawner recorded, with its identity", async () => {
-		// `stop` refuses to signal an app whose entry has no identity, so the
-		// spawner has to record one with the pid.
 		const env = source("session-d");
 		const run = await publish(env, { apps: WEB });
 		const app = Bun.spawn(

@@ -25,8 +25,6 @@ describe("resolvePrimaryApp", () => {
 		expect(resolvePrimaryApp({ apps, selected: ["api"] })).toBe("api");
 	});
 
-	// Pointing "open" at an app this run did not start is worse than falling
-	// through to one it did.
 	it("ignores a configured app that is not running", () => {
 		expect(
 			resolvePrimaryApp({

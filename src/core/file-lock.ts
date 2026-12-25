@@ -12,7 +12,6 @@ const LOCK_TIMEOUT_MS = 5000;
 export class FileLockTimeoutError extends Error implements TaggedError {
 	readonly _tag = "FileLockTimeout";
 	readonly timeout = true as const;
-	readonly code = "BUNCARGO_LOCK_TIMEOUT";
 	constructor(
 		readonly target: string,
 		readonly timeoutMs: number,

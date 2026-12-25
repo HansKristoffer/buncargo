@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
-import { useTempDirs } from "../core/test-env.testing";
+import { useTempDirs, withEnv } from "../core/test-env.testing";
 import { useFakeDocker } from "./fake-docker.testing";
 import {
 	listDockerVolumes,
@@ -13,8 +13,8 @@ const tempDir = useTempDirs();
 
 describe("listDockerVolumes", () => {
 	it("throws when Docker cannot list, rather than answering none", async () => {
-		// An empty answer read as "no volume left", which let the sweep retire
-		// the claim that names a deleted checkout's volumes.
+		// Read as "no volume left", an empty answer lets the sweep retire the
+		// claim that names a deleted checkout's volumes.
 		const fake = fakeDocker({
 			volume: { stderr: "Cannot connect to the Docker daemon", exitCode: 1 },
 		});
@@ -84,21 +84,17 @@ describe("readDockerVolumeSizes", () => {
 				});
 			},
 		});
-		const previousHost = process.env.DOCKER_HOST;
-		const previousContext = process.env.DOCKER_CONTEXT;
-		process.env.DOCKER_HOST = `unix://${sock}`;
-		delete process.env.DOCKER_CONTEXT;
 		try {
-			expect(await readDockerVolumeSizes()).toEqual(
-				new Map([["app-a_db", 12345]]),
+			await withEnv(
+				{ DOCKER_HOST: `unix://${sock}`, DOCKER_CONTEXT: undefined },
+				async () =>
+					expect(await readDockerVolumeSizes()).toEqual(
+						new Map([["app-a_db", 12345]]),
+					),
 			);
 			expect(seenPath).toBe("/system/df?type=volume");
 		} finally {
 			server.stop(true);
-			if (previousHost === undefined) delete process.env.DOCKER_HOST;
-			else process.env.DOCKER_HOST = previousHost;
-			if (previousContext === undefined) delete process.env.DOCKER_CONTEXT;
-			else process.env.DOCKER_CONTEXT = previousContext;
 		}
 	});
 

@@ -30,6 +30,7 @@ export class SecretsError extends Error implements TaggedError {
  */
 export class InfisicalLoginError extends SecretsError {
 	override readonly _tag = "InfisicalLogin";
+	/** What a caller of `start()` reads off the rejection. */
 	readonly code = "INFISICAL_AUTH_EXPIRED";
 	readonly failureCode: RunFailureCode = "INFISICAL_AUTH_EXPIRED";
 	readonly login: string;

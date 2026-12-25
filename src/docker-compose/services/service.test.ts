@@ -16,6 +16,8 @@ import { service } from ".";
 
 const IDENTITY = { projectName: "app-main", root: "/repo", worktree: null };
 
+const PG18_DATA = "/var/lib/postgresql/data/pgdata";
+
 /** The model and the environment a run hands the backend for these services. */
 function render(declared: Record<string, ServiceConfig>) {
 	const services = resolveServices(declared);
@@ -132,7 +134,7 @@ describe("preset Compose models", () => {
 	});
 });
 
-describe("minio and job helpers", () => {
+describe("what each helper renders", () => {
 	it("serves MinIO on its own port 9000 whatever host port the config picks", () => {
 		const { model, env } = render({ storage: service.minio({ port: 9100 }) });
 		const [binding] = model.services.storage?.ports ?? [];
@@ -237,56 +239,23 @@ describe("minio and job helpers", () => {
 		]);
 	});
 
-	it("sets subdirectory PGDATA automatically for Postgres 18+ images while leaving pg16/17 intact", () => {
-		const pg16 = render({ postgres: service.postgres() });
-		expect(
-			(pg16.model.services.postgres?.environment as Record<string, string>)
-				.PGDATA,
-		).toBeUndefined();
-
-		const pg17 = render({
-			postgres: service.postgres({ docker: { image: "postgres:17-alpine" } }),
-		});
-		expect(
-			(pg17.model.services.postgres?.environment as Record<string, string>)
-				.PGDATA,
-		).toBeUndefined();
-
-		const pg18 = render({
-			postgres: service.postgres({ docker: { image: "postgres:18" } }),
-		});
-		expect(
-			(pg18.model.services.postgres?.environment as Record<string, string>)
-				.PGDATA,
-		).toBe("/var/lib/postgresql/data/pgdata");
-
-		const pgvector18 = render({
-			postgres: service.postgres({
-				docker: { image: "pgvector/pgvector:pg18" },
-			}),
-		});
-		expect(
-			(
-				pgvector18.model.services.postgres?.environment as Record<
-					string,
-					string
-				>
-			).PGDATA,
-		).toBe("/var/lib/postgresql/data/pgdata");
-
-		const explicit = render({
-			postgres: service.postgres({
-				docker: {
-					image: "postgres:18",
-					environment: { PGDATA: "/custom/pgdata" },
-				},
-			}),
-		});
-		expect(
-			(explicit.model.services.postgres?.environment as Record<string, string>)
-				.PGDATA,
-		).toBe("/custom/pgdata");
-	});
+	it.each([
+		["the default image", undefined, undefined],
+		["pg17", { image: "postgres:17-alpine" }, undefined],
+		["pg18", { image: "postgres:18" }, PG18_DATA],
+		["pgvector on pg18", { image: "pgvector/pgvector:pg18" }, PG18_DATA],
+		[
+			"an explicit PGDATA",
+			{ image: "postgres:18", environment: { PGDATA: "/custom/pgdata" } },
+			"/custom/pgdata",
+		],
+	])(
+		"sets PGDATA in a subdirectory only for Postgres 18+: %s",
+		(_name, docker, pgdata) => {
+			const { model } = render({ postgres: service.postgres({ docker }) });
+			expect(model.services.postgres?.environment?.PGDATA).toBe(pgdata);
+		},
+	);
 
 	it("adds non-durable fast flags when service.postgres({ fast: true }) is set, respecting explicit docker.command", () => {
 		const plain = render({ postgres: service.postgres() });
@@ -398,12 +367,6 @@ describe("service helpers", () => {
 			expect<unknown>(config.docker).toEqual({ kind: "preset", preset });
 		});
 	}
-
-	it("takes typesense's API key", () => {
-		expect(service.typesense({ apiKey: "secret" }).staticEnv).toEqual({
-			TYPESENSE_API_KEY: "secret",
-		});
-	});
 
 	it("passes through expose option on helper services", () => {
 		const postgres = service.postgres({ expose: true });

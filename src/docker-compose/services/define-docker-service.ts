@@ -19,13 +19,7 @@ import {
 interface DockerServiceFactoryInput {
 	serviceKey: string;
 	config: ResolvedComposeService;
-	/**
-	 * The resolved backend that will run this service.
-	 *
-	 * Only for the few places the two runtimes genuinely differ; a preset that
-	 * branches on this for anything cosmetic makes the generated model harder
-	 * to reason about than the difference is worth.
-	 */
+	/** The resolved backend, only for where the two runtimes genuinely differ. */
 	runtime?: ContainerRuntimeName;
 }
 
@@ -146,7 +140,7 @@ export function defineDockerService<
 			bind: options?.bind,
 			healthCheck: options?.healthCheck ?? input.defaults.healthCheck,
 			serviceName: options?.serviceName,
-			// The preset's own row, which TServiceConfig names as its env map.
+			// Each preset derives its `TServiceConfig` env from this same map.
 			env: BUILT_IN_SERVICE_ENV_VARS[input.preset] as TServiceConfig["env"],
 			docker: {
 				kind: "preset",

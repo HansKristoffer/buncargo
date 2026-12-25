@@ -31,11 +31,7 @@ export function isAppleContainerInstalled(): boolean {
 	return isAppleContainerSupported() && createAppleContainerCli().found;
 }
 
-/**
- * What `container system status` says. A stopped system service, an
- * unsupported machine or a missing binary runs nothing; a status that did not
- * come back in time may be a service running every container we have.
- */
+/** An unsupported machine or a missing binary runs nothing. */
 export function appleContainerAvailability(
 	cli: AppleContainerCli,
 ): RuntimeAvailability {
@@ -45,9 +41,8 @@ export function appleContainerAvailability(
 }
 
 /**
- * What one `container system status` said. Only a status that answered
- * reads as down; one cut off at its timeout may be a service running every
- * container a checkout has.
+ * Only a status that answered reads as down: one cut off may be a service
+ * running every container.
  */
 export function appleAvailabilityFromStatus(
 	status: RuntimeCliResult,
@@ -65,9 +60,8 @@ export function appleAvailabilityFromStatus(
 }
 
 /**
- * What a run does about a system service that is down, as Docker does with
- * its daemon: CI never starts one but waits for one a runner is still
- * bringing up; locally it is started unless the caller said not to.
+ * What a run does about a system service that is down. Without `autoStart`,
+ * which defaults to off in CI, CI waits for the one its runner is bringing up.
  */
 export function appleStartAction(
 	autoStart: boolean,
@@ -80,10 +74,8 @@ export function appleStartAction(
 const START_REMEDIATION = `Run \`${APPLE_CONTAINER_COMMAND} system start\` and try again, or set docker.runtime: "docker".`;
 
 /**
- * What fixes a `container system start` that failed. A machine that never
- * ran the runtime has no kernel, and the start stops at the prompt that
- * offers one: that needs the command run once in a terminal, which no retry
- * of ours replaces.
+ * What fixes a `container system start` that failed. Without a kernel it stops
+ * at the prompt that offers one, which only a run in a terminal can answer.
  */
 export function appleStartFailureRemediation(
 	started: RuntimeCliResult,
@@ -100,12 +92,8 @@ export function appleStartFailureRemediation(
 }
 
 /**
- * Bring the Apple container services up, or explain how to.
- *
- * Auto-start deliberately does not pass `--enable-kernel-install`: on a host
- * that has never run the runtime, that flag would install a kernel without
- * asking, and without it the command prompts and would hang a non-interactive
- * spawn. Both are worse than telling the user to run the one-time setup.
+ * Bring the Apple container services up, or explain how to. Never passes
+ * `--enable-kernel-install`, which installs a kernel without asking.
  */
 export async function ensureAppleContainerRunning(
 	cli: AppleContainerCli,
@@ -164,21 +152,15 @@ export async function ensureAppleContainerRunning(
 		if (!started.ok && !(await running())) {
 			throw unavailable(appleStartFailureRemediation(started));
 		}
+	} else if (verbose) {
+		console.log(formatWait("Waiting for Apple container..."));
 	}
 
-	let polls = 0;
-	const ready = await pollUntil(
-		() => {
-			if (polls++ > 0 && verbose) {
-				const elapsed = Math.round(
-					(timeoutMs - remainingTime(deadline)) / 1000,
-				);
-				console.log(formatWait(`Waiting for Apple container... (${elapsed}s)`));
-			}
-			return running();
-		},
-		{ timeoutMs: remainingTime(deadline), intervalMs: 1000, signal },
-	);
+	const ready = await pollUntil(running, {
+		timeoutMs: remainingTime(deadline),
+		intervalMs: 1000,
+		signal,
+	});
 	if (ready) {
 		if (verbose) console.log(formatDone("Apple container is ready"));
 		return;
