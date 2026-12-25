@@ -49,8 +49,7 @@ process.env.BUNCARGO_WATCHDOG_PARENT = `${process.pid}:${readProcessIdentity(pro
 
 const basePath = process.env.PATH ?? "";
 const realHome = REAL_MACHINE_SUITES.some((name) => optedIn(name));
-const stubRuntimes =
-	!optedIn("BUNCARGO_TEST_APPLE_CONTAINER") && process.platform !== "win32";
+const stubRuntimes = !optedIn("BUNCARGO_TEST_APPLE_CONTAINER");
 
 function stubRuntimeCommands() {
 	const directory = mkdtempSync(join(tmpdir(), "buncargo-test-runtimes-"));
@@ -88,9 +87,7 @@ function isolate() {
 	// run removes.
 	// Under `/tmp`, not macOS's long `/var/folders/…/T`: a Functions emulator
 	// socket inside must stay under 104 bytes.
-	const tempParents = mkdtempSync(
-		join(process.platform === "win32" ? tmpdir() : "/tmp", "bc-test-tmp-"),
-	);
+	const tempParents = mkdtempSync("/tmp/bc-test-tmp-");
 	process.env.BUNCARGO_TEMP_PARENTS = tempParents;
 	const home = realHome
 		? undefined

@@ -5,22 +5,16 @@
 "use strict";
 
 module.exports = function faReexportLoader(source) {
-	const opts =
-		this && typeof this.getOptions === "function" ? this.getOptions() : {};
-	const allowed = new Set(Array.isArray(opts?.packages) ? opts.packages : []);
-	if (allowed.size === 0) return source;
-
+	const { packages } = this.getOptions();
 	const reexportRe =
 		/export\s*\{([^}]*)\}\s*from\s*(['"])(@fortawesome\/[a-z0-9-]+-svg-icons)\2\s*;?/g;
 
-	let changed = false;
-	const out = source.replace(reexportRe, (full, body, quote, pkg) => {
-		if (!allowed.has(pkg)) return full;
+	return source.replace(reexportRe, (full, body, quote, pkg) => {
+		if (!packages.includes(pkg)) return full;
 		const rawSpecs = body
 			.split(",")
 			.map((s) => s.trim())
 			.filter(Boolean);
-		if (rawSpecs.length === 0) return full;
 
 		const iconExports = [];
 		const remaining = [];
@@ -45,7 +39,6 @@ module.exports = function faReexportLoader(source) {
 			}
 		}
 		if (iconExports.length === 0) return full;
-		changed = true;
 		if (remaining.length > 0) {
 			iconExports.push(
 				`export { ${remaining.join(", ")} } from ${quote}${pkg}${quote};`,
@@ -53,6 +46,4 @@ module.exports = function faReexportLoader(source) {
 		}
 		return iconExports.join("\n");
 	});
-
-	return changed ? out : source;
 };

@@ -71,7 +71,7 @@ export interface NextAppOptions extends Omit<
 	 */
 	turbopackCache?: boolean;
 	/**
-	 * Watch a clean tracked `next-env.d.ts` and restore it when Next 16 appends
+	 * Watch a `next-env.d.ts` that matches git's index and restore it when Next 16 appends
 	 * only generated `.next/dev/types/*.ts` imports. Default: true.
 	 */
 	preserveNextEnv?: boolean;
@@ -115,25 +115,17 @@ export const NEXT_TELEMETRY_OFF =
 	// biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion, not a template.
 	"NEXT_TELEMETRY_DISABLED=${NEXT_TELEMETRY_DISABLED-1}";
 
-/**
- * Resolve `./node_modules/.bin/next` directly from the app's `cwd` when
- * executable, falling back to `next` on `PATH`, without spawning a package
- * manager wrapper process.
- */
+/** The app's own Next, else the one on `PATH`, without an idle package manager process around it. */
 export const NEXT_LOCAL_BIN =
 	"$([ -x ./node_modules/.bin/next ] && echo ./node_modules/.bin/next || echo next)";
 
-/**
- * Default Turbopack / Tokio thread cap per Next dev server across worktrees.
- * Scales up to 16 threads on idle high-core hosts (where Turbopack throughput
- * peaks) while backing off gracefully when host CPU load is high.
- */
+/** Threads per Next dev server: at most 16, where Turbopack peaks, and fewer on a busy host. */
 export function defaultNextConcurrency(cpus: number, load1m: number): number {
-	if (cpus <= 4) return Math.max(1, cpus);
-	if (cpus < 16) return Math.max(4, Math.min(8, Math.floor(cpus / 2)));
-	const maxForHost = Math.min(16, Math.max(8, Math.floor(cpus / 2)));
+	if (cpus <= 4) return cpus;
+	const half = Math.floor(cpus / 2);
+	if (cpus < 16) return Math.max(4, half);
 	const headroom = Math.max(4, Math.floor(cpus - load1m));
-	return Math.max(4, Math.min(maxForHost, headroom));
+	return Math.min(16, half, headroom);
 }
 
 /** Shell env defaults for Turbopack worker threads, yielding to any explicit setting. */
@@ -144,16 +136,9 @@ export function nextConcurrencyEnv(concurrency: number): string {
 	].join(" ");
 }
 
-/** Shell env default for Node's V8 bytecode cache, yielding to any explicit setting. */
-export function nextCompileCacheEnv(dir: string): string {
-	const escaped = shellDoubleQuote(dir);
-	return `NODE_COMPILE_CACHE="\${NODE_COMPILE_CACHE-${escaped}}"`;
-}
-
-/** Shell env default for buncargo's Next dev adapter, yielding to any explicit setting. */
-export function nextAdapterEnv(adapterPath: string): string {
-	const escaped = shellDoubleQuote(adapterPath);
-	return `NEXT_ADAPTER_PATH="\${NEXT_ADAPTER_PATH-${escaped}}"`;
+/** `name` set to `value` for the shell command after it, yielding to any explicit setting. */
+export function shellDefaultEnv(name: string, value: string): string {
+	return `${name}="\${${name}-${shellDoubleQuote(value)}}"`;
 }
 
 /** Shell env default appending buncargo's Tailwind/PostCSS cache preload to `NODE_OPTIONS`. */
@@ -170,27 +155,12 @@ export function nextTailwindCacheEnv(): string {
  * apps: { web: nextApp({ cwd: "apps/web", port: 3000 }) }
  * ```
  *
- * - Runs `./node_modules/.bin/next` directly when present in `cwd` (else
- *   `next` on `PATH`), avoiding an idle `pnpm` wrapper process.
- * - `next dev --port=$PORT --hostname=$HOST`: `next dev` reads no `HOST`, so
- *   without the flag it listens on every interface whatever `host` says.
- * - `host: "127.0.0.1"`, off the network; the named hosts and Tailscale Serve
- *   still reach it. Pass `host` to change it.
- * - `readyWhen: /Ready in/`: Next compiles a route on its first request, so a
- *   health request would be slow and count as the app's first visit.
- * - `NEXT_TELEMETRY_DISABLED=1` unless the app's env (or the shell) sets it:
- *   no telemetry from a dev run, and no blocked `telemetry.nextjs.org`
- *   requests behind the egress guard.
- * - `TURBO_TASKS_AVAILABLE_PARALLELISM` and `TOKIO_WORKER_THREADS` capped to
- *   `concurrency` (load-aware default up to 16 on high-core hosts) unless
- *   already set, so concurrent worktrees do not thrash busy hosts.
- * - `NODE_COMPILE_CACHE` pointed at buncargo's shared V8 bytecode cache unless
- *   already set (or `compileCache: false`), speeding up Next/PostCSS worker boot.
- * - `warm` (an app option every app takes) requests pages once the app is
- *   ready, so the first visit does not pay for compiling them.
+ * `next dev` reads no `HOST`, so without `--hostname=$HOST` it listens on
+ * every interface whatever `host` says. `host` is `127.0.0.1`, which the named
+ * hosts and Tailscale Serve still reach. `readyWhen` is Next's ready line: a
+ * health request would wait for a route to compile and count as its first visit.
  *
- * Everything else (`secrets`, `requiredApps`, `envVars`, …) is passed on as
- * given, and given values win over these.
+ * Every other option is passed on as given, and given values win over these.
  */
 export function nextApp<const T extends NextAppOptions>(
 	options: T,
@@ -220,8 +190,10 @@ export function nextApp<const T extends NextAppOptions>(
 	const envPrefix = [
 		NEXT_TELEMETRY_OFF,
 		...(concurrency === false ? [] : [nextConcurrencyEnv(concurrency)]),
-		...(compileCache === false ? [] : [nextCompileCacheEnv(compileCache)]),
-		...(adapterPath ? [nextAdapterEnv(adapterPath)] : []),
+		...(compileCache === false
+			? []
+			: [shellDefaultEnv("NODE_COMPILE_CACHE", compileCache)]),
+		...(adapterPath ? [shellDefaultEnv("NEXT_ADAPTER_PATH", adapterPath)] : []),
 		...(tailwindCache ? [nextTailwindCacheEnv()] : []),
 	].join(" ");
 	const nextCmd = [

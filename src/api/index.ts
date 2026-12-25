@@ -3,24 +3,7 @@
 // test harness or a script reaches for. A `dev.config.ts` imports `buncargo`.
 
 // The documents `--json` prints, so a script can type what it parses.
-export type {
-	CheckPlanJson,
-	DetachedResultJson,
-	EnvJson,
-	FilesStatusJson,
-	GcJson,
-	LinksJson,
-	LogsErrorJson,
-	LogsJson,
-	RestartJson,
-	RestartResultJson,
-	RunsJson,
-	SecretsCheckJson,
-	StartableAppJson,
-	StartJson,
-	StatusJson,
-	UrlJson,
-} from "../cli/json-documents";
+export type * from "../cli/json-documents";
 export { runCli } from "../cli/run-cli";
 export {
 	assertValidConfig,

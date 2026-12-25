@@ -1,9 +1,13 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { colorEnabled } from "../core/colors";
 import { git } from "../core/git";
 import { writeFileAtomicSync } from "../core/registry-file";
-import { shopifyConfigFile } from "./app-config";
+import {
+	parseShopifyAppConfig,
+	setTopLevelKey,
+	shopifyConfigFile,
+} from "./app-config";
 import { shopifyCli } from "./cli";
 
 /**
@@ -15,23 +19,6 @@ import { shopifyCli } from "./cli";
  */
 
 const tomlString = (value: string) => JSON.stringify(value);
-
-/** A top-level `key = value` (before the first table), replaced or added. */
-export function setTopLevelKey(
-	toml: string,
-	key: string,
-	value: string,
-): string {
-	const firstTable = toml.search(/^[ \t]*\[/m);
-	const head = firstTable < 0 ? toml : toml.slice(0, firstTable);
-	const tail = firstTable < 0 ? "" : toml.slice(firstTable);
-	const line = `${key} = ${tomlString(value)}`;
-	const pattern = new RegExp(`^[ \\t]*${key}[ \\t]*=.*$`, "m");
-
-	if (pattern.test(head)) return `${head.replace(pattern, line)}${tail}`;
-
-	return `${line}\n${head}${tail}`;
-}
 
 /** `[build] dev_store_url`, replaced or added. */
 export function setDevStoreUrl(toml: string, value: string): string {
@@ -49,12 +36,6 @@ export function setDevStoreUrl(toml: string, value: string): string {
 		: `\n${line}${section}`;
 
 	return `${toml.slice(0, start)}${updated}${toml.slice(end)}`;
-}
-
-function topLevelValue(toml: string, key: string): string | undefined {
-	const raw = Bun.TOML.parse(toml) as Record<string, unknown>;
-	const value = raw[key];
-	return typeof value === "string" ? value : undefined;
 }
 
 function devStoreUrl(toml: string): string | undefined {
@@ -97,7 +78,7 @@ export function mergeLinkedConfig(input: {
 	try {
 		actual = Bun.TOML.parse(toml);
 	} catch {
-		actual = undefined;
+		// An edit that broke the toml: unequal below, so it throws there.
 	}
 
 	if (!Bun.deepEquals(actual, expected)) {
@@ -144,8 +125,11 @@ export function linkShopifyApp(
 		}
 
 		const linked = readFileSync(scratch, "utf8");
-		const clientId = topLevelValue(linked, "client_id");
-		if (!clientId) throw new Error("the linked config has no client_id");
+		const { clientId, appName } = parseShopifyAppConfig(
+			linked,
+			"the linked config",
+			scratchName,
+		);
 
 		const path = join(root, shopifyConfigFile(config));
 		const before = existsSync(path) ? readFileSync(path, "utf8") : undefined;
@@ -157,7 +141,7 @@ export function linkShopifyApp(
 
 		const after = mergeLinkedConfig({
 			template,
-			linked: { clientId, name: topLevelValue(linked, "name") },
+			linked: { clientId, name: appName },
 			existing: before,
 		});
 
@@ -177,21 +161,14 @@ export function describeChange(
 ): string {
 	if (before === undefined) return `Created ${path}`;
 
-	const old = join(tmpdir(), `buncargo-link-${process.pid}.toml`);
-	writeFileSync(old, before);
-	try {
-		// Exits 1 when the files differ, with the diff on stdout.
-		const result = git(dirname(path), [
-			"diff",
-			"--no-index",
-			"--color=always",
-			old,
-			path,
-		]);
-		const diff = result.stdout.trim();
-		if (diff) return diff;
-		return result.ok ? `${path} is unchanged` : `Wrote ${path}`;
-	} finally {
-		rmSync(old, { force: true });
-	}
+	const color = colorEnabled() ? "always" : "never";
+	// Exits 1 when the files differ, with the diff on stdout.
+	const result = git(
+		dirname(path),
+		["diff", "--no-index", `--color=${color}`, "-", path],
+		{ input: before },
+	);
+	const diff = result.stdout.trim();
+	if (diff) return diff;
+	return result.ok ? `${path} is unchanged` : `Wrote ${path}`;
 }

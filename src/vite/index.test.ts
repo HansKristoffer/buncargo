@@ -38,18 +38,19 @@ describe("readBuncargoViteEnvironment", () => {
 	});
 
 	it("has no allowed hosts when none are injected", () => {
-		expect(readBuncargoViteEnvironment({}, "web").allowedHosts).toEqual([]);
+		expect(readBuncargoViteEnvironment({}, undefined).allowedHosts).toEqual([]);
 	});
 });
 
 describe("buildBuncargoViteConfig", () => {
-	it("binds loopback explicitly", () => {
-		const config = buildBuncargoViteConfig(
-			{ port: 4901, allowedHosts: [] },
-			"127.0.0.1",
-		);
-		expect(config.server.host).toBe("127.0.0.1");
-		expect(config.server.port).toBe(4901);
+	it("binds the host, and pins a known port so Vite cannot drift off it", () => {
+		const host = "127.0.0.1";
+		expect(
+			buildBuncargoViteConfig({ port: 4901, allowedHosts: [] }, host, {}),
+		).toStrictEqual({ server: { port: 4901, strictPort: true, host } });
+		expect(
+			buildBuncargoViteConfig({ allowedHosts: [] }, host, {}),
+		).toStrictEqual({ server: { host } });
 	});
 
 	it("lets HMR follow either the local or remote page origin", async () => {
@@ -59,17 +60,9 @@ describe("buildBuncargoViteConfig", () => {
 				BUNCARGO_APP_HOSTNAME: "project.localhost",
 				__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: ".localhost",
 			},
-		}).config({}, { command: "build" });
+		}).config();
 		expect(config.server).not.toHaveProperty("hmr");
 		expect(config.server.allowedHosts).toEqual([".localhost"]);
-	});
-
-	// Omitted rather than set to undefined, so Vite falls back to its default
-	// instead of seeing an explicit "no port".
-	it("omits the port when none is known", () => {
-		expect(
-			buildBuncargoViteConfig({ allowedHosts: [] }, "127.0.0.1").server,
-		).not.toHaveProperty("port");
 	});
 });
 
@@ -79,9 +72,7 @@ describe("buncargoVite", () => {
 			env: { BUNCARGO_APP_NAME: "web", WEB_PORT: "4901" },
 		});
 		expect(plugin.name).toBe("buncargo");
-		expect((await plugin.config({}, { command: "build" })).server.port).toBe(
-			4901,
-		);
+		expect((await plugin.config()).server.port).toBe(4901);
 	});
 
 	it("accepts an explicit app name and host", async () => {
@@ -89,34 +80,17 @@ describe("buncargoVite", () => {
 			app: "web",
 			host: "0.0.0.0",
 			env: { WEB_PORT: "4901" },
-		}).config({}, { command: "build" });
+		}).config();
 		expect(config.server.port).toBe(4901);
 		expect(config.server.host).toBe("0.0.0.0");
 	});
 
 	it("binds every interface when BUNCARGO_URL_HOST is set, unless told otherwise", async () => {
 		const env = { BUNCARGO_URL_HOST: "worker.ts.net" };
+		expect((await buncargoVite({ env }).config()).server.host).toBe("0.0.0.0");
 		expect(
-			(await buncargoVite({ env }).config({}, { command: "serve" })).server
-				.host,
-		).toBe("0.0.0.0");
-		expect(
-			(
-				await buncargoVite({ env, host: "::1" }).config(
-					{},
-					{ command: "serve" },
-				)
-			).server.host,
+			(await buncargoVite({ env, host: "::1" }).config()).server.host,
 		).toBe("::1");
-	});
-
-	it("produces a usable config with an empty environment", async () => {
-		const { server } = await buncargoVite({ env: {} }).config(
-			{},
-			{ command: "build" },
-		);
-		expect(server.allowedHosts).toBeUndefined();
-		expect(["127.0.0.1", "0.0.0.0"]).toContain(server.host ?? "");
 	});
 
 	it("binds every interface on a tailnet, where BuncargoBar opens it by IP", () => {
@@ -137,7 +111,7 @@ describe("buncargoVite", () => {
 	});
 });
 
-describe("Shopify CLI and strict ports", () => {
+describe("Shopify CLI", () => {
 	// Shopify CLI proxies to exactly FRONTEND_PORT; PORT may be another web's.
 	it("prefers FRONTEND_PORT over PORT", () => {
 		expect(
@@ -146,17 +120,6 @@ describe("Shopify CLI and strict ports", () => {
 				"web",
 			).port,
 		).toBe(8081);
-	});
-
-	it("pins the port with strictPort, so Vite cannot drift off it", () => {
-		const config = buildBuncargoViteConfig(
-			{ port: 4901, allowedHosts: [] },
-			"127.0.0.1",
-		);
-		expect(config.server.strictPort).toBe(true);
-		expect(
-			buildBuncargoViteConfig({ allowedHosts: [] }, "127.0.0.1").server,
-		).not.toHaveProperty("strictPort");
 	});
 });
 

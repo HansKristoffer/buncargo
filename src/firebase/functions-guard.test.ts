@@ -188,42 +188,43 @@ describe("firebase functions behind the egress guard", () => {
 		expect(content).toContain("A='1'");
 	});
 
-	it("puts a node on the firebase app's PATH that starts with the guard's variables", async () => {
-		const realNode = lookupOnPath("node");
-		if (!realNode) return;
-		const { env, integration } = setUp({});
+	it.skipIf(!lookupOnPath("node"))(
+		"puts a node on the firebase app's PATH that starts with the guard's variables",
+		async () => {
+			const { env, integration } = setUp({});
 
-		const appEnv = integration.appEnv?.(appContext(env, guardEnv(4300)));
-		expect(appEnv?.PATH?.split(delimiter)[0]).toBe(
-			shimDir(emulatorTmpDir(checkout), "guard"),
-		);
+			const appEnv = integration.appEnv?.(appContext(env, guardEnv(4300)));
+			expect(appEnv?.PATH?.split(delimiter)[0]).toBe(
+				shimDir(emulatorTmpDir(checkout), "guard"),
+			);
 
-		const proxyOf = (env: Record<string, string>) =>
-			Bun.spawnSync(
-				[
-					"node",
-					"-e",
-					"console.log([process.env.HTTPS_PROXY, process.env.grpc_proxy, process.env.NODE_USE_ENV_PROXY].join(' '))",
-				],
-				{ env, stdout: "pipe", stderr: "pipe" },
-			)
-				.stdout.toString()
-				.trim();
-		const path = appEnv?.PATH ?? "";
+			const proxyOf = (env: Record<string, string>) =>
+				Bun.spawnSync(
+					[
+						"node",
+						"-e",
+						"console.log([process.env.HTTPS_PROXY, process.env.grpc_proxy, process.env.NODE_USE_ENV_PROXY].join(' '))",
+					],
+					{ env, stdout: "pipe", stderr: "pipe" },
+				)
+					.stdout.toString()
+					.trim();
+			const path = appEnv?.PATH ?? "";
 
-		// What firebase-tools gives the process that lists the functions:
-		// nothing of the emulator's environment but HOME and PATH, and its mark.
-		expect(
-			proxyOf({ HOME: checkout, PATH: path, FUNCTIONS_CONTROL_API: "true" }),
-		).toBe("http://127.0.0.1:4300 http://127.0.0.1:4300 1");
-		// Any other Node on that PATH (a task that opted out of the guard) is left alone.
-		expect(proxyOf({ HOME: checkout, PATH: path })).toBe("");
+			// What firebase-tools gives the process that lists the functions:
+			// nothing of the emulator's environment but HOME and PATH, and its mark.
+			expect(
+				proxyOf({ HOME: checkout, PATH: path, FUNCTIONS_CONTROL_API: "true" }),
+			).toBe("http://127.0.0.1:4300 http://127.0.0.1:4300 1");
+			// Any other Node on that PATH (a task that opted out of the guard) is left alone.
+			expect(proxyOf({ HOME: checkout, PATH: path })).toBe("");
 
-		// Without a guard, the firebase app keeps its PATH.
-		expect(integration.appEnv?.(appContext(env, undefined))?.PATH).toBe(
-			undefined,
-		);
-	});
+			// Without a guard, the firebase app keeps its PATH.
+			expect(integration.appEnv?.(appContext(env, undefined))?.PATH).toBe(
+				undefined,
+			);
+		},
+	);
 
 	it("wraps the Node on the app's PATH (node: \"project\"), not buncargo's own", () => {
 		// The chosen Node's `bin`, as `node: "project"` puts it first.
@@ -250,8 +251,7 @@ describe("firebase functions behind the egress guard", () => {
 		expect(ran.stdout.toString().trim()).toBe("chosen --version");
 	});
 
-	// The process that lists the functions printed `UNDICI-EHPA` on every
-	// load: it gets none of the app's `NODE_OPTIONS`.
+	// The process that lists the functions gets none of the app's `NODE_OPTIONS`.
 	it("turns the UNDICI-EHPA warning off in the process that lists the functions, for a Node known to take the flag", () => {
 		const chosenBin = join(checkout, "nvm", "v22.23.6", "bin");
 		mkdirSync(chosenBin, { recursive: true });

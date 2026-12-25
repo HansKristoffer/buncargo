@@ -72,11 +72,7 @@ const FALLBACK_COMPILER_OPTIONS = {
 	resolveJsonModule: true,
 } as const;
 
-/**
- * Write the tsconfig used to check the config file on its own. It extends a
- * root `tsconfig.json`, whose `paths` or `verbatimModuleSyntax` the config may
- * rely on.
- */
+/** Extends a root `tsconfig.json`, whose `paths` the config may rely on. */
 function writeGeneratedTsconfig(root: string, configFile: string): string {
 	const hasRootTsconfig = existsSync(join(root, "tsconfig.json"));
 	const tsconfig = {
@@ -104,10 +100,7 @@ function writeGeneratedTsconfig(root: string, configFile: string): string {
 	return tsconfigPath;
 }
 
-/**
- * Typecheck the root dev config, which belongs to no workspace, so
- * {@link runWorkspaceTypecheck} never reaches it.
- */
+/** Typecheck the root dev config, which belongs to no workspace. */
 export async function typecheckRootConfig(
 	root: string,
 	configFile: string,

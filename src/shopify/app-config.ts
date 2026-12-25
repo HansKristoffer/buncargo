@@ -3,13 +3,6 @@ import { join } from "node:path";
 import { recordOrEmpty } from "../core/json-shape";
 import { findMonorepoRoot } from "../core/ports";
 
-/**
- * `shopify.app*.toml`, read for app code, scripts and the integration.
- *
- * The toml is the source of truth for `client_id`, scopes and the app URL;
- * reading it here removes the need to copy them into secrets or env files.
- */
-
 export interface ShopifyWebhookSubscription {
 	topics?: string[];
 	compliance_topics?: string[];
@@ -124,6 +117,28 @@ export function parseShopifyAppConfig(
 		devStoreUrl: asString(build.dev_store_url),
 		raw,
 	};
+}
+
+/** A top-level `key = value` (before the first table), replaced or added. */
+export function setTopLevelKey(
+	toml: string,
+	key: string,
+	value: string | string[],
+): string {
+	const firstTable = toml.search(/^[ \t]*\[/m);
+	const head = firstTable < 0 ? toml : toml.slice(0, firstTable);
+	const tail = firstTable < 0 ? "" : toml.slice(firstTable);
+	const line = `${key} = ${JSON.stringify(value)}`;
+	// The value: an array, maybe over several lines, or the rest of the line.
+	const pattern = new RegExp(
+		`^[ \\t]*${key}[ \\t]*=[ \\t]*(\\[[^\\]]*\\])?.*$`,
+		"m",
+	);
+
+	if (pattern.test(head)) return `${head.replace(pattern, () => line)}${tail}`;
+
+	const extended = `${head.trimEnd()}\n\n${line}\n`.trimStart();
+	return tail ? `${extended}\n${tail}` : extended;
 }
 
 /**

@@ -7,10 +7,8 @@ import { useTempDirs } from "./test-env.testing";
 
 const tempDir = useTempDirs();
 
-const fixture = () => tempDir("buncargo-env-input-");
-
 it("loads ordered defaults and inherited values without mutation", () => {
-	const root = fixture();
+	const root = tempDir();
 	writeFileSync(join(root, "base.env"), 'A=first\nB="two words"\n');
 	writeFileSync(join(root, "local.env"), "A=last\n");
 	const inherited = { A: "shell", SOME_TOKEN: "exported" };
@@ -32,7 +30,7 @@ it("loads ordered defaults and inherited values without mutation", () => {
 });
 
 it("local generated values outrank dotenv and app overlays stay authoritative", async () => {
-	const root = fixture();
+	const root = tempDir();
 	writeFileSync(
 		join(root, "input.env"),
 		"DATABASE_URL=stale\nINPUT_SECRET=fixture\n",
@@ -61,7 +59,7 @@ it("local generated values outrank dotenv and app overlays stay authoritative", 
 	expect(env.buildAppEnvVars("api").DATABASE_URL).toBe("app-specific");
 	const other = createDevEnvironment(
 		{ projectPrefix: "other", services: {}, apps: {} },
-		{ root: fixture() },
+		{ root: tempDir() },
 	);
 	expect(other.buildEnvVars()).not.toHaveProperty("INPUT_SECRET");
 	expect(process.env.INPUT_SECRET).toBeUndefined();

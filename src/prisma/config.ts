@@ -1,3 +1,5 @@
+import type { AnyPrismaConfig } from "../types";
+
 /** What `prisma` defaults to, for each consumer to read from one place. */
 export interface ResolvedPrismaConfig {
 	/** Relative to the root. */
@@ -19,15 +21,7 @@ export interface ResolvedPrismaConfig {
  * still name the database a seed check reads.
  */
 export function resolvePrismaConfig(
-	prisma:
-		| {
-				cwd?: string;
-				migrations?: string;
-				schema?: string;
-				service?: string;
-				urlEnvVar?: string | readonly string[];
-		  }
-		| undefined,
+	prisma: AnyPrismaConfig | undefined,
 ): ResolvedPrismaConfig {
 	const named = prisma?.urlEnvVar ?? "DATABASE_URL";
 	const urlEnvVars = typeof named === "string" ? [named] : named;

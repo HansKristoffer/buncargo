@@ -35,9 +35,9 @@ function calendarPackage(config) {
 
 // Opt in only installed packs that expose individual icon modules.
 // Walk up to the workspace root so hoisted icon packs are included too.
-function iconPackages(cwd = process.cwd()) {
+function iconPackages() {
 	const found = new Set();
-	let dir = path.resolve(cwd);
+	let dir = process.cwd();
 	for (let depth = 0; depth < 6; depth++) {
 		const scope = path.join(dir, "node_modules/@fortawesome");
 		if (fs.existsSync(scope)) {
@@ -70,33 +70,15 @@ function iconPackages(cwd = process.cwd()) {
 	return [...found].sort();
 }
 
-function appendRule(rules, glob, rule) {
-	const existing = rules[glob];
-	if (!existing) {
-		rules[glob] = rule;
-	} else if (Array.isArray(existing)) {
-		rules[glob] = [...existing, rule];
-	} else {
-		rules[glob] = [existing, rule];
-	}
-}
-
 export default {
 	name: "buncargo-next-dev",
 	modifyConfig(config, { phase, nextVersion = "" }) {
 		if (phase !== "phase-development-server") return config;
 		if (process.env.BUNCARGO_NEXT_STOCK === "1") return config;
 
-		const cwd = process.cwd();
-		let turbopackRules = null;
-		const addRule = (glob, rule) => {
-			turbopackRules ??= { ...config.turbopack?.rules };
-			appendRule(turbopackRules, glob, rule);
-		};
-
 		// The package entry points include entire icon sets. Each icon file also
 		// exports its named icon. Keep non-icon exports (e.g. fas) on the barrel.
-		const icons = iconPackages(cwd);
+		const icons = iconPackages();
 		const modularizeImports = { ...config.modularizeImports };
 		for (const pkg of icons) {
 			modularizeImports[pkg] ??= {
@@ -114,8 +96,9 @@ export default {
 
 		// Modularize `export { fa... } from "@fortawesome/...-svg-icons"` re-exports,
 		// which SWC's `modularizeImports` leaves pointing at the multi-MB barrel.
-		const faLoader = path.join(import.meta.dirname, "fa-reexport-loader.cjs");
-		if (icons.length > 0 && fs.existsSync(faLoader)) {
+		let { turbopack } = config;
+		if (icons.length > 0) {
+			const faLoader = path.join(import.meta.dirname, "fa-reexport-loader.cjs");
 			const faRule = {
 				condition: {
 					all: [
@@ -128,13 +111,12 @@ export default {
 				},
 				loaders: [{ loader: faLoader, options: { packages: icons } }],
 			};
-			addRule("*.ts", faRule);
-			addRule("*.tsx", faRule);
+			const rules = { ...turbopack?.rules };
+			for (const glob of ["*.ts", "*.tsx"]) {
+				rules[glob] = rules[glob] ? [rules[glob], faRule].flat() : faRule;
+			}
+			turbopack = { ...turbopack, rules };
 		}
-
-		const turbopack = turbopackRules
-			? { ...config.turbopack, rules: turbopackRules }
-			: config.turbopack;
 
 		const local = { ...config, modularizeImports, experimental, turbopack };
 		const calendar = major === 16 && calendarPackage(config);

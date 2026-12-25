@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach } from "bun:test";
 import {
 	chmodSync,
 	lstatSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	realpathSync,
@@ -9,7 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Clock } from "./clock";
 import { pollUntil } from "./deadline";
 import { CI_ENV_VARS } from "./runtime-flags";
@@ -123,7 +124,7 @@ function setEnv(values: EnvOverrides): void {
 }
 
 /** Apply `overrides` to `process.env`; the returned function puts it back. */
-function applyEnv(overrides: EnvOverrides): () => void {
+export function applyEnv(overrides: EnvOverrides): () => void {
 	const saved = Object.fromEntries(
 		Object.keys(overrides).map((name) => [name, process.env[name]]),
 	);
@@ -208,6 +209,14 @@ export async function until<T>(
 		throw new Error(`Timed out after ${timeoutMs}ms waiting for ${what}`);
 	}
 	return value;
+}
+
+/** Write `files` (path to content) under `root`, making their folders. */
+export function writeFiles(root: string, files: Record<string, string>): void {
+	for (const [path, content] of Object.entries(files)) {
+		mkdirSync(dirname(join(root, path)), { recursive: true });
+		writeFileSync(join(root, path), content);
+	}
 }
 
 /**

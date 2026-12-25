@@ -3,7 +3,7 @@ import { interpolateCliName } from "../core/runtime-flags";
 import { plural } from "../core/style";
 import type { PrismaConfig, ResolvedService } from "../types";
 import { resolvePrismaConfig } from "./config";
-import { LOOPBACK_HOSTNAMES } from "./foreign-urls";
+import { LOOPBACK_HOSTNAMES, postgresUrl } from "./foreign-urls";
 import { appliedButMissing, listMigrationFolders } from "./migration-chain";
 import { queryPostgres } from "./postgres-query";
 
@@ -41,11 +41,8 @@ export async function appliedMigrationCount(
 	if (input.service.preset !== "postgres" || !input.url) return;
 
 	try {
-		const url = new URL(input.url);
-		const isLocalPostgres =
-			LOOPBACK_HOSTNAMES.has(url.hostname) &&
-			["postgres:", "postgresql:"].includes(url.protocol);
-		if (!isLocalPostgres) return;
+		const url = postgresUrl(input.url);
+		if (!url || !LOOPBACK_HOSTNAMES.has(url.hostname)) return;
 
 		const { cwd, migrations } = resolvePrismaConfig(input.prisma);
 		const local = await listMigrationFolders(

@@ -8,16 +8,9 @@
  * export default withBuncargo({ reactStrictMode: true });
  * ```
  *
- * Next blocks cross-origin requests to its dev resources (`/_next/*`, the HMR
- * socket) from hosts outside `allowedDevOrigins`, which by default covers
- * `localhost` and its subdomains (one label deep on Next older than 16.3). A
- * page opened any other way loads its HTML and then gets a 403 for every
- * script: by Tailscale address, as BuncargoBar opens apps on a tailnet, through
- * `BUNCARGO_URL_HOST`, on a hosts `tld` other than `localhost`, or through a
- * tunnel. The port needs nothing: `next dev` reads `PORT`.
- *
- * `nextApp()` is the other half, for `dev.config.ts`: the app's command,
- * host and readiness.
+ * Next answers its dev resources (`/_next/*`, the HMR socket) with a 403 to
+ * hosts outside `allowedDevOrigins`, so a page opened by one of these addresses
+ * loads its HTML and none of its scripts.
  *
  * Loaded by users' `next.config.ts`, so its imports stay leaves
  * (`architecture.test.ts` pins them).

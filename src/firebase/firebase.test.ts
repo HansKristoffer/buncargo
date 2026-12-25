@@ -1035,25 +1035,29 @@ describe("firebase()", () => {
 			return { stderr: java.stderr.toString(), maxHeap: Number(maxHeap?.[1]) };
 		}
 
-		it("passes the heap as an argument, so the JVM prints nothing", () => {
-			if (!lookupOnPath("java")) return;
-			const env = envWithFirebase({ javaHeap: "1g" });
-			const appEnv = env.buildAppEnvVars("firebase");
-			expect(env.buildAppEnvVars("web")).not.toHaveProperty("PATH");
+		it.skipIf(!lookupOnPath("java"))(
+			"passes the heap as an argument, so the JVM prints nothing",
+			() => {
+				const env = envWithFirebase({ javaHeap: "1g" });
+				const appEnv = env.buildAppEnvVars("firebase");
+				expect(env.buildAppEnvVars("web")).not.toHaveProperty("PATH");
 
-			const java = runJava(appEnv);
-			// The Storage emulator's rules runtime reports any stderr as an error.
-			expect(java.stderr).not.toContain("Picked up");
-			expect(java.maxHeap).toBe(1024 ** 3);
-		});
+				const java = runJava(appEnv);
+				// The Storage emulator's rules runtime reports any stderr as an error.
+				expect(java.stderr).not.toContain("Picked up");
+				expect(java.maxHeap).toBe(1024 ** 3);
+			},
+		);
 
-		it("leaves the heap to a JVM option variable that sets one, the app's own env included", () => {
-			if (!lookupOnPath("java")) return;
-			const env = envWithFirebase({ javaHeap: "1g" });
-			const appEnv = env.buildAppEnvVars("firebase");
-			const java = runJava({ ...appEnv, JDK_JAVA_OPTIONS: "-Xmx2g" });
-			expect(java.maxHeap).toBe(2 * 1024 ** 3);
-		});
+		it.skipIf(!lookupOnPath("java"))(
+			"leaves the heap to a JVM option variable that sets one, the app's own env included",
+			() => {
+				const env = envWithFirebase({ javaHeap: "1g" });
+				const appEnv = env.buildAppEnvVars("firebase");
+				const java = runJava({ ...appEnv, JDK_JAVA_OPTIONS: "-Xmx2g" });
+				expect(java.maxHeap).toBe(2 * 1024 ** 3);
+			},
+		);
 
 		it("selects per-emulator heaps and tuning flags in the java shim, respecting overrides", () => {
 			const fakeBin = tempDir("buncargo-fake-java-");

@@ -55,7 +55,7 @@ export async function openDevOutput(
 	try {
 		logs = new AppLogs(env.root, env.sessionId);
 	} catch (error) {
-		log.warn(`App output is not logged to files: ${String(error)}`);
+		log.warn(`App output is not logged to files: ${getErrorMessage(error)}`);
 	}
 
 	const taskNames = options.tasks ?? [];

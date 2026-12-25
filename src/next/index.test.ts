@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { availableParallelism, homedir, loadavg } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { defineDevConfig } from "../config/define-config";
 import { useTempDirs } from "../core/test-env.testing";
@@ -8,11 +8,10 @@ import {
 	defaultNextConcurrency,
 	NEXT_LOCAL_BIN,
 	NEXT_TELEMETRY_OFF,
-	nextAdapterEnv,
 	nextAssetPath,
-	nextCompileCacheEnv,
 	nextConcurrencyEnv,
 	nextTailwindCacheEnv,
+	shellDefaultEnv,
 } from "./app";
 import { nextApp, readBuncargoNextOrigins, withBuncargo } from "./index";
 
@@ -112,18 +111,30 @@ describe("withBuncargo", () => {
 });
 
 describe("nextApp", () => {
-	const defaultConcurrency = nextConcurrencyEnv(
-		defaultNextConcurrency(availableParallelism(), loadavg()[0]),
-	);
-	const defaultCompileCache = nextCompileCacheEnv(
+	const compileCache = shellDefaultEnv(
+		"NODE_COMPILE_CACHE",
 		join(homedir(), ".buncargo", "cache", "node-compile"),
 	);
-	const defaultAdapter = nextAdapterEnv(nextAssetPath("dev-adapter.mjs"));
-	const defaultTailwindCache = nextTailwindCacheEnv();
-	const defaultEnvPrefix = `${NEXT_TELEMETRY_OFF} ${defaultConcurrency} ${defaultCompileCache} ${defaultAdapter} ${defaultTailwindCache}`;
+	const adapterPath = nextAssetPath("dev-adapter.mjs");
+	const adapter = shellDefaultEnv("NEXT_ADAPTER_PATH", adapterPath);
+	const envPrefix = `${NEXT_TELEMETRY_OFF} ${nextConcurrencyEnv(2)} ${compileCache} ${adapter} ${nextTailwindCacheEnv()}`;
+
+	/** What a shell prints running `command` with `env`. */
+	async function run(
+		command: string,
+		env: Record<string, string> = {},
+		cwd?: string,
+	): Promise<string> {
+		const child = Bun.spawn(["/bin/sh", "-c", command], {
+			cwd,
+			env: { PATH: process.env.PATH ?? "", PORT: "1", HOST: "x", ...env },
+			stdout: "pipe",
+		});
+		return (await new Response(child.stdout).text()).trim();
+	}
 
 	it("starts next dev on the app's port and host, ready at its ready line", () => {
-		const app = nextApp({ cwd: "apps/web", port: 3000 });
+		const app = nextApp({ cwd: "apps/web", port: 3000, concurrency: 2 });
 		expect(app).toEqual({
 			cwd: "apps/web",
 			port: 3000,
@@ -133,10 +144,13 @@ describe("nextApp", () => {
 				turbopackCache: true,
 				preserveNextEnv: true,
 				routeHints: true,
-				adapterPath: nextAssetPath("dev-adapter.mjs"),
+				adapterPath,
 			},
-			devCommand: `${defaultEnvPrefix} exec ${NEXT_LOCAL_BIN} dev --port=$PORT --hostname=$HOST`,
+			devCommand: `${envPrefix} exec ${NEXT_LOCAL_BIN} dev --port=$PORT --hostname=$HOST`,
 		});
+		expect(nextApp({ port: 3000 }).devCommand).toMatch(
+			/TOKIO_WORKER_THREADS=\$\{TOKIO_WORKER_THREADS-\d+\}/,
+		);
 	});
 
 	it("takes the way to run Next, more arguments, concurrency, compileCache, and the app's own options", () => {
@@ -151,17 +165,18 @@ describe("nextApp", () => {
 			host: "0.0.0.0",
 			essential: false,
 		});
-		expect(app.devCommand).toBe(
-			`${NEXT_TELEMETRY_OFF} ${nextConcurrencyEnv(2)} ${nextCompileCacheEnv("/tmp/custom-cache")} exec pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack`,
-		);
-		expect(app.host).toBe("0.0.0.0");
-		expect(app.essential).toBe(false);
-		expect(app).not.toHaveProperty("next");
-		expect(app).not.toHaveProperty("args");
-		expect(app).not.toHaveProperty("concurrency");
-		expect(app).not.toHaveProperty("compileCache");
-		expect(app).not.toHaveProperty("adapter");
-		expect(app).not.toHaveProperty("tailwindCache");
+		expect(app).toEqual({
+			port: 4000,
+			host: "0.0.0.0",
+			essential: false,
+			readyWhen: /Ready in/,
+			nextDev: {
+				turbopackCache: true,
+				preserveNextEnv: true,
+				routeHints: true,
+			},
+			devCommand: `${NEXT_TELEMETRY_OFF} ${nextConcurrencyEnv(2)} ${shellDefaultEnv("NODE_COMPILE_CACHE", "/tmp/custom-cache")} exec pnpm exec next dev --port=$PORT --hostname=$HOST --turbopack`,
+		});
 
 		const uncapped = nextApp({
 			port: 4000,
@@ -209,34 +224,40 @@ describe("nextApp", () => {
 		expect(defaultNextConcurrency(64, 62)).toBe(4);
 	});
 
-	it("sets NODE_COMPILE_CACHE unless the app's env already sets it", async () => {
-		const { devCommand } = nextApp({
-			port: 1,
-			compileCache: "/tmp/buncargo compile cache",
-			next: `sh -c 'echo "$NODE_COMPILE_CACHE"' next`,
-		});
-		const run = async (env: Record<string, string>) => {
-			const child = Bun.spawn(["/bin/sh", "-c", devCommand], {
-				env: { PATH: process.env.PATH ?? "", PORT: "1", HOST: "x", ...env },
-				stdout: "pipe",
+	it.each([
+		[
+			"NODE_COMPILE_CACHE",
+			{ compileCache: "/tmp/buncargo compile cache" },
+			"/tmp/buncargo compile cache",
+			["/custom/dir", ""],
+		],
+		["TURBO_TASKS_AVAILABLE_PARALLELISM", { concurrency: 3 }, "3", ["8"]],
+		["TOKIO_WORKER_THREADS", { concurrency: 3 }, "3", ["6"]],
+		["NEXT_TELEMETRY_DISABLED", {}, "1", ["0"]],
+	] as const)(
+		"sets %s unless the app's env already sets it",
+		async (name, options, byDefault, given) => {
+			const { devCommand } = nextApp({
+				port: 1,
+				next: `sh -c 'echo "$${name}"' next`,
+				...options,
 			});
-			return (await new Response(child.stdout).text()).trim();
-		};
-		expect(await run({})).toBe("/tmp/buncargo compile cache");
-		expect(await run({ NODE_COMPILE_CACHE: "/custom/dir" })).toBe(
-			"/custom/dir",
-		);
-		expect(await run({ NODE_COMPILE_CACHE: "" })).toBe("");
-	});
+			expect(await run(devCommand)).toBe(byDefault);
+			for (const value of given) {
+				expect(await run(devCommand, { [name]: value })).toBe(value);
+			}
+		},
+	);
 
 	it("wraps the command it builds, so the config need not rebuild it", () => {
 		const app = nextApp({
 			port: 1000,
 			next: "pnpm exec next",
+			concurrency: 2,
 			wrap: (dev) => `${dev} | pnpm exec pino-pretty`,
 		});
 		expect(app.devCommand).toBe(
-			`${defaultEnvPrefix} pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty`,
+			`${envPrefix} pnpm exec next dev --port=$PORT --hostname=$HOST | pnpm exec pino-pretty`,
 		);
 		expect(app).not.toHaveProperty("wrap");
 	});
@@ -255,66 +276,15 @@ describe("nextApp", () => {
 		chmodSync(pathNext, 0o755);
 
 		const { devCommand } = nextApp({ port: 3000 });
-		const runIn = async (cwd: string) => {
-			const child = Bun.spawn(["/bin/sh", "-c", devCommand], {
-				cwd,
-				env: {
-					PATH: `${pathBinDir}:${process.env.PATH ?? ""}`,
-					PORT: "3000",
-					HOST: "127.0.0.1",
-				},
-				stdout: "pipe",
-			});
-			return (await new Response(child.stdout).text()).trim();
-		};
+		const env = { PATH: `${pathBinDir}:${process.env.PATH ?? ""}` };
 
-		expect(await runIn(withLocal)).toBe(
-			"LOCAL:dev --port=3000 --hostname=127.0.0.1",
+		expect(await run(devCommand, env, withLocal)).toBe(
+			"LOCAL:dev --port=1 --hostname=x",
 		);
 		const withoutLocal = tempDir("buncargo-next-fallback-");
-		expect(await runIn(withoutLocal)).toBe(
-			"PATH:dev --port=3000 --hostname=127.0.0.1",
+		expect(await run(devCommand, env, withoutLocal)).toBe(
+			"PATH:dev --port=1 --hostname=x",
 		);
-	});
-
-	it("sets Turbopack concurrency defaults unless the app's env already sets them", async () => {
-		const { devCommand } = nextApp({
-			port: 1,
-			concurrency: 3,
-			next: `sh -c 'echo "$TURBO_TASKS_AVAILABLE_PARALLELISM,$TOKIO_WORKER_THREADS"' next`,
-		});
-		const run = async (env: Record<string, string>) => {
-			const child = Bun.spawn(["/bin/sh", "-c", devCommand], {
-				env: { PATH: process.env.PATH ?? "", PORT: "1", HOST: "x", ...env },
-				stdout: "pipe",
-			});
-			return (await new Response(child.stdout).text()).trim();
-		};
-		expect(await run({})).toBe("3,3");
-		expect(
-			await run({
-				TURBO_TASKS_AVAILABLE_PARALLELISM: "8",
-				TOKIO_WORKER_THREADS: "6",
-			}),
-		).toBe("8,6");
-	});
-
-	// Behind the egress guard each start logged telemetry.nextjs.org blocked.
-	it("turns Next's telemetry off unless the app's env says otherwise", async () => {
-		// A stand-in for Next that prints what it was given.
-		const { devCommand } = nextApp({
-			port: 1,
-			next: "sh -c 'echo \"$NEXT_TELEMETRY_DISABLED\"' next",
-		});
-		const run = async (env: Record<string, string>) => {
-			const child = Bun.spawn(["/bin/sh", "-c", devCommand], {
-				env: { PATH: process.env.PATH ?? "", PORT: "1", HOST: "x", ...env },
-				stdout: "pipe",
-			});
-			return (await new Response(child.stdout).text()).trim();
-		};
-		expect(await run({})).toBe("1");
-		expect(await run({ NEXT_TELEMETRY_DISABLED: "0" })).toBe("0");
 	});
 
 	it("is an app a config takes, with its references checked", () => {

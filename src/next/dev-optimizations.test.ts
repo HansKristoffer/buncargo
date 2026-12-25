@@ -15,10 +15,15 @@ import {
 	useTempDirs,
 	useTempHome,
 	withEnv,
+	writeFiles,
 } from "../core/test-env.testing";
 import { lookupOnPath } from "../core/tool-binary";
 import { nextAssetPath } from "./app";
-import { restoreNextEnvIfChanged } from "./next-env-guard";
+import {
+	closeNextEnvGuard,
+	createNextEnvGuard,
+	restoreNextEnvIfChanged,
+} from "./next-env-guard";
 import { prepareTurbopackCache } from "./turbopack-cache";
 import {
 	compileNextRoutes,
@@ -49,6 +54,8 @@ const savedCwd = process.cwd();
 afterEach(() => {
 	process.chdir(savedCwd);
 });
+
+const describeWithNode = describe.skipIf(!lookupOnPath("node"));
 
 describe("Next dev adapter & FontAwesome re-export loader", () => {
 	it("modularizes fa* icon re-exports while preserving type and non-fa exports", () => {
@@ -100,9 +107,10 @@ export { faCheck } from "@fortawesome/uninstalled-svg-icons";
 		mkdirSync(appDir, { recursive: true });
 		process.chdir(appDir);
 
+		const own = { loaders: ["own-loader"] };
 		const modified = withEnv({ BUNCARGO_NEXT_STOCK: undefined }, () =>
 			adapter.modifyConfig(
-				{ reactCompiler: true },
+				{ reactCompiler: true, turbopack: { rules: { "*.ts": own } } },
 				{ phase: "phase-development-server", nextVersion: "16.4.5" },
 			),
 		);
@@ -110,7 +118,9 @@ export { faCheck } from "@fortawesome/uninstalled-svg-icons";
 		expect(
 			modified.modularizeImports?.["@fortawesome/free-solid-svg-icons"],
 		).toBeDefined();
-		expect(modified.turbopack?.rules?.["*.tsx"]).toBeDefined();
+		const rules = modified.turbopack?.rules;
+		expect(rules?.["*.tsx"]).toHaveProperty("loaders");
+		expect(rules?.["*.ts"]).toEqual([own, rules?.["*.tsx"]]);
 
 		const stock = withEnv({ BUNCARGO_NEXT_STOCK: "1" }, () =>
 			adapter.modifyConfig(
@@ -123,7 +133,7 @@ export { faCheck } from "@fortawesome/uninstalled-svg-icons";
 	});
 });
 
-describe("Tailwind and Autoprefixer cache", () => {
+describeWithNode("Tailwind and Autoprefixer cache", () => {
 	/** An app with stand-ins that show in the CSS when they ran, and on what. */
 	function cssApp(at = "."): string {
 		const app = join(tempDir("buncargo-next-css-"), at);
@@ -155,10 +165,7 @@ describe("Tailwind and Autoprefixer cache", () => {
 					}),
 				});`,
 		};
-		for (const [path, text] of Object.entries(files)) {
-			mkdirSync(dirname(join(app, path)), { recursive: true });
-			writeFileSync(join(app, path), text);
-		}
+		writeFiles(app, files);
 		const vite = dirname(Bun.resolveSync("vite", import.meta.dir));
 		const postcss = dirname(Bun.resolveSync("postcss/package.json", vite));
 		symlinkSync(postcss, join(app, "node_modules/postcss"), "dir");
@@ -199,18 +206,15 @@ describe("Tailwind and Autoprefixer cache", () => {
 		return JSON.parse(worker.stdout.toString());
 	}
 
-	// It called a `Once` Autoprefixer 10 has not got: no CSS was ever prefixed.
+	// Autoprefixer 10 has no `Once`: its work is in `prepare().OnceExit`.
 	it("runs Autoprefixer once, then serves what it made", () => {
-		if (!lookupOnPath("node")) return;
 		expect(
 			inWorker(cssApp(), 'return [await css(".a {}"), await css(".a {}")];'),
 		).toEqual([".a {}.run-1-undefined {}", ".a {}.run-1-undefined {}"]);
 	});
 
-	// Content that is not JS or TS has no token cache, and its stylesheet was
-	// kept by its source alone: a class new in an .mdx file never showed.
+	// Content that is not JS or TS has no token cache.
 	it("builds a stylesheet again when content outside the token cache changed", () => {
-		if (!lookupOnPath("node")) return;
 		expect(
 			inWorker(
 				cssApp(),
@@ -224,7 +228,6 @@ describe("Tailwind and Autoprefixer cache", () => {
 	});
 
 	it("runs Autoprefixer again for other browsers", () => {
-		if (!lookupOnPath("node")) return;
 		const app = cssApp();
 		const steps = 'await css(".b {}"); return css(".a {}");';
 		inWorker(app, 'return css(".a {}");');
@@ -238,7 +241,6 @@ describe("Tailwind and Autoprefixer cache", () => {
 	});
 
 	it("runs Autoprefixer again for a browser list between the app and the root", () => {
-		if (!lookupOnPath("node")) return;
 		const app = cssApp("apps/web");
 		mkdirSync(join(app, "../../.git"));
 		inWorker(app, 'return css(".a {}");');
@@ -249,7 +251,6 @@ describe("Tailwind and Autoprefixer cache", () => {
 	});
 
 	it("keeps Autoprefixer's options apart", () => {
-		if (!lookupOnPath("node")) return;
 		expect(
 			inWorker(
 				cssApp(),
@@ -266,19 +267,12 @@ describe("next-env.d.ts guard", () => {
 		const filePath = join(root, "next-env.d.ts");
 		const original = '/// <reference types="next" />\n';
 		const generated = `${original}import "./.next/dev/types/routes.d.ts";\n`;
-		const guard = {
-			filePath,
-			content: original,
-			isClean: true,
-			restoring: false,
-			watcher: null,
-			debounceTimer: null,
-		};
 		const git = (...args: string[]) =>
 			execFileSync("git", args, { cwd: root, stdio: "ignore" });
 		git("init", "--quiet");
 		writeFileSync(filePath, original);
 		git("add", "next-env.d.ts");
+		const guard = createNextEnvGuard(root);
 
 		writeFileSync(filePath, generated);
 		restoreNextEnvIfChanged(guard);
@@ -286,7 +280,7 @@ describe("next-env.d.ts guard", () => {
 
 		const authored = `${generated}declare const custom: boolean;\n`;
 		writeFileSync(filePath, authored);
-		restoreNextEnvIfChanged(guard);
+		closeNextEnvGuard(guard);
 		expect(readFileSync(filePath, "utf8")).toBe(authored);
 	});
 });
@@ -340,8 +334,7 @@ describe("Next warm discovery, route hints, and MCP compile_route", () => {
 		const hints = createNextRouteHints(appDir);
 		hints.observe();
 		expect(hints.read()).toEqual(["/dashboard/settings"]);
-		// `os.homedir()` kept the HOME bun started with: every test run left a
-		// file in the developer's own `~/.buncargo`.
+		// Under this test's HOME: `os.homedir()` keeps the one bun started with.
 		expect(readdirSync(join(home(), ".buncargo/cache/next-routes"))).toEqual([
 			expect.stringContaining("buncargo-next-hints-"),
 		]);

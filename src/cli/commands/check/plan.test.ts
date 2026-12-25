@@ -97,19 +97,16 @@ describe("tests next to changed files", () => {
 		]);
 	});
 
-	it.skipIf(process.platform === "win32")(
-		"keeps literal directory symlinks and ignores missing folders",
-		() => {
-			const root = tree(["src/a.test.ts", "lib/b.test.ts"]);
-			symlinkSync("src", join(root, "alias"), "dir");
-			const changed = ["alias/a.ts", "lib/b.ts", "missing/a.ts"];
+	it("keeps literal directory symlinks and ignores missing folders", () => {
+		const root = tree(["src/a.test.ts", "lib/b.test.ts"]);
+		symlinkSync("src", join(root, "alias"), "dir");
+		const changed = ["alias/a.ts", "lib/b.ts", "missing/a.ts"];
 
-			expect(testsFor(root, changed, {})).toEqual([
-				"alias/a.test.ts",
-				"lib/b.test.ts",
-			]);
-		},
-	);
+		expect(testsFor(root, changed, {})).toEqual([
+			"alias/a.test.ts",
+			"lib/b.test.ts",
+		]);
+	});
 
 	it("reads brackets and hidden folders as they are spelled", () => {
 		const root = tree([

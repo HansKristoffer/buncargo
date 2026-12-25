@@ -2,11 +2,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isProcessAlive } from "./process/lifecycle";
-import {
-	type EnvOverrides,
-	fakeBinary,
-	removeTempDir,
-} from "./test-env.testing";
+import { applyEnv, fakeBinary, removeTempDir } from "./test-env.testing";
 
 /**
  * A stand-in `cloudflared` that `BUNCARGO_CLOUDFLARED_PATH` points the real
@@ -47,13 +43,10 @@ exec sleep 600
 `,
 	);
 
-	const saved: EnvOverrides = {
-		BUNCARGO_CLOUDFLARED_PATH: process.env.BUNCARGO_CLOUDFLARED_PATH,
-		BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS:
-			process.env.BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS,
-	};
-	process.env.BUNCARGO_CLOUDFLARED_PATH = binary;
-	process.env.BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS = "0";
+	const restoreEnv = applyEnv({
+		BUNCARGO_CLOUDFLARED_PATH: binary,
+		BUNCARGO_EXPOSE_TUNNEL_STAGGER_MS: "0",
+	});
 
 	const pidOf = (port: number) => {
 		const file = join(dir, `pid-${port}`);
@@ -69,10 +62,7 @@ exec sleep 600
 			return pid !== undefined && isProcessAlive(pid);
 		},
 		restore: () => {
-			for (const [name, value] of Object.entries(saved)) {
-				if (value === undefined) delete process.env[name];
-				else process.env[name] = value;
-			}
+			restoreEnv();
 			removeTempDir(dir);
 		},
 	};

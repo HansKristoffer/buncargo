@@ -1,18 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	commitRepo,
 	type EnvOverrides,
 	git,
 	NOT_CI,
 	useTempDirs,
+	writeFiles,
 } from "../../../core/test-env.testing";
 import { runCli } from "../../cli.testing";
 import type { CheckPlanJson } from "../../json-documents";
@@ -33,10 +28,7 @@ function repo(check: unknown, changed: Record<string, string>): string {
 		`export default { check: ${JSON.stringify(check)} };\n`,
 	);
 	commitRepo(root);
-	for (const [file, content] of Object.entries(changed)) {
-		mkdirSync(dirname(join(root, file)), { recursive: true });
-		writeFileSync(join(root, file), content);
-	}
+	writeFiles(root, changed);
 	return root;
 }
 
@@ -99,7 +91,7 @@ describe("check --list", () => {
 		expect(result.stderr).toContain("codegen, i18n");
 	});
 
-	it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+	it.skipIf(process.getuid?.() === 0)(
 		"does not scan a test directory when the tests step is filtered out",
 		() => {
 			const testAlso = [{ when: ["src/**"], tests: ["locked/*.test.ts"] }];

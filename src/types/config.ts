@@ -370,7 +370,7 @@ export type AnyDevOptions = Omit<DevOptions, "primaryApp" | "hosts"> & {
 };
 
 /** {@link PrismaConfig} with its names widened to `string` and `generateCheck`'s context erased. */
-type AnyPrismaConfig = Omit<
+export type AnyPrismaConfig = Omit<
 	PrismaConfig,
 	"service" | "urlEnvVar" | "generateCheck"
 > & {

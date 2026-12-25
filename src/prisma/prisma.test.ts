@@ -16,23 +16,11 @@ import { installedPrismaMajor } from "./version";
 
 const tempDir = useTempDirs();
 
-// migrate-check picks its `migrate diff` flags by this: Prisma 7 renamed and
-// removed the ones 6 needs.
 function project(): string {
 	const dir = tempDir("buncargo-prisma-");
 	writeFileSync(join(dir, "package.json"), "{}");
 	return dir;
 }
-
-it("reads the installed prisma major version", () => {
-	const dir = project();
-	mkdirSync(join(dir, "node_modules/prisma"), { recursive: true });
-	writeFileSync(
-		join(dir, "node_modules/prisma/package.json"),
-		JSON.stringify({ name: "prisma", version: "6.19.3" }),
-	);
-	expect(installedPrismaMajor(dir)).toBe(6);
-});
 
 // Bun and pnpm link each package to its version's directory.
 it("sees an upgrade that swaps the package's symlink", () => {

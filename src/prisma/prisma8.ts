@@ -6,7 +6,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { isRecord, isString } from "hanzio";
+import { isRecord, isString, safeJsonParse } from "hanzio";
 import { git } from "../core/git";
 import {
 	arrayOf,
@@ -17,6 +17,7 @@ import {
 	optional,
 } from "../core/json-shape";
 import type { PrismaNewMigrationResult } from "../types";
+import { migrationFoldersAtRef } from "./migration-chain";
 
 /** Runs the Prisma CLI in `prisma.cwd`; its stderr goes to the terminal. */
 export type RunPrisma = (
@@ -56,16 +57,13 @@ const isFailure = object({
 	),
 });
 
+function parseJson(text: string): unknown {
+	const parsed = safeJsonParse(text);
+	return parsed.ok ? parsed.data : undefined;
+}
+
 type Answer<T> =
 	{ ok: true; result: T } | { ok: false; exitCode: number; code?: string };
-
-function parseJson(text: string): unknown {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return undefined;
-	}
-}
 
 /** `error` of a `--json` document, as Prisma's own terminal output words it. */
 function describeFailure(error: Guarded<typeof isFailure>): string {
@@ -172,15 +170,9 @@ export function migrationEdgesAtRef(
 	ref: string,
 	known: ReadonlySet<string>,
 ): MigrationEdge[] | undefined {
-	const listed = git(appDir, ["ls-tree", "-r", "--name-only", ref, "--", "."]);
-	if (!listed.ok) return undefined;
-
-	const folders = listed.stdout
-		.split("\n")
-		.map((path) => /^([^/]+)\/migration\.json$/.exec(path)?.[1])
-		.filter((folder) => folder !== undefined)
-		.filter((folder) => !known.has(folder));
-	return folders.map((dirName) => {
+	const folders = migrationFoldersAtRef(appDir, ref, "migration.json");
+	const unknown = folders?.filter((folder) => !known.has(folder));
+	return unknown?.map((dirName) => {
 		const shown = git(appDir, ["show", `${ref}:./${dirName}/migration.json`]);
 		const manifest = shown.ok ? parseJson(shown.stdout) : undefined;
 		if (!isManifest(manifest)) {

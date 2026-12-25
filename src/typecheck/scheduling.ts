@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import { partition, sortBy } from "hanzio";
 import { isCI, typecheckConcurrencyOverride } from "../core/runtime-flags";
 
-export const LOCAL_TYPECHECK_CONCURRENCY_CAP = 4;
+const LOCAL_TYPECHECK_CONCURRENCY_CAP = 4;
 /**
  * Memory one native `tsc` may peak at in CI, which sizes the CI pool by the
  * machine: two on a 7 GB hosted runner, four on a 16 GB one, and the CPU count
@@ -32,11 +32,8 @@ export function sortByExpectedDuration<
 }
 
 /**
- * The longest-first schedule, reordered for a run that stops at its first
- * failure: the longest jobs still start first, one fewer than the pool holds,
- * and the remaining slot takes the rest shortest first. A two-second
- * workspace's error is then known after two seconds, where longest-first held
- * it behind every longer job, and the longest job still bounds the run.
+ * The longest-first schedule for a run that stops at its first failure: one
+ * slot takes the shortest jobs first, so their errors show early.
  */
 export function orderForFirstFailure<T>(
 	longestFirst: readonly T[],
@@ -48,12 +45,8 @@ export function orderForFirstFailure<T>(
 }
 
 /**
- * How many typecheck processes to run at once.
- *
- * CLI `--concurrency` is applied by the caller. Here the env override wins
- * over the CPU-derived default. Locally the cap leaves the machine usable;
- * in CI it is what memory allows, so native `tsc` processes do not OOM a small
- * runner and a large one is not left idle.
+ * How many typecheck processes to run at once. Locally the cap leaves the
+ * machine usable; in CI it is what memory allows, so `tsc` does not OOM.
  */
 export function defaultTypecheckConcurrency(
 	env: NodeJS.ProcessEnv,

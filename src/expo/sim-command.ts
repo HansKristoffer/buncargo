@@ -12,10 +12,8 @@ import type { ExpoAppIdentity } from "./app-identity";
 import { openExpoSimulator } from "./simulator";
 
 /**
- * `buncargo expo sim [<app>]`: this checkout's Expo app, in its own iOS simulator.
- *
- * Loads no config: everything comes from the run registry, as for `stop`, and
- * the menu bar's phone button runs it.
+ * `buncargo expo sim [<app>]`: loads no config, only the run registry, as the
+ * menu bar's phone button runs it for any checkout.
  */
 
 /** What the Expo integration recorded on an app's row, or nothing for another app. */

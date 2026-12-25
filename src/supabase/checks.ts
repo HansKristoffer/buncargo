@@ -1,6 +1,5 @@
 import { relative } from "node:path";
 import { childProcessEnv } from "../core/child-env";
-import { sharedRead } from "../core/read-scope";
 import type { SetupCheck } from "../types";
 import { supabaseCli } from "./cli";
 import type { SupabaseProject } from "./project";
@@ -60,27 +59,6 @@ export function supabaseChecks(state: {
 						'The Supabase CLI needs Docker or Podman; set docker.runtime to "docker"',
 				},
 		},
-		{
-			name: "Supabase CLI version is tested",
-			fast: false,
-			severity: "warning",
-			check: async ({ root }) => {
-				const bin = supabaseCli.resolve([root]);
-				const version = await sharedRead(
-					`supabase:version:${root}:${bin}`,
-					() => supabaseCli.version(bin, root),
-				);
-				if (!version) {
-					return { ok: false, detail: "`supabase --version` failed" };
-				}
-
-				return (
-					supabaseCli.isTested(version) || {
-						ok: false,
-						detail: `Supabase CLI ${version} is outside the tested 2.x range`,
-					}
-				);
-			},
-		},
+		supabaseCli.testedVersionCheck("Supabase"),
 	];
 }

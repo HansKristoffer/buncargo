@@ -1,12 +1,14 @@
-import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { git } from "../core/git";
 
-/** Active watcher guarding a clean tracked `next-env.d.ts` from generated imports. */
+/** Active watcher guarding `next-env.d.ts` from generated imports. */
 export interface NextEnvGuard {
 	filePath: string;
 	content: string;
+	/** @deprecated Always true from `createNextEnvGuard`; `false` skips the restore. */
 	isClean: boolean;
+	/** @deprecated Always false. */
 	restoring: boolean;
 	watcher: fs.FSWatcher | null;
 	debounceTimer: ReturnType<typeof setTimeout> | null;
@@ -17,11 +19,11 @@ const GENERATED_TYPE_IMPORT =
 
 /**
  * Restore `next-env.d.ts` when Next 16 appended only generated `.next/dev/types/*.ts`
- * imports to a file that was clean and tracked when the dev server started.
+ * imports to what the dev server started with, while git's index still holds that.
  * Leaves authored edits and branch switches untouched.
  */
 export function restoreNextEnvIfChanged(guard: NextEnvGuard | null): void {
-	if (!guard || !guard.isClean) return;
+	if (!guard?.isClean) return;
 	try {
 		const current = fs.readFileSync(guard.filePath, "utf8");
 		if (current === guard.content) return;
@@ -35,30 +37,22 @@ export function restoreNextEnvIfChanged(guard: NextEnvGuard | null): void {
 		) {
 			return;
 		}
-		const tracked = execFileSync("git", ["show", ":./next-env.d.ts"], {
-			cwd: path.dirname(guard.filePath),
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-		if (
-			tracked !== guard.content ||
-			fs.readFileSync(guard.filePath, "utf8") !== current
-		) {
-			return;
-		}
-		guard.restoring = true;
+		const tracked = git(path.dirname(guard.filePath), [
+			"show",
+			":./next-env.d.ts",
+		]);
+		if (!tracked.ok || tracked.stdout !== guard.content) return;
+		// An edit made while git ran is the author's.
+		if (fs.readFileSync(guard.filePath, "utf8") !== current) return;
 		fs.writeFileSync(guard.filePath, guard.content, "utf8");
-		setTimeout(() => {
-			guard.restoring = false;
-		}, 200).unref();
 	} catch {
-		guard.restoring = false;
+		// Deleted or unreadable: nothing to restore.
 	}
 }
 
 /**
- * Watch a Next app's `next-env.d.ts` when it starts clean in git so Next 16's
- * generated dev type imports never dirty the working tree.
+ * Watch a Next app's `next-env.d.ts` so Next 16's generated dev type imports
+ * never dirty the working tree. Asks git only once the file changes.
  */
 export function createNextEnvGuard(cwd: string): NextEnvGuard | null {
 	const filePath = path.join(cwd, "next-env.d.ts");
@@ -72,36 +66,25 @@ export function createNextEnvGuard(cwd: string): NextEnvGuard | null {
 	const guard: NextEnvGuard = {
 		filePath,
 		content,
-		isClean: false,
+		isClean: true,
 		restoring: false,
 		watcher: null,
 		debounceTimer: null,
 	};
 
-	// Verify git cleanliness asynchronously so startup pays zero git spawn latency.
-	execFile(
-		"git",
-		["status", "--porcelain", "--", filePath],
-		{ cwd, encoding: "utf8" },
-		(err, stdout) => {
-			if (err || stdout.trim().length > 0) return;
-			guard.isClean = true;
-			restoreNextEnvIfChanged(guard);
-			try {
-				guard.watcher = fs.watch(filePath, () => {
-					if (guard.restoring) return;
-					if (guard.debounceTimer) clearTimeout(guard.debounceTimer);
-					guard.debounceTimer = setTimeout(() => {
-						restoreNextEnvIfChanged(guard);
-					}, 150);
-					guard.debounceTimer.unref();
-				});
-				guard.watcher.unref();
-			} catch {
-				// Ignore watch errors; shutdown still restores.
-			}
-		},
-	);
+	try {
+		guard.watcher = fs.watch(filePath, () => {
+			if (guard.debounceTimer) clearTimeout(guard.debounceTimer);
+			guard.debounceTimer = setTimeout(
+				() => restoreNextEnvIfChanged(guard),
+				150,
+			);
+			guard.debounceTimer.unref();
+		});
+		guard.watcher.unref();
+	} catch {
+		// Ignore watch errors; shutdown still restores.
+	}
 
 	return guard;
 }
@@ -110,10 +93,6 @@ export function createNextEnvGuard(cwd: string): NextEnvGuard | null {
 export function closeNextEnvGuard(guard: NextEnvGuard | null): void {
 	if (!guard) return;
 	if (guard.debounceTimer) clearTimeout(guard.debounceTimer);
-	try {
-		guard.watcher?.close();
-	} catch {
-		// Ignore close errors.
-	}
+	guard.watcher?.close();
 	restoreNextEnvIfChanged(guard);
 }

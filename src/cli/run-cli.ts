@@ -1277,7 +1277,7 @@ async function runDevFlow(
 						.releaseRun()
 						.catch((error) =>
 							log.warn(
-								`Could not release this run in ~/.buncargo/runs.json: ${String(error)}. Retrying as the run ends.`,
+								`Could not release this run in ~/.buncargo/runs.json: ${getErrorMessage(error)}. Retrying as the run ends.`,
 							),
 						);
 				},

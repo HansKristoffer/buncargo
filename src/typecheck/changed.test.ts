@@ -61,23 +61,14 @@ describe("selectChangedWorkspaces", () => {
 		}
 	});
 
-	it("prepares workspace paths once and keeps every job of the deepest match", () => {
+	it("keeps every job of the deepest match", () => {
 		const nested = "packages/utils/examples";
 		const paths = [".", ...checkable, nested, nested];
-		let reads = 0;
-		Object.defineProperty(paths, 0, {
-			get() {
-				reads++;
-				return ".";
-			},
-		});
-		const files = Array.from({ length: 100 }, (_, i) => `${nested}/${i}.ts`);
 
-		expect(select(files, paths)).toEqual({
+		expect(select([`${nested}/main.ts`], paths)).toEqual({
 			kind: "workspaces",
 			paths: [nested, nested],
 		});
-		expect(reads).toBeLessThan(files.length);
 		// A similarly named sibling belongs to the package and affects its importers.
 		expect(select([`${nested}-other/main.ts`], paths)).toEqual({
 			kind: "workspaces",

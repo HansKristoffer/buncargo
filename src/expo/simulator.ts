@@ -2,15 +2,6 @@ import { pollUntil } from "../core/deadline";
 import { runSync } from "../core/process/exec";
 import { isTcpPortOpen } from "../core/tcp-probe";
 
-/**
- * One iOS simulator per checkout, cloned from the device the user already
- * works in so its development build comes along, and named after the checkout
- * so the next `sim` finds it.
- *
- * `simctl openurl` exits 0 for a scheme nothing handles, so the launch URL is
- * decided from `simctl listapps` rather than from the exit code.
- */
-
 import {
 	chooseLaunchUrl,
 	type OpenSimulatorInput,
@@ -55,7 +46,13 @@ function installedApps(udid: string): Set<string> {
 	return new Set(Array.from(matches, (match) => match[1]));
 }
 
-/** Boot this checkout's simulator, cloning it first if needed, and open the app on Metro. */
+/**
+ * Boot this checkout's simulator and open the app on Metro. The first call
+ * clones it from the developer's device, so its development build comes along.
+ *
+ * `simctl openurl` exits 0 for a scheme nothing handles, so `listapps`
+ * decides the launch URL, never the exit code.
+ */
 export async function openExpoSimulator(
 	input: OpenSimulatorInput,
 ): Promise<{ url: string; device: string }> {

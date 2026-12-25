@@ -1,5 +1,4 @@
-import { existsSync, readdirSync, statSync, utimesSync } from "node:fs";
-import { join } from "node:path";
+import { utimesSync } from "node:fs";
 import {
 	type DiscoverAppsOptions,
 	discoverApps,
@@ -100,33 +99,18 @@ export const SHOPIFY_CAPTURES: Record<string, CaptureConfig> = {
 	},
 };
 
-function touchTree(dir: string, when: Date): number {
-	let touched = 0;
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		if (entry.name.startsWith(".")) continue;
-		const path = join(dir, entry.name);
-		if (entry.isDirectory()) {
-			touched += touchTree(path, when);
-		} else {
-			utimesSync(path, when, when);
-			touched++;
-		}
-	}
-	return touched;
-}
-
-/** Bump every `extensions/*\/assets` file, once, so the CLI pushes them. */
+/** Bump every theme extension asset once, so the CLI pushes them. */
 function nudgeThemeAssets(root: string): number {
-	const extensions = join(root, "extensions");
-	if (!existsSync(extensions)) return 0;
-
 	const now = new Date();
+	const assets = new Bun.Glob("extensions/*/assets/**").scanSync({
+		cwd: root,
+		absolute: true,
+		followSymlinks: true,
+	});
 	let touched = 0;
-	for (const name of readdirSync(extensions)) {
-		const assets = join(extensions, name, "assets");
-		if (statSync(assets, { throwIfNoEntry: false })?.isDirectory()) {
-			touched += touchTree(assets, now);
-		}
+	for (const path of assets) {
+		utimesSync(path, now, now);
+		touched++;
 	}
 	return touched;
 }

@@ -5,14 +5,9 @@ import type { ResolvedService, ServiceCredentials } from "../types";
  *
  * Do not set `schema` with `name`: that pair is the table-filter deeplink.
  */
-export function tablePlusUrl(input: {
-	user: string;
-	password: string;
-	port: number;
-	database: string;
-	name: string;
-	scheme: string;
-}): string {
+export function tablePlusUrl(
+	input: ServiceCredentials & { port: number; name: string; scheme: string },
+): string {
 	const url = new URL(`${input.scheme}://127.0.0.1`);
 	url.port = String(input.port);
 	url.username = input.user;

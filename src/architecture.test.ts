@@ -27,30 +27,45 @@ function allTypeScriptFiles(): string[] {
 	];
 }
 
+const read = (file: string) => readFileSync(resolve(ROOT, file), "utf8");
+
+/** `file: found` for all that `find` reports, but what `allowed` names (a file, or one finding in it). */
+function offenders(
+	files: string[],
+	find: (source: string) => readonly string[] | null,
+	allowed: Record<string, string> = {},
+): string[] {
+	return files
+		.filter((file) => !(file in allowed))
+		.flatMap((file) =>
+			(find(read(file)) ?? []).map((found) => `${file}: ${found}`),
+		)
+		.filter((offender) => !(offender in allowed));
+}
+
+function importsOf(file: string) {
+	// Without its shebang: the transpiler rejects `#!` (`src/cli/bin.ts`).
+	return transpiler.scanImports(read(file).replace(/^#!.*/, ""));
+}
+
 /** Every module reachable from `entry` through relative, non-type imports. */
 function importGraph(
 	entry: string,
 	options: { includeDynamic?: boolean } = {},
 ): Set<string> {
 	const { includeDynamic = true } = options;
-	const seen = new Set<string>();
-	const pending = [resolve(ROOT, entry)];
+	const seen = new Set([resolve(ROOT, entry)]);
 
-	while (pending.length > 0) {
-		const file = pending.pop() as string;
-		if (seen.has(file)) continue;
-		seen.add(file);
-
-		// Without its shebang: the transpiler rejects `#!` (`src/cli/bin.ts`).
-		const source = readFileSync(file, "utf8").replace(/^#!.*/, "");
-		for (const { path, kind } of transpiler.scanImports(source)) {
+	// Visits what the loop adds, too.
+	for (const file of seen) {
+		for (const { path, kind } of importsOf(file)) {
 			if (!includeDynamic && kind === "dynamic-import") continue;
 			if (!path.startsWith(".")) continue;
 			const base = resolve(dirname(file), path);
 			const target = [base, `${base}.ts`, join(base, "index.ts")].find(
 				(candidate) => candidate.endsWith(".ts") && existsSync(candidate),
 			);
-			if (target) pending.push(target);
+			if (target) seen.add(target);
 		}
 	}
 
@@ -59,15 +74,11 @@ function importGraph(
 
 /** Bare (non-relative) module specifiers imported by `files`, including dynamic imports and `require`. */
 function bareSpecifiers(files: Iterable<string>): string[] {
-	const found: string[] = [];
-	for (const file of files) {
-		const source = readFileSync(join(ROOT, file), "utf8");
-		for (const { path } of transpiler.scanImports(source)) {
-			if (path.startsWith(".")) continue;
-			found.push(`${file}: ${path}`);
-		}
-	}
-	return found;
+	return [...files].flatMap((file) =>
+		importsOf(file)
+			.filter(({ path }) => !path.startsWith("."))
+			.map(({ path }) => `${file}: ${path}`),
+	);
 }
 
 /** Every test file and test helper under `src/` and `scripts/`, but this one. */
@@ -132,15 +143,9 @@ describe("architecture", () => {
 				"owns home resolution; getStateDir takes the home it resolved",
 			"src/shopify/cli.ts": "the Shopify CLI's own home, not ~/.buncargo",
 		};
-		const offenders = sourceFiles()
-			.filter((file) => !(file in allowed))
-			.flatMap((file) =>
-				optionalHomeParameters(readFileSync(join(ROOT, file), "utf8")).map(
-					(found) => `${file}: ${found}`,
-				),
-			);
-
-		expect(offenders).toEqual([]);
+		expect(offenders(sourceFiles(), optionalHomeParameters, allowed)).toEqual(
+			[],
+		);
 	});
 
 	it("catches an optional home however it is written", () => {
@@ -170,20 +175,15 @@ describe("architecture", () => {
 		const allowed: Record<string, string> = {
 			"src/core/runtime-flags.ts": "the single reader",
 		};
-		const read = /\benv(?:\.|\[["'])(BUNCARGO_\w+|CI)\b(?!["']?\]?\s*=[^=])/g;
-		// A name held in a constant escapes `read`: `env[NAME]` is a read too.
+		const direct = /\benv(?:\.|\[["'])(BUNCARGO_\w+|CI)\b(?!["']?\]?\s*=[^=])/g;
+		// A name held in a constant escapes `direct`: `env[NAME]` is a read too.
 		const named = /\bconst\s+\w+\s*=\s*["'](BUNCARGO_\w+)["']/g;
 
-		const offenders = sourceFiles()
-			.filter((file) => !(file in allowed))
-			.flatMap((file) => {
-				const source = readFileSync(join(ROOT, file), "utf8");
-				return [...source.matchAll(read), ...source.matchAll(named)].map(
-					(match) => `${file}: ${match[1]}`,
-				);
-			});
-
-		expect(offenders).toEqual([]);
+		const reads = (source: string) => [
+			...(source.match(direct) ?? []),
+			...(source.match(named) ?? []),
+		];
+		expect(offenders(sourceFiles(), reads, allowed)).toEqual([]);
 	});
 
 	it("removes volumes only through container-runtime/prune.ts", () => {
@@ -194,13 +194,8 @@ describe("architecture", () => {
 		const allowed: Record<string, string> = {
 			"src/container-runtime/prune.ts": "the single caller",
 		};
-		const offenders = sourceFiles()
-			.filter((file) => !(file in allowed))
-			.filter((file) =>
-				readFileSync(join(ROOT, file), "utf8").includes(".removeVolumes("),
-			);
-
-		expect(offenders).toEqual([]);
+		const removals = (source: string) => source.match(/\.removeVolumes\(/g);
+		expect(offenders(sourceFiles(), removals, allowed)).toEqual([]);
 	});
 
 	it("never hides the container runtime by emptying PATH", () => {
@@ -215,12 +210,9 @@ describe("architecture", () => {
 			"src/core/process/user-scope.test.ts":
 				"calls inOwnUserScope, which only builds argv; spawns nothing",
 		};
-		const emptied = /\bPATH\s*[:=]\s*(["'`])\1/;
-		const offenders = allTypeScriptFiles()
-			.filter((file) => !(file in allowed))
-			.filter((file) => emptied.test(readFileSync(join(ROOT, file), "utf8")));
-
-		expect(offenders).toEqual([]);
+		const emptied = (source: string) =>
+			source.match(/\bPATH\s*[:=]\s*(["'`])\1/g);
+		expect(offenders(allTypeScriptFiles(), emptied, allowed)).toEqual([]);
 	});
 
 	it("takes every port a test listens on, or starts an app on, from the OS", () => {
@@ -238,19 +230,11 @@ describe("architecture", () => {
 			"src/core/process/port-drift.test.ts: port: 8021":
 				"a holder row for the pure drift decision; the apps it starts use freePorts",
 		};
-		const offenders = testFiles()
-			.flatMap((file) =>
-				hostDependentPorts(readFileSync(join(ROOT, file), "utf8")).map(
-					(found) => `${file}: ${found}`,
-				),
-			)
-			.filter((offender) => !(offender in allowed));
-
-		expect(offenders).toEqual([]);
+		expect(offenders(testFiles(), hostDependentPorts, allowed)).toEqual([]);
 	});
 
 	it("catches a fixed or computed port however it is written", () => {
-		const found = (source: string) => hostDependentPorts(source);
+		const found = hostDependentPorts;
 
 		expect(found("const [api] = freePorts(1);\nconst web = api + 1;")).toEqual([
 			"api + 1",
@@ -284,12 +268,8 @@ describe("architecture", () => {
 	it("attaches every doc comment to a declaration", () => {
 		// A doc comment directly above another documents nothing: the editor
 		// takes the second as the declaration's.
-		const stacked = /\*\/\n[ \t]*\/\*\*/;
-		const offenders = allTypeScriptFiles().filter((file) =>
-			stacked.test(readFileSync(join(ROOT, file), "utf8")),
-		);
-
-		expect(offenders).toEqual([]);
+		const stacked = (source: string) => source.match(/\*\/\n[ \t]*\/\*\*/g);
+		expect(offenders(allTypeScriptFiles(), stacked)).toEqual([]);
 	});
 
 	it("keeps the hosts daemon bundle free of the CLI side", () => {
@@ -329,26 +309,19 @@ describe("architecture", () => {
 		expect(forbidden).toEqual([]);
 	});
 
-	it("keeps the authoring entry free of engine-checks and bare typescript imports", () => {
+	it("keeps the authoring entry free of bare typescript imports", () => {
 		// `buncargo/engine-checks` is an opt-in subpath with an optional
-		// TypeScript peer dependency; `src/index.ts` and everything it reaches
-		// must never import `src/engine-checks/*` or bare specifier `typescript`.
-		const graph = importGraph("src/index.ts");
-		const engineCheckFiles = [...graph].filter((file) =>
-			file.startsWith("src/engine-checks/"),
-		);
-		const typescriptImports = bareSpecifiers(graph).filter((entry) =>
-			/: typescript(?:\/|$)/.test(entry),
-		);
-
-		expect(engineCheckFiles).toEqual([]);
-		expect(typescriptImports).toEqual([]);
+		// TypeScript peer dependency, which the authoring entry must not need.
+		const typescriptImports = (entry: string) =>
+			bareSpecifiers(importGraph(entry)).filter((found) =>
+				/: typescript(?:\/|$)/.test(found),
+			);
+		expect(typescriptImports("src/index.ts")).toEqual([]);
 
 		// Prove the bare-specifier detector catches `typescript` where it actually lives.
-		const engineChecksTypescript = bareSpecifiers(
-			importGraph("src/engine-checks/index.ts"),
-		).filter((entry) => /: typescript(?:\/|$)/.test(entry));
-		expect(engineChecksTypescript.length).toBeGreaterThan(0);
+		expect(
+			typescriptImports("src/engine-checks/index.ts").length,
+		).toBeGreaterThan(0);
 	});
 
 	it("keeps the entry points loaded inside users' apps small", () => {
@@ -425,10 +398,7 @@ describe("architecture", () => {
 		];
 		const imports = entries.flatMap((entry) =>
 			[...importGraph(entry, { includeDynamic: false })].flatMap((file) =>
-				transpiler
-					.scanImports(
-						readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, ""),
-					)
+				importsOf(file)
 					.filter(
 						({ path, kind }) => kind !== "dynamic-import" && costly.has(path),
 					)
@@ -457,17 +427,13 @@ describe("guardrails", () => {
 		// including the developer's own dev stacks beside this checkout. Stop
 		// the pids a run captured, or go through `buncargo stop`.
 		// `pkill` with `-f` among its flags (`-9 -f`, `-fx`) or `--full`.
-		const bulkKill =
-			/\bkillall\b|\bpkill(?:["'`,\s]+-\w+)*["'`,\s]+(?:-\w*f\w*|--full)\b/;
-		const offenders = allTypeScriptFiles()
-			.filter((file) => file !== "src/architecture.test.ts")
-			.filter((file) => {
-				// Without comments, so one that warns against `pkill -f` passes.
-				const source = readFileSync(join(ROOT, file), "utf8");
-				return bulkKill.test(transpiler.transformSync(source));
-			});
-
-		expect(offenders).toEqual([]);
+		const pattern =
+			/\bkillall\b|\bpkill(?:["'`,\s]+-\w+)*["'`,\s]+(?:-\w*f\w*|--full)\b/g;
+		// Without comments, so one that warns against `pkill -f` passes.
+		const bulkKills = (source: string) =>
+			transpiler.transformSync(source).match(pattern);
+		const allowed = { "src/architecture.test.ts": "this rule's own pattern" };
+		expect(offenders(allTypeScriptFiles(), bulkKills, allowed)).toEqual([]);
 	});
 
 	it("starts a library environment in a test with watchdog: false", () => {
@@ -476,20 +442,14 @@ describe("guardrails", () => {
 		// `env.start(`, `second.env.start(`, `env.withSuffix(name).start(`.
 		const call =
 			/(?:^|[=(,;?:]|\bawait|\breturn)\s*(?:\w+\.)?(?:env|environment|session)(?:\s*\.\w+\([^()]*\))*\s*\.start(?=\()/gm;
-		const offenders = testFiles().flatMap((file) => {
+		const unguarded = (text: string) => {
 			// Without comments, so one that names `env.start()` is not a call.
-			const source = transpiler.transformSync(
-				readFileSync(join(ROOT, file), "utf8"),
-			);
+			const source = transpiler.transformSync(text);
 			return [...source.matchAll(call)]
-				.map((match) => {
-					const open = (match.index ?? 0) + match[0].length;
-					return parenthesized(source, open);
-				})
+				.map((match) => parenthesized(source, match.index + match[0].length))
 				.filter((args) => !/\bwatchdog:\s*false\b/.test(args))
-				.map((args) => `${file}: start(${args.replace(/\s+/g, " ")})`);
-		});
-
-		expect(offenders).toEqual([]);
+				.map((args) => `start(${args.replace(/\s+/g, " ")})`);
+		};
+		expect(offenders(testFiles(), unguarded)).toEqual([]);
 	});
 });

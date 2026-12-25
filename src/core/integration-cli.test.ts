@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { firebaseCli } from "../firebase/cli";
 import { shopifyCli } from "../shopify/cli";
 import { supabaseCli } from "../supabase/cli";
+import type { AnyDevEnvironment } from "../types";
 import { cliTool, publicEnvCopies } from "./integration-cli";
 import { fakeBinary, useTempDirs, withEnv } from "./test-env.testing";
 
@@ -55,12 +56,35 @@ describe("cliTool", () => {
 			'[ "$1" = version ] && echo "tool/$ANSWER darwin-arm64"',
 		);
 		expect(await tool.version(bin, dir)).toBe("1.4.2");
-		expect(tool.isTested("1.4.2")).toBe(true);
-		expect(tool.isTested("2.0.0")).toBe(false);
 
 		const broken = executable(join(dir, "broken"), "echo 1.4.2; exit 1");
 		expect(await tool.version(broken, dir)).toBeUndefined();
 		expect(await tool.version(join(dir, "missing"), dir)).toBeUndefined();
+	});
+
+	it("warns about an untested version, and one it cannot read", async () => {
+		const root = tempDir("buncargo-integration-cli-");
+		const { check } = cliTool({
+			name: "tool",
+			versionArgs: ["version"],
+			tested: { min: "1.0.0", below: "2.0.0" },
+			env: () => ({}),
+		}).testedVersionCheck("Tool");
+		const reports = (script: string) => {
+			executable(projectBin(root, "tool"), script);
+			return check({ root, env: {} as AnyDevEnvironment });
+		};
+
+		expect(await reports("echo 1.4.2")).toBe(true);
+		expect(await reports("echo 2.0.0")).toEqual({
+			ok: false,
+			detail:
+				"Tool CLI 2.0.0 is outside the tested range (1.0.0 and newer, below 2.0.0)",
+		});
+		expect(await reports("exit 1")).toEqual({
+			ok: false,
+			detail: "`tool version` failed",
+		});
 	});
 
 	it("finds Shopify's, Supabase's and Firebase's CLIs on PATH", () => {

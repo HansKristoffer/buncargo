@@ -151,10 +151,6 @@ export function createPrismaRunner<
 
 	// Read when asked, not once: an install may replace it under a long run.
 	const prismaMajor = () => installedPrismaMajor(prismaDir) ?? 7;
-	/** Prisma 8 puts them beside `prisma.config.ts`. */
-	const migrationsDir = () =>
-		config.migrations ??
-		(prismaMajor() >= 8 ? "migrations" : resolved.migrations);
 	/** The foreign URLs already warned about: one command may run Prisma often. */
 	const warned = new Set<string>();
 
@@ -258,11 +254,13 @@ export function createPrismaRunner<
 		const shown = args.map((arg) =>
 			postgresUrl(arg) ? describeDatabaseUrl(arg) : arg,
 		);
-		console.error(`🔄 Running: prisma ${shown.join(" ")}\n`);
+		console.error(
+			`🔄 prisma ${shown.join(" ")} on ${describeDatabaseUrl(target)}`,
+		);
 
 		return new Promise((resolve) => {
 			const proc = spawn("bunx", ["--no-install", "prisma", ...args], {
-				cwd: join(env.root, cwd),
+				cwd: prismaDir,
 				env: vars,
 				stdio: [
 					"inherit",
@@ -307,7 +305,7 @@ export function createPrismaRunner<
 
 		const missing = await missingAppliedMigrations(
 			url,
-			join(env.root, cwd, resolved.migrations),
+			join(prismaDir, resolved.migrations),
 			readMigrationRows,
 		);
 		if (!missing?.length) return false;
@@ -345,13 +343,6 @@ Examples:
 
 		await allocate(service);
 		const target = options.env?.[urlEnvVar] ?? getDatabaseUrl();
-
-		console.error(`
-🔧 Prisma CLI
-   Project: ${env.projectName}
-   Database: ${describeDatabaseUrl(target)}
-   ${env.portOffset > 0 ? `(port offset +${env.portOffset})` : ""}
-`);
 
 		await ensureDatabase();
 		if (await squashedChain(args, target)) return PRISMA_SQUASHED_CHAIN_EXIT;
@@ -532,7 +523,7 @@ Examples:
 		}
 
 		await ensureDatabase();
-		const dir = join(env.root, cwd, resolved.migrations);
+		const dir = join(prismaDir, resolved.migrations);
 		const existing = await listMigrationFolders(dir);
 
 		// Its own database, so a concurrent migrate-check's shadow is untouched.
@@ -620,8 +611,12 @@ Examples:
 		migrateCheck,
 		newMigration,
 		cwd,
+		/** Prisma 8 puts them beside `prisma.config.ts`. */
 		get migrations() {
-			return migrationsDir();
+			return (
+				config.migrations ??
+				(prismaMajor() >= 8 ? "migrations" : resolved.migrations)
+			);
 		},
 		schema: resolved.schema,
 		service,

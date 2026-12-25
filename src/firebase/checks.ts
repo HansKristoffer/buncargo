@@ -306,6 +306,12 @@ export function firebaseChecks(state: {
 			return fn(ctx);
 		};
 
+	const versionCheck = firebaseCli.testedVersionCheck("Firebase", {
+		bin: (root) => cli(root).bin,
+		// Prefer package.json metadata over spawning the Node CLI (~200ms).
+		installedVersion: (root) => readFirebaseToolsVersion(cli(root)),
+	});
+
 	/** Something the suite fills that must not be committed. */
 	const gitignored = (
 		name: string,
@@ -465,30 +471,7 @@ export function firebaseChecks(state: {
 		gitignored("Firebase emulator data is gitignored", state.dataDir, {
 			directory: true,
 		}),
-		{
-			name: "Firebase CLI version is tested",
-			fast: false,
-			severity: "warning",
-			check: whenActive(async ({ root }) => {
-				const selected = cli(root);
-				// Prefer package.json metadata over spawning the Node CLI (~200ms).
-				const version =
-					readFirebaseToolsVersion(selected) ??
-					(await sharedRead(`firebase:version:${root}:${selected.bin}`, () =>
-						firebaseCli.version(selected.bin, root),
-					));
-				if (!version) {
-					return { ok: false, detail: "`firebase --version` failed" };
-				}
-
-				return (
-					firebaseCli.isTested(version) || {
-						ok: false,
-						detail: `Firebase CLI ${version} is outside the tested 13.x–15.x range`,
-					}
-				);
-			}),
-		},
+		{ ...versionCheck, check: whenActive(versionCheck.check) },
 		{
 			name: "Cloud Functions run on the Node they ask for",
 			severity: "warning",

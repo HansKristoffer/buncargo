@@ -6,11 +6,6 @@ import { cliTool, execEnvOverrides } from "../core/integration-cli";
 import { readJsonDocumentSync } from "../core/registry-file";
 
 /**
- * The Shopify CLI as buncargo drives it: which binary, which version, and
- * whether it is logged in, all without starting anything interactive.
- */
-
-/**
  * The Shopify CLI, tested against 3.90 and newer 3.x, and 4.x; looked up in
  * the project root. Every run's environment is a project tool's like any
  * other child's (a `dotenv` import, a `SHOPIFY_*` token), without analytics.
@@ -115,26 +110,13 @@ export function isShopifySessionExpired(
 	);
 }
 
-/**
- * Whether the stored session can be trusted without asking the CLI: its
- * expiry is known and still ahead. One with no readable expiry is not
- * expired, but nothing says it is current either.
- */
-export function isShopifySessionCurrent(session: ShopifySession): boolean {
-	return (
-		session.expiresAt !== undefined &&
-		!isShopifySessionExpired(session, Date.now())
-	);
-}
-
 /** Whether `.shopify/project.json` records this app: how CLIs before 4.8 linked. */
 export function isShopifyAppLinked(root: string, clientId: string): boolean {
 	const project = readJsonDocumentSync(
 		join(root, ".shopify", "project.json"),
 		isRecord,
 	);
-	const entry = project?.[clientId];
-	return typeof entry === "object" && entry !== null;
+	return isRecord(project?.[clientId]);
 }
 
 /**
