@@ -22,8 +22,8 @@ describe("sanitizeDnsLabel", () => {
 		expect(sanitizeDnsLabel("Feature_A")).toBe("feature-a");
 	});
 
-	it("rejects reserved CLI names", () => {
-		expect(() => sanitizeDnsLabel("hosts")).toThrow(/reserved/);
+	it("accepts a name that is also a CLI command", () => {
+		expect(sanitizeDnsLabel("status")).toBe("status");
 	});
 
 	it("rejects an empty result", () => {

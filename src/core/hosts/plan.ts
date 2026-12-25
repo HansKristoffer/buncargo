@@ -6,20 +6,6 @@ import type {
 } from "../../types";
 import { normalizeAppOverlays } from "./overlay";
 
-const RESERVED_HOST_LABELS = new Set([
-	"dev",
-	"typecheck",
-	"prisma",
-	"env",
-	"ls",
-	"status",
-	"doctor",
-	"help",
-	"version",
-	"hosts",
-	"localhost",
-]);
-
 export const DEFAULT_HTTP_SERVICE_NAMES = new Set(["mailpit", "typesense"]);
 
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -53,12 +39,6 @@ export function sanitizeDnsLabel(value: string): string {
 	if (!sanitized || !DNS_LABEL.test(sanitized)) {
 		throw new Error(
 			`"${value}" is not a valid DNS label. Use lowercase letters, digits, and interior hyphens (max 63).`,
-		);
-	}
-
-	if (RESERVED_HOST_LABELS.has(sanitized)) {
-		throw new Error(
-			`"${sanitized}" is reserved and cannot be used as a hostname label.`,
 		);
 	}
 

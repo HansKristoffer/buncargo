@@ -7,21 +7,13 @@ import { abortError } from "../deadline";
 import { spawnGuarded } from "../process/child-guard";
 import { terminateOwnedProcess } from "../process/terminate";
 
-/** Primary: ASCII box line from cloudflared (`|  https://…  |`). */
-const urlRegexPipe = /\|\s+(https?:\/\/\S+)/;
-/** Fallback: URL may appear without the leading pipe if logs wrap or format changes. */
-const urlRegexTryCloudflare =
-	/(https:\/\/[a-zA-Z0-9][-a-zA-Z0-9.]*\.trycloudflare\.com)\b/;
+/** Not `api.`: cloudflared's errors quote the API address it could not reach. */
+const QUICK_TUNNEL_URL = /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com\b/;
 
 const MAX_CAPTURED_LOG = 24_000;
 
 export function parseQuickTunnelUrlFromOutput(log: string): string | null {
-	const pipe = log.match(urlRegexPipe);
-	if (pipe?.[1]) {
-		return pipe[1];
-	}
-	const direct = log.match(urlRegexTryCloudflare);
-	return direct?.[1] ?? null;
+	return log.match(QUICK_TUNNEL_URL)?.[0] ?? null;
 }
 
 /**
