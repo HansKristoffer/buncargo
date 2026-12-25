@@ -1410,7 +1410,7 @@ describe("how a run ends", () => {
 			process.emit("SIGINT");
 			expect(await run.exit).toBe(130);
 			expect(run.warnings()).toContain(
-				"Could not release this run in ~/.buncargo/runs.json: Error: registry lock timed out",
+				"Could not release this run in ~/.buncargo/runs.json: registry lock timed out",
 			);
 		} finally {
 			await run.cleanup();
