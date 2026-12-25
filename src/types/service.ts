@@ -75,6 +75,11 @@ export interface DockerComposeHealthcheckRaw {
 	timeout?: string;
 	retries?: number;
 	start_period?: string;
+	/**
+	 * Time between probes until the first one passes, within `start_period`,
+	 * which Compose requires beside it.
+	 */
+	start_interval?: string;
 	disable?: boolean;
 	[composeKey: string]: DockerComposeNode | undefined;
 }

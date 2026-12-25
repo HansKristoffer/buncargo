@@ -164,6 +164,20 @@ describe("minio and job helpers", () => {
 		);
 	});
 
+	// Probing at the startup pace for a container's whole life costs a quarter
+	// of a core each, and Compose refuses start_interval without start_period.
+	it.each(["postgres", "redis", "clickhouse", "minio"] as const)(
+		"probes %s fast only until it is up",
+		(preset) => {
+			const { model } = render({ [preset]: service[preset]() });
+			expect(model.services[preset]?.healthcheck).toMatchObject({
+				interval: "10s",
+				start_period: "30s",
+				start_interval: "250ms",
+			});
+		},
+	);
+
 	it("keeps MinIO's Compose healthcheck, which jobs wait on, unless it is turned off", () => {
 		expect(
 			render({ minio: service.minio() }).model.services.minio?.healthcheck,

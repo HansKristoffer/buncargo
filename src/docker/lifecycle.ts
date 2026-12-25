@@ -19,6 +19,7 @@ import {
 	dockerDaemonStateFrom,
 	dockerUnavailableError,
 } from "./preflight";
+import { composeFileForEngine } from "./start-interval";
 import { removeDockerVolumes } from "./volumes";
 
 /**
@@ -98,10 +99,11 @@ export async function startContainers(
 
 	if (verbose) console.log(formatStep("🐳 Starting Docker containers..."));
 
+	const composeFile = await composeFileForEngine(request, binary);
 	const result = await runDockerAsync(
 		binary,
 		[
-			...composeArgs(projectName, request.composeFile),
+			...composeArgs(projectName, composeFile),
 			"up",
 			"-d",
 			...(request.noDeps ? ["--no-deps"] : []),

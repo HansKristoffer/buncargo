@@ -964,6 +964,16 @@ Compose references use `serviceName` when it differs from the config key.
 A container depending on a job uses `condition: "service_completed_successfully"`.
 Completion references must target jobs; `service_healthy` cannot target a job.
 
+A preset's Compose healthcheck probes every 250 ms until the first pass, so a
+container waiting on `service_healthy` starts promptly, then every 10 seconds; a
+service that stops answering reads as unhealthy after three failures in a row,
+about half a minute. This uses Compose's `start_interval`, which needs Docker
+Engine 25 (API 1.44) and Compose 2.24. On an older engine, or one that reports an
+older API as Podman 5 does, buncargo starts from a copy of the generated file that
+keeps the 250 ms pace throughout. Compose 2.20.2 to 2.23 ignores the key, so
+`service_healthy` can take 10 seconds; older Compose refuses the file. To choose
+another pace, set `docker.healthcheck` on the preset.
+
 A running job is not complete. Exit zero satisfies completion; nonzero exit
 prevents subsequent preparation/apps from starting and reports recent job output.
 Jobs cannot publish ports, expose endpoints or set restart policies. Completion
