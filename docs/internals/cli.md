@@ -210,7 +210,8 @@ another terminal is refused (exit 3) when there is no terminal to ask in. `down`
   nobody's to remove. A suffixed environment writes its own compose file (deleted after teardown),
   or it would overwrite the dev run's. Services publish on Docker-assigned ports, read back from
   the listing ([container runtimes](./container-runtimes.md)). The seed is forced: a CI database is
-  never warm.
+  never warm. A selection that cannot run it is refused before anything starts, over the same
+  `planStart` closure preparation uses.
 - **`help agents`** (`agents-guide.ts`) is the one copy of the agent guide and of the `AGENTS.md`
   block `setup --agents` keeps between `<!-- buncargo:start/end -->` markers. It lives in code so
   the guide matches the installed version. The core stays under 40 lines with the never-rules and

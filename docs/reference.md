@@ -529,7 +529,7 @@ predeploy: {
 - run: bunx buncargo ci --migrate-check
 ```
 
-`buncargo ci [--migrate] [--seed] [--schema=push] [--migrate-check] [--services=a,b] [--apps=a,b [--build]] [--slot] -- <command>` starts the configured services (all of them, or `--services`), applies migrations and the seed with the same config as local, runs the command with the checkout env (but no Infisical secrets: a CI job should not need Infisical access for its tests; migrations and the seed keep their scopes), and tears everything down. A PR workflow then needs no `services: postgres` block or hand-written `DATABASE_URL`, and "migrations apply" and "the seed works" are tested exactly as they run locally. Without a command it only prepares; the exit code is the command's, or the seed's when that fails. Its own progress, and what Prisma generate and the seed print, goes to stderr, so stdout is the command's. `seed.check` is skipped, because a CI database is never warm.
+`buncargo ci [--migrate] [--seed] [--schema=push] [--migrate-check] [--services=a,b] [--apps=a,b [--build]] [--slot] -- <command>` starts the configured services (all of them, or `--services`), applies migrations and the seed with the same config as local, runs the command with the checkout env (but no Infisical secrets: a CI job should not need Infisical access for its tests; migrations and the seed keep their scopes), and tears everything down. A PR workflow then needs no `services: postgres` block or hand-written `DATABASE_URL`, and "migrations apply" and "the seed works" are tested exactly as they run locally. Without a command it only prepares; the exit code is the command's, or the seed's when that fails. `--seed` without a `seed` block, or with a selection that leaves out a service the seed needs, exits 1 before anything starts. Its own progress, and what Prisma generate and the seed print, goes to stderr, so stdout is the command's. `seed.check` is skipped, because a CI database is never warm.
 
 Every run is a stack of its own: `<project>-ci-<id>`, with a new id each run, and on a self-hosted GitHub Actions runner (`RUNNER_ENVIRONMENT=self-hosted`) the runner's name after it, `<project>-ci-<id>-<runner>`. It has its own ports and compose file, so two runs in one checkout never share a container or a database, and running it on a laptop never touches the checkout's dev database. On Docker each service publishes on a port Docker picks (`127.0.0.1::5432`), and the URLs, migrations, the seed and the command get the ports read back once the containers are up. Apple `container` cannot pick one, so there the run keeps the ports of its own claimed block. A port the config spells out in a raw service's `ports` stays as written. Services keep their data in memory (tmpfs) instead of volumes, so a run leaves no database behind however it ends. Bind mounts and `external` volumes stay as configured.
 
@@ -1639,7 +1639,9 @@ Stopping one app does not end the run: a signalled exit is not a failure to the
 child supervisor, so the other apps and the containers keep going. Two targets
 are refused without `--force` (and prompt when there is a terminal): the
 attached app, because closing it tears the run down by design, and an app this
-run reused from another terminal, because that process is not ours. A process
+run reused from another terminal, because that process is not ours. An app that
+has not spawned yet is refused even with `--force`, and one that failed without
+a process counts as stopped: whatever holds its port is left alone. A process
 whose identity cannot be read (`ps` failed or timed out) is refused too, rather
 than reported stopped while it may still run. Exit codes are `0` stopped (or
 nothing running for this checkout), `1` it could not be stopped (a teardown
@@ -2316,7 +2318,7 @@ Set `seed.beforeApps: false` to overlap the seed and app startup. `afterServers`
 | `afterApps` | `readonly string[]` | `undefined` | Apps that must report ready before `seed.check` and `seed.command` run (for example `["firebase"]`). A selection that leaves one out skips the seed with a log line; `dev --seed` refuses it. A restart of one with `ephemeralData` reruns the seed; one of any of them while the seed runs stops it and runs it again once they are ready |
 | `command` | `string` | required | Seeder command (`buncargo dev --seed` uses this) |
 | `cwd` | `string` | repo root | Working directory (absolute, or relative to repo root); still receives the active checkout's full environment |
-| `check` | `(ctx) => Promise<boolean>` | always run | Return `true` to seed. `checkTable(table)` defaults its service to `prisma.service ?? "postgres"` |
+| `check` | `(ctx) => Promise<boolean>` | always run | Return `true` to seed. `checkTable(table)` is `true` for an empty or missing table (or database) and defaults its service to `prisma.service ?? "postgres"`. It asks for up to about 30 seconds; a Postgres that still gives no answer (unreachable, refused login) fails the seed with the reason instead of seeding over data it could not see. `dev --seed` seeds without checking. A service whose URL is not Postgres always seeds |
 | `forceExit` | `boolean` | `true` for `bun ./file.ts` commands | Exit the seed process after the module finishes, even if sockets/pools are still open |
 | `secrets` | `SecretsScopeInput \| false` | config-level `secrets` | Infisical scope(s) for the seeder |
 | `beforeApps` | `boolean` | `true` | `false` runs the seed alongside apps (or alongside non-prerequisite apps when `afterApps` is set); readiness waits for both |

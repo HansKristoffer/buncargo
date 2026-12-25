@@ -26,7 +26,7 @@ import { DEAD_PID, runEntry } from "../../core/run-registry.testing";
 import { useEnv, useTempDirs, useTempHome } from "../../core/test-env.testing";
 import { fakeDocker } from "../../docker/fake-docker.testing";
 import { runCommand } from "../command-spec";
-import { stopCommand } from "./stop";
+import { stopCommand, stopTarget } from "./stop";
 
 const handleStop = (args: string[]) => runCommand(stopCommand, args);
 
@@ -338,6 +338,38 @@ describe("runStopGraceMs", () => {
 			}),
 		).toBe(70_000);
 	});
+});
+
+describe("stopping an app the run records no process for", () => {
+	for (const [status, code, stops] of [
+		["starting", 3, false],
+		["failed", 0, false],
+		["reused", 0, true],
+		// A reused app's row once its server passed the check.
+		["ready", 0, true],
+	] as const) {
+		it(`${stops ? "stops" : "leaves"} the port's holder with --force when the app is ${status}`, async () => {
+			const server = Bun.spawn(
+				[
+					process.execPath,
+					"--eval",
+					"console.log(Bun.serve({ port: 0, fetch: () => new Response() }).port)",
+				],
+				{ stdout: "pipe", stderr: "ignore" },
+			);
+			try {
+				const { value } = await server.stdout.getReader().read();
+				const port = Number(new TextDecoder().decode(value));
+				const run = entry("dev", { apps: [{ name: "api", status, port }] });
+
+				expect(await stopTarget(run, "api", true)).toBe(code);
+				if (stops) await server.exited;
+				else expect((await fetch(`http://localhost:${port}`)).ok).toBe(true);
+			} finally {
+				server.kill("SIGKILL");
+			}
+		});
+	}
 });
 
 describe("buncargo stop --json", () => {

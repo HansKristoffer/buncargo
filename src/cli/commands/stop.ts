@@ -405,7 +405,24 @@ async function stopApp(
 		}
 	}
 
-	if (app.pid === undefined) return stopReusedApp(app, force, sink);
+	if (app.pid === undefined) {
+		// Whatever holds the port of an app that never spawned is not this run's.
+		if (app.status === "starting") {
+			return sink.refused(
+				app.name,
+				`${app.name} is starting and has no process to stop yet; nothing was signalled.`,
+				[`Run \`${cliName()} runs\` to see the current run.`],
+			);
+		}
+		if (app.status === "failed") {
+			return sink.alreadyStopped(
+				app.name,
+				`${app.name} failed and has no process of this run's to stop.`,
+			);
+		}
+		// `reused`, or `ready` once the reused server passed its check.
+		return stopReusedApp(app, force, sink);
+	}
 
 	const stopped =
 		app.processIdentity &&

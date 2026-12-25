@@ -511,7 +511,8 @@ const TOPICS: readonly Topic[] = [
   throwaway stack of its own.
 - \`bunx buncargo ci --apps=<names> --build -- <command>\` also builds and
   starts those apps and waits until they are healthy before the command (an
-  E2E run); exit 1 means a build, a start or a health check failed. \`ci
+  E2E run); exit 1 means a build, a start or a health check failed. A failed
+  \`ci --seed\` exits with the seed's code, without running the command. \`ci
   --migrate-check\` exits 2 when the Prisma schema has changes no migration
   contains: create one with \`prisma migration new <name>\`.`,
 	},
