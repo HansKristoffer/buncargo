@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { useTempHome } from "../test-env.testing";
 import { getServiceManifestPath } from "./paths";
@@ -12,9 +12,7 @@ import {
 	hostsServicePath,
 	installHostsService,
 	isHostsServiceInstalled,
-	missingServiceTargets,
 	readHostsServiceManifest,
-	toHostsUserMessage,
 	uninstallHostsService,
 	writeHostsServiceManifest,
 } from "./service";
@@ -104,17 +102,13 @@ describe("service manifest", () => {
 			buncargoVersion: "6.0.0",
 		});
 		expect(readHostsServiceManifest()).toMatchObject(manifest);
-		// In the file for people to read; nothing reads it back.
-		const written = JSON.parse(readFileSync(getServiceManifestPath(), "utf8"));
-		expect(written.installedAt).toEqual(expect.any(String));
 	});
 
 	it("reads as absent when the file is missing", () => {
 		expect(readHostsServiceManifest()).toBeUndefined();
 	});
 
-	// What every machine has until `hosts install` runs: it reads as a service
-	// to update, not one this CLI can judge.
+	// A service to update, not one this CLI can judge.
 	it("reads a manifest from before the protocol as absent", async () => {
 		await Bun.write(
 			getServiceManifestPath(),
@@ -128,8 +122,7 @@ describe("service manifest", () => {
 		expect(readHostsServiceManifest()).toBeUndefined();
 	});
 
-	// Read as absent, a later format sent an older project to repair it, which
-	// downgraded the newer project's daemon.
+	// Read as absent, an older project would repair it by downgrading the daemon.
 	it("reads a later format by the fields it keeps", async () => {
 		await Bun.write(
 			getServiceManifestPath(),
@@ -139,47 +132,6 @@ describe("service manifest", () => {
 			protocol: 7,
 			buncargoVersion: "6.0.0",
 		});
-	});
-});
-
-describe("missingServiceTargets", () => {
-	it("is empty while every target is present", () => {
-		expect(missingServiceTargets(manifest, () => true)).toEqual([]);
-	});
-
-	it("reports a bundle removed from the managed directory", () => {
-		const missing = missingServiceTargets(
-			manifest,
-			(path) => !path.includes("libexec"),
-		);
-		expect(missing).toEqual(["/usr/local/libexec/buncargo/hostsd-6.0.0.js"]);
-	});
-
-	it("reports an interpreter that moved with a Bun upgrade", () => {
-		expect(missingServiceTargets(manifest, () => false)).toEqual([
-			"/opt/homebrew/bin/bun",
-			"/usr/local/libexec/buncargo/hostsd-6.0.0.js",
-		]);
-	});
-});
-
-describe("toHostsUserMessage", () => {
-	it("hides raw sudo and launchctl failures", () => {
-		expect(
-			toHostsUserMessage(
-				new Error(
-					"Command failed: sudo launchctl bootstrap system /Library/LaunchDaemons/dev.buncargo.hosts.plist",
-				),
-			),
-		).toBe(HOSTS_SERVICE_START_MESSAGE);
-		expect(
-			toHostsUserMessage(new Error("Bootstrap failed: 5: Input/output error")),
-		).toBe(HOSTS_SERVICE_START_MESSAGE);
-		expect(
-			toHostsUserMessage(
-				new Error("Named hosts were declined on this machine."),
-			),
-		).toBe("Named hosts were declined on this machine.");
 	});
 });
 
@@ -243,8 +195,7 @@ describe("describeStaleService", () => {
 		expect(message).toContain("/opt/homebrew/bin/bun");
 	});
 
-	// Two projects on two releases share the one daemon. Calling "different"
-	// stale had each prompt to reinstall over the other on every run.
+	// Two projects on two releases share the one daemon.
 	it("says nothing for another release at a protocol this CLI can use", () => {
 		for (const installed of [
 			{ ...manifest, buncargoVersion: "1.0.0" },
@@ -277,11 +228,7 @@ describe.skipIf(!hostsServicePath())("installHostsService", () => {
 	const bundle = { contents: "// daemon\n", version: "9.9.9" };
 	const bundlePath = "/usr/local/libexec/buncargo/hostsd-9.9.9.js";
 
-	/**
-	 * What another project's `hosts install` left on the machine. An older
-	 * project accepting the update prompt used to take that daemon away and
-	 * drop every proxied websocket on the machine.
-	 */
+	/** What another project's `hosts install` left on the machine. */
 	function installedBy(installed: Partial<HostsServiceManifest>): void {
 		const path = getServiceManifestPath();
 		mkdirSync(dirname(path), { recursive: true });
@@ -324,27 +271,16 @@ describe.skipIf(!hostsServicePath())("installHostsService", () => {
 		expect(readHostsServiceManifest()?.buncargoVersion).toBe("9.9.9");
 	});
 
-	it("writes the unit file, loads it, then records the manifest", () => {
-		const { runner, calls, files } = recordingRunner();
-		installHostsService({ user, runner, bundle });
-
-		expect(files.has(servicePath)).toBe(true);
-		expect(commandNames(calls)[0]).toBe("authorize");
-		expect(commandNames(calls)).toContain("writeFile");
-		expect(commandNames(calls)).toContain(isDarwin ? "launchctl" : "systemctl");
-
-		const manifest = readHostsServiceManifest();
-		expect(manifest?.args).toEqual([bundlePath]);
-	});
-
-	// launchd cannot read a root daemon's entrypoint out of ~/Documents, and a
-	// path in node_modules disappears on the next install, so the bundle has to
-	// land in a root-owned directory before the unit file points at it.
-	it("installs the daemon bundle into the root-owned directory first", () => {
+	// The bundle has to land in the root-owned directory before the unit file
+	// points at it.
+	it("installs the bundle, the unit file and then the manifest", () => {
 		const { runner, calls, files } = recordingRunner();
 		installHostsService({ user, runner, bundle });
 
 		expect(files.has(bundlePath)).toBe(true);
+		expect(commandNames(calls)[0]).toBe("authorize");
+		expect(commandNames(calls)).toContain(isDarwin ? "launchctl" : "systemctl");
+		expect(readHostsServiceManifest()?.args).toEqual([bundlePath]);
 		const written = calls
 			.filter((call) => call.command === "writeFile")
 			.map((call) => call.args[0]);
@@ -366,6 +302,20 @@ describe.skipIf(!hostsServicePath())("installHostsService", () => {
 		uninstallHostsService(runner);
 
 		expect(calls).toContainEqual({ command: "removeFile", args: [bundlePath] });
+	});
+
+	it("reports a manifest it cannot remove instead of stopping", () => {
+		installedBy({});
+		const path = getServiceManifestPath();
+		const { runner } = recordingRunner();
+		const authorize = () => {
+			rmSync(path);
+			mkdirSync(path);
+		};
+
+		expect(uninstallHostsService({ ...runner, authorize })).toEqual([
+			expect.stringContaining(path),
+		]);
 	});
 
 	it("refuses to remove a manifest path outside the managed directory", () => {
@@ -417,8 +367,7 @@ describe.skipIf(!hostsServicePath())("installHostsService", () => {
 		},
 	);
 
-	// On a same-version reinstall the bundle path is the old service's own;
-	// deleting it, and the unit, left the machine with no service at all.
+	// On a same-version reinstall the bundle path is the old service's own.
 	it("puts the previous unit and bundle back when a reinstall fails to load", () => {
 		let activations = 0;
 		const { runner, files } = recordingRunner({
@@ -448,7 +397,7 @@ describe.skipIf(!hostsServicePath())("installHostsService", () => {
 		});
 
 		expect(() => installHostsService({ user, runner, bundle })).toThrow(
-			"admin rights",
+			`could not write ${servicePath} (cp ${servicePath}: EACCES)`,
 		);
 
 		expect(files.has(bundlePath)).toBe(false);
@@ -462,8 +411,6 @@ describe.skipIf(!hostsServicePath())("installHostsService", () => {
 			HOSTS_SERVICE_START_MESSAGE,
 		);
 
-		// A leftover unit file would make isHostsServiceInstalled() report a
-		// service that never loaded, and every later run would skip setup.
 		expect(files.has(servicePath)).toBe(false);
 		expect(files.has(bundlePath)).toBe(false);
 		expect(commandNames(calls)).toContain("removeFile");

@@ -14,8 +14,6 @@ import { shopifyCli } from "./cli";
  * only `client_id` and `name` are taken from that.
  */
 
-const TEMPLATE = "shopify.app.toml";
-
 const tomlString = (value: string) => JSON.stringify(value);
 
 /** A top-level `key = value` (before the first table), replaced or added. */
@@ -152,7 +150,7 @@ export function linkShopifyApp(
 		const path = join(root, shopifyConfigFile(config));
 		const before = existsSync(path) ? readFileSync(path, "utf8") : undefined;
 
-		const templatePath = join(root, TEMPLATE);
+		const templatePath = join(root, "shopify.app.toml");
 		const template = existsSync(templatePath)
 			? readFileSync(templatePath, "utf8")
 			: (before ?? linked);

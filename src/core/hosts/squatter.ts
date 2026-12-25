@@ -7,26 +7,17 @@ export function describePortSquatter(
 	const owner = getPortOwner(port, options);
 	if (!owner) return undefined;
 
-	const command =
-		owner.kind === "process" ? (owner.command ?? "").toLowerCase() : "";
-	const name =
-		owner.kind === "container" ? owner.container.name.toLowerCase() : "";
-	const haystack = `${command} ${name}`;
+	const command = owner.kind === "process" ? owner.command : undefined;
+	const name = owner.kind === "container" ? owner.container.name : command;
 
-	if (haystack.includes("portless")) {
+	if (name?.toLowerCase().includes("portless")) {
 		return `Portless is serving :${port}. Run \`portless proxy stop\`, or keep using Portless and set hosts: false.`;
 	}
-	if (haystack.includes("caddy")) {
-		return `Caddy is serving :${port}. Stop it or set hosts: false.`;
-	}
-	if (haystack.includes("nginx")) {
-		return `nginx is serving :${port}. Stop it or set hosts: false.`;
-	}
 	if (owner.kind === "container") {
-		return `Docker container ${owner.container.name} is publishing :${port}. Stop it or set hosts: false.`;
+		return `Docker container ${name} is publishing :${port}. Stop it or set hosts: false.`;
 	}
-	if (owner.kind === "process" && owner.command) {
-		return `${owner.command} is serving :${port}. Stop it or set hosts: false.`;
+	if (name) {
+		return `${name} is serving :${port}. Stop it or set hosts: false.`;
 	}
 	return `Port ${port} is already in use.`;
 }

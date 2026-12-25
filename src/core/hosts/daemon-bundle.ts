@@ -1,19 +1,11 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { sha256Hex } from "../sha256";
 import { requireBuncargoPackage } from "../version";
 
 /**
- * The self-contained daemon file the system service actually executes.
- *
- * The service cannot run the normal CLI entrypoint. Under `bunx buncargo` that
- * lives in a project's `node_modules`, which means three problems at once: it
- * is code-split across sibling chunks, it disappears when the project
- * reinstalls dependencies, and macOS denies a root daemon any path under
- * `~/Documents` or `~/Desktop`, so launchd cannot even read it.
- *
- * Installing a single bundled file into a root-owned directory answers all
- * three, and stops root from executing a user-writable file.
+ * The self-contained daemon file the system service executes, installed into a
+ * root-owned directory. Why it cannot be the CLI in `node_modules`:
+ * docs/internals/named-hosts.md, "Daemon and client".
  */
 
 export const HOSTS_DAEMON_DIR = "/usr/local/libexec/buncargo";
@@ -76,9 +68,4 @@ export function readDaemonBundleSource(): {
 			`Named-hosts daemon bundle is missing at ${source}. Run \`bun run build\` and try again.`,
 	);
 	return { contents, version: requireBuncargoPackage().version };
-}
-
-/** Identity of a bundle's contents, short enough to sit in a file name. */
-export function hashDaemonBundle(contents: string): string {
-	return sha256Hex(contents).slice(0, 16);
 }

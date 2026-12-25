@@ -28,10 +28,6 @@ import {
 
 /**
  * Installing, removing and validating the system service that owns `:443`.
- *
- * Installs are all-or-nothing: a unit file left behind by a failed load would
- * make `isHostsServiceInstalled()` report success, and every later run would
- * skip setup and silently fall back to `localhost:port`.
  */
 
 /**
@@ -64,22 +60,20 @@ function privilegeError(action: string): Error {
 	);
 }
 
+/** A root operation that failed after the password was accepted. */
+function stepError(
+	step: string,
+	command: "install" | "uninstall",
+	cause: unknown,
+): Error {
+	return new Error(
+		`Named hosts could not ${step} (${getErrorMessage(cause)}). Fix that and run \`buncargo hosts ${command}\` again.`,
+		{ cause },
+	);
+}
+
 export const HOSTS_SERVICE_START_MESSAGE =
 	"Named-hosts service failed to start. Run `buncargo hosts install` or use --no-hosts to stay on localhost:port.";
-
-/** Turn a raw sudo/launchctl/systemctl failure into a line the CLI can print. */
-export function toHostsUserMessage(error: unknown): string {
-	const message = getErrorMessage(error);
-	if (
-		message.startsWith("Command failed:") ||
-		/Bootstrap failed/i.test(message) ||
-		/\blaunchctl\b/i.test(message) ||
-		/\bsystemctl\b/i.test(message)
-	) {
-		return HOSTS_SERVICE_START_MESSAGE;
-	}
-	return message;
-}
 
 /**
  * Path of the unit file for this platform, or `undefined` where named hosts
@@ -110,10 +104,7 @@ export function writeHostsServiceManifest(input: {
 	const manifest = {
 		version: HOSTS_SERVICE_MANIFEST_VERSION,
 		protocol: HOSTS_PROTOCOL,
-		buncargoVersion: input.buncargoVersion,
-		program: input.program,
-		args: input.args,
-		installedAt: new Date().toISOString(),
+		...input,
 	};
 	writeJsonDocumentSync(getServiceManifestPath(), manifest, {
 		afterWrite: chownToInvokingUser,
@@ -121,12 +112,10 @@ export function writeHostsServiceManifest(input: {
 }
 
 /**
- * Paths the installed service needs that are no longer on disk.
- *
- * The interpreter is whichever Bun ran the install, so a Bun that is upgraded
- * to a new path, or removed, leaves a machine-wide daemon pointing at nothing.
+ * Paths the installed service needs that are no longer on disk. The interpreter
+ * is whichever Bun ran the install, so upgrading or removing it breaks the daemon.
  */
-export function missingServiceTargets(
+function missingServiceTargets(
 	manifest: HostsServiceManifest,
 	fileExists: (path: string) => boolean,
 ): string[] {
@@ -138,14 +127,8 @@ export function missingServiceTargets(
 
 /**
  * A human-readable reason the installed service cannot work for this CLI, if
- * any: broken, or below {@link MIN_HOSTS_PROTOCOL}.
- *
- * A different version is not a reason: two projects on two releases share the
- * one daemon and would each reinstall over the other. A newer daemon serves
- * an older CLI.
- *
- * Split from `describeStaleHostsService` so the wording and the staleness rules
- * can be tested without a real unit file on the machine running the tests.
+ * any: broken, or below {@link MIN_HOSTS_PROTOCOL}. A different version is not a
+ * reason (`protocol.ts`).
  */
 export function describeStaleService(input: {
 	installed: boolean;
@@ -188,10 +171,9 @@ export function describeStaleHostsService(): string | undefined {
 }
 
 /**
- * Why installing `bundleVersion` would downgrade the service, if it would: the
- * installed daemon speaks a newer protocol, or the same one from a later
- * release. Accepting that from an older project would take the newer
- * project's daemon away and drop every proxied websocket on the machine.
+ * Why installing `bundleVersion` would downgrade the service, if it would.
+ * Doing so would take the newer project's daemon away and drop every proxied
+ * websocket on the machine.
  */
 function describeNewerService(
 	manifest: HostsServiceManifest | undefined,
@@ -222,10 +204,8 @@ function isLaunchdJobLoaded(runner: PrivilegedRunner): boolean {
 }
 
 /**
- * `launchctl bootout` returns before the job is actually gone, and
- * bootstrapping one that is still on its way out fails with EBUSY. Without
- * this wait, reinstalling over a running service is a coin flip: the failed
- * bootstrap rolls the install back, so every other attempt appears to work.
+ * `launchctl bootout` returns before the job is gone, and bootstrapping one
+ * still on its way out fails with EBUSY, which rolls the install back.
  */
 function waitForLaunchdUnload(runner: PrivilegedRunner): void {
 	const deadline = Date.now() + UNLOAD_TIMEOUT_MS;
@@ -262,10 +242,8 @@ interface ReplacedFile {
 }
 
 /**
- * Put back what an install replaced, and remove what it added.
- *
- * On a same-version reinstall the bundle path is the one the old service ran,
- * so deleting what the install wrote would delete the old service's code too.
+ * Put back what an install replaced, and remove what it added. A same-version
+ * reinstall wrote over the old service's own bundle, so deleting is not enough.
  */
 function restoreReplaced(
 	runner: PrivilegedRunner,
@@ -282,10 +260,8 @@ function restoreReplaced(
 }
 
 /**
- * Drop bundles from earlier versions once the new one is loaded.
- *
- * Best-effort and deliberately after activation: failing to tidy up must not
- * fail an install that already works.
+ * Drop bundles from earlier versions. After activation and best-effort: failing
+ * to tidy up must not fail an install that already works.
  */
 function removeSupersededBundles(runner: PrivilegedRunner, keep: string): void {
 	for (const path of supersededBundles(keep)) {
@@ -339,9 +315,6 @@ export function installHostsService(install: HostsServiceInstall): {
 		if (newer) return { kept: newer };
 	}
 
-	// The service runs the Bun binary against the bundle installed into a
-	// root-owned directory. `process.execPath` is recorded in the manifest, so
-	// a Bun that later moves is reported as stale instead of failing silently.
 	const program = process.execPath;
 	const bundlePath = hostsDaemonBundlePath(bundle.version);
 	const args = [bundlePath];
@@ -363,25 +336,26 @@ export function installHostsService(install: HostsServiceInstall): {
 		throw privilegeError("install the :443 proxy service");
 	}
 
+	let step = `create ${HOSTS_DAEMON_DIR}`;
 	try {
 		runner.run("mkdir", ["-p", HOSTS_DAEMON_DIR]);
+		step = `write ${bundlePath}`;
 		runner.writeFile(bundlePath, bundle.contents);
+		step = `write ${path}`;
 		runner.writeFile(path, contents);
-	} catch {
+	} catch (error) {
 		// A bundle written before the unit failed would otherwise be left
 		// with nothing pointing at it.
 		restoreReplaced(runner, replaced);
-		throw privilegeError("install the :443 proxy service");
+		throw stepError(step, "install", error);
 	}
 
 	try {
 		activateService(runner);
 	} catch (error) {
-		// Roll back, or isHostsServiceInstalled() would report a service that
-		// never loaded and every later run would skip setup. A unit that was
-		// there before is put back and loaded again: on macOS activation has
-		// already booted it out. Its manifest was never rewritten, so it still
-		// describes it.
+		// Left behind, the unit file would have isHostsServiceInstalled() report a
+		// service that never loaded, and every later run skip setup. The previous
+		// unit is loaded again: on macOS activation has already booted it out.
 		restoreReplaced(runner, replaced);
 		if (unit.previous !== undefined) {
 			try {
@@ -390,7 +364,7 @@ export function installHostsService(install: HostsServiceInstall): {
 				// the previous unit is on disk; `hosts install` loads it
 			}
 		}
-		throw new Error(toHostsUserMessage(error));
+		throw new Error(HOSTS_SERVICE_START_MESSAGE, { cause: error });
 	}
 
 	writeHostsServiceManifest({
@@ -403,13 +377,14 @@ export function installHostsService(install: HostsServiceInstall): {
 	return {};
 }
 
-export function uninstallHostsService(runner: PrivilegedRunner): void {
+/** Returns what it could not remove. */
+export function uninstallHostsService(runner: PrivilegedRunner): string[] {
 	const path = hostsServicePath();
-	if (!path) return;
+	if (!path) return [];
 
 	const installed = existsSync(path);
 	const manifest = readHostsServiceManifest();
-	if (!installed && !manifest) return;
+	if (!installed && !manifest) return [];
 
 	try {
 		runner.authorize();
@@ -435,8 +410,8 @@ export function uninstallHostsService(runner: PrivilegedRunner): void {
 			if (process.platform === "linux") {
 				runner.run("systemctl", ["daemon-reload"]);
 			}
-		} catch {
-			throw privilegeError("remove the :443 proxy service");
+		} catch (error) {
+			throw stepError(`remove ${path}`, "uninstall", error);
 		}
 	}
 
@@ -451,13 +426,13 @@ export function uninstallHostsService(runner: PrivilegedRunner): void {
 		}
 	}
 
-	removeHostsServiceManifest();
-}
-
-function removeHostsServiceManifest(): void {
+	const manifestPath = getServiceManifestPath();
 	try {
-		rmSync(getServiceManifestPath(), { force: true });
-	} catch {
-		// already gone
+		rmSync(manifestPath, { force: true });
+	} catch (error) {
+		return [
+			`Could not remove ${manifestPath} (${getErrorMessage(error)}). Delete it, or buncargo goes on reporting a broken service.`,
+		];
 	}
+	return [];
 }

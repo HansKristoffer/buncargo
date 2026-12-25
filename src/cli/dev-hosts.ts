@@ -1,3 +1,4 @@
+import { getErrorMessage } from "hanzio";
 import {
 	ensureHostsReady,
 	identityRouteOwners,
@@ -8,7 +9,6 @@ import {
 	routesFromPlan,
 	type SyncCertificateResult,
 	syncCertificateForRoutes,
-	toHostsUserMessage,
 	upsertHostRoutes,
 	waitForDaemonRoutes,
 	withdrawHostRoutes,
@@ -53,7 +53,6 @@ export const machineNamedHostsDeps: NamedHostsDeps = {
 		if (requireLocalHttps && result.ok && (!result.caPath || !isCaTrusted())) {
 			return {
 				ok: false,
-				reason: "failed",
 				message: "Local CA missing or untrusted. Run `buncargo hosts install`.",
 			};
 		}
@@ -132,9 +131,7 @@ export async function activateNamedHosts(
 	options.signal?.throwIfAborted();
 
 	if (!result.ok) {
-		return fallBack(
-			!required && result.reason === "disabled" ? undefined : result.message,
-		);
+		return fallBack(!required && result.disabled ? undefined : result.message);
 	}
 
 	notes.push(...(result.notes ?? []));
@@ -211,7 +208,7 @@ export async function activateNamedHosts(
 		});
 	} catch (error) {
 		options.signal?.throwIfAborted();
-		return fallBack(toHostsUserMessage(error));
+		return fallBack(getErrorMessage(error));
 	}
 
 	return notes;
@@ -265,7 +262,7 @@ async function activateTailscaleHosts(
 		// inside. The run goes on with its plain URLs either way.
 		options.signal?.throwIfAborted();
 		env.setNamedHostsActive(false);
-		return [unavailable(toHostsUserMessage(error))];
+		return [unavailable(getErrorMessage(error))];
 	}
 }
 
@@ -327,7 +324,7 @@ export async function reclaimAppRoute(
 		});
 		return conflict && unavailable(conflict.message);
 	} catch (error) {
-		return unavailable(toHostsUserMessage(error));
+		return unavailable(getErrorMessage(error));
 	}
 }
 

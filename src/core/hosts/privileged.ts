@@ -5,11 +5,8 @@ import { basename, dirname, join } from "node:path";
 import { isMissingFile, writeFileAtomicSync } from "../registry-file";
 
 /**
- * Running the handful of root operations named hosts needs: writing a unit
- * file under `/Library/LaunchDaemons` or `/etc/systemd`, and loading it.
- *
- * Everything goes through one interface so install/uninstall can be tested
- * against a recording runner instead of prompting for a real password.
+ * The root operations named hosts needs: writing and loading the service unit,
+ * and writing `/etc/hosts`. One interface, so tests need no password.
  */
 
 export interface PrivilegedRunner {

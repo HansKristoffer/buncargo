@@ -30,7 +30,6 @@ import {
 	isCaTrusted,
 	uninstallTrust,
 } from "./mkcert";
-import { DECLINE_FILENAME } from "./paths";
 import { isHostsPlatformSupported } from "./plan";
 import { systemPrivilegedRunner } from "./privileged";
 import { HOSTS_HTTPS_PORT } from "./protocol";
@@ -41,7 +40,6 @@ import {
 	isHostsServiceInstalled,
 	machineServiceInstall,
 	readHostsServiceManifest,
-	toHostsUserMessage,
 	uninstallHostsService,
 } from "./service";
 import { describePortSquatter } from "./squatter";
@@ -55,12 +53,13 @@ export type HostsEnableResult =
 	  }
 	| {
 			ok: false;
-			reason: "declined" | "skipped" | "unsupported" | "disabled" | "failed";
+			/** Loopback named hosts are off here by choice, not by a failure. */
+			disabled?: true;
 			message: string;
 	  };
 
 /** Whether named hosts were declined on this machine. */
-export const hostsDecline = declineMarker(DECLINE_FILENAME);
+export const hostsDecline = declineMarker("hosts-declined");
 
 type FirstRunChoice = "setup" | "skip" | "decline";
 
@@ -117,13 +116,9 @@ export interface StaleServiceRepairDeps {
 }
 
 /**
- * Repair a service that answers on :443 but runs the wrong code.
- *
- * A stale service is still serving, so this cannot abort the run. Nor can it
- * be silent: reinstalling needs `sudo`, so the daemon cannot update itself, and
- * left alone it fills `/var/log/buncargo-hosts.log` with reload failures for
- * whatever the old bundle cannot handle. Every edge is injected so the
- * branching is testable without a password prompt.
+ * Repair a service that answers on :443 but runs the wrong code. It is still
+ * serving, so this never fails the run; nor can it be silent, because only a
+ * reinstall with `sudo` can update the daemon.
  */
 export async function repairStaleService(
 	staleService: string,
@@ -140,27 +135,17 @@ export async function repairStaleService(
 
 	try {
 		const notes = await deps.reinstall();
-		return {
-			ok: true,
-			caPath: deps.caPath(),
-			...(notes.length === 0 ? {} : { notes }),
-		};
+		return { ok: true, caPath: deps.caPath(), notes };
 	} catch (error) {
-		// The old daemon is still up, so the run continues on named hosts either
-		// way; only the reason it is stale changes.
-		return { ...asIs, notes: [toHostsUserMessage(error)] };
+		return { ...asIs, notes: [getErrorMessage(error)] };
 	}
 }
 
 /** What `hosts install` asks of {@link installHosts}. */
 export interface HostsInstallOptions {
 	/**
-	 * Rewrite and reload the service even when one is already installed.
-	 *
-	 * Set by `buncargo hosts install`. Without it a service that is installed
-	 * but broken (wrong code, a wedged daemon) looks fine to
-	 * `isHostsServiceInstalled()`, and the repair would skip the only step
-	 * that could fix it.
+	 * Rewrite and reload the service even when one is installed: a broken one
+	 * (wrong code, a wedged daemon) looks fine to `isHostsServiceInstalled()`.
 	 */
 	reinstallService?: boolean;
 	/** Install over a newer service too (`hosts install --force`). */
@@ -189,8 +174,7 @@ export async function installHosts(
 	deps.clearDecline();
 	const mkcertPath = await deps.ensureMkcert();
 	// Unconditionally: `hosts uninstall` removes the trust and keeps the CA
-	// files, so an existing CA is not a trusted one. `mkcert -install` asks for
-	// nothing when the CA is already trusted.
+	// files, so an existing CA is not a trusted one.
 	deps.installTrust(mkcertPath);
 
 	// Mint before the service starts. The daemon cannot bind :443 without a
@@ -235,8 +219,10 @@ export function runHostsInstall(
 
 /** The steps of `hosts uninstall`, injected so the order can be tested without root. */
 export interface HostsUninstallDeps {
-	removeService: () => void;
+	/** Returns what it could not remove. */
+	removeService: () => string[];
 	removeTrust: () => void;
+	caTrusted: () => boolean;
 	cleanHostsFile: () => void;
 	clearRoutes: () => Promise<void>;
 	removeCertNames: () => void;
@@ -244,23 +230,26 @@ export interface HostsUninstallDeps {
 }
 
 /**
- * Take named hosts off this machine, returning what it could not do.
- *
- * Cleaning `/etc/hosts` needs `sudo` once the root daemon that wrote the block
- * is gone, and with no terminal to ask for a password it fails. That failure is
- * a warning, not a throw, so the routes are still cleared and the decline
- * written; otherwise the next `buncargo dev` would set everything up again.
+ * Take named hosts off this machine, returning what it could not do. Once the
+ * service is gone a failure is a warning, not a throw: without the decline
+ * written at the end, the next `buncargo dev` would set everything up again.
  */
 export async function uninstallHosts(
 	deps: HostsUninstallDeps,
 ): Promise<string[]> {
-	const warnings: string[] = [];
+	const warnings = deps.removeService();
 
-	deps.removeService();
-	deps.removeTrust();
+	try {
+		deps.removeTrust();
+	} catch (error) {
+		// mkcert also fails when there is no CA left to remove.
+		if (deps.caTrusted()) {
+			warnings.push(
+				`Could not remove the local CA from this machine's trust stores (${getErrorMessage(error)}). Run \`buncargo hosts uninstall\` again from a terminal.`,
+			);
+		}
+	}
 
-	// As root when needed: the daemon that wrote the block is stopped now, and
-	// the block left behind points every hostname at a proxy that is gone.
 	try {
 		deps.cleanHostsFile();
 	} catch (error) {
@@ -280,6 +269,7 @@ export function runHostsUninstall(): Promise<string[]> {
 	return uninstallHosts({
 		removeService: () => uninstallHostsService(runner),
 		removeTrust: uninstallTrust,
+		caTrusted: isCaTrusted,
 		cleanHostsFile: () => cleanHostsFileAsRoot(runner, DEFAULT_HOSTS_FILE),
 		clearRoutes: clearHostRoutes,
 		removeCertNames: () => {
@@ -294,13 +284,9 @@ export function runHostsUninstall(): Promise<string[]> {
 }
 
 /**
- * Whether setting up named hosts asks first.
- *
- * A machine buncargo never installed the service on is the one case: it is a
- * password prompt nobody agreed to. A CA that exists says nothing about that,
- * since mkcert is used by other tools.
- * Repairing a half-installed or stale setup does not ask, because the
- * developer already agreed and is now looking at named URLs that do not work.
+ * Whether setting up named hosts asks first: only on a machine buncargo never
+ * installed the service on. A repair does not ask, and a CA on disk is no
+ * consent, since other tools use mkcert.
  */
 export function setupNeedsConsent(input: {
 	serviceInstalled: boolean;
@@ -317,7 +303,7 @@ export async function ensureHostsReady(
 	if (profileHostsMode(requireLocalHttps) !== "loopback") {
 		return {
 			ok: false,
-			reason: "disabled",
+			disabled: true,
 			message: requireLocalHttps
 				? "Unset BUNCARGO_HOSTS=0 and run outside CI."
 				: "Loopback named hosts are off (CI, BUNCARGO_HOSTS=0 or BUNCARGO_HOSTS=tailscale).",
@@ -327,7 +313,6 @@ export async function ensureHostsReady(
 	if (!isHostsPlatformSupported()) {
 		return {
 			ok: false,
-			reason: "unsupported",
 			message: "Named hosts are supported on macOS and Linux only.",
 		};
 	}
@@ -335,7 +320,6 @@ export async function ensureHostsReady(
 	if (hostsDecline.has()) {
 		return {
 			ok: false,
-			reason: "declined",
 			message:
 				"Named hosts were declined on this machine. Run `buncargo hosts install` to enable them.",
 		};
@@ -363,16 +347,12 @@ export async function ensureHostsReady(
 	});
 
 	if (!serviceInstalled || !caTrusted || staleService) {
-		// Installing prompts for a password. Without a TTY that would hang, so
-		// report instead and let the run continue on localhost:port.
-		//
-		// The squatter lookup lists containers; only pay for it here, where the
-		// message has to name whatever else is holding :443.
+		// Installing prompts for a password, which would hang without a TTY. The
+		// squatter lookup lists containers, so it is paid for only here.
 		const squatter = describePortSquatter(HOSTS_HTTPS_PORT);
 		if (!isInteractive()) {
 			return {
 				ok: false,
-				reason: "failed",
 				message:
 					staleService ??
 					squatter ??
@@ -388,14 +368,12 @@ export async function ensureHostsReady(
 					setup: () => undefined,
 					skip: () => ({
 						ok: false,
-						reason: "skipped",
 						message: "Skipped named-hosts setup for this run.",
 					}),
 					decline: () => {
 						hostsDecline.persist();
 						return {
 							ok: false,
-							reason: "declined",
 							message:
 								"Using localhost:port. Run `buncargo hosts install` to enable named URLs later.",
 						};
@@ -407,23 +385,18 @@ export async function ensureHostsReady(
 
 		try {
 			const notes = await runHostsInstall();
-			return {
-				ok: true,
-				caPath: getCaPath(),
-				...(notes.length === 0 ? {} : { notes }),
-			};
+			return { ok: true, caPath: getCaPath(), notes };
 		} catch (error) {
 			return {
 				ok: false,
-				reason: "failed",
-				message: squatter ?? toHostsUserMessage(error),
+				message: squatter ?? getErrorMessage(error),
 			};
 		}
 	}
 
 	const ready = await ensureHostsDaemonRunning(hostsDaemonProbe());
 	if (!ready.ok) {
-		return { ok: false, reason: "failed", message: ready.message };
+		return { ok: false, message: ready.message };
 	}
 
 	return { ok: true, caPath: getCaPath() };
@@ -505,8 +478,7 @@ export async function doctorFixHosts(): Promise<{
 			fixed.push("Trusted the local mkcert CA");
 		}
 
-		// A certificate that no longer covers the registered hostnames stops the
-		// daemon binding, and the daemon cannot repair that itself.
+		// The daemon cannot repair a certificate that lacks a registered hostname.
 		await syncCertificateForRoutes(machineMkcert);
 
 		const stale = describeStaleHostsService();
@@ -539,7 +511,7 @@ export async function doctorFixHosts(): Promise<{
 		});
 		if (!ready.ok) issues.push({ kind: "daemon", message: ready.message });
 	} catch (error) {
-		issues.push({ kind: "other", message: toHostsUserMessage(error) });
+		issues.push({ kind: "other", message: getErrorMessage(error) });
 	}
 
 	return { fixed, issues };

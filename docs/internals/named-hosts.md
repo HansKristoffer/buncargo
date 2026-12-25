@@ -27,8 +27,8 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
   writes lines of anyone's choosing into the hosts file.
 - `ensureHostsDaemonRunning` never starts a daemon itself: under `SO_REUSEPORT` a user-level one
   binds `:443` *successfully* beside the service and the two answer from separate route maps at
-  random. The foreground `hosts daemon` refuses to start beside a live one; the service path does
-  not (under `KeepAlive` an exit is just respawned).
+  random. The foreground `hosts daemon` refuses to start while one answers on `:443`; the
+  service path does not (under `KeepAlive` an exit is just respawned).
 - The daemon counts proxied requests per checkout for detached runs' idle limit
   (`proxy-activity.ts`): a map write per request, a file merge at most once a minute.
 
@@ -136,8 +136,8 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
   per route change would drop every proxied websocket whenever an app registers or expires. This
   rule lives in `createHostsReloader`, tested with injected edges.
 - A `reload()` throw must never escape `runHostsDaemon`: `KeepAlive` would respawn it forever.
-  Failures go to `/var/log/buncargo-hosts.log` and retry on a backoff capped at 5s (a reload is a
-  file read; a longer cap delays every project over one project's problem).
+  Failures go to `/var/log/buncargo-hosts.log`, throttled to one line a minute, and retry on the next
+  1s poll (a reload is a file read; backing off delays every project over one project's problem).
 - A rebind binds the replacement **before** stopping the old listener, under `SO_REUSEPORT`, so no
   window exists where `:443` refuses and a CLI health probe reports the daemon down. A failed bind
   leaves the previous listener serving and the next reload retries.

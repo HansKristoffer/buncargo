@@ -506,7 +506,7 @@ const cases: [
 		"an invalid hosts.tld",
 		{ options: { hosts: { tld: "-bad" } } },
 		[
-			'hosts.tld "-bad" is not a valid DNS name. Each label must be lowercase letters, digits, and interior hyphens.',
+			'hosts.tld "-bad" is not a valid DNS name. Each label must be lowercase letters, digits, and interior hyphens, 253 characters in all.',
 		],
 	],
 

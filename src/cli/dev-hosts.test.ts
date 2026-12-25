@@ -161,7 +161,7 @@ describe("activateNamedHosts", () => {
 				readyMachine({
 					ensureHostsReady: async (required) => {
 						expect(required).toBe(true);
-						return { ok: false, reason: "disabled", message: "Disabled by CI" };
+						return { ok: false, disabled: true, message: "Disabled by CI" };
 					},
 				}),
 			),
@@ -233,7 +233,6 @@ describe("activateNamedHosts", () => {
 			readyMachine({
 				ensureHostsReady: async () => ({
 					ok: false,
-					reason: "failed",
 					message: "Named-hosts service is not installed.",
 				}),
 			}),

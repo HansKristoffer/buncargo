@@ -41,8 +41,6 @@ export type LeaseRequest = Omit<
 
 type LeaseResult = { ok: true } | { ok: false; holder: LeaseEntry };
 
-const FILENAME = "leases.json";
-
 function isLeaseEntry(value: unknown): value is LeaseEntry {
 	return (
 		isRecord(value) &&
@@ -64,7 +62,7 @@ const registry = defineListRegistry<LeaseEntry>({
 });
 
 function getLeasesPath(): string {
-	return stateFilePath(FILENAME);
+	return stateFilePath("leases.json");
 }
 
 async function liveOnly(entries: LeaseEntry[]): Promise<LeaseEntry[]> {

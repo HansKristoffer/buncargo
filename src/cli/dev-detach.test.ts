@@ -519,9 +519,8 @@ setTimeout(() => {}, 30_000);
 	);
 });
 
-// `dev --detach --timing` waited for Kanpla's `seed.afterApps` seed (22 s
-// warm, 47 s cold) where `dev --detach` returned at 12 s: asking for the
-// timing changed when it returned. `--wait-seed` is the way to wait for it.
+// Asking for the timing must not change when `dev --detach` returns.
+// `--wait-seed` is the way to wait for the `seed.afterApps` seed.
 describe("dev --detach and the seed after the apps", () => {
 	const detach = join(import.meta.dir, "dev-detach.ts");
 	const startup = {

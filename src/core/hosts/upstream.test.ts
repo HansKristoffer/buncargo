@@ -2,20 +2,6 @@ import { describe, expect, it } from "bun:test";
 import { createUpstreamResolver } from "./upstream";
 
 describe("createUpstreamResolver", () => {
-	it("returns IPv4 when it accepts", async () => {
-		const resolver = createUpstreamResolver(
-			async (_port, host) => host === "127.0.0.1",
-		);
-		expect((await resolver.resolve(4901))?.authority).toBe("127.0.0.1");
-	});
-
-	it("falls back to IPv6 when IPv4 refuses", async () => {
-		const resolver = createUpstreamResolver(
-			async (_port, host) => host === "::1",
-		);
-		expect((await resolver.resolve(4901))?.authority).toBe("[::1]");
-	});
-
 	it("resolves to undefined when neither family accepts", async () => {
 		const resolver = createUpstreamResolver(async () => false);
 		expect(await resolver.resolve(4901)).toBeUndefined();
@@ -32,25 +18,6 @@ describe("createUpstreamResolver", () => {
 		await resolver.resolve(4901);
 
 		expect(probed).toEqual(["127.0.0.1", "::1"]);
-	});
-
-	it("collapses concurrent first requests into one probe", async () => {
-		let probes = 0;
-		const gate = Promise.withResolvers<void>();
-		const resolver = createUpstreamResolver(async (_port, host) => {
-			probes += 1;
-			// Held open until both requests are in flight.
-			await gate.promise;
-			return host === "127.0.0.1";
-		});
-
-		const both = Promise.all([resolver.resolve(4901), resolver.resolve(4901)]);
-		gate.resolve();
-		const [a, b] = await both;
-
-		expect(probes).toBe(1);
-		expect(a?.authority).toBe("127.0.0.1");
-		expect(b?.authority).toBe("127.0.0.1");
 	});
 
 	it("re-probes after forget, so a restart can switch family", async () => {

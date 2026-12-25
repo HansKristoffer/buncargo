@@ -103,7 +103,6 @@ export function matchesOverlayPath(
 	return false;
 }
 
-/** Script URLs to inject for a request to `pathname`. */
 export function matchingOverlayScripts(
 	pathname: string,
 	overlays: readonly HostsRouteOverlay[],
@@ -113,11 +112,7 @@ export function matchingOverlayScripts(
 	);
 }
 
-/**
- * If `pathname` requests one of this route's overlay script endpoints
- * (`/__buncargo/overlay.js`, `/__buncargo/overlay-1.js`, …), return the
- * corresponding script file path on disk.
- */
+/** The script file on disk behind an overlay script URL, if `pathname` is one. */
 export function resolveOverlayScriptFile(
 	pathname: string,
 	overlays: readonly HostsRouteOverlay[],
@@ -126,12 +121,10 @@ export function resolveOverlayScriptFile(
 		?.script;
 }
 
-/** True when the client's `Accept` header asks for `text/html`. */
 export function acceptsHtml(acceptHeader: string | null): boolean {
 	return acceptHeader?.toLowerCase().includes("text/html") === true;
 }
 
-/** True when an upstream response's `Content-Type` media type is `text/html`. */
 export function isHtmlContentType(contentType: string | null): boolean {
 	if (!contentType) return false;
 	const mime = contentType.split(";", 1)[0]?.trim().toLowerCase();

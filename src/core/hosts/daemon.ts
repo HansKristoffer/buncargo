@@ -1,8 +1,6 @@
-import { statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
-import { exponentialBackoff, getErrorMessage } from "hanzio";
-// The leaf module, not `../process`: its index re-exports the port-ownership
-// helpers, which reach into the container backends. The root daemon spawns
-// nothing and should not carry them.
+import { statSync, writeFileSync, writeSync } from "node:fs";
+import { getErrorMessage } from "hanzio";
+// Not `../process`, whose index pulls the container backends into the daemon.
 import { isProcessAlive } from "../process/lifecycle";
 import { isMissingFile } from "../registry-file";
 import { shouldSyncHostsFile } from "../runtime-flags";
@@ -13,7 +11,7 @@ import {
 	describeCertificateGap,
 	readCertificatePair,
 } from "./certificate-inspect";
-import { readDaemonPid, releaseDaemonPid, writeDaemonPid } from "./daemon-pid";
+import { releaseDaemonPid, writeDaemonPid } from "./daemon-pid";
 import { createThrottledFailureLog } from "./failure-log";
 import { syncHostsFile } from "./hosts-file";
 import { getCertPath, getRoutesPath, HOSTS_SERVICE_LOG } from "./paths";
@@ -52,32 +50,16 @@ export const HOSTS_RECHECK_MS = 60_000;
  */
 export const SERVICE_CHECKOUT_RECHECK_MS = 10_000;
 /**
- * How often the certificate is checked again while nothing changes.
- *
- * Coverage only changes with a route or a remint, both of which trigger a
- * check, but expiry arrives on its own: without this a long-running daemon
- * never reports a leaf running out.
+ * How often the certificate is checked again while nothing changes: expiry,
+ * unlike coverage, arrives with no route change or remint to announce it.
  */
 export const CERTIFICATE_RECHECK_MS = 60 * 60_000;
-/**
- * Ceiling on the retry interval after repeated reload failures.
- *
- * Deliberately short: a reload is a file read, and the failure log is
- * throttled separately. A CLI asks for its own reload (`?refresh`), but a
- * browser hitting a route nobody refreshed for waits on the loop, so one
- * project's failures delay every other project's routes by up to this long.
- */
-const MAX_RELOAD_BACKOFF_MS = 5_000;
 /** Minimum gap between two reload-failure lines in the service log. */
 const FAILURE_LOG_INTERVAL_MS = 60_000;
 
 /**
- * Write straight to fd 2, bypassing the buffering Bun applies when stderr is a
- * file rather than a TTY.
- *
- * The service redirects stderr to `/var/log/buncargo-hosts.log` and then never
- * exits, so a buffered `console.error` would sit in memory forever and the log
- * would stay empty exactly when it is needed.
+ * Write straight to fd 2: the service's stderr is a file, and a `console.error`
+ * Bun buffers would never reach the log of a process that does not exit.
  */
 export function logDaemonError(message: string): void {
 	try {
@@ -88,38 +70,16 @@ export function logDaemonError(message: string): void {
 }
 
 /**
- * Back off after a failed reload instead of retrying every second.
- *
- * launchd runs the service with `KeepAlive`, so an unhandled throw would be
- * respawned forever. The daemon stays up and retries on a widening interval.
- */
-export function nextReloadDelayMs(consecutiveFailures: number): number {
-	return exponentialBackoff(consecutiveFailures, {
-		baseMs: RELOAD_INTERVAL_MS,
-		maxMs: MAX_RELOAD_BACKOFF_MS,
-		jitter: false,
-	});
-}
-
-/**
- * How long without a finished reload before the daemon gives up and exits for
- * the supervisor to restart it.
- *
- * Twice {@link RELOAD_STALL_MS}: a stall gets an in-band reload from the first
- * request that notices it, and only one that a full stall window of those did
- * not repair ends in an exit. An exit drops every proxied websocket on the
- * machine, so a stall a reload fixed must never add up to one; and since any
- * finished reload resets the age, it cannot.
+ * How long without a finished reload before the daemon exits for the supervisor
+ * to restart it. Twice {@link RELOAD_STALL_MS}, so in-band reloads get a full
+ * stall window first: an exit drops every proxied websocket on the machine.
  */
 export const STALLED_EXIT_MS = 2 * RELOAD_STALL_MS;
 
 /**
- * What the request path does about a route map that has stopped refreshing.
- *
- * The request path, not a timer: the failure this catches is a loop whose
- * scheduling stopped, and a watchdog on the same timers would stop with it.
- * The reload joins one already in flight, so a reload that hangs is not
- * stacked on; the exit is what gets the daemon past it.
+ * What the request path does about a route map that has stopped refreshing. Not
+ * a timer: the failure is a loop whose scheduling stopped, and a watchdog on
+ * the same timers would stop with it.
  */
 export function createStallHandler(input: {
 	reload: () => void;
@@ -153,12 +113,8 @@ export function truncateOversizedLog(path: string, maxBytes: number): void {
 		if (statSync(path).size <= maxBytes) return;
 		// Truncate rather than unlink: launchd and systemd hold this file open,
 		// and replacing it would leave them writing to an unlinked inode.
-		truncateSync(path, 0);
-		writeFileSync(
-			path,
-			`[buncargo hosts] earlier log truncated at ${new Date().toISOString()}\n`,
-			{ flag: "a" },
-		);
+		const now = new Date().toISOString();
+		writeFileSync(path, `[buncargo hosts] earlier log truncated at ${now}\n`);
 	} catch {
 		// Not our log to manage (no such file, not permitted): leave it.
 	}
@@ -237,10 +193,8 @@ export interface HostsReloader {
 }
 
 /**
- * The daemon's one job, with every edge injected.
- *
- * Kept separate from {@link runHostsDaemon} so the rebind rule can be tested
- * without binding a port, minting a certificate or waiting on real time.
+ * The daemon's one job, with every edge injected so the rebind rule can be
+ * tested without a port, a certificate or real time.
  */
 export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 	const routeMap = new Map<string, ReloadedRoute>();
@@ -261,9 +215,8 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 	let hostnames: string[] = [];
 	let lastRedirectError: string | undefined;
 	let lastGapCheckAt = Number.NEGATIVE_INFINITY;
-	// What the listener actually serves. Nothing until the first bind, and
-	// only advanced by a bind that succeeded: a route in the map that the
-	// bound leaf does not cover is not served, whatever the map says.
+	// What the listener serves: only a bind that succeeded advances it, since a
+	// route the bound leaf does not cover is not served.
 	let serves: (hostname: string, now: number) => boolean = () => false;
 	let bindError: string | undefined;
 	// Seeded rather than left undefined: a daemon that has not finished its
@@ -402,10 +355,8 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 			return;
 		}
 
-		// Minting belongs to the CLI, which runs as the user and can find
-		// mkcert. A hostname the leaf does not cover fails TLS for that
-		// hostname alone, so report it and serve the rest: failing the whole
-		// reload would back off and delay every other project's routes.
+		// Minting belongs to the CLI. A hostname the leaf does not cover fails
+		// TLS for that hostname alone, so report it and serve the rest.
 		reportCertificateGap(deps.describeCertificateGap(hostnames));
 		lastGapCheckAt = deps.now();
 
@@ -430,14 +381,9 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 		// rename that lands the mint, rebinds.
 		if (!pair || stopped) return;
 
-		// Bind the replacement *before* dropping the old listener. Both hold
-		// the port at once under SO_REUSEPORT and the kernel hands new
-		// connections to the new one, so there is no instant where nothing
-		// answers on :443. A CLI health probe landing in that window (likely
-		// right after a remint) would report the daemon as down.
-		//
-		// A throw here therefore leaves the previous listener serving, and
-		// `lastCertKey` unadvanced so the next reload retries.
+		// Bind the replacement *before* dropping the old listener: both hold the
+		// port under SO_REUSEPORT, so :443 always answers. A throw leaves the
+		// previous listener serving and `lastCertKey` unadvanced, for a retry.
 		const next = await deps.startProxy({ lookup, routes, tls: pair });
 
 		if (stopped) {
@@ -482,12 +428,9 @@ export function createHostsReloader(deps: HostsReloaderDeps): HostsReloader {
 	}
 
 	function reload(reason: HostsReloadReason): Promise<void> {
-		// The poll, a CLI's refresh and in-request recovery share this
-		// operation. Every reload that finishes advances `lastReloadAt`,
-		// failed or not: it says the loop is running. Advanced on success
-		// alone, an unreadable registry (corrupt, or written by a newer CLI)
-		// would look like a stalled loop, and stall recovery would exit a
-		// daemon that a restart cannot help.
+		// Every reload that finishes advances `lastReloadAt`, failed or not: on
+		// success alone, an unreadable registry would look like a stalled loop,
+		// and stall recovery would exit a daemon that a restart cannot help.
 		inFlight ??= performReload(reason).finally(() => {
 			lastReloadAt = deps.now();
 			inFlight = undefined;
@@ -573,27 +516,14 @@ export async function runHostsDaemon(options: {
 }): Promise<void> {
 	const service = options.service ?? false;
 
-	// The listener sets SO_REUSEPORT so a reload can bind its replacement before
-	// dropping the old one. That also means a second daemon would bind happily
-	// alongside the first rather than failing, and the two would answer from
-	// separate route maps at random. Refuse instead.
-	//
-	// Only on the foreground path: under launchd/systemd `KeepAlive` an exit
-	// here would be respawned immediately, and the supervisor already
-	// guarantees a single instance.
-	if (!service) {
-		const other = readDaemonPid();
-		if (
-			other !== undefined &&
-			other !== process.pid &&
-			isProcessAlive(other) &&
-			(await readProxyHealth(HOSTS_HTTPS_PORT)) !== undefined
-		) {
-			logDaemonError(
-				`[buncargo hosts] a daemon is already serving :${HOSTS_HTTPS_PORT} (pid ${other}); nothing to do`,
-			);
-			return;
-		}
+	// Under SO_REUSEPORT a second daemon binds beside the first, and the two
+	// answer from separate route maps at random. Foreground only: under
+	// `KeepAlive` an exit here would be respawned at once.
+	if (!service && (await readProxyHealth(HOSTS_HTTPS_PORT)) !== undefined) {
+		logDaemonError(
+			`[buncargo hosts] a daemon is already serving :${HOSTS_HTTPS_PORT}; nothing to do`,
+		);
+		return;
 	}
 
 	if (service) truncateOversizedLog(HOSTS_SERVICE_LOG, MAX_SERVICE_LOG_BYTES);
@@ -611,8 +541,8 @@ export async function runHostsDaemon(options: {
 		intervalMs: FAILURE_LOG_INTERVAL_MS,
 	});
 
-	// A throw here (no mkcert, :443 taken, unreadable registry) must not end the
-	// process: stderr is the service log, and the next tick retries.
+	// A throw (:443 taken, unreadable registry) must never end the process:
+	// `KeepAlive` would respawn it forever. The next tick retries.
 	async function reloadOrReport(run: () => Promise<void>): Promise<void> {
 		try {
 			await run();
@@ -630,11 +560,9 @@ export async function runHostsDaemon(options: {
 		}
 	}
 
-	// The loop below is the only thing that reads the registry unasked, and a
-	// loop that stops advancing is invisible: `Bun.serve` keeps answering, so
-	// the daemon looks healthy while every named URL 404s against a frozen map.
-	// Serving a request is the one signal still known to work, so it drives
-	// the repair.
+	// A loop that stops advancing is invisible: `Bun.serve` keeps answering
+	// while every named URL 404s. Serving a request is the one signal still
+	// known to work, so it drives the repair.
 	const onStale = createStallHandler({
 		reload: () => void reloadOrReport(() => reloader.reload("recovery")),
 		log: logDaemonError,
@@ -683,10 +611,8 @@ export async function runHostsDaemon(options: {
 	await activity.flush();
 
 	for (;;) {
-		// The poll picks up what nobody asked about: routes whose owner died,
-		// which no write announces, and registrations by anything that does not
-		// ask for a refresh.
-		await Bun.sleep(nextReloadDelayMs(consecutiveFailures));
+		// Picks up what no refresh announces, such as a route whose owner died.
+		await Bun.sleep(RELOAD_INTERVAL_MS);
 		await reloadOrReport(() => reloader.reload("poll"));
 		await activity.flush();
 	}

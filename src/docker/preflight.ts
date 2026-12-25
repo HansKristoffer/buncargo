@@ -350,17 +350,12 @@ function youngestUptimeMs(pids: readonly number[]): number | undefined {
 	return ages.length > 0 ? Math.min(...ages) : undefined;
 }
 
-/** A cold Docker Desktop start takes about 65 s on a loaded machine; this is well past it. */
-export const DESKTOP_COLD_START_MS = 150_000;
-
 /**
- * Whether a Docker Desktop that runs without answering is hung rather than
- * starting. Killing one that is starting hard-stops every checkout's
- * containers for nothing, so only a process past a cold start counts.
+ * How long Docker Desktop must have run without answering to count as hung: a
+ * cold start takes about 65 s on a loaded machine, and killing one that is
+ * starting stops every checkout's containers for nothing.
  */
-export function isDockerDesktopHung(uptimeMs: number): boolean {
-	return uptimeMs >= DESKTOP_COLD_START_MS;
-}
+const DESKTOP_COLD_START_MS = 150_000;
 
 /** How long Docker Desktop's processes get to end on SIGTERM. */
 const DESKTOP_STOP_GRACE_MS = 10_000;
@@ -503,7 +498,7 @@ export async function ensureDockerRunning(
 	}
 
 	const uptimeMs = youngestUptimeMs(stillRunning);
-	if (uptimeMs === undefined || !isDockerDesktopHung(uptimeMs)) {
+	if (uptimeMs === undefined || uptimeMs < DESKTOP_COLD_START_MS) {
 		throw new DockerUnavailableError(
 			"docker-desktop",
 			"Give it a minute, then run `buncargo doctor --fix` again.",

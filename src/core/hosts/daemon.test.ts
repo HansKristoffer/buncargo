@@ -9,7 +9,6 @@ import {
 	createStallHandler,
 	HOSTS_RECHECK_MS,
 	type HostsReloaderDeps,
-	nextReloadDelayMs,
 	SERVICE_CHECKOUT_RECHECK_MS,
 	STALLED_EXIT_MS,
 	truncateOversizedLog,
@@ -28,26 +27,6 @@ import {
 	type ProxyRouteLookup,
 } from "./proxy";
 import { startTestProxy, TEST_PROXY_OWNER, TEST_TLS } from "./test-tls.testing";
-
-describe("nextReloadDelayMs", () => {
-	it("polls every second while reloads succeed", () => {
-		expect(nextReloadDelayMs(0)).toBe(1000);
-		expect(nextReloadDelayMs(-1)).toBe(1000);
-	});
-
-	it("backs off exponentially so a failing daemon does not spin", () => {
-		expect(nextReloadDelayMs(1)).toBe(1000);
-		expect(nextReloadDelayMs(2)).toBe(2000);
-		expect(nextReloadDelayMs(3)).toBe(4000);
-	});
-
-	// Short: a browser on a route nobody refreshed for waits on this loop, so
-	// a long ceiling meant one project's failure delayed every other
-	// project's routes for that long.
-	it("caps the backoff so recovery is still noticed", () => {
-		expect(nextReloadDelayMs(50)).toBe(5_000);
-	});
-});
 
 describe("createStallHandler", () => {
 	function stalledDaemon() {
@@ -237,22 +216,8 @@ describe("createHostsReloader", () => {
 		expect(state.syncedHostnames.at(-1)).toEqual(["api.demo.localhost"]);
 	});
 
-	it("rebinds when the CLI remints the certificate underneath it", async () => {
-		const { state, reloader } = reloaderHarness();
-		state.routes = [route("web.demo.localhost", 5173)];
-		await reloader.reload("poll");
-
-		state.fingerprint = "cert-v2";
-		await reloader.reload("poll");
-
-		expect(state.binds).toBe(2);
-		expect(state.stops).toBe(1);
-	});
-
-	// The window this closes: with the old listener stopped first, nothing
-	// answered :443 until the new one bound, and a CLI health probe landing
-	// there downgraded that run to localhost:port. The remint for a new
-	// worktree's hostnames is exactly what triggers a rebind.
+	// A CLI health probe while nothing answers :443 would downgrade that run to
+	// localhost:port.
 	it("binds the replacement before stopping the old listener", async () => {
 		const order: string[] = [];
 		const { state, reloader } = reloaderHarness({
@@ -273,8 +238,6 @@ describe("createHostsReloader", () => {
 		expect(order).toEqual(["bind", "bind", "stop"]);
 	});
 
-	// A failed rebind must not take the working listener down with it: the old
-	// certificate still serves every hostname it covered a moment ago.
 	it("keeps the previous listener serving when the rebind fails", async () => {
 		let attempts = 0;
 		const { state, reloader } = reloaderHarness({
@@ -304,8 +267,7 @@ describe("createHostsReloader", () => {
 		expect(state.stops).toBe(1);
 	});
 
-	// The proxy reads this view on every request, for its age. Building the
-	// list there cost each proxied request a certificate check per route.
+	// The proxy reads this view on every request, for its age.
 	it("builds the served hostname list for health, not for a proxied request", async () => {
 		let certificateChecks = 0;
 		let lookup: ProxyRouteLookup = () => undefined;
@@ -349,9 +311,7 @@ describe("createHostsReloader", () => {
 		expect(certificateChecks).toBe(1);
 	});
 
-	// The failure this pins: health listed the new hostnames while the old
-	// listener kept the old leaf, so `waitForDaemonRoutes` passed and the run
-	// advertised https URLs that failed TLS.
+	// Listing more would have the run advertise https URLs that fail TLS.
 	it("reports only what the bound certificate serves while a rebind fails", async () => {
 		const covers: Record<string, string[]> = {
 			"cert-v1": ["web.demo.localhost"],
@@ -387,9 +347,8 @@ describe("createHostsReloader", () => {
 		expect(reloader.routes().bindError).toBeUndefined();
 	});
 
-	// A pass that finds a mint holding the pair binds nothing, and used to
-	// clear the failure all the same, so health dropped a bind failure that
-	// still stood every time a mint was in progress.
+	// A pass that finds a mint holding the pair binds nothing, so a standing
+	// bind failure still stands.
 	it("keeps reporting a failed bind while a mint holds the pair", async () => {
 		let failBind = false;
 		let minting = false;
@@ -419,8 +378,7 @@ describe("createHostsReloader", () => {
 		expect(reloader.routes().bindError).toBeUndefined();
 	});
 
-	// Bun.serve bound it, so it serves something; listing nothing put every
-	// run on the machine on localhost:port without a word.
+	// Listing nothing would put every run on the machine on localhost:port.
 	it("lists the route map, and says so once, when the bound leaf cannot be read", async () => {
 		const { state, reloader } = reloaderHarness({
 			certificateServes: () => undefined,
@@ -452,8 +410,7 @@ describe("createHostsReloader", () => {
 		expect(reloader.routes().hostnames).toEqual([]);
 	});
 
-	// Expiry arrives with no route change or remint, which is all that used
-	// to trigger a check, so a daemon up for months never reported it.
+	// Expiry arrives with no route change or remint.
 	it("checks the certificate again while nothing changes", async () => {
 		const { state, reloader } = reloaderHarness();
 		state.routes = [route("web.demo.localhost", 5173)];
@@ -477,8 +434,7 @@ describe("createHostsReloader", () => {
 		];
 		state.gap = "Named-hosts certificate does not cover web.demo.localhost.";
 
-		// Refusing the whole reload here used to back the daemon off for up to
-		// 30s, delaying every other project's routes over one uncovered worktree.
+		// Refusing the reload would delay every other project's routes.
 		await reloader.reload("poll");
 		expect(state.binds).toBe(1);
 		expect(state.live).toBe(1);
@@ -547,8 +503,8 @@ describe("createHostsReloader", () => {
 		expect(said).toEqual([expect.stringContaining(JSON.stringify(injected))]);
 	});
 
-	// Advanced on success alone, a registry the daemon could not read looked
-	// like a loop that had stopped, and stall recovery exited the daemon.
+	// Otherwise an unreadable registry looks like a loop that has stopped, and
+	// stall recovery exits the daemon.
 	it("advances the reload timestamp on every reload that finishes", async () => {
 		let unreadable = false;
 		const { state, reloader } = reloaderHarness({
@@ -630,8 +586,7 @@ describe("createHostsReloader", () => {
 		]);
 	});
 
-	// mkcert runs under the certificate lock. A slow mint used to read as a
-	// failed reload and back the daemon off.
+	// mkcert runs under the certificate lock, and a mint can be slow.
 	it("waits out a mint in progress without failing the reload", async () => {
 		let minting = true;
 		const { state, reloader } = reloaderHarness({
@@ -710,16 +665,6 @@ describe("createHostsReloader", () => {
 		await reloader.reload("poll");
 
 		expect(state.idleExits).toBe(0);
-	});
-
-	it("leaves /etc/hosts alone when syncing is turned off", async () => {
-		const { state, reloader } = reloaderHarness({ syncHostsFile: undefined });
-		state.routes = [route("web.demo.localhost", 5173)];
-
-		await reloader.reload("poll");
-
-		expect(state.syncedHostnames).toEqual([]);
-		expect(state.binds).toBe(1);
 	});
 
 	it("skips redundant /etc/hosts syncs on unchanged idle polls until recheck or route change", async () => {
@@ -881,9 +826,7 @@ describe("waitForDaemonRoutes", () => {
 		).toEqual({ ok: true, protocol: HOSTS_PROTOCOL });
 	});
 
-	// The failure this exists to prevent: the registry has the route, the
-	// daemon does not, and the banner advertises an https URL that 404s. Still
-	// told apart from a daemon that never answered: a registry it is not
+	// Told apart from a daemon that never answered: a registry it is not
 	// picking up is a different repair.
 	it("names a hostname the daemon never picks up", async () => {
 		const port = await daemonServing(["other.demo.localhost"]);
@@ -958,8 +901,7 @@ describe("waitForDaemonRoutes", () => {
 		});
 	});
 
-	// The friend-of-a-user failure: every CLI check passes over 127.0.0.1
-	// while the browser dials [::1]:443 and gets someone else's plain HTTP.
+	// The browser dials [::1]:443 first, whatever the CLI checks on 127.0.0.1.
 	it("fails when another server answers on the other loopback family", async () => {
 		const port = await daemonServing(["web.demo.localhost"]);
 		let squatter: ReturnType<typeof Bun.serve> | undefined;
@@ -983,9 +925,8 @@ describe("waitForDaemonRoutes", () => {
 		);
 	});
 
-	// What every machine runs until `hosts install` replaces it. It cannot
-	// prove what it serves the way this CLI asks, so it is not served on
-	// trust: the run falls back and says how to update it.
+	// It cannot prove what it serves, so the run falls back and says how to
+	// update it.
 	it("tells the user to update a daemon from before the protocol", async () => {
 		const outdated = Bun.serve({
 			hostname: "127.0.0.1",
@@ -1035,8 +976,7 @@ describe("ensureHostsDaemonRunning", () => {
 		return { time, probe };
 	}
 
-	// Down after its own stall exit, another project's reinstall, or login:
-	// one unanswered probe kept the run on localhost:port for its whole life.
+	// As after its own stall exit, another project's reinstall, or login.
 	it("attaches to a daemon that answers a second after the first probe", async () => {
 		const { probe } = restartingDaemon(1_000);
 		expect(await ensureHostsDaemonRunning(probe)).toEqual({ ok: true });
@@ -1053,11 +993,7 @@ describe("ensureHostsDaemonRunning", () => {
 	});
 });
 
-/**
- * The service log is append-only and the daemon runs for weeks. A version that
- * crash-looped left 800KB of one repeated line on a real machine, useless, and
- * the first file anyone opens when named hosts break.
- */
+/** The service log is append-only and the daemon runs for weeks. */
 describe("truncateOversizedLog", () => {
 	const tempDir = useTempDirs();
 

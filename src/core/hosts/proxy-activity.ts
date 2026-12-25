@@ -2,18 +2,9 @@
  * When buncargo's proxy last served each checkout: the request half of a
  * detached run's idle limit (`core/run-limits.ts`).
  *
- * The hosts daemon is the one process that sees every request to a named
- * host, so it records them, by the route's checkout. A request costs a map
- * write; the file is written at most once per {@link PROXY_ACTIVITY_WRITE_MS}
- * when something changed, merged under its lock so a restarted daemon keeps
- * what the last one saw.
- *
- * The file is also a heartbeat: the daemon rewrites it every
- * {@link PROXY_ACTIVITY_HEARTBEAT_MS} whatever it saw, and a reader takes a
- * missing file, or one not rewritten for three beats, as "nothing counts
- * requests here". That is an older daemon (which `hosts install` from an older
- * checkout can put back) or none at all; reading either as "no requests" would
- * stop a run someone is using.
+ * The file is also a heartbeat. Missing, or not rewritten for three beats, it
+ * means "nothing counts requests here" (an older daemon, or none); read as "no
+ * requests", it would stop a run someone is using.
  */
 
 import { isRecord, isString } from "hanzio";
@@ -122,8 +113,7 @@ export function createProxyActivityRecorder(deps: {
 	const seen = new Map<string, number>();
 	// Never written: the first flush is a heartbeat, which creates the file.
 	let lastWrite = Number.NEGATIVE_INFINITY;
-	// Throttles the request path's attempts, which a failing write would
-	// otherwise repeat on every request.
+	// Without it a failing write would be repeated on every request.
 	let lastAttempt = Number.NEGATIVE_INFINITY;
 	let flushing: Promise<void> | undefined;
 
@@ -164,7 +154,7 @@ export function createProxyActivityRecorder(deps: {
 			// From the request path too: the reload loop is the other caller,
 			// and a loop that stalls would otherwise lose every request it saw
 			// and let the file go stale, which readers take as no daemon.
-			const since = deps.now() - Math.max(lastWrite, lastAttempt);
+			const since = deps.now() - lastAttempt;
 			if (since >= PROXY_ACTIVITY_WRITE_MS) void flushOnce();
 		},
 		flush: flushOnce,

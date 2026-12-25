@@ -201,8 +201,7 @@ describe("Serve entry owners (ownersAliveSync)", () => {
 	const isServeOwnerAlive = (owner: ServeOwner) =>
 		ownersAliveSync([owner])(owner);
 
-	// `--bg` entries survive a reboot and the pid goes to another process:
-	// the sweep kept the entry and readers advertised its URL.
+	// `--bg` entries survive a reboot, and the pid goes to another process.
 	it("ends an entry whose pid now belongs to another process", () => {
 		expect(
 			isServeOwnerAlive({ pid: process.ppid, processIdentity: "v2:ended" }),

@@ -1,7 +1,6 @@
 import { isRecord, typedSwitch } from "hanzio";
 import type { NamedHost } from "../../types";
 import { checkoutDeleted } from "../checkout-presence";
-import type { TaggedError } from "../errors";
 import { withFileLock } from "../file-lock";
 import { isProcessAlive } from "../process/lifecycle";
 import {
@@ -63,30 +62,28 @@ export type RouteOwners = (
 	routes: readonly AppHostsRoute[],
 ) => Promise<RouteOwnerCheck>;
 
-/** Owner liveness by pid alone: the one place it is decided that way. */
 const pidOwnerAlive: RouteOwnerCheck = (route) => isProcessAlive(route.pid);
 
 /**
- * {@link pidOwnerAlive} as {@link RouteOwners}. The daemon's check: it forks
- * nothing, and reading identity takes a `ps` on macOS. CLI writers pass
- * `identityRouteOwners` and retire a reused pid's routes for it.
+ * Owners judged by pid alone: the daemon's check, since it forks nothing and
+ * reading identity takes a `ps` on macOS. CLI writers pass `identityRouteOwners`.
  */
 export const pidRouteOwners: RouteOwners = async () => pidOwnerAlive;
 
 /** A hostname a live route of another checkout, or another port, holds. */
-export class HostsRouteConflictError extends Error implements TaggedError {
-	readonly _tag = "HostsRouteConflict";
-	readonly hostname: string;
+interface HostsRouteConflict {
+	hostname: string;
+	message: string;
+}
 
-	constructor(hostname: string, owner: HostsRoute) {
-		const pid = routeOwnerPid(owner);
-		const by = pid === undefined ? owner.root : `${owner.root} (pid ${pid})`;
-		super(
-			`${hostname} is already registered by ${by}. Run \`buncargo stop\` in that checkout, or give one of the projects a different \`projectPrefix\`.`,
-		);
-		this.name = "HostsRouteConflictError";
-		this.hostname = hostname;
-	}
+function routeConflict(owner: HostsRoute): HostsRouteConflict {
+	const { hostname, root } = owner;
+	const pid = routeOwnerPid(owner);
+	const by = pid === undefined ? root : `${root} (pid ${pid})`;
+	return {
+		hostname,
+		message: `${hostname} is already registered by ${by}. Run \`buncargo stop\` in that checkout, or give one of the projects a different \`projectPrefix\`.`,
+	};
 }
 
 function isHostsRoute(value: unknown): value is HostsRoute {
@@ -130,13 +127,9 @@ export function loadHostRoutesSync(): HostsRoute[] {
  * registered for the checkout, at the plan's port, by an owner still running.
  * The others stay on `localhost:port`.
  *
- * The one answer `buncargo env`, `status`, `open` and `getEnvVar` give. A run
- * that falls back to `localhost:port` withdraws what it registered, so a live
- * registration is a run that confirmed the daemon serves it; the plan alone
- * would hand out https URLs with the run on `localhost:port`, or no run at all.
- *
- * Per entry, not all or nothing: a takeover that ends removes the one app's
- * route it took, and every other app of the run is still on its named URL.
+ * A run that falls back withdraws what it registered, so a live registration is
+ * a run that confirmed the daemon serves it; the plan alone proves nothing. Per
+ * entry, since a takeover that ends removes only the route it took.
  */
 export function liveNamedHosts(input: {
 	root: string;
@@ -158,30 +151,22 @@ export function liveNamedHosts(input: {
 }
 
 /**
- * Is this route still attached to something real?
- *
- * Two different deaths. A route with a pid belongs to one run and goes when
- * that run does. A static one (a service URL) has no owner, so nothing would
- * ever retire it; a deleted worktree would keep its hostnames in the registry,
- * and in `/etc/hosts`, forever. The checkout being gone from disk is the only
- * signal that distinguishes "not running" from "no longer exists"; one this
- * user cannot read is not gone.
+ * An app route goes with its run. A service route has no owner, so only its
+ * checkout being deleted from disk retires it, or its hostname would stay in
+ * the registry and `/etc/hosts` forever.
  */
 export function isRouteLive(
 	route: HostsRoute,
 	ownerAlive: RouteOwnerCheck = pidOwnerAlive,
 ): boolean {
-	if (route.kind === "app") return ownerAlive(route);
-
-	return route.root === "" || !checkoutDeleted(route.root);
+	return route.kind === "app"
+		? ownerAlive(route)
+		: !checkoutDeleted(route.root);
 }
 
 /**
- * Read the registry to rewrite it, refusing one that cannot be read.
- *
- * Every project's routes are in this one file. Read leniently, a corrupt file
- * comes back empty, and the writer would replace it with only its own routes,
- * silently dropping every other project's named URLs.
+ * Read the registry to rewrite it, refusing one that cannot be read: a lenient
+ * read is empty, and writing that back drops every other project's routes.
  */
 async function readForRewrite(path: string): Promise<HostsRoute[]> {
 	try {
@@ -196,7 +181,6 @@ async function readForRewrite(path: string): Promise<HostsRoute[]> {
 	}
 }
 
-/** The routes still attached to something real ({@link isRouteLive}). */
 async function liveRoutes(
 	routes: HostsRoute[],
 	owners: RouteOwners,
@@ -209,10 +193,8 @@ async function liveRoutes(
 }
 
 /**
- * The registry is shared by every concurrent `buncargo dev` on the machine, so
- * each read-modify-write here runs under `withFileLock`. Without it two runs
- * starting together both read the same snapshot and the second write drops the
- * first one's routes, leaving that project's named URL 404ing with no error.
+ * Every run on the machine writes this registry, so each read-modify-write runs
+ * under `withFileLock`: a write from a stale snapshot drops another run's routes.
  */
 export async function pruneHostRoutes(
 	options: ListRegistryReadOptions & {
@@ -233,31 +215,18 @@ export async function pruneHostRoutes(
 }
 
 /**
- * What a registration may do to the live route already holding its hostname.
- *
- * `take` overwrites it, `keep` leaves the existing owner in place, `conflict`
- * refuses.
+ * What a registration does to the live route holding its hostname: overwrite
+ * it, leave its owner in place, or refuse.
  */
 export type RouteClaim = "take" | "keep" | "conflict";
 
 /**
  * Whether `incoming` may claim a hostname a *live* owner already holds.
  *
- * A different root is always a conflict: two projects cannot share a hostname.
- * Within one root the question is whether this is the same run registering
- * again, or a second `buncargo dev` in the same checkout (a second terminal),
- * which reuses the servers the first one started rather than spawning its own.
- *
- * That second run pointing at the same port is not a competitor, so it is
- * answered with `keep` rather than a refusal: the route is already correct, and
- * the live owner must stay the owner. `releaseNamedHosts` drops only routes
- * carrying its own pid, so the route survives the second run exiting and goes
- * when the first one does, which is also when the servers it points at go away.
- *
- * A takeover is the exception. It has stopped the first run's server and
- * serves the port itself, but the first `buncargo dev` is still alive, so
- * leaving it as owner would let its exit delete the route from under the run
- * now serving it.
+ * A second run of the checkout on the same port reuses the first one's servers,
+ * so the first stays the owner and the route goes when they do. A takeover
+ * replaced the server: left as owner, the first run's exit would delete the
+ * route from under the run now serving it.
  */
 export function classifyRouteClaim(
 	existing: HostsRoute,
@@ -278,9 +247,6 @@ export function classifyRouteClaim(
  * Register routes, and return the ones a live owner keeps
  * ({@link classifyRouteClaim}). Those are skipped, not fatal: one name another
  * checkout holds must not drop the whole plan to `localhost:port`.
- *
- * One read under the lock, and no write when nothing changed: an attach that
- * registers what is already there leaves the file alone.
  */
 export async function upsertHostRoutes(
 	routesToSave: HostsRoute[],
@@ -296,7 +262,7 @@ export async function upsertHostRoutes(
 		 */
 		owners: RouteOwners;
 	},
-): Promise<HostsRouteConflictError[]> {
+): Promise<HostsRouteConflict[]> {
 	const path = getRoutesPath();
 	return withFileLock(path, async () => {
 		const stored = await readForRewrite(path);
@@ -311,7 +277,7 @@ export async function upsertHostRoutes(
 				: [];
 		});
 		const ownerAlive = await options.owners(held);
-		const conflicts: HostsRouteConflictError[] = [];
+		const conflicts: HostsRouteConflict[] = [];
 
 		for (const route of routesToSave) {
 			const existing = byHost.get(route.hostname);
@@ -324,9 +290,7 @@ export async function upsertHostRoutes(
 					take: () => true,
 					keep: () => false,
 					conflict: () => {
-						conflicts.push(
-							new HostsRouteConflictError(route.hostname, existing),
-						);
+						conflicts.push(routeConflict(existing));
 						return false;
 					},
 				});
@@ -343,17 +307,22 @@ export async function upsertHostRoutes(
 	});
 }
 
-export async function removeHostRoutes(
-	match: (route: HostsRoute) => boolean,
+/** Write the routes `keep` leaves, and nothing at all when it removes none. */
+async function rewriteRoutes(
+	keep: (routes: HostsRoute[]) => HostsRoute[],
 ): Promise<void> {
 	const path = getRoutesPath();
 	await withFileLock(path, async () => {
 		const routes = await readForRewrite(path);
-		await registry.write(
-			path,
-			routes.filter((route) => !match(route)),
-		);
+		const next = keep(routes);
+		if (next.length !== routes.length) await registry.write(path, next);
 	});
+}
+
+export async function removeHostRoutes(
+	match: (route: HostsRoute) => boolean,
+): Promise<void> {
+	await rewriteRoutes((routes) => routes.filter((route) => !match(route)));
 }
 
 /**
@@ -385,14 +354,7 @@ export async function withdrawHostRoutes(run: {
 	root: string;
 	pid: number;
 }): Promise<void> {
-	const path = getRoutesPath();
-	await withFileLock(path, async () => {
-		const routes = await readForRewrite(path);
-		const next = routesAfterWithdraw(routes, run);
-		// Most fallbacks registered nothing: no write, and no file created.
-		if (next.length === routes.length) return;
-		await registry.write(path, next);
-	});
+	await rewriteRoutes((routes) => routesAfterWithdraw(routes, run));
 }
 
 /**

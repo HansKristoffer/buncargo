@@ -49,36 +49,20 @@ export function createUpstreamResolver(
 	probe: typeof probeUpstream,
 ): UpstreamResolver {
 	const known = new Map<number, UpstreamFamily>();
-	// Concurrent first requests for one port would otherwise each probe.
-	const inFlight = new Map<number, Promise<UpstreamFamily | undefined>>();
-
-	async function probeFamilies(
-		port: number,
-	): Promise<UpstreamFamily | undefined> {
-		for (const family of UPSTREAM_FAMILIES) {
-			if (await probe(port, family.host)) {
-				known.set(port, family);
-				return family;
-			}
-		}
-
-		return undefined;
-	}
 
 	return {
 		async resolve(port) {
 			const remembered = known.get(port);
 			if (remembered) return remembered;
 
-			const pending = inFlight.get(port);
-			if (pending) return pending;
+			for (const family of UPSTREAM_FAMILIES) {
+				if (await probe(port, family.host)) {
+					known.set(port, family);
+					return family;
+				}
+			}
 
-			const attempt = probeFamilies(port).finally(() => {
-				inFlight.delete(port);
-			});
-			inFlight.set(port, attempt);
-
-			return attempt;
+			return undefined;
 		},
 		forget(port) {
 			known.delete(port);

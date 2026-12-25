@@ -62,7 +62,6 @@ the real `HOME`.
 | Script                                   | Variable                                   | What it proves                                                                                                       |
 | ---------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | `bun run test:integration-cloudflared`   | `BUNCARGO_TEST_CLOUDFLARED=1`              | `curl` through a quick tunnel's public HTTPS URL reaches the local server. Cloudflare may 429; may download `cloudflared`. |
-| `bun run test:integration-hosts`         | `BUNCARGO_TEST_HOSTS=1`                    | A real mkcert mint. Needs no sudo, system trust or `:443`; may download `mkcert`.                                    |
 | `bun run test:integration-proxy-idle`    | `BUNCARGO_TEST_PROXY_IDLE=1`               | The proxy keeps a quiet streamed response (SSE) open past Bun's 10s idle default. Takes ~13s: only elapsed time proves it. |
 | `bun run test:integration-hosts-soak`    | `BUNCARGO_TEST_HOSTS_SOAK=1`               | Several worktrees activate in parallel, repeatedly, and every hostname attaches every time. See below.               |
 | `bun run test:integration-apple`         | `BUNCARGO_TEST_APPLE_CONTAINER=1`          | The live Apple `container` runtime (macOS 26+, Apple silicon).                                                       |

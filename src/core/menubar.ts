@@ -36,8 +36,6 @@ import { downloadToolAsset, type ToolFetch } from "./tool-install";
 
 export const BAR_APP_NAME = "BuncargoBar";
 const BAR_BUNDLE_NAME = `${BAR_APP_NAME}.app`;
-const BAR_DECLINE_FILENAME = "bar-declined";
-const BAR_MANIFEST_FILENAME = "bar.json";
 const MANIFEST_VERSION = 1;
 
 /**
@@ -68,7 +66,7 @@ const RELEASES_ENDPOINT =
 /** Tags for the app, kept apart from the CLI's own `v*` tags. */
 const BAR_TAG_PREFIX = "bar-v";
 
-export const barDecline = declineMarker(BAR_DECLINE_FILENAME);
+export const barDecline = declineMarker("bar-declined");
 
 export interface BarManifest {
 	cli?: { program: string; script: string };
@@ -80,7 +78,7 @@ export interface BarManifest {
 }
 
 export function getBarManifestPath(): string {
-	return stateFilePath(BAR_MANIFEST_FILENAME);
+	return stateFilePath("bar.json");
 }
 
 /** The manifest built from the fields that checked out, never the raw value. */

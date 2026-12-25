@@ -23,15 +23,9 @@ import {
 import { startTestProxy } from "./test-tls.testing";
 
 /**
- * The failure the user reported: a hostname that "sometimes" does not attach in
- * a worktree, leaving the run on `localhost:port` with no error.
- *
- * It was never one bug. Registering a route, widening the certificate and
- * waiting for the daemon to pick it up are three steps against shared state,
- * and each had a window: the daemon dropped its listener to rebind after a
- * remint, the CLI treated one unanswered probe as fatal, and concurrent runs
- * could mint certificates that omitted each other. Any single run passes almost
- * always, which is exactly why this has to be a soak.
+ * Every hostname attaches while parallel worktrees register routes, remint the
+ * certificate and rebind the listener. A soak, because any single run passes
+ * almost always.
  *
  * Opt-in: it drives a real proxy, real file locking and real minting through
  * `mkcert`, and can download `mkcert` on a machine that has none.
@@ -68,10 +62,8 @@ describe.skipIf(!optedIn("BUNCARGO_TEST_HOSTS_SOAK"))(
 		let proxy: LocalProxy | undefined;
 		let stopReloading: (() => void) | undefined;
 
-		// Resolve mkcert before HOME moves, then pin it: the temp home has no
-		// tool cache, and without a real binary nothing is ever reminted — which
-		// is the event that makes the daemon rebind, and the rebind is half of
-		// what this test exists to cover.
+		// Resolved before HOME moves: the temp home has no tool cache, and
+		// without mkcert nothing is reminted, so the daemon never rebinds.
 		useEnv(() => {
 			const mkcert = resolvedMkcertPath();
 			return mkcert ? { BUNCARGO_MKCERT_PATH: mkcert } : {};

@@ -5,7 +5,6 @@ import { readDaemonPid, releaseDaemonPid, writeDaemonPid } from "./daemon-pid";
 useTempHome();
 
 describe("releaseDaemonPid", () => {
-	// An idle exit used to leave the pidfile behind, naming a dead pid.
 	it("forgets the daemon that is exiting", () => {
 		writeDaemonPid(process.pid);
 		releaseDaemonPid(process.pid);

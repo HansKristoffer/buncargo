@@ -390,21 +390,10 @@ export function createDevEnvContext(
 		refreshUrls();
 	}
 
-	let cachedPlan: { selection: string; plan: StartPlan } | undefined;
-	function getStartPlan(
+	const getStartPlan = (
 		onlyApps?: string[],
 		onlyServices?: readonly string[],
-	): StartPlan {
-		const selection = JSON.stringify([onlyApps ?? null, onlyServices ?? null]);
-		if (cachedPlan?.selection !== selection) {
-			cachedPlan = {
-				selection,
-				plan: planStart(apps, services, { onlyApps, onlyServices }),
-			};
-		}
-
-		return cachedPlan.plan;
-	}
+	): StartPlan => planStart(apps, services, { onlyApps, onlyServices });
 
 	/** What every allocation of a plan passes; callers add what it writes and how it probes. */
 	function allocationInput(

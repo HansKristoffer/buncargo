@@ -18,7 +18,7 @@ import {
 } from "./hosts-file";
 
 describe("hosts file block", () => {
-	it("builds an idempotent marked block", () => {
+	it("names every host on both loopback families between the markers", () => {
 		const block = buildHostsBlock([
 			"api.serpier.localhost",
 			"serpier.localhost",
@@ -136,8 +136,6 @@ describe("cleanHostsFileAsRoot", () => {
 		expect(written).toEqual([]);
 	});
 
-	// The root daemon owns the file and uninstall has stopped it; the user's
-	// own write fails, and swallowing that left the block behind.
 	it.skipIf(process.getuid?.() === 0)(
 		"writes through the privileged runner when the file is not writable",
 		() => {
