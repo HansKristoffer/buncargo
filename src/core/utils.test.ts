@@ -75,6 +75,7 @@ describe("getEnvVar", () => {
 				api: {
 					port: 3000,
 					devCommand: "bun run api",
+					expose: true,
 				},
 				web: {
 					port: 5173,
@@ -84,9 +85,13 @@ describe("getEnvVar", () => {
 					}),
 				},
 			},
+			env: (ports) => ({ VITE_PORT: ports.web }),
 		});
 
 		const webPort = getEnvVar(config, "WEB_PORT");
+		expect<string | number | undefined>(getEnvVar(config, "VITE_PORT")).toBe(
+			webPort,
+		);
 		expect(typeof webPort).toBe("number");
 		expect(webPort).toBeGreaterThanOrEqual(5173);
 		expect(getEnvVar(config, "DATABASE_URL")).toMatch(
@@ -95,6 +100,12 @@ describe("getEnvVar", () => {
 		expect(getEnvVar(config, "NATS_URL")).toMatch(/^http:\/\/localhost:\d+$/);
 		expect(getEnvVar(config, "API_URL")).toMatch(/^http:\/\/localhost:\d+$/);
 		expect(getEnvVar(config, "WEBLOCAL_URL")).toMatch(/^http:\/\//);
+		// No tunnel is open and named hosts are off.
+		expect(getEnvVar(config, "API_PUBLIC_URL")).toBeUndefined();
+		expect(getEnvVar(config, "NODE_EXTRA_CA_CERTS")).toBeUndefined();
+		expect(
+			getEnvVar(config, "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"),
+		).toBeUndefined();
 	});
 
 	it("emits named HTTPS URLs when hosts are enabled", async () => {

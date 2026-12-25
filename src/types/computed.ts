@@ -28,15 +28,10 @@ type ForServerApp<TApp, TValue> = [TApp] extends [never]
 		? never
 		: TValue;
 
-/**
- * Ports for every service and app, by name.
- *
- * The app mapping is deliberately not filtered through
- * {@link ConcreteStringKeys}: while `TApps` is still being inferred, the
- * `envVars` callbacks inside `apps` see it as its `Record<string, AppConfig>`
- * constraint, and dropping an open record there would leave those callbacks
- * with no `ports.<app>` at all.
- */
+/** Ports for every service and app, by name. */
+// Not filtered through `ConcreteStringKeys`: while `TApps` is being inferred it
+// is an open record, and dropping that would leave the `envVars` callbacks
+// inside `apps` with no `ports.<app>`.
 export type ComputedPorts<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -50,24 +45,14 @@ export type ComputedPorts<
 export type ComputedUrls<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
-> = {
-	[K in keyof TServices as WithServicePort<TServices[K], K>]: string;
-} & {
-	[K in keyof TApps as ForServerApp<TApps[K], K>]: string;
-} & {
+> = ComputedLoopbackUrls<TServices, TApps> & {
 	[K in keyof TApps as ForServerApp<TApps[K], `${K & string}Local`>]: string;
 };
 
 /**
- * Loopback URLs for every service and app, unaffected by named hosts.
- *
- * When `options.hosts` is active, {@link ComputedUrls} entries are rewritten to
- * `https://<name>.<project>.localhost`, which only a client that trusts the
- * local CA can reach. Playwright, the Stripe CLI and GUI database clients
- * cannot, so they need the `http://localhost:<port>` form that these preserve.
- *
- * There is deliberately no `<app>Local` member: that key is the LAN IP, which
- * is a different address for a different purpose.
+ * `http://localhost:<port>` URLs for every service and app, for clients that do
+ * not trust the local CA of the named `https://` hosts: Playwright, the Stripe
+ * CLI, GUI database clients.
  */
 export type ComputedLoopbackUrls<
 	TServices extends Record<string, ServiceConfig>,
@@ -78,27 +63,15 @@ export type ComputedLoopbackUrls<
 	[K in keyof TApps as ForServerApp<TApps[K], K>]: string;
 };
 
-/**
- * Whether a service/app config opted into public tunnels.
- *
- * Resolved config literals narrow exactly: `expose: true` matches, `expose:
- * false` and an omitted `expose` do not. An unresolved `ServiceConfig`/
- * `AppConfig` (whose `expose` is still the declared `boolean | undefined`)
- * matches permissively, because TypeScript cannot see literal types while it is
- * still inferring the object they came from.
- */
+// `expose: true` matches; `false` and an omitted `expose` do not. While a config
+// is still being inferred its `expose` is `boolean | undefined`, which matches.
 type IsExposed<T> = "expose" extends keyof T
 	? true extends T["expose"]
 		? true
 		: false
 	: false;
 
-/**
- * Keys of services and apps that opted into public tunnels with `expose: true`.
- *
- * Only these can ever receive a `*.trycloudflare.com` URL, so the public-URL
- * surface is derived from this rather than from every configured key.
- */
+/** Keys of services and apps with `expose: true`, the only ones that get a public URL. */
 export type ExposedKeys<TServices extends object, TApps extends object> =
 	| {
 			[K in keyof TServices]: IsExposed<TServices[K]> extends true ? K : never;
@@ -107,11 +80,7 @@ export type ExposedKeys<TServices extends object, TApps extends object> =
 			[K in keyof TApps]: IsExposed<TApps[K]> extends true ? K : never;
 	  }[keyof TApps];
 
-/**
- * Public tunnel URLs, keyed by the exposed services/apps.
- *
- * Values are optional because tunnels only exist while `--expose` is active.
- */
+/** Public tunnel URLs of the exposed services/apps; unset while no tunnel is open. */
 export type ComputedPublicUrls<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -124,11 +93,7 @@ type ExplicitServiceEnvVarNames<TService extends ServiceConfig> =
 		? ConcreteStringKeys<NonNullable<TService["env"]>>
 		: never;
 
-/**
- * The preset a service is, as `resolveService` reads it: the one its
- * `docker: service.<preset>()` names, or, with no `docker`, the preset its key
- * names (`postgres: { port }` is `service.postgres({ port })`).
- */
+/** The preset a service is, as `resolveService` reads it: its `docker`'s, or with no `docker` the one its key names. */
 type ServicePreset<TKey extends string, TService> = TService extends {
 	docker: { kind: "preset"; preset: infer TPreset };
 }
@@ -167,8 +132,7 @@ export type SharedEnvVarNames<
 > =
 	| "COMPOSE_PROJECT_NAME"
 	| "NODE_ENV"
-	| "NODE_EXTRA_CA_CERTS"
-	| "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"
+	| HostOnlyEnvVarNames
 	| `${EnvNameOf<Extract<keyof ComputedPorts<TServices, TApps>, string>>}_PORT`
 	| `${EnvNameOf<Extract<keyof ComputedUrls<TServices, TApps>, string>>}_URL`
 	| `${EnvNameOf<
@@ -201,8 +165,7 @@ export type ConfigEnvVarNames<
 	TApps extends object,
 	TEnv = EnvValues,
 > =
-	| "BUNCARGO_WORKSPACE_ID"
-	| CaptureEnvVarNames<TApps>
+	| OptionalEnvVarNames<TApps>
 	| SharedEnvVarNames<
 			TServices,
 			[TApps] extends [Record<string, AppConfig>]
@@ -228,13 +191,7 @@ export type GetEnvVarValue<
 export type HostOnlyEnvVarNames =
 	"NODE_EXTRA_CA_CERTS" | "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS";
 
-/**
- * A built shared environment.
- *
- * Every computed name is present, plus whatever `config.env` declared. The
- * {@link OptionalEnvVarNames} are optional. There is deliberately no open
- * index signature: an unknown name is a typo, not a lookup.
- */
+/** A built shared environment: every computed name, plus whatever `config.env` declared. An unknown name is a type error. */
 export type ComputedEnvVars<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,

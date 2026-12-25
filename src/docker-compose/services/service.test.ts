@@ -219,7 +219,7 @@ describe("minio and job helpers", () => {
 			expect.arrayContaining([
 				expect.stringContaining("buckets[0].name"),
 				expect.stringContaining("buckets[0].policy"),
-				expect.stringContaining("buckets[1].name is required"),
+				expect.stringContaining("buckets[1].name must be a nonempty string"),
 			]),
 		);
 

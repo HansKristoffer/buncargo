@@ -62,8 +62,8 @@ describe("check steps in the config", () => {
 			}),
 		).toEqual([
 			"check.testAlso.0.tests must be an array of globs",
-			"check.testDeferred.files must be an array of globs",
 			"check.testDeferred.strict must be a boolean",
+			"check.testDeferred.files must be an array of globs",
 		]);
 	});
 });

@@ -18,8 +18,6 @@ function validateConfigShape(value: unknown): string[] {
 	const errors: string[] = [];
 	const checks = createShapeChecks(errors);
 	if (!checks.record(value, "config")) return errors;
-	checks.fields(value, "", ["projectPrefix"], "string");
-	checks.fields(value, "", ["env"], "function");
 	validateEntryShapes(value, checks);
 	validateSupplementShapes(value, checks);
 	return errors;

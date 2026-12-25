@@ -7,15 +7,10 @@ import {
 } from "./cli";
 
 /**
- * Make sure the Shopify CLI session is usable before `shopify app dev`
- * starts, while the real terminal is still there: a login that fails inside
- * the run fails with "unable to prompt" and takes the extensions down with it.
- *
- * A stored session that has not expired is trusted (no process spawned). An
- * expired one is renewed by a cheap authenticated command, `app info`, which
- * refreshes the token itself or asks to log in; only if that fails does it
- * fall back to `shopify auth login`. Without a terminal nothing can prompt,
- * so it fails with the command to run instead.
+ * Make sure the Shopify CLI session is usable while the real terminal is still
+ * there: inside the run a login fails with "unable to prompt" and takes the
+ * extensions down with it. An expired session is renewed by `app info`, which
+ * refreshes the token itself or asks to log in.
  */
 export function ensureShopifyLogin(input: {
 	root: string;

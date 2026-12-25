@@ -13,7 +13,7 @@ import type {
 
 /** The part of an environment that names Infisical scopes. */
 interface SecretsConfig {
-	readonly root?: string;
+	readonly root: string;
 	readonly secrets?: SecretsScopeInput | false;
 	readonly apps: Readonly<Record<string, SecretsHolder>>;
 	readonly tasks?: Readonly<Record<string, SecretsHolder>>;

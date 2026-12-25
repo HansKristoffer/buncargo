@@ -2,10 +2,8 @@
  * What `.github/workflows/ci.yml` runs, on this machine, with the variables a
  * GitHub runner sets: `bun run ci:local`.
  *
- * A PR went red four times in 34 minutes on failures only CI found: tests
- * that cleared `CI` but not `GITHUB_ACTIONS`, and scripts only CI runs
- * (`verify-docker.ts`, the startup benchmark). The jobs and their commands
- * are read from the workflow, so a step added there runs here too.
+ * The jobs and their commands are read from the workflow, so a step added
+ * there runs here too.
  *
  *   bun run ci:local                 every job but the opt-in ones
  *   bun run ci:local --job=lint,unit only these

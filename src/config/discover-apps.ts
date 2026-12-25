@@ -72,7 +72,7 @@ function staticGlobPrefix(pattern: string): string {
 function walkPackageJsonPaths(
 	root: string,
 	startPrefix: string,
-	matchers: readonly Bun.Glob[],
+	matcher: Bun.Glob,
 ): string[] {
 	const matched: string[] = [];
 	const walk = (prefix: string) => {
@@ -91,7 +91,7 @@ function walkPackageJsonPaths(
 			} else if (
 				entry.isFile() &&
 				entry.name === "package.json" &&
-				matchers.some((matcher) => matcher.match(rel))
+				matcher.match(rel)
 			) {
 				matched.push(rel);
 			}
@@ -118,35 +118,13 @@ function findWorkspaces(
 		found.set(dir, { dir, scripts });
 	};
 
-	const recursive: { prefix: string; matcher: Bun.Glob }[] = [];
 	for (const glob of globs) {
 		const pattern = `${trimTrailingSlash(glob).replace(/^\.\//, "")}/package.json`;
 		const matcher = new Bun.Glob(pattern);
-		if (pattern.includes("**")) {
-			recursive.push({ prefix: staticGlobPrefix(pattern), matcher });
-			continue;
-		}
-		for (const path of matcher.scanSync({ cwd: root, onlyFiles: true })) {
-			recordPath(path);
-		}
-	}
-
-	// Each subtree is walked once: shortest prefix first, a glob joins the walk
-	// that already covers it (`extensions/**` covers `extensions/nested/**`).
-	recursive.sort((a, b) => a.prefix.length - b.prefix.length);
-	const walks = new Map<string, Bun.Glob[]>();
-	for (const { prefix, matcher } of recursive) {
-		const covering = [...walks].find(
-			([walked]) =>
-				walked === "" || walked === prefix || prefix.startsWith(`${walked}/`),
-		);
-		if (covering) covering[1].push(matcher);
-		else walks.set(prefix, [matcher]);
-	}
-	for (const [prefix, matchers] of walks) {
-		for (const path of walkPackageJsonPaths(root, prefix, matchers)) {
-			recordPath(path);
-		}
+		const paths = pattern.includes("**")
+			? walkPackageJsonPaths(root, staticGlobPrefix(pattern), matcher)
+			: matcher.scanSync({ cwd: root, onlyFiles: true });
+		for (const path of paths) recordPath(path);
 	}
 
 	return [...found.values()].sort((a, b) => a.dir.localeCompare(b.dir));
@@ -207,23 +185,19 @@ export function discoverApps(
 				? { prebuild: runScript(options.prebuild) }
 				: {}),
 			...(scripts.build ? { buildCommand: runScript("build") } : {}),
+			[DISCOVERED_APP]: true,
 		};
 		// `options.app` is typed against both kinds; validation catches a field
 		// the chosen kind cannot take (a worker with a health endpoint).
-		const app = (
+		apps[name] = (
 			kind === "server"
 				? { ...shared, port: nextPort++ }
 				: { ...shared, kind: "worker" }
 		) as AppConfig;
-		Object.defineProperty(app, DISCOVERED_APP, {
-			value: true,
-			enumerable: true,
-		});
-		apps[name] = app;
 	}
 	return apps;
 }
 
-export function isDiscoveredApp(app: object | undefined): boolean {
-	return Boolean(app && (app as { [DISCOVERED_APP]?: true })[DISCOVERED_APP]);
+export function isDiscoveredApp(app: object): boolean {
+	return DISCOVERED_APP in app;
 }

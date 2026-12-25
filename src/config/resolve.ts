@@ -21,8 +21,7 @@ import type {
 	ResolvedApp,
 	ResolvedApps,
 	ResolvedDocker,
-	ResolvedEgressGuardConfig,
-	ResolvedLinkConfig,
+	ResolvedFields,
 	ResolvedService,
 	ResolvedServices,
 	SecretsScopeInput,
@@ -374,19 +373,13 @@ export function resolveConfig<
 >(
 	config: TConfig,
 	options?: { profile?: string; onlyApps?: readonly string[] },
-): Omit<TConfig, "services" | "apps" | "links" | "egressGuard"> & {
-	services: ResolvedServices<TConfig["services"]>;
-	apps: ResolvedApps<NonNullable<TConfig["apps"]>>;
-	links?: Readonly<Record<string, ResolvedLinkConfig>>;
-	egressGuard?: ResolvedEgressGuardConfig;
-	requireLocalHttps?: boolean;
-	activeApps?: ReadonlySet<string>;
-} {
+): Omit<TConfig, "services" | "apps" | "links" | "egressGuard"> &
+	ResolvedFields<TConfig["services"], NonNullable<TConfig["apps"]>> {
 	const activeProfile = selectActiveProfile(config.profiles, options?.profile);
-	const effectiveSecrets =
-		activeProfile?.secrets !== undefined
-			? mergeSecretsConfig(config.secrets, activeProfile.secrets)
-			: config.secrets;
+	const effectiveSecrets = mergeSecretsConfig(
+		config.secrets,
+		activeProfile?.secrets,
+	);
 	const effectiveEnv = composeEnv(config.env, activeProfile?.env);
 	const effectiveLinks = applyProfileLinkOverrides(
 		config.links,

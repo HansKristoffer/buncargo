@@ -14,7 +14,7 @@ const GIT_UNAVAILABLE = 127;
 export function git(
 	root: string,
 	args: readonly string[],
-	options: { input?: string; maxBufferBytes?: number } = {},
+	options: { input?: string } = {},
 ): { ok: boolean; exitCode: number; stdout: string; stderr: string } {
 	const result = runSync(["git", "--no-optional-locks", ...args], {
 		cwd: root,

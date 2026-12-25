@@ -30,13 +30,13 @@ function dependencyRoots(
 }
 
 /**
- * Which app is "the app" for this project: the menu bar's Open button, the
- * bare named hostname, the TUI's `o`.
+ * The app BuncargoBar's Open button and the TUI's `o` open. Of the apps in
+ * `selected`:
  *
- * 1. `options.primaryApp`, when this run started it.
- * 2. The first selected app no other selected app lists in `requiredApps`: the
- *    web app in an API + web project.
- * 3. The first selected app.
+ * 1. `options.primaryApp`, when it is among them.
+ * 2. The first one no other lists in `requiredApps`: in an API + web project,
+ *    the web app.
+ * 3. The first one.
  */
 export function resolvePrimaryApp(input: PrimaryAppInput): string | undefined {
 	const names = input.selected ?? Object.keys(input.apps);

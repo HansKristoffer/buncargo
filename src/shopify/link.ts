@@ -8,14 +8,10 @@ import { shopifyCli } from "./cli";
 
 /**
  * `buncargo shopify link`: point a toml at a Shopify app without letting the
- * CLI rewrite it.
- *
- * `shopify app config link` rebuilds the whole file from the app's remote
- * config, which for a fresh dev app is bare: scopes, webhooks, the app proxy
- * and `web_directories` are gone. So the CLI links into a scratch file, and
- * only `client_id` and `name` are taken from it; everything else comes from
- * the template config (`shopify.app.toml`), and the target's own
- * `dev_store_url` is kept.
+ * CLI rewrite it. `shopify app config link` rebuilds the whole file from the
+ * app's remote config, dropping scopes, webhooks, the app proxy and
+ * `web_directories` for a fresh dev app. So it links into a scratch file, and
+ * only `client_id` and `name` are taken from that.
  */
 
 const TEMPLATE = "shopify.app.toml";

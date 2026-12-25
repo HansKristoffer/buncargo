@@ -59,12 +59,8 @@ const GENERATED_TSCONFIG = join(
 );
 
 /**
- * Options the generated tsconfig uses when the repo has no root `tsconfig.json`
- * to extend.
- *
- * Deliberately does not set `types`: naming `["bun"]` would fail outright on a
- * repo without `@types/bun`, whereas the default (every package under
- * `node_modules/@types`) works everywhere.
+ * Options for a repo without a root `tsconfig.json`. Leaves `types` unset:
+ * naming `["bun"]` would fail on a repo without `@types/bun`.
  */
 const FALLBACK_COMPILER_OPTIONS = {
 	target: "esnext",
@@ -77,12 +73,9 @@ const FALLBACK_COMPILER_OPTIONS = {
 } as const;
 
 /**
- * Write the tsconfig used to check the config file on its own.
- *
- * `files` is a single entry so the program is exactly the config plus whatever
- * it imports. When the repo has a root `tsconfig.json` we extend it, since a
- * config that relies on `paths` aliases or `verbatimModuleSyntax` would
- * otherwise fail for reasons that have nothing to do with buncargo.
+ * Write the tsconfig used to check the config file on its own. It extends a
+ * root `tsconfig.json`, whose `paths` or `verbatimModuleSyntax` the config may
+ * rely on.
  */
 function writeGeneratedTsconfig(root: string, configFile: string): string {
 	const hasRootTsconfig = existsSync(join(root, "tsconfig.json"));
@@ -112,12 +105,8 @@ function writeGeneratedTsconfig(root: string, configFile: string): string {
 }
 
 /**
- * Typecheck the root dev config.
- *
- * The config sits at the repo root, so it belongs to no workspace and
- * {@link runWorkspaceTypecheck} never reaches it. That blind spot is the reason
- * a config can lose its `defineDevConfig` inference, or stop matching the
- * installed buncargo entirely, without any check failing.
+ * Typecheck the root dev config, which belongs to no workspace, so
+ * {@link runWorkspaceTypecheck} never reaches it.
  */
 export async function typecheckRootConfig(
 	root: string,

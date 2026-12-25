@@ -22,9 +22,8 @@ import type {
 } from "../../types";
 
 /**
- * How a key's value is checked: a `typeof` the shape checks apply as is, a
- * positive duration in milliseconds, or `"shape"` for a value its own check
- * reads in full.
+ * How a key's value is checked: a `typeof`, a positive duration in
+ * milliseconds, or `"shape"` for a value its own check reads in full.
  */
 export type FieldCheck =
 	"boolean" | "string" | "function" | "duration" | "shape";
@@ -32,8 +31,7 @@ export type FieldCheck =
 /**
  * One table per config section: every key the section takes, pinned to its
  * type with `satisfies`, so a field added to the type and not here (or left
- * here after it is removed) fails to compile. The tables drive both the
- * per-field checks and the unknown-key errors.
+ * here after it is removed) fails to compile. `knownKeys` applies a table.
  */
 export const CONFIG_KEYS = {
 	projectPrefix: "string",
@@ -184,7 +182,7 @@ export const SEED_KEYS = {
 	requiredServices: "shape",
 	afterApps: "shape",
 	beforeApps: "boolean",
-	command: "string",
+	command: "shape",
 	cwd: "string",
 	secrets: "shape",
 	check: "function",
@@ -221,7 +219,7 @@ export const WATCH_KEYS = {
 
 export const OVERLAY_KEYS = {
 	paths: "shape",
-	script: "string",
+	script: "shape",
 } as const satisfies Record<keyof AppOverlayConfig, FieldCheck>;
 
 export const TASK_KEYS = {
@@ -237,13 +235,13 @@ export const TASK_KEYS = {
 } as const satisfies Record<keyof TaskConfig, FieldCheck>;
 
 export const LINK_KEYS = {
-	project: "string",
-	path: "string",
+	project: "shape",
+	path: "shape",
 	required: "boolean",
 	apps: "shape",
 	services: "shape",
 	onChange: "shape",
-	profile: "string",
+	profile: "shape",
 } as const satisfies Record<keyof LinkConfig, FieldCheck>;
 
 export const PROFILE_LINK_KEYS = {
@@ -251,7 +249,7 @@ export const PROFILE_LINK_KEYS = {
 	apps: "shape",
 	services: "shape",
 	onChange: "shape",
-	profile: "string",
+	profile: "shape",
 } as const satisfies Record<
 	keyof Exclude<ProfileLinkOverride, false>,
 	FieldCheck
@@ -278,11 +276,11 @@ export const PROFILE_KEYS = {
 } as const satisfies Record<keyof ProfileConfig, FieldCheck>;
 
 /**
- * Keys a section used to take, with what replaces each, so the error for an
- * old config says what to write instead.
+ * Keys a section used to take, by its path (empty for the config itself), with
+ * what replaces each, so the error for an old config says what to write instead.
  */
 export const RENAMED_KEYS: Readonly<Record<string, Record<string, string>>> = {
-	config: {
+	"": {
 		checks: "setupChecks",
 		envVars: "env",
 	},
@@ -298,33 +296,3 @@ export const RENAMED_KEYS: Readonly<Record<string, Record<string, string>>> = {
 		primaryApp: "options.primaryApp",
 	},
 };
-
-/** The keys of a table whose values `fields()` checks with `typeof check`. */
-export function keysChecked<TTable extends Record<string, FieldCheck>>(
-	table: TTable,
-	check: Exclude<FieldCheck, "shape">,
-): string[] {
-	return Object.keys(table).filter((key) => table[key] === check);
-}
-
-/**
- * An error per key of `value` that `table` does not list: the replacement
- * when the key was renamed, else the keys the section takes.
- */
-export function unknownKeyErrors(
-	value: Record<string, unknown>,
-	path: string,
-	table: Record<string, FieldCheck> | readonly string[],
-	renamed: Readonly<Record<string, string>> = {},
-): string[] {
-	const known = Array.isArray(table) ? table : Object.keys(table);
-	const prefix = path === "config" ? "" : `${path}.`;
-	return Object.keys(value)
-		.filter((key) => !known.includes(key))
-		.map((key) => {
-			const replacement = renamed[key];
-			return replacement
-				? `${prefix}${key} was renamed: use ${replacement}`
-				: `${prefix}${key} is not an option (${known.join(", ")})`;
-		});
-}

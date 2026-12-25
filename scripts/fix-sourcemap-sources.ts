@@ -7,19 +7,12 @@ interface SourceMap {
 }
 
 /**
- * The map a build output ships with: the source paths right, and no source
- * text.
+ * The map a build output ships with: right source paths and no source text,
+ * which was more than twice the size of the JavaScript. `sourcesContent` stays
+ * as one `null` per source: Bun rejects a map without it.
  *
- * The package ships no `src/`, so the maps are there for stack traces, which
- * need only the mappings and the paths. The text in `sourcesContent` was more
- * than twice the size of the JavaScript. It stays as one `null` per source:
- * Bun rejects a map without it, warns on stderr and prints `dist/` positions.
- *
- * `bun build --sourcemap` writes every map's `sources` relative to the output
- * directory, which is only right for the chunks at its top level: the map of
- * `dist/cli/bin.js` names `../src/cli/bin.ts`, which from `dist/cli/` is
- * `dist/src/cli/bin.ts`. So each path is made relative to its own map, and a
- * trace names the repository's file.
+ * `bun build` writes `sources` relative to the output directory, wrong for any
+ * map below its top level, so each path is made relative to its own map.
  */
 export function shippedSourceMap(
 	map: SourceMap,

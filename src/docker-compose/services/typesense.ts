@@ -1,4 +1,4 @@
-import type { ServiceConfig } from "../../types";
+import type { BuiltInServiceEnvVarMap, ServiceConfig } from "../../types";
 import {
 	defineDockerService,
 	type PresetServiceSharedOptions,
@@ -11,7 +11,7 @@ export type TypesenseServiceOptions = PresetServiceSharedOptions & {
 };
 
 export type TypesenseServiceConfig = ServiceConfig<
-	{ TYPESENSE_URL: "url" },
+	BuiltInServiceEnvVarMap["typesense"],
 	{ TYPESENSE_API_KEY: string }
 > & { port: number };
 
@@ -26,9 +26,6 @@ export const typesenseDockerService = defineDockerService<
 		// is permanently unhealthy. "tcp" emits no compose healthcheck and lets
 		// buncargo's host-side port poll gate readiness instead.
 		healthCheck: "tcp",
-	},
-	env: {
-		TYPESENSE_URL: "url",
 	},
 	url: ({ host, port }) => `http://${host}:${port}`,
 	enhanceServiceConfig: (base, options): TypesenseServiceConfig => ({

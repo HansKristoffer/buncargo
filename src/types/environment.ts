@@ -104,12 +104,7 @@ export interface DevEnvironment<
 	readonly ports: ComputedPorts<TServices, TApps>;
 	/** Computed URLs for all services and apps */
 	readonly urls: ComputedUrls<TServices, TApps>;
-	/**
-	 * `http://localhost:<port>` URLs, never rewritten by named hosts.
-	 *
-	 * For tooling that cannot use the named HTTPS host because it does not
-	 * trust the local CA: Playwright, the Stripe CLI, GUI database clients.
-	 */
+	/** `http://localhost:<port>` URLs, for tooling that does not trust the local CA of the named hosts. */
 	readonly loopbackUrls: ComputedLoopbackUrls<TServices, TApps>;
 	/** Public tunnel URLs for exposed services/apps (when active) */
 	readonly publicUrls: ComputedPublicUrls<TServices, TApps>;
@@ -307,7 +302,7 @@ export interface DevEnvironment<
 	claimRun(options?: {
 		signal?: AbortSignal;
 		idleTimeoutMs?: number | false;
-		/** The hold when neither `idleTimeoutMs` nor `options.autoShutdown` gives one. */
+		/** The hold when `idleTimeoutMs` gives none; `options.autoShutdown` overrides it. */
 		defaultIdleTimeoutMs?: number | false;
 	}): Promise<void>;
 	/** Release the claim: containers are held for the idle timeout, then removed. */
@@ -346,14 +341,9 @@ export interface SuffixedEnvironmentOptions {
 	ports?: "claimed" | "assigned";
 }
 
-/**
- * Any dev environment, with service/app keys unknown.
- *
- * The name-keyed option types are widened back to `string` rather than left at
- * the `Record<string, …>` instantiation: `names?: Extract<ExposedKeys<…>>[]`
- * puts app keys in a parameter position, and a concrete environment would not
- * be assignable to the widened one otherwise.
- */
+/** Any dev environment, with service/app keys unknown. */
+// Names in option types are widened to `string`: app keys in a parameter
+// position would keep a concrete environment from being assignable to this one.
 export interface AnyDevEnvironment extends Omit<
 	DevEnvironment<
 		Record<string, ServiceConfig>,
@@ -379,24 +369,13 @@ export interface AnyDevEnvironment extends Omit<
 	): AnyDevEnvironment;
 }
 
-/**
- * The {@link DevEnvironment} produced by a given config type.
- *
- * Lets programmatic consumers keep `defineDevConfig` inference through the
- * loader, which imports the config at runtime and cannot infer it:
- *
- * ```ts
- * import type devConfig from "./dev.config";
- * const env = await loadDevEnv<typeof devConfig>();
- * env.urls.api; // typed
- * ```
- */
 type UnwrapDevConfig<TConfig> = TConfig extends (
 	ctx: DevConfigContext,
 ) => infer TResult
 	? TResult
 	: TConfig;
 
+/** The {@link DevEnvironment} a config type produces; see `loadDevEnv`. */
 export type DevEnvironmentFor<TConfig extends DevConfigLike> =
 	UnwrapDevConfig<TConfig> extends DevConfig<
 		infer TServices,

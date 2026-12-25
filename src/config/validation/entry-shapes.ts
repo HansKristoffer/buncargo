@@ -1,8 +1,8 @@
+import { isFiniteNumber } from "../../core/json-shape";
 import { envName } from "../../core/ports";
 import {
 	APP_KEYS,
 	CAPTURE_KEYS,
-	keysChecked,
 	OVERLAY_KEYS,
 	RENAMED_KEYS,
 	SERVICE_KEYS,
@@ -42,23 +42,18 @@ export function validateWatchShape(
 	path: string,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check, strings, unknownKeys } = checks;
+	const { errors, record, check, strings, stringLists, knownKeys } = checks;
 	if (watch === undefined || !record(watch, path)) return;
 
 	const { debounceMs } = watch;
-	unknownKeys(watch, path, WATCH_KEYS);
+	knownKeys(watch, path, WATCH_KEYS);
 	check(
 		watch.paths,
 		`${path}.paths`,
 		strings(watch.paths) && watch.paths.length > 0,
 		"a nonempty array of paths",
 	);
-	check(
-		watch.ignore,
-		`${path}.ignore`,
-		strings(watch.ignore),
-		"an array of globs",
-	);
+	stringLists(watch, path, ["ignore"], "globs");
 	check(
 		debounceMs,
 		`${path}.debounceMs`,
@@ -84,10 +79,10 @@ function validateOverlayEntry(
 	path: string,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, unknownKeys } = checks;
+	const { errors, record, knownKeys, nonemptyStrings } = checks;
 	if (!record(entry, path)) return;
 
-	unknownKeys(entry, path, OVERLAY_KEYS);
+	knownKeys(entry, path, OVERLAY_KEYS);
 	const validPaths =
 		Array.isArray(entry.paths) &&
 		entry.paths.length > 0 &&
@@ -97,9 +92,7 @@ function validateOverlayEntry(
 			`${path}.paths must be a nonempty array of pathnames ("*", "/path", or "/prefix/*")`,
 		);
 	}
-	if (typeof entry.script !== "string" || entry.script.trim() === "") {
-		errors.push(`${path}.script must be a nonempty path string`);
-	}
+	nonemptyStrings(entry, path, ["script"]);
 }
 
 /** Validate an app `overlay` block (`{ paths, script }` or a nonempty array of them). */
@@ -128,8 +121,7 @@ function validateAppEntry(
 	path: string,
 	checks: ShapeChecks,
 ): void {
-	const { errors, object, record, check, strings, fields, secretsScope } =
-		checks;
+	const { errors, object, record, check, choice, secretsScope } = checks;
 	check(
 		entry.devCommand,
 		`${path}.devCommand`,
@@ -189,20 +181,14 @@ function validateAppEntry(
 			}),
 		'an array of paths starting with "/" or { path, timing?: "immediate" | "after-seed" }',
 	);
-	check(
-		entry.warmTiming,
-		`${path}.warmTiming`,
-		entry.warmTiming === "immediate" || entry.warmTiming === "after-seed",
-		'"immediate" or "after-seed"',
-	);
+	choice(entry, path, "warmTiming", ["immediate", "after-seed"]);
 	check(
 		entry.stopAgain,
 		`${path}.stopAgain`,
 		object(entry.stopAgain) &&
 			entry.stopAgain.pattern instanceof RegExp &&
 			(entry.stopAgain.afterMs === undefined ||
-				(typeof entry.stopAgain.afterMs === "number" &&
-					Number.isFinite(entry.stopAgain.afterMs) &&
+				(isFiniteNumber(entry.stopAgain.afterMs) &&
 					entry.stopAgain.afterMs >= 0)),
 		"{ pattern: RegExp, afterMs?: number of milliseconds }",
 	);
@@ -227,19 +213,12 @@ function validateAppEntry(
 		for (const [name, capture] of Object.entries(entry.captures)) {
 			const capturePath = `${path}.captures.${name}`;
 			if (!record(capture, capturePath)) continue;
-			checks.unknownKeys(capture, capturePath, CAPTURE_KEYS);
+			checks.knownKeys(capture, capturePath, CAPTURE_KEYS);
 			if (!(capture.pattern instanceof RegExp))
 				errors.push(`${capturePath}.pattern must be a regular expression`);
 			if (!["publicUrl", "value", "event"].includes(String(capture.as)))
 				errors.push(
 					`${capturePath}.as must be "publicUrl", "value" or "event"`,
-				);
-			for (const type of ["boolean", "string"] as const)
-				fields(
-					capture,
-					`${capturePath}.`,
-					keysChecked(CAPTURE_KEYS, type),
-					type,
 				);
 			check(
 				capture.env,
@@ -250,18 +229,12 @@ function validateAppEntry(
 			);
 		}
 
-	for (const key of [
+	checks.stringLists(entry, path, [
 		"requiredServices",
 		"requiredApps",
 		"startAfter",
 		"restartOn",
-	])
-		check(
-			entry[key],
-			`${path}.${key}`,
-			strings(entry[key]),
-			"an array of nonempty strings",
-		);
+	]);
 }
 
 /** The checks only a service takes: its health check, env sources and Docker definition. */
@@ -270,7 +243,7 @@ function validateServiceEntry(
 	path: string,
 	checks: ShapeChecks,
 ): void {
-	const { record, check } = checks;
+	const { errors, record, check, choice, nonemptyStrings } = checks;
 	check(
 		entry.healthCheck,
 		`${path}.healthCheck`,
@@ -282,27 +255,21 @@ function validateServiceEntry(
 	);
 
 	if (entry.env !== undefined && record(entry.env, `${path}.env`)) {
-		for (const [key, source] of Object.entries(entry.env))
-			check(
-				source,
-				`${path}.env.${key}`,
-				typeof source === "string" &&
-					["url", "port", "secondaryPort"].includes(source),
-				'"url", "port", or "secondaryPort"',
-			);
+		for (const key of Object.keys(entry.env))
+			choice(entry.env, `${path}.env`, key, ["url", "port", "secondaryPort"]);
 	}
 
 	if (
 		entry.urlParams !== undefined &&
 		record(entry.urlParams, `${path}.urlParams`)
 	) {
-		for (const [key, value] of Object.entries(entry.urlParams))
-			check(
-				value,
-				`${path}.urlParams.${key}`,
-				typeof value === "string",
-				"a string",
-			);
+		const { urlParams } = entry;
+		checks.fields(
+			urlParams,
+			`${path}.urlParams`,
+			Object.keys(urlParams),
+			"string",
+		);
 	}
 
 	if (entry.docker !== undefined && record(entry.docker, `${path}.docker`)) {
@@ -318,7 +285,7 @@ function validateServiceEntry(
 
 	if (entry.buckets !== undefined) {
 		if (!Array.isArray(entry.buckets)) {
-			checks.errors.push(
+			errors.push(
 				`${path}.buckets must be an array of bucket names or { name, policy? } objects`,
 			);
 		} else {
@@ -334,24 +301,17 @@ function validateServiceEntry(
 					return;
 				}
 				if (!record(bucket, bucketPath)) return;
-				checks.unknownKeys(bucket, bucketPath, ["name", "policy"]);
-				if (bucket.name === undefined) {
-					checks.errors.push(`${bucketPath}.name is required`);
-				} else {
-					check(
-						bucket.name,
-						`${bucketPath}.name`,
-						typeof bucket.name === "string" && bucket.name.trim().length > 0,
-						"a nonempty string",
-					);
-				}
-				check(
-					bucket.policy,
-					`${bucketPath}.policy`,
-					typeof bucket.policy === "string" &&
-						["none", "download", "upload", "public"].includes(bucket.policy),
-					'"none", "download", "upload", or "public"',
-				);
+				checks.knownKeys(bucket, bucketPath, {
+					name: "shape",
+					policy: "shape",
+				});
+				nonemptyStrings(bucket, bucketPath, ["name"]);
+				choice(bucket, bucketPath, "policy", [
+					"none",
+					"download",
+					"upload",
+					"public",
+				]);
 			});
 		}
 	}
@@ -361,8 +321,7 @@ export function validateEntryShapes(
 	value: Record<string, unknown>,
 	checks: ShapeChecks,
 ): void {
-	const { errors, record, check, fields, duration, envValues, unknownKeys } =
-		checks;
+	const { errors, record, choice, envValues, knownKeys } = checks;
 	errors.push(...sharedEnvNames(value));
 
 	for (const kind of ["services", "apps"] as const) {
@@ -373,23 +332,14 @@ export function validateEntryShapes(
 			const path = `${kind}.${name}`;
 			if (
 				!/^[A-Za-z][A-Za-z0-9_-]*$/.test(name) ||
-				["__proto__", "constructor", "prototype"].includes(name)
+				["constructor", "prototype"].includes(name)
 			)
 				errors.push(`${path} has an invalid name`);
 			if (!record(entry, path)) continue;
 
 			const table = kind === "apps" ? APP_KEYS : SERVICE_KEYS;
-			unknownKeys(entry, path, table, RENAMED_KEYS[kind]);
-			for (const type of ["boolean", "string", "function"] as const)
-				fields(entry, `${path}.`, keysChecked(table, type), type);
-			for (const key of keysChecked(table, "duration"))
-				duration(entry[key], `${path}.${key}`);
-			check(
-				entry.exposeProtocol,
-				`${path}.exposeProtocol`,
-				entry.exposeProtocol === "http" || entry.exposeProtocol === "tcp",
-				'"http" or "tcp"',
-			);
+			knownKeys(entry, path, table, RENAMED_KEYS[kind]);
+			choice(entry, path, "exposeProtocol", ["http", "tcp"]);
 			envValues(entry.staticEnv, `${path}.staticEnv`);
 
 			if (kind === "apps") validateAppEntry(entry, path, checks);

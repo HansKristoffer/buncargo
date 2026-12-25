@@ -51,7 +51,7 @@ export interface PreparationInput {
 	/** The apps the start spawns. */
 	readonly apps: Record<string, ResolvedApp>;
 	/** Checkout root, for integrations whose secret scopes fall back to `.infisical.json`. */
-	readonly root?: string;
+	readonly root: string;
 }
 
 export interface PreparationOptions {

@@ -43,14 +43,13 @@ export interface StartOptions<
 	 */
 	schema?: "migrate" | "push";
 	/**
-	 * The hold the run claims its containers with: how long they outlive it.
-	 * `idleTimeoutMs: false` keeps them as long as the checkout exists.
-	 * Default: kept, unless `options.autoShutdown` or `defaultIdleTimeoutMs`
-	 * gives a hold.
+	 * How long the containers outlive the run; `idleTimeoutMs: false` keeps them
+	 * as long as the checkout exists. Default: kept, or the hold of a stack an
+	 * earlier run left in its idle hold.
 	 */
 	claim?: {
 		idleTimeoutMs?: number | false;
-		/** The hold when neither `idleTimeoutMs` nor `options.autoShutdown` gives one. */
+		/** The hold when `idleTimeoutMs` gives none; `options.autoShutdown` overrides it. */
 		defaultIdleTimeoutMs?: number | false;
 	};
 	/** If set, start and wait for only these app names plus any transitive `requiredApps`. */

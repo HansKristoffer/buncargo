@@ -462,18 +462,15 @@ console.log(path);
 	);
 	assert.equal(installedPaths[0], installedPaths[1]);
 
-	// The watchdog is machine-wide and configured by nothing but the run
-	// registry, so the only thing to prove here is that the packed bundle
-	// runs standalone out of the installed package. A detached process runs
-	// it, and that process cannot reach the consumer's code-split chunks.
+	// The packed watchdog runs as a detached process, so it must work standalone
+	// out of the installed package.
 	//
-	// Hermetic on purpose: an isolated HOME so it reads an empty registry,
-	// and a PATH of one empty directory so it finds no container runtime. It
-	// therefore has nothing to watch and exits at once, and cannot touch
-	// whatever Docker stacks the machine running this happens to have. An
-	// empty PATH is no substitute: Bun then falls back to /usr/bin and finds
-	// the real `docker`, so DOCKER_HOST points at nothing as well. With the
-	// tailnet directory on, a machine with Tailscale would keep it serving.
+	// Hermetic on purpose, so it cannot touch the Docker stacks this machine
+	// happens to have: an isolated HOME gives it an empty registry, and a PATH of
+	// one empty directory no container runtime. An empty PATH is no substitute:
+	// Bun then falls back to /usr/bin and finds the real `docker`, so DOCKER_HOST
+	// points at nothing as well. With the tailnet directory on, a machine with
+	// Tailscale would keep it serving.
 	const watchdogHome = join(consumer, "watchdog-home");
 	const emptyBin = join(consumer, "watchdog-empty-bin");
 	mkdirSync(watchdogHome, { recursive: true });

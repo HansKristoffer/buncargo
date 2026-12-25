@@ -14,14 +14,12 @@ type ScopeFinalizer = (exit: ScopeExit) => void | Promise<void>;
 export interface BackgroundTask<T = void> {
 	readonly promise: Promise<T>;
 	/**
-	 * Aborted on {@link cancel}, {@link interrupt}, parent abort while running,
-	 * or (when configured) task failure. Detaches from `parent` once the task
+	 * Aborted on {@link interrupt}, parent abort while running, or (when
+	 * configured) task failure. Detaches from `parent` once the task
 	 * settles so long-lived callers outliving the task should compose
 	 * `anySignal(parent, task.signal)`.
 	 */
 	readonly signal: AbortSignal;
-	/** Request cancellation without waiting; no-op once settled. */
-	cancel(reason?: unknown): void;
 	/** Resolves once the task finishes, however it ended. */
 	settled(): Promise<void>;
 	/** Cancel if still running and wait for the task to drain completely. */
@@ -66,10 +64,6 @@ export function startBackgroundTask<T = void>(
 	// rejection noise while preserving rejection for anyone awaiting `promise`.
 	void promise.catch(() => {});
 
-	const cancel = (reason?: unknown) => {
-		if (isSettled || controller.signal.aborted) return;
-		controller.abort(reason ?? new CancelledError("Background task cancelled"));
-	};
 	const settled = async (): Promise<void> => {
 		await Promise.allSettled([promise]);
 	};
@@ -77,10 +71,13 @@ export function startBackgroundTask<T = void>(
 	return {
 		promise,
 		signal: controller.signal,
-		cancel,
 		settled,
 		interrupt: async (reason?: unknown) => {
-			cancel(reason);
+			if (!isSettled && !controller.signal.aborted) {
+				controller.abort(
+					reason ?? new CancelledError("Background task cancelled"),
+				);
+			}
 			await settled();
 		},
 	};

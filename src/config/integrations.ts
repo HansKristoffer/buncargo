@@ -140,24 +140,18 @@ export function applyProfileIntegrations<T extends object>(
 		>;
 	};
 	const profileName = activeProfileName(input.profiles, options.profile);
-	const profileOverride = profileName
-		? input.profiles?.[profileName]
+	const override = profileName
+		? input.profiles?.[profileName]?.integrations
 		: undefined;
-	if (!profileName || profileOverride?.integrations === undefined) {
-		return applyIntegrations(config, {
-			root: options.root,
-			external: options.external,
-		});
+	if (!profileName || override === undefined) {
+		return applyIntegrations(config, options);
 	}
-	const mergedIntegrations = mergeProfileIntegrations(
+	const integrations = mergeProfileIntegrations(
 		input.integrations,
-		profileOverride.integrations,
+		override,
 		profileName,
 	);
-	return applyIntegrations(
-		{ ...config, integrations: mergedIntegrations },
-		{ root: options.root, external: options.external },
-	);
+	return applyIntegrations({ ...config, integrations }, options);
 }
 
 /**
@@ -179,7 +173,7 @@ export function applyIntegrations<T extends object>(
 	let resolved = input;
 	const context = {
 		root: options.root ?? findMonorepoRoot(),
-		...(options.external !== undefined ? { external: options.external } : {}),
+		external: options.external,
 	};
 	for (const integration of integrations) {
 		if (!integration.config) continue;
@@ -201,14 +195,12 @@ export function applyIntegrations<T extends object>(
 		...(resolved.preflight ?? []),
 		...integrations.flatMap((integration) => integration.preflight ?? []),
 	];
-	return Object.assign(
-		{
-			...resolved,
-			integrations,
-			...(hooks ? { hooks } : {}),
-			...(setupChecks.length > 0 ? { setupChecks } : {}),
-			...(preflight.length > 0 ? { preflight } : {}),
-		},
-		{ [APPLIED]: true },
-	) as T;
+	return {
+		...resolved,
+		integrations,
+		...(hooks ? { hooks } : {}),
+		...(setupChecks.length > 0 ? { setupChecks } : {}),
+		...(preflight.length > 0 ? { preflight } : {}),
+		[APPLIED]: true,
+	} as T;
 }

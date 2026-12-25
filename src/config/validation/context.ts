@@ -1,4 +1,5 @@
 import { isAbsolute, normalize } from "node:path";
+import { isPort } from "../../core/json-shape";
 
 /** Throw when a dev config has `errors`, listing every one. */
 export function assertNoConfigErrors(errors: readonly string[]): void {
@@ -32,12 +33,7 @@ export function createValidationContext(errors: string[]) {
 		}
 	};
 	const claimPort = (port: number | undefined, path: string) => {
-		const valid =
-			typeof port === "number" &&
-			Number.isInteger(port) &&
-			port >= 1 &&
-			port <= 65535;
-		if (!valid) {
+		if (!isPort(port)) {
 			errors.push(`${path} must be an integer between 1 and 65535`);
 			return;
 		}

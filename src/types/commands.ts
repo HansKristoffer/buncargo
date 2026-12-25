@@ -22,20 +22,14 @@ export interface CheckContext {
 	egressGuard?: ResolvedEgressGuardConfig;
 }
 
-/**
- * `true` passes; `{ ok: false, detail }` fails with a reason. `severity`
- * overrides the check's own for this result: a login that exists but has
- * expired is a warning, a missing one an error.
- */
+/** `true` passes; `{ ok: false, detail }` fails with a reason. `severity` overrides the check's own for this result. */
 export type CheckOutcome =
 	boolean | { ok: boolean; detail?: string; severity?: "error" | "warning" };
 
 /**
  * A precondition of the checkout, such as generated code that has to exist.
- *
- * `buncargo dev` runs the fast ones before it starts anything and stops with
- * the fix instead of failing deep inside an app. `buncargo setup` and
- * `buncargo doctor` run all of them; `setup` offers each fix.
+ * `buncargo dev` runs the fast ones and stops with the fix; `buncargo setup`
+ * and `buncargo doctor` run all of them, and `setup` offers each fix.
  */
 export interface SetupCheck {
 	/** Shown when the check fails, e.g. `'GraphQL types'`. */
@@ -65,10 +59,8 @@ interface PreflightContext extends CheckContext {
 }
 
 /**
- * A step `buncargo dev` runs before the TUI takes the screen, with the real
- * terminal, so it can prompt or open a browser: a login that would otherwise
- * fail half-way through the run. Throwing stops the start with its message,
- * like a failing check.
+ * A step `buncargo dev` runs with the real terminal before the TUI takes the
+ * screen, such as a login. Throwing stops the start with its message.
  */
 export interface PreflightStep {
 	name: string;
@@ -94,16 +86,13 @@ export interface TaskConfig<
 	/** Use this app's env, secrets and default working directory. */
 	app?: TAppKey;
 	/**
-	 * Infisical secrets for this task: `false` skips fetching secrets altogether
-	 * (for local-only tasks that should work offline and start fast), or a scope
-	 * override merged over config-level `secrets`. Default: `app`'s secrets when
-	 * `app` is set, else config-level `secrets`.
+	 * Infisical secrets for this task: a scope merged over the config-level one,
+	 * or `false` for none. Default: `app`'s, else the config-level `secrets`.
 	 */
 	secrets?: SecretsScopeInput | false;
 	/**
-	 * Run behind the config's `egressGuard` (its `allow`, `allowHostsOf` and
-	 * `mode`). Default: the guard of `app` when the task borrows a guarded
-	 * app's env, else none. `false` runs unguarded even with a guarded `app`.
+	 * Run behind the config's `egressGuard`. Default: only when `app` is guarded;
+	 * `false` runs unguarded even then.
 	 */
 	egressGuard?: boolean;
 	/** Working directory relative to the monorepo root. Default: the app's `cwd`, else the root. */
@@ -111,17 +100,14 @@ export interface TaskConfig<
 	/** Started (with their Compose dependencies) when they are not running. */
 	requiredServices?: readonly TServiceKey[];
 	/**
-	 * Run automatically during `buncargo dev` once every named app is healthy
-	 * on initial boot, and re-run whenever any of those apps restarts and
-	 * becomes healthy again. Single-flight coalesced and non-fatal on failure.
+	 * Run during `buncargo dev` once every named app is healthy, and again when
+	 * one restarts. A failure never fails the run.
 	 */
 	onAppReady?: readonly TAppKey[];
 	/**
-	 * Re-run this finite task automatically during `buncargo dev` whenever
-	 * watched files change (exit code 0 counts as success; disabled by
-	 * `--no-watch`). Single-flight coalesced and non-fatal on failure. Its
-	 * `paths` and `ignore` are relative to the task's working directory: its
-	 * `cwd`, else its app's, else the root.
+	 * Run during `buncargo dev` whenever these files change (`--no-watch` turns
+	 * it off). Paths are relative to the task's working directory. A failure
+	 * never fails the run.
 	 */
 	watch?: AppWatchConfig;
 }
@@ -144,10 +130,8 @@ export interface GeneratedFileContext {
 }
 
 /**
- * A file buncargo keeps in sync with the run: rendered before servers start,
- * and again whenever what it reads changes (a capture, a tunnel URL, a port).
- * Written atomically, and only when the content changed, so watchers do not
- * rebuild for nothing.
+ * A file rendered before servers start, and again whenever what it reads changes
+ * (a capture, a tunnel URL, a port). Written only when the content changed.
  */
 export interface GeneratedFileConfig {
 	/** Relative to the monorepo root. */
@@ -158,42 +142,26 @@ export interface GeneratedFileConfig {
 	gitignore?: boolean;
 }
 
-/**
- * What `buncargo typecheck` checks beyond the workspaces it discovers (the
- * root `package.json` `workspaces`, else `apps/*`, `packages/*`, `modules`,
- * each with a `typecheck` script).
- */
+/** What `buncargo typecheck` checks beyond the workspaces it discovers. */
 export interface TypecheckConfig {
 	/**
-	 * More directories to check, relative to the root; globs allowed. For a
-	 * directory discovery cannot see: a root `scripts/`, a package outside
-	 * `workspaces`. Each runs its `typecheck` script when its `package.json`
-	 * has one, else `tsc --noEmit -p tsconfig.json` with the project's own
-	 * TypeScript. An entry that matches no directory, or a directory with
-	 * neither, fails the check rather than being skipped.
+	 * More directories to check, relative to the root; globs allowed. Each runs
+	 * its `typecheck` script, else `tsc --noEmit -p tsconfig.json`. An entry that
+	 * matches nothing, or a directory with neither, fails the check.
 	 */
 	include?: readonly string[];
-	/**
-	 * Workspaces to leave out: paths relative to the root, globs, or a bare
-	 * name matching a workspace's basename (like `--only`).
-	 */
+	/** Workspaces to leave out: paths, globs, or a workspace's basename. */
 	exclude?: readonly string[];
 	/**
-	 * Default `--concurrency` for `buncargo typecheck` and `buncargo check`.
-	 * `BUNCARGO_TYPECHECK_CONCURRENCY` outranks it, so a CI runner can size
-	 * itself. Unset: from the CPU count (cap 4 locally, by memory in CI).
+	 * Default `--concurrency` of `buncargo typecheck` and `buncargo check`;
+	 * `BUNCARGO_TYPECHECK_CONCURRENCY` outranks it. Unset: sized to the machine.
 	 */
 	concurrency?: number;
-	/**
-	 * Named selections for `buncargo typecheck --group=<name>`, so CI can
-	 * split the check across runners without listing every workspace.
-	 */
+	/** Named selections for `buncargo typecheck --group=<name>`, to split the check across CI runners. */
 	groups?: Record<string, TypecheckGroupConfig>;
 	/**
-	 * The `package.json` scripts that check a workspace, each its own job in
-	 * the pool (`["typecheck", "typecheck:e2e"]`). A workspace is discovered
-	 * when it has any of them and runs the ones it has. Default:
-	 * `["typecheck"]`.
+	 * The `package.json` scripts that check a workspace, each its own job:
+	 * `["typecheck", "typecheck:e2e"]`. Default: `["typecheck"]`.
 	 */
 	scripts?: readonly string[];
 }
@@ -208,10 +176,7 @@ export interface TypecheckGroupConfig {
 	rootConfig?: boolean;
 }
 
-/**
- * A project check `buncargo check` runs beside Biome, the typecheck and the
- * tests, such as a codegen drift check or an import-boundary lint.
- */
+/** A project check `buncargo check` runs besides its own steps, such as a codegen drift check. */
 export interface CheckGateConfig {
 	/** Shown in the step line: `✓ <name> 1.2s`. */
 	name: string;
@@ -232,25 +197,17 @@ export interface CheckGateConfig {
 	 * config, as well as by `when`. Default: true.
 	 */
 	rootWide?: boolean;
-	/**
-	 * Shell command that repairs what the gate reports (`bun run gen`). In
-	 * the default changed-files mode a failing gate runs it from `cwd` and
-	 * checks again; `--staged` and `--all` only report.
-	 */
+	/** Shell command that repairs what the gate reports. `check --fix` runs it from `cwd` when the gate fails, then checks again. */
 	fix?: string;
 	/**
-	 * Skip the gate when it passed on this exact working tree in the last
-	 * half hour. Default: true. Set false for a gate whose result depends on
-	 * more than the tracked and untracked files: a database, the network, a
-	 * file git ignores.
+	 * Skip the gate when it passed on this exact working tree in the last half
+	 * hour. Default: true. Set false for a gate whose result depends on more than
+	 * git sees: a database, the network, an ignored file.
 	 */
 	reuse?: boolean;
 }
 
-/**
- * One `check.testAlso` entry: tests that guard files they do not sit next
- * to, such as an integration test over a whole folder.
- */
+/** Tests that guard files they do not sit next to, such as an integration test over a whole folder. */
 export interface CheckTestAlsoConfig {
 	/** Globs of changed files that select the tests. */
 	when: readonly string[];
@@ -258,11 +215,7 @@ export interface CheckTestAlsoConfig {
 	tests: readonly string[];
 }
 
-/**
- * `check.testDeferred`: tests `check` selects but does not run, because
- * they need services (a database, a queue). They are listed with the
- * command that runs them, and the verdict counts them.
- */
+/** Tests `check` selects but lists instead of running, because they need services. */
 export interface CheckTestDeferredConfig {
 	/** Globs of the test files to leave out (`**\/*.database.test.ts`). */
 	files: readonly string[];
@@ -291,10 +244,8 @@ export interface CheckConfig {
 	/** Selected tests that need services: listed, not run. */
 	testDeferred?: CheckTestDeferredConfig;
 	/**
-	 * Format with `bun fmt` before Biome: the changed files (written), the
-	 * staged ones (`--check`), the whole repo with `--all` (`--check`). `true`
-	 * formats every file bun fmt knows; globs (`["**\/*.{ts,tsx,vue}"]`) limit
-	 * it. `.prettierignore` still applies. Needs Bun 1.4.4. Default: off.
+	 * Format with `bun fmt` before Biome: every file it knows, or only these
+	 * globs. `.prettierignore` still applies. Needs Bun 1.4.4. Default: off.
 	 */
 	format?: boolean | readonly string[];
 	/**
@@ -306,12 +257,7 @@ export interface CheckConfig {
 
 /** `check.docs` as an object: the docs check with its opt-in parts. */
 export interface DocsCheckConfig {
-	/**
-	 * Report a backticked path whose first segment is a directory at the root
-	 * (`apps/api/src/index.ts`) and that exists neither from the root nor from
-	 * the doc's own folder, extensionless module paths and gitignored outputs
-	 * included. Default: false.
-	 */
+	/** Report a backticked path (`apps/api/src/index.ts`) that exists neither from the root nor from the doc's folder. Default: false. */
 	paths?: boolean | DocPathsCheckConfig;
 }
 
@@ -341,16 +287,13 @@ export interface PredeployContext {
 }
 
 /**
- * `buncargo predeploy`: the one-off step a host (Railway, Fly) runs before
- * each deploy. It applies migrations (`prisma` and `migrations`) and runs
- * `seed.command` outside production, with the deploy's own environment.
+ * `buncargo predeploy`: the one-off step a host (Railway, Fly) runs before each
+ * deploy. It applies migrations, then seeds when `seed` asks for it.
  */
 export interface PredeployConfig {
 	/**
-	 * Variables naming the deploy environment, first set wins.
-	 * Default: `["SECRETS_ENV", "NODE_ENV"]`. With none set the environment is
-	 * `dev`, and it is not seeded: a deploy that names nothing is not known to
-	 * be a throwaway one.
+	 * Variables naming the deploy environment, first set wins. Default:
+	 * `["SECRETS_ENV", "NODE_ENV"]`. With none set it is `dev`, and never seeded.
 	 */
 	environmentVars?: readonly string[];
 	/** Environment names that are never seeded. Default: `["prod", "production"]`. */
@@ -360,29 +303,19 @@ export interface PredeployConfig {
 	 * Default: every named environment outside `production`.
 	 */
 	seedIn?: readonly string[];
-	/**
-	 * What to seed outside production: a command, run from the root (a
-	 * deploy's database is remote, so its seeder may need other flags), or
-	 * `true` for the dev run's `seed.command`. Default: nothing is seeded.
-	 */
+	/** What to seed outside production: a command run from the root, or `true` for the dev `seed.command`. Default: nothing. */
 	seed?: true | string;
 	/**
-	 * Retry a migration whose output contains `match`: a small Postgres
-	 * refuses connections while the previous deploy's pool still holds its
-	 * slots, and waiting frees them. Default: Postgres's "remaining connection
-	 * slots are reserved" (SQLSTATE 53300), 20 attempts 15 s apart. `false`
-	 * fails on the first refusal.
+	 * Retry a migration whose output contains `match`. Default: Postgres's
+	 * "remaining connection slots are reserved", which clears once the previous
+	 * deploy's pool closes, 20 attempts 15 s apart. `false` fails at once.
 	 */
 	retry?: false | { match?: string; attempts?: number; delayMs?: number };
 	beforeMigrate?: (ctx: PredeployContext) => void | Promise<void>;
 	afterMigrate?: (ctx: PredeployContext) => void | Promise<void>;
 	/** After seeding, or after migrations when nothing was seeded. */
 	afterSeed?: (ctx: PredeployContext) => void | Promise<void>;
-	/**
-	 * When a step fails, before `predeploy` exits nonzero: to alert someone,
-	 * or to record the failure. What it throws is printed and the deploy
-	 * still fails.
-	 */
+	/** When a step fails, before `predeploy` exits nonzero. What it throws is printed; the deploy still fails. */
 	onFailure?: (
 		ctx: PredeployContext,
 		failure: PredeployFailure,
@@ -397,9 +330,8 @@ export interface PredeployFailure {
 	/** The error `predeploy` prints. */
 	message: string;
 	/**
-	 * The migration Prisma recorded as failed (P3009, P3018). Every later
-	 * deploy stops at it until `prisma migrate resolve` runs. Never set with
-	 * Prisma 8: its failed migration changes nothing and blocks no later one.
+	 * The migration Prisma recorded as failed (P3009, P3018): every later deploy
+	 * stops at it until `prisma migrate resolve` runs. Never set with Prisma 8.
 	 */
 	failedPrismaMigration?: string;
 }
@@ -425,11 +357,7 @@ interface ProfileConfigBase<
 		: Partial<Record<Extract<keyof TLinks, string>, ProfileLinkOverride>>;
 	/** Egress guard override for this profile (`false` disables a top-level `egressGuard`). */
 	egressGuard?: EgressGuardOption;
-	/**
-	 * Tasks this profile adds to the config's `tasks`, by name: one named like
-	 * a config-level task replaces it, `false` removes it. `buncargo run`, the
-	 * reactive tasks of `dev` and the run's `runs.json` entry see the result.
-	 */
+	/** Tasks this profile adds to the config's, by name; the same name replaces one, `false` removes it. */
 	tasks?: Record<string, TaskConfig<TServiceKey, TAppKey> | false>;
 }
 
@@ -447,24 +375,16 @@ export type ProfileConfig<
 > = ProfileConfigBase<TServices, TApps, TLinks, TServiceKey, TAppKey> &
 	(
 		| {
-				/**
-				 * Apps to run, plus their `requiredApps`, exactly like `--apps`.
-				 * `"all"`, or leaving it out, runs every app: a named profile
-				 * replaces `default` rather than adding to it.
-				 */
+				/** Apps to run, plus their `requiredApps`. `"all"`, or leaving it out, runs every app. */
 				apps?: readonly TAppKey[] | "all";
 				/** Disable every top-level integration when set to `false`. */
 				integrations?: false;
 		  }
 		| {
 				/**
-				 * Integration overrides for this profile. An array replaces
-				 * top-level integrations with the same `name` and appends any new
-				 * ones (e.g. to add `firebase()` in one profile). An object merges
-				 * options over a configured integration's own, by its name
-				 * (`{ firebase: { emulators: ["auth"] } }`), for integrations that
-				 * implement `withOptions`. Apps contributed by those integrations
-				 * may be listed in `apps`.
+				 * An array replaces integrations with the same `name` and appends
+				 * new ones. An object merges options over a configured one's own:
+				 * `{ firebase: { emulators: ["auth"] } }`.
 				 */
 				integrations:
 					| readonly BuncargoIntegration<IntegrationAdds>[]

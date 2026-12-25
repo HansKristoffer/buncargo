@@ -13,11 +13,8 @@ import { openExpoSimulator } from "./simulator";
 /**
  * `buncargo expo sim [<app>]`: this checkout's Expo app, in its own iOS simulator.
  *
- * Like `stop`, everything comes from the run registry: the Metro port, the
- * deep-link scheme and the source simulator were resolved when the run was
- * published, so this loads no config and is what the menu bar's phone button
- * runs. Each checkout gets a simulator device named after it, cloned from the
- * one the user already works in, so two worktrees show side by side.
+ * Loads no config: everything comes from the run registry, as for `stop`, and
+ * the menu bar's phone button runs it.
  */
 
 /** What the Expo integration recorded on an app's row, or nothing for another app. */

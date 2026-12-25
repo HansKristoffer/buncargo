@@ -22,13 +22,11 @@ export interface RootConfigKey<T> {
 
 /**
  * One key of the root config, for a command that needs no dev environment
- * (`typecheck`, `check`, `predeploy`).
+ * (`typecheck`, `check`, `predeploy`), so only the module is imported.
  *
- * Only the module is imported: building a dev environment would allocate
- * ports and apply integrations, none of which these commands need. A config
- * that does not load is a warning, not a failure, because the config's own
- * typecheck reports what is wrong with it; an invalid key is an error,
- * because what it names would otherwise go unchecked.
+ * A config that does not load is a warning, because the config's own typecheck
+ * reports what is wrong with it; an invalid key is an error, because what it
+ * names would otherwise go unchecked.
  */
 async function loadRootConfigKey<T>(
 	root: string,

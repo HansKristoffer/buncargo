@@ -151,22 +151,12 @@ interface ResolvedContainerService
 	afterPreparation: boolean;
 }
 
-/** A container with no host endpoint: ready when its process is up. */
-interface ResolvedPortlessService extends ResolvedServiceBase {
-	kind: "portless";
-	port?: undefined;
-	secondaryPort?: undefined;
-	expose: false;
-	healthCheck: false;
-	healthTimeout: number;
-	credentials?: ServiceCredentials;
-	docker: ResolvedDocker;
-	afterPreparation: boolean;
-}
-
-/** A container run to completion on every start. */
-interface ResolvedJobService extends ResolvedServiceBase {
-	kind: "job";
+/**
+ * A container with no host endpoint: `portless` is ready when its process is
+ * up, `job` runs to completion on every start.
+ */
+interface ResolvedEndpointlessService extends ResolvedServiceBase {
+	kind: "portless" | "job";
 	port?: undefined;
 	secondaryPort?: undefined;
 	expose: false;
@@ -188,8 +178,7 @@ interface ResolvedExternalService
 
 export type ResolvedService =
 	| ResolvedContainerService
-	| ResolvedPortlessService
-	| ResolvedJobService
+	| ResolvedEndpointlessService
 	| ResolvedExternalService;
 
 /** A service the generated Compose file runs. */
@@ -218,6 +207,17 @@ export interface ResolvedEgressGuardConfig {
 	readonly apps?: readonly string[];
 }
 
+/** The fields `resolveConfig` replaces or adds on a declared config. */
+export interface ResolvedFields<TServices, TApps> {
+	services: ResolvedServices<TServices>;
+	apps: ResolvedApps<TApps>;
+	links?: Readonly<Record<string, ResolvedLinkConfig>>;
+	egressGuard?: ResolvedEgressGuardConfig;
+	/** Set when the active profile restricts the config to a subset of apps (expanded with dependencies). */
+	activeApps?: ReadonlySet<string>;
+	requireLocalHttps?: boolean;
+}
+
 /**
  * A config with its integrations applied, validated, and its services and
  * apps resolved: what a dev environment holds. `TServices` and `TApps` stay
@@ -234,12 +234,5 @@ export type ResolvedDevConfig<
 > = Omit<
 	DevConfig<TServices, TApps, TEnv, TLinks>,
 	"services" | "apps" | "links" | "egressGuard"
-> & {
-	services: ResolvedServices<TServices>;
-	apps: ResolvedApps<TApps>;
-	links?: Readonly<Record<string, ResolvedLinkConfig>>;
-	egressGuard?: ResolvedEgressGuardConfig;
-	/** Set when the active profile restricts the config to a subset of apps (expanded with dependencies). */
-	activeApps?: ReadonlySet<string>;
-	requireLocalHttps?: boolean;
-};
+> &
+	ResolvedFields<TServices, TApps>;

@@ -1,4 +1,4 @@
-import type { ServiceConfig } from "../../types";
+import type { BuiltInServiceEnvVarMap, ServiceConfig } from "../../types";
 import {
 	defineDockerService,
 	type PresetServiceSecondaryPortOptions,
@@ -7,10 +7,7 @@ import {
 export type MailpitServiceOptions = PresetServiceSecondaryPortOptions;
 
 export type MailpitServiceConfig = ServiceConfig<
-	{
-		MAILPIT_URL: "url";
-		SMTP_PORT: "secondaryPort";
-	},
+	BuiltInServiceEnvVarMap["mailpit"],
 	{ SMTP_HOST: string }
 > & {
 	secondaryPort: number;
@@ -27,10 +24,6 @@ export const mailpitDockerService = defineDockerService<
 		port: 8025,
 		secondaryPort: SMTP_PORT,
 		healthCheck: false,
-	},
-	env: {
-		MAILPIT_URL: "url",
-		SMTP_PORT: "secondaryPort",
 	},
 	url: ({ host, port }) => `http://${host}:${port}`,
 	enhanceServiceConfig: (base, options): MailpitServiceConfig => ({

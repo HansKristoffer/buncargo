@@ -24,14 +24,11 @@ import type {
 type AnyIntegrations = readonly BuncargoIntegration<IntegrationAdds>[];
 
 /**
- * Infer `TApps` from the `apps` object, `TEnv` from the `env` callback return,
- * `TIntegrations` from the `integrations` tuple, and `TLinks` from `links`.
- * Everything else that consumes app or link keys (`env` parameters, `hooks`,
- * `seed`, `options`, `profiles`) is `NoInfer`, so those get contextual typing
- * after inference and cannot drag `TApps` or `TLinks` back to their defaults.
- *
- * The positions that only name keys (`requiredServices`, `requiredApps`,
- * `startAfter`, `tasks`, `profiles`) also accept the keys the integrations add.
+ * `apps`, `env`'s return, the `integrations` tuple and `links` are the
+ * inference sources. Everything else that consumes their keys is `NoInfer`,
+ * so it is typed after inference and cannot drag `TApps` or `TLinks` back to
+ * their defaults. Positions that only name keys also accept the keys the
+ * integrations add.
  */
 type DefineDevConfigArg<
 	TServices extends Record<string, ServiceConfig>,
@@ -99,18 +96,9 @@ type DefineDevConfigArg<
 /**
  * Define a typed dev config.
  *
- * `apps` is the inference source for app keys (`requiredApps`, `publicUrls`,
- * `envVars`). `env`'s return is the inference source for overlay keys
- * (`getEnvVar(config, "VITE_PORT")`). `integrations` is the source for the
- * app and service keys integrations add. `links` is the inference source for
- * `ctx.links.<alias>` and `profiles.<name>.links.<alias>`.
- *
- * Never pass explicit type arguments. Every parameter is inferred, and
- * `TServices`, `TEnv` and `TIntegrations` have no default, so a partial list
- * like `defineDevConfig<typeof services, typeof apps>(...)` is a compile error
- * instead of quietly binding `typeof apps` to the wrong parameter. To name the
- * resulting type, use `ReturnType<typeof createMyDevConfig>` rather than
- * re-supplying arguments.
+ * Never pass explicit type arguments: every parameter is inferred, and a
+ * partial list is a compile error. To name the resulting type, use
+ * `ReturnType<typeof createMyDevConfig>`.
  */
 export function defineDevConfig<
 	const TServices extends Record<string, ServiceConfig>,

@@ -20,7 +20,7 @@ import type {
 	ComputedPublicUrls,
 	ComputedUrls,
 } from "./computed";
-import type { DevEnvironment, DevEnvironmentFor } from "./environment";
+import type { DevEnvironment } from "./environment";
 import type { DevHooks } from "./hooks";
 import type { BuncargoIntegration, IntegrationAdds } from "./integrations";
 import type { LinkConfig, ProfileLinkOverride, ResolvedLinks } from "./links";
@@ -29,21 +29,13 @@ import type { DockerComposeGenerationOptions, ServiceConfig } from "./service";
 import type { ConcreteStringKeys } from "./type-utils";
 
 /**
- * How ports are allocated for checkouts:
- * - `"offset"` (default): add a single checkout offset (`100..9000+`) to every configured base port.
- * - `"slab"`: pack every service, secondary port, app, and app `extraPorts` into a contiguous slab
- *   starting at `10000` (stride `32`, or a multiple of `32` for larger stacks), avoiding sparse
- *   base-port collisions and fitting ~711 checkouts below the Linux ephemeral port floor (`32768`).
+ * How ports are allocated for checkouts: `"offset"` (default) adds one offset
+ * per checkout to every base port, `"slab"` packs a checkout's ports into one
+ * contiguous block from `10000` up.
  */
 export type PortAllocationMode = "offset" | "slab";
 
-/**
- * Options for the dev environment.
- *
- * App/service keys are checked against the config's own keys. The defaults keep
- * the standalone type usable for configs loaded at runtime, where keys are only
- * known as `string` and {@link validateConfig} does the checking instead.
- */
+/** Options for the dev environment. */
 export interface DevOptions<
 	TServices extends Record<string, ServiceConfig> = Record<
 		string,
@@ -52,11 +44,9 @@ export interface DevOptions<
 	TApps extends Record<string, AppConfig> = Record<string, AppConfig>,
 > {
 	/**
-	 * Enable worktree isolation. When true (default), each worktree gets:
-	 * - unique ports (offset or slab)
-	 * - unique Docker Compose project name (separate containers/networks/volumes)
-	 *
-	 * Set to false to intentionally share Docker state across worktrees.
+	 * Give each worktree its own ports and Docker Compose project (containers,
+	 * networks, volumes). Default: true. `false` intentionally shares Docker
+	 * state across worktrees.
 	 */
 	worktreeIsolation?: boolean;
 	/**
@@ -65,13 +55,10 @@ export interface DevOptions<
 	 */
 	portMode?: PortAllocationMode;
 	/**
-	 * Auto-shutdown after idle time in ms. Set to false to disable.
-	 * Default: 180000 (3 minutes). Applies to `buncargo dev`; a library
-	 * `start()` keeps its containers after the process exits unless the script
-	 * asks for a hold with `claimRun({ idleTimeoutMs })`.
-	 *
-	 * Also how long containers are held after a clean exit, so raise it if you
-	 * routinely stop and restart `dev` with a longer gap than this.
+	 * How long `buncargo dev` holds the containers after it exits, in ms; `false`
+	 * keeps them. Default: 180000 (3 minutes). A library `start()` keeps its
+	 * containers unless the script asks for a hold with
+	 * `claimRun({ idleTimeoutMs })`.
 	 */
 	autoShutdown?: number | false;
 	/** Default verbose setting for all operations. Default: true */
@@ -79,17 +66,14 @@ export interface DevOptions<
 	/**
 	 * What `buncargo dev` does when an app does not become ready.
 	 * `"keep-others"` (default) stops that app and keeps the rest running, unless
-	 * an app `startAfter`s it; `buncargo restart <app>` tries it again.
-	 * `"stop-run"` ends the run, which is what `ci` and a library `start()`
-	 * always do.
+	 * an app `startAfter`s it. `"stop-run"` ends the run, as `ci` and a library
+	 * `start()` always do.
 	 */
 	onAppFailure?: "keep-others" | "stop-run";
 	/**
-	 * The app this project is "about": the one a menu bar Open button, the bare
-	 * named hostname and any other "just show me the app" surface should pick.
-	 *
-	 * Defaults to the app no other selected app depends on. Its named host is
-	 * the bare one (`web` → `myapp.localhost`).
+	 * The app that `buncargo open`, BuncargoBar's Open button and the TUI's `o`
+	 * open. Default: the app no other selected app requires. Only when set does
+	 * it also get the bare named host (`myapp.localhost`).
 	 */
 	primaryApp?: Extract<keyof TApps, string>;
 	/**
@@ -98,19 +82,17 @@ export interface DevOptions<
 	 */
 	hosts?: boolean | HostsOptions<TServices>;
 	/**
-	 * Keep one or more dotenv files on disk in step with the allocated ports,
-	 * for tooling that reads `.env` instead of inheriting buncargo's environment.
-	 * `true` uses `.env`; pass a path, an options object, or an array of them
-	 * for multi-package repos (`["core/.env", "emails/.env"]`). Off by default.
+	 * Dotenv files to keep in step with the allocated ports, for tooling that
+	 * reads `.env` instead of inheriting buncargo's environment. `true` uses
+	 * `.env`; an array covers multi-package repos. Default: off.
 	 */
 	envFile?: EnvFileOption;
 	/** Root-relative dotenv defaults, loaded after config evaluation; later files win. */
 	envFiles?: readonly EnvInputFile[];
 	/**
-	 * Gitignored files every checkout needs, usually dotenvs. Buncargo keeps
-	 * one copy per machine and copies it into each checkout before anything
-	 * reads `envFiles`, keeps those copies current and never overwrites local
-	 * edits. Manage them with `buncargo files`.
+	 * Gitignored files every checkout needs, usually dotenvs: one copy per
+	 * machine, copied into each checkout before `envFiles` are read. Local edits
+	 * are never overwritten. Manage them with `buncargo files`.
 	 */
 	checkoutFiles?: readonly CheckoutFile[];
 }
@@ -126,13 +108,9 @@ export interface EnvFileOptions {
 	/** Template copied in when `path` does not exist yet, e.g. `.env.example`. */
 	createFrom?: string;
 	/**
-	 * Extra keys to sync, merged over the computed ones.
-	 *
-	 * For a name buncargo cannot derive, such as a second connection string for
-	 * the same database or a URL with a path suffix. Only `loopbackUrls` is offered, not
-	 * `urls`: a named `https://` host in a dotenv breaks exactly the tooling this
-	 * file exists for. As everywhere else, a key absent from the file is not
-	 * added and a value that is not buncargo's to own is not touched.
+	 * Extra keys to sync, for a name buncargo cannot derive. A key absent from
+	 * the file is not added. Only `loopbackUrls` is offered: tooling that reads
+	 * a dotenv does not trust a named `https://` host.
 	 */
 	values?: (
 		ports: Readonly<Record<string, number>>,
@@ -156,13 +134,9 @@ export interface HostsOptions<
 	services?: readonly Extract<keyof TServices, string>[] | true;
 }
 
-/**
- * {@link HostsOptions} with its keys widened to `string`.
- *
- * Runtime consumers take this: a `HostsOptions<TServices>` from a typed
- * config is assignable to it, while a generic `HostsOptions<…>` is not
- * assignable to another instantiation of itself.
- */
+// `HostsOptions<T>` is not assignable to another instantiation of itself, but
+// is to this.
+/** {@link HostsOptions} with its keys widened to `string`. */
 export type HostsOptionsLike = {
 	tld?: string;
 	services?: readonly string[] | true;
@@ -173,15 +147,7 @@ export interface NamedHost {
 	kind: "app" | "service";
 	name: string;
 	hostname: string;
-	/**
-	 * The same hostname without the worktree label, so every checkout of a
-	 * project agrees on one name.
-	 *
-	 * Equal to `hostname` outside a worktree. Certificate coverage is derived
-	 * from this rather than from `hostname`: a wildcard built per worktree
-	 * would be a new name on every checkout, which is the remint this exists
-	 * to avoid.
-	 */
+	/** The same hostname without the worktree label: what certificates cover, so a new worktree needs no new one. */
 	baseHostname: string;
 	targetPort: number;
 	/** Resolved HTML route script overlays (`script` is an absolute file path). */
@@ -197,15 +163,12 @@ export interface HostsRuntime {
 	tld: string;
 	caPath?: string;
 	/**
-	 * How the names are served: `loopback` is `https://*.<tld>` through the
-	 * hosts daemon, `tailscale` (`BUNCARGO_HOSTS=tailscale`) is each app on
-	 * its own HTTPS port of the machine's Tailscale name.
+	 * `loopback` serves `https://*.<tld>` through the hosts daemon, `tailscale`
+	 * (`BUNCARGO_HOSTS=tailscale`) each app on its own HTTPS port of the
+	 * machine's Tailscale name.
 	 */
 	mode: "loopback" | "tailscale";
-	/**
-	 * In `tailscale` mode, the URL of each app Tailscale is serving, by app.
-	 * Apps missing here keep their plain URL.
-	 */
+	/** In `tailscale` mode, each served app's URL. Apps missing here keep their plain URL. */
 	tailscaleUrls: Record<string, string>;
 	/** Configuration warnings about `options.hosts` (e.g. non-browsable services listed). */
 	warnings?: readonly string[];
@@ -215,25 +178,16 @@ export interface HostsRuntime {
 export interface NamedHostsActivation {
 	/** The loopback daemon's CA, for `NODE_EXTRA_CA_CERTS`. */
 	caPath?: string;
-	/**
-	 * Loopback mode: the plan's hostnames that are served. The others keep
-	 * their plain URL. Every hostname of the plan when absent.
-	 */
+	/** Loopback mode: the plan's hostnames that are served; all of them when absent. */
 	hostnames?: readonly string[];
 	/** Tailscale mode: the URL of each served app. */
 	tailscaleUrls?: Record<string, string>;
 }
 
-/**
- * One entry of {@link DevOptions.envFiles}: a dotenv path relative to the
- * root, or that path marked optional.
- */
+/** One entry of {@link DevOptions.envFiles}: a root-relative path, or one marked optional. */
 export type EnvInputFile = string | { path: string; optional?: boolean };
 
-/**
- * One entry of {@link DevOptions.checkoutFiles}: a path relative to the
- * checkout root, or that path with options.
- */
+/** One entry of {@link DevOptions.checkoutFiles}: a root-relative path, or one with options. */
 export type CheckoutFile =
 	| string
 	| {
@@ -244,19 +198,10 @@ export type CheckoutFile =
 			machine?: boolean;
 	  };
 
-/**
- * Env values a config may declare or compute.
- *
- * `undefined` is allowed so `process.env.X` and optional public URLs can be
- * passed straight through; those entries are dropped when the environment is
- * built rather than stringified into the literal `"undefined"`.
- */
+/** Env values a config may declare or compute. `undefined` entries are dropped, so `process.env.X` passes straight through. */
 export type EnvValues = Record<string, string | number | undefined>;
 
-/**
- * Third argument to {@link EnvVarsBuilder}: identity, LAN IP, public URLs, and
- * live cross-repo links.
- */
+/** Third argument to {@link EnvVarsBuilder}. */
 export type EnvVarsContext<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -279,14 +224,7 @@ export type EnvVarsContext<
 	activeApps?: ReadonlySet<string>;
 };
 
-/**
- * Environment variable builder function.
- *
- * `TEnv` is the overlay object the callback returns. Leave it at the
- * {@link EnvValues} default for an open record; a narrowly inferred return
- * (the usual `defineDevConfig({ env: () => ({ VITE_PORT }) })` case) is what
- * {@link OverlayEnvVarNames} and `getEnvVar` read as extra keys.
- */
+/** Builds the `env` overlay. The keys it returns are what `getEnvVar` accepts beyond the computed names. */
 export type EnvVarsBuilder<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -298,44 +236,26 @@ export type EnvVarsBuilder<
 	ctx: EnvVarsContext<TServices, TApps, TLinks>,
 ) => TEnv;
 
-/**
- * Keys declared by a narrowly inferred `env` overlay.
- *
- * A wide {@link EnvValues} (`Record<string, …>`) contributes nothing: otherwise
- * every string would become a legal `getEnvVar` name.
- */
+/** Keys of a narrowly inferred `env` overlay; none for a wide {@link EnvValues}, or every string would be a legal `getEnvVar` name. */
 export type OverlayEnvVarNames<TEnv> = ConcreteStringKeys<TEnv>;
 
 /**
- * Local deny-by-default outbound HTTP/HTTPS/gRPC proxy for a run.
- *
- * When enabled, buncargo binds a loopback proxy on an ephemeral port and
- * injects `HTTP_PROXY`, `HTTPS_PROXY`, `grpc_proxy`, `NO_PROXY` (covering
- * loopback and named `.localhost` hosts), and `NODE_USE_ENV_PROXY=1` into
- * covered apps so dev credentials cannot accidentally reach external APIs.
+ * Local deny-by-default proxy for a run's outbound HTTP, HTTPS and gRPC, so dev
+ * credentials cannot accidentally reach external APIs. It covers clients that
+ * honor `HTTP_PROXY` / `HTTPS_PROXY`.
  */
 export interface EgressGuardConfig {
 	/** Enable the egress proxy. Default: `true` when this object is provided. */
 	enabled?: boolean;
-	/**
-	 * External hosts allowed through the proxy: exact hostnames
-	 * (`"app.unleash-hosted.com"`), `host:port`, or leading wildcards
-	 * (`"*.unleash-hosted.com"`). Loopback and `*.localhost` are always allowed.
-	 */
+	/** External hosts let through: `"app.example.com"`, `host:port` or `"*.example.com"`. Loopback and `*.localhost` always are. */
 	allow?: readonly string[];
 	/**
 	 * Env or secret keys holding URLs whose hosts are let through, for a host
-	 * known only once secrets load (`["UNLEASH_SERVER_API_URL"]`). Read from
-	 * each guarded process's final environment when it starts: an app's own
-	 * secrets, `envVars` and exported shell values. The hosts are added to the
-	 * run's allowlist, as exact hostnames on any port; a key that is unset or
-	 * holds no URL is reported and lets nothing through.
+	 * known only once secrets load (`["UNLEASH_SERVER_API_URL"]`). A key that is
+	 * unset or holds no URL is reported and lets nothing through.
 	 */
 	allowHostsOf?: readonly string[];
-	/**
-	 * `"block"` (default) rejects non-allowlisted outbound requests with HTTP 403
-	 * and logs a warning. `"warn"` logs them and forwards them.
-	 */
+	/** `"block"` (default) answers other requests with HTTP 403; `"warn"` logs and forwards them. */
 	mode?: "block" | "warn";
 	/** Restrict proxy injection to these app names. Default: all apps. */
 	apps?: readonly string[];
@@ -361,23 +281,20 @@ export interface DevConfig<
 	/** Applications to start. */
 	apps?: TApps;
 	/**
-	 * Cross-repo links to other buncargo projects' live runs.
-	 * Live endpoints and exported non-secret env vars are read from
-	 * `ctx.links.<alias>` in `env`, `apps.<name>.envVars`, hooks and generated
-	 * files. Pin a specific worktree checkout with `buncargo links pin`.
+	 * Cross-repo links to other buncargo projects' live runs, read as
+	 * `ctx.links.<alias>` in `env`, `envVars`, hooks and generated files. Pin a
+	 * worktree with `buncargo links pin`.
 	 */
 	links?: TLinks;
 	/**
-	 * Non-secret shared env var names to publish to linked checkouts via
-	 * `~/.buncargo/runs.json` (`ctx.links.<alias>.env`). Integrations such as
-	 * `buncargo/firebase` add their emulator host and project variables
-	 * automatically. Never list Infisical secrets or credentials here.
+	 * Shared env var names to publish to linked checkouts
+	 * (`ctx.links.<alias>.env`), in plain text in `~/.buncargo/runs.json`: never
+	 * list secrets or credentials here.
 	 */
 	exportEnv?: readonly string[];
 	/**
-	 * Shared env overlay merged on top of computed ports/urls for every process.
-	 * Use this for values that belong to the whole stack (rewritten WEB_URL,
-	 * VITE_* aliases, SMTP_HOST). App-only values stay on `apps.<name>.envVars`.
+	 * Env shared by every process, over the computed ports and URLs. App-only
+	 * values belong in `apps.<name>.envVars`.
 	 */
 	env?: EnvVarsBuilder<TServices, TApps, TEnv, TLinks>;
 	/** Lifecycle hooks. */
@@ -392,34 +309,20 @@ export interface DevConfig<
 	options?: DevOptions<TServices, TApps>;
 	/** Scope defaults (single or layered). Set false to disable all buncargo secret fetching for this environment. */
 	secrets?: SecretsScopeInput | false;
-	/**
-	 * Deny-by-default local egress proxy for blocking unintended outbound HTTP,
-	 * HTTPS and gRPC calls while running with dev credentials (overridable per
-	 * profile).
-	 */
+	/** Deny-by-default local proxy for outbound calls made with dev credentials (a profile may override it). */
 	egressGuard?: EgressGuardOption;
 	/**
-	 * Variables removed from every process buncargo starts for the project:
-	 * apps, tasks, `exec`, migrations and the seed. For tools that change
-	 * behaviour when they detect an agent's shell, e.g.
-	 * `["CLAUDECODE", "CODEX_SANDBOX"]`.
-	 *
-	 * A tool run through `exec` loses its own agent detection with them. The
-	 * Prisma CLI that `buncargo prisma` runs keeps them: they are what Prisma
-	 * reads before a destructive Migrate action.
+	 * Variables removed from every process buncargo starts, for tools that change
+	 * behaviour in an agent's shell: `["CLAUDECODE", "CODEX_SANDBOX"]`. The
+	 * Prisma CLI keeps them: they are what it reads before a destructive Migrate
+	 * action.
 	 */
 	unsetEnv?: readonly string[];
 	/**
 	 * Which Node runs the project's processes. Default: the `node` first on
-	 * `PATH`.
-	 *
-	 * `"project"`: the Node the checkout asks for in `.nvmrc` (else
-	 * `.node-version`: `22`, `v22`, `22.21`, `22.21.0`, `lts/*`,
-	 * `lts/<codename>`, `node`). buncargo picks the newest matching install
-	 * under nvm, fnm, Volta, mise or asdf and puts its `bin` first on `PATH`
-	 * for the apps (the Firebase CLI and its function workers too), tasks,
-	 * `exec`, migrations and the seed. With no match it warns, names the
-	 * install command, and leaves `PATH` as it is.
+	 * `PATH`. `"project"`: the newest install matching `.nvmrc` (else
+	 * `.node-version`) under nvm, fnm, Volta, mise or asdf. With no match it
+	 * warns and leaves `PATH` as it is.
 	 */
 	node?: "project";
 	/** Docker Compose generation options. */
@@ -432,8 +335,8 @@ export interface DevConfig<
 	generatedFiles?: readonly GeneratedFileConfig[];
 	/**
 	 * Integrations (`buncargo/shopify`, `buncargo/expo`, …), applied in order
-	 * before the config is validated. With `defineDevConfig`, the
-	 * apps and services they add can be named wherever the config's own can.
+	 * before validation. The apps and services they add can be named wherever
+	 * the config's own can.
 	 */
 	integrations?: readonly BuncargoIntegration<IntegrationAdds>[];
 	/** Named scripts for `buncargo run <name>`. */
@@ -448,10 +351,8 @@ export interface DevConfig<
 	/** Hooks and settings for `buncargo predeploy`. */
 	predeploy?: PredeployConfig;
 	/**
-	 * Named profiles for `buncargo dev --profile=<name>` (app selection, env,
-	 * secrets, tasks, integration and link overrides). A profile
-	 * named `default` is what a bare `buncargo dev` runs; a named one replaces
-	 * it.
+	 * Named profiles for `buncargo dev --profile=<name>`. One named `default` is
+	 * what a bare `buncargo dev` runs; a named one replaces it.
 	 */
 	profiles?: Record<
 		string,
@@ -459,11 +360,7 @@ export interface DevConfig<
 	>;
 }
 
-/**
- * A {@link DevConfig} whose app definitions are constrained to the config's own
- * service and app keys. This is what {@link DevConfig} looks like once written
- * in a `dev.config.ts`, and the exact type `defineDevConfig` accepts and returns.
- */
+/** A {@link DevConfig} whose apps may only name the config's own services and apps: what `defineDevConfig` takes and returns. */
 export type DevConfigInput<
 	TServices extends Record<string, ServiceConfig>,
 	TApps extends Record<string, AppConfig>,
@@ -476,21 +373,14 @@ export type DevConfigInput<
 	TLinks
 >;
 
-/**
- * {@link DevOptions} with its app/service key positions widened to `string`.
- *
- * `keyof T` inverts variance, so `DevOptions<{ api: … }>` is not assignable to
- * `DevOptions<Record<string, …>>`. Widening the keys is what restores it.
- */
+// `keyof T` inverts variance, so `DevOptions<{ api: … }>` is not assignable to
+// `DevOptions<Record<string, …>>` until its keys are widened to `string`.
 export type AnyDevOptions = Omit<DevOptions, "primaryApp" | "hosts"> & {
 	primaryApp?: string;
 	hosts?: boolean | HostsOptionsLike;
 };
 
-/**
- * {@link PrismaConfig} with its service/env-name positions widened to
- * `string`, and `generateCheck`'s context erased.
- */
+/** {@link PrismaConfig} with its names widened to `string` and `generateCheck`'s context erased. */
 type AnyPrismaConfig = Omit<
 	PrismaConfig,
 	"service" | "urlEnvVar" | "generateCheck"
@@ -528,17 +418,11 @@ export type AnyProfileConfig = Omit<ProfileConfig, "env" | "links"> & {
 };
 
 /**
- * Any dev config, with service/app keys unknown.
- *
- * Use this where a config is loaded at runtime and its shape cannot be known
- * statically. Prefer a concrete `typeof myConfig` wherever it is available.
- *
- * `env`, `hooks` and `seed.check` receive the config's *own* computed ports and
- * urls, so they are declared here with placeholder `never[]` parameters. That is
- * what makes every concrete config assignable to this type, and it is why this
- * is a read-only view: reading `config.seed?.command` is fine, calling
- * `config.env(...)` through it is not.
+ * Any dev config, with service/app keys unknown: for a config loaded at runtime.
+ * A read-only view: read its fields, but do not call `env`, hooks or
+ * `seed.check` through it.
  */
+// Their `never[]` parameters are what makes every concrete config assignable.
 export type AnyDevConfig = Omit<
 	DevConfig,
 	"env" | "hooks" | "seed" | "options" | "prisma" | "profiles" | "links"
@@ -578,21 +462,11 @@ type DevConfigObjectLike = {
 	services: Record<string, ServiceConfig>;
 	apps?: Record<string, AppConfig>;
 	links?: Readonly<Record<string, LinkConfig>>;
-	/**
-	 * Declared so {@link DevEnvironmentFor} can recover the overlay type. The
-	 * parameters are `never[]` because any concrete builder must stay assignable
-	 * to this shape, and function parameters are contravariant.
-	 */
+	// Lets `DevEnvironmentFor` recover the overlay type. Parameters are
+	// contravariant: `never[]` keeps any concrete builder assignable.
 	env?: (...args: never[]) => EnvValues;
 };
 
-/**
- * Constraint for generics that accept "some concrete config type", either a
- * plain object or a factory `(ctx) => defineDevConfig({ ... })`.
- *
- * Pins down only the parts that are invariant across configs, so any config
- * meets it; {@link DevEnvironmentFor} recovers the rest of the type by
- * inference.
- */
+/** Any concrete config type, as an object or a factory `(ctx) => defineDevConfig({ ... })`. */
 export type DevConfigLike =
 	DevConfigObjectLike | ((ctx: DevConfigContext) => DevConfigObjectLike);
