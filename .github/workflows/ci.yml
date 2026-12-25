@@ -58,12 +58,15 @@ jobs:
       # The hosted macOS runners stall for seconds at a time, which fails
       # whichever process-spawning test or cleanup hook is running against the
       # 5 s default (main's own commit failed this way). The longer default
-      # applies to tests and hooks without a timeout of their own. An env
+      # applies to tests and hooks without a timeout of their own, and a failed
+      # test gets one more try: a stall fails a different test each time, a
+      # broken one fails twice. Linux never retries, so a flaky test still
+      # shows there, and the macOS log keeps the first error. An env
       # value, not an expression in `run`, so `bun run ci:local` still runs
       # the step (the whole suite, with the default).
       - name: Test
         env:
-          TEST_ARGS: --shard=${{ matrix.shard }} ${{ matrix.os == 'macos-15' && '--timeout 20000' || '' }}
+          TEST_ARGS: --shard=${{ matrix.shard }} ${{ matrix.os == 'macos-15' && '--timeout 20000 --retry 1' || '' }}
         run: bun run test $TEST_ARGS
 
   package:
