@@ -82,6 +82,12 @@ its containers, and keeps the services while another live run of the project use
   that would seed (`seedSkippedLine`); `dev --seed` refuses that selection up front.
 - Seed output goes to the run's output sink as `seed` when there is one (both views show it and
   `seed.log` keeps it), else it is prefixed by `exec`'s `outputPrefix`.
+- `checkTable` seeds only on an answer: no rows, or a missing table or database (SQLSTATE 42P01, 3D000). `Bun.SQL` is
+  asked, then `psql`, again until a deadline while the database is unreachable or starting. No answer
+  throws `SeedCheckError`, a failed seed whose reason also goes to `seed.log`.
+- `checkTable` and the migration reads query through `src/prisma/postgres-query.ts`, which ends an
+  unanswered query by closing the client: `query.cancel()` raises a second, uncaught error, which
+  ends a dev run.
 
 `seed-runs.ts` runs every seed beside or after the apps one at a time and records each on the
 run's entry (`RunEntry.seed`), because with `beforeApps: false` every app reads `ready` in

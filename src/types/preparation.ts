@@ -190,7 +190,8 @@ export interface SeedCheckHelpers<
 	TServices extends Record<string, ServiceConfig>,
 > {
 	/**
-	 * Whether a database table has 0 rows (needs seeding).
+	 * Whether a database table has 0 rows (needs seeding). Throws, which fails
+	 * the seed, when Postgres gives no answer.
 	 *
 	 * @param tableName - The table name to check (e.g., 'User')
 	 * @param service - The database service name. Default: prisma.service or 'postgres'

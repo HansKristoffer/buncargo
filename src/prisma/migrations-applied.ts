@@ -1,9 +1,9 @@
 import { resolve } from "node:path";
-import { withDeadline, withSignal } from "../core/deadline";
 import type { PrismaConfig, ResolvedService } from "../types";
 import { resolvePrismaConfig } from "./config";
 import { LOOPBACK_HOSTNAMES } from "./foreign-urls";
 import { appliedButMissing, listMigrationFolders } from "./migration-chain";
+import { queryPostgres } from "./postgres-query";
 
 export interface MigrationRow {
 	migration_name: string;
@@ -16,24 +16,9 @@ export async function readMigrationRows(
 	url: string,
 	signal?: AbortSignal,
 ): Promise<MigrationRow[]> {
-	return withDeadline(
-		async (querySignal) => {
-			// Node consumers can import the library without loading this Bun-only shortcut.
-			const { SQL } = await import("bun");
-			querySignal.throwIfAborted();
-			const sql = new SQL(url, { max: 1, connectionTimeout: 2 });
-			const query = sql<
-				MigrationRow[]
-			>`SELECT migration_name, finished_at, rolled_back_at FROM _prisma_migrations`.execute();
-			const cancel = () => query.cancel();
-			querySignal.addEventListener("abort", cancel, { once: true });
-			try {
-				return await withSignal(query, querySignal);
-			} finally {
-				querySignal.removeEventListener("abort", cancel);
-				await sql.close({ timeout: 0 });
-			}
-		},
+	return queryPostgres<MigrationRow>(
+		url,
+		"SELECT migration_name, finished_at, rolled_back_at FROM _prisma_migrations",
 		2000,
 		signal,
 	);

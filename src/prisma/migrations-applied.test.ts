@@ -105,6 +105,32 @@ it("bounds a real SQL connection failure and honours cancellation", async () => 
 	);
 });
 
+// Cancelling the query raised a second error nothing could catch, and
+// `runDevFlow` ends the run on one.
+it("gives up on a server that never answers without a stray error", async () => {
+	const { input } = await fixture();
+	const closed = Promise.withResolvers<void>();
+	const server = Bun.listen({
+		hostname: "127.0.0.1",
+		port: 0,
+		socket: { data() {}, close: () => closed.resolve() },
+	});
+	const stray: unknown[] = [];
+	const onStray = (error: unknown) => stray.push(error);
+	process.on("uncaughtException", onStray);
+	try {
+		input.url = `postgresql://postgres:postgres@127.0.0.1:${server.port}/dev`;
+		expect(
+			await appliedMigrationCount(input, readMigrationRows),
+		).toBeUndefined();
+		await closed.promise;
+		expect(stray).toEqual([]);
+	} finally {
+		process.off("uncaughtException", onStray);
+		server.stop(true);
+	}
+});
+
 it("executes the migration query through Bun SQL and falls back on an absent table", async () => {
 	const { Database } = await import("bun:sqlite");
 	const { root, input } = await fixture();
