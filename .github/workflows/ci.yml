@@ -34,44 +34,83 @@ jobs:
       - name: Typecheck and lint
         run: bun run lint
 
-  test:
+  # Split over runners, not over more workers: with twice as many workers as
+  # cores, more process-spawning tests failed on the macOS runners. The account
+  # gets five macOS jobs at once, and a pull request can fill them: two here,
+  # package, startup and the menubar build. A third shard would queue.
+  unit:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
-        # Every other job reads package.json's packageManager. This axis stays
-        # only because branch protection requires the checks by name
-        # ("test (ubuntu-latest, 1.4.4)"); the step below fails when it and
-        # packageManager disagree.
-        bun: ["1.4.4"]
+        shard: ["1/2", "2/2"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: ${{ matrix.bun }}
-      - name: Bun matches packageManager
-        run: bun -e 'const want = require("./package.json").packageManager; if (want !== `bun@${Bun.version}`) { console.error(`packageManager is ${want}, the test matrix runs bun@${Bun.version}`); process.exit(1); }'
+          bun-version-file: package.json
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile
       # The hosted macOS runners stall for seconds at a time, which fails
       # whichever process-spawning test or cleanup hook is running against the
       # 5 s default (main's own commit failed this way). The longer default
       # applies to tests and hooks without a timeout of their own. An env
       # value, not an expression in `run`, so `bun run ci:local` still runs
-      # the step (with the default).
+      # the step (the whole suite, with the default).
       - name: Test
         env:
-          TEST_TIMEOUT_ARGS: ${{ matrix.os == 'macos-15' && '--timeout 20000' || '' }}
-        run: bun run test $TEST_TIMEOUT_ARGS
+          TEST_ARGS: --shard=${{ matrix.shard }} ${{ matrix.os == 'macos-15' && '--timeout 20000' || '' }}
+        run: bun run test $TEST_ARGS
+
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: bun install --frozen-lockfile
       - name: Build
         run: bun run build
       - name: Verify the packed consumer artifact
         run: bun run verify:package
+
+  # Branch protection requires these two checks by name
+  # ("test (ubuntu-latest, 1.4.4)"), so they report for the jobs above, which
+  # take their Bun from package.json. `always()` matters: a job skipped because
+  # its `needs` failed counts as passed.
+  test:
+    needs: [unit, package]
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+        bun: ["1.4.4"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v8
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        with:
+          script: |
+            const results = process.env.RESULTS.split(' ');
+            if (results.length !== 2 || results.some((result) => result !== 'success')) {
+              core.setFailed(`unit and package must both pass, got: ${process.env.RESULTS}`);
+            }
 
   startup:
     strategy:

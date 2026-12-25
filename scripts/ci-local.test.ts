@@ -74,6 +74,12 @@ describe("selectCiJobs", () => {
 			"No job named tests in .github/workflows/ci.yml. Jobs: title, test, docker",
 		);
 	});
+
+	it("refuses a job with nothing to run, rather than passing it", () => {
+		expect(() => names(["title"])).toThrow(
+			"title has no commands to run here. Jobs that do: test, docker",
+		);
+	});
 });
 
 it("gives every command a runner's variables and none of the shell's buncargo flags", () => {
@@ -97,7 +103,8 @@ it("covers this repository's workflow", () => {
 
 	expect(selectCiJobs(jobs, undefined).map((job) => job.name)).toEqual([
 		"lint",
-		"test",
+		"unit",
+		"package",
 		"startup",
 	]);
 	for (const name of Object.keys(OPT_IN_JOBS)) {

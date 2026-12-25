@@ -8,7 +8,7 @@
  * are read from the workflow, so a step added there runs here too.
  *
  *   bun run ci:local                 every job but the opt-in ones
- *   bun run ci:local --job=lint,test only these
+ *   bun run ci:local --job=lint,unit only these
  *   bun run ci:local --job=docker    an opt-in job, by name
  *   bun run ci:local --list          the commands, without running them
  *
@@ -90,7 +90,8 @@ export function readCiJobs(
 
 /**
  * The jobs a run takes: the named ones, else every job with a command that
- * is not opt-in. Throws on a name the workflow does not have.
+ * is not opt-in. Throws on a name the workflow does not have, and on a job
+ * with no commands, which would otherwise pass without running anything.
  */
 export function selectCiJobs(
 	jobs: readonly CiJob[],
@@ -111,7 +112,16 @@ export function selectCiJobs(
 		throw new Error(message);
 	}
 
-	return jobs.filter((job) => named.includes(job.name));
+	const selected = jobs.filter((job) => named.includes(job.name));
+	const empty = selected.filter((job) => job.steps.length === 0);
+	if (empty.length > 0) {
+		const runnable = jobs.filter((job) => job.steps.length > 0);
+		throw new Error(
+			`${empty.map((job) => job.name).join(", ")} has no commands to run here. Jobs that do: ${runnable.map((job) => job.name).join(", ")}`,
+		);
+	}
+
+	return selected;
 }
 
 /**
