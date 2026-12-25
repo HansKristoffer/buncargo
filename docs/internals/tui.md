@@ -73,18 +73,12 @@ and `run-tui.ts` is the controller.
 
 - Each app screen keeps 3,000 lines of scrollback (`SCREEN_SCROLLBACK`) to bound multi-app heap;
   full logs live on disk for `$PAGER` (`l`).
-- App search reuses lowercase rows for edits and `n`/`N`. Only the searched pane has a
-  snapshot. After a parsed write the screen is read again, even for a redraw that emitted
-  no lines. A marker on the last scrollback row identifies the older rows that survived
-  trimming. For plain attached logs the tail length and number of appended lines give
-  the same information. A resize, buffer change, clear, pane switch or TUI stop releases
-  the snapshot. Rows over 2,048 UTF-16 code units are searched in full each time to bound
-  the memory held for long log records.
+- App search scans the whole pane (about 15 ms when full) once per input chunk, never once per
+  character: a paste would stall.
 - Frames wrap row diffs in synchronized output (DEC mode 2026) against tearing; resize reflows are
   debounced by 60 ms.
 - With soft wrapping, `layoutOverview` styles and highlights only rows that fit in the pane.
-  Printable ASCII has one cell per character, so a long line can jump to its first visible wrap.
-  For other text, `wrapTextSegments` slices each plain row directly with `Bun.sliceAnsi(rest, 0, budget)`
+  `wrapTextSegments` slices each plain row directly with `Bun.sliceAnsi(rest, 0, budget)`
   in O(budget) without measuring the entire remaining line on every wrap, while still keeping exact
   selection columns across hidden rows.
 - `layoutSidebar` computes rows, scroll window, the `Tasks` divider, any pinned bottom notice box
@@ -97,10 +91,10 @@ and `run-tui.ts` is the controller.
   only the stream misses it. The captured `write` honors Writable callbacks, or a hook awaiting one
   hangs.
 - `stop()` restores raw mode, the alternate screen, the cursor and mouse reporting. It also runs
-  from a process `exit` handler (sync `writeSync`) and from `uncaughtExceptionMonitor`, before Bun
-  prints the error: restored at exit, leaving the alternate screen would erase it. Bun has no
-  monitor event for a rejection, so an `unhandledRejection` handler restores and rethrows (still
-  printed, still exit 1). `run-tui.test.ts` checks this under a real pty with `stty`.
+  from a process `exit` handler (sync `writeSync`), from `uncaughtExceptionMonitor` and on
+  `unhandledRejection`: restored only at exit, leaving the alternate screen would erase the error.
+  The run's own crash handler (`run-cli.ts`) reports it and ends the run. `run-tui.test.ts` checks
+  this under a real pty with `stty`.
 - Input is read as keys, not chunks: a sequence cut at a chunk's end waits for the rest, and an
   Esc nothing follows within 30 ms is the Esc key. Interact mode forwards every key except Esc and
   `Ctrl-]`, which leave it; `q`/`Ctrl-C` outside it sends the run SIGINT, the terminal Ctrl-C path.
@@ -113,10 +107,8 @@ and `run-tui.ts` is the controller.
   than swallowing rejections.
 - While the pager runs the TUI stops reading stdin and takes the screen back only if still active;
   `stop()` kills an open pager. The pager has the terminal in cooked mode, so Ctrl-C there is a
-  SIGINT to the whole process group, run included: the run's SIGINT listeners are moved aside
-  until the pager exits (Bun calls listeners directly, so wrapping `process.emit` cannot intercept
-  it). Adding and removing SIGINT listeners is wrapped meanwhile: one added under the pager is
-  held aside too, and one removed while held aside (the run ended) is not put back.
+  SIGINT to the whole process group, run included: `holdInterrupt` (`run-signals.ts`) keeps it from
+  the run's listeners until the pager exits. Any other SIGINT listener in the process still fires.
 - Reactive task panes sit in a `Tasks` sidebar section; they have no interact mode and route
   `r`/`s` through `controls.restart`/`controls.stop`.
 - Apps the run left out sit below active apps as `off` until they have a state, started on `r` or

@@ -1,9 +1,11 @@
 // Started under a pseudo-terminal by run-tui.test.ts: takes the screen, then
 // dies the way the argument says, so the test can check what is left behind.
-// `pager <path>` instead opens `l` on that pager and stands in for a run: a
-// SIGINT that reaches it ends it, as one ends `buncargo dev`.
+// `pager <path>` instead opens `l` on that pager. Signals and crashes end it
+// through a run's own listeners, as they end `buncargo dev`.
 import { writeSync } from "node:fs";
+import { getErrorMessage } from "hanzio";
 import { RunOutput } from "../../core/process/run-output";
+import { onRunSignal } from "../../core/process/run-signals";
 import { RunTui } from "./run-tui";
 
 const [how, pager] = process.argv.slice(2);
@@ -22,12 +24,20 @@ const tui = new RunTui({
 	stdin: process.stdin,
 	stdout: process.stdout,
 });
-process.on("SIGTERM", () => process.exit(143));
-process.on("SIGINT", () => {
+onRunSignal((signal) => {
+	if (signal === "SIGTERM") process.exit(143);
 	tui.stop();
 	writeSync(1, "run interrupted\n");
 	process.exit(130);
 });
+// After the TUI's own listeners: a TUI still up would capture the message.
+const onCrash = (error: unknown) =>
+	setTimeout(() => {
+		console.error(`error: ${getErrorMessage(error)}`);
+		process.exit(1);
+	});
+process.on("uncaughtException", onCrash);
+process.on("unhandledRejection", onCrash);
 // Before the TUI captures stdout: the test signals this pid, and only it.
 writeSync(1, `pid:${process.pid}\n`);
 tui.start();

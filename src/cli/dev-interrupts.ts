@@ -1,5 +1,6 @@
 import { typedSwitch } from "hanzio";
 import { RunInterrupted } from "../core/process/app-lifecycle";
+import { onRunSignal, type RunSignal } from "../core/process/run-signals";
 
 /**
  * How a `dev` run takes SIGINT, SIGTERM and SIGHUP.
@@ -12,7 +13,6 @@ import { RunInterrupted } from "../core/process/app-lifecycle";
  */
 
 export const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
-type RunSignal = keyof typeof SIGNAL_EXIT;
 
 /**
  * The same signal this soon after the one before is that one again, not
@@ -124,11 +124,7 @@ export function listenForInterrupts(options: {
 		});
 	};
 
-	const listeners = (Object.keys(SIGNAL_EXIT) as RunSignal[]).map((signal) => {
-		const listener = () => receive(signal);
-		process.on(signal, listener);
-		return { signal, listener };
-	});
+	const dispose = onRunSignal(receive);
 
 	return {
 		signal: controller.signal,
@@ -137,10 +133,6 @@ export function listenForInterrupts(options: {
 		promptInterrupted: () => {
 			if (state.kind === "running") receive("SIGINT");
 		},
-		dispose: () => {
-			for (const { signal, listener } of listeners) {
-				process.off(signal, listener);
-			}
-		},
+		dispose,
 	};
 }

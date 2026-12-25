@@ -21,6 +21,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Running a command to completion and reading what it printed | `runSync` / `execAsync` in `src/core/process/exec.ts` (both count toward `--timing`) |
 | Asking git something | `git` in `src/core/git.ts` (tests: `git` and `commitRepo` in `src/core/test-env.testing.ts`) |
 | Waiting until a condition holds, with a deadline and backoff policy | `pollUntil` / `pollWith` / `exponentialBackoff` in `src/core/deadline.ts` (tests: `until` and `createTestClock` in `src/core/test-env.testing.ts`) |
+| The signals that end a run, and holding Ctrl-C back from it | `onRunSignal` and `holdInterrupt` in `src/core/process/run-signals.ts` |
 | Monotonic and wall clocks for deadlines, timers and watchers | `Clock` (`MONOTONIC_CLOCK`, `WALL_CLOCK`) in `src/core/clock.ts` |
 | Structured domain error tags, failure codes and cancellation classification | `TaggedError`, `CancelledError`, `isCancellation`, `isTimeoutError` and `RUN_FAILURE_CODES` in `src/core/errors.ts` |
 | LIFO resource scopes, backpressured background tasks and per-key async serialization | `ResourceScope`, `withScope`, `startBackgroundTask`, `acquireChecked` and `KeyedSerializer` in `src/core/scope.ts` |

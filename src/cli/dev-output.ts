@@ -159,9 +159,7 @@ export async function openDevOutput(
 		start: () => tui?.start(),
 		stop: async () => {
 			// Before either view goes: what the apps left on screen reaches it,
-			// as it does the log files. Dispose virtual terminals (and every
-			// listener above) after the TUI releases its markers, even if
-			// `close()` rejects.
+			// as it does the log files. The rest goes even if `close()` rejects.
 			try {
 				await output.close();
 			} finally {

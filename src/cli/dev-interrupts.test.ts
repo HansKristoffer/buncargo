@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { RunInterrupted } from "../core/process/app-lifecycle";
+import { holdInterrupt } from "../core/process/run-signals";
 import {
 	decideSignal,
 	type InterruptState,
@@ -160,6 +161,33 @@ describe("listenForInterrupts", () => {
 			advance(1);
 			process.emit("SIGINT");
 			expect(forced).toEqual([]);
+		} finally {
+			interrupts.dispose();
+		}
+	});
+
+	it("leaves Ctrl-C to whoever holds it, but not SIGTERM", () => {
+		const { interrupts } = listen();
+		let held = 0;
+		const release = holdInterrupt(() => held++);
+		try {
+			process.emit("SIGINT");
+			expect(held).toBe(1);
+			expect(interrupts.exitCode()).toBeUndefined();
+			process.emit("SIGTERM");
+			expect(interrupts.exitCode()).toBe(143);
+		} finally {
+			release();
+			interrupts.dispose();
+		}
+	});
+
+	it("takes Ctrl-C again once it is released", () => {
+		const { interrupts } = listen();
+		try {
+			holdInterrupt(() => {})();
+			process.emit("SIGINT");
+			expect(interrupts.exitCode()).toBe(130);
 		} finally {
 			interrupts.dispose();
 		}

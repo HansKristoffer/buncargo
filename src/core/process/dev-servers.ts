@@ -70,6 +70,7 @@ import {
 	type ReactiveTasksInput,
 } from "./reactive-tasks";
 import { printStream, RunOutput } from "./run-output";
+import { onRunSignal } from "./run-signals";
 import { planSpawnOrder } from "./start-order";
 import { watchForStopAgain } from "./stop-again";
 import { normalizeWarmEntries, warmPathOf, warmUp } from "./warm-up";
@@ -443,18 +444,10 @@ function hasReadinessCheck(config: ResolvedApp): boolean {
 /** The run's own interruption: a Ctrl-C (or SIGTERM, SIGHUP) to this process. */
 function interruptOnSignals(): { signal: AbortSignal; dispose(): void } {
 	const controller = new AbortController();
-	const interrupt = () =>
-		controller.abort(new RunInterrupted("Run interrupted"));
-	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-
-	for (const signal of signals) process.on(signal, interrupt);
-
-	return {
-		signal: controller.signal,
-		dispose: () => {
-			for (const signal of signals) process.off(signal, interrupt);
-		},
-	};
+	const dispose = onRunSignal(() =>
+		controller.abort(new RunInterrupted("Run interrupted")),
+	);
+	return { signal: controller.signal, dispose };
 }
 
 function toAppFailure(name: string, error: unknown): AppFailure {
