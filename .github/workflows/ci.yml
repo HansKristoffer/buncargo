@@ -66,7 +66,7 @@ jobs:
       # the step (the whole suite, with the default).
       - name: Test
         env:
-          TEST_ARGS: --shard=${{ matrix.shard }} ${{ matrix.os == 'macos-15' && '--timeout 20000 --retry 1' || '' }}
+          TEST_ARGS: --shard=${{ matrix.shard }} --timings=scripts/test-timings.json ${{ matrix.os == 'macos-15' && '--timeout 20000 --retry 1' || '' }}
         run: bun run test $TEST_ARGS
 
   package:
