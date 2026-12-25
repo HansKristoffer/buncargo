@@ -6,7 +6,7 @@ import {
 	type EnsureRuntimeOptions,
 	type RuntimeAvailability,
 } from "../container-runtime/types";
-import { abortableSleep, remainingTime } from "../core/deadline";
+import { pollUntil, remainingTime } from "../core/deadline";
 import { isCI } from "../core/runtime-flags";
 import { formatDone, formatStep, formatWait } from "../core/style";
 import type { AppleContainerCli } from "./cli";
@@ -166,17 +166,22 @@ export async function ensureAppleContainerRunning(
 		}
 	}
 
-	while (remainingTime(deadline) > 0) {
-		if (await running()) {
-			if (verbose) console.log(formatDone("Apple container is ready"));
-			return;
-		}
-
-		await abortableSleep(Math.min(1000, remainingTime(deadline)), signal);
-		if (verbose) {
-			const elapsed = Math.round((timeoutMs - remainingTime(deadline)) / 1000);
-			console.log(formatWait(`Waiting for Apple container... (${elapsed}s)`));
-		}
+	let polls = 0;
+	const ready = await pollUntil(
+		() => {
+			if (polls++ > 0 && verbose) {
+				const elapsed = Math.round(
+					(timeoutMs - remainingTime(deadline)) / 1000,
+				);
+				console.log(formatWait(`Waiting for Apple container... (${elapsed}s)`));
+			}
+			return running();
+		},
+		{ timeoutMs: remainingTime(deadline), intervalMs: 1000, signal },
+	);
+	if (ready) {
+		if (verbose) console.log(formatDone("Apple container is ready"));
+		return;
 	}
 
 	throw unavailable(

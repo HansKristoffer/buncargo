@@ -15,56 +15,27 @@ import { stateFilePath } from "./state-paths";
 /**
  * Which checkout owns which port offset, machine-wide (`~/.buncargo/offsets.json`).
  *
- * Offsets are a hash of the project and worktree into 90 slots, and a machine
- * with 25 worktrees of one project has collisions by arithmetic. Seen only
- * while the other checkout runs, a collision would make a checkout's ports
- * depend on which started first. A claim makes the first assignment stick:
- * the allocator skips an offset another checkout holds, running or not.
+ * Offsets are a hash into 90 slots, so 25 worktrees of one project collide by
+ * arithmetic. A claim makes the first assignment stick: the allocator skips an
+ * offset another checkout holds, running or not. It is the only record of a
+ * checkout's block.
  *
- * A developer's dev claim lives as long as its checkout directory: allocation
- * ignores one whose directory is gone, which is the only signal that separates
- * "not running" from "no longer exists". When every block is claimed, a
- * claiming start reclaims the block of the checkout started least recently
- * that has no run and no containers. The claim is the only record of a
- * checkout's block: nothing in the checkout repeats it.
- *
- * Holding a block and naming a project are separate. A claim that gave up its
- * block ({@link OffsetClaim.reclaimedAt}) still records which checkout runs
- * under its project name, which is what attributes the project's volumes:
- * the sweep drops a deleted checkout's claim only once its volumes are
- * settled.
- *
- * A throwaway environment's claim (suffixed, or any in CI) gives up its block
- * when its stack is torn down: CI runners keep their directories between
- * jobs, so their claims would fill every block of the machine. The sweep retires
- * such a claim once nothing of its project is left, no container and no
- * volume.
- *
- * A suffixed environment (`withSuffix`, `buncargo ci`, an E2E stack) hashes to
- * its own offset and claims it under its own key, so it never replaces its
- * checkout's dev claim. Without claims, parallel suffixed runs that hash alike
- * probe before any has bound a port, and all take the same block.
- *
- * A claim's project name is the other half: no two existing checkouts may
- * claim one name (see {@link projectNameClaimant}).
+ * Never delete a claim to free its block: one that gave it up
+ * ({@link OffsetClaim.reclaimedAt}) still says whose the project's volumes are.
+ * Lifetime, reclaiming and shared project names: `docs/internals/ports.md`.
  */
 
 const VERSION = 1;
 
 /**
  * A claim used this recently is never reclaimed or released by a stack's
- * teardown with no run on record, whatever its state: a start allocates
- * before it records its run, and in between (the named-hosts prompt, the menu
- * bar offer, a `prisma` command that records none, a CI job's setup) it has a
- * fresh claim, no run and no container yet.
+ * teardown with no run on record: a start allocates before it records its run,
+ * and in between (a prompt, a CI job's setup, a `prisma` command that records
+ * none) it has a fresh claim, no run and no container.
  */
 export const RECLAIM_MIN_IDLE_MS = 3_600_000;
 
-/**
- * Idle age after which a stopped checkout's claim counts as expired (7 days)
- * and is reclaimed ahead of recently idle checkouts when every port block is
- * taken.
- */
+/** Idle age after which a full range reclaims a claim ahead of recently idle ones. */
 export const RECLAIM_IDLE_TTL_MS = 7 * 86_400_000;
 
 export interface OffsetClaim {
@@ -79,18 +50,14 @@ export interface OffsetClaim {
 	/** When the claim last changed: its offset, ports or project name. */
 	updatedAt: string;
 	/**
-	 * When a claiming run last started on the block. What "least recently
-	 * used" means when a full range reclaims an idle claim, and what
-	 * `ports release --idle` measures.
+	 * When a claiming run last started on the block: what a full range and
+	 * `ports release --idle` judge idleness by.
 	 */
 	usedAt: string;
 	/**
-	 * When the claim gave up its block: a full range or `ports release --idle`
-	 * gave it to other checkouts, or the throwaway run that made it was torn
-	 * down. The claim stays, holding no block: it still keeps the checkout's
-	 * project name to itself and its volumes known to `prune` and the sweep.
-	 * The checkout's next claiming run claims a block again, at `offset` when
-	 * it is still free.
+	 * When the claim gave up its block. It still keeps the checkout's project
+	 * name to itself and its volumes known to `prune` and the sweep; the next
+	 * claiming run takes `offset` again when it is free.
 	 */
 	reclaimedAt?: string;
 	/** Set on a suffixed claim, whose key is not the bare root. */
@@ -191,10 +158,9 @@ function validateClaim(value: unknown): OffsetClaim | undefined {
  * A file this version cannot read is no claims, unless `strict`: then it
  * throws {@link StateFileUnreadableError} ({@link StateFileVersionError} for a
  * newer version), and only a missing file is no claims. Every
- * read-modify-write reads strictly. Several buncargo versions share this
- * file, and a write that took an unreadable one for empty would drop every
- * other checkout's claim: its block, its project name, and `prune`'s record
- * that its volumes are a database.
+ * read-modify-write reads strictly: taking an unreadable file for empty would
+ * drop every other checkout's claim, and `prune`'s record that its volumes are
+ * a database.
  */
 export function readAllOffsetClaims(
 	options: { strict?: boolean } = {},
@@ -316,10 +282,9 @@ function unchangedSince(current: OffsetClaim, read: OffsetClaim): boolean {
 
 /**
  * Drop each claim of `expected` that no run has claimed or used since it was
- * read, under the claims lock: a run that allocates in between rewrites the
- * claim's `usedAt` (`claimOffset`), and so keeps it. Returns the keys it
- * dropped. The claim's project name goes with it, so this is for a claim
- * nothing of its project is left of, or one the person asked to drop.
+ * read. Returns the keys it dropped. The claim's project name goes with it, so
+ * this is for a claim nothing of its project is left of, or one the person asked
+ * to drop.
  */
 export async function retireOffsetClaimsIfUnchanged(
 	expected: Record<string, OffsetClaim>,
@@ -359,15 +324,12 @@ function suffixedClaimsOf(
 }
 
 /**
- * Give up the blocks of a stack whose containers are gone: a throwaway
- * environment (`ci`, an E2E stack) torn down by the sweep or `buncargo stop`
- * rather than by its own `stop()`. A CI runner's directory never goes, so
- * nothing else would free the block. The claims stay, naming the stack's
- * project for its volumes (see {@link markOffsetClaimsReclaimed}).
+ * Give up the blocks of a throwaway stack torn down by the sweep or `buncargo
+ * stop` rather than by its own `stop()`: a CI runner's directory never goes, so
+ * nothing else would free them.
  *
- * `read` is the claims as they were before the teardown was decided (see
- * {@link suffixedClaimsOf}); a claim a new job of the same directory wrote or
- * used since is its block, and stays.
+ * `read` is the claims as they were before the teardown was decided; a claim a
+ * new job of the same directory wrote or used since stays.
  */
 export async function releaseSuffixedClaimsOf(
 	stack: { projectName: string; root: string },
@@ -393,8 +355,10 @@ export interface OffsetClaimIndex {
 	}): { key: string; reason: string }[];
 }
 
-/** Claims in file order, also grouped by each way their blocks can collide. */
-function offsetClaimBuckets(claims: Record<string, OffsetClaim>) {
+/** Pre-indexed view of `claims` for O(ports) conflict checks across many candidate blocks. */
+export function indexOffsetClaims(
+	claims: Record<string, OffsetClaim>,
+): OffsetClaimIndex {
 	const entries = Object.entries(claims).map(([key, claim]) => ({
 		key,
 		claim,
@@ -403,18 +367,8 @@ function offsetClaimBuckets(claims: Record<string, OffsetClaim>) {
 	const portEntries = entries.flatMap((entry) =>
 		entry.claim.ports.map((port) => ({ port, entry })),
 	);
-	return {
-		entries,
-		byOffset: Map.groupBy(entries, ({ claim }) => claim.offset),
-		byPort: Map.groupBy(portEntries, ({ port }) => port),
-	};
-}
-
-/** Pre-indexed view of `claims` for O(ports) conflict checks across many candidate blocks. */
-export function indexOffsetClaims(
-	claims: Record<string, OffsetClaim>,
-): OffsetClaimIndex {
-	const { entries, byOffset, byPort } = offsetClaimBuckets(claims);
+	const byOffset = Map.groupBy(entries, ({ claim }) => claim.offset);
+	const byPort = Map.groupBy(portEntries, ({ port }) => port);
 	return {
 		conflicts({ offset, ports }) {
 			const reasons = new Map<string, string>();
@@ -443,9 +397,9 @@ export function indexOffsetClaims(
  * checkout), or undefined when no other checkout uses it.
  *
  * The project name decides which containers and volumes a run uses, so two
- * checkouts under one name share a database, and one's `ci` teardown
- * deletes the other's. Their offsets keep them apart only on ports. Claims of
- * this checkout under another spelling of its path are its own.
+ * checkouts under one name share a database, and one's `ci` teardown deletes
+ * the other's. Claims of this checkout under another spelling of its path are
+ * its own.
  */
 export function projectNameClaimant(
 	claims: Record<string, OffsetClaim>,
@@ -494,9 +448,8 @@ export function claimOffset(input: {
 		current.reclaimedAt === undefined &&
 		(current.throwaway === true) === throwaway &&
 		current.mode === mode;
-	// Written on every claiming run, even when nothing else changed: a reclaim
-	// that read this claim as idle compares it before marking it
-	// (`markOffsetClaimsReclaimed`), so a run that started in between keeps
+	// Written on every claiming run: a reclaim that read this claim as idle
+	// compares `usedAt` before marking it, so a run that started in between keeps
 	// its block.
 	claims[key] = unchanged
 		? { ...current, usedAt: now }
@@ -534,12 +487,9 @@ export function heldOffsetClaims(
 }
 
 /**
- * Give up the block of each claim of `expected` (mark it
- * {@link OffsetClaim.reclaimedAt}) if no run has used it since it was read,
- * and its checkout still exists. A claim a run refreshed or rewrote in the
- * meantime keeps its block, and a deleted checkout's holds none anyway. The
- * claim itself stays, the record of its project's owner. Returns the keys it
- * marked.
+ * Mark each claim of `expected` {@link OffsetClaim.reclaimedAt} if no run has
+ * used it since it was read and its checkout still exists. The claim itself
+ * stays, the record of its project's owner. Returns the keys it marked.
  */
 export async function markOffsetClaimsReclaimed(
 	expected: Record<string, OffsetClaim>,
@@ -574,28 +524,18 @@ export interface OffsetClaimOverlap {
 export function overlappingOffsetClaims(
 	claims: Record<string, OffsetClaim>,
 ): OffsetClaimOverlap[] {
-	const { entries, byOffset, byPort } = offsetClaimBuckets(claims);
-	// Most blocks are disjoint. Only compare possible participants, keeping
-	// file order even when a pair shares both the offset and several ports.
-	const shared = (bucket: readonly unknown[] | undefined) =>
-		bucket !== undefined && bucket.length > 1;
-	const candidates = entries.filter(
-		({ claim }) =>
-			shared(byOffset.get(claim.offset)) ||
-			claim.ports.some((port) => shared(byPort.get(port))),
-	);
-
+	const entries = Object.entries(claims);
 	const overlaps: OffsetClaimOverlap[] = [];
-	for (const [index, first] of candidates.entries()) {
-		for (const second of candidates.slice(index + 1)) {
-			const ports = first.claim.ports.filter((port) =>
-				second.claim.ports.includes(port),
-			);
-			if (first.claim.offset !== second.claim.offset && ports.length === 0)
-				continue;
+	for (const [index, [key, claim]] of entries.entries()) {
+		for (const [otherKey, other] of entries.slice(index + 1)) {
+			const ports = claim.ports.filter((port) => other.ports.includes(port));
+			if (claim.offset !== other.offset && ports.length === 0) continue;
 			overlaps.push({
-				holders: [first.holder, second.holder],
-				offsets: [first.claim.offset, second.claim.offset],
+				holders: [
+					offsetClaimHolder(key, claim),
+					offsetClaimHolder(otherKey, other),
+				],
+				offsets: [claim.offset, other.offset],
 				ports,
 			});
 		}

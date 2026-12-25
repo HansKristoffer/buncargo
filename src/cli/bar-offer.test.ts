@@ -5,11 +5,11 @@ import {
 	isBarSupported,
 } from "../core/menubar";
 import {
-	canPromptFirstRun,
 	claimFirstRunPrompt,
+	isInteractive,
 	resetFirstRunPrompt,
 } from "../core/prompt";
-import { NOT_CI, useTempHome, withEnv } from "../core/test-env.testing";
+import { useTempHome } from "../core/test-env.testing";
 
 useTempHome();
 
@@ -48,26 +48,16 @@ describe("the menu bar offer's gates", () => {
 		expect(claimFirstRunPrompt()).toBe(true);
 	});
 
-	it("prompts only at a terminal outside CI", async () => {
-		const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
-		const setTerminal = (stdin: boolean, stdout: boolean) => {
-			process.stdin.isTTY = stdin;
-			process.stdout.isTTY = stdout;
-		};
-
+	it("needs a terminal on stdin as well as stdout", () => {
+		const { stdin, stdout } = process;
+		const before = [stdin.isTTY, stdout.isTTY];
 		try {
-			await withEnv(NOT_CI, () => {
-				setTerminal(true, true);
-				expect(canPromptFirstRun()).toBe(true);
-				setTerminal(false, true);
-				expect(canPromptFirstRun()).toBe(false);
-			});
-			await withEnv({ ...NOT_CI, CI: "true" }, () => {
-				setTerminal(true, true);
-				expect(canPromptFirstRun()).toBe(false);
-			});
+			[stdin.isTTY, stdout.isTTY] = [true, true];
+			expect(isInteractive()).toBe(true);
+			stdin.isTTY = false;
+			expect(isInteractive()).toBe(false);
 		} finally {
-			setTerminal(tty.stdin, tty.stdout);
+			[stdin.isTTY, stdout.isTTY] = before;
 		}
 	});
 });

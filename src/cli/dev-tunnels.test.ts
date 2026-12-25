@@ -1,10 +1,6 @@
 import { expect, it } from "bun:test";
-import {
-	buildRunEntry,
-	loadRuns,
-	publishRun,
-	retireRuns,
-} from "../core/run-registry";
+import { loadRuns, publishRun, retireRuns } from "../core/run-registry";
+import { ownRunEntry } from "../core/run-registry.testing";
 import { useTempDirs } from "../core/test-env.testing";
 import type { PublicTunnel } from "../core/tunnel";
 import type { AppConfig, DevEnvironment, ServiceConfig } from "../types";
@@ -184,12 +180,11 @@ it("inherits a reused app's tunnel URL from the live run serving it, on its port
 		return { publicUrl: url, tunnelUrl: url };
 	};
 	const entry = (sessionId: string, apps: ReturnType<typeof row>[]) => ({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId,
 			projectPrefix: "demo",
 			projectName: "demo",
 			root,
-			isWorktree: false,
 		}),
 		apps,
 	});

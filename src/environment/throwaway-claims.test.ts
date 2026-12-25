@@ -19,12 +19,6 @@ import {
 } from "../core/test-env.testing";
 import { createDevEnvironment } from "./create-dev-environment";
 
-// A CI runner's directory persists between jobs, and a claim lives as long as
-// its directory: claims of throwaway environments filled every block of the
-// machine and stayed. Its teardown gives the block back and keeps the claim,
-// the record of whose project its volumes are; a developer's dev checkout
-// keeps its block while it is stopped.
-
 useTempHome();
 useEnv({ ...NOT_CI, BUNCARGO_PORT_OFFSET: undefined });
 const tempDir = useTempDirs();

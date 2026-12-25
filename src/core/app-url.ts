@@ -1,16 +1,13 @@
 import { urlHostOverride } from "./runtime-flags";
 
 /**
- * The one URL "open" means for an app: what the TUI's `o`, `buncargo open
- * <app>` and BuncargoBar's Open button all use, recorded per app in the run
- * registry (`openUrl`) so no reader decides on its own.
+ * The one URL "open" means for an app, recorded per app in the run registry
+ * (`openUrl`) so no reader decides on its own.
  *
- * A public tunnel when the app is exposed (for a worker like Shopify's, the
- * only URL it has); else the named `https://` host when the hosts daemon is
- * serving it, otherwise loopback. Falling back to loopback is the same guard
- * the banner applies: a route is a file until the daemon picks it up, and
- * opening it earlier lands on a 404 from our own proxy. With `BUNCARGO_URL_HOST`
- * the plain URL is the one people can reach, so it wins over loopback.
+ * A public tunnel when the app is exposed (for a worker like Shopify's, the only
+ * URL it has); else the named `https://` host once the hosts daemon serves it,
+ * because opening it earlier lands on our own proxy's 404; else loopback, unless
+ * `BUNCARGO_URL_HOST` makes the plain URL the one people can reach.
  */
 export function preferredAppUrl(
 	app: {

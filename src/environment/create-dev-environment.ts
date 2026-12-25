@@ -39,7 +39,7 @@ import { registerInternals } from "./internals";
 import { createLifecycleApi } from "./lifecycle";
 import { LifecycleCoordinator } from "./lifecycle-coordinator";
 import { createAppPipeline } from "./pipeline";
-import { createRunClaimApi, type RunEntryExtras } from "./run-claim";
+import { createRunClaimApi } from "./run-claim";
 import { createServerHookRunner, createServersApi } from "./servers";
 import { createServiceWatch } from "./service-watch";
 
@@ -188,38 +188,11 @@ function createEnvironment(
 
 	const ctx = createDevEnvContext(resolved, { ...options, root });
 	const envVars = createEnvVarsApi(ctx);
-	// The entry an app run publishes is built from the environment itself.
-	const extras = {
-		profile: profileName,
-		exportedEnv: envVars.exportedEnv,
-	} satisfies RunEntryExtras;
-	const runClaim = createRunClaimApi(ctx, extras, () => ({
-		sessionId: env.sessionId,
-		// Read only for a run with services: an app-only one resolves no runtime.
-		...(ctx.selectedServiceKeys.length > 0
-			? {
-					containerRuntime: env.containerRuntime,
-					containerRuntimeBinary: env.containerRuntimeBinary,
-				}
-			: {}),
-		projectPrefix: env.projectPrefix,
-		projectName: env.projectName,
-		...extras,
-		projectSuffix: ctx.projectSuffix,
-		root: env.root,
-		isWorktree: env.isWorktree,
-		portMode: env.portMode,
-		ports: env.ports,
-		urls: env.urls,
-		loopbackUrls: env.loopbackUrls,
-		publicUrls: env.publicUrls,
-		services: env.services,
-		integrations: env.integrations,
-		workspaceId: env.workspaceId,
-		details: env.details,
-		hosts: env.hosts,
-		resolvePrimaryApp: env.resolvePrimaryApp,
-	}));
+	const runClaim = createRunClaimApi(
+		ctx,
+		{ profile: profileName, exportedEnv: envVars.exportedEnv },
+		() => env,
+	);
 	const coordinator = new LifecycleCoordinator();
 	const serviceWatch = createServiceWatch(
 		ctx,

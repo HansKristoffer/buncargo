@@ -69,7 +69,7 @@ function getLeasesPath(): string {
 
 async function liveOnly(entries: LeaseEntry[]): Promise<LeaseEntry[]> {
 	const alive = await processIdentityMatcherAsync(entries);
-	return entries.filter((entry) => alive(entry.pid, entry.processIdentity));
+	return entries.filter(alive);
 }
 
 /** Who holds what right now. */

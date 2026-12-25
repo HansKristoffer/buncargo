@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildRunEntry, publishRun, type RunEntry } from "./run-registry";
-import { runApp, siblingRun } from "./run-registry.testing";
+import { publishRun, type RunEntry } from "./run-registry";
+import { ownRunEntry, runApp, siblingRun } from "./run-registry.testing";
 import {
 	lookupRunningApp,
 	lookupRunningService,
@@ -305,12 +305,11 @@ describe("lookupRunningApp & lookupRunningService with ~/.buncargo/runs.json", (
 	it("merges multi-session checkouts and reads directly from ~/.buncargo/runs.json", async () => {
 		const backendRoot = makeDir("buncargo-live-backend-");
 		await publishRun({
-			...buildRunEntry({
+			...ownRunEntry({
 				sessionId: "sess-services",
 				projectPrefix: "kanpla-backend",
 				projectName: "kanpla-backend",
 				root: backendRoot,
-				isWorktree: false,
 				profile: "local",
 			}),
 			services: [
@@ -324,12 +323,11 @@ describe("lookupRunningApp & lookupRunningService with ~/.buncargo/runs.json", (
 			],
 		});
 		await publishRun({
-			...buildRunEntry({
+			...ownRunEntry({
 				sessionId: "sess-apps",
 				projectPrefix: "kanpla-backend",
 				projectName: "kanpla-backend",
 				root: backendRoot,
-				isWorktree: false,
 				profile: "local",
 			}),
 			apps: [

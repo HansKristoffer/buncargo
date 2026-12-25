@@ -259,7 +259,7 @@ export async function diagnoseService(
 	runtime: Pick<ContainerRuntimeAdapter, "containers" | "logs">,
 	request: ServiceDiagnosisRequest,
 ): Promise<ServiceDiagnosis | undefined> {
-	const deadline = performance.now() + (request.timeoutMs ?? 2000);
+	const deadline = performance.now() + request.timeoutMs;
 
 	try {
 		const container = await readServiceContainer(runtime, request, deadline);

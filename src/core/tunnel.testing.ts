@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isProcessAlive } from "./process/lifecycle";
 import {
 	type EnvOverrides,
 	fakeBinary,
@@ -65,13 +66,7 @@ exec sleep 600
 		started: (port) => pidOf(port) !== undefined,
 		running: (port) => {
 			const pid = pidOf(port);
-			if (pid === undefined) return false;
-			try {
-				process.kill(pid, 0);
-				return true;
-			} catch {
-				return false;
-			}
+			return pid !== undefined && isProcessAlive(pid);
 		},
 		restore: () => {
 			for (const [name, value] of Object.entries(saved)) {

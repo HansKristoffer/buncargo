@@ -1,15 +1,7 @@
 import { abortError } from "./deadline";
 import { CancelledError } from "./errors";
 
-/**
- * Structured resource scopes, backpressured background tasks, and per-key
- * async serialization — plain-TypeScript adaptations of Effect's `Scope`,
- * `Exit`, `Fiber` interruption backpressure, and `FiberMap`.
- *
- * Keeps cleanup LIFO, runs every finalizer even when an earlier one fails,
- * never masks an original error with a cleanup failure, and supports
- * ownership handoff (`move`) for library `start()` sessions.
- */
+/** Resource scopes, background tasks and per-key async serialization. */
 
 /** How a {@link ResourceScope} closed, passed to every finalizer. */
 export type ScopeExit =
@@ -18,13 +10,7 @@ export type ScopeExit =
 /** A cleanup action registered on a {@link ResourceScope}. */
 type ScopeFinalizer = (exit: ScopeExit) => void | Promise<void>;
 
-/**
- * A handle to background work bound to a cancellation signal.
- *
- * Unlike a raw Promise + AbortController pair, {@link interrupt} provides
- * backpressured cancellation: it aborts the task and waits for its cleanup
- * to drain before resolving.
- */
+/** A handle to background work bound to a cancellation signal. */
 export interface BackgroundTask<T = void> {
 	readonly promise: Promise<T>;
 	/**
@@ -34,9 +20,9 @@ export interface BackgroundTask<T = void> {
 	 * `anySignal(parent, task.signal)`.
 	 */
 	readonly signal: AbortSignal;
-	/** Request cancellation without waiting for settlement; no-op once settled. */
+	/** Request cancellation without waiting; no-op once settled. */
 	cancel(reason?: unknown): void;
-	/** Resolves once the task finishes (whether it succeeded, failed, or was cancelled). */
+	/** Resolves once the task finishes, however it ended. */
 	settled(): Promise<void>;
 	/** Cancel if still running and wait for the task to drain completely. */
 	interrupt(reason?: unknown): Promise<void>;
@@ -52,10 +38,6 @@ interface BackgroundTaskOptions {
 	abortOnFailure?: boolean;
 }
 
-/**
- * Launch background work with structured parent-signal linkage, unhandled
- * rejection suppression, and backpressured {@link BackgroundTask.interrupt}.
- */
 export function startBackgroundTask<T = void>(
 	work: (signal: AbortSignal) => Promise<T>,
 	options: BackgroundTaskOptions = {},
@@ -130,14 +112,7 @@ interface CloseScopeOptions {
 	onError?: (error: unknown) => void;
 }
 
-/**
- * LIFO cleanup scope for resources and background tasks.
- *
- * Finalizers receive the closing {@link ScopeExit}, so rollback-only cleanup
- * (`onFailure`) and unconditional release (`defer`) live in one stack.
- * {@link move} transfers ownership out of a boot scope into a long-lived
- * session on success while letting failures roll back everything acquired.
- */
+/** Cleanup for resources and background tasks, in one stack. */
 export class ResourceScope {
 	private finalizers: ScopeFinalizer[] = [];
 	private closed = false;
@@ -149,13 +124,13 @@ export class ResourceScope {
 		}
 	}
 
-	/** Register a finalizer to run in reverse (LIFO) order on {@link close}. */
+	/** Register a finalizer to run on {@link close}, last registered first. */
 	defer(finalizer: ScopeFinalizer): void {
 		this.assertOpen();
 		this.finalizers.push(finalizer);
 	}
 
-	/** Register a rollback finalizer that runs only when closing on failure/interruption. */
+	/** Register a finalizer that runs only when closing on a failure. */
 	onFailure(finalizer: (error: unknown) => void | Promise<void>): void {
 		this.defer((exit) => {
 			if (!exit.ok) return finalizer(exit.error);
@@ -169,7 +144,6 @@ export class ResourceScope {
 	deferParallel(finalizers: readonly ScopeFinalizer[]): void {
 		this.assertOpen();
 		const group = [...finalizers];
-		if (group.length === 0) return;
 		this.defer(async (exit) => {
 			const results = await Promise.allSettled(
 				group.map((finalizer) => Promise.resolve().then(() => finalizer(exit))),
@@ -219,10 +193,7 @@ export class ResourceScope {
 		return next;
 	}
 
-	/**
-	 * Close the scope idempotently, running all finalizers in reverse order.
-	 * Every finalizer runs even if an earlier one throws.
-	 */
+	/** Close once; every finalizer runs even if an earlier one throws. */
 	close(
 		exit: ScopeExit = { ok: true },
 		options: CloseScopeOptions = {},
@@ -290,29 +261,20 @@ export async function withScope<T>(
 	return value;
 }
 
-/**
- * Per-key async serializer with optional single-queued coalescing.
- *
- * Operations under the same key run one after another without a failed run
- * poisoning the chain; {@link runCoalesced} collapses bursts arriving while
- * one operation is already in flight into at most one follow-up.
- */
+/** Runs operations under one key one after another; a failed one does not stop the next. */
 export class KeyedSerializer<K = string, TCoalesced = unknown> {
 	private readonly running = new Map<K, Promise<unknown>>();
 	private readonly queued = new Map<K, Promise<TCoalesced>>();
-	private readonly active = new Set<Promise<unknown>>();
 
 	/** Run `op` for `key` once any in-flight operation for `key` settles. */
 	run<T>(key: K, op: () => Promise<T>): Promise<T> {
 		const previous = this.running.get(key) ?? Promise.resolve();
 		const operation = previous.catch(() => {}).then(op);
 		this.running.set(key, operation);
-		this.active.add(operation);
 
 		void operation
 			.finally(() => {
 				if (this.running.get(key) === operation) this.running.delete(key);
-				this.active.delete(operation);
 			})
 			.catch(() => {});
 
@@ -335,10 +297,10 @@ export class KeyedSerializer<K = string, TCoalesced = unknown> {
 		return operation;
 	}
 
-	/** Wait for every in-flight and queued operation across all keys to settle. */
+	/** Wait for every operation, in flight or queued, to settle. */
 	async drain(): Promise<void> {
-		while (this.active.size > 0) {
-			await Promise.allSettled([...this.active]);
+		while (this.running.size > 0) {
+			await Promise.allSettled([...this.running.values()]);
 		}
 	}
 }

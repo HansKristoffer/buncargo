@@ -18,7 +18,7 @@ import { tailscaleAddress } from "./tailscale";
 /** BuncargoBar asks every peer on this port. */
 const TAILNET_DIRECTORY_PORT = 48480;
 
-function createDirectoryServer(readRuns: typeof readLiveRuns): Server {
+function createDirectoryServer(): Server {
 	return createServer(async (request, response) => {
 		if (request.method !== "GET" || request.url !== "/v1/runs") {
 			response.writeHead(404).end();
@@ -30,7 +30,7 @@ function createDirectoryServer(readRuns: typeof readLiveRuns): Server {
 			// cannot check a pid on another machine.
 			const body = JSON.stringify({
 				version: REGISTRY_VERSION,
-				runs: await readRuns(),
+				runs: await readLiveRuns(),
 			});
 			response.writeHead(200, { "content-type": "application/json" }).end(body);
 		} catch {
@@ -48,13 +48,11 @@ export function serveTailnetDirectory(options: {
 	intervalMs: number;
 	port?: number;
 	address?: () => string | undefined;
-	readRuns?: typeof readLiveRuns;
 }): () => void {
 	const port = options.port ?? TAILNET_DIRECTORY_PORT;
 	const address = options.address ?? (() => tailscaleAddress());
 	let server: Server | undefined;
 	let boundTo: string | undefined;
-	let failedOn: string | undefined;
 
 	const reconcile = () => {
 		const next = address();
@@ -65,16 +63,11 @@ export function serveTailnetDirectory(options: {
 		boundTo = next;
 		if (!next) return;
 
-		const current = createDirectoryServer(options.readRuns ?? readLiveRuns);
+		const current = createDirectoryServer();
+		// Another user's watchdog on a shared server may already hold the port.
+		// Retried when the address changes.
 		current.on("error", (error) => {
-			// Another user's watchdog on a shared server already holds the port.
-			// Logged once per address, retried when the address changes.
-			if (failedOn !== next) {
-				options.log(
-					`Tailnet directory unavailable on ${next}: ${error.message}`,
-				);
-			}
-			failedOn = next;
+			options.log(`Tailnet directory unavailable on ${next}: ${error.message}`);
 		});
 		current.listen(port, next, () => {
 			const { port: bound } = current.address() as AddressInfo;

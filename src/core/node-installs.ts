@@ -39,7 +39,6 @@ export function readNodePin(dir: string): NodePin | undefined {
 }
 
 function readPinLine(path: string): string | undefined {
-	if (!existsSync(path)) return undefined;
 	try {
 		return readFileSync(path, "utf8")
 			.split(/\r?\n/)
@@ -98,8 +97,6 @@ export function knownNodeVersion(env: NodeJS.ProcessEnv): string | undefined {
 	return knownVersions.get(nodeBin);
 }
 
-const nodeItself = new Map<string, boolean>();
-
 function isScript(path: string): boolean {
 	const head = Buffer.alloc(2);
 	const fd = openSync(path, "r");
@@ -113,18 +110,13 @@ function isScript(path: string): boolean {
 
 /** Whether `path` resolves to a `node` binary, not a script or another program's shim. */
 function isNodeItself(path: string): boolean {
-	let answer = nodeItself.get(path);
-	if (answer === undefined) {
-		try {
-			const real = realpathSync(path);
-			const name = basename(real);
-			answer = (name === "node" || name === "node.exe") && !isScript(real);
-		} catch {
-			answer = false;
-		}
-		nodeItself.set(path, answer);
+	try {
+		const real = realpathSync(path);
+		const name = basename(real);
+		return (name === "node" || name === "node.exe") && !isScript(real);
+	} catch {
+		return false;
 	}
-	return answer;
 }
 
 async function readNodeVersion(

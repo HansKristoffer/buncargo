@@ -2,12 +2,13 @@ import { typedSwitch } from "hanzio";
 import { appEntryPath, withEntryPath } from "../core/app-url";
 import { pc } from "../core/colors";
 import { appNetworkAuthority } from "../core/ports";
-import { describeService } from "../core/service-identity";
+import { serviceTablePlusUrl } from "../core/service-identity";
 import {
 	colorizeName,
 	formatClickableUrl,
 	formatHyperlink,
 	formatSection,
+	paddedName,
 	prefixWidth,
 } from "../core/style";
 import type {
@@ -70,10 +71,6 @@ export function formatBannerHeader(input: {
 	return bits.join("  ");
 }
 
-function paddedName(name: string, width: number): string {
-	return `${colorizeName(name)}${" ".repeat(Math.max(0, width - name.length))}`;
-}
-
 export function formatEnvironmentBanner(
 	input: EnvironmentBannerInput,
 ): string[] {
@@ -131,18 +128,16 @@ export function formatEnvironmentBanner(
 				);
 			}
 
-			// Preset, not name: a service keyed `db` from `service.postgres()`
-			// is as much a database as one keyed `postgres`.
-			const identity = describeService({
+			const tablePlusUrl = serviceTablePlusUrl({
 				name,
 				service: services[name],
 				port,
 				projectName,
 			});
 
-			if (identity.tablePlusUrl) {
+			if (tablePlusUrl) {
 				lines.push(
-					`       ${formatHyperlink(identity.tablePlusUrl, pc.cyan("TablePlus"))}`,
+					`       ${formatHyperlink(tablePlusUrl, pc.cyan("TablePlus"))}`,
 				);
 			}
 		}

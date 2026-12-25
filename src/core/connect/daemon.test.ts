@@ -2,7 +2,8 @@ import { beforeEach, expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
 import { FileLockTimeoutError, withFileLock } from "../file-lock";
 import { writeJsonDocument } from "../registry-file";
-import { buildRunEntry, publishRun } from "../run-registry";
+import { publishRun } from "../run-registry";
+import { ownRunEntry } from "../run-registry.testing";
 import { stateFilePath } from "../state-paths";
 import { useTempHome } from "../test-env.testing";
 import { intentsPath } from "./coordinator-state";
@@ -14,12 +15,11 @@ const home = useTempHome();
 beforeEach(async () => {
 	// This test process stands in for the run that wants sharing, so it is live.
 	await publishRun(
-		buildRunEntry({
+		ownRunEntry({
 			sessionId: "late",
 			projectPrefix: "demo",
 			projectName: "demo",
 			root: realpathSync(home()),
-			isWorktree: false,
 		}),
 	);
 });

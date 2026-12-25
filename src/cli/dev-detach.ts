@@ -76,9 +76,8 @@ import {
  */
 
 /**
- * Point `detached.log`, the one path docs and agents can name, at `logPath`,
- * replacing the link (or an earlier version's file) in one rename. Only a
- * convenience: the parent reads the run's own log.
+ * Point `detached.log`, the one path docs and agents can name, at `logPath` in
+ * one rename. Only a convenience: the parent reads the run's own log.
  */
 function linkNewestDetachedLog(root: string, logPath: string): void {
 	const link = join(logsRoot(root), "detached.log");

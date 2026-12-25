@@ -20,13 +20,9 @@ import { formatWarn } from "../core/style";
 const MAX_PORT_RECLAIMS = 5;
 
 /**
- * Run a claiming allocation; when the range is full, auto-GC stale deleted
- * checkout claims (those with no remaining runs, containers or volumes) and
- * reclaim the highest-priority idle block (abandoned throwaway runs, then
- * idle-TTL-expired checkouts, then live idle checkouts least recently used),
- * say whose, and run it again. What `prepareStartAsync` allocates through, so
- * `dev`, `start()`, `ci` and the prisma path all reclaim. `gcDeleted` drops
- * the stale claims and names them (`gcDeletedOffsetClaims`).
+ * Run a claiming allocation; when the range is full, drop stale claims of
+ * deleted checkouts (`gcDeleted`), then reclaim the block {@link chooseReclaim}
+ * picks, say whose, and run it again.
  *
  * Reclaiming marks the claim (`reclaimedAt`) rather than dropping it, and
  * touches no container or volume: the checkout keeps its project name and its

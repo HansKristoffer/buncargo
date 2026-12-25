@@ -184,6 +184,7 @@ describe("startDevServers port drift", () => {
 			() => ({}),
 			{ marketing: assigned },
 			{
+				portMode: "offset",
 				verbose: false,
 				waitForExit: false,
 				onAppPhase: () => {

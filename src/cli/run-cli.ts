@@ -1306,26 +1306,14 @@ async function runDevFlow(
 				}
 			}
 
-			const publishSource = {
-				sessionId: env.sessionId,
-				urls: env.urls,
-				loopbackUrls: env.loopbackUrls,
-				publicUrls: env.publicUrls,
-				hosts: env.hosts,
-				apps: env.apps,
-				details: env.details,
-				exportedEnv: (selection?: {
-					apps?: readonly string[];
-					services?: readonly string[];
-					production?: boolean;
-				}) =>
-					pipeline.exportedEnv({
-						apps: [...new Set([...Object.keys(appsForDev), ...startedApps()])],
-						services: plan.requiredServiceKeys,
-						production: false,
-						...selection,
-					}),
-			};
+			const exportedEnv = () =>
+				pipeline.exportedEnv({
+					apps: [...new Set([...Object.keys(appsForDev), ...startedApps()])],
+					services: plan.requiredServiceKeys,
+					production: false,
+				});
+			const recordUrls = () =>
+				recordAppUrls(env, Object.keys(appsForDev), exportedEnv);
 
 			run.pendingServices = undefined;
 			await pipeline.spawn(claimed, {
@@ -1334,7 +1322,7 @@ async function runDevFlow(
 				prepare: holds
 					? async (sessionSignal) => {
 							await tunnels.openOwnedTunnels(sessionSignal);
-							void recordAppUrls(publishSource, Object.keys(appsForDev));
+							void recordUrls();
 						}
 					: undefined,
 				onSeedReady: () => {
@@ -1427,10 +1415,10 @@ async function runDevFlow(
 					await timer.measure("tunnels", () =>
 						tunnels.openOwnedTunnels(signal),
 					);
-					void recordAppUrls(publishSource, Object.keys(appsForDev));
+					void recordUrls();
 				},
 				onCapture: async (app, captured) => {
-					void recordRunCapture(publishSource, app, captured);
+					void recordRunCapture(env, app, captured, exportedEnv);
 				},
 				// Nothing to wait for without --expose, so needsPublicUrls apps
 				// join wave 1 and get health-checked like everything else.

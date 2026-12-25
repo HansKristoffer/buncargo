@@ -75,12 +75,8 @@ export async function readWatchdogOwnerAsync(): Promise<WatchdogOwner | null> {
 
 /**
  * Whether a running watchdog is older code than this buncargo and should
- * make way for it.
- *
- * Strictly older only, so two current versions never take turns replacing
- * each other; a runner that recorded no version predates versions being
- * recorded, so it is older. A buncargo that does not know its own version
- * replaces nothing.
+ * make way for it. Strictly older only, so two current versions never take
+ * turns replacing each other; one that recorded no version is older.
  */
 export function isOutdatedWatchdog(
 	running: Pick<WatchdogOwner, "version">,
@@ -92,12 +88,9 @@ export function isOutdatedWatchdog(
 }
 
 /**
- * Ask an outdated watchdog to exit. True when it was signalled.
- *
- * Only a pid whose recorded birth identity still matches, strictly: a pid
- * file without one, or a process that cannot be read, is left alone, as
- * `stop` leaves an app it cannot identify. Never this process: a test
- * standing in for the watchdog (`watchdog.testing.ts`) is one.
+ * Ask an outdated watchdog to exit. True when it was signalled: never this
+ * process, nor a pid whose recorded birth identity is missing or no longer
+ * matches, which may be someone else's by now.
  */
 async function retireOutdatedWatchdog(
 	owner: WatchdogOwner,
@@ -132,10 +125,8 @@ async function runnerLockFree(timeoutMs: number): Promise<boolean> {
 
 /**
  * Whether the runner `current` names is out of the way, after asking an
- * outdated one to exit. SIGTERM first, which it handles by exiting at once,
- * but only between calls: one stuck in a hung synchronous `docker` never gets
- * to it. So once the wait runs out, SIGKILL, after the same strict identity
- * match. A held lock with no outdated runner to replace means a runner is
+ * outdated one to exit. One stuck in a hung synchronous `docker` never handles
+ * SIGTERM, so SIGKILL follows. With no `current`, a held lock means a runner is
  * alive whatever the pid file says.
  */
 async function runnerOutOfTheWay(
@@ -163,18 +154,12 @@ export function resolveWatchdogRunnerPath(): string {
 }
 
 /**
- * Start the watchdog unless one is already running.
+ * Start the watchdog unless one is already running, from the state directory
+ * so it never holds a checkout open.
  *
- * Spawned through a throwaway intermediate that exits immediately, so the
- * runner is reparented to launchd before this function returns. `detached`
- * alone is not enough: it gives the runner its own session, but leaves it a
- * *child* of this process, and `pkill -P`, which is how an agent harness
- * tears a `buncargo dev` down, enumerates children by parent pid and would
- * kill the watchdog along with the run it is there to outlive.
- *
- * Started from the state directory, so it never holds a checkout open, and
- * under a spawn lock held until the runner is confirmed up, so two `dev` runs
- * starting together cannot each launch one.
+ * Spawned through a throwaway intermediate that exits at once, so the runner is
+ * reparented. `detached` alone leaves it a child of this process, and an agent
+ * harness tearing `buncargo dev` down with `pkill -P` would kill it too.
  */
 export async function ensureWatchdog(
 	options: { verbose?: boolean } = {},
@@ -190,11 +175,8 @@ export async function ensureWatchdog(
 		// started the watchdog this call was about to duplicate.
 		const current = await readWatchdogOwnerAsync();
 		if (current && !isOutdatedWatchdog(current, own)) return;
-		// An older runner sweeps every checkout with old rules until it exits.
-		// It exits on a signal without the spawn lock this call holds, so the
-		// wait for its runner lock cannot deadlock on it. With no runner on
-		// record, the try-acquire is how a `kill -9` that left the pid file
-		// behind is told from a live process.
+		// An older runner exits on a signal without the spawn lock this call
+		// holds, so waiting for its runner lock cannot deadlock.
 		if (!(await runnerOutOfTheWay(current))) return;
 
 		const logFile = getWatchdogLogFile();

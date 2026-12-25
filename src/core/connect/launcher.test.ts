@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
-import { readCurrentProcessIdentity } from "../process-identity";
+import { readProcessIdentity } from "../process-identity";
 import { request } from "./client";
 import {
 	type CoordinatorState,
@@ -25,7 +25,7 @@ afterEach(async () => {
 function liveCoordinator(ageMs: number): CoordinatorState {
 	return {
 		pid: process.pid,
-		identity: readCurrentProcessIdentity() ?? "",
+		identity: readProcessIdentity(process.pid) ?? "",
 		bundle: "bundle",
 		updatedAt: Date.now() - ageMs,
 		ready: true,

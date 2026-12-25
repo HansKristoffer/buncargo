@@ -6,9 +6,7 @@ import type {
 	ConfigEnvVarNames,
 	EnvValues,
 	GetEnvVarValue,
-	HostsOptionsLike,
 	LinkConfig,
-	PortAllocationMode,
 	ServiceConfig,
 } from "../types";
 import {
@@ -66,13 +64,7 @@ export function getEnvVar<
 		links?: Readonly<Record<string, LinkConfig>>;
 		env?: (...args: never[]) => TEnv;
 		profiles?: Readonly<Record<string, AnyProfileConfig>>;
-		options?: {
-			envFiles?: readonly import("../types").EnvInputFile[];
-			worktreeIsolation?: boolean;
-			portMode?: PortAllocationMode;
-			hosts?: boolean | HostsOptionsLike;
-			primaryApp?: string;
-		};
+		options?: CheckoutConfig["options"];
 	},
 	name: TName,
 	options?: { profile?: string },
@@ -120,10 +112,7 @@ export function getEnvVar<
 	return envVars[name] as GetEnvVarValue<TEnv, TName>;
 }
 
-type AnyConfig = Omit<
-	CheckoutConfig<Record<string, ServiceConfig>, Record<string, AppConfig>>,
-	"services" | "apps"
-> & {
+type AnyConfig = Omit<CheckoutConfig, "services" | "apps"> & {
 	services: Record<string, ServiceConfig>;
 	apps?: Record<string, AppConfig>;
 };
@@ -151,10 +140,7 @@ const views = new WeakMap<
 		root: string;
 		profile: string | undefined;
 		env: EnvSnapshot;
-		resolved: CheckoutConfig<
-			Record<string, ServiceConfig>,
-			Record<string, AppConfig>
-		>;
+		resolved: CheckoutConfig;
 		view: CheckoutView<
 			Record<string, ServiceConfig>,
 			Record<string, AppConfig>

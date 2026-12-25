@@ -31,6 +31,11 @@ import type { DetachedResultJson } from "./json-documents";
 
 const tempDir = useTempDirs();
 
+const CORE = join(import.meta.dir, "..", "core");
+/** What a stand-in run's script publishes itself with. */
+const RUN_IMPORTS = `import { patchRun, publishRun } from ${JSON.stringify(join(CORE, "run-registry.ts"))};
+import { ownRunEntry } from ${JSON.stringify(join(CORE, "run-registry.testing.ts"))};`;
+
 describe("detachedArgv", () => {
 	it("re-runs the same invocation without --detach", () => {
 		expect(
@@ -323,10 +328,9 @@ it(
 	"prints the DetachedResultJson document, with the run's named-hosts warnings",
 	async () => {
 		const detach = join(import.meta.dir, "dev-detach.ts");
-		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
 		const { code, stdout } = await detachInProcess(
 			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
-import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
+${RUN_IMPORTS}
 const root = ${JSON.stringify(root)};
 for (let line = 0; line < 200; line++) console.log(JSON.stringify({ line, from: "run" }));
 recordDetachedReport(root, {
@@ -334,7 +338,7 @@ recordDetachedReport(root, {
 	hostsWarnings: ["Named URLs unavailable: the daemon is down."],
 });
 await publishRun({
-	...buildRunEntry({ sessionId: "json", projectPrefix: "stub", projectName: "stub-json", root, isWorktree: false }),
+	...ownRunEntry({ sessionId: "json", projectPrefix: "stub", projectName: "stub-json", root }),
 	apps: [{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }],
 });
 setTimeout(() => {}, 30_000);
@@ -391,15 +395,14 @@ it(
 	"prints exactly one JSON document to a regular file, as `> out.json` gives it",
 	async () => {
 		const detach = join(import.meta.dir, "dev-detach.ts");
-		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
 		const { code, stdout } = await detachInProcess(
 			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
-import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
+${RUN_IMPORTS}
 const root = ${JSON.stringify(root)};
 for (let line = 0; line < 200; line++) console.log(JSON.stringify({ line, from: "run" }));
 recordDetachedReport(root, { expectApps: true });
 await publishRun({
-	...buildRunEntry({ sessionId: "one", projectPrefix: "stub", projectName: "stub-one", root, isWorktree: false }),
+	...ownRunEntry({ sessionId: "one", projectPrefix: "stub", projectName: "stub-one", root }),
 	apps: [{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }],
 });
 setTimeout(() => {}, 30_000);
@@ -421,7 +424,6 @@ setTimeout(() => {}, 30_000);
 // `seed.afterApps` finished.
 describe("dev --detach --timing", () => {
 	const detach = join(import.meta.dir, "dev-detach.ts");
-	const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
 	const startup = {
 		totalMs: 3342,
 		phases: [{ name: "seed", durationMs: 3008 }],
@@ -435,11 +437,11 @@ describe("dev --detach --timing", () => {
 				? '[{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }]'
 				: "[]";
 			return `import { recordDetachedReport } from ${JSON.stringify(detach)};
-import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
+${RUN_IMPORTS}
 const root = ${JSON.stringify(root)};
 recordDetachedReport(root, { expectApps: ${options.apps} });
 await publishRun({
-	...buildRunEntry({ sessionId: "timing", projectPrefix: "stub", projectName: "stub-timing", root, isWorktree: false }),
+	...ownRunEntry({ sessionId: "timing", projectPrefix: "stub", projectName: "stub-timing", root }),
 	apps: ${apps},
 });
 if (${options.reports}) setTimeout(() => {
@@ -522,7 +524,6 @@ setTimeout(() => {}, 30_000);
 // timing changed when it returned. `--wait-seed` is the way to wait for it.
 describe("dev --detach and the seed after the apps", () => {
 	const detach = join(import.meta.dir, "dev-detach.ts");
-	const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
 	const startup = {
 		totalMs: 9000,
 		phases: [{ name: "seed", durationMs: 6000 }],
@@ -532,12 +533,12 @@ describe("dev --detach and the seed after the apps", () => {
 	// and the breakdown is reported then, as a real run does.
 	const stand = (ends: "succeeded" | "failed") => (root: string) =>
 		`import { recordDetachedReport } from ${JSON.stringify(detach)};
-import { buildRunEntry, patchRun, publishRun } from ${JSON.stringify(registry)};
+${RUN_IMPORTS}
 const root = ${JSON.stringify(root)};
 recordDetachedReport(root, { expectApps: true });
 const startedAt = new Date().toISOString();
 await publishRun({
-	...buildRunEntry({ sessionId: "seeded", projectPrefix: "stub", projectName: "stub-seeded", root, isWorktree: false }),
+	...ownRunEntry({ sessionId: "seeded", projectPrefix: "stub", projectName: "stub-seeded", root }),
 	apps: [{ name: "api", port: 3000, url: "", loopbackUrl: "", openUrl: "http://localhost:3000", status: "ready" }],
 	seedPlanned: true,
 	seed: { status: "running", command: "pnpm seed", startedAt },
@@ -659,16 +660,14 @@ it(
 	"waits for the report of an app the registry says stopped",
 	async () => {
 		const detach = join(import.meta.dir, "dev-detach.ts");
-		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
 		const { code, stdout, stderr } = await detachInProcess(
 			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
-import { buildRunEntry, patchRun, publishRun } from ${JSON.stringify(registry)};
-const entry = buildRunEntry({
+${RUN_IMPORTS}
+const entry = ownRunEntry({
 	sessionId: "parked",
 	projectPrefix: "stub",
 	projectName: "stub-detach",
 	root: ${JSON.stringify(root)},
-	isWorktree: false,
 });
 recordDetachedReport(${JSON.stringify(root)}, { expectApps: true });
 await publishRun({
@@ -799,17 +798,15 @@ it(
 	"enriches dev --detach --json with loopbackUrl, services, portOffset, and profile",
 	async () => {
 		const detach = join(import.meta.dir, "dev-detach.ts");
-		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
 		const { code, stdout } = await detachInProcess(
 			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
-import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
-const entry = buildRunEntry({
+${RUN_IMPORTS}
+const entry = ownRunEntry({
 	sessionId: "enriched",
 	projectPrefix: "stub",
 	projectName: "stub-detach",
 	profile: "minimal",
 	root: ${JSON.stringify(root)},
-	isWorktree: false,
 });
 recordDetachedReport(${JSON.stringify(root)}, {
 	expectApps: true,
@@ -870,19 +867,15 @@ setTimeout(() => {}, 30_000);
 it(
 	"populates live run pid, apps, services, profile and seed when detached child exits 0 on already-running stack",
 	async () => {
-		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
 		const { code, stdout } = await detachInProcess(
-			(
-				root,
-			) => `import { buildRunEntry, publishRun } from ${JSON.stringify(registry)};
+			(root) => `${RUN_IMPORTS}
 await publishRun({
-	...buildRunEntry({
+	...ownRunEntry({
 		sessionId: "already-up",
 		projectPrefix: "stub",
 		projectName: "stub-already",
 		profile: "core",
 		root: ${JSON.stringify(root)},
-		isWorktree: false,
 	}),
 	pid: ${process.pid},
 	apps: [{
@@ -949,14 +942,13 @@ it(
 	"waits for configured warm routes with --wait-warmed and surfaces 5xx warm failures",
 	async () => {
 		const detach = join(import.meta.dir, "dev-detach.ts");
-		const registry = join(import.meta.dir, "..", "core", "run-registry.ts");
 		const { code, stdout } = await detachInProcess(
 			(root) => `import { recordDetachedReport } from ${JSON.stringify(detach)};
-import { buildRunEntry, patchRun, publishRun } from ${JSON.stringify(registry)};
+${RUN_IMPORTS}
 const root = ${JSON.stringify(root)};
 recordDetachedReport(root, { expectApps: true, notStarted: ["mobile"] });
 await publishRun({
-	...buildRunEntry({ sessionId: "warm-fail", projectPrefix: "stub", projectName: "stub-warm", root, isWorktree: false }),
+	...ownRunEntry({ sessionId: "warm-fail", projectPrefix: "stub", projectName: "stub-warm", root }),
 	apps: [{
 		name: "admin",
 		pid: process.pid,

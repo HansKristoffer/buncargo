@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { AppConfig } from "../types";
-import { configuredPrimaryApp, resolvePrimaryApp } from "./primary-app";
+import { resolvePrimaryApp } from "./primary-app";
 
 const apps: Record<string, AppConfig> = {
 	api: { port: 3000, devCommand: "bun dev" },
@@ -39,13 +39,5 @@ describe("resolvePrimaryApp", () => {
 
 	it("returns nothing when there are no apps", () => {
 		expect(resolvePrimaryApp({ apps: {} })).toBeUndefined();
-	});
-});
-
-describe("configuredPrimaryApp", () => {
-	// Named hostnames read this: inferring a new owner for the bare
-	// `myapp.localhost` would silently move a name people have bookmarked.
-	it("never infers", () => {
-		expect(configuredPrimaryApp({})).toBeUndefined();
 	});
 });

@@ -3,11 +3,11 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startTimer } from "hanzio";
 import {
-	buildRunEntry,
 	patchRun,
 	publishRun,
 	type RunAppEntry,
 } from "../../core/run-registry";
+import { ownRunEntry } from "../../core/run-registry.testing";
 import { envWith, useTempDirs, useTempHome } from "../../core/test-env.testing";
 import { CLI, runCli } from "../cli.testing";
 import {
@@ -30,12 +30,11 @@ beforeEach(async () => {
 	writeFileSync(join(root, "package.json"), JSON.stringify({ workspaces: [] }));
 	// This test process stands in for the `dev` run, so the entry is live.
 	await publishRun({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId: "wait-session",
 			projectPrefix: "shop",
 			projectName: "shop",
 			root,
-			isWorktree: false,
 		}),
 		apps: [
 			{
@@ -438,12 +437,11 @@ describe("wait --seed", () => {
 
 	it("returns once the planned seed ends, at once when it already has", async () => {
 		await publishRun({
-			...buildRunEntry({
+			...ownRunEntry({
 				sessionId: "wait-session",
 				projectPrefix: "shop",
 				projectName: "shop",
 				root,
-				isWorktree: false,
 			}),
 			seedPlanned: true,
 			apps: [],

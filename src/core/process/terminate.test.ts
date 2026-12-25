@@ -173,8 +173,8 @@ describe("an unreadable identity", () => {
 		const identity = await readProcessIdentityAsync(pid);
 		const read = spyOn(
 			identities,
-			"readProcessIdentityAsync",
-		).mockResolvedValue(undefined);
+			"readProcessIdentitiesAsync",
+		).mockResolvedValue(new Map());
 		try {
 			const stopping = terminateProcessGroup(pid, identity ?? "", 0);
 			await expect(stopping).rejects.toBeInstanceOf(ProcessIdentityUnreadable);
@@ -189,9 +189,9 @@ describe("an unreadable identity", () => {
 	it("does not report a TERM-ignoring process stopped when it cannot confirm it before SIGKILL", async () => {
 		const pid = await spawnStubborn();
 		const identity = await readProcessIdentityAsync(pid);
-		const read = spyOn(identities, "readProcessIdentityAsync")
-			.mockResolvedValueOnce(identity)
-			.mockResolvedValue(undefined);
+		const read = spyOn(identities, "readProcessIdentitiesAsync")
+			.mockResolvedValueOnce(new Map([[pid, identity ?? ""]]))
+			.mockResolvedValue(new Map());
 		try {
 			await expect(
 				terminateProcessGroup(pid, identity ?? "", 0),
@@ -208,8 +208,8 @@ describe("an unreadable identity", () => {
 		const identity = await readProcessIdentityAsync(pid);
 		const read = spyOn(
 			identities,
-			"readProcessIdentityAsync",
-		).mockResolvedValue(undefined);
+			"readProcessIdentitiesAsync",
+		).mockResolvedValue(new Map());
 		const warn = spyOn(console, "warn").mockImplementation(() => {});
 		try {
 			await terminateOwnedProcess(new DetachedApp(pid, identity ?? ""), 0);

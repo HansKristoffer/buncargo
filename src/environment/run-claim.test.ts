@@ -97,6 +97,8 @@ describe("resolveClaimHold", () => {
 	});
 });
 
+const NO_EXPORTS = { exportedEnv: () => ({}) };
+
 describe("createRunClaimApi", () => {
 	function claimApi() {
 		return createRunClaimApi(
@@ -117,7 +119,7 @@ describe("createRunClaimApi", () => {
 				runtime: { name: "docker" },
 				runtimeBinary: "docker",
 			},
-			{},
+			NO_EXPORTS,
 			() => {
 				throw new Error("a services claim builds no app rows");
 			},
@@ -252,9 +254,10 @@ describe("a claim's lifecycle and its apps", () => {
 			publicUrls: {},
 			services,
 			hosts: null,
+			containerRuntime: "docker",
 			resolvePrimaryApp: () => undefined,
 		});
-		const api = createRunClaimApi(ctx, {}, source);
+		const api = createRunClaimApi(ctx, NO_EXPORTS, source);
 		return api;
 	}
 	const worker = (exclusive?: string) =>

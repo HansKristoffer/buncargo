@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { readCurrentProcessIdentity } from "../process-identity";
+import { readProcessIdentity } from "../process-identity";
 import { envWith, useTempHome } from "../test-env.testing";
 import { getRoutesPath } from "./paths";
 import {
@@ -354,7 +354,7 @@ describe("registry writers", () => {
 			[
 				appRoute({
 					pid: process.pid,
-					processIdentity: readCurrentProcessIdentity(),
+					processIdentity: readProcessIdentity(process.pid),
 					root: "/other",
 				}),
 			],

@@ -5,13 +5,13 @@ import { resolveApps } from "../config/resolve";
 import { AppLogs } from "../core/process/app-logs";
 import { RunOutput } from "../core/process/run-output";
 import {
-	buildRunEntry,
 	findRunsByRoot,
 	patchRun,
 	publishRun,
 	type RunEntry,
 	retireRuns,
 } from "../core/run-registry";
+import { ownRunEntry } from "../core/run-registry.testing";
 import { until, useTempDirs } from "../core/test-env.testing";
 import {
 	attachedAppState,
@@ -31,12 +31,11 @@ function stubRun(
 	overrides: Partial<RunEntry> & { sessionId: string },
 ): RunEntry {
 	return {
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId: overrides.sessionId,
 			projectPrefix: "app",
 			projectName: "app-dev",
 			root: "/repo",
-			isWorktree: false,
 		}),
 		...overrides,
 	};

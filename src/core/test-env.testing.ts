@@ -292,24 +292,15 @@ export interface TestClock extends Clock {
 /** A deterministic virtual clock that advances only when told. */
 export function createTestClock(initialNow = 0): TestClock {
 	let current = initialNow;
-	let nextId = 1;
-	const timers: { id: number; at: number; fire: () => void }[] = [];
+	const timers: { at: number; fire: () => void }[] = [];
 
 	const takeNextDue = (limit: number) => {
-		let bestIndex = -1;
-		for (let i = 0; i < timers.length; i++) {
-			const entry = timers[i];
-			if (entry.at > limit) continue;
-			if (
-				bestIndex === -1 ||
-				entry.at < timers[bestIndex].at ||
-				(entry.at === timers[bestIndex].at && entry.id < timers[bestIndex].id)
-			) {
-				bestIndex = i;
-			}
-		}
-		if (bestIndex === -1) return undefined;
-		return timers.splice(bestIndex, 1)[0];
+		// Timers due at one time fire in the order they were set: sort is stable.
+		const [next] = timers
+			.filter((timer) => timer.at <= limit)
+			.sort((a, b) => a.at - b.at);
+		if (next) timers.splice(timers.indexOf(next), 1);
+		return next;
 	};
 
 	const flushMicrotasks = async () => {
@@ -319,7 +310,7 @@ export function createTestClock(initialNow = 0): TestClock {
 	return {
 		now: () => current,
 		setTimer(fire, ms) {
-			const entry = { id: nextId++, at: current + Math.max(0, ms), fire };
+			const entry = { at: current + Math.max(0, ms), fire };
 			timers.push(entry);
 			return () => {
 				const index = timers.indexOf(entry);

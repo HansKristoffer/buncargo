@@ -6,7 +6,6 @@ import {
 	highlightLogLine,
 	isBlankLogLine,
 	prefixWidth,
-	scheduleLog,
 	supportsHyperlinks,
 } from "./style";
 
@@ -38,15 +37,9 @@ describe("formatPrefixedLine", () => {
 		const line = highlightLogLine(
 			"[INFO ] listening on http://localhost:11700/",
 		);
-		// Asserted on the stripped text, not the raw string. Highlighting puts
-		// the port in its own colour, so with colour on the URL is literally
-		// `…localhost:<esc>11700<esc>/` and never appears as one substring.
-		// That is why asserting `line.toContain(url)` passed through a pipe and
-		// failed on a runner that advertises colour support.
 		expect(Bun.stripANSI(line)).toBe(
 			"[INFO ] listening on http://localhost:11700/",
 		);
-		expect(Bun.stripANSI(line)).toContain("http://localhost:11700/");
 		if (colorEnabled()) {
 			expect(line).not.toBe(Bun.stripANSI(line));
 		}
@@ -79,17 +72,5 @@ describe("supportsHyperlinks", () => {
 		expect(supportsHyperlinks({ isTTY: true }, {})).toBe(true);
 		expect(supportsHyperlinks({ isTTY: false }, {})).toBe(false);
 		expect(supportsHyperlinks({ isTTY: true }, { NO_COLOR: "1" })).toBe(false);
-	});
-});
-
-describe("scheduleLog", () => {
-	it("does not write when cancelled before the delay", async () => {
-		let fired = false;
-		const cancel = scheduleLog(40, () => {
-			fired = true;
-		});
-		cancel();
-		await Bun.sleep(60);
-		expect(fired).toBe(false);
 	});
 });

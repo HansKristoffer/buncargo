@@ -82,7 +82,7 @@ export interface ExecInServiceRequest {
 
 export interface ServiceDiagnosisRequest {
 	signal?: AbortSignal;
-	timeoutMs?: number;
+	timeoutMs: number;
 	projectName: string;
 	serviceName: string;
 	root?: string;

@@ -1,12 +1,9 @@
-import { constants, existsSync } from "node:fs";
 import {
 	chmod,
-	copyFile,
 	lstat,
 	mkdir,
 	mkdtemp,
 	open,
-	readdir,
 	rename,
 	rm,
 } from "node:fs/promises";
@@ -21,6 +18,7 @@ import { isInstalledTool, toolBinaryFingerprint } from "./tool-binary";
 
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
 export type ToolFetch = (
 	url: string,
 	options: RequestInit,
@@ -34,7 +32,6 @@ export async function downloadToolAsset(
 		fetch?: ToolFetch;
 		timeoutMs?: number;
 		maxBytes?: number;
-		maxRedirects?: number;
 		sha256?: string;
 		signal?: AbortSignal;
 	} = {},
@@ -78,8 +75,7 @@ export async function downloadToolAsset(
 
 			await response.body?.cancel();
 			const location = response.headers.get("location");
-			const outOfRedirects = redirects >= (options.maxRedirects ?? 5);
-			if (!location || outOfRedirects) {
+			if (!location || redirects >= MAX_REDIRECTS) {
 				throw new Error(
 					"Tool download exceeded its redirect limit or omitted the redirect location",
 				);
@@ -161,11 +157,6 @@ async function verifyBinary(
 	expected: RegExp,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const stat = await lstat(path);
-	if (!stat.isFile() || stat.size === 0) {
-		throw new Error("Downloaded tool is not a regular executable file");
-	}
-
 	const { stdout, stderr } = await execAsync(
 		[path, ...args],
 		dirname(path),
@@ -203,7 +194,6 @@ export interface ToolInstallOptions {
 	/** The asset's sha256: pinned, or read from its release. Nothing unverified is executed. */
 	sha256: string | PublishedDigest;
 	fetch?: ToolFetch;
-	timeoutMs?: number;
 	signal?: AbortSignal;
 }
 
@@ -322,7 +312,6 @@ export async function installTool(
 				await downloadToolAsset(options.url, asset, {
 					fetch: options.fetch,
 					sha256: digest,
-					timeoutMs: options.timeoutMs,
 					signal: options.signal,
 				});
 
@@ -347,16 +336,6 @@ export async function installTool(
 				chownToInvokingUser(executable);
 				options.signal?.throwIfAborted();
 
-				if (existsSync(to)) {
-					// Only the copy being replaced now is kept to look at, so
-					// replacements do not pile up beside the tool.
-					await removeQuarantines(to);
-					const quarantine = `${to}${QUARANTINE_INFIX}${Date.now()}-${process.pid}`;
-					await copyFile(to, quarantine, constants.COPYFILE_EXCL);
-					await chmod(quarantine, 0o600);
-					chownToInvokingUser(quarantine);
-				}
-
 				await rename(executable, to);
 				await writeReceipt(to, options.expectedVersion.source);
 				return to;
@@ -365,22 +344,9 @@ export async function installTool(
 			}
 		},
 		{
-			timeoutMs: (options.timeoutMs ?? DOWNLOAD_TIMEOUT_MS) + 60_000,
+			timeoutMs: DOWNLOAD_TIMEOUT_MS + 60_000,
 			signal: options.signal,
 		},
-	);
-}
-
-/** A replaced executable, kept beside the tool as `<tool>.invalid-<time>-<pid>`. */
-const QUARANTINE_INFIX = ".invalid-";
-
-async function removeQuarantines(to: string): Promise<void> {
-	const prefix = `${basename(to)}${QUARANTINE_INFIX}`;
-	const names = await readdir(dirname(to));
-	await Promise.all(
-		names
-			.filter((name) => name.startsWith(prefix))
-			.map((name) => rm(join(dirname(to), name), { force: true })),
 	);
 }
 

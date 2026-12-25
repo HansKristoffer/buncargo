@@ -1114,9 +1114,6 @@ export function createLifecycleApi(
 
 	function stop(stopOptions: StopOptions = {}): Promise<void> {
 		return coordinator.stop(async () => {
-			// A claim lives as long as its directory, and a CI runner's persists
-			// between jobs: kept, its claims and every E2E stack's would fill the
-			// machine's blocks.
 			const releaseClaim = ctx.captureThrowawayClaim();
 			if (await stopEnvironment(stopOptions)) await releaseClaim();
 		}, stopOptions.signal);

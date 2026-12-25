@@ -9,22 +9,10 @@ import { configPathOverride } from "./runtime-flags";
 import { workspaceId } from "./workspace-identity";
 
 /**
- * Where buncargo keeps state on disk, in one place.
- *
- * Two directories, deliberately named the same:
- *
- * - `~/.buncargo/` is machine-wide: the hosts route registry, the run
- *   registry, the daemon config and the downloaded tools. Every checkout on
- *   the machine shares it, so entries carry an owner and are pruned.
- * - `<root>/.buncargo/` is per-checkout: the port lockfile, the tunnel
- *   registry, typecheck timings. It is `.gitignore`d and disposable.
- *
- * Path getters live here; the filenames stay with the module that owns each
- * file.
- *
- * The user-identity helpers live here too because they are what makes a path
- * correct under `sudo`: the daemon runs as root and must still read and write
- * the invoking user's `~/.buncargo`.
+ * Where buncargo keeps state on disk: `~/.buncargo/` for the machine,
+ * `<root>/.buncargo/` per checkout. The filenames stay with the module that
+ * owns each file. The user-identity helpers are here because the root daemon
+ * must still read and write the invoking user's `~/.buncargo`.
  */
 
 export const STATE_DIRNAME = ".buncargo";
@@ -95,11 +83,9 @@ function runHomeLookup(command: string): string | undefined {
 }
 
 /**
- * Ask the platform where a user's home is, at most once per user.
- *
- * Every call forks, and forking repeatedly out of a multithreaded runtime can
- * deadlock the child before it reaches `exec`, so this must stay off any hot
- * path, see {@link resolveUserHome}.
+ * Ask the platform where a user's home is, at most once per user: every call
+ * forks, and forking repeatedly out of a multithreaded runtime can deadlock
+ * the child before it reaches `exec`.
  */
 function lookupUserHome(user: string): string | undefined {
 	const cached = homeLookupCache.get(user);
@@ -128,22 +114,17 @@ export function resolveUserHome(
 	const home = env.HOME?.trim();
 	if (!sudoUser) return home || homedir();
 
-	// A caller that already put the invoking user's home in HOME means it, and
-	// the launchd/systemd service does exactly that. Looking the user up anyway
-	// would fork on every path getter below, several times per second in the
-	// daemon's reload loop, and those forks deadlock the daemon.
+	// The launchd/systemd service puts the invoking user's home in HOME, so the
+	// daemon's reload loop never forks for a lookup.
 	if (home && !ROOT_HOMES.has(home)) return home;
 
 	return lookupUserHome(sudoUser) ?? home ?? homedir();
 }
 
 /**
- * `~/.buncargo`, machine-wide state shared by every checkout.
- *
- * Relocated by pointing `HOME` somewhere else, which is how the tests keep off
- * the developer's real registry. Deliberately not a dedicated override: a
- * second mechanism that outranks `HOME` leaks between test files, and the
- * hosts daemon resolves this path independently under `sudo`.
+ * `~/.buncargo`, machine-wide state shared by every checkout. Tests relocate
+ * it through `HOME`: a dedicated override that outranks `HOME` leaks between
+ * test files.
  */
 export function getStateDir(home = resolveUserHome()): string {
 	return join(home, STATE_DIRNAME);
@@ -189,15 +170,15 @@ function realpathThroughAncestor(path: string): string {
 	}
 }
 
-/** True when `target` is equal to or inside `parent` as the two are spelled: no symlink is followed. */
-export function isLexicallyInside(parent: string, target: string): boolean {
+/** Whether `target` is `parent` or inside it, by spelling alone; a folder named `..x` is inside. */
+export function isInside(parent: string, target: string): boolean {
 	const rel = relative(parent, target);
 	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-/** True when `target` is equal to or inside `parent` (after canonicalizing symlinks). */
+/** {@link isInside} after canonicalizing symlinks. */
 export function isPathInside(parent: string, target: string): boolean {
-	return isLexicallyInside(
+	return isInside(
 		realpathThroughAncestor(parent),
 		realpathThroughAncestor(target),
 	);
@@ -236,17 +217,7 @@ export function clearExternalCheckouts(): void {
 
 /**
  * Whether per-checkout state for `root` belongs in `~/.buncargo/external/<hash>/`
- * instead of `<root>/.buncargo/`:
- *
- * 1. In-process `loadDevEnv({ configPath })` decision recorded via {@link markExternalCheckout}.
- * 2. Explicit `BUNCARGO_CONFIG` for this checkout (when `process.cwd()` is inside
- *    `root`, or `root` has neither an in-repo config nor `<root>/.buncargo`).
- *    Unrelated checkouts inspected by `ls`, `doctor`, `links` or `gc` keep their
- *    own in-repo state.
- * 3. In-repo `dev.config.ts` / `dev.config.js` in `root` → in-repo (always wins over `~/.buncargo/configs/`).
- * 4. Existing `~/.buncargo/external/<hash>/` (with no `<root>/.buncargo`) → external,
- *    so `stop`, `logs`, `restart`, `wait`, `gc` and the watchdog stay consistent without `--config`.
- * 5. Matching user-level config under `~/.buncargo/configs/` → external.
+ * instead of `<root>/.buncargo/`.
  */
 export function usesExternalProjectState(
 	root: string,
@@ -260,6 +231,8 @@ export function usesExternalProjectState(
 
 	const envConfig = configPathOverride(env);
 	if (envConfig !== undefined) {
+		// Unrelated checkouts that `ls`, `doctor`, `links` or `gc` inspect keep
+		// their own in-repo state.
 		const inActiveCheckout = isPathInside(canonicalRoot, process.cwd());
 		const hasLocalRepoState =
 			hasInRepoConfig(canonicalRoot) ||
@@ -272,6 +245,7 @@ export function usesExternalProjectState(
 
 	if (hasInRepoConfig(canonicalRoot)) return false;
 
+	// So `stop`, `logs`, `gc` and the watchdog find the state without `--config`.
 	const externalDir = getExternalProjectStateDir(canonicalRoot, home);
 	if (
 		existsSync(externalDir) &&
@@ -285,11 +259,7 @@ export function usesExternalProjectState(
 	);
 }
 
-/**
- * Per-checkout state directory: `<root>/.buncargo` for in-repo configs, or
- * `~/.buncargo/external/<checkout-hash>` when running with an external config
- * so zero files are created inside `root`.
- */
+/** The checkout's state directory, wherever {@link usesExternalProjectState} puts it. */
 export function getProjectStateDir(root: string): string {
 	return usesExternalProjectState(root)
 		? getExternalProjectStateDir(root)
@@ -313,16 +283,9 @@ export function projectStateRelPath(...segments: string[]): string {
 const reportedChownFailures = new Set<string>();
 
 /**
- * Hand a root-written file back to the invoking user.
- *
- * Uses `chownSync` rather than shelling out to `chown`: this runs after every
- * write the daemon makes, and forking that often out of a multithreaded
- * runtime can deadlock before the child reaches `exec`.
- *
- * A failure is not fatal here but is never harmless: the file stays root-owned
- * and the user's next `buncargo dev` fails to write it with a bare `EACCES`
- * that points nowhere. Only reachable under `sudo`, where stderr is the
- * service log.
+ * Hand a root-written file back to the invoking user, with `chownSync` because
+ * the daemon must not fork after every write ({@link lookupUserHome}). A
+ * failure is logged: the user's next `buncargo dev` would hit a bare `EACCES`.
  */
 export function chownToInvokingUser(path: string): void {
 	const { env } = process;

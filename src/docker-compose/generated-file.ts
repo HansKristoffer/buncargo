@@ -4,7 +4,7 @@ import { markCheckoutTempDir } from "../core/checkout-temp-dirs";
 import { writeFileAtomicSync } from "../core/registry-file";
 import {
 	getProjectStateDir,
-	isLexicallyInside,
+	isInside,
 	isUnderExternalStateDir,
 	projectStateFilePath,
 } from "../core/state-paths";
@@ -31,7 +31,7 @@ export function getGeneratedComposePath(
 			? projectStateFilePath(root, GENERATED_COMPOSE_FILENAME)
 			: resolve(root, generatedFile);
 
-	const composeFileArg = isLexicallyInside(root, absolutePath)
+	const composeFileArg = isInside(root, absolutePath)
 		? relative(root, absolutePath)
 		: absolutePath;
 

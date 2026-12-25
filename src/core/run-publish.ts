@@ -1,14 +1,6 @@
 import { getErrorMessage, typedSwitch } from "hanzio";
 import { serviceContainerName } from "../container-runtime/container-name";
-import type {
-	AnyDevEnvironment,
-	BuncargoIntegration,
-	ContainerRuntimeName,
-	NamedHost,
-	PortAllocationMode,
-	ResolvedApp,
-	ResolvedService,
-} from "../types";
+import type { AnyDevEnvironment, ResolvedApp } from "../types";
 import {
 	environmentOpenUrl,
 	type OpenUrlSource,
@@ -34,72 +26,42 @@ import {
 	type RunServiceEntry,
 } from "./run-registry";
 import { detachedRunMode, hostsMode } from "./runtime-flags";
-import { describeService } from "./service-identity";
+import { serviceTablePlusUrl } from "./service-identity";
 import { defaultServiceProtocol } from "./service-presets";
 import { formatWarn } from "./style";
 import { DETACHED_IDLE_LIMIT_MS } from "./watchdog-constants";
 
 /**
- * Publishing a run and its apps into the run registry.
- *
- * The entry records a *process*: its pid, the interpreter that started it,
- * the apps it chose to spawn. The environment's claim (`run-claim.ts`) is the
- * smaller entry a run publishes before its containers exist; this is the one
- * it publishes once it knows which apps it runs, on the same session.
- *
- * Every function here swallows its own failures. The registry is what powers
- * `runs`, `stop` and the menu bar; none of them is worth failing a dev run
- * over, and a run that started servers but could not write a status file is
- * still a working dev environment.
+ * Publishing a run and its apps into the run registry, over the claim
+ * `run-claim.ts` published before the containers existed. Every failure here is
+ * only a warning: a run whose status file could not be written still works.
  */
 
-/** What a run publishes the exported env of; all of it without one. */
-interface ExportSelection {
-	apps?: readonly string[];
-	services?: readonly string[];
-	production?: boolean;
-}
+/** The part of an environment a run entry is built from. */
+export type RunSource = Pick<
+	AnyDevEnvironment,
+	| "sessionId"
+	| "containerRuntime"
+	| "containerRuntimeBinary"
+	| "projectPrefix"
+	| "projectName"
+	| "root"
+	| "isWorktree"
+	| "portMode"
+	| "ports"
+	| "urls"
+	| "loopbackUrls"
+	| "publicUrls"
+	| "services"
+	| "integrations"
+	| "workspaceId"
+	| "details"
+	| "hosts"
+	| "resolvePrimaryApp"
+>;
 
-/**
- * The part of a `DevEnvironment` a run entry is built from.
- *
- * Structural rather than `DevEnvironment<...>` with its keys widened: the
- * environment's app/service key positions appear in both parameter and return
- * types, so a widened version of it is not a supertype of a specific one. This
- * lists what is read and nothing else.
- */
-export interface RunSource {
-	/** The session the environment already claimed its containers under. */
-	readonly sessionId: string;
-	readonly containerRuntime?: ContainerRuntimeName;
-	readonly containerRuntimeBinary?: string;
-	readonly projectPrefix: string;
-	readonly projectName: string;
-	readonly projectSuffix?: string;
-	readonly profile?: string;
-	readonly root: string;
-	readonly isWorktree: boolean;
-	readonly portMode: PortAllocationMode;
-	readonly ports: Readonly<Record<string, number>>;
-	readonly urls: Readonly<Record<string, string>>;
-	readonly loopbackUrls: Readonly<Record<string, string>>;
-	readonly publicUrls: Readonly<Record<string, string | undefined>>;
-	readonly services: Readonly<Record<string, ResolvedService>>;
-	/** Integrations record their own fields on each app's entry, by name (`integrations.expo`). */
-	readonly integrations?: readonly BuncargoIntegration[];
-	readonly workspaceId: string;
-	details(): Record<string, string>;
-	/** Non-secret shared env vars (`exportEnv`, integrations) published for linked checkouts. */
-	exportedEnv?(selection?: ExportSelection): Record<string, string>;
-	readonly hosts: {
-		readonly active: boolean;
-		readonly tld: string;
-		readonly plan: readonly NamedHost[];
-		readonly mode: "loopback" | "tailscale";
-		readonly tailscaleUrls: Readonly<Record<string, string>>;
-	} | null;
-	resolvePrimaryApp(selected?: readonly string[]): string | undefined;
-}
+/** Reads the non-secret env (`exportEnv`, integrations) a run publishes for linked checkouts. */
+type ReadExports = () => Record<string, string>;
 
 function reportFailure(action: string, error: unknown): void {
 	const message = getErrorMessage(error);
@@ -121,14 +83,13 @@ function runDetails(env: Pick<RunSource, "details">): {
 	}
 }
 
-/** Non-secret exported env for linked checkouts; best-effort like details. */
-function runExports(
-	env: Pick<RunSource, "exportedEnv">,
-	selection?: ExportSelection,
-): { exports?: Record<string, string> } {
+/** A run's exported env as an entry or patch carries it; best-effort like details. */
+export function runExports(read: ReadExports): {
+	exports?: Record<string, string>;
+} {
 	try {
-		const values = env.exportedEnv?.(selection) ?? {};
-		return Object.keys(values).length > 0 ? { exports: values } : {};
+		const exports = read();
+		return Object.keys(exports).length > 0 ? { exports } : {};
 	} catch {
 		return {};
 	}
@@ -184,20 +145,13 @@ function namedHostnames(hosts: RunSource["hosts"]): Map<string, string> {
 function endpointReader(env: RunSource) {
 	const hostnames = namedHostnames(env.hosts);
 
-	return (name: string) => {
-		const port = env.ports[name];
-		const loopbackUrl =
-			port === undefined
-				? undefined
-				: (env.loopbackUrls[name] ?? `http://localhost:${port}`);
-		return {
-			port,
-			url: env.urls[name] ?? loopbackUrl,
-			loopbackUrl,
-			publicUrl: env.publicUrls[name],
-			hostname: hostnames.get(name),
-		};
-	};
+	return (name: string) => ({
+		port: env.ports[name],
+		url: env.urls[name],
+		loopbackUrl: env.loopbackUrls[name],
+		publicUrl: env.publicUrls[name],
+		hostname: hostnames.get(name),
+	});
 }
 
 function appEntries(
@@ -258,7 +212,7 @@ function serviceEntries(
 		.filter(([name]) => serviceNames.includes(name))
 		.map(([name, service]) => {
 			const endpoint = endpointOf(name);
-			const { preset, tablePlusUrl } = describeService({
+			const tablePlusUrl = serviceTablePlusUrl({
 				name,
 				service,
 				port: endpoint.port,
@@ -267,15 +221,16 @@ function serviceEntries(
 			return {
 				name,
 				kind: service.kind === "job" ? "job" : undefined,
-				preset,
+				preset: service.preset,
 				protocol:
 					service.port === undefined
 						? defaultServiceProtocol(service.preset)
 						: service.exposeProtocol,
 				stack: service.kind === "external" ? service.stack : undefined,
 				container:
-					env.containerRuntime && service.kind !== "external"
-						? {
+					service.kind === "external"
+						? undefined
+						: {
 								runtime: env.containerRuntime,
 								binary: env.containerRuntimeBinary,
 								service: service.serviceName,
@@ -284,8 +239,7 @@ function serviceEntries(
 									env.projectName,
 									service,
 								),
-							}
-						: undefined,
+							},
 				...endpoint,
 				tablePlusUrl,
 				status: "ready",
@@ -302,8 +256,9 @@ interface PublishRunInput {
 	attached?: string;
 	/** The config's tasks, which BuncargoBar offers to run. */
 	tasks?: Readonly<Record<string, { readonly description?: string }>>;
-	/** Whether apps run in production build mode. */
-	production?: boolean;
+	suffix?: string;
+	profile?: string;
+	exportedEnv: ReadExports;
 	/** See {@link RunEntry.seedPlanned}. */
 	seedPlanned?: boolean;
 }
@@ -327,69 +282,50 @@ function detachedFields(
 	};
 }
 
-/** Write this run into the registry. Returns the entry, or `undefined` on failure. */
+/** Write this run into the registry. */
 export async function publishCurrentRun(
 	env: RunSource,
 	input: PublishRunInput,
-): Promise<RunEntry | undefined> {
-	try {
-		return await writeRun(env, input);
-	} catch (error) {
-		reportFailure("write", error);
-		return undefined;
-	}
-}
-
-/**
- * Build and store the entry.
- *
- * Split out so {@link publishCurrentRun} can wrap *construction* too: reading
- * URLs and git state off a half-built environment is as capable of throwing as
- * the write is, and neither may take a dev run down.
- */
-async function writeRun(
-	env: RunSource,
-	input: PublishRunInput,
-): Promise<RunEntry> {
+): Promise<void> {
 	const reused = new Set(input.reusedNames);
 	const tasks = Object.entries(input.tasks ?? {}).map(([name, task]) => ({
 		name,
 		description: task.description || undefined,
 	}));
 
-	const entry: RunEntry = {
-		...(await buildRunEntryAsync({
+	// Building the entry reads URLs and Git state, which can throw like the write.
+	try {
+		const entry = await buildRunEntryAsync({
 			sessionId: env.sessionId,
 			projectPrefix: env.projectPrefix,
 			projectName: env.projectName,
-			suffix: env.projectSuffix,
-			profile: env.profile,
+			suffix: input.suffix,
+			profile: input.profile,
 			root: env.root,
 			isWorktree: env.isWorktree,
-		})),
-		branch: readGitBranch(env.root),
-		...detachedFields(env.hosts),
-		primaryApp: env.resolvePrimaryApp(Object.keys(input.apps)),
-		hosts: env.hosts ? { active: env.hosts.active, tld: env.hosts.tld } : null,
-		seedPlanned: input.seedPlanned || undefined,
-		apps: appEntries(env, {
-			apps: input.apps,
-			attached: input.attached,
-			statusFor: (name) => (reused.has(name) ? "reused" : "starting"),
-		}),
-		services: serviceEntries(env, input.serviceNames),
-		...runExports(env, {
-			apps: Object.keys(input.apps),
-			services: input.serviceNames,
-			production: input.production,
-		}),
-		...runDetails(env),
-		tasks: tasks.length > 0 ? tasks : undefined,
-	};
-
-	await describeRun(entry);
-
-	return entry;
+		});
+		await describeRun({
+			...entry,
+			branch: readGitBranch(env.root),
+			...detachedFields(env.hosts),
+			primaryApp: env.resolvePrimaryApp(Object.keys(input.apps)),
+			hosts: env.hosts
+				? { active: env.hosts.active, tld: env.hosts.tld }
+				: null,
+			seedPlanned: input.seedPlanned || undefined,
+			apps: appEntries(env, {
+				apps: input.apps,
+				attached: input.attached,
+				statusFor: (name) => (reused.has(name) ? "reused" : "starting"),
+			}),
+			services: serviceEntries(env, input.serviceNames),
+			...runExports(input.exportedEnv),
+			...runDetails(env),
+			tasks: tasks.length > 0 ? tasks : undefined,
+		});
+	} catch (error) {
+		reportFailure("write", error);
+	}
 }
 
 /** The part of an environment a patch needs: which session to write to. */
@@ -465,11 +401,8 @@ export async function flushRunPatches(run: RunSession): Promise<void> {
 }
 
 /**
- * Record a spawned app's pid together with its birth identity.
- *
- * `stop` refuses to signal an app whose entry has no identity, since a bare
- * pid may by then belong to something else. A pid recorded alone would make
- * the menu bar's Stop refuse the app.
+ * Record a spawned app's pid; the write adds its birth identity, without which
+ * `stop` refuses to signal it.
  */
 export async function recordAppSpawn(
 	run: RunSession,
@@ -482,11 +415,7 @@ export async function recordAppSpawn(
 	});
 }
 
-/**
- * What the spawner reports, recorded on the run's app rows: one rule for
- * `buncargo dev` and a library `start()`. Each write is queued, never
- * awaited: nothing about starting servers may wait on a status file.
- */
+/** What the spawner reports, queued onto the run's app rows; starting servers never awaits a write. */
 export function appRowEvents(
 	run: RunSession,
 ): Required<Pick<StartDevServersOptions, "onAppPhase" | "onMilestone">> {
@@ -531,16 +460,11 @@ export function appRowEvents(
 	};
 }
 
-/**
- * Record each app's public URL and what "open" now means for it, once
- * tunnels have opened: the run was published before they had URLs, so
- * BuncargoBar would otherwise keep opening loopback.
- */
+/** Record each app's public URL and what "open" now means for it, once tunnels have opened. */
 export async function recordAppUrls(
-	env: RunSession &
-		OpenUrlSource &
-		Pick<RunSource, "publicUrls" | "exportedEnv">,
+	env: RunSession & OpenUrlSource & Pick<RunSource, "publicUrls">,
 	names: readonly string[],
+	exportedEnv: ReadExports,
 ): Promise<void> {
 	const apps = names.flatMap((name) => {
 		const publicUrl = env.publicUrls[name];
@@ -550,23 +474,19 @@ export async function recordAppUrls(
 	});
 
 	if (apps.length > 0) {
-		await patchCurrentRun(env, { apps, ...runExports(env) });
+		await patchCurrentRun(env, { apps, ...runExports(exportedEnv) });
 	}
 }
 
 /**
- * Record a captured value: in `captures`, and as the app's `publicUrl` when
- * it is one, so BuncargoBar shows the preview URL like a tunnel's. Refreshes
- * the labelled rows too, since those are mostly captures. A `secret` capture
- * is not recorded at all.
+ * Record a captured value: in `captures`, and as the app's `publicUrl` when it
+ * is one. A `secret` capture is not recorded at all.
  */
 export async function recordRunCapture(
-	env: RunSession &
-		Pick<RunSource, "details" | "exportedEnv"> & {
-			readonly apps: Readonly<Record<string, ResolvedApp>>;
-		},
+	env: RunSession & Pick<AnyDevEnvironment, "apps" | "details">,
 	app: string,
 	captured: CapturedValue,
+	exportedEnv: ReadExports,
 ): Promise<void> {
 	if (env.apps[app]?.captures?.[captured.name]?.secret) return;
 	const captures = { [captured.name]: captured.value };
@@ -580,7 +500,7 @@ export async function recordRunCapture(
 	});
 	await patchCurrentRun(env, {
 		...recorded,
-		...runExports(env),
+		...runExports(exportedEnv),
 		...runDetails(env),
 	});
 }

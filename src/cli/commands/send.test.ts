@@ -2,7 +2,8 @@ import { beforeAll, expect, it, spyOn } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { RunOutput } from "../../core/process/run-output";
-import { buildRunEntry, publishRun } from "../../core/run-registry";
+import { publishRun } from "../../core/run-registry";
+import { ownRunEntry } from "../../core/run-registry.testing";
 import { useTempDirs, useTempHome, withEnv } from "../../core/test-env.testing";
 import { runCommand } from "../command-spec";
 import { sendRefusal } from "../dev-output";
@@ -24,12 +25,11 @@ it("exits by what became of the keys", async () => {
 	const root = join(dir, "checkout");
 	mkdirSync(root);
 	await publishRun({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId: "send-run",
 			projectPrefix: "send",
 			projectName: "send",
 			root,
-			isWorktree: false,
 		}),
 		apps: [
 			{ name: "expo", kind: "worker", pid: process.pid, status: "ready" },

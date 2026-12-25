@@ -1,12 +1,4 @@
-/**
- * The watchdog process: sweep unowned container stacks until there is
- * nothing left to watch.
- *
- * It holds no per-project state. Every tick lists the buncargo containers on
- * each runtime, compares them with the run registry, and tears down what the
- * sweep condemns. The loop itself lives in `watchdog-loop.ts`; this file is
- * only the process around it.
- */
+/** The watchdog process around `watchdog-loop.ts`: its locks, pid file and signals. */
 
 import { appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { getErrorMessage, isRecord, promiseTimeout } from "hanzio";
@@ -27,7 +19,7 @@ import { recordEvents, removalActor } from "./removal-log";
 import { lastCheckoutCommandAt } from "./run-activity";
 import {
 	createRunLimiter,
-	readConnectionActivity,
+	readRunConnections,
 	terminateRun,
 } from "./run-limits";
 import { readAllRuns, runLivenessAsync } from "./run-registry";
@@ -63,7 +55,7 @@ const stopRuns = createRunLimiter({
 	checkoutPresence,
 	lastCommandAt: lastCheckoutCommandAt,
 	readProxyActivity,
-	readConnections: readConnectionActivity,
+	readConnections: readRunConnections,
 	stopRun: terminateRun,
 	recordStops: (records) => recordEvents(records),
 	now: Date.now,
@@ -149,8 +141,6 @@ function watch(owner: object): Promise<void> {
 	});
 }
 
-// The lock held for the runner's lifetime is the startup claim, and the
-// kernel releases it after a crash; a PID file alone cannot provide either.
 withFileLock(
 	getWatchdogLockFile(),
 	async () => {

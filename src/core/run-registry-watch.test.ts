@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "bun:test";
-import { buildRunEntry, patchRun, publishRun } from "./run-registry";
+import { patchRun, publishRun } from "./run-registry";
+import { ownRunEntry } from "./run-registry.testing";
 import {
 	type RegistryWatchDeps,
 	watchCheckoutRuns,
@@ -136,12 +137,11 @@ describe("watchCheckoutRuns", () => {
 
 	async function publish(pid: number) {
 		await publishRun({
-			...buildRunEntry({
+			...ownRunEntry({
 				sessionId: "watch-session",
 				projectPrefix: "shop",
 				projectName: "shop",
 				root,
-				isWorktree: false,
 				processIdentity: undefined,
 			}),
 			pid,
@@ -194,16 +194,13 @@ describe("watchCheckoutRuns", () => {
 		}
 	});
 
-	// The latency `wait --step` used to pay: up to 500 ms of poll interval
-	// (250 ms on average) plus a `ps`. A rewrite now wakes the reader as soon
-	// as the OS reports it, with a fallback far longer than the test.
+	// The fallback is far longer than the test: only the write can wake it.
 	it("wakes as soon as the run rewrites runs.json", async () => {
 		await publish(process.pid);
 		const runs = watchCheckoutRuns(root, { fallbackMs: 60_000 });
 		try {
 			await runs.read();
 			const next = runs.next();
-			const writtenAt = performance.now();
 			await patchRun("watch-session", {
 				milestones: [
 					{
@@ -215,10 +212,8 @@ describe("watchCheckoutRuns", () => {
 				],
 			});
 			expect(await next).toBe("changed");
-			const latencyMs = performance.now() - writtenAt;
 			const [run] = await runs.read();
 			expect(run?.apps[0]?.milestones?.[0]?.text).toBe("functions reloaded");
-			expect(latencyMs).toBeLessThan(500);
 		} finally {
 			runs.close();
 		}

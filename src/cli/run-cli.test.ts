@@ -12,13 +12,13 @@ import { listRunLogDirs } from "../core/process/app-logs";
 import { isProcessAlive } from "../core/process/lifecycle";
 import * as promptModule from "../core/prompt";
 import {
-	buildRunEntry,
 	findRunsByRoot,
 	loadRuns,
 	patchRun,
 	publishRun,
 	retireRuns,
 } from "../core/run-registry";
+import { ownRunEntry } from "../core/run-registry.testing";
 import {
 	freePorts,
 	until,
@@ -252,7 +252,7 @@ function registerStubInternals(
 			runtime: { name: "docker" },
 			runtimeBinary: undefined,
 		},
-		{},
+		{ exportedEnv: () => ({}) },
 		() => env,
 	);
 	Object.assign(env, { sessionId: claim.sessionId });
@@ -622,12 +622,11 @@ async function publishTunnelOwner(
 	port: number,
 ): Promise<void> {
 	await publishRun({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId,
 			projectPrefix: "stub",
 			projectName: "stub-cli",
 			root,
-			isWorktree: false,
 		}),
 		apps: [
 			{
@@ -710,12 +709,11 @@ describe("runCli attaching to an existing running buncargo instance", () => {
 		);
 		try {
 			await publishRun({
-				...buildRunEntry({
+				...ownRunEntry({
 					sessionId: "existing-owner",
 					projectPrefix: "stub",
 					projectName: "stub-cli",
 					root,
-					isWorktree: false,
 				}),
 				apps: [
 					{
@@ -775,12 +773,11 @@ describe("runCli attaching to an existing running buncargo instance", () => {
 		);
 		try {
 			await publishRun({
-				...buildRunEntry({
+				...ownRunEntry({
 					sessionId: "existing-seeder",
 					projectPrefix: "stub",
 					projectName: "stub-cli",
 					root,
-					isWorktree: false,
 				}),
 				apps: [
 					{
@@ -859,12 +856,11 @@ describe("runCli attaching to an existing running buncargo instance", () => {
 					child.once("error", reject);
 				});
 				await publishRun({
-					...buildRunEntry({
+					...ownRunEntry({
 						sessionId: "existing-owner-takeover",
 						projectPrefix: "stub",
 						projectName: "stub-cli",
 						root,
-						isWorktree: false,
 					}),
 					apps: [
 						{
@@ -963,12 +959,11 @@ describe("runCli attaching to an existing running buncargo instance", () => {
 
 			// Live buncargo run exists, but --no-tui disables the TUI => prompts.
 			await publishRun({
-				...buildRunEntry({
+				...ownRunEntry({
 					sessionId: "existing-owner-notui",
 					projectPrefix: "stub",
 					projectName: "stub-cli",
 					root,
-					isWorktree: false,
 				}),
 				apps: [
 					{
@@ -1256,12 +1251,11 @@ describe("an app port held by a server failing its health check", () => {
 	it("takes over a detached sibling run's app without asking", async () => {
 		const said = await replaceUnhealthyApi(async (root, pid, port) => {
 			await publishRun({
-				...buildRunEntry({
+				...ownRunEntry({
 					sessionId: "unhealthy-sibling",
 					projectPrefix: "stub",
 					projectName: "stub-cli",
 					root,
-					isWorktree: false,
 				}),
 				detached: true,
 				apps: [

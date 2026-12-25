@@ -21,10 +21,8 @@ export interface ToolBinaryResolution {
 /**
  * Download target for a tool, under `~/.buncargo/bin`.
  *
- * Beside the certificates and the registry rather than in `tmpdir()`: macOS
- * clears `$TMPDIR`, and a cache that disappears takes named hosts down with it.
- * A run that has to widen the certificate for a new worktree hostname finds
- * no `mkcert` and falls back to `localhost:port`.
+ * Not in `tmpdir()`: macOS clears `$TMPDIR`, and a run that needs to widen the
+ * certificate without `mkcert` falls back to `localhost:port`.
  */
 export function toolCachePath(fileName: string): string {
 	return join(stateFilePath("bin"), fileName);

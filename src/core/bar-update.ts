@@ -10,21 +10,16 @@ import { chownToInvokingUser, stateFilePath } from "./state-paths";
 import { compareVersions } from "./version";
 
 /**
- * Deciding whether the installed BuncargoBar is too old, without costing
- * `buncargo dev` anything.
- *
- * The CLI is the only updater (see `core/menubar.ts`), so this is where "is the
- * app behind?" gets answered, in two tiers:
+ * Whether the installed BuncargoBar is too old. The CLI is its only updater
+ * (see `core/menubar.ts`), in two tiers:
  *
  * - **Required.** The app cannot decode the `runs.json` this CLI writes, so its
- *   menu is empty and the user has no way to know why. Updated without asking:
- *   they already opted into the app, and the alternative is a broken one.
+ *   menu is empty and the user has no way to know why. Updated without asking.
  * - **Optional.** The app works, a newer release exists. One hint line, once
  *   per release, never a download.
  *
- * Everything network lives behind a cache file, because `dev` runs far more
- * often than GitHub's 60-requests-per-hour-per-IP allowance for anonymous
- * callers, and a rate-limited check must not become a failed one.
+ * Everything network lives behind a cache file: `dev` runs far more often than
+ * GitHub's 60 anonymous requests per hour per IP allow.
  */
 
 const BAR_CHECK_FILENAME = "bar-check.json";

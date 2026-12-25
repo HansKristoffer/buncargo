@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withFileLock } from "./file-lock";
-import { isProcessAlive } from "./process/lifecycle";
 import { readProcessIdentity } from "./process-identity";
 import { publishRun } from "./run-registry";
 import { runEntry } from "./run-registry.testing";
@@ -18,6 +17,7 @@ import {
 	readWatchdogOwnerAsync,
 	resolveWatchdogRunnerPath,
 } from "./watchdog";
+import { stopWatchdog } from "./watchdog.testing";
 
 const getWatchdogPidAsync = async () =>
 	(await readWatchdogOwnerAsync())?.pid ?? null;
@@ -56,24 +56,6 @@ async function claimSomething(): Promise<void> {
 	);
 }
 
-/**
- * Stop the runner and wait until the process is gone, not just its pid file:
- * the runner deletes the file before it exits, and its lock is released only
- * on exit. A test that started the next runner in that gap found the lock
- * held, so nothing started, and read no pid.
- */
-async function stopWatchdog(): Promise<void> {
-	const pid = await getWatchdogPidAsync();
-	if (pid) process.kill(pid, "SIGTERM");
-
-	for (let i = 0; i < 200 && (await getWatchdogPidAsync()); i++) {
-		await Bun.sleep(10);
-	}
-	for (let i = 0; pid && i < 200 && isProcessAlive(pid); i++) {
-		await Bun.sleep(10);
-	}
-}
-
 /** The parent pids of `pid`, nearest first, up to init. */
 function ancestorsOf(pid: number): number[] {
 	const chain: number[] = [];
@@ -90,17 +72,6 @@ function ancestorsOf(pid: number): number[] {
 	}
 	return chain;
 }
-
-describe("resolveWatchdogRunnerPath", () => {
-	it("resolves a real runner file next to source or dist", () => {
-		const path = resolveWatchdogRunnerPath();
-		expect(existsSync(path)).toBe(true);
-		expect(
-			path.endsWith("watchdog-runner.ts") ||
-				path.endsWith("watchdog-runner.js"),
-		).toBe(true);
-	});
-});
 
 describe("ensureWatchdog", () => {
 	it("coalesces concurrent starts into one runner and is a no-op once it is up", async () => {
@@ -124,17 +95,14 @@ describe("ensureWatchdog", () => {
 	});
 
 	it("leaves the runner outside its own process tree", async () => {
-		// The failure this whole sweep exists for: an agent harness tearing a
-		// `buncargo dev` down with `pkill -P` enumerates children by parent
-		// pid. `detached` alone kept the watchdog a child, so the tree kill
-		// took the one process meant to outlive the run.
+		// An agent harness tears a `buncargo dev` down with `pkill -P`, which
+		// enumerates children by parent pid.
 		try {
 			await claimSomething();
 			await ensureWatchdog({ verbose: false });
 			const pid = await getWatchdogPidAsync();
 			expect(pid).not.toBeNull();
 			const ancestors = ancestorsOf(pid as number);
-			expect(ancestors[0]).not.toBe(process.pid);
 			// Reparented the moment the intermediate exited: to init/launchd, or
 			// to a subreaper such as a systemd user manager, never to us.
 			expect(ancestors).not.toContain(process.pid);
@@ -143,8 +111,6 @@ describe("ensureWatchdog", () => {
 		}
 	});
 
-	// The log was truncated at every start, so it rarely still covered the
-	// incident it was read for.
 	it("keeps the log across watchdogs, moving one past its cap aside", async () => {
 		const logFile = getWatchdogLogFile();
 		try {
@@ -198,8 +164,7 @@ describe("the watchdog runner", () => {
 	useTempHome();
 
 	it("exits without sweeping once the process it may not outlive has ended", async () => {
-		// A watchdog a test run started outlived it and, from a temporary HOME,
-		// swept real stacks on the machine's daemon.
+		// From a temporary HOME it would sweep real stacks as unowned.
 		const parent = Bun.spawn([process.execPath, "-e", ""]);
 		await parent.exited;
 
@@ -300,8 +265,6 @@ describe("ensureWatchdog and an older watchdog", () => {
 	// Which versions are older is isOutdatedWatchdog's, tested above; these
 	// read the version from a runner's pid file, one that recorded none too.
 	it("replaces a watchdog that recorded no version with this buncargo's", async () => {
-		// An older runner sweeps every checkout on the machine with its own
-		// rules for as long as it lives, whichever worktree started it.
 		await claimSomething();
 		// The kernel can release the runner lock while the old pid still
 		// matches. Hold that window open through the replacement check.
@@ -335,9 +298,7 @@ describe("ensureWatchdog and an older watchdog", () => {
 	});
 
 	it("kills an outdated watchdog that does not exit on SIGTERM, and replaces it", async () => {
-		// A runner stuck in a synchronous call never handles SIGTERM. It was
-		// left running with its old rules, and every later run signalled it,
-		// waited, and gave up again.
+		// As one stuck in a synchronous call does.
 		await claimSomething();
 		const stub = await startStubRunner("12.4.0", { onTerm: "ignore" });
 		try {

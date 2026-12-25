@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	type CheckSlotClock,
 	type CheckSlotHolder,
 	type CheckSlotOptions,
 	type CheckSlotWait,
@@ -10,6 +9,7 @@ import {
 	processCheckSlot,
 	withCheckSlot,
 } from "./check-slots";
+import type { Clock } from "./clock";
 import { CHECK_SLOT_ENV } from "./runtime-flags";
 import { useTempDirs } from "./test-env.testing";
 
@@ -22,13 +22,14 @@ function slotHome(): { home: string; dir: string } {
 }
 
 /** Time that passes as fast as a waiting check sleeps on it. */
-function fastClock(): CheckSlotClock {
+function fastClock(): Clock {
 	let now = 0;
 	return {
 		now: () => now,
-		sleep: async (ms) => {
+		setTimer(fire, ms) {
 			now += ms;
-			await new Promise((resolve) => setImmediate(resolve));
+			const immediate = setImmediate(fire);
+			return () => clearImmediate(immediate);
 		},
 	};
 }

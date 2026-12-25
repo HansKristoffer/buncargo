@@ -95,7 +95,7 @@ export async function startPublicTunnels(
 	try {
 		for (const [index, target] of targets.entries()) {
 			signal?.throwIfAborted();
-			if (index > 0 && staggerMs > 0) await abortableSleep(staggerMs, signal);
+			if (index > 0) await abortableSleep(staggerMs, signal);
 
 			const localUrl = `http://${target.authority ?? "localhost"}:${target.port}`;
 			// Resolves once cloudflared has printed the public URL.

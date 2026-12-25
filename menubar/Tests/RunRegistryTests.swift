@@ -10,7 +10,7 @@ private func fixtureRuns(_ name: String = "runs.v2.json") throws -> [Run] {
 }
 
 /// One entry this build could not decode emptied the whole menu.
-/// `src/core/run-registry.fixture.test.ts` reads the same fixture.
+/// `src/core/run-registry.fixture-keys.test.ts` reads the same fixture.
 @Test func entriesThatDoNotDecodeAreDroppedAndTheRestKept() throws {
     let runs = try fixtureRuns("runs.v2.lossy.json")
     #expect(

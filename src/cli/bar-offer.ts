@@ -17,11 +17,7 @@ import {
 	openBar,
 	readInstalledBarInfo,
 } from "../core/menubar";
-import {
-	askChoice,
-	canPromptFirstRun,
-	claimFirstRunPrompt,
-} from "../core/prompt";
+import { askChoice, claimFirstRunPrompt, isInteractive } from "../core/prompt";
 import { REGISTRY_VERSION } from "../core/run-registry";
 import * as log from "./log";
 
@@ -42,7 +38,7 @@ export async function offerMenuBarApp(signal: AbortSignal): Promise<void> {
 	if (isBarOfferDisabled()) return;
 	if (barDecline.has()) return;
 	if (findInstalledBar()) return;
-	if (!canPromptFirstRun()) return;
+	if (!isInteractive()) return;
 	// Last, because claiming it consumes the run's single prompt slot.
 	if (!claimFirstRunPrompt()) return;
 

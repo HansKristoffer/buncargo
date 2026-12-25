@@ -15,7 +15,8 @@ import {
 } from "../container-runtime/fake-runtime.testing";
 import { waitForDevServers } from "../core/network";
 import { readRemovals } from "../core/removal-log";
-import { buildRunEntry, publishRun, retireRuns } from "../core/run-registry";
+import { publishRun, retireRuns } from "../core/run-registry";
+import { ownRunEntry } from "../core/run-registry.testing";
 import { InfisicalLoginError } from "../core/secrets/errors";
 import { useFakeInfisical } from "../core/secrets/fake-infisical.testing";
 import { clearScopeSecretsCache } from "../core/secrets/fetch";
@@ -377,12 +378,11 @@ describe("startup modes and hooks", () => {
 		// A second run in this checkout, claimed as every run claims before
 		// its first container: two `ci` runs once shared one project, and the
 		// first to finish removed the other's database mid-test.
-		const other = buildRunEntry({
+		const other = ownRunEntry({
 			sessionId: "other-run",
 			projectPrefix: "test",
 			projectName: ctx.projectName,
 			root: ctx.root,
-			isWorktree: false,
 		});
 		await publishRun(other);
 		try {

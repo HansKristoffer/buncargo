@@ -8,11 +8,11 @@ import {
 } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { releasedClaim } from "./full-port-range.testing";
 import {
 	claimOffset,
 	describeOffsetClaimOverlap,
 	getOffsetClaimsPath,
-	markOffsetClaimsReclaimed,
 	type OffsetClaim,
 	offsetClaimHoldsBlock,
 	offsetClaimKey,
@@ -253,24 +253,6 @@ describe("claimOffset", () => {
 describe("claims that collide", () => {
 	const checkout = (prefix: string) => mkdtempSync(join(home(), prefix));
 
-	/** A claim that gave its block up: a full range reclaimed it, or its run was torn down. */
-	async function releasedClaim(
-		root: string,
-		projectName: string,
-		offset: number,
-		ports: number[],
-	): Promise<void> {
-		withOffsetClaimsLock(() =>
-			claimOffset({ root, offset, ports, projectName }),
-		);
-		const claim = readAllOffsetClaims()[root];
-		if (!claim) throw new Error("claimed");
-		await markOffsetClaimsReclaimed(
-			{ [root]: claim },
-			new Date().toISOString(),
-		);
-	}
-
 	it("reports claims whose blocks overlap through different offsets, and leaves out one that gave its block up", async () => {
 		const api = checkout("overlap-api-");
 		const admin = checkout("overlap-admin-");
@@ -326,7 +308,7 @@ describe("claims that collide", () => {
 		).toEqual(["/a and /b both claim offset 300"]);
 	});
 
-	it("skips disjoint blocks and reports each collision once in claim order", () => {
+	it("reports each collision once in claim order", () => {
 		const block = (offset: number, ports: number[]): OffsetClaim => ({
 			offset,
 			ports,
@@ -337,19 +319,7 @@ describe("claims that collide", () => {
 		const claims: Record<string, OffsetClaim> = {
 			"/z": block(100, [4100, 4200, 4300]),
 		};
-		let reads = 0;
-		const separate = 40;
-		for (let i = 0; i < separate; i++) {
-			const base = 10000 + i * 32;
-			const ports = [base, base + 1];
-			claims[`/apart-${i}`] = {
-				...block(base, ports),
-				get ports() {
-					reads++;
-					return ports;
-				},
-			};
-		}
+		claims["/apart"] = block(300, [5000]);
 		claims[offsetClaimKey("/b", "ci")] = {
 			...block(200, [4100, 4300]),
 			root: "/b",
@@ -367,8 +337,6 @@ describe("claims that collide", () => {
 			"/b (ci) (offset 200) and /c (offset 100) both claim port 4300",
 			"/c and /d both claim offset 100",
 		]);
-		// A few passes over the distinct blocks are fine. Comparing every pair isn't.
-		expect(reads).toBeLessThan(6 * separate);
 	});
 
 	it("lists the project names more than one existing checkout claims", () => {

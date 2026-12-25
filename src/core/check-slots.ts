@@ -11,7 +11,8 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import { getErrorMessage, isString } from "hanzio";
-import { withSignal } from "./deadline";
+import { type Clock, WALL_CLOCK } from "./clock";
+import { sleepWith } from "./deadline";
 import { tryLockDescriptor } from "./file-lock";
 import { type Guard, isFiniteNumber, object } from "./json-shape";
 import { readJsonDocumentSync } from "./registry-file";
@@ -26,19 +27,13 @@ import { getStateDir, resolveUserHome } from "./state-paths";
 
 /**
  * A cap on heavy checks (typechecks, test suites) across every checkout of
- * one user on the machine: the slots live in that user's `~/.buncargo`.
+ * one user: one native `tsc` peaks at several GB, and agents run many at once.
  *
- * Coding agents run checks in many worktrees at once, and one native `tsc`
- * peaks at several GB. Unbounded, they run the machine out of memory and slow
- * each other down. Each slot is a file under `~/.buncargo/check-slots/` whose
- * kernel lock (`flock`) its holder keeps for the length of the check. The
- * kernel frees the lock when the holder exits, however it dies, so no pid is
- * ever judged. The holder's details in the file are only for the waiting
- * message.
- *
- * The holder exports `BUNCARGO_CHECK_SLOT` to its children, so a command that
- * already holds a slot (`slot -- bun run lint`) never waits on itself
- * when it reaches `buncargo typecheck`.
+ * Each slot is a file under `~/.buncargo/check-slots/` whose `flock` its holder
+ * keeps for the length of the check. The kernel frees it however the holder
+ * dies, so no pid is ever judged; the details in the file are only for the
+ * waiting message. The holder exports `BUNCARGO_CHECK_SLOT` to its children, so
+ * `slot -- bun run lint` never waits on itself when it reaches a typecheck.
  */
 
 export type SlotPool = "check-slots" | "warm-slots";
@@ -74,12 +69,6 @@ export interface CheckSlotWait {
 	waiting: number;
 }
 
-/** What a waiting check reads the time from and sleeps on. */
-export interface CheckSlotClock {
-	now: () => number;
-	sleep: (ms: number) => Promise<void>;
-}
-
 export interface CheckSlotOptions {
 	/**
 	 * The environment the check runs in. Its `HOME` locates the slots and its
@@ -87,7 +76,7 @@ export interface CheckSlotOptions {
 	 * the slot it takes is exported in it to the check's children.
 	 */
 	env: NodeJS.ProcessEnv;
-	clock: CheckSlotClock;
+	clock: Clock;
 	/**
 	 * Called when every slot is taken, before waiting, and again every 30 s
 	 * while the check still waits.
@@ -102,7 +91,7 @@ export interface CheckSlotOptions {
 /** A command's check: this process's environment and the wall clock. */
 export const processCheckSlot: Omit<CheckSlotOptions, "onWait"> = {
 	env: process.env,
-	clock: { now: Date.now, sleep: (ms) => Bun.sleep(ms) },
+	clock: WALL_CLOCK,
 };
 
 function slotDirectory(
@@ -332,7 +321,6 @@ async function acquireSlot(
 	const { clock, onWait, signal } = options;
 
 	try {
-		signal?.throwIfAborted();
 		mkdirSync(dir, { recursive: true });
 
 		let slot = tryAcquire(dir, slots, holder);
@@ -344,12 +332,8 @@ async function acquireSlot(
 			let reportAt = clock.now() + REPEAT_WAIT_MS;
 			const deadline = clock.now() + CHECK_SLOT_WAIT_MS;
 			while (!slot && clock.now() < deadline) {
-				signal?.throwIfAborted();
 				const delay = Math.min(POLL_MS, deadline - clock.now());
-				await (signal
-					? withSignal(clock.sleep(delay), signal)
-					: clock.sleep(delay));
-				signal?.throwIfAborted();
+				await sleepWith(clock, delay, signal);
 				slot = tryAcquire(dir, slots, holder);
 				if (!slot && clock.now() >= reportAt) {
 					onWait(waitState(dir, slots, queued));

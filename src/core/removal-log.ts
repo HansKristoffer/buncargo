@@ -1,18 +1,8 @@
 /**
- * The events log: every container stack and volume buncargo removed, every
- * service it stopped, and every detached run the watchdog stopped, kept so
- * the run that loses them, and `stop` and `ls` after a run is gone, can say
- * who did it and why.
- *
- * A container cannot be relabelled once it exists, and once removed there is
- * nothing left to label, so the trace has to be on our side. Without it a
- * run whose database vanishes sees only `ECONNREFUSED` and "No resource found
- * to remove" from its own teardown, while the explanation sits in whichever
- * watchdog's log did it. A run's entry does not outlive it either, so only
- * this record answers "where did my detached run go?".
- *
- * Per user, like the rest of `~/.buncargo`: another user's watchdog records
- * in its own home, which is why an unexplained loss points at those logs.
+ * The events log: every container stack and volume buncargo removed, service
+ * it stopped, and detached run the watchdog stopped. A removed container leaves
+ * nothing to label, so without it a run whose database vanishes sees only
+ * `ECONNREFUSED`. Per user: another user's watchdog records in its own home.
  */
 
 import { readFileSync } from "node:fs";
@@ -266,7 +256,7 @@ export async function recordEvents(events: readonly LogEvent[]): Promise<void> {
  * The newest removal of this checkout's project at or after `since`, of those
  * `matches` keeps.
  */
-export function findRemoval(
+function findRemoval(
 	records: readonly RemovalRecord[],
 	target: { projectName: string; root: string; since: number },
 	matches: (record: RemovalRecord) => boolean = () => true,
@@ -328,10 +318,7 @@ function removalAction(record: RemovalRecord): { verb: string; what: string } {
 	});
 }
 
-/**
- * Why a checkout's containers are gone, for the run that lost them: the
- * record when buncargo left one, else where to look.
- */
+/** Why a checkout's containers are gone: the record when buncargo left one, else where to look. */
 export function explainContainerLoss(input: {
 	projectName: string;
 	root: string;
@@ -351,9 +338,8 @@ export function explainContainerLoss(input: {
 }
 
 /**
- * Who stopped one service of a live run, for the line the run prints when
- * it notices: the newest record since `since` of that service or of the
- * whole stack, else where to look, since nothing here did it.
+ * Who stopped one service of a live run: the newest record since `since` of
+ * that service or of the whole stack, else where to look.
  */
 export function explainServiceStop(input: {
 	projectName: string;
@@ -379,9 +365,8 @@ export function explainServiceStop(input: {
 }
 
 /**
- * The stops still worth reporting: of the last day, the newest per
- * checkout, and only where no run on record has started since (that run is
- * the news now).
+ * The stops still worth reporting: of the last day, the newest per checkout,
+ * and only where no run on record has started since.
  */
 export function recentRunStops(
 	records: readonly RunStopRecord[],
@@ -397,7 +382,6 @@ export function recentRunStops(
 			(run) => run.root === record.root && Date.parse(run.startedAt) > at,
 		);
 		if (recent && !restarted) newest.set(record.root, record);
-		else if (restarted) newest.delete(record.root);
 	}
 
 	return [...newest.values()];

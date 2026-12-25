@@ -2,13 +2,12 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	buildRunEntry,
 	describeRun,
 	findRunsByRoot,
 	patchRun,
 	publishRun,
 } from "../../core/run-registry";
-import { runApp } from "../../core/run-registry.testing";
+import { ownRunEntry, runApp } from "../../core/run-registry.testing";
 import { interpolateCliName } from "../../core/runtime-flags";
 import { useTempDirs, useTempHome } from "../../core/test-env.testing";
 import { agentsGuide } from "../agents-guide";
@@ -65,19 +64,16 @@ describe("checkProfileCompatibility", () => {
 
 describe("BUNCARGO_CLI_NAME interpolation", () => {
 	it("interpolates wrapper CLI name in help, help agents, subcommand help, and error footers without touching URLs or paths", () => {
-		const env = { BUNCARGO_CLI_NAME: "kanpla-buncargo" };
-		expect(
-			interpolateCliName(
-				"Run `bunx buncargo dev --down` or `buncargo secrets ls` (see ~/.buncargo/runs.json and https://github.com/HansKristoffer/buncargo)",
-				env,
-			),
-		).toBe(
-			"Run `kanpla-buncargo dev --down` or `kanpla-buncargo secrets ls` (see ~/.buncargo/runs.json and https://github.com/HansKristoffer/buncargo)",
-		);
-
 		const prev = process.env.BUNCARGO_CLI_NAME;
 		process.env.BUNCARGO_CLI_NAME = "kanpla-buncargo";
 		try {
+			expect(
+				interpolateCliName(
+					"Run `bunx buncargo dev --down` or `buncargo secrets ls` (see ~/.buncargo/runs.json and https://github.com/HansKristoffer/buncargo)",
+				),
+			).toBe(
+				"Run `kanpla-buncargo dev --down` or `kanpla-buncargo secrets ls` (see ~/.buncargo/runs.json and https://github.com/HansKristoffer/buncargo)",
+			);
 			const guide = agentsGuide();
 			expect(guide).toContain("kanpla-buncargo dev --detach");
 			expect(guide).not.toContain("bunx buncargo");
@@ -120,13 +116,12 @@ describe("dev --detach split-brain prevention and `buncargo start`", () => {
 			};`,
 		);
 		await publishRun({
-			...buildRunEntry({
+			...ownRunEntry({
 				sessionId: "live-s1",
 				projectPrefix: "starttest",
 				projectName: "starttest",
 				profile: "minimal",
 				root,
-				isWorktree: false,
 			}),
 			apps: [
 				{

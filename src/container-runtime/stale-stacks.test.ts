@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { resolveServices } from "../config/resolve";
 import { readRemovals } from "../core/removal-log";
-import { buildRunEntry, publishRun } from "../core/run-registry";
+import { publishRun } from "../core/run-registry";
+import { ownRunEntry } from "../core/run-registry.testing";
 import { useTempHome } from "../core/test-env.testing";
 import type { PortContainerOwner } from "../types";
 import { fakeRuntime, runtimeContainer } from "./fake-runtime.testing";
@@ -208,12 +209,12 @@ describe("replaceStaleStacks", () => {
 	it("leaves a stack a live run still uses", async () => {
 		// This test process is the live run of the old config.
 		await publishRun(
-			buildRunEntry({
+			ownRunEntry({
 				sessionId: "old-config",
 				projectPrefix: "bliss",
 				projectName: "bliss-t3-e144b332",
 				root,
-				isWorktree: true,
+				worktree: "wt",
 			}),
 		);
 		const { runtime, downs } = stackRuntime(new Map([[13379, staleRedis]]));

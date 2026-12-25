@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { readCurrentProcessIdentity } from "../process-identity";
+import { readProcessIdentity } from "../process-identity";
 import { ownersAliveSync } from "../process-identity-sync";
 import { useTempHome } from "../test-env.testing";
 import { getTailscaleServePath } from "./paths";
@@ -213,7 +213,7 @@ describe("Serve entry owners (ownersAliveSync)", () => {
 		expect(
 			isServeOwnerAlive({
 				pid: process.pid,
-				processIdentity: readCurrentProcessIdentity(),
+				processIdentity: readProcessIdentity(process.pid),
 			}),
 		).toBe(true);
 		expect(isServeOwnerAlive({ pid: process.pid })).toBe(true);

@@ -127,7 +127,7 @@ onboarding. Hosts reliability is a top priority because the failure is silent: a
 - `syncHostsFile`, and the privileged runner's `writeFile`, write through a temp file and rename:
   every name resolution on the machine reads `/etc/hosts`, including the system's own `localhost`
   entry, and truncating in place (as `writeFileSync` or `sudo cp` do) opens a window with none.
-- Named hosts use `configuredPrimaryApp`, which never infers: inferring an owner for the bare
+- Named hosts read `options.primaryApp` and never infer it: inferring an owner for the bare
   `myapp.localhost` silently moves a name people have bookmarked.
 
 ## Reloading

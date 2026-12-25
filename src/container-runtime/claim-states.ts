@@ -17,10 +17,8 @@ import {
 import type { ContainerRuntimeAdapter } from "./types";
 
 /**
- * Whether each claim's checkout is running, holds containers, or is idle:
- * the registry with one liveness read, and one listing of every runtime that
- * is up. Paid only when a range is full and by `ports`/`ports release
- * --idle`, never on a run's way up.
+ * Whether each claim's checkout is running, holds containers, or is idle.
+ * Paid only when a range is full and by `ports`, never on a run's way up.
  *
  * Throws when the registry cannot be read or a runtime that is not down
  * fails to list, rather than reading its containers as none: then no claim

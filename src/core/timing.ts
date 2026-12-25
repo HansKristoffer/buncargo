@@ -33,12 +33,8 @@ export interface PhaseTimer {
 	run<T>(operation: () => T): T;
 	/** Time `operation`, recording it under `name`. */
 	measure<T>(name: string, operation: () => Promise<T>): Promise<T>;
-	/** Time a synchronous step. */
-	measureSync<T>(name: string, operation: () => T): T;
 	/** Record a phase whose duration was measured elsewhere. */
 	record(name: string, durationMs: number): void;
-	/** Completed phases, in the order they finished. */
-	phases(): ReadonlyArray<StartupPhase>;
 	/** Milliseconds since the timer was created. */
 	elapsedMs(): number;
 	/** Print the report, or nothing when timing is off. */
@@ -64,9 +60,7 @@ export function createNoopPhaseTimer(): PhaseTimer {
 	return {
 		run: (operation) => operation(),
 		measure: (_name, operation) => operation(),
-		measureSync: (_name, operation) => operation(),
 		record: () => {},
-		phases: () => [],
 		elapsedMs: () => 0,
 		report: () => {},
 		reported: () => undefined,
@@ -120,29 +114,15 @@ export function createPhaseTimer(
 			const parent = activeParentPhase.getStore();
 			const start = now();
 			try {
-				return await withStartupMetrics(recordCounter, () =>
-					activeParentPhase.run(name, operation),
-				);
+				return await activeParentPhase.run(name, operation);
 			} finally {
 				// Recorded even when the phase threw: a run that failed slowly is
 				// exactly the one worth seeing a breakdown for.
 				record(name, now() - start, parent);
 			}
 		},
-		measureSync(name, operation) {
-			const parent = activeParentPhase.getStore();
-			const start = now();
-			try {
-				return withStartupMetrics(recordCounter, () =>
-					activeParentPhase.run(name, operation),
-				);
-			} finally {
-				record(name, now() - start, parent);
-			}
-		},
 		record: (name, durationMs) =>
 			record(name, durationMs, activeParentPhase.getStore()),
-		phases: () => recorded,
 		elapsedMs: () => now() - startedAt,
 		report() {
 			if (reported) return;

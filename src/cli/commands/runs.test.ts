@@ -1,6 +1,6 @@
 import { afterEach, expect, it, spyOn } from "bun:test";
 import { rmSync } from "node:fs";
-import { readCurrentProcessIdentity } from "../../core/process-identity";
+import { readProcessIdentity } from "../../core/process-identity";
 import { getRunsPath, publishRun } from "../../core/run-registry";
 import { runEntry } from "../../core/run-registry.testing";
 import { withEnv } from "../../core/test-env.testing";
@@ -18,7 +18,7 @@ it("prints the RunsJson document, saying when a detached run stops if nothing us
 			sessionId: "detached",
 			root: "/nowhere/demo",
 			pid: process.pid,
-			processIdentity: readCurrentProcessIdentity(),
+			processIdentity: readProcessIdentity(process.pid),
 			startedAt,
 			updatedAt: startedAt,
 			detached: true,
@@ -47,7 +47,7 @@ it("names the wrapper CLI in an Expo app's simulator command", async () => {
 			sessionId: "expo",
 			root: "/nowhere/demo",
 			pid: process.pid,
-			processIdentity: readCurrentProcessIdentity(),
+			processIdentity: readProcessIdentity(process.pid),
 			apps: [
 				{
 					name: "mobile",

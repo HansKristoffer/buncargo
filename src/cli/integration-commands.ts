@@ -13,9 +13,8 @@ const BUILT_IN: Record<string, () => Promise<BuncargoIntegration>> = {
 /**
  * The config in reach with its integrations applied, or undefined.
  *
- * Imported rather than built into an environment: listing tasks and
- * integration commands needs names, not ports, and must not fail because a
- * port or Docker is unavailable. Anything that goes wrong reads as no config.
+ * Imported rather than built into an environment: listing commands must not
+ * fail because a port or Docker is unavailable. Any failure reads as no config.
  */
 export async function readAppliedConfig(): Promise<
 	IntegrationConfig | undefined

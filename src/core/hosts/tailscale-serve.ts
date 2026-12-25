@@ -38,12 +38,9 @@ import {
  * An app's HTTPS port is its own port plus this when that stays in `<= 65535`,
  * and wraps bijectively into `1024..21023` for high app ports (`45536..65535`).
  *
- * It cannot be the app's port: the app listens on `*:<port>`, and Tailscale
- * binds the tailnet address on the HTTPS port, which the wildcard already
- * holds. A pure deterministic bijection on `1024..65535` lets the allocator
- * claim the HTTPS port with the block before any run serves it, keeps every
- * port in the valid unprivileged TCP range without overflowing at high offsets,
- * and guarantees no app port maps to itself.
+ * It cannot be the app's port: the app listens on `*:<port>`, which already
+ * holds the tailnet address Tailscale binds. Being a pure function, it lets the
+ * allocator claim the HTTPS port with the block before any run serves it.
  */
 const TAILSCALE_HTTPS_PORT_SHIFT = 20_000;
 const TAILSCALE_HTTPS_PORT_MIN = 1024;

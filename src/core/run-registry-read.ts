@@ -202,16 +202,11 @@ const isRunSeed = object({
 /**
  * Where a run is in its life, as its owner and the sweep recorded it.
  *
- * - `live`: the owner has not said it finished. It may have crashed since;
- *   only a liveness read tells, which is why readers ask {@link runPhase}.
- * - `released`: the owner exited on purpose, so its containers wait out the
- *   hold for the next run. A deliberate Ctrl-C has to be distinguishable from
- *   a crash: the crash grace is seconds, the hold minutes, and without the
- *   distinction every restart would recreate the containers.
- * - `lost`: the sweep found the owner gone without releasing. The crash grace
- *   counts from `at`, stamped once by the sweep, so no live run pays for an
- *   accurate clock; `updatedAt` would not do, because a quiet run may not
- *   have written anything for hours before it crashed.
+ * - `live`: the owner has not said it finished. It may have crashed since,
+ *   which is why readers ask {@link runPhase}.
+ * - `released`: the owner exited on purpose, so its containers wait out the hold.
+ * - `lost`: the sweep found the owner gone without releasing. The crash grace,
+ *   seconds rather than the hold's minutes, counts from `at`.
  */
 const isRunLifecycle = oneOf(
 	object({ state: isOneOf(["live"]) }),
@@ -224,10 +219,9 @@ const isRunLifecycle = oneOf(
  * - `checkout`: as long as the checkout exists, however the run ended
  *   (`--keep-containers`, the one-shot modes, a library `start()`).
  * - `timed`: `ms` after release; after a crash the grace applies instead.
- *   `inherited` is the hold of an earlier run whose held containers this run,
- *   which asked for none, reused: it applies from when this run ends,
- *   released or lost. Otherwise the newest entry would say "keep forever",
- *   and a one-second script would pin a CLI run's stack indefinitely.
+ *   `inherited` is an earlier run's hold, taken over by a run that asked for
+ *   none and reused its containers: it applies however this run ends. Without
+ *   it a one-second script would pin a CLI run's stack indefinitely.
  */
 const isRunHold = oneOf(
 	object({ kind: isOneOf(["checkout"]) }),
@@ -253,13 +247,8 @@ export const isRunEntry = object({
 	/** Active profile name (`--profile` or `"default"` when `profiles.default` exists). */
 	profile: optional(isString),
 	/**
-	 * The process that owns this run.
-	 *
-	 * Its death retires the entry, unless the run owns containers, which
-	 * outlive it by design: then the entry survives, invisible to every
-	 * "live runs" reader, until the sweep has torn the containers down.
-	 * Never zeroed on release: the menu bar asks `kill(pid, 0)`, and pid 0
-	 * is that app's own process group.
+	 * The process that owns this run. Never zeroed on release: the menu bar
+	 * asks `kill(pid, 0)`, and pid 0 is that app's own process group.
 	 */
 	pid: isPositiveInteger,
 	startedAt: isString,
@@ -280,13 +269,7 @@ export const isRunEntry = object({
 	 */
 	idleLimitMs: optional(isPositiveInteger),
 	hosts: nullable(object({ active: isBoolean, tld: isString })),
-	/**
-	 * How to invoke this same buncargo again.
-	 *
-	 * A reader stopping one app must run the build that started it, not
-	 * whatever `buncargo` resolves to in its own environment. In a worktree
-	 * those are routinely different versions.
-	 */
+	/** How to invoke the build that started this run: a reader's own `buncargo` may be another version. */
 	cli: object({ program: isString, script: optional(isString) }),
 	apps: arrayOf(isRunApp),
 	services: arrayOf(isRunService),

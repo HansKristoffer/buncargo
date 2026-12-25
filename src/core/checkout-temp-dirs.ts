@@ -19,19 +19,16 @@ import {
 } from "./json-shape";
 import { readJsonDocumentSync, writeJsonDocumentSync } from "./registry-file";
 import { tempParentsOverride } from "./runtime-flags";
-import { getStateDir, isLexicallyInside } from "./state-paths";
+import { getStateDir, isInside } from "./state-paths";
 
 /**
  * Temp folders that belong to one checkout, outside it (an integration's
  * sockets, shims and links under `/tmp`), which `buncargo gc` removes once
  * their checkout is deleted.
  *
- * Such a folder is named by a hash, and `gc` runs with no config to ask an
- * integration, so the folder says whose it is: the integration writes an
- * owner marker into it when it makes it, and `gc` finds folders by their
- * marker, one level inside the system's temp folders. Removing the folder
- * forgets it. Core knows nothing about what is inside beyond the generic
- * signs of use below.
+ * `gc` runs with no config to ask an integration whose hash-named folder it
+ * found, so the integration writes an owner marker into each folder it makes.
+ * `gc` finds folders by that marker, one level inside the system's temp folders.
  */
 
 /** The owner marker's file name, inside the folder it describes. */
@@ -302,7 +299,7 @@ export function removeCheckoutTempDir(
 		refuse("not a temp folder path");
 	}
 	for (const protectedPath of [...roots, homedir(), getStateDir()]) {
-		if (isLexicallyInside(resolved, resolve(protectedPath))) {
+		if (isInside(resolved, resolve(protectedPath))) {
 			refuse(`it holds ${protectedPath}`);
 		}
 	}

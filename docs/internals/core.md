@@ -6,9 +6,9 @@ Traps in the cross-cutting modules of `src/core/`. Who owns which concern is the
 ## Environment and state
 
 - `runtime-flags.ts` is the only reader of `BUNCARGO_*` and `CI` (enforced by
-  `src/architecture.test.ts`). Every getter takes the environment as its last argument, so tests
-  inject a plain object and nothing is captured at import time. `isCI()` is the one CI check, for
-  named hosts, Docker auto-start and readiness timeouts alike.
+  `src/architecture.test.ts`). Nothing is captured at import time; a getter whose callers or
+  tests inject an environment takes it as its last argument. `isCI()` is the one CI check, for named
+  hosts, Docker auto-start and readiness timeouts alike.
 - `child-env.ts` builds the environment of every process started for the project: never the
   connect tokens, never the config's `unsetEnv`. The environment that spawns passes it down; module
   state would let the environment built last decide for every environment in the process.
@@ -117,11 +117,11 @@ well-known such key (`ELASTIC_CLOUD_ID`).
   (the hosts offer's is the password-asking setup): raw mode swallows the signal, so `askChoice`
   rejects with `PromptInterruptedError` and re-raises SIGINT. `confirm` is the one yes/no shape (the
   question, then what `y` and a bare Enter do).
-- `primary-app.ts`: `resolvePrimaryApp` infers from the dependency graph; `configuredPrimaryApp`
-  never infers and is what named hosts use.
+- `primary-app.ts`: `resolvePrimaryApp` infers from the dependency graph; named hosts read
+  `options.primaryApp` instead, which never infers.
 - `config/resolve.ts` resolves services and apps once, every default filled, and the environment
   holds only that, so no reader applies its own defaults (they disagreed on `healthEndpoint` and
   `healthTimeout`). A service's preset is its only identity, never its key: `db: service.postgres()`
-  is Postgres. `service-identity.ts` answers the banner, registry and menu bar from the preset.
+  is Postgres. `service-identity.ts` builds its TablePlus link from the preset's credentials.
 - Validation keeps one key table per section (`config/validation/key-tables.ts`), pinned to its type
   with `satisfies`, so a field added to a type without its check fails to compile.

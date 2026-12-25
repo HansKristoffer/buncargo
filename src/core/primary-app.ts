@@ -10,20 +10,6 @@ export interface PrimaryAppInput {
 }
 
 /**
- * Only what the config says, with no inference.
- *
- * Named hostnames read this rather than {@link resolvePrimaryApp}: the bare
- * `myapp.localhost` is a name other people have bookmarked and pasted into
- * OAuth callback lists, so inferring a new owner for it from the dependency
- * graph would silently move it.
- */
-export function configuredPrimaryApp(
-	options: PrimaryAppInput["options"],
-): string | undefined {
-	return options?.primaryApp;
-}
-
-/**
  * Apps nothing else in the set depends on.
  *
  * `requiredApps` points from dependent to dependency, so the roots are the keys
@@ -48,14 +34,9 @@ function dependencyRoots(
  * bare named hostname, the TUI's `o`.
  *
  * 1. `options.primaryApp`, when this run started it.
- * 2. The dependency root: the one selected app that no other selected app lists
- *    in `requiredApps`. In an API + web project that is the web app, which is
- *    what someone clicking "open" wants.
- * 3. The first selected app, so this never returns nothing when apps exist.
- *
- * Steps 2 and 3 look only at `selected`, not at every configured app: a
- * `--apps=api` run's primary app is `api`, whatever the config would say for a
- * full run.
+ * 2. The first selected app no other selected app lists in `requiredApps`: the
+ *    web app in an API + web project.
+ * 3. The first selected app.
  */
 export function resolvePrimaryApp(input: PrimaryAppInput): string | undefined {
 	const names = input.selected ?? Object.keys(input.apps);
@@ -63,7 +44,7 @@ export function resolvePrimaryApp(input: PrimaryAppInput): string | undefined {
 
 	// Only honored when it is in the running set: pointing "open" at an app this
 	// run did not start is worse than falling through to one it did.
-	const configured = configuredPrimaryApp(input.options);
+	const configured = input.options?.primaryApp;
 	if (configured && names.includes(configured)) return configured;
 
 	const roots = dependencyRoots(input.apps, names);

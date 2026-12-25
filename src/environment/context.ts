@@ -318,10 +318,7 @@ export function createDevEnvContext(
 	let activeEgressProxy: EgressGuardProxy | undefined;
 	let projectNode: ProjectNode | undefined;
 
-	/**
-	 * A suffixed environment, or any in CI, gives its port block back when it
-	 * ends; a developer's dev checkout keeps its block while stopped.
-	 */
+	/** See `OffsetClaim.throwaway`. */
 	const throwaway = () => suffix !== undefined || isCI();
 	let portPlan = view.portPlan;
 	const portMap = portPlan.ports;
@@ -519,7 +516,7 @@ export function createDevEnvContext(
 				);
 			}
 
-			const allocate = (getOwner?: PortOwnerSnapshot["owner"]) => {
+			const allocate = (getOwner: PortOwnerSnapshot["owner"]) => {
 				// A second caller may have finished while the snapshot was loading.
 				if (preparedSelection === selection) return;
 				portPlan = allocatePortBlock({
@@ -542,15 +539,15 @@ export function createDevEnvContext(
 				preparedSelection = selection;
 			};
 
-			const claimBlock = (getOwner?: PortOwnerSnapshot["owner"]) =>
+			const claimBlock = (getOwner: PortOwnerSnapshot["owner"]) =>
 				allocateReclaiming(
 					() => allocate(getOwner),
 					gcDeletedOffsetClaims,
 					signal,
 				);
 
-			// An explicit offset skips owner lookups altogether.
-			if (portOffsetOverride() !== undefined) return claimBlock();
+			// Nothing probes an explicit offset's ports.
+			if (portOffsetOverride() !== undefined) return claimBlock(() => null);
 
 			// Fast path: locally bind-probe this checkout's candidate block first
 			// (~1 ms). When every port binds cleanly, or this project's own

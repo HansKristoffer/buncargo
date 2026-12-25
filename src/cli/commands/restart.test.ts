@@ -2,7 +2,6 @@ import { beforeEach, expect, it, setSystemTime, spyOn } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	buildRunEntry,
 	describeRun,
 	loadRuns,
 	patchRun,
@@ -10,6 +9,7 @@ import {
 	type RunAppStatus,
 	type RunSeedEntry,
 } from "../../core/run-registry";
+import { ownRunEntry } from "../../core/run-registry.testing";
 import { getProjectStateDir } from "../../core/state-paths";
 import { useTempDirs, useTempHome } from "../../core/test-env.testing";
 import type { RestartJson } from "../json-documents";
@@ -36,12 +36,11 @@ beforeEach(async () => {
 	root = tempDir("buncargo-restart-root-");
 	// This test process stands in for the `dev` run, so the entry is live.
 	await publishRun({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId: "restart-session",
 			projectPrefix: "shop",
 			projectName: "shop",
 			root,
-			isWorktree: false,
 		}),
 		apps: [
 			{
@@ -248,12 +247,11 @@ it("fans out multi-app restart in parallel and prints one JSON document with loo
 
 it("asks for --run when several runs of the checkout could start a left-out app", async () => {
 	await publishRun({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId: "second-session",
 			projectPrefix: "shop",
 			projectName: "shop",
 			root,
-			isWorktree: false,
 		}),
 		apps: [
 			{

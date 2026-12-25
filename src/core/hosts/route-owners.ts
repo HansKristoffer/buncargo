@@ -16,10 +16,7 @@ import {
  * one whose identity cannot be read counts as live, as everywhere liveness is
  * decided.
  */
-export const identityRouteOwners: RouteOwners = async (routes) => {
-	const matches = await processIdentityMatcherAsync(routes);
-	return ({ pid, processIdentity }) => matches(pid, processIdentity);
-};
+export const identityRouteOwners: RouteOwners = processIdentityMatcherAsync;
 
 /**
  * The entries of `root`'s plan whose named URL is live

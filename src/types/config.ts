@@ -482,7 +482,7 @@ export type DevConfigInput<
  * `keyof T` inverts variance, so `DevOptions<{ api: … }>` is not assignable to
  * `DevOptions<Record<string, …>>`. Widening the keys is what restores it.
  */
-type AnyDevOptions = Omit<DevOptions, "primaryApp" | "hosts"> & {
+export type AnyDevOptions = Omit<DevOptions, "primaryApp" | "hosts"> & {
 	primaryApp?: string;
 	hosts?: boolean | HostsOptionsLike;
 };

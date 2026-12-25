@@ -16,6 +16,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | A service's or app's kind, preset and defaults | `resolveConfig` in `src/config/resolve.ts` |
 | The env-name stem of a service or app key | `envName` in `src/core/ports.ts` |
 | Where state files live | `src/core/state-paths.ts` |
+| Whether one path is inside another | `isInside` (`isPathInside` when symlinks matter) in `src/core/state-paths.ts` |
 | A child process's environment | `src/core/child-env.ts` |
 | Running a command to completion and reading what it printed | `runSync` / `execAsync` in `src/core/process/exec.ts` (both count toward `--timing`) |
 | Asking git something | `git` in `src/core/git.ts` |

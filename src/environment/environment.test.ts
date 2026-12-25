@@ -46,30 +46,20 @@ function createWorktreeRoot(worktreeName: string): string {
 }
 
 describe("createDevEnvironment worktree isolation", () => {
-	// Without `root`, the checkout is the one the working directory is in.
-	it("uses worktree suffix in projectName when isolation is enabled (default)", () => {
+	it("names the project after the working directory's worktree, unless isolation is off", () => {
 		const root = createWorktreeRoot("Feature_A");
 		process.chdir(root);
-		const env = createDevEnvironment(createBaseConfig());
-		expect(env.projectName).toBe(getProjectName("myapp", "feature-a", root));
-	});
+		const nameOf = (
+			options?: Parameters<typeof createBaseConfig>[0],
+			suffix?: string,
+		) =>
+			createDevEnvironment(createBaseConfig(options), { suffix }).projectName;
 
-	it("does not include worktree suffix when isolation is disabled", () => {
-		const root = createWorktreeRoot("Feature_A");
-		const env = createDevEnvironment(
-			createBaseConfig({ worktreeIsolation: false }),
-			{ root },
+		expect(nameOf()).toBe(getProjectName("myapp", "feature-a", root));
+		expect(nameOf({ worktreeIsolation: false })).toBe(
+			getProjectName("myapp", undefined, root),
 		);
-		expect(env.projectName).toBe(getProjectName("myapp", undefined, root));
-	});
-
-	it("composes explicit suffix with worktree suffix in stable order", () => {
-		const root = createWorktreeRoot("Feature_A");
-		const env = createDevEnvironment(createBaseConfig(), {
-			root,
-			suffix: "test",
-		});
-		expect(env.projectName).toBe(
+		expect(nameOf(undefined, "test")).toBe(
 			getProjectName("myapp", "test-feature-a", root),
 		);
 	});

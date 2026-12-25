@@ -33,7 +33,7 @@ trap 'rm -rf "$FAKE_HOME"' EXIT
 mkdir -p "$FAKE_HOME/.buncargo"
 # The fixture's pids are 1, which neither side reads as a run; this script's
 # own pid stands in for them, alive for as long as the checks run.
-# `src/core/run-registry.fixture.test.ts` does the same with its own.
+# `src/core/run-registry.fixture-keys.test.ts` does the same with its own.
 sed "s/\"pid\": 1,/\"pid\": $$,/" "$FIXTURE" > "$FAKE_HOME/.buncargo/runs.json"
 
 OUTPUT="$(HOME="$FAKE_HOME" "$BINARY" --status)"

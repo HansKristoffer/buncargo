@@ -3,7 +3,6 @@ export { isProcessAlive } from "./lifecycle";
 export {
 	type CheckoutStacks,
 	classifyPortOccupant,
-	createPortOwnerSnapshot,
 	createPortOwnerSnapshotAsync,
 	formatPortOwner,
 	getPortOwner,

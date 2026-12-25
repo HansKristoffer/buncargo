@@ -33,7 +33,6 @@ export type PackageManagerName = "bun" | "pnpm" | "yarn" | "npm";
 
 export interface PackageManagerSpec {
 	readonly name: PackageManagerName;
-	readonly lockfile: string;
 	readonly installCommand: string;
 	readonly frozenInstallDisplay: string;
 	/** Config files it reads in the install's directory that expand `${VAR}` from the environment. */
@@ -55,7 +54,6 @@ export interface DetectedLockfile {
 
 /** What differs between the package managers; commands are argv words. */
 interface PackageManagerCommands {
-	readonly lockfile: string;
 	readonly configFiles: readonly string[];
 	readonly frozenInstall: readonly string[];
 	readonly addDev: readonly string[];
@@ -67,7 +65,6 @@ interface PackageManagerCommands {
 
 const COMMANDS: Readonly<Record<PackageManagerName, PackageManagerCommands>> = {
 	bun: {
-		lockfile: "bun.lock",
 		configFiles: [".npmrc"],
 		frozenInstall: ["bun", "install", "--frozen-lockfile"],
 		addDev: ["bun", "add", "-d"],
@@ -76,7 +73,6 @@ const COMMANDS: Readonly<Record<PackageManagerName, PackageManagerCommands>> = {
 		execDisplay: "bunx --no-install",
 	},
 	pnpm: {
-		lockfile: "pnpm-lock.yaml",
 		configFiles: [".npmrc"],
 		frozenInstall: ["pnpm", "install", "--frozen-lockfile"],
 		addDev: ["pnpm", "add", "-D"],
@@ -84,7 +80,6 @@ const COMMANDS: Readonly<Record<PackageManagerName, PackageManagerCommands>> = {
 		exec: ["pnpm", "exec"],
 	},
 	yarn: {
-		lockfile: "yarn.lock",
 		configFiles: [".npmrc", ".yarnrc.yml"],
 		frozenInstall: ["yarn", "install", "--frozen-lockfile"],
 		addDev: ["yarn", "add", "-D"],
@@ -92,7 +87,6 @@ const COMMANDS: Readonly<Record<PackageManagerName, PackageManagerCommands>> = {
 		exec: ["yarn"],
 	},
 	npm: {
-		lockfile: "package-lock.json",
 		configFiles: [".npmrc"],
 		frozenInstall: ["npm", "ci"],
 		addDev: ["npm", "install", "-D"],
@@ -116,15 +110,11 @@ function argv(words: readonly string[]): string[] {
 	return [program === "bun" ? process.execPath : program, ...args];
 }
 
-function packageManagerSpec(
-	name: PackageManagerName,
-	lockfile = COMMANDS[name].lockfile,
-): PackageManagerSpec {
+function packageManagerSpec(name: PackageManagerName): PackageManagerSpec {
 	const { configFiles, frozenInstall, addDev, run, exec, execDisplay } =
 		COMMANDS[name];
 	return {
 		name,
-		lockfile,
 		configFiles,
 		installCommand: `${name} install`,
 		frozenInstallDisplay: frozenInstall.join(" "),
@@ -197,7 +187,7 @@ export function findLockfile(dir: string): DetectedLockfile | undefined {
 	for (const [name, manager] of LOCKFILES) {
 		const path = join(dir, name);
 		if (existsSync(path)) {
-			return { path, name, manager: packageManagerSpec(manager, name) };
+			return { path, name, manager: packageManagerSpec(manager) };
 		}
 	}
 	return undefined;
@@ -208,7 +198,7 @@ export function parsePackageManagerField(
 	value: unknown,
 ): PackageManagerName | undefined {
 	if (typeof value !== "string") return undefined;
-	const name = value.trim().split("@")[0]?.toLowerCase();
+	const name = value.trim().split("@")[0].toLowerCase();
 	return isOneOf(["bun", "pnpm", "yarn", "npm"], name) ? name : undefined;
 }
 

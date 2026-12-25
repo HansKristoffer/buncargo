@@ -154,9 +154,7 @@ export async function execAsync(
 		if (verbose && onOutputLine) forEachOutputLine(child, onOutputLine);
 		else if (verbose && outputPrefix)
 			forEachOutputLine(child, (line) =>
-				process.stdout.write(
-					formatPrefixedLine(outputPrefix, line, outputPrefix.length),
-				),
+				process.stdout.write(formatPrefixedLine(outputPrefix, line)),
 			);
 
 		let stdout = "";

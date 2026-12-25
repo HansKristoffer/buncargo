@@ -2,16 +2,14 @@ import { resolve } from "node:path";
 import { getErrorMessage, typedSwitch } from "hanzio";
 import { containerRuntimeForEnv } from "../../container-runtime";
 import { isInteractive } from "../../core/prompt";
-import {
-	type Credentials,
-	postgresCredentials,
-} from "../../core/service-identity";
+import { postgresCredentials } from "../../core/service-identity";
 import { splitCommandLine } from "../../core/shell-quote";
 import { loadDevEnv } from "../../loader";
 import type {
 	AnyDevEnvironment,
 	DockerPresetName,
 	ResolvedService,
+	ServiceCredentials,
 } from "../../types";
 import {
 	BASE_EXITS,
@@ -119,7 +117,7 @@ const SCRATCH_NAME = /^[a-z][a-z0-9_]{0,40}$/;
  * create: a migration check wants an empty database, not last run's.
  */
 export function scratchCommand(
-	credentials: Credentials,
+	credentials: ServiceCredentials,
 	name: string,
 	action: "create" | "drop",
 ): string[] {
@@ -190,7 +188,7 @@ function sqlText(input: SqlInput): string {
  */
 export function sqlClientCommand(
 	preset: DockerPresetName,
-	credentials: Credentials | undefined,
+	credentials: ServiceCredentials | undefined,
 	options: {
 		input?: SqlInput;
 		json: boolean;

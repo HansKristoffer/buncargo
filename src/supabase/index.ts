@@ -4,7 +4,7 @@ import { isDefined, isRecord } from "hanzio";
 import { DEFAULT_HTTP_SERVICE_NAMES } from "../core/hosts/plan";
 import { publicEnvCopies } from "../core/integration-cli";
 import { externalStackProjectName } from "../core/ports";
-import { configuredPrimaryApp, resolvePrimaryApp } from "../core/primary-app";
+import { resolvePrimaryApp } from "../core/primary-app";
 import { readJsonDocumentSync } from "../core/registry-file";
 import { isCI } from "../core/runtime-flags";
 import { sha256Hex } from "../core/sha256";
@@ -258,8 +258,8 @@ export function supabase<TFunctions extends boolean = false>(
 				options.siteUrlApp === false
 					? undefined
 					: (options.siteUrlApp ??
-						configuredPrimaryApp(config.options) ??
-						resolvePrimaryApp({ apps, options: config.options }));
+						config.options?.primaryApp ??
+						resolvePrimaryApp({ apps }));
 			if (siteApp && !apps[siteApp]) {
 				throw new Error(`supabase(): "${siteApp}" is not a configured app`);
 			}

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { defineDevConfig } from "../../config/define-config";
 import { resolveApps } from "../../config/resolve";
 import { createDevEnvironment } from "../../environment";
-import { readCurrentProcessIdentity } from "../process-identity";
+import { readProcessIdentity } from "../process-identity";
 import { until, useTempDirs, useTempHome } from "../test-env.testing";
 import { AppSupervision } from "./app-supervision";
 import { startDevServers } from "./dev-servers";
@@ -78,6 +78,7 @@ it("serializes simultaneous worker starts and supports explicit takeover", async
 			() => ({}),
 			{},
 			{
+				portMode: "offset",
 				verbose: false,
 				waitForHealth: async () => {},
 			},
@@ -111,6 +112,7 @@ it("an unexpected zero exit fails supervision and reports the worker", async () 
 			() => ({}),
 			{},
 			{
+				portMode: "offset",
 				verbose: false,
 				waitForExit: true,
 				waitForHealth: async () => {},
@@ -132,6 +134,7 @@ it("cancels an owned worker while readiness is pending", async () => {
 		() => ({}),
 		{},
 		{
+			portMode: "offset",
 			verbose: false,
 			signal: controller.signal,
 			onAppPhase: (_name, life) => {
@@ -337,7 +340,7 @@ it("keeps a claim whose identity cannot be read, and refuses its name", () => {
 it("skips recorded workers whose pid or identity is malformed", async () => {
 	const root = fixture();
 	mkdirSync(join(root, ".buncargo"));
-	const identity = readCurrentProcessIdentity() ?? "";
+	const identity = readProcessIdentity(process.pid) ?? "";
 	const valid = { name: "mail", pid: process.pid, identity };
 	writeFileSync(
 		join(root, ".buncargo", "workers.json"),

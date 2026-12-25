@@ -1,11 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-	buildRunEntry,
-	publishRun,
-	retireProjectRuns,
-} from "../../core/run-registry";
+import { publishRun, retireProjectRuns } from "../../core/run-registry";
+import { ownRunEntry } from "../../core/run-registry.testing";
 import { freePorts, useTempHome } from "../../core/test-env.testing";
 import { runCli } from "../cli.testing";
 import type { EnvJson, LinksJson, StatusJson } from "../json-documents";
@@ -74,12 +71,11 @@ describe("buncargo links CLI", () => {
 		const sessionA = crypto.randomUUID();
 		const sessionB = crypto.randomUUID();
 		await publishRun({
-			...buildRunEntry({
+			...ownRunEntry({
 				sessionId: sessionA,
 				projectPrefix: "kanpla-backend",
 				projectName: "kanpla-backend-a",
 				root: backendA,
-				isWorktree: false,
 			}),
 			apps: [
 				{
@@ -93,12 +89,12 @@ describe("buncargo links CLI", () => {
 			exports: { BACKEND_TAG: "from-a" },
 		});
 		await publishRun({
-			...buildRunEntry({
+			...ownRunEntry({
 				sessionId: sessionB,
 				projectPrefix: "kanpla-backend",
 				projectName: "kanpla-backend-b",
 				root: backendB,
-				isWorktree: true,
+				worktree: "wt",
 			}),
 			branch: "feat/core",
 			apps: [
@@ -173,12 +169,11 @@ describe("buncargo links CLI", () => {
 			const wrongRoot = realpathSync(mkdtempSync(join(home(), "cli-other-")));
 			const wrongSession = crypto.randomUUID();
 			await publishRun({
-				...buildRunEntry({
+				...ownRunEntry({
 					sessionId: wrongSession,
 					projectPrefix: "other-repo",
 					projectName: "other-repo-main",
 					root: wrongRoot,
-					isWorktree: false,
 				}),
 				apps: [],
 			});

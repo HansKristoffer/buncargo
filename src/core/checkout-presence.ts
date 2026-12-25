@@ -3,11 +3,10 @@ import { statSync } from "node:fs";
 /**
  * Whether a checkout directory is still there, as far as this user can tell.
  *
- * `deleted` only when the path is confirmed missing: `ENOENT`, or `ENOTDIR`
- * when a directory on the way is now a file. Any other failure, such as
- * another user's home this one cannot enter, is `unknown`: `existsSync` reads
- * that as false, which would let a watchdog running as one user tear down
- * another user's live stacks. Cleanup treats `unknown` as present.
+ * `deleted` only for `ENOENT`, or `ENOTDIR` when a directory on the way is now a
+ * file. Any other failure is `unknown`, which cleanup treats as present:
+ * `existsSync` reads another user's unreadable home as gone, and a watchdog
+ * would tear down that user's live stacks.
  */
 export type CheckoutPresence = "present" | "deleted" | "unknown";
 

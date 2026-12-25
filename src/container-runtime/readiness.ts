@@ -163,7 +163,6 @@ async function pollUntilReady(wait: ReadinessWait): Promise<void> {
 		if (i > 0) {
 			recordStartupMetric("healthRetries");
 		}
-		signal?.throwIfAborted();
 
 		// A listing that fails says nothing about the container: the poll goes on.
 		const looks = everyTick || (i > 0 && i % STATE_CHECK_EVERY_ATTEMPTS === 0);
@@ -230,7 +229,6 @@ async function pollUntilReady(wait: ReadinessWait): Promise<void> {
 		);
 	}
 
-	signal?.throwIfAborted();
 	// One last look, on its own small budget: the state of a container that
 	// died in the final seconds is the whole explanation.
 	const final =

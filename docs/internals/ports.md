@@ -33,8 +33,7 @@ per port.
 - Every probing allocation skips a block another existing checkout claims by its offset **or any
   of its ports** (offsets alone miss collisions between configs: api 3000 at offset 1100 and admin
   4000 at offset 100 are both 4100). `ports` and `usedAt` are required; a claim without them reads as
-  no claim. `doctor` and `ports` use the allocator's offset and port groups to skip disjoint
-  blocks, then report each overlapping pair once in claim order with all its shared ports.
+  no claim. `doctor` and `ports` report each overlapping pair once in claim order.
 - A suffixed environment claims under `offsetClaimKey(root, suffix)`, with `root` and `suffix`
   stored (the key is never parsed), so it never replaces the dev claim, and parallel CI jobs whose
   checkouts share a directory name (and so a hash) never take the same block.
@@ -53,8 +52,8 @@ per port.
   multiples of 32 for stacks with more than 32 ports). Services, secondary ports, apps, and each
   app's `extraPorts` (including Firebase emulators via `emulatorPortsInSlab`) are packed directly
   after slot 0 (`claim.offset === slabBase`), recording optional `claim.mode` in `offsets.json` v1
-  (`isSlabClaim` reads `claim.mode` and falls back to `claim.ports.includes(claim.offset)` for
-  legacy entries without a schema bump); mixed offset/slab checkouts avoid port collisions through
+  (`isSlabClaim` reads `claim.mode` and falls back to `claim.ports.includes(claim.offset)`, because
+  an older CLI rewriting the file drops it); mixed offset/slab checkouts avoid port collisions through
   `indexOffsetClaims`. Switching a checkout between `offset` and `slab` refuses while a live run or
   container still holds ports in the old block and warns explicitly when transitioning cleanly.
 - A read (`claim: false`) never throws on a full range: an unclaimed checkout gets the hashed block

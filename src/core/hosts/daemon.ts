@@ -146,13 +146,7 @@ export function createStallHandler(input: {
 /** Above this, the log is more noise than history. */
 const MAX_SERVICE_LOG_BYTES = 5_000_000;
 
-/**
- * Keep the service log from growing without bound.
- *
- * It is append-only and the daemon runs for weeks, and a crash loop fills it
- * with one repeated line. Truncating at startup bounds it without a rotation
- * scheme; the interesting lines are the ones after the most recent start.
- */
+/** Bound the append-only service log, which a crash loop fills with one repeated line. */
 export function truncateOversizedLog(path: string, maxBytes: number): void {
 	try {
 		if (statSync(path).size <= maxBytes) return;

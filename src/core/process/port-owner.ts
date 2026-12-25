@@ -19,7 +19,7 @@ import {
 	readProcessIdentitiesAsync,
 } from "../process-identity";
 import { cliName } from "../runtime-flags";
-import { isLexicallyInside } from "../state-paths";
+import { isInside } from "../state-paths";
 import {
 	type BindProbeResult,
 	canBindPort,
@@ -563,7 +563,7 @@ export function classifyPortOccupant(
 	}
 
 	// Lexical: following symlinks would widen what gets killed.
-	if (!owner.cwd || !isLexicallyInside(options.root, owner.cwd)) return "fail";
+	if (!owner.cwd || !isInside(options.root, owner.cwd)) return "fail";
 
 	// A worktree checked out inside this one (`.claude/worktrees/x`) is
 	// another checkout: its processes are never this run's to kill.

@@ -1,7 +1,7 @@
 import { isDefined } from "hanzio";
 import type {
+	AnyDevOptions,
 	AppConfig,
-	EnvInputFile,
 	EnvValues,
 	EnvVarsBuilder,
 	EnvVarsContext,
@@ -9,7 +9,6 @@ import type {
 	HostsRuntime,
 	NamedHost,
 	NamedHostsActivation,
-	PortAllocationMode,
 	ResolvedApp,
 	ResolvedApps,
 	ResolvedLink,
@@ -52,23 +51,17 @@ type AnyApps = Record<string, AppConfig>;
 type ConfigEnvBuilder = (...args: never[]) => EnvValues;
 
 /** The parts of a resolved config (integrations applied) a checkout view reads. */
-export interface CheckoutConfig<
-	TServices extends Record<string, ServiceConfig>,
-	TApps extends Record<string, AppConfig>,
-> {
+export interface CheckoutConfig {
 	projectPrefix: string;
 	requireLocalHttps?: boolean;
-	services: ResolvedServices<TServices>;
-	apps: ResolvedApps<TApps>;
+	services: ResolvedServices<AnyServices>;
+	apps: ResolvedApps<AnyApps>;
 	links?: Readonly<Record<string, ResolvedLinkConfig>>;
 	env?: ConfigEnvBuilder;
-	options?: {
-		envFiles?: readonly EnvInputFile[];
-		worktreeIsolation?: boolean;
-		portMode?: PortAllocationMode;
-		hosts?: boolean | HostsOptionsLike;
-		primaryApp?: string;
-	};
+	options?: Pick<
+		AnyDevOptions,
+		"envFiles" | "worktreeIsolation" | "portMode" | "hosts" | "primaryApp"
+	>;
 }
 
 /**
@@ -109,7 +102,7 @@ export interface CheckoutView<
  * which the caller may mutate.
  */
 export function resolveCheckoutView(
-	config: CheckoutConfig<AnyServices, AnyApps>,
+	config: CheckoutConfig,
 	root: string,
 	{ suffix }: { suffix?: string } = {},
 ): CheckoutView<AnyServices, AnyApps> {
@@ -169,7 +162,8 @@ export function resolveCheckoutView(
 					services,
 					ports: portPlan.ports,
 					hosts,
-					// The bare hostname is the primary app's.
+					// Never inferred: a new owner for the bare `myapp.localhost`
+					// would silently move a name people have bookmarked.
 					primaryApp: config.options?.primaryApp,
 				})
 			: [],

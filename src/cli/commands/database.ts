@@ -1,11 +1,12 @@
 import { withDeadline, withSignal } from "../../core/deadline";
 import { CommandSignalError } from "../../core/process/exec";
-import {
-	type Credentials,
-	postgresCredentials,
-} from "../../core/service-identity";
+import { postgresCredentials } from "../../core/service-identity";
 import { LOOPBACK_HOSTNAMES, postgresUrl } from "../../prisma/foreign-urls";
-import type { AnyDevEnvironment, WithServicesOptions } from "../../types";
+import type {
+	AnyDevEnvironment,
+	ServiceCredentials,
+	WithServicesOptions,
+} from "../../types";
 import { CliError } from "../errors";
 
 /**
@@ -32,7 +33,7 @@ export function assertDatabaseName(name: string): void {
 
 /** The host-side URL of one database in this checkout's Postgres. */
 export function databaseUrl(
-	credentials: Credentials,
+	credentials: ServiceCredentials,
 	port: number,
 	database: string,
 ): string {

@@ -11,9 +11,6 @@ describe("resolveUserHome", () => {
 		).toBe("/Users/kristoffer");
 	});
 
-	// The launchd/systemd service puts the invoking user's home in HOME on
-	// purpose. Looking the user up anyway would fork on every path getter,
-	// several times per second in the daemon's reload loop.
 	it("trusts an already-resolved HOME when elevated", () => {
 		expect(
 			resolveUserHome(

@@ -21,6 +21,7 @@ beforeEach(() => {
 const apps = resolveApps({
 	web: { port: 3000, devCommand: "bun dev", exclusive: "fixture:exclusive" },
 });
+const PUBLISHED = { apps, serviceNames: [], exportedEnv: () => ({}) };
 function source(sessionId: string): RunSource {
 	return {
 		sessionId,
@@ -32,8 +33,8 @@ function source(sessionId: string): RunSource {
 		workspaceId: "",
 		details: () => ({}),
 		ports: { web: 3000 },
-		urls: {},
-		loopbackUrls: {},
+		urls: { web: "http://localhost:3000" },
+		loopbackUrls: { web: "http://localhost:3000" },
 		publicUrls: {},
 		hosts: null,
 		services: {},
@@ -67,7 +68,7 @@ it.each(["starting", "identity-refused"])(
 	async (state) => {
 		const owner = source("owner");
 		await acquireAppLeases(owner, apps, { takeover: { kind: "none" } });
-		await publishCurrentRun(owner, { apps, serviceNames: [] });
+		await publishCurrentRun(owner, PUBLISHED);
 		if (state === "identity-refused") {
 			// Deliberately mismatched: this test must never signal the test process.
 			await patchRun(owner.sessionId, {
@@ -98,7 +99,7 @@ it.each(["starting", "identity-refused"])(
 it("moves the lease of an app this run already took over without asking", async () => {
 	const owner = source("owner");
 	await acquireAppLeases(owner, apps, { takeover: { kind: "none" } });
-	await publishCurrentRun(owner, { apps, serviceNames: [] });
+	await publishCurrentRun(owner, PUBLISHED);
 	await expect(
 		acquireAppLeases(source("contender"), apps, {
 			takeover: { kind: "apps", names: new Set(["web"]) },

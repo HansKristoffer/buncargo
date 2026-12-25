@@ -15,7 +15,8 @@ import {
 	computeBaseOffset,
 	readPortPlan,
 } from "../core/port-allocation";
-import { buildRunEntry, publishRun } from "../core/run-registry";
+import { publishRun } from "../core/run-registry";
+import { ownRunEntry } from "../core/run-registry.testing";
 import { useEnv, useTempDirs, useTempHome } from "../core/test-env.testing";
 import { createDevEnvironment } from "./create-dev-environment";
 import { allocateReclaiming } from "./port-reclaim";
@@ -104,12 +105,11 @@ it("reclaims the least recently used block of stopped checkouts when every block
 it("fails with every holder and its state when every block is claimed by checkouts in use", async () => {
 	const { roots, claims } = fillPortRange(dir, [2, 30, 10]);
 	for (const [index, root] of roots.entries()) {
-		const entry = buildRunEntry({
+		const entry = ownRunEntry({
 			sessionId: `holder-${index}`,
 			projectPrefix: "holder",
 			projectName: `holder-${index}`,
 			root,
-			isWorktree: false,
 		});
 		// holder-1's run has ended and left its database in the idle hold.
 		await publishRun(
@@ -143,12 +143,11 @@ it("leaves nothing selected when a start finds every block claimed", async () =>
 	const { roots } = fillPortRange(dir, [2, 30, 10]);
 	for (const [index, root] of roots.entries())
 		await publishRun(
-			buildRunEntry({
+			ownRunEntry({
 				sessionId: `holder-${index}`,
 				projectPrefix: "holder",
 				projectName: `holder-${index}`,
 				root,
-				isWorktree: false,
 			}),
 		);
 	const env = createDevEnvironment(

@@ -272,6 +272,7 @@ describe("applyHostPlanToUrls", () => {
 	it("rewrites matching keys to https hostnames", () => {
 		const urls = {
 			api: "http://localhost:3000",
+			apiLocal: "http://192.168.1.100:3000",
 			postgres: "postgresql://postgres:postgres@localhost:5432/postgres",
 		};
 		applyHostPlanToUrls(urls, [
@@ -283,8 +284,11 @@ describe("applyHostPlanToUrls", () => {
 				targetPort: 3000,
 			},
 		]);
-		expect(urls.api).toBe("https://api.serpier.localhost");
-		expect(urls.postgres).toContain("postgresql://");
+		expect(urls).toEqual({
+			api: "https://api.serpier.localhost",
+			apiLocal: "http://192.168.1.100:3000",
+			postgres: "postgresql://postgres:postgres@localhost:5432/postgres",
+		});
 	});
 });
 

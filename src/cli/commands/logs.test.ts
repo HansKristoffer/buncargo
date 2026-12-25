@@ -1,12 +1,8 @@
 import { expect, it } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { AppLogs } from "../../core/process/app-logs";
-import {
-	buildRunEntry,
-	loadRuns,
-	publishRun,
-	retireRuns,
-} from "../../core/run-registry";
+import { loadRuns, publishRun, retireRuns } from "../../core/run-registry";
+import { ownRunEntry } from "../../core/run-registry.testing";
 import { envWith, useTempDirs } from "../../core/test-env.testing";
 import { CLI, runCli } from "../cli.testing";
 
@@ -125,12 +121,11 @@ async function liveRun(
 	at: Date,
 ) {
 	await publishRun({
-		...buildRunEntry({
+		...ownRunEntry({
 			sessionId,
 			projectPrefix: "logs",
 			projectName: "logs-test",
 			root,
-			isWorktree: false,
 		}),
 		startedAt: at.toISOString(),
 		apps: apps.map((name) => ({

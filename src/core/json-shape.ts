@@ -2,13 +2,9 @@
  * Type guards for JSON state files, composed so a file's TypeScript type is
  * inferred from the one value that validates it (`Guarded<typeof isEntry>`).
  *
- * Hand-written guards next to hand-written interfaces drift apart. A schema
- * library would do, but every config load and state read pays for its
- * import, and these files need only objects, arrays and a few refinements
- * over hanzio's guards (`isString`, `isBoolean`, `isOneOf`).
- *
- * Objects ignore keys they do not name, so a field a newer buncargo adds
- * costs an older reader nothing.
+ * No schema library: every config load and state read would pay for its import.
+ * Objects ignore keys they do not name, so an older reader accepts a file a
+ * newer buncargo added a field to.
  */
 
 import { isRecord } from "hanzio";

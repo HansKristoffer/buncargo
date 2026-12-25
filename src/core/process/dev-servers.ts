@@ -116,7 +116,7 @@ export interface StartDevServersOptions {
 	/** Compose/project name used to classify port occupants. */
 	projectName?: string;
 	/** Active port allocation mode, used to resolve app `extraPorts`. */
-	portMode?: PortAllocationMode;
+	portMode: PortAllocationMode;
 	/** App that owns the TTY. Others get prefixed pipes. Ignored by the TUI. */
 	attach?: string;
 	/**

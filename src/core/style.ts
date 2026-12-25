@@ -1,4 +1,5 @@
 import { pc } from "./colors";
+import { simpleHash } from "./hash";
 
 const NAME_COLORS = [
 	pc.cyan,
@@ -12,16 +13,8 @@ const NAME_COLORS = [
 const URL_IN_LINE = /https?:\/\/[^\s]+/g;
 const LOG_LEVEL = /\[(?:INFO|WARN(?:ING)?|ERROR)\s*\]/gi;
 
-function hashName(name: string): number {
-	let hash = 0;
-	for (let i = 0; i < name.length; i++) {
-		hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-	}
-	return hash;
-}
-
 function nameColor(name: string): (text: string) => string {
-	return NAME_COLORS[hashName(name) % NAME_COLORS.length] ?? pc.cyan;
+	return NAME_COLORS[simpleHash(name) % NAME_COLORS.length];
 }
 
 /** Bold, stable color for an app or service name. */
@@ -75,7 +68,7 @@ export const SLOW_STEP_MS = 800;
 /** Log only if the step is still running after `delayMs` (reload stays quiet). */
 export function scheduleLog(delayMs: number, write: () => void): () => void {
 	const timer = setTimeout(write, delayMs);
-	timer.unref?.();
+	timer.unref();
 	return () => clearTimeout(timer);
 }
 
@@ -86,6 +79,11 @@ export function highlightLogLine(line: string): string {
 		if (kind.includes("WARN")) return pc.yellow(match);
 		return pc.dim(match);
 	});
+}
+
+/** A colored name, filled out to `width` columns. */
+export function paddedName(name: string, width: number): string {
+	return colorizeName(name) + " ".repeat(Math.max(0, width - name.length));
 }
 
 export function prefixWidth(names: string[]): number {
@@ -104,8 +102,7 @@ export function formatPrefixedLine(
 	line: string,
 	width = name.length,
 ): string {
-	const pad = " ".repeat(Math.max(0, width - name.length));
-	return `  ${pc.green("➜")}  ${colorizeName(name)}${pad}  ${highlightLogLine(line)}\n`;
+	return `  ${pc.green("➜")}  ${paddedName(name, width)}  ${highlightLogLine(line)}\n`;
 }
 
 export function formatSection(title: string): string {
@@ -137,8 +134,7 @@ export function formatPidLine(
 	pid: number,
 	width = name.length,
 ): string {
-	const pad = " ".repeat(Math.max(0, width - name.length));
-	return `     ${colorizeName(name)}${pad}  ${pc.dim(`PID: ${pid}`)}`;
+	return `     ${paddedName(name, width)}  ${pc.dim(`PID: ${pid}`)}`;
 }
 
 /** `1 app`, `2 apps`: an English count with its noun. */

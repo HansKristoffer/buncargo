@@ -54,6 +54,7 @@ function startServers(
 	options: Partial<StartDevServersOptions> = {},
 ) {
 	return startDevServers(apps, root, () => ({}), ports, {
+		portMode: "offset",
 		waitForHealth: (app, signal) =>
 			waitForDevServers(app, ports, { verbose: false, signal }),
 		verbose: false,
@@ -201,6 +202,7 @@ describe("startDevServers secret injection", () => {
 			() => ({ PORT: String(port) }),
 			{ api: port },
 			{
+				portMode: "offset",
 				verbose: false,
 				waitForExit: true,
 				waitForHealth: async () => {},

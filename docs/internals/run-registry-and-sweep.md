@@ -85,7 +85,7 @@ because reading a live run as dead lets the sweep tear its containers down. To
 ## Writers
 
 The claim (`publishRun`, in `run-claim.ts`) and the describe (`describeRun`, `core/run-publish.ts`)
-both build entries with `buildRunEntry`, so identity, worktree and the recorded CLI cannot drift
+both build entries with `buildRunEntryAsync`, so identity, worktree and the recorded CLI cannot drift
 between `dev` and a library `start()`. They are two kinds of write onto the same session
 (`claimedOver` and `describedOver` in `core/run-registry.ts`):
 
@@ -364,7 +364,7 @@ not in the npm package. See [its README](../../menubar/README.md) for building a
   unless the run is `lost`. A pid alone would show a crashed run whose Stop takes down held
   containers.
 - `menubar/fixtures/runs.v2.json` and `runs.v2.lossy.json` are the contract, read by
-  `src/core/run-registry.fixture.test.ts`, `RunRegistryTests` and `menubar/scripts/smoke-test.sh`.
+  `src/core/run-registry.fixture-keys.test.ts`, `RunRegistryTests` and `menubar/scripts/smoke-test.sh`.
 - `RunRegistry.stateDirectory` reads `HOME` first; otherwise the smoke test reads the developer's
   real registry.
 - `src/core/menubar.ts` is the only updater (download with checksum, install, update, uninstall);

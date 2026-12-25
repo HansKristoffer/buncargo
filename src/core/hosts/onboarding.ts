@@ -432,9 +432,8 @@ export async function ensureHostsReady(
 /**
  * What `doctor --fix` does about the named-hosts service.
  *
- * Installing needs a password, so without a terminal the fix is not made and
- * the reason is an issue, never a note, so one report never reads as both
- * fixed and broken.
+ * Installing needs a password. Without a terminal the reason is an issue, never
+ * a note, so one report never reads as both fixed and broken.
  */
 export function hostsServiceFix(input: {
 	installed: boolean;

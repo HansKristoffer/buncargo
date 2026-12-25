@@ -581,18 +581,14 @@ async function settleThrowawayClaims(input: {
  *
  * - `abandoned` still hold a block their run left behind: every run of the
  *   environment on record is retired by this pass. A run killed before its
- *   teardown gave up the block would otherwise keep it until the range
- *   filled: a CI runner's directory never goes, and an app-only run has no
- *   stack whose removal releases it.
+ *   teardown would otherwise keep the block until the range filled.
  * - `spent` gave up their block and have no run on record. Until their project
  *   has no volume either, the claim is the record that those volumes are this
- *   checkout's, which the sweep needs once the checkout is deleted
- *   ({@link settleDeletedCheckouts}).
+ *   checkout's, which {@link settleDeletedCheckouts} needs.
  *
- * A claim used after its run started is a new job's, which allocates before it
- * publishes its run. With no run on record nothing dates the claim, so one
- * used within {@link RECLAIM_MIN_IDLE_MS} is taken for such a job's, and stays,
- * as does every one while no runtime answers to say no container is left.
+ * A claim used after its run started, or within {@link RECLAIM_MIN_IDLE_MS} with
+ * no run on record, is taken for a new job's and stays, as does every one while
+ * no runtime answers to say no container is left.
  */
 function throwawayClaimsDue(input: {
 	claims: Record<string, OffsetClaim>;

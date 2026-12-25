@@ -1,3 +1,4 @@
+import { escapeHtml } from "hanzio";
 import type { InvokingUser } from "../state-paths";
 import { HOSTS_SERVICE_LOG } from "./paths";
 
@@ -46,23 +47,15 @@ export function privilegedDaemonEnv(
 	];
 }
 
-function escapeXml(value: string): string {
-	return value
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;");
-}
-
 function xmlString(value: string): string {
-	return `<string>${escapeXml(value)}</string>`;
+	return `<string>${escapeHtml(value)}</string>`;
 }
 
 export function buildLaunchdPlist(input: DaemonServiceInput): string {
 	const envEntries = privilegedDaemonEnv(input.user)
 		.map(
 			([key, value]) =>
-				`    <key>${escapeXml(key)}</key>\n    ${xmlString(value)}`,
+				`    <key>${escapeHtml(key)}</key>\n    ${xmlString(value)}`,
 		)
 		.join("\n");
 
@@ -97,10 +90,8 @@ ${envEntries}
 /**
  * Where to look for the daemon's output.
  *
- * systemd only writes {@link HOSTS_SERVICE_LOG} for units installed with the
- * append directives above, so an older unit leaves journald as the only copy.
- * Pointing every Linux user at a file that may not exist wastes the one hint
- * they get when named hosts are down.
+ * A systemd unit installed without the append directives above writes only to
+ * journald, so Linux gets both places.
  */
 export function hostsServiceLogHint(platform: NodeJS.Platform): string {
 	return platform === "linux"

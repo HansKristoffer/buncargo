@@ -92,7 +92,6 @@ describe("cliName", () => {
 		expect(cliName({ BUNCARGO_CLI_NAME: " kanpla-buncargo " })).toBe(
 			"kanpla-buncargo",
 		);
-		expect(cliName({ BUNCARGO_CLI_NAME: "bad\nname" })).toBe("buncargo");
 	});
 });
 

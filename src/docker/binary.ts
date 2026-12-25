@@ -1,9 +1,6 @@
 /**
- * The `docker` binary every command in this folder is built from.
- *
- * Kept in one leaf module so `docker.binary` / `BUNCARGO_CONTAINER_BINARY` has
- * a single place to reach, rather than each command string spelling `docker`
- * itself and quietly ignoring the override.
+ * The `docker` binary every command in this folder is built from, so none
+ * ignores `docker.binary` / `BUNCARGO_CONTAINER_BINARY`.
  */
 
 import { existsSync } from "node:fs";

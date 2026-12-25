@@ -6,7 +6,7 @@ import {
 	type EnsureRuntimeOptions,
 	type RuntimeAvailability,
 } from "../container-runtime/types";
-import { abortableSleep, remainingTime } from "../core/deadline";
+import { abortableSleep, pollUntil, remainingTime } from "../core/deadline";
 import { execAsync, runSync } from "../core/process/exec";
 import { isProcessAlive } from "../core/process/lifecycle";
 import { confirm, isInteractive } from "../core/prompt";
@@ -388,10 +388,11 @@ async function forceRestartDockerDesktop(
 	};
 
 	signalAll("SIGTERM");
-	const deadline = performance.now() + 10_000;
-	while (pids.some(isProcessAlive) && remainingTime(deadline) > 0) {
-		await abortableSleep(250, signal);
-	}
+	await pollUntil(() => !pids.some(isProcessAlive), {
+		timeoutMs: 10_000,
+		intervalMs: 250,
+		signal,
+	});
 
 	signalAll("SIGKILL");
 	await abortableSleep(1000, signal);
@@ -507,20 +508,19 @@ export async function ensureDockerRunning(
 
 	const waitUntil = async (until: number) => {
 		const elapsed = startTimer();
-		while (remainingTime(until) > 0) {
-			signal?.throwIfAborted();
-			if ((await probe(until)).ok) {
-				if (verbose) console.log(formatDone("Docker is ready"));
-				return true;
-			}
-
-			await abortableSleep(Math.min(1000, remainingTime(until)), signal);
-			if (verbose) {
-				const waited = Math.round(elapsed() / 1000);
-				console.log(formatWait(`Waiting for Docker... (${waited}s)`));
-			}
-		}
-		return false;
+		let polls = 0;
+		const ready = await pollUntil(
+			async () => {
+				if (polls++ > 0 && verbose) {
+					const waited = Math.round(elapsed() / 1000);
+					console.log(formatWait(`Waiting for Docker... (${waited}s)`));
+				}
+				return (await probe(until)).ok;
+			},
+			{ timeoutMs: remainingTime(until), intervalMs: 1000, signal },
+		);
+		if (ready && verbose) console.log(formatDone("Docker is ready"));
+		return ready;
 	};
 
 	// The full wait first: a Desktop that is still starting answers inside it.
@@ -559,6 +559,5 @@ export async function ensureDockerRunning(
 	await forceRestartDockerDesktop(stillRunning, signal);
 
 	if (await waitUntil(performance.now() + RESTART_TIMEOUT_MS)) return;
-	signal?.throwIfAborted();
 	throw notRunningError(runtime);
 }

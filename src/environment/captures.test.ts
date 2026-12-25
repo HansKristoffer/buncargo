@@ -186,13 +186,18 @@ it("keeps a secret capture in the run's environment and out of the registry", as
 	});
 	// The preload's HOME is shared by the whole suite; leave no run behind.
 	onTestFinished(() => rmSync(getRunsPath(), { force: true }));
-	await publishCurrentRun(env, { apps: env.apps, serviceNames: [] });
+	const { exportedEnv } = internalsOf(env);
+	await publishCurrentRun(env, {
+		apps: env.apps,
+		serviceNames: [],
+		exportedEnv,
+	});
 	for (const captured of [
 		{ name: "webhookSecret", value: "whsec_1", as: "value" },
 		{ name: "dashboard", value: "https://dash.example", as: "value" },
 	] as const) {
 		await internalsOf(env).recordCapture("stripeListen", captured);
-		await recordRunCapture(env, "stripeListen", captured);
+		await recordRunCapture(env, "stripeListen", captured, exportedEnv);
 	}
 	await flushRunPatches(env);
 
