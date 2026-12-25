@@ -43,7 +43,8 @@ deploy secrets: [releasing](../releasing.md#credentials-and-state).
   certificates to frps and restarts it when needed. Clients verify the relay's certificate against
   their CA bundle.
 - `server/deploy/build.sh <artifact-directory>` runs on Linux x64 and builds the directory
-  executable, Caddy with its DNS module, and verified frps, with checksums and a commit id. Deploy it
+  executable, Caddy with its DNS module, and verified frps, with checksums and a commit id. It keeps a
+  `caddy` already in that directory, which is how CI skips the compile. Deploy it
   under `/opt/buncargo-connect/releases/<commit>` and run its `activate.sh` as root. The current
   symlink changes atomically and a failed activation rolls back to the previous healthy artifact;
   a first activation with no previous artifact fails closed.

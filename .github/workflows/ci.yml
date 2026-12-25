@@ -167,12 +167,19 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Verify frp TLS, HTTP streaming, WebSockets and private TCP
         run: bun run test:integration-frp
+      # build.sh pins xcaddy, Caddy and every plugin, so its hash and the Go
+      # version name the binary it compiles. An unchanged one is restored in a
+      # second; Go and its 500 MB cache are needed only to compile a new one.
+      # The deploy never reads this cache and always compiles its own.
+      - id: caddy
+        uses: actions/cache@v4
+        with:
+          path: candidate-server/caddy
+          key: relay-caddy-${{ runner.os }}-${{ runner.arch }}-go1.26.1-${{ hashFiles('server/deploy/build.sh') }}
       - uses: actions/setup-go@v5
+        if: steps.caddy.outputs.cache-hit != 'true'
         with:
           go-version: "1.26.1"
-          # build.sh pins xcaddy, Caddy and every plugin, so it is the whole
-          # dependency manifest; a warm module and build cache turns the
-          # Caddy compile into a link.
           cache-dependency-path: server/deploy/build.sh
       - name: Build the production relay artifact
         run: |
