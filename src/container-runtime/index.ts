@@ -53,6 +53,7 @@ export {
 export { replaceStaleStacksOn } from "./stale-stacks";
 export {
 	isKnownStack,
+	runFor,
 	type SweepResult,
 	stackLastActivityAt,
 	sweepOrphanedContainers,

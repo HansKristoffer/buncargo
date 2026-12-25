@@ -6,6 +6,7 @@ import type { RunEntry } from "../../core/run-registry";
 import {
 	envWith,
 	fakeBinary,
+	git,
 	NOT_CI,
 	useTempDirs,
 } from "../../core/test-env.testing";
@@ -344,12 +345,11 @@ esac
 			const root = await checkoutWith8();
 			const theirs = join(root, "packages/prisma/migrations/app/2_theirs");
 			mkdirSync(theirs, { recursive: true });
-			const git = (...args: string[]) => runSync(["git", "-C", root, ...args]);
 			const commit = () => {
-				git("add", "packages/prisma/migrations");
-				git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x");
+				git(root, "add", "packages/prisma/migrations");
+				git(root, "commit", "-qm", "x");
 			};
-			git("init", "-qb", "main");
+			git(root, "init", "-qb", "main");
 			writeFileSync(join(theirs, "migration.json"), '{"from":null,"to":"b"}');
 			commit();
 			const forked = prisma(root, ["migration", "check", "--base=main"]);
@@ -382,19 +382,6 @@ esac
 	});
 
 	describe("migration check", () => {
-		function git(root: string, ...args: string[]) {
-			const result = Bun.spawnSync(["git", ...args], {
-				cwd: root,
-				env: {
-					...process.env,
-					GIT_AUTHOR_NAME: "t",
-					GIT_AUTHOR_EMAIL: "t@t",
-					GIT_COMMITTER_NAME: "t",
-					GIT_COMMITTER_EMAIL: "t@t",
-				},
-			});
-			if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-		}
 		function migration(root: string, folder: string) {
 			const dir = join(root, "packages/prisma/prisma/migrations", folder);
 			mkdirSync(dir, { recursive: true });

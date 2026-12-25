@@ -5,6 +5,7 @@ import {
 	type ContainerRuntimeAdapter,
 	gcDeletedOffsetClaims,
 } from "../container-runtime";
+import { fakeRuntime } from "../container-runtime/fake-runtime.testing";
 import {
 	FULL_RANGE_BASE_PORT,
 	fillPortRange,
@@ -16,7 +17,7 @@ import {
 	readPortPlan,
 } from "../core/port-allocation";
 import { publishRun } from "../core/run-registry";
-import { ownRunEntry } from "../core/run-registry.testing";
+import { ownRunEntry, runEntry } from "../core/run-registry.testing";
 import { useEnv, useTempDirs, useTempHome } from "../core/test-env.testing";
 import { createDevEnvironment } from "./create-dev-environment";
 import { allocateReclaiming } from "./port-reclaim";
@@ -250,6 +251,24 @@ it("auto-GCs deleted checkout claims with no runs, containers, or volumes while 
 	expect(dropped).toEqual([goneNoVol]);
 	expect(Object.keys(readAllOffsetClaims()).sort()).toEqual(
 		[aliveRoot, goneWithVol].sort(),
+	);
+});
+
+it("keeps a deleted checkout's claim while its integration stack is still to be stopped", async () => {
+	const root = join(dir, "gone-stack");
+	claimOffset({ root, offset: 100, ports: [5532], projectName: "gone-stack" });
+	await publishRun(
+		runEntry({
+			root,
+			projectName: "gone-stack",
+			lifecycle: { state: "released", at: new Date(0).toISOString() },
+			services: [],
+			stacks: [{ name: "supabase", down: ["supabase", "stop"] }],
+		}),
+	);
+
+	expect(await gcDeletedOffsetClaims({ runtimes: [fakeRuntime()] })).toEqual(
+		[],
 	);
 });
 

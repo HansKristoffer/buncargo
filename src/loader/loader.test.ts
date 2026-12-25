@@ -161,14 +161,17 @@ describe("loadDevEnv", () => {
 		expect(second.sessionId).toBe(first.sessionId);
 	});
 
-	it("caches a config again once a reload dropped its envFiles", async () => {
+	it("reads envFiles again on every load, and caches again once a reload dropped them", async () => {
 		const entry = join(testDir, "dev.config.ts");
 		writeFileSync(
 			entry,
-			`export default { ...${JSON.stringify(typedConfig)}, options: { envFiles: [{ path: ".env.local", optional: true }] } };`,
+			`export default { ...${JSON.stringify(typedConfig)}, options: { envFiles: [".env.local"] }, env: (_ports, _urls, ctx) => ({ FROM_FILE: ctx.env.FIXTURE }) };`,
 		);
-		const withFiles = await loadDevEnv({ cwd: testDir });
-		expect(await loadDevEnv({ cwd: testDir })).not.toBe(withFiles);
+		for (const value of ["first", "changed"]) {
+			writeFileSync(join(testDir, ".env.local"), `FIXTURE=${value}\n`);
+			const env = await loadDevEnv({ cwd: testDir });
+			expect(env.buildEnvVars()).toMatchObject({ FROM_FILE: value });
+		}
 
 		writeFileSync(entry, `export default ${JSON.stringify(typedConfig)}`);
 		const reloaded = await loadDevEnv({

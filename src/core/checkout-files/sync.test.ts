@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -13,6 +12,7 @@ import {
 import { dirname, join } from "node:path";
 import { sha256Hex } from "../sha256";
 import {
+	git,
 	NOT_CI,
 	useEnv,
 	useTempDirs,
@@ -45,13 +45,6 @@ import {
 
 const KEY = "github.com/acme/app";
 const ENV = ".env.local";
-
-function git(cwd: string, ...args: string[]): string {
-	const result = spawnSync("git", args, { cwd, encoding: "utf-8" });
-	if (result.status !== 0)
-		throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-	return result.stdout;
-}
 
 interface Repo {
 	dir: string;

@@ -10,7 +10,7 @@ import {
 	type ShapeChecks,
 } from "../config/validation/shape-checks";
 import type { CheckConfig, TypecheckConfig } from "../types";
-import { evaluateConfigExport } from "./evaluate-config";
+import { importConfigExport } from "./evaluate-config";
 import { resolveConfigLocation } from "./find-config-file";
 
 export interface RootConfigKey<T> {
@@ -42,14 +42,7 @@ async function loadRootConfigKey<T>(
 	const file = basename(location.configPath);
 	let config: Record<string, unknown> | undefined;
 	try {
-		const mod = (await import(location.configPath)) as { default?: unknown };
-		if (mod.default !== undefined) {
-			config = evaluateConfigExport(
-				mod.default,
-				{ root: location.root, configDir: location.configDir },
-				location.configPath,
-			);
-		}
+		config = await importConfigExport(location);
 	} catch (error) {
 		return {
 			warning: `Could not load ${file}, so its ${key} settings are not applied: ${getErrorMessage(error)}`,

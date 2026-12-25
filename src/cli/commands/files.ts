@@ -27,8 +27,8 @@ import {
 } from "../../core/loopback-env";
 import { askChoice, isInteractive } from "../../core/prompt";
 import { plural } from "../../core/style";
-import { evaluateConfigExport } from "../../loader/evaluate-config";
-import { resolveConfigLocation } from "../../loader/find-config-file";
+import { importConfigExport } from "../../loader/evaluate-config";
+import { requireConfigLocation } from "../../loader/find-config-file";
 import {
 	BASE_EXITS,
 	commaList,
@@ -49,26 +49,14 @@ async function loadCheckoutFiles(): Promise<{
 	root: string;
 	specs: CheckoutFileSpec[];
 }> {
-	const location = resolveConfigLocation(process.cwd());
-	if (!location) {
-		throw new CliError(
-			"No config file found. Run this inside a checkout with a dev.config.ts.",
-		);
-	}
-
-	const { configPath, root, configDir } = location;
-	const mod: { default?: unknown } = await import(configPath);
-	const evaluated =
-		mod.default !== undefined
-			? evaluateConfigExport(mod.default, { root, configDir }, configPath)
-			: undefined;
-	const options = evaluated?.options;
+	const location = requireConfigLocation(process.cwd());
+	const options = (await importConfigExport(location))?.options;
 	const declared = isRecord(options) ? options.checkoutFiles : undefined;
 
 	const [error, ...hints] = checkoutFileErrors(declared);
 	if (error !== undefined) throw new CliError(error, hints);
 
-	return { root, specs: declaredCheckoutFiles(declared) };
+	return { root: location.root, specs: declaredCheckoutFiles(declared) };
 }
 
 function requireSpecs(specs: readonly CheckoutFileSpec[]): void {
@@ -333,10 +321,8 @@ async function save(
 }
 
 /**
- * A loopback URL with a port is this checkout's port: every checkout that
- * pulls the file connects here, and to nothing once this run ends. Saved
- * anyway, since the store is the developer's; said, because the failure it
- * causes elsewhere is silent.
+ * Warnings for loopback URLs with a port: that port is this checkout's, so
+ * every checkout that pulls the file would silently connect here.
  */
 function portBoundSharedValues(
 	root: string,

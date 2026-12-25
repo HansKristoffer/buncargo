@@ -12,15 +12,6 @@ import type { UrlJson } from "../json-documents";
 import * as log from "../log";
 import { loadLiveEnv } from "./load-env";
 
-/**
- * `buncargo url` / `buncargo open`: every URL this checkout's run knows, under
- * the name `url` lists it by. App names first, then services, then capture
- * names, then the labels of captures and integrations, which is what
- * BuncargoBar shows. `url` also prints a service's connection URL
- * (`postgres://…`) and a labelled `host:port` (the Functions inspector);
- * `open` takes only what a browser can open.
- */
-
 interface OpenSource {
 	apps: Readonly<Record<string, unknown>>;
 	services: Readonly<Record<string, unknown>>;
@@ -50,12 +41,7 @@ const isAddress = (value: string | undefined): value is string =>
 			value,
 		));
 
-/**
- * Name → URL, each URL once, under the first name that reaches it. `open`
- * takes browser URLs only; `url` also takes a service's connection URL
- * (`postgres://…`, `redis://…`), which is what an agent asking for
- * `url postgres` wants.
- */
+/** Name → URL, each URL once, under the first name that reaches it. */
 export function openTargets(
 	env: OpenSource,
 	options: OpenUrlOptions & { connectionUrls: boolean },
@@ -105,15 +91,6 @@ function insecureWarning(names: string[]): string | undefined {
 	return `${what}: ${why}. A browser on this machine wants \`${command}\`.`;
 }
 
-/** Plain HTTP on this machine's own address: what an app bound to loopback gets. */
-function isLoopbackHttp(url: string): boolean {
-	const parsed = URL.parse(url);
-	return (
-		parsed?.protocol === "http:" &&
-		/^(localhost|127(\.\d+){3}|\[::1\])$/.test(parsed.hostname)
-	);
-}
-
 /**
  * The warning for apps that keep a loopback URL although `BUNCARGO_URL_HOST`
  * says the person is elsewhere: they listen on this machine only.
@@ -127,35 +104,20 @@ function loopbackOnlyWarning(names: string[]): string | undefined {
  * The key `name` asks for: exact name first, then case-insensitive, so
  * `open "shopify admin"` and `url Firebase` work.
  */
-function targetKey(
-	targets: Record<string, string>,
-	name: string,
-): string | undefined {
-	if (targets[name]) return name;
-	const lower = name.toLowerCase();
-	return Object.keys(targets).find((key) => key.toLowerCase() === lower);
-}
-
-/** The URL of {@link targetKey}'s match. */
-export function findTarget(
-	targets: Record<string, string>,
-	name: string,
-): string | undefined {
-	const key = targetKey(targets, name);
-	return key === undefined ? undefined : targets[key];
-}
-
 export function resolveTarget(
 	env: Pick<OpenSource, "services">,
 	targets: Record<string, string>,
 	name: string,
 	command: "url" | "open",
 ): string {
-	const url = findTarget(targets, name);
-	if (url) return url;
+	if (targets[name]) return name;
+
+	const names = Object.keys(targets);
+	const lower = name.toLowerCase();
+	const match = names.find((key) => key.toLowerCase() === lower);
+	if (match !== undefined) return match;
 
 	const bin = cliName();
-	const names = Object.keys(targets);
 	const available =
 		names.length > 0
 			? `Available: ${names.join(", ")}`
@@ -194,10 +156,8 @@ function resolveUrls(
 	let urls = targets;
 	let name: string | undefined;
 	if (request.name !== undefined) {
-		const url = resolveTarget(env, targets, request.name, "url");
-		// The key it matched: `url Firebase` is the `firebase` app.
-		name = targetKey(targets, request.name) ?? request.name;
-		urls = { [name]: url };
+		name = resolveTarget(env, targets, request.name, "url");
+		urls = { [name]: targets[name] };
 	} else if (Object.keys(targets).length === 0) {
 		throw new CliError(
 			`Nothing has a URL yet: is \`${cliName()} dev\` running?`,
@@ -207,9 +167,10 @@ function resolveUrls(
 	const keysWhere = (test: (url: string, key: string) => boolean) =>
 		Object.keys(urls).filter((key) => test(urls[key], key));
 	const insecure = keysWhere(isInsecureRemoteUrl);
-	const loopbackOnly = keysWhere(
-		(url, key) => urlHostSet && key in env.apps && isLoopbackHttp(url),
-	);
+	const loopbackOnly = keysWhere((url, key) => {
+		const isLoopbackHttp = url.startsWith("http:") && !isInsecureRemoteUrl(url);
+		return urlHostSet && key in env.apps && isLoopbackHttp;
+	});
 	return {
 		urls,
 		name,
@@ -368,7 +329,7 @@ export const openCommand = defineCommand({
 			);
 		}
 
-		return openOrFail(resolveTarget(env, targets, target, "open"));
+		return openOrFail(targets[resolveTarget(env, targets, target, "open")]);
 	},
 });
 

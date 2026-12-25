@@ -1,4 +1,5 @@
-import { getErrorMessage, pMap, typedSwitch } from "hanzio";
+import { getErrorMessage, isDefined, pMap, sumBy, typedSwitch } from "hanzio";
+import { formatBytes } from "hanzio/format";
 import { describeUnknownProfile } from "../../../config";
 import {
 	buncargoContainersOf,
@@ -10,6 +11,7 @@ import {
 	portOwnersOf,
 	type RuntimeContainer,
 	readVolumeReports,
+	runFor,
 	type SweepResult,
 	sweepOrphanedContainers,
 } from "../../../container-runtime";
@@ -38,11 +40,7 @@ import {
 	tailscaleServeDeps,
 } from "../../../core/hosts/tailscale-serve";
 import { linkStartupIssues, resolveLinksFromRuns } from "../../../core/links";
-import {
-	barDecline,
-	isBarSupported,
-	readInstalledBarInfo,
-} from "../../../core/menubar";
+import { isBarSupported, readInstalledBarInfo } from "../../../core/menubar";
 import {
 	describeOffsetClaimOverlap,
 	overlappingOffsetClaims,
@@ -135,12 +133,7 @@ function sameOutcome(a: CheckResult, b: CheckResult): boolean {
 	return a.ok === b.ok && a.detail === b.detail;
 }
 
-/**
- * The results of a profile's checks that say something the selected
- * environment's did not: a check only that profile has, or one whose outcome
- * there differs (a Node check passes vacuously until a `functions` profile
- * adds the Functions emulator). Each is named with the profile.
- */
+/** A profile's results that the selected environment's did not have, or that differ there. */
 export function profileOnlyResults(
 	profile: string,
 	selected: readonly CheckResult[],
@@ -162,11 +155,8 @@ export function profileOnlyResults(
 }
 
 /**
- * The setup checks of the integrations `profileEnv` changes: only those can
- * differ, as a profile changes nothing else that has checks. An integration
- * it leaves alone is the very object the selected environment has. What the
- * changed ones ask the machine again (the Functions workers, Java, Node,
- * `git check-ignore`) is read once per doctor run (`read-scope.ts`).
+ * The setup checks of the integrations `profileEnv` changes. One it leaves
+ * alone is the very object the selected environment has.
  */
 function changedIntegrationChecks(
 	env: AnyDevEnvironment,
@@ -179,10 +169,8 @@ function changedIntegrationChecks(
 }
 
 /**
- * Without `--profile`: the checks of every other profile that changes the
- * integrations, said where they differ. A failure there is a warning, never
- * an issue: this checkout's `dev` does not start that profile, and
- * `doctor --profile=<name>` checks it in full.
+ * The checks of every other profile that changes the integrations. A failure
+ * is only a warning: this checkout's `dev` does not start that profile.
  */
 async function checkOtherProfiles(
 	report: DoctorReport,
@@ -224,10 +212,8 @@ interface Listed {
 }
 
 /**
- * The container runtimes that answered, each listed once per doctor run:
- * the listing is the probe (as in the sweep), and the port owners, the
- * orphan sweep and the prunable volumes all read it. A runtime `--fix` (or
- * the second look without it) found running is added.
+ * The container runtimes that answered. The listing is the probe, and every
+ * check reads this one. A runtime `checkSelectedRuntime` found up is added.
  */
 type Reachable = Map<ContainerRuntimeName, Listed>;
 
@@ -278,7 +264,6 @@ function afterSweep(
 	swept: SweepResult | undefined,
 ): Registry {
 	const retired = new Set(swept?.retired.map((run) => run.sessionId));
-	if (retired.size === 0) return registry;
 	const runs = registry.runs.filter((run) => !retired.has(run.sessionId));
 	return { ...registry, runs };
 }
@@ -379,10 +364,6 @@ class DoctorReport {
 		this.warnings.push(message);
 	}
 
-	fromError(error: unknown): void {
-		this.issue(getErrorMessage(error));
-	}
-
 	merge(other: DoctorReport): void {
 		this.issues.push(...other.issues);
 		this.notes.push(...other.notes);
@@ -419,10 +400,8 @@ export function liveAppOnPort(
 }
 
 /**
- * Who publishes each port, from every reachable backend's listing: doctor is
- * the command people run *because* something is wrong, so it spots a
- * container the other backend holds a port with. The selected runtime wins a
- * port both claim; none reachable names no container.
+ * Who publishes each port, on the other backend too: its container can hold a
+ * port of ours. The selected runtime wins a port both claim.
  */
 function reachablePortOwners(
 	reachable: Reachable,
@@ -573,10 +552,9 @@ async function checkOrphanedContainers(
 			);
 		}
 
-		// Same project name from another checkout, still owned: a run in a
-		// worktree that resolved to this project's identity. It survived the
-		// sweep, so somebody is using it. Say who, because the fix is to go and
-		// stop that run, not to guess.
+		// Same project name from another checkout, and it survived the sweep, so
+		// somebody is using it. Say who: the fix is to stop that run.
+		const isLive = (run: RunEntry) => result.liveSessions.has(run.sessionId);
 		const foreignRoots = new Set(
 			result.remaining
 				.filter(
@@ -588,12 +566,14 @@ async function checkOrphanedContainers(
 				.map((group) => group.root),
 		);
 		for (const root of foreignRoots) {
-			const owner = result.runs.find(
-				(run) => run.root === root && run.projectName === env.projectName,
+			const owner = runFor(
+				{ projectName: env.projectName, root },
+				result.runs,
+				isLive,
 			);
 			let who = "no run on record";
 			if (owner) {
-				const state = result.liveSessions.has(owner.sessionId)
+				const state = isLive(owner)
 					? `, running as pid ${owner.pid}`
 					: ", finished and being held";
 				who = `${owner.worktree ?? "the main checkout"}${state}`;
@@ -604,7 +584,7 @@ async function checkOrphanedContainers(
 		}
 		return result;
 	} catch (error) {
-		report.fromError(error);
+		report.issue(getErrorMessage(error));
 		return undefined;
 	}
 }
@@ -619,7 +599,6 @@ export async function prunableVolumesNote(
 	containers: readonly BuncargoContainer[],
 	runs: readonly RunEntry[],
 ): Promise<string | undefined> {
-	if (runtimes.length === 0) return undefined;
 	const reports = await readVolumeReports(runtimes, {
 		claims: () => readAllOffsetClaims(),
 		containers,
@@ -659,27 +638,14 @@ function describeVolumeSize(
 	names: readonly string[],
 	sizes: ReadonlyMap<string, number>,
 ): string {
-	const measured = names.flatMap((name) => {
-		const bytes = sizes.get(name);
-		return bytes === undefined ? [] : [bytes];
-	});
+	const measured = names.map((name) => sizes.get(name)).filter(isDefined);
 	if (measured.length === 0) return "size unknown";
-	const total = formatBytes(measured.reduce((sum, bytes) => sum + bytes, 0));
+	const total = formatBytes(
+		sumBy(measured, (bytes) => bytes),
+		{ binary: false, decimals: 1 },
+	);
 	const unknown = names.length - measured.length;
 	return unknown === 0 ? total : `${total}, ${unknown} of unknown size`;
-}
-
-/** Decimal units, as Docker prints them. */
-function formatBytes(bytes: number): string {
-	const units = ["B", "kB", "MB", "GB", "TB"];
-	let value = bytes;
-	let unit = 0;
-	while (value >= 1000 && unit < units.length - 1) {
-		value /= 1000;
-		unit += 1;
-	}
-	const digits = unit === 0 ? 0 : 1;
-	return `${value.toFixed(digits)} ${units[unit]}`;
 }
 
 /**
@@ -809,11 +775,10 @@ async function checkNamedHosts(
 	const hostRoutes = (await loadHostRoutes({ strict: true })).filter((route) =>
 		isRouteLive(route),
 	);
-	const routeNoun = hostRoutes.length === 1 ? "route" : "routes";
 	report.note(
 		hostRoutes.length === 0
 			? "Named-hosts route registry is empty"
-			: `Named-hosts registry has ${hostRoutes.length} live ${routeNoun}`,
+			: `Named-hosts registry has ${plural(hostRoutes.length, "live route")}`,
 	);
 	reportDaemonRouteGap(report, health, hostRoutes);
 }
@@ -898,66 +863,56 @@ function checkRunRegistry(
 	root: string | undefined,
 	registry: Registry,
 ): void {
-	try {
-		if (registry.error) throw new Error(registry.error);
-		const { runs } = registry;
-		const live = runs.filter(registry.alive);
-		const active = live.length;
-		const held = runs.length - active;
-		report.note(`${plural(active, "active run")}, ${held} held for reuse`);
+	if (registry.error) {
+		report.issue(`Could not read the run registry: ${registry.error}`);
+		return;
+	}
 
-		// A service down under a live run: its apps fail on their next query.
-		// Another checkout's is said, but is not this checkout's failure.
-		for (const run of live) {
-			for (const service of run.services) {
-				if (!service.problem) continue;
+	const { runs } = registry;
+	const live = runs.filter(registry.alive);
+	const active = live.length;
+	const held = runs.length - active;
+	report.note(`${plural(active, "active run")}, ${held} held for reuse`);
 
-				const line = `${run.projectName} (${run.root}): ${service.problem.detail}`;
-				if (root && sameCheckoutPath(run.root, root)) report.issue(line);
-				else report.warn(line);
-			}
+	// A service down under a live run: its apps fail on their next query.
+	// Another checkout's is said, but is not this checkout's failure.
+	for (const run of live) {
+		for (const service of run.services) {
+			if (!service.problem) continue;
+
+			const line = `${run.projectName} (${run.root}): ${service.problem.detail}`;
+			if (root && sameCheckoutPath(run.root, root)) report.issue(line);
+			else report.warn(line);
 		}
+	}
 
-		// Who stopped this checkout's containers lately, for the shutdown
-		// nobody remembers.
-		if (root) {
-			const recent = readRemovals()
-				.filter((candidate) => sameCheckoutPath(candidate.root, root))
-				.slice(-3);
-			for (const record of recent) {
-				report.note(`Recent: ${describeRemoval(record)}`);
-			}
+	// Who stopped this checkout's containers lately, for the shutdown
+	// nobody remembers.
+	if (root) {
+		const recent = readRemovals()
+			.filter((candidate) => sameCheckoutPath(candidate.root, root))
+			.slice(-3);
+		for (const record of recent) {
+			report.note(`Recent: ${describeRemoval(record)}`);
 		}
-	} catch (error) {
-		report.issue(`Could not read the run registry: ${getErrorMessage(error)}`);
 	}
 }
 
-/**
- * Report the menu bar app, and never install it: it is optional, and a
- * `--fix` pass must not start a download nobody asked for.
- */
+/** Never installs the app: `--fix` must not start a download nobody asked for. */
 function checkMenuBarApp(report: DoctorReport): void {
-	if (!isBarSupported()) return;
-	const installed = readInstalledBarInfo();
-	if (installed) {
-		// An app that cannot read the registry shows an empty menu, which reads
-		// as a broken `dev`. That is an issue, not a note.
-		if (installed.registryVersion < REGISTRY_VERSION) {
-			report.issue(
-				`BuncargoBar ${installed.version ?? ""} reads runs.json v${installed.registryVersion}, buncargo writes v${REGISTRY_VERSION} — run \`buncargo bar update\``,
-			);
-			return;
-		}
-		report.note(
-			`BuncargoBar installed (${installed.path}${installed.version ? `, ${installed.version}` : ""})`,
+	const installed = isBarSupported() ? readInstalledBarInfo() : undefined;
+	if (!installed) return;
+
+	// An app that cannot read the registry shows an empty menu, which reads
+	// as a broken `dev`. That is an issue, not a note.
+	if (installed.registryVersion < REGISTRY_VERSION) {
+		report.issue(
+			`BuncargoBar ${installed.version ?? ""} reads runs.json v${installed.registryVersion}, buncargo writes v${REGISTRY_VERSION} — run \`buncargo bar update\``,
 		);
 		return;
 	}
 	report.note(
-		barDecline.has()
-			? "BuncargoBar declined — `buncargo bar install` adds it"
-			: "BuncargoBar not installed — `buncargo bar install` adds it",
+		`BuncargoBar installed (${installed.path}${installed.version ? `, ${installed.version}` : ""})`,
 	);
 }
 
@@ -968,10 +923,11 @@ function checkLinks(
 ): void {
 	const linksConfig = internalsOf(env).config.links;
 	if (!linksConfig || Object.keys(linksConfig).length === 0) return;
+	// `checkRunRegistry` reports it.
+	if (registry.error) return;
 
 	let inspections: ReturnType<typeof resolveLinksFromRuns>["inspections"];
 	try {
-		if (registry.error) throw new Error(registry.error);
 		const liveRuns = registry.runs.filter(registry.alive);
 		({ inspections } = resolveLinksFromRuns(env.root, linksConfig, liveRuns));
 	} catch (error) {
@@ -1077,9 +1033,8 @@ async function doctor(
 		: getContainerRuntimeAdapter("docker");
 	if (containers) await checkSelectedRuntime(report, selected, reachable, fix);
 
-	// Repairs run before the checks, so the report describes the machine as
-	// the fix left it; a check ahead of its repair would report one problem as
-	// both fixed and broken.
+	// Repairs run before the checks: a check ahead of its repair would report
+	// one problem as both fixed and broken.
 	const hostsFix =
 		fix && profileHostsMode(env?.hosts?.requireLocalHttps) === "loopback"
 			? await doctorFixHosts()
@@ -1114,6 +1069,8 @@ async function doctor(
 				// Also without services: these cover the machine (another project's
 				// container on a port of ours, stacks no run owns), and say nothing
 				// when the runtime is down; only the runtime's own checks need services.
+				// Unreadable runs, which `checkRunRegistry` reports, allow no sweep.
+				if (registry.error) return;
 				swept = await checkOrphanedContainers(target, env, selected, reachable);
 			},
 			(target) => checkNamedHosts(target, env, hostsFix),

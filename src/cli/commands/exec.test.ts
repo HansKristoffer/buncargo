@@ -116,20 +116,6 @@ it("propagates child exit status and rejects unknown app names", () => {
 	expect(noCommand.stderr).toContain('Run "bunx buncargo exec --help"');
 });
 
-it("reloads dotenv input on later calls and resolves root/nested calls identically", async () => {
-	const root = fixture();
-	const first = await loadDevEnv({ cwd: root });
-	writeFileSync(join(root, "input.env"), "FIXTURE_DEFAULT=changed\n");
-	const next = await loadDevEnv({ cwd: join(root, "packages/api") });
-	expect((first.buildEnvVars() as Record<string, string>).FROM_INPUT).toBe(
-		"file",
-	);
-	expect((next.buildEnvVars() as Record<string, string>).FROM_INPUT).toBe(
-		"changed",
-	);
-	expect(next.ports).toEqual(first.ports);
-});
-
 it("forwards interruption to the child and returns the shell signal exit status", async () => {
 	const root = fixture();
 	const observed = join(root, "signal.txt");

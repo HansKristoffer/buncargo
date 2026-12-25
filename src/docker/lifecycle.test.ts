@@ -165,8 +165,7 @@ describe("stopContainers", () => {
 			{ root: dir, projectName: "demo", verbose: false },
 			binary,
 		);
-		// One call: the `docker info` probe this used to pay on every teardown
-		// is gone, because the failure itself carried the answer.
+		// No `docker info` probe: the failure itself carries the answer.
 		expect(calls()).toEqual([["compose", "-p", "demo", "down"]]);
 	});
 

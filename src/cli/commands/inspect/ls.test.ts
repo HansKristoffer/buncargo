@@ -27,7 +27,7 @@ describe("describeFinishedRun", () => {
 		expect(describeFinishedRun(run, NOW)).toBe("released; held, 2m left");
 	});
 
-	it("shows a crashed run inside its grace, which used to show nothing", () => {
+	it("shows a crashed run inside its grace", () => {
 		const run = finished({ state: "lost", at: ago(0) }, threeMinutes);
 		const minutes = Math.ceil(WATCHDOG_OWNER_DEAD_GRACE_MS / 60_000);
 		expect(describeFinishedRun(run, NOW)).toBe(

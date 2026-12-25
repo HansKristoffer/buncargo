@@ -112,7 +112,7 @@ export function requireConfigLocation(
 	const location = resolveConfigLocation(startDir, options);
 	if (!location) {
 		throw new Error(
-			"No config file found. Create dev.config.ts with: export default defineDevConfig({ ... })",
+			"No config file found. Run this inside a checkout with a dev.config.ts, or create one with: export default defineDevConfig({ ... })",
 		);
 	}
 	return location;

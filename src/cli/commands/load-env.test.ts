@@ -6,7 +6,7 @@ import {
 	type RunEntry,
 	readLiveRuns,
 } from "../../core/run-registry";
-import { ownRunEntry } from "../../core/run-registry.testing";
+import { ownRunEntry, runApp } from "../../core/run-registry.testing";
 import {
 	freePorts,
 	NOT_CI,
@@ -72,6 +72,20 @@ function makeFixture(): string {
 
 function runCli(root: string, ...args: string[]) {
 	return runCliIn(root, args, { env: NOT_CI });
+}
+
+/** A live run of `core` on `port`, started with `profile`. */
+function publishCoreRun(root: string, port: number, profile: string) {
+	return publishRun(
+		ownRunEntry({
+			sessionId: `live-${profile}-session`,
+			projectPrefix: "kanpla",
+			projectName: "kanpla",
+			root,
+			profile,
+			apps: [runApp("core", port)],
+		}),
+	);
 }
 
 afterEach(async () => {
@@ -181,24 +195,7 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 		const root = makeFixture();
 		const [livePort] = freePorts(1);
 
-		await publishRun({
-			...ownRunEntry({
-				sessionId: "live-local-session",
-				projectPrefix: "kanpla",
-				projectName: "kanpla",
-				root,
-				profile: "local",
-			}),
-			apps: [
-				{
-					name: "core",
-					status: "ready",
-					port: livePort,
-					url: `http://localhost:${livePort}`,
-					loopbackUrl: `http://localhost:${livePort}`,
-				},
-			],
-		});
+		await publishCoreRun(root, livePort, "local");
 
 		// `buncargo run` without --profile inherits `local` profile and the live port/URL.
 		const inheritedRun = runCli(root, "run", "gen:bb");
@@ -255,24 +252,7 @@ describe("active-run profile and live URL inheritance for run, exec, and env", (
 	it("falls back cleanly when the active run recorded a profile removed from dev.config.ts", async () => {
 		const root = makeFixture();
 		const [livePort] = freePorts(1);
-		await publishRun({
-			...ownRunEntry({
-				sessionId: "stale-profile-session",
-				projectPrefix: "kanpla",
-				projectName: "kanpla",
-				root,
-				profile: "removed-profile",
-			}),
-			apps: [
-				{
-					name: "core",
-					status: "ready",
-					port: livePort,
-					url: `http://localhost:${livePort}`,
-					loopbackUrl: `http://localhost:${livePort}`,
-				},
-			],
-		});
+		await publishCoreRun(root, livePort, "removed-profile");
 
 		const shown = runCli(root, "env");
 		expect(shown.exitCode).toBe(0);

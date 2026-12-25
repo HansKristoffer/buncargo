@@ -5,17 +5,10 @@ import {
 	defineCommand,
 	formatExitCodeTable,
 	type HelpRow,
+	padRows,
 } from "../command-spec";
 import { CliError } from "../errors";
 import { loadAllCommands } from "./registry";
-
-function alignRows(rows: readonly HelpRow[]): string {
-	const width = Math.max(0, ...rows.map((row) => row.command.length));
-	const lines = rows.map((row) =>
-		`  ${row.command.padEnd(width)}  ${row.description ?? ""}`.trimEnd(),
-	);
-	return lines.join("\n");
-}
 
 async function commandRows(): Promise<HelpRow[]> {
 	const bin = `${cliName()} `;
@@ -56,7 +49,7 @@ async function configSections(): Promise<string> {
 		const { formatTaskRows } = await import("./run");
 		text += `\nTASKS (bunx buncargo run <task>):\n${formatTaskRows(tasks).join("\n")}\n`;
 	}
-	if (rows.length > 0) text += `\nINTEGRATIONS:\n${alignRows(rows)}\n`;
+	if (rows.length > 0) text += `\nINTEGRATIONS:\n${padRows(rows).join("\n")}\n`;
 
 	return text;
 }
@@ -71,7 +64,7 @@ USAGE:
   bunx buncargo [--config <path>] <command> [options]
 
 COMMANDS:
-${alignRows(rows)}
+${padRows(rows).join("\n")}
 
 EXAMPLES:
   bunx buncargo dev                     # Start everything

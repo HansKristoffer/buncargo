@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -8,32 +7,15 @@ import {
 	resolveGitCheckoutRepo,
 } from "./git-checkouts";
 import { checkoutProjectNames } from "./ports";
-import { useTempDirs } from "./test-env.testing";
+import { commitRepo, git, useTempDirs } from "./test-env.testing";
 
 const tempDir = useTempDirs();
-
-function git(cwd: string, ...args: string[]) {
-	const result = spawnSync("git", args, { cwd, encoding: "utf-8" });
-	if (result.status !== 0) throw new Error(result.stderr);
-}
 
 /** A repository `repo`, a worktree `kept`, and a worktree `renamed` whose directory is gone. */
 function repository(base: string) {
 	const repo = join(base, "repo");
 	mkdirSync(join(repo, "apps", "web"), { recursive: true });
-	git(repo, "init", "-q");
-	git(
-		repo,
-		"-c",
-		"user.email=t@t",
-		"-c",
-		"user.name=t",
-		"commit",
-		"-q",
-		"--allow-empty",
-		"-m",
-		"init",
-	);
+	commitRepo(repo);
 	git(repo, "worktree", "add", "-q", join(base, "kept"), "-b", "kept");
 	git(repo, "worktree", "add", "-q", join(base, "renamed"), "-b", "gone");
 	rmSync(join(base, "renamed"), { recursive: true });

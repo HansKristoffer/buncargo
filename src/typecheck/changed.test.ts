@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { useTempDirs } from "../core/test-env.testing";
+import { commitRepo, git, useTempDirs } from "../core/test-env.testing";
 import {
 	changedFilesSince,
 	selectChangedWorkspaces,
@@ -129,11 +129,6 @@ describe("selectChangedWorkspaces", () => {
 describe("changedFilesSince", () => {
 	const tempDir = useTempDirs();
 
-	function git(cwd: string, ...args: string[]) {
-		const result = Bun.spawnSync(["git", ...args], { cwd, stderr: "pipe" });
-		if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-	}
-
 	function write(root: string, file: string, content = "x") {
 		mkdirSync(join(root, file, ".."), { recursive: true });
 		writeFileSync(join(root, file), content);
@@ -142,14 +137,10 @@ describe("changedFilesSince", () => {
 	/** A repository with one commit on main. */
 	function repository() {
 		const root = tempDir("buncargo-changed-");
-		git(root, "init", "-q", "-b", "main");
-		git(root, "config", "user.email", "test@example.com");
-		git(root, "config", "user.name", "test");
 		write(root, "apps/a/kept.ts");
 		write(root, "apps/a/removed.ts");
 		write(root, "apps/b/edited.ts");
-		git(root, "add", ".");
-		git(root, "commit", "-q", "-m", "base");
+		commitRepo(root);
 		return root;
 	}
 

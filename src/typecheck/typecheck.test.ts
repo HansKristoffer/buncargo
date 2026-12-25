@@ -9,7 +9,12 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isProcessAlive } from "../core/process";
-import { removeTempDir, until } from "../core/test-env.testing";
+import {
+	commitRepo,
+	git,
+	removeTempDir,
+	until,
+} from "../core/test-env.testing";
 import { loadTypecheckConfig } from "../loader/config-settings";
 import { globPaths } from "./glob";
 import { runWorkspaceTypecheck } from "./typecheck";
@@ -354,18 +359,6 @@ describe("typecheck changedFiles", () => {
 	});
 });
 
-/** Makes `root` a repository of its own with one commit of what it holds. */
-function commitFixture(root: string): void {
-	for (const args of [
-		["init", "-q"],
-		["add", "."],
-		["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"],
-	]) {
-		const result = Bun.spawnSync(["git", ...args], { cwd: root });
-		if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-	}
-}
-
 describe("typecheck reuse", () => {
 	const reuse = { by: "buncargo typecheck --changed" };
 	const lines = (file: string) =>
@@ -381,7 +374,7 @@ describe("typecheck reuse", () => {
 			`appendFileSync(file, "ran\\n"); ${body}`,
 			runs,
 		);
-		commitFixture(root);
+		commitRepo(root);
 		const check = (options: { reuse?: typeof reuse } = { reuse }) =>
 			runWorkspaceTypecheck({
 				root,
@@ -412,7 +405,7 @@ describe("typecheck reuse", () => {
 		expect(lines(runs)).toHaveLength(2);
 
 		// Staging the same content is the same tree.
-		Bun.spawnSync(["git", "add", "-A"], { cwd: root });
+		git(root, "add", "-A");
 		expect((await check()).results[0]?.reused).toBeDefined();
 		expect(lines(runs)).toHaveLength(2);
 	});
@@ -475,7 +468,7 @@ describe("typecheck reuse", () => {
 			JSON.stringify({ name: "single-pkg" }),
 		);
 		writeFileSync(join(root, "dev.config.ts"), "export const ok = 1;\n");
-		commitFixture(root);
+		commitRepo(root);
 
 		const run = () =>
 			runWorkspaceTypecheck({

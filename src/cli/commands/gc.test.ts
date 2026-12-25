@@ -38,8 +38,7 @@ beforeAll(() => {
 		"docker",
 		`echo "$*" >> "${base}/calls"
 case "$1 $2" in
-  "info "*) exit 0 ;;
-  "ps --all"|"ps -a")
+  "ps --all")
     if [ "$(grep -c "^ps " "${base}/calls")" = "$(cat "${base}/state/fail-ps" 2>/dev/null)" ]; then
       echo "daemon hung" >&2
       exit 1
@@ -153,33 +152,22 @@ describe("buncargo gc", () => {
 	const oldIso = new Date(Date.now() - 4 * 3_600_000).toISOString();
 	const recentIso = new Date(Date.now() - 5 * 60_000).toISOString();
 
+	const container = (project: string, root: string) =>
+		dockerListLine({
+			id: `c-${project}`,
+			project,
+			service: "db",
+			state: "running",
+			status: "Up 4h",
+			root,
+		});
+
 	function fixture() {
 		return setupState({
 			containers: [
-				dockerListLine({
-					id: "c-existing",
-					project: "gc-existing",
-					service: "db",
-					state: "running",
-					status: "Up 5m",
-					root: existing,
-				}),
-				dockerListLine({
-					id: "c-idle",
-					project: "gc-idle",
-					service: "db",
-					state: "running",
-					status: "Up 4h",
-					root: idleWorktree,
-				}),
-				dockerListLine({
-					id: "c-gone",
-					project: "gc-gone",
-					service: "db",
-					state: "running",
-					status: "Up 4h",
-					root: goneWorktree,
-				}),
+				container("gc-existing", existing),
+				container("gc-idle", idleWorktree),
+				container("gc-gone", goneWorktree),
 			],
 			volumes: [
 				"gc-existing_pg\tgc-existing",
@@ -302,71 +290,71 @@ describe("buncargo gc", () => {
 		expect(doc.claims.map((c) => c.key)).toEqual([goneNoVolumes]);
 	});
 
-	// A listing that failed is not an empty one: what it could not show still
-	// stands as far as `gc` knows.
-	describe("when one docker listing fails half way", () => {
-		const container = (project: string, root: string) =>
-			dockerListLine({
-				id: `c-${project}`,
-				project,
-				service: "db",
-				state: "running",
-				status: "Up 4h",
-				root,
-			});
-		const failListing = (nth: number) =>
-			writeFileSync(join(base, "state", "fail-ps"), String(nth));
+	it("keeps a deleted checkout's claim when the listing before claims go fails", () => {
+		const home = setupState({
+			containers: [container("gc-gone", goneWorktree)],
+			claims: { [goneWorktree]: claim("gc-gone", 300, oldIso) },
+		});
+		writeFileSync(join(base, "state", "refuse-down"), "");
+		// The sweep's, the volume decision's, then the one before claims go.
+		writeFileSync(join(base, "state", "fail-ps"), "3");
 
-		it("keeps the claim of a deleted checkout whose container it could not take down", () => {
-			const home = setupState({
-				containers: [container("gc-gone", goneWorktree)],
-				claims: { [goneWorktree]: claim("gc-gone", 300, oldIso) },
-			});
-			writeFileSync(join(base, "state", "refuse-down"), "");
-			// The sweep's, the volume decision's, then the one before claims go.
-			failListing(3);
+		const result = runGc(home, ["--yes"]);
 
-			const result = runGc(home, ["--yes"]);
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toContain("daemon hung");
+		const { claims } = JSON.parse(
+			readFileSync(join(home, ".buncargo", "offsets.json"), "utf8"),
+		) as { claims: Record<string, unknown> };
+		expect(Object.keys(claims)).toEqual([goneWorktree]);
+	});
 
-			expect(result.exitCode).toBe(1);
-			expect(result.stderr).toContain("daemon hung");
-			const { claims } = JSON.parse(
-				readFileSync(join(home, ".buncargo", "offsets.json"), "utf8"),
-			) as { claims: Record<string, unknown> };
-			expect(Object.keys(claims)).toEqual([goneWorktree]);
+	it("keeps the entry of a finished run whose runtime did not answer", () => {
+		const home = setupState({
+			containers: [container("gc-gone", goneWorktree)],
+			claims: { [goneWorktree]: claim("gc-gone", 300, oldIso) },
+			runs: [
+				runEntry({
+					sessionId: "apple-run",
+					projectName: "gc-existing",
+					root: existing,
+					services: [
+						{
+							name: "db",
+							status: "ready",
+							container: { runtime: "apple", name: "gc-existing-db" },
+						},
+					],
+				}),
+			],
 		});
 
-		it("keeps the entry of a crashed run whose container still stands", () => {
-			const home = setupState({
-				containers: [
-					container("gc-gone", goneWorktree),
-					container("gc-existing", existing),
-				],
-				claims: {
-					[goneWorktree]: claim("gc-gone", 300, oldIso),
-					[existing]: claim("gc-existing", 100, recentIso),
-				},
-				runs: [
-					runEntry({
-						sessionId: "crashed",
-						projectName: "gc-existing",
-						root: existing,
-						services: [{ name: "db", status: "ready" }],
-					}),
-				],
-			});
-			// The sweep's, then the one that follows a stack it stopped.
-			failListing(2);
+		const result = runGc(home, ["--yes"]);
 
-			const result = runGc(home, ["--yes"]);
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout).toContain("Stopped 1 orphaned stack");
+		const { runs } = JSON.parse(
+			readFileSync(join(home, ".buncargo", "runs.json"), "utf8"),
+		) as { runs: RunEntry[] };
+		expect(runs.map((run) => run.sessionId)).toEqual(["apple-run"]);
+	});
+
+	it("keeps every claim and says why when no runtime answers", () => {
+		const down = fakeBinary(tempDir(), "docker", "exit 1\n");
+		for (const args of [["--yes"], ["--dry-run"]]) {
+			const claims = { [goneWorktree]: claim("gc-gone", 300, oldIso) };
+			const home = setupState({ claims });
+
+			const result = runGc(home, args, {
+				BUNCARGO_CONTAINER_BINARY: down,
+			});
 
 			expect(result.exitCode).toBe(0);
-			expect(result.stdout).toContain("Stopped 1 orphaned stack");
-			const { runs } = JSON.parse(
-				readFileSync(join(home, ".buncargo", "runs.json"), "utf8"),
-			) as { runs: RunEntry[] };
-			expect(runs.map((run) => run.sessionId)).toEqual(["crashed"]);
-		});
+			expect(result.stdout).toContain("No container runtime is running.");
+			expect(
+				JSON.parse(readFileSync(join(home, ".buncargo/offsets.json"), "utf8")),
+			).toMatchObject({ claims });
+		}
 	});
 
 	it("fails with exit 1 and touches nothing when offsets.json is unreadable", () => {
@@ -383,16 +371,7 @@ describe("buncargo gc", () => {
 
 	it("removes stack, volume and claim in one pass when a deleted checkout has a dead runs.json entry", () => {
 		const home = setupState({
-			containers: [
-				dockerListLine({
-					id: "c-gone",
-					project: "gc-gone",
-					service: "db",
-					state: "running",
-					status: "Up 4h",
-					root: goneWorktree,
-				}),
-			],
+			containers: [container("gc-gone", goneWorktree)],
 			volumes: ["gc-gone_pg\tgc-gone"],
 			claims: { [goneWorktree]: claim("gc-gone", 300, oldIso) },
 			runs: [

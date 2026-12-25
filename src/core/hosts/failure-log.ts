@@ -1,3 +1,5 @@
+import { plural } from "../style";
+
 export interface ThrottledFailureLog {
 	/** Log this failure unless one was already logged inside the interval. */
 	report: (message: string) => void;
@@ -36,7 +38,7 @@ export function createThrottledFailureLog(deps: {
 
 			const suffix =
 				suppressed > 0
-					? ` (${suppressed} further ${suppressed === 1 ? "failure" : "failures"} suppressed)`
+					? ` (${plural(suppressed, "further failure")} suppressed)`
 					: "";
 
 			deps.log(`${message}${suffix}`);

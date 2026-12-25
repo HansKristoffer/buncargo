@@ -6,6 +6,7 @@ import { exponentialBackoff, getErrorMessage } from "hanzio";
 import { isProcessAlive } from "../process/lifecycle";
 import { isMissingFile } from "../registry-file";
 import { shouldSyncHostsFile } from "../runtime-flags";
+import { plural } from "../style";
 import {
 	certificateFingerprint,
 	certificateServes,
@@ -617,7 +618,7 @@ export async function runHostsDaemon(options: {
 			await run();
 			if (consecutiveFailures > 0) {
 				logDaemonError(
-					`[buncargo hosts] reload recovered after ${consecutiveFailures} failed ${consecutiveFailures === 1 ? "attempt" : "attempts"}`,
+					`[buncargo hosts] reload recovered after ${plural(consecutiveFailures, "failed attempt")}`,
 				);
 			}
 			consecutiveFailures = 0;

@@ -424,7 +424,7 @@ export function commandUsage(spec: CommandSpec): string {
 	return [bin, spec.name, ...args, ...options, ...rest].join(" ");
 }
 
-function padRows(rows: readonly HelpRow[]): string[] {
+export function padRows(rows: readonly HelpRow[]): string[] {
 	const width = Math.max(0, ...rows.map((row) => row.command.length));
 	return rows.map((row) =>
 		row.description
@@ -596,17 +596,10 @@ export function enumValidator(
 export function positiveIntegerValidator(
 	label: string,
 ): (value: string) => string | undefined {
-	return (value) => {
-		const parsed = Number.parseInt(value, 10);
-		if (
-			!Number.isInteger(parsed) ||
-			parsed <= 0 ||
-			String(parsed) !== value.trim()
-		) {
-			return `${label} expects a positive whole number, got "${value}".`;
-		}
-		return undefined;
-	};
+	return (value) =>
+		/^[1-9]\d*$/.test(value.trim())
+			? undefined
+			: `${label} expects a positive whole number, got "${value}".`;
 }
 
 /** `--apps=a,b` as names, empty entries dropped. */

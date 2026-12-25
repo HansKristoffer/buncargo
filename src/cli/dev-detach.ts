@@ -297,7 +297,7 @@ type DetachedOutcome = Omit<DetachedResultJson, "version" | "exitCode"> & {
  * not come up, 2 still starting at the timeout (the run keeps going), as
  * `buncargo wait` exits.
  */
-const OUTCOME_EXIT = {
+export const OUTCOME_EXIT = {
 	up: 0,
 	finished: 0,
 	failed: 1,

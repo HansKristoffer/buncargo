@@ -1,6 +1,7 @@
 import {
-	availableContainerRuntimes,
 	type ContainerRuntimeAdapter,
+	containerRuntimeCandidates,
+	gcDeletedOffsetClaims,
 	planGc,
 	readRuntimes,
 	readVolumeReports,
@@ -17,20 +18,13 @@ import {
 	systemTempParents,
 } from "../../core/checkout-temp-dirs";
 import { readProxyActivity } from "../../core/hosts/proxy-activity";
-import {
-	dropDeletedOffsetClaims,
-	type OffsetClaim,
-} from "../../core/offset-claims";
+import type { OffsetClaim } from "../../core/offset-claims";
 import { isProcessAlive } from "../../core/process/lifecycle";
 import { isInteractive } from "../../core/prompt";
 import { StateFileUnreadableError } from "../../core/registry-file";
 import { removalActor } from "../../core/removal-log";
 import { lastCheckoutCommandAt } from "../../core/run-activity";
-import {
-	readAllRuns,
-	retireRuns,
-	runLivenessAsync,
-} from "../../core/run-registry";
+import { readAllRuns, runLivenessAsync } from "../../core/run-registry";
 import { getExternalStateRoot } from "../../core/state-paths";
 import { plural } from "../../core/style";
 import { DETACHED_IDLE_LIMIT_MS } from "../../core/watchdog-constants";
@@ -129,15 +123,8 @@ async function runGc(request: GcRequest): Promise<number> {
 	const claims = readClaimsOrSay();
 	if (!claims) return 1;
 
-	const runtimes = availableContainerRuntimes();
-	if (runtimes.length === 0) {
-		return finishGc(
-			request,
-			emptyDocument(request.dryRun),
-			"No container runtime is running.",
-		);
-	}
-
+	// Not probed first: a listing that fails says as much.
+	const runtimes = containerRuntimeCandidates();
 	if (request.dryRun) return runDryGc(request, runtimes, claims);
 	return runLiveGc(request, runtimes, claims);
 }
@@ -152,11 +139,7 @@ async function runDryGc(
 		volumes: true,
 	});
 	if (answered.length === 0) {
-		return finishGc(
-			request,
-			emptyDocument(true),
-			"No container runtime answered.",
-		);
+		return finishGc(request, emptyDocument(true), { noRuntime: true });
 	}
 
 	const runs = await readAllRuns();
@@ -223,28 +206,8 @@ async function runLiveGc(
 	const answered = runtimes.filter((runtime) =>
 		swept.answered.includes(runtime.name),
 	);
-	if (answered.length === 0) return finishGc(request, document);
-
-	// `sweepOrphanedContainers` retires entries on the pass *after* their
-	// containers disappear. Confirm from a fresh listing here so dead entries
-	// whose stacks `gc` just downed do not block volume pruning until a second
-	// `gc` run.
-	if (document.stacks.length > 0) {
-		const { containers, failed } = await readRuntimes(answered);
-		const runs = await readAllRuns();
-		const alive = await runLivenessAsync(runs);
-		const retired = runs.filter(
-			(run) =>
-				!alive(run) &&
-				(run.stacks?.length ?? 0) === 0 &&
-				!containers.some(
-					(container) =>
-						container.project === run.projectName &&
-						container.root === run.root,
-				),
-		);
-		// A runtime that did not answer may still hold any of their containers.
-		if (failed.length === 0) await retireRuns(retired).catch(() => {});
+	if (answered.length === 0) {
+		return finishGc(request, document, { noRuntime: true });
 	}
 
 	const inventory = () =>
@@ -307,20 +270,8 @@ async function runLiveGc(
 		}
 	}
 
-	const claims = readClaimsOrSay();
-	if (!claims) return 1;
-	const remainingRuns = await readAllRuns();
-	const standing = await readRuntimes(answered, { volumes: true });
-	// Nor is a claim dropped on what a runtime could not list.
-	if (standing.failed.length > 0) throw standing.failed[0].error;
-	const staleClaims = staleDeletedClaims({
-		claims,
-		checkoutPresence,
-		remainingRuns,
-		remainingContainers: standing.containers,
-		remainingVolumes: standing.volumes,
-	});
-	await dropDeletedOffsetClaims(staleClaims.map((claim) => claim.key));
+	if (!readClaimsOrSay()) return 1;
+	await gcDeletedOffsetClaims({ runtimes: answered });
 
 	// Every deleted checkout's claim that is gone: the ones the sweep settled
 	// as well as those dropped after volume removal.
@@ -343,13 +294,12 @@ async function runLiveGc(
 /**
  * Clean deleted checkouts' marked temp folders (`checkout-temp-dirs.ts`),
  * then report. Here rather than in each path, because they need no container
- * runtime: a machine with Docker stopped still sheds them. `noRuntime` says
- * why containers and volumes were not looked at.
+ * runtime: a machine with Docker stopped still sheds them.
  */
 async function finishGc(
 	request: GcRequest,
 	document: GcJson,
-	noRuntime?: string,
+	{ noRuntime = false } = {},
 ): Promise<number> {
 	// Asked only once a folder's checkouts are all deleted.
 	const liveRoot = async () => {
@@ -383,12 +333,10 @@ async function finishGc(
 		if (!request.json) log.error(message);
 		document.failed.push({ target: "temp folders", error: message });
 	}
-	if (noRuntime !== undefined && !request.json) {
-		if (document.tempDirs.length === 0 && document.failed.length === 0) {
-			log.info(`${noRuntime} Nothing to clean.`);
-			return 0;
-		}
-		log.info(`${noRuntime} Containers and volumes were not looked at.`);
+	if (noRuntime && !request.json) {
+		log.info(
+			"No container runtime is running. Containers and volumes were not looked at.",
+		);
 	}
 	reportGc(document, request.json);
 	return document.failed.length > 0 ? 1 : 0;

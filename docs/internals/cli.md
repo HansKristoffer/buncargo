@@ -338,13 +338,9 @@ no row says it still runs, so the run publishes `RunEntry.seed`.
 - Step names are the filter's contract: a chunked step (`biome (200 files)`) keeps one name, and a
   gate named like a built-in step or an earlier gate is refused.
 - The same `--only` and `--skip` filter that selects plan steps decides whether to look
-  for tests at all. `testsFor` groups ordinary sources under one test glob per directory.
-  A test like `a.b.c.test.ts` matches a changed source named `a.b.c`,
-  `a.b` or `a` before its extension. When several folders are involved it lists each
-  shared ancestor once, then scans each known directory directly. Symlinks, missing or
-  inaccessible directories and paths with glob syntax or hidden entries still go through
-  Bun's root-based glob. Changed tests and `testAlso` join the same set before
-  `testExclude`, existence checks and sorting.
+  for tests at all. `testsFor` lists each changed folder once: `a.b.c.test.ts` belongs to a
+  changed source named `a.b.c`, `a.b` or `a` before its extension. Changed tests and
+  `testAlso` join the same set before `testExclude`, existence checks and sorting.
 - Deferred tests (`check.testDeferred`) count as a pass with a count, not a skip that reads
   `PASS` when every database test was skipped, and not a failure in every repo with database tests.
 - Steps run one at a time, output buffered: one line per step and the failure's tail. The first

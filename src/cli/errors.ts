@@ -1,6 +1,6 @@
 import { getErrorMessage } from "hanzio";
 import { isTaggedError, type TaggedError } from "../core/errors";
-import { cliName, interpolateCliName } from "../core/runtime-flags";
+import { interpolateCliName } from "../core/runtime-flags";
 
 /**
  * A user-facing CLI failure: printed as `❌ message` plus optional hint lines,
@@ -51,13 +51,8 @@ export function argumentsError(
 	errors: readonly string[],
 	command: string,
 ): ArgumentsError {
-	const bin = cliName();
-	const helpCommand =
-		bin === "buncargo"
-			? `bunx buncargo ${command} --help`
-			: `${bin} ${command} --help`;
 	return new ArgumentsError(errors[0] ?? "Invalid arguments.", [
 		...errors.slice(1),
-		`Run "${helpCommand}" for options.`,
+		interpolateCliName(`Run "bunx buncargo ${command} --help" for options.`),
 	]);
 }

@@ -401,3 +401,14 @@ export async function withCheckSlot<T>(
 		releaseHeld();
 	}
 }
+
+/** Run what a command wraps in a check slot, saying on stderr what it waits for. */
+export function inCheckSlot<T>(
+	command: readonly string[],
+	run: () => Promise<T>,
+): Promise<T> {
+	return withCheckSlot(command.join(" ").slice(0, 60), run, {
+		...processCheckSlot,
+		onWait: (wait) => console.error(formatCheckSlotWait(wait)),
+	});
+}

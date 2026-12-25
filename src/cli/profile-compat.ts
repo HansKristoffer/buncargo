@@ -8,7 +8,7 @@ import {
 import { applyProfileIntegrations } from "../config/integrations";
 import type { RunEntry } from "../core/run-registry";
 import { cliName } from "../core/runtime-flags";
-import { evaluateConfigExport } from "../loader/evaluate-config";
+import { importConfigExport } from "../loader/evaluate-config";
 import type { ResolvedConfigLocation } from "../loader/find-config-file";
 import { planStart, startableApps } from "../planning";
 import type { AnyProfileConfig, IntegrationConfig } from "../types";
@@ -85,22 +85,13 @@ export async function loadStartPlan(
 	location: ResolvedConfigLocation,
 	request: { profile?: string; apps?: readonly string[] },
 ) {
-	const mod = (await import(location.configPath)) as { default?: unknown };
-	if (mod.default === undefined) {
+	const raw = await importConfigExport(location, request.profile);
+	if (!raw) {
 		throw new CliError(
 			`Config file ${location.configPath} has no default export.`,
 		);
 	}
-	const raw = evaluateConfigExport(
-		mod.default,
-		{
-			root: location.root,
-			configDir: location.configDir,
-			profile: request.profile,
-		},
-		location.configPath,
-	) as unknown as IntegrationConfig;
-	const config = applyProfileIntegrations(raw, {
+	const config = applyProfileIntegrations(raw as unknown as IntegrationConfig, {
 		root: location.root,
 		profile: request.profile,
 		external: location.external,

@@ -1,43 +1,29 @@
-import {
-	formatCheckSlotWait,
-	processCheckSlot,
-	withCheckSlot,
-} from "../../core/check-slots";
+import { inCheckSlot } from "../../core/check-slots";
 import { childProcessEnv } from "../../core/child-env";
 import { shellExitCode } from "../../core/process/exec";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import { argumentsError } from "../errors";
 
-async function runInSlot(command: string[]): Promise<number> {
-	return withCheckSlot(
-		command.join(" ").slice(0, 60),
-		async () => {
-			// The shell's environment, plus BUNCARGO_CHECK_SLOT so a buncargo
-			// typecheck inside does not wait for a second slot, minus the
-			// connect tokens no project process gets.
-			const child = Bun.spawn(command, {
-				stdio: ["inherit", "inherit", "inherit"],
-				env: childProcessEnv(),
-			});
+/** Run `command` with the shell's own stdio, forwarding this process's signals. */
+async function runCommand(command: string[]): Promise<number> {
+	// The shell's environment, plus BUNCARGO_CHECK_SLOT so a buncargo
+	// typecheck inside does not wait for a second slot, minus the
+	// connect tokens no project process gets.
+	const child = Bun.spawn(command, {
+		stdio: ["inherit", "inherit", "inherit"],
+		env: childProcessEnv(),
+	});
 
-			const forward = (signal: NodeJS.Signals) => child.kill(signal);
-			const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-			for (const signal of signals) process.on(signal, forward);
+	const forward = (signal: NodeJS.Signals) => child.kill(signal);
+	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+	for (const signal of signals) process.on(signal, forward);
 
-			try {
-				const exitCode = await child.exited;
-				return child.signalCode
-					? shellExitCode(null, child.signalCode)
-					: exitCode;
-			} finally {
-				for (const signal of signals) process.off(signal, forward);
-			}
-		},
-		{
-			...processCheckSlot,
-			onWait: (wait) => console.error(formatCheckSlotWait(wait)),
-		},
-	);
+	try {
+		const exitCode = await child.exited;
+		return child.signalCode ? shellExitCode(null, child.signalCode) : exitCode;
+	} finally {
+		for (const signal of signals) process.off(signal, forward);
+	}
 }
 
 /**
@@ -72,6 +58,6 @@ export const slotCommand = defineCommand({
 	run: ({ passthrough }) => {
 		if (passthrough.length === 0)
 			throw argumentsError(["Provide a command after --"], "slot");
-		return runInSlot([...passthrough]);
+		return inCheckSlot(passthrough, () => runCommand([...passthrough]));
 	},
 });

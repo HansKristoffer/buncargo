@@ -923,6 +923,22 @@ describe("sweepOrphanedContainers", () => {
 		expect(await loadRuns()).toEqual([]);
 	});
 
+	it("retires an entry in the pass that removes its containers", async () => {
+		const gone = join(checkout, "deleted");
+		await publishRun(
+			entry({ sessionId: "gone", projectName: "gone", root: gone }),
+		);
+		await releaseRun("gone");
+		const { runtime, downs } = stubRuntime([
+			container("gone", gone, "running"),
+		]);
+
+		await sweepOrphanedContainers({ runtimes: [runtime] });
+
+		expect(downs.map((request) => request.projectName)).toEqual(["gone"]);
+		expect(await loadRuns()).toEqual([]);
+	});
+
 	it("stops a released run's integration stack after its hold, and retires the entry", async () => {
 		// The Supabase CLI's containers carry none of our labels, so no listing
 		// finds them: the recorded command is the only way to stop them.
@@ -997,11 +1013,15 @@ describe("sweepOrphanedContainers", () => {
 		if (stamped?.state !== "lost") throw new Error("the owner was not stamped");
 
 		// A later pass counts from the same stamp, not from its own clock.
-		await sweepOrphanedContainers({
-			runtimes: [runtime],
-			now: Date.parse(stamped.at) + 60_000,
-		});
+		const sweepAfter = (ms: number) =>
+			sweepOrphanedContainers({
+				runtimes: [runtime],
+				now: Date.parse(stamped.at) + ms,
+			});
+		await sweepAfter(1_000);
 		expect((await loadRuns())[0]?.lifecycle).toEqual(stamped);
+		expect(downs).toEqual([]);
+		await sweepAfter(60_000);
 		expect(downs.map((request) => request.projectName)).toEqual(["crashed"]);
 	});
 

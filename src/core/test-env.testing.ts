@@ -224,6 +224,24 @@ export function fakeBinary(dir: string, name: string, body: string): string {
 	return path;
 }
 
+/** Run git in `cwd`, committing as a throwaway identity; its stdout. Throws when it fails. */
+export function git(cwd: string, ...args: string[]): string {
+	const result = Bun.spawnSync(
+		["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args],
+		{ cwd, env: process.env },
+	);
+	if (!result.success)
+		throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+	return result.stdout.toString();
+}
+
+/** Make `root` a repository on `main` with one commit of what it holds. */
+export function commitRepo(root: string): void {
+	git(root, "init", "-q", "-b", "main");
+	git(root, "add", ".");
+	git(root, "commit", "-q", "--allow-empty", "-m", "base");
+}
+
 /**
  * The opt-in suites that run against the real machine on purpose
  * (docs/testing.md). The preload keeps the real `HOME` when one is set: they

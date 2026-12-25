@@ -1,5 +1,6 @@
 import { isRecord } from "hanzio";
 import type { DevConfigContext } from "../types";
+import type { ResolvedConfigLocation } from "./find-config-file";
 
 /**
  * Evaluate a config module's `default` export: either a plain config object
@@ -29,4 +30,18 @@ export function evaluateConfigExport(
 	}
 
 	return resolved;
+}
+
+/** The config at `location`, evaluated; undefined when it has no default export. */
+export async function importConfigExport(
+	{ configPath, root, configDir }: ResolvedConfigLocation,
+	profile?: string,
+): Promise<Record<string, unknown> | undefined> {
+	const mod = (await import(configPath)) as { default?: unknown };
+	if (mod.default === undefined) return undefined;
+	return evaluateConfigExport(
+		mod.default,
+		{ root, configDir, profile },
+		configPath,
+	);
 }

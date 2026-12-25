@@ -8,11 +8,6 @@ import * as log from "../log";
 import { envSetCommand, envUnsetCommand } from "./env-set";
 import { loadLiveEnv } from "./load-env";
 
-/** The value at a dot path. Empty segments are skipped: `.ports.api` is `ports.api`. */
-export function getEnvDotPath(snapshot: object, path: string): unknown {
-	return getAtPath(snapshot, path.split(".").filter(Boolean));
-}
-
 /** `export NAME='value'` lines a shell can `eval`, quoted so nothing expands. */
 export function formatEnvExports(vars: Record<string, string>): string {
 	return Object.entries(vars)
@@ -100,9 +95,10 @@ const envShowCommand = defineCommand({
 
 		const path = values.get;
 		if (path !== undefined) {
-			// A bare variable name (`--get DATABASE_URL`) reads from `vars`.
+			// Empty segments are skipped (`.ports.api` is `ports.api`), and a bare
+			// variable name (`DATABASE_URL`) reads from `vars`.
 			const value =
-				getEnvDotPath(snapshot, path) ??
+				getAtPath(snapshot, path.split(".").filter(Boolean)) ??
 				(path.includes(".") ? undefined : snapshot.vars[path]);
 			if (value === undefined) throw new CliError(`Unknown env path: ${path}`);
 

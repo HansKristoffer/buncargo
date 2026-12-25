@@ -8,7 +8,9 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+	commitRepo,
 	type EnvOverrides,
+	git,
 	NOT_CI,
 	useTempDirs,
 } from "../../../core/test-env.testing";
@@ -23,14 +25,6 @@ import type { CheckPlanJson } from "../../json-documents";
 
 const tempDir = useTempDirs();
 
-function git(root: string, ...args: string[]) {
-	const result = Bun.spawnSync(
-		["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args],
-		{ cwd: root },
-	);
-	if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-}
-
 /** A committed repo with this check config, then `changed` written on top. */
 function repo(check: unknown, changed: Record<string, string>): string {
 	const root = tempDir("buncargo-check-cli-");
@@ -38,9 +32,7 @@ function repo(check: unknown, changed: Record<string, string>): string {
 		join(root, "dev.config.ts"),
 		`export default { check: ${JSON.stringify(check)} };\n`,
 	);
-	git(root, "init", "-q");
-	git(root, "add", ".");
-	git(root, "commit", "-qm", "base");
+	commitRepo(root);
 	for (const [file, content] of Object.entries(changed)) {
 		mkdirSync(dirname(join(root, file)), { recursive: true });
 		writeFileSync(join(root, file), content);

@@ -110,10 +110,7 @@ export async function loadEnv(): Promise<AnyDevEnvironment> {
 	return loadDevEnv();
 }
 
-/**
- * The environment as this checkout's live run sees it: the active run's
- * profile and ports, the named URLs it serves, and what its apps printed.
- */
+/** {@link loadCommandEnv}, with a warning when no port block is allocated. */
 export async function loadLiveEnv(
 	profile?: string,
 ): Promise<AnyDevEnvironment> {

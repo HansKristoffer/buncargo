@@ -1,6 +1,6 @@
 import { applyIntegrations } from "../config/integrations";
 import { findMonorepoRoot } from "../core/ports";
-import { evaluateConfigExport } from "../loader/evaluate-config";
+import { importConfigExport } from "../loader/evaluate-config";
 import { resolveConfigLocation } from "../loader/find-config-file";
 import type { BuncargoIntegration, IntegrationConfig } from "../types";
 import { CliError } from "./errors";
@@ -22,14 +22,9 @@ export async function readAppliedConfig(): Promise<
 	try {
 		const location = resolveConfigLocation(process.cwd());
 		if (!location) return undefined;
-		const mod = (await import(location.configPath)) as { default?: unknown };
-		if (mod.default === undefined) return undefined;
-		const config = evaluateConfigExport(
-			mod.default,
-			{ root: location.root, configDir: location.configDir },
-			location.configPath,
-		) as unknown as IntegrationConfig;
-		return applyIntegrations(config, {
+		const config = await importConfigExport(location);
+		if (!config) return undefined;
+		return applyIntegrations(config as unknown as IntegrationConfig, {
 			root: location.root,
 			external: location.external,
 		});

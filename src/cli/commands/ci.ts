@@ -2,11 +2,7 @@ import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { CONTAINER_RUNTIME_SELECTIONS } from "../../container-runtime/names";
-import {
-	formatCheckSlotWait,
-	processCheckSlot,
-	withCheckSlot,
-} from "../../core/check-slots";
+import { inCheckSlot } from "../../core/check-slots";
 import { CI_PROJECT_SUFFIX } from "../../core/ports";
 import { printStream, RunOutput } from "../../core/process/run-output";
 import { prefixWidth } from "../../core/style";
@@ -35,13 +31,7 @@ import { seedSelectionError } from "../validate-dev-start";
 
 const SCHEMA_MODES = ["migrate", "push"] as const;
 
-/**
- * Say who removed the stack when a step failed because it was gone.
- *
- * Before the teardown, which would otherwise be the only sign: Compose's "No
- * resource found to remove", long after the command failed on a refused
- * connection.
- */
+/** Say, before the teardown, who removed the stack when a step failed because it was gone. */
 async function reportContainerLoss(
 	env: Pick<AnyDevEnvironment, "explainMissingContainers">,
 ): Promise<void> {
@@ -151,16 +141,6 @@ const CI_SPEC = {
 	],
 } as const satisfies CommandSpec;
 
-/**
- * Local services in CI: start them, apply migrations and the seed with the
- * same config as local, check the migrations against the schema and start
- * apps when asked, run the command with the environment, tear down.
- *
- * Each run is its own stack, with its data on tmpfs: a CI run that leaves a
- * database behind leaks it into the next job on a reused runner, and one run
- * finishing must never take down another's. Returns the command's exit code,
- * the migration check's when it fails, or 0 when no command was given.
- */
 export const ciCommand = defineCommand({
 	spec: CI_SPEC,
 	exits: {
@@ -210,9 +190,8 @@ async function runCi({
 	const schemaPush = values.schema === "push";
 	const migrateCheck = values["migrate-check"];
 
-	// A stack of its own, under a name no other run has, with its data in
-	// memory: tearing it down never reaches the checkout's dev database or
-	// another `ci` run's services, and a run killed outright leaves no volume.
+	// A stack of its own, its data in memory: the teardown must never reach the
+	// checkout's dev database or another `ci` run, and a killed run leaves no volume.
 	const checkout = await loadDevEnv({
 		containerRuntime: values.runtime,
 		profile: values.profile,
@@ -353,11 +332,8 @@ async function runCi({
 	const stack = {
 		prepare: migrate || seed || schemaPush ? "all" : "containers",
 		schema: schemaPush ? "push" : "migrate",
-		// A hold, unlike a library run's keep-forever default: a run killed
-		// outright (`SIGKILL`) cannot tear down, and with no hold the sweep keeps
-		// its stack for as long as the checkout exists. Explicit, so a config's
-		// `autoShutdown: false`, which is about dev containers, does not keep a
-		// ci stack.
+		// So the sweep takes the stack of a run killed outright (`SIGKILL`).
+		// Explicit: a config's `autoShutdown: false` is about dev containers.
 		claim: { idleTimeoutMs: WATCHDOG_IDLE_TIMEOUT_MS },
 		// This process tears the containers down itself, and a CI runner is
 		// thrown away after the job anyway.
@@ -365,10 +341,7 @@ async function runCi({
 	} as const;
 
 	// The teardown runs inside the signal scope: a second Ctrl-C, or the
-	// runner's SIGTERM after its SIGINT, arriving while the stack comes down
-	// would otherwise kill this process half way and leave the stack. The
-	// containers' own commands run in their own process group, so the
-	// terminal's signal does not reach them.
+	// runner's SIGTERM after its SIGINT, would otherwise kill it half way.
 	const run = () =>
 		runForwardingSignals(async (signal) => {
 			try {
@@ -400,9 +373,8 @@ async function runCi({
 					services,
 					{
 						...stack,
-						// Forced: `seed.check` is for skipping a seed on a warm local
-						// database, and a CI database is never warm. When `seed.afterApps`
-						// is set, seeding runs inside the app session below instead.
+						// Forced: `seed.check` skips a seed on a warm database, and this
+						// one never is. With `seed.afterApps` the app session below seeds.
 						seed: seed && afterApps.length === 0 ? "force" : "skip",
 						after: { stop: { removeVolumes: true } },
 						signal,
@@ -454,10 +426,7 @@ async function runCi({
 
 	if (!values.slot) return run();
 
-	return withCheckSlot(["ci", ...command].join(" ").slice(0, 60), run, {
-		...processCheckSlot,
-		onWait: (wait) => console.error(formatCheckSlotWait(wait)),
-	});
+	return inCheckSlot(["ci", ...command], run);
 }
 
 function exited(exitCode: number): ExecResult {

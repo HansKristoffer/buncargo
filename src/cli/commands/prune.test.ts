@@ -1,17 +1,18 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fakeBinary, useTempDirs } from "../../core/test-env.testing";
+import { REGISTRY_VERSION } from "../../core/run-registry";
+import { runEntry } from "../../core/run-registry.testing";
+import {
+	commitRepo,
+	fakeBinary,
+	git,
+	useTempDirs,
+} from "../../core/test-env.testing";
 import { dockerListLine } from "../../docker/fake-docker.testing";
 import { runCli } from "../cli.testing";
 
 const tempDir = useTempDirs("all");
-
-function git(cwd: string, ...args: string[]) {
-	const result = spawnSync("git", args, { cwd, encoding: "utf-8" });
-	if (result.status !== 0) throw new Error(result.stderr);
-}
 
 /**
  * A main checkout `app`, a live worktree `feature` and a deleted one `gone`,
@@ -30,9 +31,7 @@ beforeAll(() => {
 		join(main, "dev.config.ts"),
 		"export default {projectPrefix:'pp',services:{postgres:{port:5432}},apps:{}};",
 	);
-	git(main, "init", "-q");
-	git(main, "add", ".");
-	git(main, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "i");
+	commitRepo(main);
 	git(main, "worktree", "add", "-q", join(base, "feature"), "-b", "feature");
 	git(main, "worktree", "add", "-q", join(base, "gone"), "-b", "gone");
 	rmSync(join(base, "gone"), { recursive: true });
@@ -284,6 +283,40 @@ describe("buncargo prune", () => {
 		])
 			expect(result.stdout).not.toContain(kept);
 		expect(removals()).toEqual([]);
+	});
+
+	it("proposes in one pass the volumes of a deleted checkout whose finished run's stack it sweeps", () => {
+		const gone = join(base, "gone");
+		listing({
+			containers: [
+				dockerListLine({
+					id: "c1",
+					project: "pp-gone",
+					service: "postgres",
+					state: "running",
+					root: gone,
+				}),
+			],
+			containersNext: [],
+			volumes: ["pp-gone_postgres-data\tpp-gone"],
+		});
+		writeOffsets(JSON.stringify(claims({ [gone]: claim("pp-gone") })));
+		const runs = [
+			runEntry({
+				projectName: "pp-gone",
+				root: gone,
+				services: [{ name: "postgres", status: "ready" }],
+			}),
+		];
+		writeFileSync(
+			join(home(), ".buncargo", "runs.json"),
+			JSON.stringify({ version: REGISTRY_VERSION, runs }),
+		);
+
+		const result = machinePrune("--dry-run");
+
+		expect(result.stdout).toContain("Removed pp-gone's containers");
+		expect(result.stdout).toContain("pp-gone_postgres-data  (pp-gone:");
 	});
 
 	it("proposes with --older-than only the volumes of checkouts deleted that long ago", () => {

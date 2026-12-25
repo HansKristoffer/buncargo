@@ -2,9 +2,9 @@ import {
 	parseEnvAssignment,
 	updateEnvOverrides,
 } from "../../core/env-overrides";
-import { findCheckoutRoot } from "../../loader/find-config-file";
+import { requireConfigLocation } from "../../loader/find-config-file";
 import { BASE_EXITS, defineCommand } from "../command-spec";
-import { argumentsError, CliError } from "../errors";
+import { argumentsError } from "../errors";
 import * as log from "../log";
 
 /**
@@ -12,18 +12,6 @@ import * as log from "../log";
  * `.buncargo/env.json`. Take effect on the next run, `exec` or task; a
  * variable set in the shell still wins for that one command.
  */
-
-/** Where `loadDevEnv` reads overrides from, or a file no run would read. */
-function checkoutRoot(): string {
-	const root = findCheckoutRoot(process.cwd());
-	if (!root) {
-		throw new CliError(
-			"No config file found. Run this inside a checkout with a dev.config.ts.",
-		);
-	}
-
-	return root;
-}
 
 export const envSetCommand = defineCommand({
 	spec: {
@@ -59,7 +47,7 @@ export const envSetCommand = defineCommand({
 		}
 		if (errors.length > 0) throw argumentsError(errors, "env set");
 
-		const root = checkoutRoot();
+		const { root } = requireConfigLocation(process.cwd());
 		const now = await updateEnvOverrides(root, { set });
 
 		log.done(`Set ${Object.keys(set).join(", ")} for ${root}`);
@@ -87,7 +75,7 @@ export const envUnsetCommand = defineCommand({
 	},
 	exits: BASE_EXITS,
 	run: async ({ positionals }) => {
-		const root = checkoutRoot();
+		const { root } = requireConfigLocation(process.cwd());
 		const now = await updateEnvOverrides(root, { unset: [...positionals] });
 		log.done(`Unset ${positionals.join(", ")} for ${root}`);
 		printRemaining(now);

@@ -331,7 +331,7 @@ const MAX_CHECKSUM_BYTES = 4096;
 export async function downloadBarRelease(
 	release: BarRelease,
 	to: string,
-	options: { signal: AbortSignal; fetch?: ToolFetch },
+	options: { signal?: AbortSignal; fetch?: ToolFetch },
 ): Promise<void> {
 	if (!release.checksumUrl) {
 		throw new Error(
@@ -386,7 +386,7 @@ export interface BarInstallResult {
 
 export interface BarInstallOptions {
 	/** The run's signal: the download stops when it fires. */
-	signal: AbortSignal;
+	signal?: AbortSignal;
 	/**
 	 * Refuse a release whose bundle cannot decode this `runs.json` version.
 	 *
@@ -408,7 +408,7 @@ export interface BarInstallOptions {
  * serialise here instead of racing on one bundle.
  */
 export async function installBar(
-	options: BarInstallOptions,
+	options: BarInstallOptions = {},
 ): Promise<BarInstallResult> {
 	if (!isBarSupported()) {
 		throw new Error(`${BAR_APP_NAME} is macOS only.`);

@@ -1,8 +1,4 @@
-import {
-	formatCheckSlotWait,
-	processCheckSlot,
-	withCheckSlot,
-} from "../../core/check-slots";
+import { inCheckSlot } from "../../core/check-slots";
 import { BASE_EXITS, defineCommand } from "../command-spec";
 import { argumentsError } from "../errors";
 import { runForwardingSignals } from "../signal-forward";
@@ -77,9 +73,6 @@ export const execCommand = defineCommand({
 			);
 		if (!values.slot) return run();
 
-		return withCheckSlot(passthrough.join(" ").slice(0, 60), run, {
-			...processCheckSlot,
-			onWait: (wait) => console.error(formatCheckSlotWait(wait)),
-		});
+		return inCheckSlot(passthrough, run);
 	},
 });

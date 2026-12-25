@@ -518,7 +518,7 @@ export async function sweepOrphanedContainers(
 		actor: pass.actor,
 	}).catch(unlessBusy);
 
-	const finished = finishedRuns(runs, groups, answered, alive);
+	const finished = finishedRuns(runs, result.remaining, answered, alive);
 	await settleThrowawayClaims({
 		runtimes: reading.answered,
 		runs,
@@ -1035,7 +1035,7 @@ async function stampLostOwners(
 }
 
 /**
- * Entries whose containers are gone, as read: {@link retireRuns} drops
+ * Entries whose containers are gone: {@link retireRuns} drops
  * each only while it is still that entry.
  *
  * Only when the runtime that holds them answered: from a daemon that is down,
@@ -1045,7 +1045,7 @@ async function stampLostOwners(
  */
 function finishedRuns(
 	runs: RunEntry[],
-	groups: ContainerGroup[],
+	standing: ContainerGroup[],
 	answered: ContainerRuntimeName[],
 	alive: (run: RunEntry) => boolean,
 ): RunEntry[] {
@@ -1058,7 +1058,7 @@ function finishedRuns(
 	return runs.filter(
 		(run) =>
 			!alive(run) &&
-			!groups.some((group) => sameStack(group, run)) &&
+			!standing.some((group) => sameStack(group, run)) &&
 			// Its stacks are only recorded here; retiring would orphan them.
 			!hasRecordedStacks(run) &&
 			(runtimeAnswered(run) || checkoutDeleted(run.root)),

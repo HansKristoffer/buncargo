@@ -19,7 +19,7 @@ of these anywhere else has written a second owner: flag it and name the first.
 | Whether one path is inside another | `isInside` (`isPathInside` when symlinks matter) in `src/core/state-paths.ts` |
 | A child process's environment | `src/core/child-env.ts` |
 | Running a command to completion and reading what it printed | `runSync` / `execAsync` in `src/core/process/exec.ts` (both count toward `--timing`) |
-| Asking git something | `git` in `src/core/git.ts` |
+| Asking git something | `git` in `src/core/git.ts` (tests: `git` and `commitRepo` in `src/core/test-env.testing.ts`) |
 | Waiting until a condition holds, with a deadline and backoff policy | `pollUntil` / `pollWith` / `exponentialBackoff` in `src/core/deadline.ts` (tests: `until` and `createTestClock` in `src/core/test-env.testing.ts`) |
 | Monotonic and wall clocks for deadlines, timers and watchers | `Clock` (`MONOTONIC_CLOCK`, `WALL_CLOCK`) in `src/core/clock.ts` |
 | Structured domain error tags, failure codes and cancellation classification | `TaggedError`, `CancelledError`, `isCancellation`, `isTimeoutError` and `RUN_FAILURE_CODES` in `src/core/errors.ts` |

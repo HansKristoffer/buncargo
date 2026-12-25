@@ -406,12 +406,9 @@ async function checkPrisma8Migrations(
 }
 
 /**
- * Run `use` with the database claimed and started, as `buncargo run` does for
- * a task's services: the claim comes before the container, so `ls`, `stop`
- * and BuncargoBar see the run and the sweep leaves the database up while
- * `prisma studio` uses it. Released on the way out, Ctrl-C included, into the
- * hold a `dev` run gets. The terminal's Ctrl-C reaches Prisma itself; this
- * process only has to live long enough to release.
+ * {@link withStartedDatabase}, released into the hold a `dev` run gets. The
+ * terminal's Ctrl-C reaches Prisma itself; this process only has to live long
+ * enough to release.
  */
 async function withClaimedDatabase(
 	env: AnyDevEnvironment,

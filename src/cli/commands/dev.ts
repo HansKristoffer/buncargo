@@ -1,5 +1,5 @@
 import type { RunEntry } from "../../core/run-registry";
-import { cliName, detachedRunMode } from "../../core/runtime-flags";
+import { detachedRunMode } from "../../core/runtime-flags";
 import {
 	createNoopPhaseTimer,
 	createPhaseTimer,
@@ -11,7 +11,6 @@ import {
 	DEV_EXITS,
 	DEV_JSON,
 	DEV_SPEC,
-	type DevArgs,
 	requestedApps,
 	timingRequested,
 } from "../dev-flags";
@@ -27,11 +26,10 @@ function emitDetachedFailureJson(
 	logPath: string,
 	failures: RunFailure[],
 	profile?: string,
-	outcome: "failed" | "timeout" = "failed",
 ): number {
 	const document: DetachedResultJson = {
 		version: 1,
-		outcome,
+		outcome: "failed",
 		exitCode,
 		pid,
 		log: logPath,
@@ -46,116 +44,6 @@ function emitDetachedFailureJson(
 		idleLimitMs: null,
 	};
 	log.line(JSON.stringify(document, null, 2));
-	return exitCode;
-}
-
-async function mergeIntoLiveSupervisor(
-	plan: StartPlan,
-	liveRun: RunEntry,
-	values: DevArgs["values"],
-): Promise<number> {
-	const [
-		{ detachedLogPath },
-		{
-			DETACH_TIMEOUT_SECONDS,
-			detachedFieldsFromRun,
-			readDetachedReport,
-			seedFailure,
-		},
-		{ startInLiveRun },
-		{ RESTART_EXIT, restartExit },
-	] = await Promise.all([
-		import("../../core/process/app-logs"),
-		import("../dev-detach"),
-		import("../live-start"),
-		import("./restart"),
-	]);
-	const { root, targetApps, allStartableApps } = plan;
-	const { json } = values;
-	const {
-		run,
-		results,
-		exitCode: code,
-		failures,
-	} = await startInLiveRun({
-		run: liveRun,
-		targetApps,
-		json,
-		wait: DETACH_TIMEOUT_SECONDS,
-		waitSeed: values["wait-seed"],
-		warm: values["wait-warmed"] ? "all" : undefined,
-	});
-	const exitCode =
-		code === RESTART_EXIT.timedOut ? 2 : code === RESTART_EXIT.ok ? 0 : 1;
-	for (const item of results) {
-		if (restartExit(item) === RESTART_EXIT.ok) continue;
-		const wait = item.wait;
-		if (wait?.seed === "failed" && item.reseed) {
-			failures.push(seedFailure(item.reseed));
-			continue;
-		}
-		const reason =
-			wait?.app !== "ready" ? wait?.app : (wait.warmed ?? wait.seed);
-		failures.push({
-			code: "APP_FAILED",
-			cause: reason
-				? `${item.app} did not become ready (${reason})`
-				: item.message,
-			step: item.app,
-			output: [],
-			hints: item.hints,
-			next: [`\`${cliName()} logs ${item.app}\` has its whole output`],
-		});
-	}
-	if (!run) {
-		if (json) {
-			return emitDetachedFailureJson(
-				exitCode,
-				liveRun.pid,
-				detachedLogPath(root, liveRun.pid),
-				failures,
-				liveRun.profile,
-				exitCode === 2 ? "timeout" : "failed",
-			);
-		}
-		return exitCode;
-	}
-
-	const inRun = new Set(run.apps.map((app) => app.name));
-	const fields = detachedFieldsFromRun(
-		run,
-		allStartableApps.filter((name) => !inRun.has(name)),
-	);
-	const logPath = detachedLogPath(root, run.pid);
-	const existingReport = readDetachedReport(root, run.pid);
-	const outcome: DetachedResultJson["outcome"] =
-		exitCode === 2 ? "timeout" : exitCode === 0 ? "up" : "failed";
-
-	if (json) {
-		const document: DetachedResultJson = {
-			version: 1,
-			outcome,
-			exitCode,
-			log: logPath,
-			...fields,
-			portOffset: existingReport?.portOffset ?? null,
-			hostsWarnings: existingReport?.hostsWarnings ?? [],
-			linkWarnings: existingReport?.linkWarnings ?? [],
-			failures,
-		};
-		log.line(JSON.stringify(document, null, 2));
-		return exitCode;
-	}
-
-	for (const app of fields.apps) {
-		const url = app.url ? `  ${app.url}` : "";
-		log.line(`  ${app.name}: ${app.status}${url}`);
-	}
-	if (exitCode === 0) {
-		log.success(
-			`Reusing live run (pid ${run.pid}); stop it with \`${cliName()} stop\`.`,
-		);
-	}
 	return exitCode;
 }
 
@@ -211,7 +99,10 @@ export const devCommand = defineCommand({
 				);
 			}
 			if (plan && liveRun) {
-				if (!conflict) return mergeIntoLiveSupervisor(plan, liveRun, values);
+				if (!conflict) {
+					const { mergeIntoLiveRun } = await import("../live-start");
+					return mergeIntoLiveRun(plan, liveRun, values);
+				}
 				if (!values.json) {
 					log.errorNow(conflict.cause, conflict.hints);
 					return 2;

@@ -1,9 +1,8 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import * as childProcess from "node:child_process";
-import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
-import { useTempDirs } from "../test-env.testing";
+import { git, useTempDirs } from "../test-env.testing";
 import cases from "./fixtures/repo-keys.json";
 import {
 	localRepoKey,
@@ -57,17 +56,13 @@ describe("parseOrigin", () => {
 describe("resolveRepoKey", () => {
 	function repo(): string {
 		const dir = tempDir("buncargo-repo-key-");
-		spawnSync("git", ["init", "-q"], { cwd: dir });
+		git(dir, "init", "-q");
 		return dir;
 	}
 
 	it("uses origin", () => {
 		const dir = repo();
-		spawnSync(
-			"git",
-			["remote", "add", "origin", "git@github.com:Acme/App.git"],
-			{ cwd: dir },
-		);
+		git(dir, "remote", "add", "origin", "git@github.com:Acme/App.git");
 		expect(resolveRepoKey(dir)).toBe("github.com/acme/app");
 	});
 
@@ -81,13 +76,9 @@ describe("resolveRepoKey", () => {
 	it("reads origin from a worktree's main config without forking git", () => {
 		const dir = repo();
 		const worktree = join(tempDir("buncargo-repo-key-wt-"), "worktree");
-		const run = (cwd: string, ...args: string[]) =>
-			spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
-				cwd,
-			});
-		run(dir, "remote", "add", "origin", "https://github.com/Acme/App.git");
-		run(dir, "commit", "-q", "--allow-empty", "-m", "init");
-		run(dir, "worktree", "add", "-q", worktree);
+		git(dir, "remote", "add", "origin", "https://github.com/Acme/App.git");
+		git(dir, "commit", "-q", "--allow-empty", "-m", "init");
+		git(dir, "worktree", "add", "-q", worktree);
 		const spawns = spyOn(childProcess, "spawnSync");
 		try {
 			expect(resolveRepoKey(worktree)).toBe("github.com/acme/app");
@@ -100,9 +91,7 @@ describe("resolveRepoKey", () => {
 
 	it("asks git when the config rewrites URLs", () => {
 		const dir = repo();
-		spawnSync("git", ["remote", "add", "origin", "gh:Acme/App.git"], {
-			cwd: dir,
-		});
+		git(dir, "remote", "add", "origin", "gh:Acme/App.git");
 		appendFileSync(
 			join(dir, ".git", "config"),
 			'[url "git@github.com:"]\n\tinsteadOf = gh:\n',

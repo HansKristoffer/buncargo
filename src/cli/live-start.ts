@@ -1,11 +1,29 @@
+import { detachedLogPath } from "../core/process/app-logs";
 import { findRunsByRoot, type RunEntry } from "../core/run-registry";
 import {
 	REGISTRY_FALLBACK_MS,
 	watchCheckoutRuns,
 } from "../core/run-registry-watch";
-import { RESTART_EXIT, restartAppsInRun } from "./commands/restart";
+import { cliName } from "../core/runtime-flags";
+import {
+	RESTART_EXIT,
+	restartAppsInRun,
+	restartExit,
+} from "./commands/restart";
 import { healthVerdict, pollRuns, seedWaitVerdict } from "./commands/wait";
-import { printFailure, seedFailure, warmWaitState } from "./dev-detach";
+import {
+	DETACH_TIMEOUT_SECONDS,
+	detachedFieldsFromRun,
+	OUTCOME_EXIT,
+	printFailure,
+	readDetachedReport,
+	seedFailure,
+	warmWaitState,
+} from "./dev-detach";
+import type { DevArgs } from "./dev-flags";
+import type { DetachedResultJson } from "./json-documents";
+import * as log from "./log";
+import type { StartPlan } from "./profile-compat";
 import { describeAppFailure, type RunFailure } from "./run-failure";
 
 /** A failure that is only its cause: no step's output, nothing to run next. */
@@ -121,4 +139,95 @@ function checkSelection(
 	if (!input.warm) return [];
 	const warm = warmWaitState(input.warm === "all" ? run.apps : apps);
 	if (!warm.pending || warm.failures.length > 0) return warm.failures;
+}
+
+/** `dev --detach` in a checkout with a live run: add what it lacks, answer as a detached start. */
+export async function mergeIntoLiveRun(
+	{ root, targetApps, allStartableApps }: StartPlan,
+	liveRun: RunEntry,
+	values: DevArgs["values"],
+): Promise<number> {
+	const { json } = values;
+	const {
+		run,
+		results,
+		exitCode: code,
+		failures,
+	} = await startInLiveRun({
+		run: liveRun,
+		targetApps,
+		json,
+		wait: DETACH_TIMEOUT_SECONDS,
+		waitSeed: values["wait-seed"],
+		warm: values["wait-warmed"] ? "all" : undefined,
+	});
+	let outcome: DetachedResultJson["outcome"] = "failed";
+	if (code === RESTART_EXIT.ok) outcome = "up";
+	else if (code === RESTART_EXIT.timedOut) outcome = "timeout";
+	const exitCode = OUTCOME_EXIT[outcome];
+
+	for (const item of results) {
+		if (restartExit(item) === RESTART_EXIT.ok) continue;
+		const wait = item.wait;
+		if (wait?.seed === "failed" && item.reseed) {
+			failures.push(seedFailure(item.reseed));
+			continue;
+		}
+		const reason =
+			wait?.app !== "ready" ? wait?.app : (wait.warmed ?? wait.seed);
+		failures.push({
+			code: "APP_FAILED",
+			cause: reason
+				? `${item.app} did not become ready (${reason})`
+				: item.message,
+			step: item.app,
+			output: [],
+			hints: item.hints,
+			next: [`\`${cliName()} logs ${item.app}\` has its whole output`],
+		});
+	}
+
+	// A run that ended has nothing up, and nothing left to say about its start.
+	const fields = run
+		? detachedFieldsFromRun(
+				run,
+				allStartableApps.filter(
+					(name) => !run.apps.some((app) => app.name === name),
+				),
+			)
+		: {
+				pid: liveRun.pid,
+				apps: [],
+				services: [],
+				profile: liveRun.profile,
+				notStarted: [],
+				idleLimitMs: null,
+			};
+	if (json) {
+		const report = run && readDetachedReport(root, run.pid);
+		const document: DetachedResultJson = {
+			version: 1,
+			outcome,
+			exitCode,
+			log: detachedLogPath(root, fields.pid),
+			...fields,
+			portOffset: report?.portOffset ?? null,
+			hostsWarnings: report?.hostsWarnings ?? [],
+			linkWarnings: report?.linkWarnings ?? [],
+			failures,
+		};
+		log.line(JSON.stringify(document, null, 2));
+		return exitCode;
+	}
+
+	for (const app of fields.apps) {
+		const url = app.url ? `  ${app.url}` : "";
+		log.line(`  ${app.name}: ${app.status}${url}`);
+	}
+	if (outcome === "up") {
+		log.success(
+			`Reusing live run (pid ${fields.pid}); stop it with \`${cliName()} stop\`.`,
+		);
+	}
+	return exitCode;
 }

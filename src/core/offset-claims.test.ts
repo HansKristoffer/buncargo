@@ -163,8 +163,6 @@ describe("releaseSuffixedClaimsOf", () => {
 
 describe("readAllOffsetClaims", () => {
 	it("reads a claim without its ports or usedAt as no claim", () => {
-		// 16.0 dropped the reader for claims older buncargo wrote with their
-		// offset alone, and `.buncargo/ports.json` that filled their ports.
 		mkdirSync(join(home(), ".buncargo"), { recursive: true });
 		const claim = { offset: 300, projectName: "demo", updatedAt: "x" };
 		writeFileSync(

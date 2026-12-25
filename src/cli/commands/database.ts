@@ -1,7 +1,7 @@
-import { withDeadline, withSignal } from "../../core/deadline";
 import { CommandSignalError } from "../../core/process/exec";
 import { postgresCredentials } from "../../core/service-identity";
 import { LOOPBACK_HOSTNAMES, postgresUrl } from "../../prisma/foreign-urls";
+import { queryPostgres } from "../../prisma/postgres-query";
 import type {
 	AnyDevEnvironment,
 	ServiceCredentials,
@@ -18,9 +18,8 @@ import { CliError } from "../errors";
 export const SCRATCH_PREFIX = "scratch_";
 
 /**
- * Database names `sql --db` and `exec --db` take. They reach psql as one argv
- * entry and a URL path, never SQL, but a value with `=` or `://` would make
- * psql read it as a connection string.
+ * Database names `sql --db` and `exec --db` take. `databaseExists` puts one in
+ * SQL unescaped, and psql reads a value with `=` or `://` as a connection string.
  */
 const DATABASE_NAME = /^[A-Za-z_][A-Za-z0-9_$-]{0,62}$/;
 
@@ -114,12 +113,9 @@ export function pointEnvAtDatabase(
 const CANCEL_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /**
- * Run `use` with the database `service` claimed and started outside `dev`,
- * as `dev --up-only` and `buncargo run` do: the claim comes before the
- * container, so `ls`, `stop` and BuncargoBar see the run, and the sweep
- * never reads a half-started service as a crash. Ctrl-C, SIGTERM and SIGHUP
- * cancel the start (rejecting with a `CommandSignalError`) and still release
- * the claim, into the hold `claim` names. stdout stays the command's.
+ * Run `use` with the database `service` started outside `dev`. The claim comes
+ * before the container, so the sweep never reads a half-started service as a
+ * crash. A signal rejects with a `CommandSignalError` and still releases it.
  */
 export async function withStartedDatabase<T>(
 	env: AnyDevEnvironment,
@@ -153,19 +149,8 @@ async function databaseExists(
 	name: string,
 ): Promise<boolean | undefined> {
 	try {
-		return await withDeadline(async (signal) => {
-			const { SQL } = await import("bun");
-			const sql = new SQL(url, { max: 1, connectionTimeout: 2 });
-			try {
-				const rows = await withSignal(
-					sql`select 1 from pg_database where datname = ${name}`.execute(),
-					signal,
-				);
-				return rows.length > 0;
-			} finally {
-				await sql.close({ timeout: 0 });
-			}
-		}, 3000);
+		const query = `select 1 from pg_database where datname = '${name}'`;
+		return (await queryPostgres(url, query, 3000)).length > 0;
 	} catch {
 		return undefined;
 	}

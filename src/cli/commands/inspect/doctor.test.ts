@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	fakeAppleRuntime,
@@ -105,11 +105,14 @@ describe("buncargo doctor", () => {
 		expect(dev.exitCode).not.toBe(0);
 		expect(dev.stderr + dev.stdout).toContain("Remove --no-hosts");
 	}, 30000);
-	it("says named hosts are off with BUNCARGO_HOSTS=0, rather than failing the daemon and CA", async () => {
+	it("says named hosts are off with BUNCARGO_HOSTS=0, and leaves out the runtime no service needs", async () => {
 		const report = await doctor({ BUNCARGO_HOSTS: "0" });
 		expect(report).toContain("✓ Named hosts are off");
 		expect(report).not.toContain("Named-hosts daemon is not running");
 		expect(report).not.toContain("Named-hosts CA is not trusted");
+		expect(report).not.toMatch(
+			/Docker|container runtime|doctor --fix` starts it/i,
+		);
 	}, 30_000);
 
 	it("checks Tailscale instead of the loopback daemon with BUNCARGO_HOSTS=tailscale", async () => {
@@ -124,14 +127,25 @@ describe("buncargo doctor", () => {
 	}, 30_000);
 });
 
-describe("buncargo doctor without services", () => {
-	it("leaves the container runtime out", async () => {
-		const report = await doctor({ BUNCARGO_HOSTS: "0" });
-		expect(report).not.toMatch(
-			/Docker|container runtime|doctor --fix` starts it/i,
-		);
-	}, 30_000);
-});
+it("says once that runs.json is unreadable", async () => {
+	writeFileSync(
+		join(dir, "dev.config.ts"),
+		`export default { projectPrefix: "doctorruns", services: {}, apps: {}, links: { other: { project: "other" } } };`,
+	);
+	const home = tempDir();
+	mkdirSync(join(home, ".buncargo"));
+	writeFileSync(join(home, ".buncargo", "runs.json"), "{");
+	const docker = fakeDocker();
+
+	const { code, report } = await doctorRun({
+		HOME: home,
+		BUNCARGO_CONTAINER_BINARY: docker.binary,
+	});
+
+	docker.remove();
+	expect(code).toBe(1);
+	expect(report.match(/runs\.json/g)).toHaveLength(1);
+}, 30_000);
 
 describe("buncargo doctor and profiles", () => {
 	it("runs the checks only another profile makes relevant, named with it, as warnings", async () => {
@@ -144,8 +158,6 @@ describe("buncargo doctor and profiles", () => {
 		expect(code).toBe(0);
 	}, 30_000);
 
-	// Kanpla's `functions` profile re-ran every Firebase check, the worker
-	// check's registry read and `ps` among them, to compare one.
 	it("re-runs only the checks of the integrations a profile changes", async () => {
 		writeProfileConfig();
 		const counter = join(dir, "untouched-runs");
@@ -236,7 +248,6 @@ describe("liveAppOnPort", () => {
 		expect(liveAppOnPort([], 27100)).toBeUndefined();
 	});
 
-	// The live Firebase CLI on its emulator ports read as a process no run started.
 	it("names the app whose extra ports hold it", () => {
 		const firebase = {
 			sessionId: "s1",
@@ -257,7 +268,6 @@ describe("prunableVolumesNote", () => {
 	useTempHome();
 
 	it("counts the volumes `prune` would propose and names `prune --dry-run`", async () => {
-		// 215 of them built up on one machine while doctor said "No issues found".
 		const claim = (root: string, projectName: string) =>
 			claimOffset({ root, offset: 100, ports: [5532], projectName });
 		claim(join(dir, "deleted-a"), "app-a");
@@ -330,12 +340,7 @@ describe("doctorReportLines", () => {
 	});
 });
 
-// Doctor asked the runtime the same question in several checks: the probe
-// again for the port owners (and with the configured binary dropped), a
-// listing of containers even with the daemon down, the probe again before
-// the orphan sweep, and a listing apiece for the port owners, the sweep and
-// the prunable volumes. It now lists each runtime once, and that listing is
-// the probe.
+// Doctor lists each runtime once, and that listing is the probe.
 describe("buncargo doctor's docker processes", () => {
 	async function doctorDockerCalls(replies: Record<string, FakeDockerReply>) {
 		const docker = fakeDocker(replies);
@@ -365,7 +370,6 @@ describe("buncargo doctor's docker processes", () => {
 		}
 	}
 
-	// Was 8, then 5: `docker version`, three listings and the volume listing.
 	it("lists a running Docker once", async () => {
 		expect(
 			await doctorDockerCalls({ version: { stdout: "27.0.0\n" } }),
@@ -377,7 +381,6 @@ describe("buncargo doctor's docker processes", () => {
 		]);
 	}, 30_000);
 
-	// Was 7, then 3 with `docker version` twice.
 	it("asks a stopped Docker why once", async () => {
 		const down = {
 			exitCode: 1,

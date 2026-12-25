@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { offsetClaimsOf } from "../../core/offset-claims";
-import { NOT_CI, useTempDirs } from "../../core/test-env.testing";
+import { git, NOT_CI, useTempDirs } from "../../core/test-env.testing";
 import { runCli } from "../cli.testing";
 
 const tempDir = useTempDirs();
@@ -117,7 +117,7 @@ it("setup batches generated paths once per check, fix and recheck", () => {
 				.map(path => ({ path, gitignore: true, render: () => "" })),
 		};`,
 	);
-	Bun.spawnSync(["git", "init", "-q"], { cwd: root });
+	git(root, "init", "-q");
 
 	const result = runCli(root, ["setup", "--yes"], {
 		env: { GIT_TRACE2_EVENT: trace },

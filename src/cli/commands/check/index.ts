@@ -275,7 +275,7 @@ async function check({
 	const filter = { only, skip };
 	const tests =
 		mode === "changed" && includesStep(filter, "tests")
-			? await testsFor(root, changed, {
+			? testsFor(root, changed, {
 					exclude: config.testExclude,
 					also: config.testAlso,
 				})

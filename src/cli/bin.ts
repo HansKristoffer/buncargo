@@ -7,6 +7,7 @@ import {
 	CONFIG_PATH_ENV,
 	cliName,
 	detachedRunMode,
+	interpolateCliName,
 } from "../core/runtime-flags";
 import { findCheckoutRoot } from "../loader/find-config-file";
 import { runCommand } from "./command-spec";
@@ -60,10 +61,8 @@ async function dispatch(args: readonly string[]): Promise<number> {
 		if (code !== undefined) return code;
 	}
 
-	const bin = cliName();
-	const helpCommand = bin === "buncargo" ? "bunx buncargo help" : `${bin} help`;
 	log.fail(`Unknown command: ${first}`, [
-		`Run "${helpCommand}" for available commands.`,
+		interpolateCliName('Run "bunx buncargo help" for available commands.'),
 	]);
 }
 

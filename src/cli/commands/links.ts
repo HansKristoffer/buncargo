@@ -19,12 +19,6 @@ import type { LinksJson } from "../json-documents";
 import * as log from "../log";
 import { loadEnv, loadLiveEnv } from "./load-env";
 
-/**
- * `buncargo links`: inspect cross-repo links declared in `dev.config.ts`,
- * pin a link to a specific checkout/worktree (`links pin <name> <path>`), or
- * clear a pin (`links unpin <name>`).
- */
-
 function notRunningLabel(item: LinkInspection): string {
 	if (item.pinProjectMismatch) {
 		return `wrong project (running "${item.pinProjectMismatch}")`;
