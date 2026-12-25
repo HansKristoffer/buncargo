@@ -57,7 +57,8 @@ for component in directory caddy frps; do
       ;;
     frps)
       executable='frps -c /opt/buncargo-connect/current/frps.json'
-      environment='/etc/buncargo-connect/server.env'
+      # It faces the internet and reads no variable: keep the storage key out of it.
+      environment=''
       extra=''
       ;;
   esac
@@ -69,7 +70,7 @@ Wants=network-online.target
 [Service]
 User=buncargo-connect
 Group=buncargo-connect
-EnvironmentFile=$environment
+${environment:+EnvironmentFile=$environment}
 Environment=HOME=/var/lib/buncargo-connect XDG_DATA_HOME=/var/lib/buncargo-connect XDG_CONFIG_HOME=/var/lib/buncargo-connect
 ExecStart=/opt/buncargo-connect/current/$executable
 Restart=on-failure

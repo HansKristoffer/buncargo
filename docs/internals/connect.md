@@ -48,11 +48,12 @@ deploy secrets: [releasing](../releasing.md#credentials-and-state).
   under `/opt/buncargo-connect/releases/<commit>` and run its `activate.sh` as root. The current
   symlink changes atomically and a failed activation rolls back to the previous healthy artifact;
   a first activation with no previous artifact fails closed.
-- The installer creates a persistent storage encryption key in `/etc/buncargo-connect/server.env`.
-  Back it up together with the SQLite database: without the key the database is unreadable. The
-  daily `buncargo-backup.timer` uses SQLite's backup API, checks integrity and keeps seven days
-  under root-only `/var/backups/buncargo-connect`; `systemctl start buncargo-backup` takes one now.
-  Copy snapshots off the server for disaster recovery, and limit backup access to the operator.
+- The installer creates a persistent storage encryption key in `/etc/buncargo-connect/server.env`,
+  which only the directory unit loads. Back it up together with the SQLite database: without the key
+  the database is unreadable. The daily `buncargo-backup.timer` uses SQLite's backup API, checks
+  integrity and keeps seven days under root-only `/var/backups/buncargo-connect`; `systemctl start
+  buncargo-backup` takes one now. Copy snapshots off the server for disaster recovery, and limit
+  backup access to the operator.
 - Restore the key and the database together; startup invalidates publication leases, so restored
   runs revalidate. To restore: stop `buncargo-directory`, replace `server.env` and
   `directory.sqlite` with a matching snapshot, remove the stopped database's `-wal`/`-shm` files,

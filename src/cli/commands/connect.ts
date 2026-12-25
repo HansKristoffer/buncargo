@@ -77,14 +77,22 @@ const statusCommand = defineCommand({
 	},
 });
 
-/** The commands that act on one target and print the coordinator's JSON answer. */
+/**
+ * The commands that act on one target and print JSON either way. They take
+ * `--json` because BuncargoBar adds it to every connect command.
+ */
 function targetCommand(
 	name: string,
 	summary: string,
 	act: (id: string) => Promise<unknown>,
 ): AnyCommand {
 	return defineCommand({
-		spec: { name: `connect ${name}`, summary, flags: {}, args: TARGET_ARG },
+		spec: {
+			name: `connect ${name}`,
+			summary,
+			flags: JSON_FLAG,
+			args: TARGET_ARG,
+		},
 		exits: BASE_EXITS,
 		run: async ({ positionals: [id] }) => print(await act(id)),
 	});
