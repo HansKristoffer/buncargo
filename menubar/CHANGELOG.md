@@ -1,5 +1,12 @@
 # Changelog
 
+## [15.6.2](https://github.com/HansKristoffer/buncargo/compare/bar-v15.6.1...bar-v15.6.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* repair seven bugs and cut 14,000 lines of duplicate code and tests ([#237](https://github.com/HansKristoffer/buncargo/issues/237)) ([cf55c35](https://github.com/HansKristoffer/buncargo/commit/cf55c358677ed5759fa47be0e2c80ca206e191c7))
+
 ## [15.6.1](https://github.com/HansKristoffer/buncargo/compare/bar-v15.6.0...bar-v15.6.1) (2026-12-14)
 
 
