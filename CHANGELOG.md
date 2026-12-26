@@ -1,5 +1,17 @@
 # Changelog
 
+## [17.17.1](https://github.com/HansKristoffer/buncargo/compare/v17.17.0...v17.17.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* repair seven bugs and cut 14,000 lines of duplicate code and tests ([#237](https://github.com/HansKristoffer/buncargo/issues/237)) ([cf55c35](https://github.com/HansKristoffer/buncargo/commit/cf55c358677ed5759fa47be0e2c80ca206e191c7))
+
+
+### Performance Improvements
+
+* **docker:** slow preset healthchecks down once a container is up ([#233](https://github.com/HansKristoffer/buncargo/issues/233)) ([b010236](https://github.com/HansKristoffer/buncargo/commit/b0102362e175243bc8b561eab6a365ae603a26bd))
+
 ## [17.17.0](https://github.com/HansKristoffer/buncargo/compare/v17.16.2...v17.17.0) (2026-12-23)
 
 
